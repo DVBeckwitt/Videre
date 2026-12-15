@@ -5,6 +5,7 @@ import 'package:clipious/downloads/models/downloaded_video.dart';
 import 'package:clipious/globals.dart';
 import 'package:clipious/l10n/generated/app_localizations.dart';
 import 'package:clipious/main.dart' show isTv;
+import 'package:clipious/music/models/music_alternate_upload.dart';
 import 'package:clipious/music/models/music_library_entry.dart';
 import 'package:clipious/music/models/music_mini_player_preferences.dart';
 import 'package:clipious/music/services/music_library_service.dart';
@@ -83,7 +84,10 @@ class MusicMiniPlayer extends StatelessWidget {
     final offline = entry is DownloadedVideo ? entry : null;
     final music = video?.musicMetadata ?? offline?.musicMetadata;
     if (music == null) return const MusicSelectionNotice(compact: true);
-    final displayTitle = labels.savedTitle(entry) ?? music.title;
+    final rendition = video?.soundingMusicVersion;
+    final displayEntry = rendition ?? offline;
+    final displayMusic = rendition?.musicMetadata ?? music;
+    final displayTitle = labels.savedTitle(displayEntry) ?? displayMusic.title;
     final locals = AppLocalizations.of(context)!;
     final colors = musicPlayerColors(context);
     final surface = colors?.primaryContainer ?? const Color(0xff232323);
@@ -114,7 +118,7 @@ class MusicMiniPlayer extends StatelessWidget {
     final bookmark = video != null && !onDevice && (compact || customControls)
         ? MusicLibraryEntry.song(video)
         : null;
-    final byline = labels.artistByline(entry, music.artist);
+    final byline = labels.artistByline(displayEntry, displayMusic.artist);
     final artist = onDevice && byline.isEmpty ? locals.onDevice : byline;
     final recovery = onDevice || pending != null ? null : state.backendRecovery;
     final failed = pending == null &&
@@ -141,7 +145,11 @@ class MusicMiniPlayer extends StatelessWidget {
     final selectionLabel =
         selection == null ? null : musicSelectionStatusLabel(locals, selection);
     final statusLabel = selectionLabel ??
-        (!failed && !onDevice && pending == null && alternateReady
+        (!failed &&
+                !onDevice &&
+                pending == null &&
+                alternateReady &&
+                identical(rendition, video)
             ? locals.musicPlayingAnotherUpload
             : recoveryLabel);
     final length = video?.lengthSeconds ?? offline?.lengthSeconds;

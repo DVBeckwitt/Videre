@@ -854,6 +854,63 @@ void main() {
         [(10000, 14000)]);
   });
 
+  for (final explicit in [false, true]) {
+    test(
+        'a different performance starts its own timeline and preserves the saved song, explicit=$explicit',
+        () async {
+      final original = _song.copyWith(
+          isListed: true,
+          playbackSourceId: Object(),
+          playbackConnection:
+              BackendPlayback(await db.getCurrentlySelectedServer()),
+          formatStreams: [],
+          adaptiveFormats: []);
+      final cover = alternate.copyWith(
+          isListed: true,
+          title: 'First light (cover)',
+          author: 'Second Artist - Topic');
+      final next = original.copyWith(videoId: 'nextSong001');
+      final library = MusicLibraryService.forProfile(db, db.profileId);
+      await library.save(MusicLibraryEntry.song(original));
+      await player.playVideo([original, next], audio: true, fromMusic: true);
+      final mounted = player.state.currentlyPlaying!;
+      final occurrenceId = player.state.currentQueueId!;
+      if (explicit) {
+        expect(
+            await player.playMusicPerformance(mounted, cover,
+                occurrenceId: 'stale'),
+            isFalse);
+        expect(
+            await player.playMusicPerformance(mounted, cover,
+                occurrenceId: occurrenceId),
+            isTrue);
+      } else {
+        catalog.result = MusicAlternateUploadResult(
+            MusicAlternateUploadStatus.ready,
+            automatic: cover,
+            sameRecording: false);
+        expect(
+            await player.recoverMusicUpload(mounted, api.failure,
+                isCurrent: () => true, position: const Duration(seconds: 25)),
+            isTrue);
+      }
+      final admission = player.state.currentlyPlaying!;
+      final match = admission.playbackSourceId as MusicAlternateUpload;
+      expect(match.sameRecording, isFalse);
+      expect(match.userSelected, explicit);
+      expect(musicTimelineId(admission), cover.videoId);
+      expect(player.state.currentQueueId, occurrenceId);
+      expect(player.state.videos.map((v) => v.videoId),
+          [original.videoId, next.videoId]);
+      expect((player.state.mediaCommand!.value as SwitchVideoValue).startAt,
+          Duration.zero);
+      player.reportMusicUploadProgress(admission);
+      await Future<void>.delayed(Duration.zero);
+      expect(library.savedSong(original.videoId), isNotNull);
+      expect(library.savedSong(cover.videoId), isNull);
+    });
+  }
+
   test('an exhausted candidate search identifies an unavailable recording',
       () async {
     catalog.result =

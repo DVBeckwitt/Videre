@@ -12,6 +12,7 @@ import 'package:clipious/music/models/device_playlist_track.dart';
 import 'package:clipious/music/models/on_device_music_entry.dart';
 import 'package:clipious/music/models/local_music_artist.dart';
 import 'package:clipious/music/models/local_music_track.dart';
+import 'package:clipious/music/models/music_alternate_upload.dart';
 import 'package:clipious/music/models/music_artist.dart';
 import 'package:clipious/music/models/music_artist_identity.dart';
 import 'package:clipious/music/models/music_content_advisory.dart';
@@ -60,6 +61,7 @@ import 'device_music_song_actions.dart';
 import 'local_music_folder.dart' show renameLocalMusicTrack;
 import 'music_ab_repeat_control.dart';
 import 'music_alternate_upload_button.dart';
+import 'music_performance_picker.dart';
 import 'music_audio_quality_button.dart';
 import 'music_duration_label.dart';
 import 'music_library_actions.dart';
@@ -289,18 +291,21 @@ class MusicPlayerOpening extends StatelessWidget {
         final offline =
             entry is DownloadedVideo ? entry as DownloadedVideo : null;
         final music = video?.musicMetadata ?? offline?.musicMetadata;
+        final rendition = video?.soundingMusicVersion;
+        final displayEntry = rendition ?? offline;
+        final displayMusic = rendition?.musicMetadata ?? music;
         return ListenableBuilder(
           listenable: Listenable.merge(
               [MusicPlayerAppearance.revision, MusicCoverCorners.revision]),
           builder: (_, __) => MusicPlaybackTitles(builder: (context, labels) {
-            final displayTitle = labels.savedTitle(entry) ??
-                music?.title ??
+            final displayTitle = labels.savedTitle(displayEntry) ??
+                displayMusic?.title ??
                 title ??
                 video?.title ??
                 offline?.title;
             final displayArtist = labels.artistByline(
-                entry,
-                music?.artist ??
+                displayEntry,
+                displayMusic?.artist ??
                     artist ??
                     video?.author ??
                     offline?.author ??
@@ -592,7 +597,10 @@ class _MusicPlayerState extends State<MusicPlayer>
     );
     final music = video?.musicMetadata ?? offline?.musicMetadata;
     if (music == null) return const Center(child: MusicSelectionNotice());
-    final displayTitle = labels.savedTitle(entry) ?? music.title;
+    final rendition = video?.soundingMusicVersion;
+    final displayEntry = rendition ?? offline;
+    final displayMusic = rendition?.musicMetadata ?? music;
+    final displayTitle = labels.savedTitle(displayEntry) ?? displayMusic.title;
     final locals = AppLocalizations.of(context)!;
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
@@ -700,7 +708,8 @@ class _MusicPlayerState extends State<MusicPlayer>
                           final mountedVideo = state.currentlyPlaying;
                           final mountedOffline = state.offlineCurrentlyPlaying;
                           final IdedVideo? mountedEntry =
-                              mountedVideo ?? mountedOffline;
+                              mountedVideo?.soundingMusicVersion ??
+                                  mountedOffline;
                           final mountedMusic = mountedVideo?.musicMetadata ??
                               mountedOffline?.musicMetadata;
                           // Keep the artwork in place while the header previews
@@ -730,13 +739,16 @@ class _MusicPlayerState extends State<MusicPlayer>
                                   ? localMusicArtistCredits(mountedDeviceTrack)
                                       .firstOrNull
                                   : null;
+                          final mountedDisplay = mountedEntry is Video
+                              ? mountedEntry.musicMetadata
+                              : mountedMusic;
                           final metadataReserve = portraitPhone &&
-                                  mountedMusic != null
+                                  mountedDisplay != null
                               ? _portraitMetadataReserve(
                                   context,
-                                  mountedMusic,
+                                  mountedDisplay,
                                   labels.savedTitle(mountedEntry) ??
-                                      mountedMusic.title,
+                                      mountedDisplay.title,
                                   titleStyle,
                                   width: panel.maxWidth,
                                   hasBookmark: mountedVideo != null,
@@ -744,7 +756,7 @@ class _MusicPlayerState extends State<MusicPlayer>
                                       (showSongShortcuts ? 1 : 0) +
                                           (showPassageShortcut ? 1 : 0),
                                   displayArtist: labels.artistByline(
-                                      mountedEntry, mountedMusic.artist),
+                                      mountedEntry, mountedDisplay.artist),
                                   deviceArtist: deviceCredit == null
                                       ? null
                                       : labels.artistName(
@@ -855,10 +867,10 @@ class _MusicPlayerState extends State<MusicPlayer>
                                                   advisoryQueueId,
                                                   _artistByline(
                                                       context,
-                                                      music,
+                                                      displayMusic,
                                                       onDevice,
                                                       metadataOccurrence,
-                                                      entry,
+                                                      displayEntry,
                                                       labels),
                                                 ),
                                               ],
@@ -1664,7 +1676,7 @@ class _MusicPlayerState extends State<MusicPlayer>
         return;
       }
       final current = switch (currentEntry) {
-        Video() => currentEntry.musicMetadata,
+        Video() => currentEntry.soundingMusicVersion.musicMetadata,
         DownloadedVideo() => currentEntry.musicMetadata,
         _ => null,
       };
@@ -2043,6 +2055,15 @@ class _MusicPlayerState extends State<MusicPlayer>
             ),
           action('sound', locals.musicSound, Icons.tune,
               () => showMusicSoundSheet(context, player)),
+          if (!opening &&
+              !onDevice &&
+              canBrowseMusicPerformances(state.currentlyPlaying))
+            action(
+                'versions',
+                locals.musicOtherPerformances,
+                Icons.library_music_outlined,
+                () => showMusicPerformances(
+                    context, player, state.currentlyPlaying!)),
           if (portraitPhone && !onDevice && !opening)
             const MusicAudioQualityButton(),
           if (canUseRecoveryActions && player.canReloadCurrentVideo)

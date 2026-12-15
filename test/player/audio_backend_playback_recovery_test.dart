@@ -4446,9 +4446,9 @@ void main() {
     final source = MusicAlternateUpload(upload,
             confident: true, remainingCandidates: cursor)
         .playbackFor(original);
-    final native = _NativeAudio()
-      ..errors.add(
-          PlayerException(1, 'Renderer error', 0, renditionUnplayable: true));
+    final rejected =
+        PlayerException(1, 'Renderer error', 0, renditionUnplayable: true);
+    final native = _NativeAudio()..errors.addAll([rejected, rejected]);
     await create(native, video: source).playVideo(false);
     expect(advances, 1);
     expect(cursor.hasNext, isFalse);
@@ -4492,17 +4492,20 @@ void main() {
     expect(library.savedSong(original.videoId), isNull);
   });
 
-  test('alternate upload label follows a delayed native ready event', () async {
+  test('a muxed-only performance becomes ready on its actual media source',
+      () async {
     player.emit(player.state.copyWith(isHidden: false));
     final original = _video('original001', preferred).copyWith(
         musicMetadata: const MusicMetadata(title: 'Song', artist: 'Artist'));
-    final alternate = MusicAlternateUpload(_video('another0001', preferred)
-        .copyWith(adaptiveFormats: [_adaptive('${preferred.url}/audio')]));
+    final alternate = MusicAlternateUpload(_video('another0001', preferred),
+        confident: true, sameRecording: false, userSelected: true);
     final native = _NativeAudio()
       ..nativeProcessingState = ProcessingState.buffering;
     final audio = create(native, video: alternate.playbackFor(original));
     await audio.playVideo(false);
     expect(native.sources, hasLength(1));
+    expect((native.sources.single as ProgressiveAudioSource).uri.path,
+        '/another0001.mp4');
     expect(player.playingAnotherMusicUpload, isFalse);
     native.nativeProcessingState = ProcessingState.ready;
     audio.onStateStreamChange(
@@ -4707,6 +4710,74 @@ void main() {
     expect(evidence.exactEvidenceForTesting(upload.videoId, preferred), isTrue);
     expect(
         evidence.exactEvidenceForTesting(original.videoId, preferred), isNull);
+  });
+
+  test('a failed Music decoder advances through ranked uploads until one plays',
+      () async {
+    final route = BackendPlayback(preferred, backendRetries: 0);
+    const music = MusicMetadata(title: 'Song', artist: 'Artist');
+    final original = _video('recording01', preferred).copyWith(
+        musicMetadata: music,
+        playbackConnection: route,
+        backendPlayback: route,
+        queueEntryId: 'chosen-occurrence');
+    Video candidate(String id) => _video(id, preferred).copyWith(
+        musicMetadata: music,
+        playbackConnection: route,
+        backendPlayback: route,
+        adaptiveFormats: [_adaptive('${preferred.url}/$id')]);
+    final closest = candidate('candidate01');
+    final next = candidate('candidate02');
+    var cursorReads = 0;
+    final cursor = MusicAlternateUploadCursor((active) async {
+      expect(active(), isTrue);
+      cursorReads++;
+      return MusicAlternateUploadResult(MusicAlternateUploadStatus.ready,
+          automatic: next);
+    });
+    final oldCatalog = musicCatalogService;
+    final catalog =
+        _MissingMusicCatalog(MusicAlternateUploadStatus.ready, closest, cursor);
+    musicCatalogService = catalog;
+    addTearDown(() => musicCatalogService = oldCatalog);
+    player.audioSession = await AudioSession.instance;
+    app_main.mediaHandler = MediaHandler(player);
+    player.emit(player.state.copyWith(videos: [original], isHidden: false));
+    final decoderFailure = PlayerException(1, 'Decode failed', 0,
+        androidMediaFailure: AndroidMediaFailure.decoder);
+    final native = _NativeAudio()..errors.add(decoderFailure);
+    final first = create(native, video: original);
+    await first.playVideo(false);
+    expect(catalog.originals, [original]);
+    final attempted = player.state.currentlyPlaying!;
+    expect(musicTimelineId(attempted), closest.videoId);
+    expect(player.musicAlternateUploadReady.value, isFalse);
+
+    // Handle the source-change command with the same native error on the next
+    // upload. No second search occurs: the original ranked cursor is consumed.
+    native.errors.addAll([decoderFailure, decoderFailure]);
+    final second = create(native, video: attempted);
+    await second.playVideo(false);
+    expect(cursorReads, 1);
+    final replacement = player.state.currentlyPlaying!;
+    expect(musicTimelineId(replacement), next.videoId);
+    expect(replacement.videoId, original.videoId);
+    expect(player.state.currentQueueId, original.queueEntryId);
+    expect(player.musicAlternateUploadReady.value, isFalse);
+
+    final third = create(native, video: replacement);
+    await third.playVideo(false);
+    expect(native.sources.cast<UriAudioSource>().map((s) => s.uri.path), [
+      '/recording01.mp4',
+      '/candidate01',
+      '/candidate01.mp4',
+      '/candidate02'
+    ]);
+    expect(native.nativePlaying, isTrue);
+    third.onStateStreamChange(
+        native_audio.PlayerState(true, ProcessingState.ready));
+    expect(player.musicAlternateUploadReady.value, isTrue);
+    expect(catalog.originals, hasLength(1));
   });
 
   test('terminal Music decoder failure lowers confidence until real playback',

@@ -20,6 +20,11 @@ import '../../settings/models/instance_activity_preferences.dart';
 import '../../utils/interfaces/db.dart';
 import '../../videos/models/db/progress.dart';
 import '../../videos/models/video.dart';
+import 'music_catalog_service.dart'
+    show
+        musicDiscoveryMustStop,
+        isMusicGatewayAccessFailure,
+        isMusicBrowseConnectionFailure;
 import 'music_playability_probe.dart';
 import 'music_video_match.dart';
 
@@ -126,6 +131,11 @@ final class MusicRecommendationPlayability {
   Timer? _expiryTimer;
   Server? _primary;
   bool _waitingToNotify = false;
+  int _routeFailureRevision = 0;
+
+  /// Active fallback requests stop if a preflight observes a route-wide
+  /// failure. An inconclusive sample from one recording leaves this unchanged.
+  int get routeFailureRevision => _routeFailureRevision;
 
   late final Listenable changes = Listenable.merge([
     _revision,
@@ -313,6 +323,47 @@ final class MusicRecommendationPlayability {
       true => MusicPlayabilityPreference.verifiedOpening,
       null => MusicPlayabilityPreference.unknown,
     };
+  }
+
+  /// Verify the prepared upload's exact renditions on their admitted route.
+  /// A catalog preview may have played through a different media origin.
+  Future<bool> verifyPreparedOpening(Video video, BackendPlayback route,
+      {required bool Function() isCurrent}) async {
+    final server = route.server;
+    final scope = _scope(server);
+    final key = (scope, video.videoId);
+    bool admitted() =>
+        isCurrent() &&
+        _active &&
+        route.isAdmitted(_database) &&
+        _admitted(video, server) &&
+        _scope(server) == scope;
+    if (waitingForSelectedPlayback) {
+      await MusicStartupPriority.waitForBackground(checkCurrent: () async {
+        if (!admitted()) throw const HttpRequestCancelled();
+      });
+    }
+    final elapsed = Stopwatch()..start();
+    while (admitted() && elapsed.elapsed < _deadline) {
+      if (_preference(key) == MusicPlayabilityPreference.rejected) return false;
+      final pending = _inFlight[key];
+      if (pending != null) {
+        await pending.done;
+      } else if (_inFlight.length < _maximumConcurrent) {
+        bool? verified;
+        await _start(video, server, key, admitted,
+            preparedProbe: (upload, destination, current) async {
+          final result = await (_testPreflight ?? _probePrepared)(
+              upload, destination, current);
+          verified = current() ? result : null;
+          return verified;
+        });
+        return admitted() && verified == true;
+      } else {
+        await Future.any(_inFlight.values.map((request) => request.done));
+      }
+    }
+    return false;
   }
 
   /// Pick only among uploads already verified as versions of one recording.
@@ -635,8 +686,9 @@ final class MusicRecommendationPlayability {
     Video video,
     Server primary,
     _Recording key,
-    bool Function() current,
-  ) {
+    bool Function() current, {
+    MusicRecommendationPreflight? preparedProbe,
+  }) {
     final request = _PendingProbe();
     final releaseParent =
         HttpRequestCancellation.current?.onCancel(request.cancel.cancel);
@@ -659,7 +711,7 @@ final class MusicRecommendationPlayability {
     for (final gate in gates) {
       gate.addListener(recheck);
     }
-    final probe = _testPreflight ?? _preflight;
+    final probe = preparedProbe ?? _testPreflight ?? _preflight;
     request.done = () async {
       try {
         final result = await request.cancel
@@ -675,7 +727,7 @@ final class MusicRecommendationPlayability {
             return null;
           },
         );
-        if (admitted()) {
+        if (admitted() && (preparedProbe == null || result == true)) {
           _store(
             key,
             result,
@@ -687,7 +739,9 @@ final class MusicRecommendationPlayability {
           );
         }
       } on Exception {
-        if (admitted()) _store(key, null, _unknownLifetime);
+        if (admitted() && preparedProbe == null) {
+          _store(key, null, _unknownLifetime);
+        }
       } on StateError {
         // The route or candidate was revoked while resolving this request.
       } finally {
@@ -707,7 +761,9 @@ final class MusicRecommendationPlayability {
     bool Function() isCurrent,
   ) async {
     final api = globals.service;
-    if (!isCurrent() || api.musicSpeculationCooldown(server) != null) {
+    if (!isCurrent()) return null;
+    if (api.musicSpeculationCooldown(server) != null) {
+      _routeFailureRevision++;
       return null;
     }
     final Video detail;
@@ -718,6 +774,14 @@ final class MusicRecommendationPlayability {
         isCurrent: isCurrent,
       );
     } on Object catch (error) {
+      if (!isCurrent()) return null;
+      if (musicDiscoveryMustStop(error) ||
+          isMusicGatewayAccessFailure(error) ||
+          (error is! TimeoutException &&
+              isMusicBrowseConnectionFailure(error))) {
+        _routeFailureRevision++;
+        return null;
+      }
       if (isUnavailableMusicVideo(error) ||
           isPrivateRecordingPlaceholder(error)) {
         return false;
@@ -734,13 +798,20 @@ final class MusicRecommendationPlayability {
         !automaticMusicCandidate(detail)) {
       return false;
     }
-    return probeMusicRenditions(
-      detail,
-      server,
-      quality: MusicStreamingQuality.forDatabase(_owner),
-      isCurrent: isCurrent,
-    );
+    return _probePrepared(detail, server, isCurrent);
   }
+
+  Future<bool?> _probePrepared(
+          Video detail, Server server, bool Function() isCurrent) =>
+      probeMusicRenditions(
+        detail,
+        server,
+        quality: MusicStreamingQuality.forDatabase(_owner),
+        isCurrent: isCurrent,
+        onRouteFailure: () {
+          if (isCurrent()) _routeFailureRevision++;
+        },
+      );
 }
 
 final class _PendingProbe {

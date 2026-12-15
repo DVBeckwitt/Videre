@@ -189,7 +189,7 @@ class _ManualMusicDecoder {
               entry.musicMetadata != null &&
               (error.renditionUnplayable ||
                   (error.uploadUnavailable ||
-                          isUnexpectedProgressiveMusicResponse(error)) &&
+                          isTemporaryMusicMediaFailure(error)) &&
                       _remoteAudioSource(plan.sources[index]));
           if (!admitted()) return false;
           if (error is _StalledOpening) {

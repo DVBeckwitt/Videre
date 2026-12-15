@@ -3,6 +3,8 @@ import '../../globals.dart' show db;
 import '../models/music_search_text.dart';
 import '../../utils/video_post_processing.dart' show privateVideoString;
 import '../../videos/models/video.dart';
+import '../../videos/models/music_metadata.dart';
+import 'music_recording_matcher.dart' show musicRecordingLabel;
 
 bool musicVideoAvailable(Video video) =>
     video.title?.trim() != privateVideoString &&
@@ -209,6 +211,47 @@ List<Video> rankAutomaticMusicVideos(
 
 enum AudioUploadMatch { rejected, possible, preferred }
 
+/// Identity of a replacement song, in ascending playback preference.
+/// Uncertain matches need an explicit choice. Covers and other performances
+/// are different recordings, even when they match the requested composition.
+enum MusicRecoveryMatch {
+  rejected,
+  uncertain,
+  creditedCover,
+  artistVersion,
+  exact,
+  preferred
+}
+
+enum _RecordingCredits { conflicting, incomplete, consistent }
+
+final _versionSuffix = RegExp(
+    r'(?:\s*[\[(]\s*|\s+[-–—|]\s+)(?:'
+    r'live(?:\s+(?:version|recording|session|(?:at|from|in|on)\b[^()\[\]]*|\d{4}))?|'
+    r'(?:acoustic|unplugged|piano|orchestral|instrumental|studio|single|album|demo)(?:\s+(?:version|session|recording|edit))?|'
+    r'radio edit|extended (?:mix|version)|(?:\d{4}\s+)?remaster(?:ed)?(?:\s+\d{4})?|'
+    r're-?recorded(?: version)?|(?:4k|hd) remaster(?:ed)?|'
+    r"(?:[\w -]+'s|\d{4}|deluxe) version|"
+    r"(?:[\w '-]+ )?remix)\s*[\])]?$",
+    caseSensitive: false);
+final _editionFamily = RegExp(
+    r'\b(live|acoustic|unplugged|piano|orchestral|instrumental|demo|edit|extended|remaster(?:ed)?|re-?recorded|remix)\b');
+final _unrelatedUpload = RegExp(
+    r'\b(?:reactions?|reacts?|reviews?|tribute|karaoke|mash[- ]?up|tutorial|parody|medley|full album|compilation|fan[- ]edit)\b',
+    caseSensitive: false);
+
+String _stripVersionQualifiers(String title) {
+  var result = title.trim();
+  while (true) {
+    final suffix = _versionSuffix.firstMatch(result);
+    if (suffix == null) return result;
+    result = result.substring(0, suffix.start).trimRight();
+  }
+}
+
+String _baseVersionTitle(String title) =>
+    musicRecordingLabel(_stripVersionQualifiers(title));
+
 /// Stock Invidious does not distinguish moving videos from static uploads by
 /// stream type. Both commonly advertise video frames for the entire song.
 bool isVisualMusicUpload(Video video) {
@@ -275,6 +318,24 @@ class MusicVideoRecording {
         song);
   }
 
+  /// Title of the composition without a labeled performance or release edition.
+  String get workTitle => _stripVersionQualifiers(
+      _recordingTitle(_song.musicMetadata!.title, _artistNames, audio: true));
+
+  /// Chart rows can identify a composition before the catalog supplies its ID.
+  static MusicVideoRecording? fromArtistTitle(
+          {required String artist,
+          required String title,
+          int? durationSeconds,
+          String? album}) =>
+      fromSong(
+          Video(
+              videoId: '',
+              lengthSeconds: durationSeconds,
+              musicMetadata:
+                  MusicMetadata(title: title, artist: artist, album: album)),
+          allowMissingDuration: true);
+
   bool matches(Video candidate, {required bool fullMetadata}) {
     final label = candidate.title?.trim() ?? '';
     final seconds = candidate.lengthSeconds;
@@ -300,35 +361,42 @@ class MusicVideoRecording {
 
   /// Order candidates for detail verification within each search match tier.
   List<Video> rankAudioSearchRows(Iterable<Video> candidates,
-      {int Function(Video)? preferredPlayback}) {
+      {int Function(Video)? preferredPlayback,
+      bool includeRecoveryVersions = false}) {
     final ranked = <({
       Video video,
       int index,
-      AudioUploadMatch match,
+      int match,
       int playback,
+      int edition,
       int channel,
       num difference,
       int audio
     })>[];
     for (final (index, video) in candidates.indexed) {
-      final match = matchAudio(video, fullMetadata: false);
-      if (match == AudioUploadMatch.rejected) continue;
+      final match = includeRecoveryVersions
+          ? matchRecovery(video, fullMetadata: false).index
+          : matchAudio(video, fullMetadata: false).index;
+      if (match == 0) continue;
+      final preferred = includeRecoveryVersions
+          ? MusicRecoveryMatch.preferred.index
+          : AudioUploadMatch.preferred.index;
       final artistChannel = _matchesArtistChannel(video);
       ranked.add((
         video: video,
         index: index,
         match: match,
-        playback: match == AudioUploadMatch.preferred
-            ? preferredPlayback?.call(video) ?? 0
-            : 0,
+        playback: match == preferred ? preferredPlayback?.call(video) ?? 0 : 0,
+        edition: includeRecoveryVersions ? recoveryEditionDistance(video) : 0,
         channel: artistChannel ? 1 : 0,
         difference: _audioDurationDifference(video) ?? double.infinity,
         audio: artistChannel ? _audioUploadEvidence(video) : 0,
       ));
     }
     ranked.sort((a, b) {
-      if (a.match != b.match) return b.match.index.compareTo(a.match.index);
+      if (a.match != b.match) return b.match.compareTo(a.match);
       if (a.playback != b.playback) return b.playback.compareTo(a.playback);
+      if (a.edition != b.edition) return a.edition.compareTo(b.edition);
       if (a.channel != b.channel) return b.channel.compareTo(a.channel);
       if (a.difference != b.difference) {
         return a.difference.compareTo(b.difference);
@@ -374,6 +442,240 @@ class MusicVideoRecording {
         uploader == sourceUploader;
   }
 
+  _RecordingCredits _recordingCredits(Video candidate) {
+    final sourceMusic = _song.musicMetadata!;
+    final music = candidate.musicMetadata;
+    final sourceCredits = sourceMusic.artistCredits;
+    final expectedNames = sourceCredits.isEmpty
+        ? {_artistKey(sourceMusic.artist)}
+        : sourceCredits.map((credit) => _artistKey(credit.name)).toSet();
+    final stockCredits = candidate.stockArtTrackCredits;
+    var uncertainCredits = candidate.isStockArtTrack && stockCredits.isEmpty;
+    for (final credits in [
+      stockCredits,
+      if (music != null) music.artistCredits
+    ]) {
+      if (credits.isEmpty) continue;
+      final names = credits.map((credit) => _artistKey(credit.name)).toSet();
+      if (!names.any(expectedNames.contains)) {
+        return _RecordingCredits.conflicting;
+      }
+      if (credits.any((credit) {
+        final id = normalizeChannelId(credit.id);
+        final expectedIds = sourceCredits
+            .where(
+                (source) => _artistKey(source.name) == _artistKey(credit.name))
+            .map((source) => normalizeChannelId(source.id))
+            .nonNulls;
+        return id != null &&
+            expectedIds.isNotEmpty &&
+            !expectedIds.contains(id);
+      })) {
+        return _RecordingCredits.conflicting;
+      }
+      if (names.length != expectedNames.length ||
+          !names.containsAll(expectedNames) ||
+          names.length != credits.length ||
+          (sourceCredits.isNotEmpty &&
+              (sourceCredits.length != credits.length ||
+                  _artistKey(sourceCredits.first.name) !=
+                      _artistKey(credits.first.name)))) {
+        uncertainCredits = true;
+      }
+    }
+    return uncertainCredits
+        ? _RecordingCredits.incomplete
+        : _RecordingCredits.consistent;
+  }
+
+  /// Lower values are closer to the requested performance. Keep a remaster
+  /// near its studio original and prefer another live take for a live request.
+  int recoveryEditionDistance(Video candidate) {
+    String edition(String raw, Set<String> artists) {
+      final title =
+          musicRecordingLabel(_recordingTitle(raw, artists, audio: true));
+      final qualifiers = title.substring(_baseVersionTitle(title).length);
+      final family = _editionFamily.firstMatch(qualifiers)?.group(1);
+      return switch (family) {
+        null || 'remastered' || 'remaster' => 'studio',
+        'unplugged' => 'acoustic',
+        _ => family,
+      };
+    }
+
+    final original = _song.musicMetadata!.title;
+    final label = candidate.title ?? '';
+    final names = {..._artistNames, _artistKey(candidate.author)};
+    if (musicRecordingLabel(
+            _recordingTitle(original, _artistNames, audio: true)) ==
+        musicRecordingLabel(_recordingTitle(label, names, audio: true))) {
+      return 0;
+    }
+    final source = edition(original, _artistNames);
+    final target = edition(label, names);
+    if (source == target) return 1;
+    if (source == 'studio' && (target == 'edit' || target == 'extended')) {
+      return 2;
+    }
+    return 3;
+  }
+
+  /// Accept an explicitly credited performance when the exact recording cannot
+  /// be played. Strict equivalence consumers continue to use [matchAudio].
+  MusicRecoveryMatch matchRecovery(Video candidate,
+      {required bool fullMetadata, bool verifiedPublisher = false}) {
+    final label = candidate.title?.trim() ?? '';
+    if (candidate.videoId == _song.videoId ||
+        !automaticMusicCandidate(candidate) ||
+        label.isEmpty ||
+        label.length > 512 ||
+        _controls.hasMatch(label)) {
+      return MusicRecoveryMatch.rejected;
+    }
+    final category = candidate.genre?.trim().toLowerCase();
+    if (fullMetadata &&
+        category != null &&
+        category.isNotEmpty &&
+        category != 'music') {
+      return MusicRecoveryMatch.rejected;
+    }
+    final uploader = _artistKey(candidate.author);
+    final names = {..._artistNames, uploader};
+    String recording(String text) =>
+        musicRecordingLabel(_recordingTitle(text, names, audio: true));
+    final expected = musicRecordingLabel(
+        _recordingTitle(_song.musicMetadata!.title, _artistNames, audio: true));
+    final base = _baseVersionTitle(expected);
+    final actual = recording(label);
+    if (base.isEmpty ||
+        _unrelatedUpload.hasMatch(actual.replaceFirst(base, ''))) {
+      return MusicRecoveryMatch.rejected;
+    }
+    final originalArtistLabel = _recordingTitle(label, const {}, audio: true);
+    final cover = _isCreditedCover(originalArtistLabel, base, candidate.author);
+    final metadata = candidate.musicMetadata;
+    final metadataTitle = metadata == null ? null : recording(metadata.title);
+    if (metadataTitle != null &&
+        metadataTitle != actual &&
+        _baseVersionTitle(metadataTitle) != base) {
+      return MusicRecoveryMatch.rejected;
+    }
+    final strict = matchAudio(candidate, fullMetadata: fullMetadata);
+    if (cover) {
+      final musicEvidence =
+          category == 'music' || metadata != null || verifiedPublisher;
+      return !fullMetadata || musicEvidence
+          ? MusicRecoveryMatch.creditedCover
+          : MusicRecoveryMatch.rejected;
+    }
+    if (_baseVersionTitle(actual) != base) return MusicRecoveryMatch.rejected;
+    if (strict == AudioUploadMatch.preferred) {
+      return MusicRecoveryMatch.preferred;
+    }
+
+    final uncertain = strict == AudioUploadMatch.possible
+        ? MusicRecoveryMatch.uncertain
+        : MusicRecoveryMatch.rejected;
+    final source = _song.musicMetadata!;
+    final sourceIds = source.artistCredits
+        .map((credit) => normalizeChannelId(credit.id))
+        .nonNulls
+        .toSet();
+    if (_artistNames.contains(_artistKey(_song.author))) {
+      final channel = normalizeChannelId(_song.authorId) ??
+          channelIdFromAuthorUrl(_song.authorUrl);
+      if (channel != null) sourceIds.add(channel);
+    }
+    final credits = candidate.stockArtTrackCredits.isNotEmpty
+        ? candidate.stockArtTrackCredits
+        : metadata?.artistCredits ?? candidate.stockArtTrackCredits;
+    if (_recordingCredits(candidate) != _RecordingCredits.consistent) {
+      return uncertain;
+    }
+    if (metadata != null &&
+        !_artistNames.contains(_artistKey(metadata.artist))) {
+      return uncertain;
+    }
+    if (source.artistCredits.length > 1 &&
+        credits.isEmpty &&
+        _artistKey(metadata?.artist ?? candidate.author) !=
+            _artistKey(source.artist)) {
+      return uncertain;
+    }
+    final linked = _matchesArtistChannel(candidate) ||
+        credits
+            .any((credit) => sourceIds.contains(normalizeChannelId(credit.id)));
+    final artTrack = candidate.isStockArtTrack || metadata?.isArtTrack == true;
+    final official =
+        hasMusicVideoLabel(candidate) || _audioUploadEvidence(candidate) > 0;
+    final namedUploader = _artistNames.contains(uploader);
+    if (!linked &&
+        !(sourceIds.isEmpty &&
+            namedUploader &&
+            (artTrack || verifiedPublisher || official))) {
+      return uncertain;
+    }
+    if (fullMetadata &&
+        !artTrack &&
+        metadata == null &&
+        category != 'music' &&
+        !(linked && official) &&
+        !verifiedPublisher) {
+      return uncertain;
+    }
+    if (actual != expected) return MusicRecoveryMatch.artistVersion;
+    final album = source.album?.trim();
+    if (album != null &&
+        album.isNotEmpty &&
+        [candidate.stockArtTrackAlbum, metadata?.album].nonNulls.any((other) =>
+            other.trim().isNotEmpty &&
+            musicRecordingLabel(other) != musicRecordingLabel(album))) {
+      return MusicRecoveryMatch.artistVersion;
+    }
+    if (source.albumPlaylistId != null &&
+        metadata?.albumPlaylistId != null &&
+        source.albumPlaylistId != metadata!.albumPlaylistId) {
+      return MusicRecoveryMatch.artistVersion;
+    }
+    final difference = _audioDurationDifference(candidate);
+    return difference != null && difference > 5
+        ? MusicRecoveryMatch.artistVersion
+        : MusicRecoveryMatch.exact;
+  }
+
+  bool _isCreditedCover(String label, String base, String? uploader) {
+    if (!RegExp(r'\b(?:cover|originally by)\b', caseSensitive: false)
+        .hasMatch(label)) {
+      return false;
+    }
+    final raw = musicRecordingLabel(label);
+    final song = RegExp.escape(base);
+    final names = {
+      artist,
+      ..._song.musicMetadata!.artistCredits.map((credit) => credit.name)
+    }
+        .where((name) => name.trim().isNotEmpty && name.length <= 240)
+        .map((name) => RegExp.escape(musicRecordingLabel(name)))
+        .join('|');
+    final original = '(?:$names)';
+    const separator = r'\s+[-–—|]\s+';
+    const open = r'(?:\s*[\[(]\s*|\s+[-–—|]\s+)';
+    const close = r'\s*[\])]?$';
+    const style = r'(?:(?:acoustic|piano|guitar|vocal|live|metal|drum) )?';
+    final marked = RegExp(
+        '^(?:$original$separator$song|$song(?: by |$separator)$original)$open${style}cover(?: by [^()\\[\\]]+)?$close');
+    final credited = RegExp(
+        '^$song$open(?:$original\'s |$original )${style}cover(?: by [^()\\[\\]]+)?$close');
+    final withoutUploader = musicRecordingLabel(
+        _recordingTitle(label, {_artistKey(uploader)}, audio: true));
+    final originallyBy = RegExp('^$song${open}originally by $original$close');
+    return originallyBy.hasMatch(withoutUploader) ||
+        marked.hasMatch(raw) ||
+        marked.hasMatch(withoutUploader) ||
+        credited.hasMatch(raw) ||
+        credited.hasMatch(withoutUploader);
+  }
+
   /// Rank search rows, then classify the upload again using its raw detail.
   /// Playback URLs, instance origin and user/community filters are admitted
   /// by the caller before presenting or playing a candidate.
@@ -417,40 +719,10 @@ class MusicVideoRecording {
     // Distributor and catalog credits describe the recording. A matching
     // uploader cannot override an incompatible credited artist or edition.
     final sourceCredits = sourceMusic.artistCredits;
-    final expectedNames = sourceCredits.isEmpty
-        ? {_artistKey(sourceMusic.artist)}
-        : sourceCredits.map((credit) => _artistKey(credit.name)).toSet();
     final stockCredits = candidate.stockArtTrackCredits;
-    var uncertainCredits = candidate.isStockArtTrack && stockCredits.isEmpty;
-    for (final credits in [
-      stockCredits,
-      if (music != null) music.artistCredits
-    ]) {
-      if (credits.isEmpty) continue;
-      final names = credits.map((credit) => _artistKey(credit.name)).toSet();
-      if (!names.any(expectedNames.contains)) return AudioUploadMatch.rejected;
-      if (credits.any((credit) {
-        final id = normalizeChannelId(credit.id);
-        final expectedIds = sourceCredits
-            .where(
-                (source) => _artistKey(source.name) == _artistKey(credit.name))
-            .map((source) => normalizeChannelId(source.id))
-            .nonNulls;
-        return id != null &&
-            expectedIds.isNotEmpty &&
-            !expectedIds.contains(id);
-      })) {
-        return AudioUploadMatch.rejected;
-      }
-      if (names.length != expectedNames.length ||
-          !names.containsAll(expectedNames) ||
-          names.length != credits.length ||
-          (sourceCredits.isNotEmpty &&
-              (sourceCredits.length != credits.length ||
-                  _artistKey(sourceCredits.first.name) !=
-                      _artistKey(credits.first.name)))) {
-        uncertainCredits = true;
-      }
+    final creditsMatch = _recordingCredits(candidate);
+    if (creditsMatch == _RecordingCredits.conflicting) {
+      return AudioUploadMatch.rejected;
     }
     final album = sourceMusic.album?.trim();
     if (album != null && album.isNotEmpty) {
@@ -473,7 +745,7 @@ class MusicVideoRecording {
     if (knownDuration &&
         _matchesArtistChannel(candidate) &&
         namedUploader &&
-        !uncertainCredits &&
+        creditsMatch == _RecordingCredits.consistent &&
         confirmedMusic &&
         (sourceCredits.length <= 1 ||
             stockCredits.isNotEmpty ||

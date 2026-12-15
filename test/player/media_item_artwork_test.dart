@@ -14,6 +14,7 @@ import 'package:clipious/globals.dart';
 import 'package:clipious/home/models/db/home_layout.dart';
 import 'package:clipious/media_handler.dart';
 import 'package:clipious/music/models/device_music_artwork_preferences.dart';
+import 'package:clipious/music/models/music_alternate_upload.dart';
 import 'package:clipious/music/models/music_library_entry.dart';
 import 'package:clipious/music/services/local_music_library.dart';
 import 'package:clipious/player/models/backend_playback.dart';
@@ -203,6 +204,25 @@ void main() {
         createPlayer(queued, playing: queued.copyWith(lengthSeconds: 180));
     expect((await controller.getMediaItem(0))!.duration,
         const Duration(minutes: 3));
+  });
+
+  test('media session credits the audible version and retains its queue ID',
+      () async {
+    const original = Video(
+        videoId: 'wanted',
+        musicMetadata: MusicMetadata(title: 'Song', artist: 'Original Artist'));
+    const version = Video(
+        videoId: 'different',
+        musicMetadata: MusicMetadata(
+            title: 'Song (Live)', artist: 'Live Artist', album: 'On stage'));
+    final playing = const MusicAlternateUpload(version, sameRecording: false)
+        .playbackFor(original);
+    final item =
+        (await createPlayer(original, playing: playing).getMediaItem(0))!;
+    expect(item.id, original.videoId);
+    expect(item.title, 'Song (Live)');
+    expect(item.artist, 'Live Artist');
+    expect(item.album, 'On stage');
   });
 
   test('unknown song duration stays unknown in the media session', () async {

@@ -26,6 +26,63 @@ PlaybackFailureReason? musicUploadFailureReasonFor(
     };
 
 extension _MusicUploadRecovery on PlayerCubit {
+  Future<bool> _playMusicPerformance(
+      Video original, Video performance, String occurrenceId) async {
+    final route = performance.playbackConnection;
+    final prior = original.playbackSourceId;
+    final requested =
+        prior is MusicAlternateUpload ? prior.original ?? original : original;
+    bool admissible() =>
+        state.isAudio &&
+        state.currentQueueId == occurrenceId &&
+        !_sessionTransitionPending &&
+        !_playlistKeepsPlaybackOnOrigin(occurrenceId) &&
+        _currentPlaybackSource(original) &&
+        _profileDatabase.profileId == db.profileId &&
+        !NetworkProxy.instance.isChanging &&
+        route != null &&
+        route.isAdmitted(db) &&
+        isKnownPublicRecording(requested) &&
+        isKnownPublicRecording(performance) &&
+        musicVideoAllowed(requested) &&
+        musicVideoAllowed(performance);
+    if (!admissible() ||
+        route == null ||
+        original.musicMetadata == null ||
+        musicTimelineId(original) == performance.videoId) {
+      return false;
+    }
+    _cancelMusicSelection();
+    final selection = _musicSelectionRequestRevision;
+    final proxy = NetworkProxy.instance.revision;
+    final intent = _transportIntentRevision;
+    bool current() =>
+        admissible() &&
+        selection == _musicSelectionRequestRevision &&
+        proxy == NetworkProxy.instance.revision;
+    final selected = await db.getCurrentlySelectedServer();
+    if (!current() || !route.matchesPlaybackConnection(db, selected)) {
+      return false;
+    }
+    final playback = MusicAlternateUpload(performance,
+            confident: true,
+            sameRecording: false,
+            userSelected: true,
+            allowSavingMatch: false)
+        .playbackFor(requested);
+    try {
+      final switched = await _switchMusicUpload(original, playback,
+          active: current,
+          position: () => Duration.zero,
+          play: () => intent == _transportIntentRevision || intendsPlayback);
+      return switched &&
+          state.currentQueueId == occurrenceId &&
+          state.currentlyPlaying?.playbackSourceId == playback.playbackSourceId;
+    } on MusicAlternateUploadResult {
+      return false;
+    }
+  }
+
   Future<MusicAlternateUploadStatus> _findSkippedMusicVersion(
       String id, String videoId,
       {PlaylistReference? playlist,
@@ -72,6 +129,7 @@ extension _MusicUploadRecovery on PlayerCubit {
       }
       final alternate = MusicAlternateUpload(choice,
               userSelected: true,
+              sameRecording: result.sameRecording,
               confident: result.status == MusicAlternateUploadStatus.ready)
           .playbackFor(entry);
       final played = state.currentQueueId == id
@@ -164,10 +222,16 @@ extension _MusicUploadRecovery on PlayerCubit {
     bool prepareWithDecoder = true,
     bool preserveAutoplay = false,
   }) async {
+    final match = alternate.playbackSourceId;
+    final differentTimeline = match is MusicAlternateUpload &&
+        !match.sameRecording &&
+        musicTimelineId(original) != musicTimelineId(alternate);
+    Duration openingPosition() =>
+        differentTimeline ? Duration.zero : position();
     final preparer = prepareWithDecoder ? manualMusicPreparer : null;
     _PreparedMusicSelection? prepared;
     if (preparer != null) {
-      final start = position();
+      final start = openingPosition();
       final intent = _transportIntentRevision;
       bool inScope() =>
           active() ||
@@ -199,7 +263,7 @@ extension _MusicUploadRecovery on PlayerCubit {
       }
       prepared = (
         entry: alternate,
-        position: position(),
+        position: openingPosition(),
         savedSponsors: const [],
         initialSkip: null
       );
@@ -210,7 +274,7 @@ extension _MusicUploadRecovery on PlayerCubit {
             preserveAutoplay && _automaticMusicSwitch == _musicSwitchEpoch,
         resolvedVideo: alternate,
         preparedMusic: prepared,
-        startAt: position(),
+        startAt: openingPosition(),
         playing: play(),
         retainOnFailure: true);
     return true;
@@ -227,7 +291,7 @@ extension _MusicUploadRecovery on PlayerCubit {
     final matched = prior is MusicAlternateUpload ? prior : null;
     final requested = matched?.original ?? original;
     final route = requested.playbackConnection ?? requested.backendPlayback;
-    final temporary = isUnexpectedProgressiveMusicResponse(error) ||
+    final temporary = isTemporaryMusicMediaFailure(error) ||
         matched?.allowSavingMatch == false;
     final failedRoute = original.playbackConnection ?? original.backendPlayback;
     final intent = _transportIntentRevision;
@@ -283,6 +347,12 @@ extension _MusicUploadRecovery on PlayerCubit {
     }
     if (!inScope()) return null;
     if (skipAlternateMusicUpload) throw error;
+    if (result.automatic case final alternate?
+        when !result.sameRecording &&
+            (!isKnownPublicRecording(requested) ||
+                !isKnownPublicRecording(alternate))) {
+      throw error;
+    }
     if (temporary) {
       if (!current()) return null;
       // Keep recovery on the same connection and continue its bounded page
@@ -300,6 +370,7 @@ extension _MusicUploadRecovery on PlayerCubit {
       }
       return MusicAlternateUpload(alternate,
               confident: true,
+              sameRecording: result.sameRecording,
               allowSavingMatch: false,
               remainingCandidates: result.remainingCandidates)
           .playbackFor(requested);
@@ -307,7 +378,9 @@ extension _MusicUploadRecovery on PlayerCubit {
     if (result.status == MusicAlternateUploadStatus.ready &&
         result.automatic != null) {
       return MusicAlternateUpload(result.automatic!,
-              confident: true, remainingCandidates: result.remainingCandidates)
+              confident: true,
+              sameRecording: result.sameRecording,
+              remainingCandidates: result.remainingCandidates)
           .playbackFor(requested);
     }
     if (stagedChoice &&

@@ -21,6 +21,7 @@ import 'package:clipious/music/services/music_catalog_service.dart';
 import 'package:clipious/music/services/music_discover_cache.dart';
 import 'package:clipious/music/services/music_library_service.dart';
 import 'package:clipious/music/services/music_video_match.dart';
+import 'package:clipious/music/services/music_recording_matcher.dart';
 import 'package:clipious/music/services/music_recommendation_playability.dart';
 import 'package:clipious/music/services/music_video_source.dart';
 import 'package:clipious/network/content_link.dart';
@@ -50,6 +51,7 @@ import 'package:clipious/utils/models/image_object.dart';
 import 'package:clipious/utils/video_post_processing.dart'
     show privateVideoString;
 import 'package:clipious/videos/models/adaptive_format.dart';
+import 'package:clipious/videos/models/format_stream.dart';
 import 'package:clipious/videos/models/music_metadata.dart';
 import 'package:clipious/videos/models/video.dart';
 import 'package:clipious/videos/models/watch_video_selection.dart';
@@ -57,6 +59,7 @@ import 'package:crypto/crypto.dart';
 
 part 'saved_music_playlist_cache.dart';
 part 'alternate_upload_preparation.dart';
+part 'manual_music_versions.dart';
 
 /// Music browsing through the selected Invidious instance's standard API.
 /// Unsupported YouTube Music feeds never fall back to Google's catalog.
@@ -583,6 +586,22 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
   }
 
   @override
+  Future<List<MusicTrack>> searchRankedChartCandidates(
+      String query, bool Function() isCurrent,
+      {required bool Function(MusicTrack) isPlausible,
+      required Comparator<MusicTrack> compare}) async {
+    final page = await _searchPage(query, MusicCatalogSearchType.songs, 1,
+        isCurrent: isCurrent,
+        verifySongs: true,
+        chartCandidate: isPlausible,
+        rankChartCandidates: compare);
+    return page.hits
+        .whereType<MusicCatalogSongHit>()
+        .map((hit) => hit.track)
+        .toList();
+  }
+
+  @override
   Future<MusicCatalogSearchPage> searchPageProgressively(
     String query,
     MusicCatalogSearchType type,
@@ -613,6 +632,7 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
     void Function(MusicCatalogSearchPage, Duration validFor)? onCached,
     Server? publicSearchBackup,
     bool Function(MusicTrack)? chartCandidate,
+    Comparator<MusicTrack>? rankChartCandidates,
   }) async {
     if (page < 1) throw ArgumentError.value(page, 'page');
     _requireCurrentDiscovery(isCurrent);
@@ -637,6 +657,7 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
       final hits = <String, MusicCatalogSearchHit?>{};
       final rawKeys = <String>[];
       final toVerify = <(String, String, String?)>[];
+      final chartSnippets = <String, MusicTrack>{};
       final preview =
           type == MusicCatalogSearchType.artists ? onArtistPreview : null;
       final covers = _savedCovers(server);
@@ -675,20 +696,24 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
                         if (row['title'] is String) 'title': row['title'],
                         'videoId': id,
                       });
-                if (automaticMusicCandidate(snippet) &&
-                    (chartCandidate == null ||
-                        snippet.title?.trim().isNotEmpty == true &&
-                            chartCandidate(_track(snippet, covers, server,
-                                knownPublic: true)))) {
-                  hits[key] = null;
-                  toVerify.add((
-                    key,
-                    id,
-                    chartCandidate != null && row['authorVerified'] == true
-                        ? normalizeChannelId(snippet.authorId)
-                        : null
-                  ));
+                if (!automaticMusicCandidate(snippet)) break;
+                if (chartCandidate != null) {
+                  if (snippet.title?.trim().isNotEmpty != true) break;
+                  final track = _track(snippet, covers, server,
+                      knownPublic: true,
+                      verifiedRecordingPublisher:
+                          row['authorVerified'] == true);
+                  if (!chartCandidate(track)) break;
+                  if (rankChartCandidates != null) chartSnippets[key] = track;
                 }
+                hits[key] = null;
+                toVerify.add((
+                  key,
+                  id,
+                  chartCandidate != null && row['authorVerified'] == true
+                      ? normalizeChannelId(snippet.authorId)
+                      : null
+                ));
                 break;
               }
               final video = Video.fromJson(row);
@@ -752,8 +777,20 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
         }
       }
       if (chartCandidate != null && toVerify.length > 8) {
-        // Too many similarly named copies to resolve automatically.
-        throw const MusicChartRecordingAmbiguous();
+        if (rankChartCandidates == null) {
+          throw const MusicChartRecordingAmbiguous();
+        }
+        final wireOrder = {
+          for (final (index, row) in toVerify.indexed) row.$1: index
+        };
+        toVerify.sort((a, b) {
+          final order =
+              rankChartCandidates(chartSnippets[a.$1]!, chartSnippets[b.$1]!);
+          return order != 0
+              ? order
+              : wireOrder[a.$1]!.compareTo(wireOrder[b.$1]!);
+        });
+        toVerify.removeRange(8, toVerify.length);
       }
       // Bound detail lookups for a server-controlled page. Advancing past a
       // partially verified page would silently skip possible matches.
@@ -1904,8 +1941,14 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
         MusicMetadata(title: original.videoId, artist: ''));
     return _prepareAlternate(
         original.copyWith(musicMetadata: music), null, isCurrent,
-        allowMissingDuration: true);
+        manualSearch: true);
   }
+
+  @override
+  Future<List<Video>> findMusicVersions(Video original,
+          {required bool Function() isCurrent,
+          void Function(List<Video>)? onPartialResults}) =>
+      _findMusicVersions(original, isCurrent, onPartialResults);
 
   @override
   Future<Video?> findMusicVideo(Video song,

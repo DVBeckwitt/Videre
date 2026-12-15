@@ -376,9 +376,7 @@ Future<AudioPlaybackSources?> resolveAudioPlaybackSources({
       tracks: watchMetadata,
       :hasTrackLabels,
     ) = collectAudioStreamSources(media, admit,
-        music: music,
-        includeCombined: !isAlternate,
-        identifyWatchTracks: identifyWatchTracks);
+        music: music, identifyWatchTracks: identifyWatchTracks);
     final qualityByUrl = <String, MusicAudioQuality>{};
     if (music) {
       for (final entry in audioByUrl.entries) {

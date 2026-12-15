@@ -101,6 +101,7 @@ flutter:
         - package: vector_graphics_compiler
           # Preserve the original edges where the logo's paths overlap.
           args: ["--no-optimize-overdraw"]
+    - assets/chart_providers/
     - docs/releases/
     - assets/licenses/upstream-ui.txt
     - assets/licenses/GPL-3.0.txt

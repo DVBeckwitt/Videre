@@ -444,7 +444,9 @@ extension _RollingMusic on _AdjacentMusicPreparation {
           return MusicPreparationStatus.failed;
         }
         final replacement = MusicAlternateUpload(upload,
-                confident: true, remainingCandidates: match.remainingCandidates)
+                confident: true,
+                sameRecording: match.sameRecording,
+                remainingCandidates: match.remainingCandidates)
             .playbackFor(entry);
         song.preparedOpening = null;
         song.source = replacement;

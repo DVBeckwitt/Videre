@@ -138,14 +138,12 @@ class MusicTopChartHeader extends StatelessWidget {
                   runSpacing: 4,
                   children: [
                     for (final source in MusicChartProvider.values)
-                      ChoiceChip(
+                      _ChartSourceButton(
                         key: ValueKey('music-chart-source-${source.name}'),
-                        label: Text(musicChartProviderLabel(source)),
+                        source: source,
                         selected: provider == source,
-                        onSelected: (selected) {
-                          if (selected && source != provider) {
-                            onChooseProvider(source);
-                          }
+                        onPressed: () {
+                          if (source != provider) onChooseProvider(source);
                         },
                       ),
                   ],
@@ -206,6 +204,57 @@ class MusicTopChartHeader extends StatelessWidget {
                 if (genreLoading) const LinearProgressIndicator(),
               ],
             ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ChartSourceButton extends StatelessWidget {
+  const _ChartSourceButton({
+    super.key,
+    required this.source,
+    required this.selected,
+    required this.onPressed,
+  });
+
+  final MusicChartProvider source;
+  final bool selected;
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    final name = musicChartProviderLabel(source);
+    final asset = switch (source) {
+      MusicChartProvider.youtubeMusic => 'youtube_music',
+      MusicChartProvider.spotify => 'spotify',
+      MusicChartProvider.appleMusic => 'apple_music',
+      MusicChartProvider.amazonMusic => 'amazon_music',
+    };
+    return Tooltip(
+      message: name,
+      excludeFromSemantics: true,
+      child: IconButton.outlined(
+        isSelected: selected,
+        onPressed: onPressed,
+        style: IconButton.styleFrom(
+          fixedSize: const Size.square(48),
+          padding: EdgeInsets.zero,
+          backgroundColor:
+              selected ? colors.secondaryContainer : colors.surface,
+          side: BorderSide(
+            color: selected ? colors.primary : colors.outlineVariant,
+            width: selected ? 2 : 1,
+          ),
+        ),
+        icon: Semantics(
+          label: name,
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(6),
+            child: Image.asset('assets/chart_providers/$asset.png',
+                width: 28, height: 28, excludeFromSemantics: true),
           ),
         ),
       ),

@@ -28,6 +28,7 @@ Future<bool?> probeMusicRenditions(
   required MusicStreamingQuality quality,
   required bool Function() isCurrent,
   http.Client Function()? openClient,
+  void Function()? onRouteFailure,
 }) async {
   final sources = collectAudioStreamSources(
     video,
@@ -53,8 +54,14 @@ Future<bool?> probeMusicRenditions(
     if (combined != null && fallback != null) (combined, fallback),
   ];
   var conclusivelyBad = available.isNotEmpty;
+  var routeFailed = false;
+  void stopRoute() {
+    routeFailed = true;
+    onRouteFailure?.call();
+  }
+
   for (final (url, format) in available) {
-    if (!isCurrent()) return null;
+    if (!isCurrent() || routeFailed) return null;
     final parent = HttpRequestCancellation.current;
     final request = HttpRequestCancellation();
     final release = parent?.onCancel(request.cancel);
@@ -63,7 +70,8 @@ Future<bool?> probeMusicRenditions(
       result = await request
           .run(() => _probe(Uri.parse(url), format, server,
               isCurrent: () => !request.isCancelled && isCurrent(),
-              openClient: openClient ?? _openClient))
+              openClient: openClient ?? _openClient,
+              onRouteFailure: stopRoute))
           .timeout(_renditionDeadline, onTimeout: () {
         request.cancel();
         return null;
@@ -130,6 +138,7 @@ Future<bool?> _probe(
   Server server, {
   required bool Function() isCurrent,
   required http.Client Function() openClient,
+  required void Function() onRouteFailure,
 }) async {
   if (!_admittedTarget(uri, server)) return null;
   final client = openClient();
@@ -162,7 +171,11 @@ Future<bool?> _probe(
           uri = next;
           continue;
         }
-        if (response.headers.containsKey('retry-after')) return null;
+        if (response.headers.containsKey('retry-after') ||
+            const {401, 403, 407, 429, 502, 503, 504}.contains(status)) {
+          onRouteFailure();
+          return null;
+        }
         if (status == 404 || status == 410) return false;
         if (status != 200 && status != 206) return null;
         final mime = response.headers['content-type']
@@ -220,8 +233,10 @@ Future<bool?> _probe(
       }
     }
   } on http.ClientException {
+    if (isCurrent()) onRouteFailure();
     return null;
   } on IOException {
+    if (isCurrent()) onRouteFailure();
     return null;
   } on FormatException {
     return null;

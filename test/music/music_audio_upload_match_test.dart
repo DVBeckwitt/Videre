@@ -180,4 +180,124 @@ void main() {
             fullMetadata: true),
         AudioUploadMatch.possible);
   });
+  test('recovery orders real editions and attributed covers after exact audio',
+      () {
+    final studio = _upload.copyWith(title: 'Lights', lengthSeconds: 180);
+    final live = _upload.copyWith(
+        title: 'The Band - Lights (Live at Leeds)', lengthSeconds: 238);
+    final cover = _upload.copyWith(
+        title: 'Lights (The Band Cover)',
+        author: 'Another Musician',
+        authorId: _otherId,
+        lengthSeconds: 200);
+    final fan = _upload.copyWith(author: 'Fan channel', authorId: _otherId);
+    MusicRecoveryMatch match(Video video) =>
+        recording.matchRecovery(video, fullMetadata: true);
+    expect(recording.workTitle, 'Lights');
+    expect(match(_upload), MusicRecoveryMatch.preferred);
+    expect(match(live), MusicRecoveryMatch.artistVersion);
+    expect(match(studio), MusicRecoveryMatch.artistVersion);
+    expect(match(cover), MusicRecoveryMatch.creditedCover);
+    expect(match(fan), MusicRecoveryMatch.uncertain);
+    expect(
+        recording.rankAudioSearchRows([cover, studio, fan, live, _upload],
+            includeRecoveryVersions: true),
+        [_upload, live, studio, cover, fan]);
+    expect(recording.matchAudio(studio, fullMetadata: true),
+        AudioUploadMatch.rejected);
+  });
+
+  test('recovery resolves a chart artist without duration or source channel',
+      () {
+    final chart = MusicVideoRecording.fromArtistTitle(
+        title: 'Lights', artist: 'The Band', album: 'First release')!;
+    final standard = _upload.copyWith(
+        title: 'Lights',
+        lengthSeconds: null,
+        musicMetadata: const MusicMetadata(
+            artist: 'The Band',
+            title: 'Lights',
+            album: 'First release',
+            isArtTrack: true));
+    final otherAlbum = standard.copyWith(
+        musicMetadata: const MusicMetadata(
+            artist: 'The Band',
+            title: 'Lights',
+            album: 'Singles',
+            isArtTrack: true));
+    final live = standard.copyWith(title: 'Lights (Live)', musicMetadata: null);
+    final remaster =
+        standard.copyWith(title: 'Lights (2017 Remaster)', musicMetadata: null);
+    expect(chart.matchRecovery(standard, fullMetadata: true),
+        MusicRecoveryMatch.exact);
+    expect(chart.matchRecovery(otherAlbum, fullMetadata: true),
+        MusicRecoveryMatch.artistVersion);
+    expect(chart.matchRecovery(live, fullMetadata: false),
+        MusicRecoveryMatch.artistVersion);
+    expect(chart.recoveryEditionDistance(remaster),
+        lessThan(chart.recoveryEditionDistance(live)));
+  });
+
+  test(
+      'only explicit original-artist/title attribution identifies another performer’s cover',
+      () {
+    final base = _upload.copyWith(
+        author: 'Other Artist', authorId: _otherId, musicMetadata: null);
+    for (final label in [
+      'The Band - Lights (Acoustic Cover by Other Artist)',
+      'Other Artist - Lights (The Band Cover)',
+      'Lights (Originally by The Band)',
+      'Lights by The Band | Piano Cover',
+    ]) {
+      final candidate = base.copyWith(title: label);
+      expect(recording.matchRecovery(candidate, fullMetadata: false),
+          MusicRecoveryMatch.creditedCover,
+          reason: label);
+      expect(recording.matchRecovery(candidate, fullMetadata: true),
+          MusicRecoveryMatch.creditedCover,
+          reason: label);
+    }
+    for (final label in [
+      'Other Artist - Lights',
+      'Lights (Cover)',
+      'Lights (Different Band Cover)',
+      'The Band - Lights (Karaoke Cover)',
+      'The Band - Lights (Reaction)',
+      'Lights and Fire (The Band Cover)',
+      'The Band - Lights (Mashup)',
+      'The Band - Lights (Tribute)',
+      'Lights (Other Artist Remix)',
+    ]) {
+      expect(
+          recording.matchRecovery(base.copyWith(title: label),
+              fullMetadata: true),
+          MusicRecoveryMatch.rejected,
+          reason: label);
+    }
+    expect(
+        recording.matchRecovery(
+            base.copyWith(title: 'Lights (The Band Cover)', genre: 'Sports'),
+            fullMetadata: true),
+        MusicRecoveryMatch.rejected);
+  });
+
+  test(
+      'contradictory detail or a restricted upload cannot qualify as a new artist version',
+      () {
+    for (final candidate in [
+      _upload.copyWith(
+          title: 'Lights (Acoustic)',
+          musicMetadata:
+              const MusicMetadata(title: 'Unrelated song', artist: 'The Band')),
+      _upload.copyWith(
+          title: 'Lights (Acoustic)',
+          musicMetadata: const MusicMetadata(
+              title: 'Lights (Acoustic)', artist: 'Different Artist')),
+      _upload.copyWith(title: 'Lights (Live at Leeds)', authorId: _otherId),
+      _upload.copyWith(title: 'Lights (Live at Leeds)', isListed: false),
+    ]) {
+      expect(recording.matchRecovery(candidate, fullMetadata: true),
+          MusicRecoveryMatch.rejected);
+    }
+  });
 }

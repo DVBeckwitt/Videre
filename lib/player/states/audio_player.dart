@@ -2030,7 +2030,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
         _selectedSourceIsMusic &&
         (error.renditionUnplayable ||
             error.uploadUnavailable && !_usingDownloadedSource ||
-            isUnexpectedProgressiveMusicResponse(error) &&
+            isTemporaryMusicMediaFailure(error) &&
                 _remoteAudioSource(current.audioSource));
     final hasRemainingFormat = error is PlayerException &&
         error.mediaOriginBlocked &&
@@ -2561,7 +2561,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
                 (firstError.mediaOriginBlocked ||
                     firstError.uploadUnavailable ||
                     firstError.renditionUnplayable ||
-                    isUnexpectedProgressiveMusicResponse(firstError))
+                    isTemporaryMusicMediaFailure(firstError))
         ? _remainingFormats
         : null;
     final queueId = player.state.currentQueueId;
@@ -3125,7 +3125,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
                   error is PlayerException &&
                   (error.renditionUnplayable ||
                       (error.uploadUnavailable ||
-                              isUnexpectedProgressiveMusicResponse(error)) &&
+                              isTemporaryMusicMediaFailure(error)) &&
                           _remoteAudioSource(sources[index]));
               if ((unplayableMusicRendition || error is _StalledMusicReopen) &&
                   index == sources.length - 1 &&
@@ -3445,7 +3445,15 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
         if (finishOutgoingSource()) return false;
         PlaybackFailureReason? musicFailure;
         final source = video;
+        final temporaryMediaFailure = isTemporaryMusicMediaFailure(error);
         final exhaustedSong = entry != null &&
+            (!temporaryMediaFailure ||
+                (remoteFailure != null &&
+                    identical(remoteFailure.error, error) &&
+                    !_playabilitySeekPending &&
+                    _wantsToPlay &&
+                    !_focusInterrupted &&
+                    transportIntent == player.transportIntentRevision)) &&
             _selectedSourceIsMusic &&
             selectionRoute == null &&
             watchSelection == null &&
@@ -3493,8 +3501,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
           }
         }
 
-        final unexpectedMedia = isUnexpectedProgressiveMusicResponse(error);
-        if (unexpectedMedia) recordTerminalEvidence();
+        if (temporaryMediaFailure) recordTerminalEvidence();
         if (canFindAlternate && !player.skipAlternateMusicUpload) {
           if (await player.recoverMusicUpload(source, error,
                   isCurrent: active, position: _pendingSeek ?? startAt) ||
@@ -3526,7 +3533,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
                 stalledAfterRecovery && identical(error, firstError));
         final skipOccurrence =
             establishedMusicStall ? exhaustedStall : skipUnavailable;
-        if (!unexpectedMedia &&
+        if (!temporaryMediaFailure &&
             (!canFindAlternate ||
                 musicFailure == PlaybackFailureReason.uploadUnavailable)) {
           recordTerminalEvidence();

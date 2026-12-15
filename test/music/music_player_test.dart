@@ -331,6 +331,25 @@ class _SkippedSongCatalog extends MusicCatalogService {
   }
 }
 
+class _PerformancesCatalog extends MusicCatalogService {
+  final searches = <Completer<List<Video>>>[];
+  late Video seed;
+  late bool Function() current;
+  late void Function(List<Video>) publish;
+
+  @override
+  Future<List<Video>> findMusicVersions(Video original,
+      {required bool Function() isCurrent,
+      void Function(List<Video>)? onPartialResults}) {
+    seed = original;
+    current = isCurrent;
+    publish = onPartialResults!;
+    final result = Completer<List<Video>>();
+    searches.add(result);
+    return result.future;
+  }
+}
+
 class _Player extends TestPlayerCubit {
   final preparation = ValueNotifier<Map<String, MusicPreparationStatus>>({});
   int prepareRequests = 0;
@@ -351,6 +370,14 @@ class _Player extends TestPlayerCubit {
   final alternateReady = ValueNotifier(false);
   bool stagedUpload = false;
   Video? chosenUpload;
+  (Video, Video, String)? chosenPerformance;
+  @override
+  Future<bool> playMusicPerformance(Video original, Video performance,
+      {required String occurrenceId}) async {
+    chosenPerformance = (original, performance, occurrenceId);
+    return true;
+  }
+
   @override
   bool get hasStagedAlternateMusicUploadChoice => stagedUpload;
   @override
@@ -1194,6 +1221,136 @@ void main() {
     await tester.pumpAndSettle();
     expect(choose, findsNothing);
     expect(player.state.currentlyPlaying, same(song));
+  });
+
+  testWidgets('Now Playing and mini credit the version that is playing',
+      (tester) async {
+    const upload = Video(
+        videoId: 'cover',
+        title: 'Song (Acoustic Cover)',
+        author: 'Cover Artist');
+    final playing = const MusicAlternateUpload(upload, sameRecording: false)
+        .playbackFor(song);
+    await player.seed(player.state.copyWith(currentlyPlaying: playing));
+    player.alternateReady.value = true;
+    await pump(tester);
+    expect(
+        tester
+            .widget<Text>(find.byKey(const ValueKey('music-player-title')))
+            .data,
+        'Song (Acoustic Cover)');
+    expect(find.text('Cover Artist'), findsOneWidget);
+    await pump(tester, child: const MusicMiniPlayer());
+    expect(find.text('Song (Acoustic Cover)'), findsOneWidget);
+    expect(find.text('Cover Artist'), findsOneWidget);
+    expect(player.state.videos.first, song);
+    expect(player.state.currentlyPlaying?.videoId, song.videoId);
+  });
+
+  const originalPerformance = Video(
+      videoId: 'original001',
+      queueEntryId: 'occurrence-7',
+      title: 'Hallelujah',
+      lengthSeconds: 225,
+      isListed: true,
+      musicMetadata:
+          MusicMetadata(title: 'Hallelujah', artist: 'Leonard Cohen'));
+  const coverPerformance = Video(
+      videoId: 'singercover',
+      title: 'Hallelujah',
+      lengthSeconds: 412,
+      isListed: true,
+      musicMetadata:
+          MusicMetadata(title: 'Hallelujah', artist: 'Jeff Buckley'));
+
+  Future<_PerformancesCatalog> openPerformances(WidgetTester tester,
+      {bool television = false, Video? playing}) async {
+    final previous = musicCatalogService;
+    final catalog = _PerformancesCatalog();
+    musicCatalogService = catalog;
+    addTearDown(() => musicCatalogService = previous);
+    await player.seed(player.state.copyWith(
+        videos: [originalPerformance, next],
+        currentlyPlaying: playing ?? originalPerformance));
+    await pump(tester,
+        size: television ? const Size(1200, 720) : const Size(410, 830),
+        child: MusicPlayer(television: television));
+    expect(catalog.searches, isEmpty);
+    final button = find.byKey(const ValueKey('music-player-versions'));
+    await tester.ensureVisible(button);
+    await tester.pumpAndSettle();
+    await tester.tap(button);
+    await tester.pumpAndSettle();
+    expect(catalog.searches, hasLength(1));
+    expect(catalog.current(), isTrue);
+    return catalog;
+  }
+
+  testWidgets(
+      'Other versions shows a new performer immediately and selects their exact recording',
+      (tester) async {
+    final catalog = await openPerformances(tester);
+    expect(find.text('Finding music…'), findsOneWidget);
+    catalog.publish([coverPerformance]);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Jeff Buckley'), findsOneWidget);
+    await tester
+        .tap(find.byKey(const ValueKey('music-performance-singercover')));
+    await tester.pumpAndSettle();
+    expect(player.chosenPerformance,
+        (originalPerformance, coverPerformance, 'occurrence-7'));
+    expect(catalog.current(), isFalse);
+    catalog.searches.single.complete([coverPerformance]);
+  });
+
+  testWidgets(
+      'TV version search retries errors and ignores late choices after the song changes',
+      (tester) async {
+    final catalog = await openPerformances(tester, television: true);
+    catalog.searches.single.completeError(Exception('Offline'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(SimpleDialogOption, 'Retry'));
+    await tester.pumpAndSettle();
+    expect(catalog.searches, hasLength(2));
+    await player.seed(player.state.copyWith(currentlyPlaying: next));
+    catalog.publish([coverPerformance]);
+    catalog.searches.last.complete([coverPerformance]);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Jeff Buckley'), findsNothing);
+    expect(find.text('This source is no longer available.'), findsOneWidget);
+    expect(player.chosenPerformance, isNull);
+  });
+
+  testWidgets('version picker reports an empty successful search',
+      (tester) async {
+    final catalog = await openPerformances(tester);
+    catalog.searches.single.complete([]);
+    await tester.pumpAndSettle();
+    expect(find.text('No matching version was found.'), findsOneWidget);
+    expect(find.text('Finding music…'), findsNothing);
+  });
+
+  testWidgets(
+      'Other versions stays available after recovery to an upload without music credits',
+      (tester) async {
+    const upload = Video(
+        videoId: 'backupraw01',
+        title: 'Hallelujah (live)',
+        author: 'A cover performer');
+    final playing = const MusicAlternateUpload(upload, sameRecording: false)
+        .playbackFor(originalPerformance);
+    final catalog = await openPerformances(tester, playing: playing);
+    expect(catalog.seed, same(playing));
+    expect(catalog.seed.musicMetadata?.artist, 'Leonard Cohen');
+    expect(musicTimelineId(catalog.seed), upload.videoId);
+    catalog.publish([coverPerformance]);
+    await tester.pumpAndSettle();
+    await tester
+        .tap(find.byKey(const ValueKey('music-performance-singercover')));
+    await tester.pumpAndSettle();
+    expect(
+        player.chosenPerformance, (playing, coverPerformance, 'occurrence-7'));
+    catalog.searches.single.complete([coverPerformance]);
   });
 
   testWidgets('alternate upload readiness is shown in both Music players',

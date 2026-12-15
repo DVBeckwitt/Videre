@@ -655,13 +655,14 @@ void main() {
         AdaptiveFormat.fromJson({...format, 'url': url}),
     ];
     Future<AudioPlaybackSources> prepare(List<AdaptiveFormat> audio,
-            {VoidCallback? onBlocked}) async =>
+            {String? combined, VoidCallback? onBlocked}) async =>
         (await resolveAudioPlaybackSources(
             video: MusicAlternateUpload(upload.copyWith(
               adaptiveFormats: audio,
               formatStreams: [
-                FormatStream('${server.url}/muxed.mp4', '18', 'video/mp4',
-                    'medium', 'mp4', 'h264', '360p', '360p', '640x360')
+                if (combined != null)
+                  FormatStream(combined, '18', 'video/mp4', 'medium', 'mp4',
+                      'h264', '360p', '360p', '640x360')
               ],
             )).playbackFor(original),
             offlineVideo: null,
@@ -685,6 +686,18 @@ void main() {
     final cached = resources.single;
     expect(cached['url'], source.uri.toString());
     expect(cached['persistent'], isTrue);
+    final muxed = '${server.url}/muxed.mp4';
+    final muxedOnly = await prepare([], combined: muxed);
+    final fallback = muxedOnly.sources.single as ProgressiveAudioSource;
+    expect(fallback.sourceUrl, muxed);
+    expect(fallback.headers?['X-Private-Test'], 'account-only');
+    expect(fallback.mediaCompanions, isNull);
+    expect(fallback.playbackCache?['contentId'], upload.videoId);
+    expect(fallback.playbackCache?['musicSong'], isNull);
+    expect(
+        (await prepare([], combined: 'https://media.example/muxed.mp4'))
+            .sources,
+        isEmpty);
     var refused = false;
     expect((await prepare(blocked, onBlocked: () => refused = true)).sources,
         isEmpty);

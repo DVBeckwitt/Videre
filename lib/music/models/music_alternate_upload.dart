@@ -4,7 +4,9 @@ import 'package:just_audio/just_audio.dart'
 import '../../network/nerdvpn_access.dart';
 import '../../network/origin_scoped_http_client.dart';
 import '../../settings/models/errors/invidious_service_error.dart';
+import '../../videos/models/music_metadata.dart';
 import '../../videos/models/video.dart';
+import 'music_artist.dart';
 
 enum MusicAlternateUploadStatus {
   ready,
@@ -41,6 +43,9 @@ class MusicAlternateUploadCursor {
 class MusicAlternateUploadResult {
   final MusicAlternateUploadStatus status;
   final Video? automatic;
+
+  /// Only an equivalent recording can share playback position or a saved match.
+  final bool sameRecording;
   final List<Video> choices;
   final Object? failure;
   final MusicAlternateUploadCursor? remainingCandidates;
@@ -48,6 +53,7 @@ class MusicAlternateUploadResult {
   const MusicAlternateUploadResult(
     this.status, {
     this.automatic,
+    this.sameRecording = true,
     this.choices = const [],
     this.failure,
     this.remainingCandidates,
@@ -59,11 +65,15 @@ class NoPlayableMusicRendition implements Exception {
   const NoPlayableMusicRendition();
 }
 
-/// A scoped media response can fail decoding without identifying a missing upload.
-bool isUnexpectedProgressiveMusicResponse(Object failure) =>
+/// A classified Android decoder or content error can affect one rendition on
+/// this device without establishing that the upload is permanently missing.
+bool isTemporaryMusicMediaFailure(Object failure) =>
     failure is PlayerException &&
-    failure.androidMediaFailure ==
-        AndroidMediaFailure.invalidProgressiveMedia &&
+    (failure.androidMediaFailure ==
+            AndroidMediaFailure.invalidProgressiveMedia ||
+        failure.androidMediaFailure == AndroidMediaFailure.decoder) &&
+    !failure.renditionUnplayable &&
+    !failure.uploadUnavailable &&
     !failure.backendRetryable &&
     !failure.mediaOriginBlocked &&
     !failure.nadekoMediaRefused &&
@@ -91,7 +101,7 @@ MusicAlternateUploadStatus classifyMusicAlternateFailure(Object failure) {
     }
     if ((failure.uploadUnavailable ||
             failure.renditionUnplayable ||
-            isUnexpectedProgressiveMusicResponse(failure)) &&
+            isTemporaryMusicMediaFailure(failure)) &&
         !failure.backendRetryable) {
       return MusicAlternateUploadStatus.exhausted;
     }
@@ -130,6 +140,7 @@ class MusicUploadCandidate {
 class MusicAlternateUpload {
   final Video upload;
   final bool confident;
+  final bool sameRecording;
   final bool userSelected;
   final bool allowSavingMatch;
   final Video? original;
@@ -144,21 +155,32 @@ class MusicAlternateUpload {
 
   const MusicAlternateUpload(this.upload,
       {this.confident = false,
+      this.sameRecording = true,
       this.userSelected = false,
       this.allowSavingMatch = true,
       this.remainingCandidates})
       : original = null;
 
-  const MusicAlternateUpload._matched(this.upload, this.original,
-      this.remainingCandidates, this.userSelected, this.allowSavingMatch)
+  const MusicAlternateUpload._matched(
+      this.upload,
+      this.original,
+      this.remainingCandidates,
+      this.userSelected,
+      this.allowSavingMatch,
+      this.sameRecording)
       : confident = true;
 
   Video playbackFor(Video original) => original.copyWith(
         // The decoder uses the upload's connection. Keep the failed
         // recording's own provenance for a later, local-only saved edit.
         playbackSourceId: confident
-            ? MusicAlternateUpload._matched(upload, original,
-                remainingCandidates, userSelected, allowSavingMatch)
+            ? MusicAlternateUpload._matched(
+                upload,
+                original,
+                remainingCandidates,
+                userSelected,
+                allowSavingMatch,
+                sameRecording)
             : this,
         lengthSeconds: upload.lengthSeconds,
         adaptiveFormats: upload.adaptiveFormats,
@@ -171,4 +193,28 @@ class MusicAlternateUpload {
         playbackConnection: upload.playbackConnection,
         backendPlayback: upload.backendPlayback,
       );
+}
+
+extension MusicVersionPresentation on Video {
+  /// The recording to credit in Now Playing. Queue and library actions still
+  /// belong to the requested song.
+  Video get soundingMusicVersion {
+    final source = playbackSourceId;
+    if (source is! MusicAlternateUpload || source.sameRecording) return this;
+    final upload = source.upload;
+    if (upload.musicMetadata != null) return upload;
+    final credits = upload.stockArtTrackCredits;
+    final author = MusicArtistCredit.forAuthor(
+        upload.author, upload.authorId, upload.authorUrl);
+    return upload.copyWith(
+        musicMetadata: MusicMetadata(
+      title: upload.title ?? '',
+      artist: credits.isEmpty
+          ? upload.author?.trim() ?? ''
+          : credits.artistNames.join(', '),
+      artistCredits:
+          credits.isNotEmpty ? credits : [if (author != null) author],
+      album: upload.stockArtTrackAlbum,
+    ));
+  }
 }

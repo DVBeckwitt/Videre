@@ -704,21 +704,18 @@ void main() {
           data: MediaQuery.of(context).copyWith(
             textScaler: TextScaler.linear(textScale),
           ),
-          child: child!,
+          child:
+              StackRouterScope(controller: router, stateHash: 0, child: child!),
         ),
-        home: StackRouterScope(
-          controller: router,
-          stateHash: 0,
-          child: Scaffold(
-            body: TickerMode(
-              enabled: active,
-              child: screen ??
-                  MusicHomePage(
-                    onSearch: () => searches++,
-                    onLibrary: () => libraryVisits++,
-                    chartProviders: chartProviders,
-                  ),
-            ),
+        home: Scaffold(
+          body: TickerMode(
+            enabled: active,
+            child: screen ??
+                MusicHomePage(
+                  onSearch: () => searches++,
+                  onLibrary: () => libraryVisits++,
+                  chartProviders: chartProviders,
+                ),
           ),
         ),
       ),
@@ -1659,7 +1656,8 @@ void main() {
     expect(find.byKey(const ValueKey('music-ranked-chart-20')), findsNothing);
   });
 
-  testWidgets('Chart tap tries a playable copy of the same release',
+  testWidgets(
+      'Chart tap tries playable copies with incomplete or conflicting release IDs',
       (tester) async {
     final spotify = _RankedChartFixture(MusicChartProvider.spotify, {
       'US'
@@ -1670,6 +1668,7 @@ void main() {
       MusicChartEntry(title: 'Ambiguous song', artist: 'Exact artist', rank: 7),
       MusicChartEntry(
           title: 'Conflicting release', artist: 'Exact artist', rank: 8),
+      MusicChartEntry(title: 'Namesake', artist: 'Exact artist', rank: 10),
     ]);
     catalog.chartRecordingMatches['Same title Exact artist'] = const [
       MusicTrack(
@@ -1765,32 +1764,41 @@ void main() {
           isArtTrack: true,
           isListed: true),
     ];
+    catalog.chartRecordingMatches['Namesake Exact artist'] = const [
+      MusicTrack(
+          videoId: 'namesake001',
+          title: 'Namesake',
+          artists: ['Unrelated artist'],
+          isArtTrack: true,
+          isListed: true),
+    ];
     final probes = <String>[];
     usePlayableMusicFixtures(db, verify: (song) async {
       probes.add(song.videoId);
-      return const {'righttrack1', 'topicgood01'}.contains(song.videoId);
+      return const {
+        'righttrack1',
+        'topicgood01',
+        'artistothr1',
+        'conflict002',
+        'namesake001',
+      }.contains(song.videoId);
     });
     await show(tester,
         chartProviders: MusicChartProviders(providers: [spotify]));
     await selectFilter(tester, 'charts');
     await chooseChartSource(tester, MusicChartProvider.spotify);
     expect(catalog.chartRecordingQueries, isEmpty);
-    for (final (rank, title) in [
-      (7, 'Ambiguous song'),
-      (8, 'Conflicting release')
+    for (final (rank, first, second) in [
+      (7, 'artisttrack', 'artistothr1'),
+      (8, 'conflict001', 'conflict002')
     ]) {
-      final unresolved = find.byKey(ValueKey('music-ranked-chart-$rank'));
-      await tester.ensureVisible(unresolved);
-      await tester.tap(unresolved);
-      await waitForMusicState(tester,
-          () => find.text('Search Music catalog').evaluate().isNotEmpty);
-      expect(router.pushed, isNull);
-      await tester.tap(find.text('Search Music catalog'));
+      final row = find.byKey(ValueKey('music-ranked-chart-$rank'));
+      await tester.ensureVisible(row);
+      await tester.tap(row);
       await waitForMusicState(tester, () => router.pushed != null);
-      final arguments = router.pushed!.args as MusicRouteArgs;
-      expect(arguments.initialQuery, '$title Exact artist');
-      expect(arguments.queue, isEmpty);
-      expect(probes, isEmpty);
+      expectSongQueue([second], 0);
+      expect(probes, [first, second]);
+      probes.clear();
       router.pushed = null;
     }
     final correct = find.byKey(const ValueKey('music-ranked-chart-4'));
@@ -1815,6 +1823,123 @@ void main() {
       'Topic search Exact artist',
       'Topic search Exact artist Topic'
     ]);
+
+    router.pushed = null;
+    final namesake = find.byKey(const ValueKey('music-ranked-chart-10'));
+    await tester.ensureVisible(namesake);
+    await tester.tap(namesake);
+    final search = find.text('Search Music catalog');
+    await waitForMusicState(tester, () => search.evaluate().isNotEmpty);
+    expect(router.pushed, isNull);
+    expect(probes, isNot(contains('namesake001')));
+    await tester.tap(search);
+    await waitForMusicState(tester, () => router.pushed != null);
+    final arguments = router.pushed!.args as MusicRouteArgs;
+    expect(arguments.initialQuery, 'Namesake Exact artist');
+    expect(arguments.queue, isEmpty);
+  });
+
+  testWidgets(
+      'Full Top Charts plays the closest public version after its exact upload fails',
+      (tester) async {
+    const title = 'Westbound';
+    const artist = 'High Desert';
+    const entry = MusicChartEntry(
+        title: title,
+        artist: artist,
+        album: 'Night train',
+        durationSeconds: 201,
+        rank: 9);
+    MusicTrack track(String id, String title, String credit,
+            {int duration = 201,
+            bool listed = true,
+            WatchVideoAccount? account}) =>
+        MusicTrack(
+            videoId: id,
+            title: title,
+            artists: [credit],
+            albumTitle: 'Night train',
+            durationSeconds: duration,
+            isArtTrack: true,
+            isListed: listed,
+            watchSource: account);
+    final otherAccount = WatchVideoAccount.fromServer(
+        const Server(url: 'https://other.example'));
+    final tracks = [
+      track('chartwrong1', title, 'Namesake artist'),
+      track('chartacct01', title, artist, account: otherAccount),
+      track('chartpriv01', title, artist, listed: false),
+      track('chartdead01', title, artist),
+      track('chartlive01', '$title (Live)', artist, duration: 232),
+      track('chartremst1', '$title (Remastered)', artist),
+    ];
+    catalog.chartRecordingMatches['$title $artist'] = tracks;
+    final probes = <String>[];
+    usePlayableMusicFixtures(db, verify: (video) async {
+      probes.add(video.videoId);
+      return video.videoId != 'chartdead01';
+    });
+    final spotify =
+        _RankedChartFixture(MusicChartProvider.spotify, {'US'}, [entry]);
+    await show(tester,
+        chartProviders: MusicChartProviders(providers: [spotify]));
+    await selectFilter(tester, 'charts');
+    await chooseChartSource(tester, MusicChartProvider.spotify);
+    final open = find.byKey(const ValueKey('music-home-open-chart'));
+    await tester.ensureVisible(open);
+    await tester.tap(open);
+    await tester.pumpAndSettle();
+    final row = find.byKey(const ValueKey('music-ranked-chart-9'));
+    await tester.ensureVisible(row);
+    await tester.tap(row);
+    await waitForMusicState(tester, () => router.pushed != null);
+    expectSongQueue(['chartremst1'], 0);
+    final arguments = router.pushed!.args as MusicRouteArgs;
+    final chosen = arguments.queue.single;
+    expect(chosen.musicMetadata?.title, '$title (Remastered)');
+    expect(chosen.musicMetadata?.artist, artist);
+    expect(arguments.cardOrigin?.surface, MusicCardSurface.chart);
+    expect(arguments.cardOrigin?.entryId, '9');
+    expect(probes, containsAllInOrder(['chartdead01', 'chartremst1']));
+    expect(probes, isNot(contains('chartwrong1')));
+    expect(probes, isNot(contains('chartacct01')));
+    expect(probes, isNot(contains('chartpriv01')));
+  });
+
+  testWidgets('A pending chart version cannot open after a profile change',
+      (tester) async {
+    const song = MusicTrack(
+        videoId: 'latechart01',
+        title: 'New tide (Acoustic)',
+        artists: ['Harbour'],
+        isArtTrack: true,
+        isListed: true);
+    const title = 'New tide';
+    const artist = 'Harbour';
+    final spotify = _RankedChartFixture(MusicChartProvider.spotify, {'US'},
+        [const MusicChartEntry(title: title, artist: artist, rank: 2)]);
+    catalog.chartRecordingMatches['$title $artist'] = [song];
+    final started = Completer<void>();
+    final proof = Completer<bool?>();
+    usePlayableMusicFixtures(db, verify: (video) async {
+      if (video.videoId != song.videoId) return true;
+      if (!started.isCompleted) started.complete();
+      return proof.future;
+    });
+    await show(tester,
+        chartProviders: MusicChartProviders(providers: [spotify]));
+    await selectFilter(tester, 'charts');
+    await chooseChartSource(tester, MusicChartProvider.spotify);
+    final row = find.byKey(const ValueKey('music-ranked-chart-2'));
+    await tester.ensureVisible(row);
+    await tester.tap(row);
+    await waitForMusicState(tester, () => started.isCompleted, settle: false);
+    await switchDiscoveryProfile(tester);
+    proof.complete(true);
+    await tester.pumpAndSettle();
+    expect(router.pushed, isNull);
+    expect(player.plays, isEmpty);
+    expect(find.text('Search Music catalog'), findsNothing);
   });
 
   testWidgets('Chart prefers proven native playback ahead of earlier copies',

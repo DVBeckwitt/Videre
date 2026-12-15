@@ -37,7 +37,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:just_audio/just_audio.dart'
-    show PlayerException, ProcessingState;
+    show AndroidMediaFailure, PlayerException, ProcessingState;
 import 'package:just_audio_platform_interface/just_audio_platform_interface.dart';
 
 import '../test_app_cubit.dart';
@@ -244,6 +244,7 @@ void main() {
   String? heldTrack;
   Map<String, int>? initialOpeningProgress;
   String? failingTrack;
+  String? decoderRejectedTrack;
   late Set<String> retryableTracks;
   late Set<String> blockedTracks;
 
@@ -258,6 +259,7 @@ void main() {
     heldTrack = null;
     initialOpeningProgress = null;
     failingTrack = null;
+    decoderRejectedTrack = null;
     retryableTracks = {};
     blockedTracks = {};
     messenger.setMockMethodCallHandler(mainChannel, (call) async {
@@ -281,6 +283,12 @@ void main() {
                 microseconds: method.arguments['initialPosition'] as int? ?? 0);
             decoder.loadPositions.add(start);
             if (id == heldTrack) await loadGate?.future;
+            if (id == decoderRejectedTrack) {
+              throw PlatformException(
+                  code: '4001',
+                  message: 'Decoder init failed',
+                  details: {'androidMediaFailure': 'decoder', 'index': 0});
+            }
             if (retryableTracks.contains(id) || blockedTracks.contains(id)) {
               throw PlatformException(
                   code: '2002',
@@ -871,6 +879,24 @@ void main() {
     expect(reserved.loads, [next.videoId]);
     expect(reserved.playedTracks, [next.videoId]);
     expect(audio.audioPlayer!.position, greaterThanOrEqualTo(at));
+  });
+
+  test('a failed remote decoder returns its source for manual Music recovery',
+      () async {
+    decoderRejectedTrack = next.videoId;
+    final original = loaded('current').single;
+    await expectLater(
+        audio.prepareMusicSelection(next, Duration.zero, () => true),
+        throwsA(isA<ManualMusicSourceFailure>()
+            .having((failure) => failure.failedRemoteSource?.route.server.url,
+                'attempted remote source', _server.url)
+            .having(
+                (failure) =>
+                    (failure.cause as PlayerException).androidMediaFailure,
+                'native classification',
+                AndroidMediaFailure.decoder)));
+    expect(loaded(next.videoId).single.playedTracks, isEmpty);
+    expectOriginalPlaying(original);
   });
 
   test(

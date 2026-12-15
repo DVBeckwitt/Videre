@@ -1,11 +1,46 @@
 part of 'invidious_music_catalog_service.dart';
 
+/// Keep the default Music audio track on the selected instance, including
+/// compatible muxed renditions when the provider omits audio-only streams.
+Video? prepareAlternateMusicRenditions(Video detail, Server server,
+    {void Function()? onBlocked}) {
+  final normalized = <String, String?>{};
+  final streams = collectAudioStreamSources(
+      detail,
+      (raw) => normalized.putIfAbsent(raw, () {
+            final url = alternateMusicAudioUrl(raw, server);
+            if (url == null) onBlocked?.call();
+            return url;
+          }),
+      music: true);
+  if (streams.adaptive.isEmpty && streams.combined.isEmpty) return null;
+  final copied = <String>{};
+  return detail.copyWith(
+    adaptiveFormats: [
+      for (final entry in streams.adaptive.entries)
+        AdaptiveFormat.fromJson({...entry.value.toJson(), 'url': entry.key}),
+    ],
+    formatStreams: streams.combined.isEmpty
+        ? null
+        : [
+            for (final stream in detail.formatStreams ?? const <FormatStream>[])
+              if (normalized[stream.url] case final url?
+                  when !stream.isLegacyHd720 &&
+                      streams.combined.contains(url) &&
+                      copied.add(url))
+                FormatStream.fromJson({...stream.toJson(), 'url': url}),
+          ],
+    hlsUrl: null,
+    dashUrl: null,
+  );
+}
+
 extension on InvidiousMusicCatalogService {
   Future<MusicAlternateUploadResult> _prepareAlternate(
     Video original,
     Server? expectedServer,
     bool Function() isCurrent, {
-    bool allowMissingDuration = false,
+    bool manualSearch = false,
   }) async {
     const exhausted = MusicAlternateUploadResult(
       MusicAlternateUploadStatus.exhausted,
@@ -14,10 +49,14 @@ extension on InvidiousMusicCatalogService {
       MusicAlternateUploadStatus.cancelled,
     );
     if (!isCurrent()) return cancelled;
+    final includeVersions = !manualSearch &&
+        original.canRoutePublicly &&
+        !MusicStartupBudget.speculative;
     final recording = MusicVideoRecording.fromSong(original,
-        allowMissingDuration: allowMissingDuration);
+        allowMissingDuration: manualSearch || includeVersions);
     if (recording == null ||
         !InvidiousMusicCatalogService._videoId.hasMatch(original.videoId) ||
+        (!manualSearch && original.hasRestrictedWatchVisibility) ||
         original.downloadPlaybackOnly ||
         original.explicitMusicDownload != null ||
         CachedMusicPlayback.of(original) != null ||
@@ -139,19 +178,6 @@ extension on InvidiousMusicCatalogService {
           }
         }
 
-        // Rank at most one search page. Inspect details sequentially so a
-        // refusal or cooldown can stop the very next candidate lookup.
-        Future<void> checkSearch() => checkWith(isCurrent);
-        await checkSearch();
-        final results = await withCooldown(() => MusicPlaybackTrace.withRole(
-            MusicRequestRole.alternate,
-            () => api.searchMusic(
-                  '${recording.artist} ${recording.title}',
-                  SearchType.video,
-                  server,
-                  checkSearch,
-                )));
-        await checkSearch();
         // Restoring the saved original has its own scoped metadata/decoder
         // attempt. The replacement page must never schedule it a second time.
         final savedOriginal = original.musicMetadata?.versionOrigin?.originalId;
@@ -164,25 +190,77 @@ extension on InvidiousMusicCatalogService {
                     ? video.copyWith(isListed: true)
                     : video,
                 route);
-        final eligible = results.videos.take(12).where((row) =>
-            row.videoId != original.videoId &&
-            row.videoId != savedOriginal &&
-            InvidiousMusicCatalogService._videoId.hasMatch(row.videoId) &&
-            musicVideoAllowed(row) &&
-            preference(row) != MusicPlayabilityPreference.rejected);
-        final ranked = {
+        MusicRecoveryMatch match(Video row, {required bool fullMetadata}) {
+          if (includeVersions) {
+            return recording.matchRecovery(row, fullMetadata: fullMetadata);
+          }
+          return switch (
+              recording.matchAudio(row, fullMetadata: fullMetadata)) {
+            AudioUploadMatch.preferred => MusicRecoveryMatch.preferred,
+            AudioUploadMatch.possible => MusicRecoveryMatch.uncertain,
+            AudioUploadMatch.rejected => MusicRecoveryMatch.rejected,
+          };
+        }
+
+        final ranked = <({String id, MusicRecoveryMatch estimate})>[];
+        final seen = <String>{};
+        Future<void> search(String query, bool Function() current,
+            {bool coversOnly = false}) async {
+          Future<void> check() => checkWith(current);
+          await check();
+          final results = await withCooldown(() => MusicPlaybackTrace.withRole(
+              MusicRequestRole.alternate,
+              () => api.searchMusic(query, SearchType.video, server, check)));
+          await check();
+          final eligible = results.videos.take(12).where((row) =>
+              row.videoId != original.videoId &&
+              row.videoId != savedOriginal &&
+              InvidiousMusicCatalogService._videoId.hasMatch(row.videoId) &&
+              musicVideoAllowed(row) &&
+              (!includeVersions ||
+                  row.hasPublicWatchOrigin(fromPublicListing: true)) &&
+              preference(row) != MusicPlayabilityPreference.rejected);
+          final counts = <MusicRecoveryMatch, int>{};
           for (final row in recording.rankAudioSearchRows(eligible,
-              preferredPlayback: (row) => preference(row).index))
-            row.videoId,
-        }.take(3).toList(growable: false);
+              includeRecoveryVersions: includeVersions,
+              preferredPlayback: (row) => preference(row).index)) {
+            if (seen.contains(row.videoId)) continue;
+            final estimate = match(row, fullMetadata: false);
+            if (coversOnly && estimate != MusicRecoveryMatch.creditedCover) {
+              continue;
+            }
+            seen.add(row.videoId);
+            // Reserve room for versions and covers even when several copies of
+            // the requested release turn out to have no usable audio.
+            final group = switch (estimate) {
+              MusicRecoveryMatch.creditedCover ||
+              MusicRecoveryMatch.artistVersion =>
+                estimate,
+              _ => MusicRecoveryMatch.exact,
+            };
+            final count = counts[group] ?? 0;
+            if (count >= 3) continue;
+            counts[group] = count + 1;
+            ranked.add((id: row.videoId, estimate: estimate));
+          }
+        }
+
+        await search('${recording.artist} ${recording.title}', isCurrent);
+        var maySearchCovers = includeVersions;
         final choices = <Video>[];
+        final prepared = <({Video video, MusicRecoveryMatch match})>[];
         var blocked = false;
         var index = 0;
         Future<MusicAlternateUploadResult> inspect(
             bool Function() current) async {
           Future<void> check() => checkWith(current);
+          await check();
           while (index < ranked.length) {
-            final id = ranked[index++];
+            if (prepared.isNotEmpty &&
+                prepared.first.match.index >= ranked[index].estimate.index) {
+              break;
+            }
+            final id = ranked[index++].id;
             await check();
             final Video detail;
             try {
@@ -201,24 +279,24 @@ extension on InvidiousMusicCatalogService {
               continue;
             }
             await check();
-            if (detail.videoId != id || !musicVideoAllowed(detail)) continue;
-            final match = recording.matchAudio(detail, fullMetadata: true);
-            if (match == AudioUploadMatch.rejected) continue;
-            final streams = collectAudioStreamSources(detail, (candidate) {
-              final url = alternateMusicAudioUrl(candidate, server);
-              if (url == null) blocked = true;
-              return url;
-            }, music: true, includeCombined: false);
-            if (streams.adaptive.isEmpty) continue;
-            final upload = detail.copyWith(
-              adaptiveFormats: [
-                for (final entry in streams.adaptive.entries)
-                  AdaptiveFormat.fromJson(
-                      {...entry.value.toJson(), 'url': entry.key}),
-              ],
-              formatStreams: null,
-              hlsUrl: null,
-              dashUrl: null,
+            if (detail.videoId != id ||
+                !musicVideoAllowed(detail) ||
+                (includeVersions &&
+                    !detail.hasPublicWatchOrigin(fromPublicListing: true))) {
+              continue;
+            }
+            final verified = match(detail, fullMetadata: true);
+            if (verified == MusicRecoveryMatch.rejected ||
+                (!maySearchCovers &&
+                    includeVersions &&
+                    verified != MusicRecoveryMatch.creditedCover)) {
+              continue;
+            }
+            final playable = prepareAlternateMusicRenditions(detail, server,
+                onBlocked: () => blocked = true);
+            if (playable == null) continue;
+            final upload = playable.copyWith(
+              isListed: includeVersions ? true : detail.isListed,
               playbackConnection: route,
               backendPlayback: original.backendPlayback,
               playbackSourceId: MusicUploadCandidate(index),
@@ -226,22 +304,43 @@ extension on InvidiousMusicCatalogService {
             if (preference(upload) == MusicPlayabilityPreference.rejected) {
               continue;
             }
-            if (match == AudioUploadMatch.preferred) {
-              return MusicAlternateUploadResult(
-                MusicAlternateUploadStatus.ready,
-                automatic: upload,
-                remainingCandidates: index == ranked.length && choices.isEmpty
-                    ? null
-                    : MusicAlternateUploadCursor((active) {
-                        Future<MusicAlternateUploadResult> resume() =>
-                            guarded(active, () => inspect(active));
-                        return budget == null ? resume() : budget.run(resume);
-                      }),
-              );
+            if (verified == MusicRecoveryMatch.uncertain) {
+              choices.add(upload);
+            } else {
+              final better = prepared
+                  .indexWhere((item) => item.match.index < verified.index);
+              prepared.insert(better < 0 ? prepared.length : better,
+                  (video: upload, match: verified));
             }
-            choices.add(upload);
           }
           await check();
+          if (prepared.isNotEmpty) {
+            final best = prepared.removeAt(0);
+            return MusicAlternateUploadResult(
+              MusicAlternateUploadStatus.ready,
+              automatic: best.video,
+              sameRecording: best.match == MusicRecoveryMatch.preferred,
+              remainingCandidates: index == ranked.length &&
+                      prepared.isEmpty &&
+                      choices.isEmpty &&
+                      (!maySearchCovers || blocked)
+                  ? null
+                  : MusicAlternateUploadCursor((active) {
+                      Future<MusicAlternateUploadResult> resume() =>
+                          guarded(active, () => inspect(active));
+                      return budget == null ? resume() : budget.run(resume);
+                    }),
+            );
+          }
+          if (maySearchCovers && !blocked) {
+            // On a selected public song, try one targeted query only after
+            // the original page has yielded no further playable rendition.
+            maySearchCovers = false;
+            await search(
+                '${recording.artist} ${recording.workTitle} cover', current,
+                coversOnly: true);
+            return inspect(current);
+          }
           if (choices.isNotEmpty) {
             return MusicAlternateUploadResult(
               MusicAlternateUploadStatus.choose,

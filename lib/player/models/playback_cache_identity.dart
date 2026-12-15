@@ -142,22 +142,24 @@ Map<String, Object?>? playbackCacheIdentity({
             audioTrack: format.audioTrack?.id,
             companion: companion));
   }
-  if (!alternateMusicUpload) {
-    for (final format in video.formatStreams ?? const []) {
-      final url = admit(format.url);
-      if (url == null) continue;
-      final query = _query(url) ?? const <String, List<String>>{};
-      add(
-          url,
-          _representationKey(
-              url: url,
-              itag: format.itag,
-              clen: _single(query, 'clen'),
-              lmt: _single(query, 'lmt'),
-              type: format.type,
-              audioTrack: format.audioTrack?.id,
-              companion: companion));
+  for (final format in video.formatStreams ?? const []) {
+    final url = admit(format.url);
+    if (url == null ||
+        alternateMusicUpload &&
+            (url != admittedSource || format.isLegacyHd720)) {
+      continue;
     }
+    final query = _query(url) ?? const <String, List<String>>{};
+    add(
+        url,
+        _representationKey(
+            url: url,
+            itag: format.itag,
+            clen: _single(query, 'clen'),
+            lmt: _single(query, 'lmt'),
+            type: format.type,
+            audioTrack: format.audioTrack?.id,
+            companion: companion));
   }
   if (alternateMusicUpload && !resources.containsKey(admittedSource)) {
     return null;

@@ -167,9 +167,14 @@ When your listening history suggests a **Daily mix**, Home looks up related
 songs. A mix appears once it has at least four eligible tracks. Tap its cover
 to see the track list, play an individual song, or choose **Play all**.
 
-Open **Top charts** from Music Home or choose **Charts** in Discover. Select
-the chart source and an available market. Each profile remembers the source
-and the market and genre choices for each source.
+Open **Top charts** from Music Home or choose **Charts** in Discover. Tap a
+service’s logo to change the chart source, or hold it to see the service name.
+Each profile remembers the source and the market and genre choices for each
+source. The four logos come from the services’ app listings.
+[YouTube Music](https://apps.apple.com/us/app/youtube-music/id1017492454) ·
+[Spotify](https://apps.apple.com/us/app/spotify-music-and-podcasts/id324684580) ·
+[Apple Music](https://apps.apple.com/us/app/apple-music/id1108187390) ·
+[Amazon Music](https://apps.apple.com/us/app/amazon-music-songs-podcasts/id510855668)
 
 - **YouTube Music** offers public Top 100 Songs and Music Videos playlists for
   Worldwide and supported countries. The picker puts your browsing country
@@ -188,13 +193,12 @@ in the overall chart. Videre can use Apple Music's genre tags for matching
 songs in supported markets when the chart source supplies none.
 
 When you select a song from Spotify, Apple Music, or Amazon Music, Videre looks
-for a matching playable recording through your Music instance. If several
-uploads match the same release, it favors a copy that recently played through
-the same Music instance and account at your current streaming quality. It can
-also use a verified audio opening or check up to four copies. If the release is
-ambiguous or Videre cannot verify a playable match, choose **Search Music
-catalog** to review results for that title and artist yourself. The chart entry
-keeps its rank. In the full chart, use **View chart source** when available to
+for the closest playable recording through your Music instance. It considers
+the title, credited artist, edition, album and duration when available. The
+requested recording has priority. If several releases fit, Videre checks the
+closest candidates for usable audio. When none can play, **Search Music
+catalog** opens the results for that title and artist. The chart entry keeps
+its rank. In the full chart, use **View chart source** when available to
 view or copy the source address.
 
 Under **Explore by saved artist**, choosing an artist switches to songs already
@@ -504,8 +508,11 @@ playback may need the network to continue.
 
 Under **Settings → YT Music → Queue & controls → When a song can’t play**,
 the default is **Find and play another version**. Videre looks for a matching
-recording and plays it when the match is confident. If it can’t find one, the
-queue moves on. Choose **Skip to the next song** to skip without searching.
+upload of the requested recording first. If the recording is unavailable,
+it can try another performance by the same artist, followed by a cover
+identified with the original song and artist. A failed opening lets the
+player try the next match. If it runs out of playable matches, the queue moves
+on. Choose **Skip to the next song** to skip without searching.
 Profiles that had **Skip unavailable songs during autoplay** enabled start
 with **Skip to the next song** selected.
 Return to a skipped song and choose **Find another version** to search for
@@ -537,6 +544,11 @@ or skip a song.
 On Android 13 and later, the expanded media controls can also like or unlike
 the current song and start related radio for an eligible online song. If the
 card runs out of action slots, pause playback to see **Save to playlist**.
+
+On **Now Playing**, choose **Other versions** to look for another performance
+of an online song. The list identifies each performer and shows matches as
+their audio becomes available. Select a version to play it in the current
+queue position.
 
 In **Now Playing**, tap the heart to like or unlike the song. **Passage
 bookmarks** opens the timestamp list for a track that supports seeking. Tap

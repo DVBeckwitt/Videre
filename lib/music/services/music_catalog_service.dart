@@ -11,6 +11,7 @@ import 'package:clipious/music/models/music_library_entry.dart';
 import 'package:clipious/music/models/music_playlist.dart';
 import 'package:clipious/music/models/music_track.dart';
 import 'package:clipious/music/services/invidious_music_catalog_service.dart';
+import 'package:clipious/music/services/cached_music.dart';
 import 'package:clipious/music/services/music_video_match.dart';
 import 'package:clipious/network/gateway_session_bridge.dart';
 import 'package:clipious/network/nerdvpn_access.dart';
@@ -26,6 +27,19 @@ MusicCatalogService musicCatalogService = InvidiousMusicCatalogService();
 
 const musicGenreCollectionLimit = 50;
 const musicPlaylistOverlapCandidateLimit = 6;
+
+final _versionRecordingId = RegExp(r'^[A-Za-z0-9_-]{11}$');
+
+bool canFindMusicVersions(Video original) =>
+    !original.downloadPlaybackOnly &&
+    original.explicitMusicDownload == null &&
+    CachedMusicPlayback.of(original) == null &&
+    _versionRecordingId.hasMatch(original.videoId) &&
+    (original.canRoutePublicly ||
+        original.watchSource != null ||
+        original.playbackConnection != null ||
+        original.backendPlayback != null) &&
+    MusicVideoRecording.fromSong(original, allowMissingDuration: true) != null;
 
 final _publicMusicPlaylistId = RegExp(r'^PL[A-Za-z0-9_-]{1,126}$');
 
@@ -231,6 +245,15 @@ abstract class MusicCatalogService {
   Future<List<MusicTrack>> getTrendingSongs() async =>
       throw const MusicCatalogUnsupported();
 
+  /// A chart tap can try several releases. Rank a large search page before
+  /// spending its detail budget, while playlist imports retain ambiguity review.
+  Future<List<MusicTrack>> searchRankedChartCandidates(
+          String query, bool Function() isCurrent,
+          {required bool Function(MusicTrack) isPlausible,
+          required Comparator<MusicTrack> compare}) =>
+      searchChartRecordingCandidates(query, isCurrent,
+          isPlausible: isPlausible);
+
   /// Bounded discovery verified against full Invidious video metadata. An
   /// artist seed narrows the search and excludes the profile's saved songs.
   /// Already displayed [excludeVideoIds] do not consume verification slots.
@@ -340,6 +363,13 @@ abstract class MusicCatalogService {
   Future<Video?> findMusicVideo(Video song,
           {required bool Function() isCurrent}) async =>
       null;
+
+  /// Playable versions of the selected song for explicit user choice.
+  /// Each snapshot keeps search order and may arrive before earlier rows.
+  Future<List<Video>> findMusicVersions(Video original,
+          {required bool Function() isCurrent,
+          void Function(List<Video>)? onPartialResults}) async =>
+      throw const MusicCatalogUnsupported();
 
   /// Prepares an alternate transport for this occurrence. This does not open
   /// a decoder, advance the queue, or modify the stored recording.

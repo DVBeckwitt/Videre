@@ -47,7 +47,7 @@ import 'package:logging/logging.dart';
 import 'package:simple_pip_mode/simple_pip.dart';
 import 'package:uuid/uuid.dart';
 import 'package:just_audio/just_audio.dart'
-    show AndroidMediaFailure, PlayerException, ProgressiveAudioSource;
+    show PlayerException, ProgressiveAudioSource;
 import 'package:videre_proxy/videre_proxy.dart'
     show MusicOpeningState, PlaybackCache;
 
@@ -1111,8 +1111,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
         error.retryAfter == null) {
       if (error.uploadUnavailable || error.renditionUnplayable) {
         outcome = MusicPlayabilityOutcome.unavailable;
-      } else if (error.androidMediaFailure == AndroidMediaFailure.decoder ||
-          isUnexpectedProgressiveMusicResponse(error)) {
+      } else if (isTemporaryMusicMediaFailure(error)) {
         // Media3 decoder init/query, decode and format failures can invalidate
         // a previous result on this device. They can succeed on a later retry.
         outcome = MusicPlayabilityOutcome.decoderFailure;
@@ -1234,6 +1233,11 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
 
   Future<void> playAlternateMusicUpload(Video choice) =>
       _playAlternateMusicUpload(choice);
+
+  /// Select a performance from the current song's versions picker.
+  Future<bool> playMusicPerformance(Video original, Video performance,
+          {required String occurrenceId}) =>
+      _playMusicPerformance(original, performance, occurrenceId);
 
   Future<bool> recoverMusicUpload(Video source, Object error,
           {required bool Function() isCurrent, Duration? position}) =>
@@ -1358,7 +1362,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
       return;
     }
     source.remainingCandidates?.discard();
-    if (!source.allowSavingMatch) return;
+    if (!source.allowSavingMatch || !source.sameRecording) return;
     final match = MusicRecordingReplacement(
         source.original ?? video, source.upload,
         userSelected: source.userSelected);
@@ -6712,7 +6716,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
     }
     final current = state.currentlyPlaying ?? state.offlineCurrentlyPlaying;
     final metadata = switch (current) {
-      Video() => current.musicMetadata,
+      Video() => current.soundingMusicVersion.musicMetadata,
       DownloadedVideo() => current.musicMetadata,
       _ => null,
     };
@@ -8336,6 +8340,9 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
         }
         if (entry is Video && entry.playbackSourceId is MusicAlternateUpload) {
           savedSponsors = const [];
+          if (!(entry.playbackSourceId as MusicAlternateUpload).sameRecording) {
+            startAt = Duration.zero;
+          }
         }
         final skip = openingSkip(entry);
         final position =
@@ -8410,10 +8417,14 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
           reportAudioFailure(failure);
           if (tap?.backupAttempt != null || tap?.instanceChoice != null) break;
           final cause = failure.cause;
+          if (isTemporaryMusicMediaFailure(cause) &&
+              failure.failedRemoteSource == null) {
+            break;
+          }
           final refreshPrepared = settings.state.musicAutoReconnect &&
               shouldRefreshPreparedMusic(failed, cause);
           if (failed.playbackSourceId is MusicAlternateUpload) {
-            if (isUnexpectedProgressiveMusicResponse(cause)) {
+            if (isTemporaryMusicMediaFailure(cause)) {
               recordTerminalAudio();
               terminalAudio = null;
             }
@@ -8501,7 +8512,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
                   isMissingMusicPlaybackSource(cause)
               ? primaryWithoutRendition ?? failed
               : failed;
-          if (isUnexpectedProgressiveMusicResponse(cause)) {
+          if (isTemporaryMusicMediaFailure(cause)) {
             recordTerminalAudio();
             terminalAudio = null;
           }
@@ -9855,6 +9866,12 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
         }
         if (retainOnFailure && v.playbackSourceId is! MusicAlternateUpload) {
           startAt = state.position;
+        }
+        if (v.playbackSourceId case MusicAlternateUpload(sameRecording: false)
+            when preparedMusic == null &&
+                (state.currentlyPlaying == null ||
+                    musicTimelineId(state.currentlyPlaying!) != timelineId)) {
+          startAt = Duration.zero;
         }
         mediaCommand = MediaCommand(MediaCommandType.switchVideo,
             value: SwitchVideoValue(video: currentlyPlaying, startAt: startAt));
@@ -14974,17 +14991,18 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
         }
       }
       final seconds = source.lengthSeconds ?? e.lengthSeconds;
+      final display = source.soundingMusicVersion.musicMetadata ?? music;
       return MediaItem(
           id: device || e.explicitMusicDownload != null
               ? playbackQueueId(e)
               : e.videoId,
-          title: music?.title ?? e.title ?? '',
-          artist: music?.artist ?? e.author,
+          title: display?.title ?? e.title ?? '',
+          artist: display?.artist ?? e.author,
           duration: _decoderDurationFor(e) ??
               (seconds != null && seconds > 0
                   ? Duration(seconds: seconds)
                   : null),
-          album: music?.album ?? '',
+          album: display?.album ?? '',
           artUri: artwork,
           artHeaders: artworkHeaders);
     } else if (state.offlineVideos.isNotEmpty) {
