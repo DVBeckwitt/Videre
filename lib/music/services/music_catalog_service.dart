@@ -295,12 +295,15 @@ abstract class MusicCatalogService {
           void Function(InvidiousServiceError)? onInstanceFailure}) async =>
       throw const MusicCatalogUnsupported();
 
-  /// Loads up to 50 verified songs when the user opens a genre. [filterBatch]
-  /// can check playback and visibility before songs count toward the total.
-  /// [onPartialResults] receives immutable snapshots of the accepted songs.
+  /// Loads verified songs until the opened genre has 50 slots. [filterBatch]
+  /// can require playback proof before a candidate is retained. [countSlots]
+  /// can apply visibility and count equivalent recordings as a single slot.
+  /// Results include all retained copies in catalog order, including copies
+  /// sharing a slot. [onPartialResults] receives immutable snapshots.
   Future<List<MusicTrack>> getGenreCollection(String genre,
           {required bool Function() isCurrent,
           Future<List<MusicTrack>> Function(List<MusicTrack>)? filterBatch,
+          int Function(Iterable<MusicTrack>)? countSlots,
           void Function(List<MusicTrack>)? onPartialResults}) async =>
       throw const MusicCatalogUnsupported();
 

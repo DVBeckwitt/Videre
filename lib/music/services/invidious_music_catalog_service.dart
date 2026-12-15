@@ -1106,6 +1106,7 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
   Future<List<MusicTrack>> getGenreCollection(String genre,
       {required bool Function() isCurrent,
       Future<List<MusicTrack>> Function(List<MusicTrack>)? filterBatch,
+      int Function(Iterable<MusicTrack>)? countSlots,
       void Function(List<MusicTrack>)? onPartialResults}) async {
     if (!musicExploreGenres.contains(genre)) return const [];
     _requireCurrentDiscovery(isCurrent);
@@ -1115,6 +1116,7 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
       final seen = <String>{};
       final pageSignatures = <String>{};
       final query = musicExploreGenreQuery(genre);
+      var accepted = 0;
       // Bound the work if a backend keeps returning unrelated pages for a genre.
       const maximumPages = 20;
       for (var number = 1; number <= maximumPages; number++) {
@@ -1136,7 +1138,6 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
         var next = 0;
         var inFlight = 0;
         var detailFailures = 0;
-        var accepted = songs.length;
         (Object, StackTrace)? failure;
         bool current() => failure == null && isCurrent();
         Future<void> checkWorker() => _checkDiscovery(checkSession, current);
@@ -1173,9 +1174,10 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
               await checkWorker();
               if (admitted.isEmpty) continue;
               ready[index] = admitted.single;
-              accepted++;
-              onPartialResults?.call(
-                  List<MusicTrack>.unmodifiable([...songs, ...ready.nonNulls]));
+              final snapshot =
+                  List<MusicTrack>.unmodifiable([...songs, ...ready.nonNulls]);
+              accepted = countSlots?.call(snapshot) ?? snapshot.length;
+              onPartialResults?.call(snapshot);
             } catch (error, stack) {
               final (cause, trace) = failure ??= (error, stack);
               Error.throwWithStackTrace(cause, trace);
@@ -1193,7 +1195,7 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
         ], eagerError: true);
         await check();
         songs.addAll(ready.nonNulls);
-        if (songs.length >= musicGenreCollectionLimit) break;
+        if (accepted >= musicGenreCollectionLimit) break;
       }
       return songs;
     });

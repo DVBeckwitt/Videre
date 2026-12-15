@@ -5,6 +5,8 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 
 import '../../../app/states/app.dart';
 import '../../../l10n/generated/app_localizations.dart';
+import '../../../network/http_request_cancellation.dart';
+import '../../../player/models/music_startup_priority.dart';
 import '../../../settings/models/errors/invidious_service_error.dart';
 import '../../models/music_track.dart';
 import '../../services/music_catalog_service.dart';
@@ -103,38 +105,46 @@ class _MusicGenreCollectionState extends State<MusicGenreCollection>
       TickerMode.of(context) &&
       ModalRoute.isCurrentOf(context) != false;
 
+  List<MusicTrack> _eligible(Iterable<MusicTrack> tracks) =>
+      widget.eligible(tracks).take(musicGenreCollectionLimit).toList();
+
   Future<void> _fetch(int request) async {
     bool current() => request == _request && _visible;
     if (!current()) return;
     // Keep verified previews and earlier partial results usable on a retry.
-    final previous = _tracks;
-    final admitted = <MusicTrack>[];
+    final previous = _eligible(_tracks);
     void publish(List<MusicTrack> found) {
       if (!current()) return;
       final ids = <String>{};
-      final tracks = widget.eligible([
+      final candidates = [
         for (final song in found.followedBy(previous))
           if (ids.add(song.videoId)) song,
-      ]);
-      setState(() => _tracks = tracks.take(musicGenreCollectionLimit).toList());
+      ];
+      setState(() => _tracks = candidates);
     }
 
     try {
-      final tracks = await musicCatalogService.getGenreCollection(widget.genre,
-          isCurrent: current, filterBatch: (batch) async {
-        final playable = await widget.playability.filter(batch,
-            toVideo: (song) => song.toVideo(), isCurrent: current);
-        if (!current()) return const [];
-        // Equivalent uploads occupy the first slot for their recording.
-        // Only new slots count toward the requested collection size.
-        final earlier = widget.eligible(admitted);
-        final fresh = widget
-            .eligible([...earlier, ...playable])
-            .skip(earlier.length)
-            .toList();
-        admitted.addAll(fresh);
-        return fresh;
-      }, onPartialResults: publish);
+      final tracks = await musicCatalogService.getGenreCollection(
+        widget.genre,
+        isCurrent: current,
+        filterBatch: (batch) => MusicStartupPriority.runBackground(
+          checkCurrent: () async {
+            if (!current()) throw const HttpRequestCancelled();
+          },
+          read: () async {
+            final cancellation = HttpRequestCancellation.current;
+            final playable = await widget.playability.filter(batch,
+                toVideo: (song) => song.toVideo(),
+                isCurrent: () =>
+                    current() && cancellation?.isCancelled != true);
+            // A preempted filter can return an empty result on cancellation.
+            cancellation?.throwIfCancelled();
+            return playable;
+          },
+        ),
+        countSlots: (candidates) => widget.eligible(candidates).length,
+        onPartialResults: publish,
+      );
       if (!current()) return;
       publish(tracks);
       setState(() => _load = _GenreLoad.finished);
@@ -181,7 +191,7 @@ class _MusicGenreCollectionState extends State<MusicGenreCollection>
       title: widget.title,
       collectionId: widget.collectionId,
       tracks: _tracks,
-      eligible: widget.eligible,
+      eligible: _eligible,
       isCurrent: widget.isCurrent,
       changes: widget.changes,
       snooze: widget.snooze,

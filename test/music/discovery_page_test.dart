@@ -43,9 +43,11 @@ import 'package:clipious/music/views/components/music_song_selection_bar.dart';
 import 'package:clipious/music/views/components/music_top_chart.dart';
 import 'package:clipious/music/views/screens/music_discovery.dart';
 import 'package:clipious/music/views/screens/music.dart';
+import 'package:clipious/network/http_request_cancellation.dart';
 import 'package:clipious/network/network_proxy.dart';
 import 'package:clipious/network/socks_proxy.dart';
 import 'package:clipious/player/models/backend_playback.dart';
+import 'package:clipious/player/models/music_startup_priority.dart';
 import 'package:clipious/player/states/player.dart';
 import 'package:clipious/player/models/playback_session.dart';
 import 'package:clipious/podcasts/models/podcast.dart';
@@ -282,6 +284,7 @@ class _Catalog extends MusicCatalogService {
   Future<List<MusicTrack>> getGenreCollection(String genre,
       {required bool Function() isCurrent,
       Future<List<MusicTrack>> Function(List<MusicTrack>)? filterBatch,
+      int Function(Iterable<MusicTrack>)? countSlots,
       void Function(List<MusicTrack>)? onPartialResults}) async {
     openedGenres.add(genre);
     collectionGuards.add(isCurrent);
@@ -294,6 +297,8 @@ class _Catalog extends MusicCatalogService {
       result.addAll(filterBatch == null ? batch : await filterBatch(batch));
       if (!isCurrent()) break;
       onPartialResults?.call(List.unmodifiable(result));
+      if ((countSlots?.call(result) ?? result.length) >=
+          musicGenreCollectionLimit) break;
       if (i == 0) await finishGenreCollection?.future;
     }
     return result;
@@ -5837,17 +5842,40 @@ void main() {
     expect(catalog.searchCalls, 0);
   });
 
-  testWidgets('opening a genre without a preview loads 50 playable songs',
+  testWidgets('a genre replaces an earlier copy and fills 50 playable slots',
       (tester) async {
     final gate = catalog.finishGenreCollection = Completer<void>();
-    final tracks = catalog.genreCollection = [
-      for (var i = 0; i < 50; i++)
+    const channel = 'UC0123456789012345678901';
+    MusicTrack recording(String id) => MusicTrack(
+        videoId: id,
+        title: 'Rock original recording',
+        artistCredits: const [MusicArtistCredit(name: 'Artist', id: channel)],
+        uploaderChannelId: channel,
+        durationSeconds: 180,
+        isListed: true);
+    final opening = recording('rockopening');
+    final played = recording('rockplayed1');
+    final others = [
+      for (var i = 1; i < 50; i++)
         MusicTrack(
             videoId: 'rock${i.toString().padLeft(7, '0')}',
             title: 'Rock recording $i',
             artists: ['Artist $i'],
             isListed: true)
     ];
+    catalog.genreCollection = [
+      opening,
+      ...others.take(7),
+      played,
+      ...others.skip(7)
+    ];
+    await tester.runAsync(() async {
+      await db.useServer(app.state.server!);
+      final primary = await db.getCurrentlySelectedServer();
+      MusicRecommendationPlayability.forProfile(db, db.profileId)
+          .recordPlayback(played.toVideo(), BackendPlayback(primary),
+              MusicPlayabilityOutcome.played);
+    });
     await show(tester);
     await selectFilter(tester, 'genres');
     expect(catalog.genres, _genres);
@@ -5859,17 +5887,120 @@ void main() {
     await waitForMusicState(
         tester, () => find.text('8 songs').evaluate().isNotEmpty);
     expect(catalog.openedGenres, ['rock']);
-    expect(find.text(tracks.first.title), findsOneWidget);
+    expect(find.text(opening.title), findsOneWidget);
+    final play = find.byKey(const ValueKey('music-collection-play'));
+    await tester.tap(play);
+    expect(player.plays.single.ids,
+        [opening.videoId, ...others.take(7).map((song) => song.videoId)]);
     expect(gate.isCompleted, isFalse);
     gate.complete();
     await waitForMusicState(
         tester, () => find.text('50 songs').evaluate().isNotEmpty);
-    await tester.tap(find.byKey(const ValueKey('music-collection-play')));
-    expect(player.plays.single.ids, tracks.map((song) => song.videoId));
+    await tester.tap(play);
+    expect(player.plays.last.ids,
+        [played.videoId, ...others.map((song) => song.videoId)]);
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
     expect(catalog.collectionGuards.single(), isFalse);
   });
+
+  testWidgets('a genre keeps its proof pending through selected playback',
+      (tester) async {
+    final song = _genreTracks('jazz').first;
+    catalog.genreCollection = [song];
+    final probes = <String>[];
+    MusicRecommendationPlayability.installForTesting(db,
+        preflight: (candidate, _, current) async {
+      if (!current()) return null;
+      probes.add(candidate.videoId);
+      return true;
+    });
+    await show(tester);
+    await selectFilter(tester, 'genres');
+    final owner = Object();
+    final startup = Object();
+    MusicStartupPriority.begin(owner, startup);
+    addTearDown(() => MusicStartupPriority.end(owner, startup));
+    final jazz = find.byKey(const ValueKey('music-explore-1'));
+    await tester.ensureVisible(jazz);
+    await tester.tap(jazz);
+    await waitForMusicState(tester, () => catalog.openedGenres.isNotEmpty,
+        settle: false);
+
+    // The probe deadline uses a Stopwatch while the priority wait uses timers.
+    await tester
+        .runAsync(() => Future<void>.delayed(const Duration(seconds: 6)));
+    await tester.pump(const Duration(seconds: 6));
+    await tester.pumpAndSettle();
+    expect(probes, isEmpty);
+    expect(find.byKey(const ValueKey('music-genre-collection-loading')),
+        findsOneWidget);
+    expect(find.text(song.title), findsNothing);
+
+    MusicStartupPriority.end(owner, startup);
+    await waitForMusicState(
+        tester, () => find.text(song.title).evaluate().isNotEmpty);
+    expect(probes, [song.videoId]);
+    expect(catalog.openedGenres, ['jazz']);
+  });
+
+  for (final exit in [false, true]) {
+    testWidgets(
+        exit
+            ? 'leaving a genre retires its preempted probe'
+            : 'a genre resumes a probe preempted by selected playback',
+        (tester) async {
+      final song = _genreTracks('jazz').first;
+      catalog.genreCollection = [song];
+      final aborted = Completer<bool?>();
+      var attempts = 0;
+      MusicRecommendationPlayability.installForTesting(db,
+          preflight: (candidate, _, current) async {
+        expect(MusicStartupPriority.active.value, isFalse);
+        expect(candidate.videoId, song.videoId);
+        if (++attempts > 1) return true;
+        final detach = HttpRequestCancellation.current!
+            .onCancel(() => aborted.complete(null));
+        try {
+          return await aborted.future;
+        } finally {
+          detach();
+        }
+      });
+      await show(tester);
+      await selectFilter(tester, 'genres');
+      final jazz = find.byKey(const ValueKey('music-explore-1'));
+      await tester.ensureVisible(jazz);
+      await tester.tap(jazz);
+      await waitForMusicState(tester, () => attempts == 1, settle: false);
+
+      final owner = Object();
+      final startup = Object();
+      MusicStartupPriority.begin(owner, startup);
+      addTearDown(() => MusicStartupPriority.end(owner, startup));
+      expect(aborted.isCompleted, isTrue);
+      await tester.pumpAndSettle();
+      expect(attempts, 1);
+      expect(find.text(song.title), findsNothing);
+
+      if (exit) {
+        await tester.binding.handlePopRoute();
+        await tester.pumpAndSettle();
+        expect(catalog.collectionGuards.single(), isFalse);
+      }
+      MusicStartupPriority.end(owner, startup);
+      if (exit) {
+        await tester.pumpAndSettle();
+        expect(attempts, 1);
+        expect(find.text(song.title), findsNothing);
+      } else {
+        await waitForMusicState(
+            tester, () => find.text(song.title).evaluate().isNotEmpty);
+        expect(attempts, 2);
+      }
+      expect(catalog.openedGenres, ['jazz']);
+    });
+  }
 
   testWidgets(
       'a failed genre keeps its partial songs and cancels a retry on exit',

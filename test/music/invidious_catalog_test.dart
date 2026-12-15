@@ -4203,7 +4203,7 @@ void main() {
     });
   }
 
-  test('selected genre fills 50 accepted songs across overlapping pages',
+  test('selected genre fills 50 recording slots across overlapping pages',
       () async {
     final pages = <int>[];
     final inspected = <String>[];
@@ -4231,6 +4231,10 @@ void main() {
           request);
     };
 
+    Set<String> recordingSlots(Iterable<MusicTrack> songs) => {
+          for (final song in songs)
+            song.videoId == _discoveryId(5) ? _discoveryId(2) : song.videoId,
+        };
     final tracks = await catalog.getGenreCollection('jazz',
         isCurrent: () => true,
         filterBatch: (batch) async {
@@ -4239,18 +4243,20 @@ void main() {
               .where((song) => song.videoId != _discoveryId(4))
               .toList();
         },
+        countSlots: (songs) => recordingSlots(songs).length,
         onPartialResults: snapshots.add);
 
     expect(tracks.map((track) => track.videoId), [
-      for (var i = 2; i < 54; i++)
+      for (var i = 2; i < 55; i++)
         if (i != 3 && i != 4) _discoveryId(i)
     ]);
+    expect(recordingSlots(tracks), hasLength(50));
     expect(pages, [1, 2, 3]);
     expect(inspected.toSet().length, inspected.length);
-    expect(inspected.length, 54);
+    expect(inspected.length, 55);
     expect(snapshots.length, greaterThan(1));
     expect(snapshots.first, hasLength(1));
-    expect(snapshots, hasLength(50));
+    expect(snapshots, hasLength(51));
     expect(snapshots.last, tracks);
     expect(() => snapshots.first.clear(), throwsUnsupportedError);
   });
