@@ -256,6 +256,8 @@ internal object MusicBrainLearn {
                 artist = display,
                 artistKey = sig.artistKey,
                 thumbnail = sig.thumbnail,
+                uploaderKey = sig.uploaderKey,
+                creditedArtist = sig.creditedArtist,
             )
     }
 

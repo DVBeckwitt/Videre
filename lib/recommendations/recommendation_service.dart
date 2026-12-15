@@ -308,24 +308,52 @@ class RecommendationService extends ChangeNotifier {
       key.startsWith('uploader:') &&
       normalizeChannelId(key.substring('uploader:'.length)) != null;
 
+  static String? _creditedUploaderArtist(Object? key) =>
+      _verifiedMusicUploader(key)
+          ? 'artist:${(key as String).substring('uploader:'.length)}'
+          : null;
+
   bool _isBlockedCreator(
       RecommendationDomain domain,
       RecommendationSnapshot snapshot,
       Set<String> blocked,
-      String id,
-      Object? creator) {
+      Map<String, Object?> candidate) {
+    final creator = candidate['artistKey'] ?? candidate['authorId'];
     if (blocked.contains(creator)) return true;
-    if (domain != RecommendationDomain.music ||
-        _verifiedMusicUploader(creator)) {
-      return false;
+    if (domain != RecommendationDomain.music) return false;
+    final authorId = candidate['authorId'];
+    final uploader = authorId is String ? normalizeChannelId(authorId) : null;
+    final uploaderKey = _verifiedMusicUploader(creator)
+        ? creator
+        : uploader == null
+            ? null
+            : 'uploader:$uploader';
+    if (blocked.contains(uploaderKey) ||
+        candidate['creditedArtist'] == true &&
+            blocked.contains(_creditedUploaderArtist(creator))) {
+      return true;
     }
-    // A missing uploader may be recovered for this recording only.
-    if (blocked.contains(snapshot.blockedMusicRecordings[id])) return true;
+    // Credits and a missing uploader may be recovered for this recording only.
+    final id = candidate['id'];
     final nativeTracks = snapshot.state['trackMeta'];
     final track = nativeTracks is Map ? nativeTracks[id] : null;
-    final knownUploader = track is Map ? track['artistKey'] : null;
-    return _verifiedMusicUploader(knownUploader) &&
-        blocked.contains(knownUploader);
+    final knownCreator = track is Map ? track['artistKey'] : null;
+    final knownUploader = track is Map && track['uploaderKey'] != null
+        ? track['uploaderKey']
+        : _verifiedMusicUploader(knownCreator)
+            ? knownCreator
+            : null;
+    if (candidate['creditedArtist'] != true &&
+        track is Map &&
+        track['creditedArtist'] == true &&
+        (uploaderKey == null || uploaderKey == knownUploader) &&
+        (blocked.contains(knownCreator) ||
+            blocked.contains(_creditedUploaderArtist(knownCreator)))) {
+      return true;
+    }
+    return uploaderKey == null &&
+        (blocked.contains(snapshot.blockedMusicRecordings[id]) ||
+            blocked.contains(knownUploader));
   }
 
   List<({String key, String label})> blockedCreators(
@@ -342,7 +370,7 @@ class RecommendationService extends ChangeNotifier {
       final affinity = affinities is Map ? affinities[key] : null;
       final display = affinity is Map ? affinity['display'] : null;
       if (display is String && display.isNotEmpty) return display;
-      return key.replaceFirst(RegExp(r'^(?:uploader|name|track):'), '');
+      return key.replaceFirst(RegExp(r'^(?:uploader|artist|name|track):'), '');
     }
 
     return [for (final key in creators) (key: key, label: labelFor(key))]
@@ -435,8 +463,8 @@ class RecommendationService extends ChangeNotifier {
       final candidate = metadata(value);
       if (!candidate.valid ||
           _isBlockedId(domain, snapshot, candidate.id) ||
-          _isBlockedCreator(domain, snapshot, blockedCreators, candidate.id,
-              candidate.creatorKey) ||
+          _isBlockedCreator(
+              domain, snapshot, blockedCreators, candidate.data) ||
           !_allowed(toVideo(value),
               music: domain == RecommendationDomain.music,
               filters: filters,
@@ -630,8 +658,8 @@ class RecommendationService extends ChangeNotifier {
         if (!candidate.valid ||
             items.containsKey(id(item)) ||
             _isBlockedId(domain, snapshot, candidate.id) ||
-            _isBlockedCreator(domain, snapshot, blockedCreators, candidate.id,
-                candidate.creatorKey) ||
+            _isBlockedCreator(
+                domain, snapshot, blockedCreators, candidate.data) ||
             !_allowed(toVideo(item),
                 music: domain == RecommendationDomain.music,
                 filters: filters)) {
@@ -872,7 +900,6 @@ class RecommendationService extends ChangeNotifier {
       Video video,
       Map<String, Object?> event) {
     final candidate = event['candidate'] as Map<String, Object?>;
-    final creator = candidate['artistKey'] ?? candidate['authorId'];
     return !_isBlockedId(domain, snapshot, video.videoId) &&
         !_isBlockedCreator(
             domain,
@@ -881,8 +908,7 @@ class RecommendationService extends ChangeNotifier {
               ...snapshot.blockedCreators,
               ..._nativeCreatorBlocks(domain, snapshot)
             },
-            video.videoId,
-            creator) &&
+            candidate) &&
         _allowed(video,
             music: domain == RecommendationDomain.music, playbackEvent: true);
   }
@@ -1316,8 +1342,7 @@ class RecommendationService extends ChangeNotifier {
                     ...snapshot.blockedCreators,
                     ..._nativeCreatorBlocks(domain, snapshot)
                   },
-                  candidate.id,
-                  candidate.creatorKey))) {
+                  candidate.data))) {
         return;
       }
       if (!explicit && !snapshot.enabled) return;

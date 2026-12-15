@@ -68,6 +68,7 @@ class PlaybackCheckpoint {
                 key: text.replaceAll(_address, '').trim(),
             'durationSeconds': durationMs ~/ 1000,
             if (candidate['isShort'] == true) 'isShort': true,
+            if (candidate['creditedArtist'] == true) 'creditedArtist': true,
           },
           source,
           recording,
@@ -132,6 +133,7 @@ class PlaybackCheckpoint {
       final key = field.key;
       if (key == 'id' || key == 'durationSeconds') continue;
       if (key == 'isShort' && field.value is bool) continue;
+      if (key == 'creditedArtist' && field.value == true) continue;
       final limit = _textFields[key];
       final text = field.value;
       if (limit == null ||

@@ -32,7 +32,14 @@ internal object MusicStateCodec {
         }
         entries(state["trackMeta"], MusicBrainParams.TRACK_PLAYS_MAX).forEach { (key, value) ->
             val row = entries(value, 8)
-            brain.trackMeta[key] = MusicTrackMeta(string(row["title"]), string(row["artist"]), string(row["artistKey"]), "")
+            brain.trackMeta[key] = MusicTrackMeta(
+                title = string(row["title"]),
+                artist = string(row["artist"]),
+                artistKey = string(row["artistKey"]),
+                thumbnail = "",
+                uploaderKey = (row["uploaderKey"] as? String)?.takeIf(musicUploaderKey::matches),
+                creditedArtist = row["creditedArtist"] == true,
+            )
         }
         doubles(state["recentRotation"], MusicBrainParams.RECENT_ROTATION_MAX, 1.0, brain.recentRotation)
         doubles(state["artistCooc"], MusicBrainParams.ARTIST_COOC_MAX, 1.0e100, brain.artistCooc)
@@ -80,7 +87,10 @@ internal object MusicStateCodec {
         "trackPlays" to brain.trackPlays.mapValues { it.value.toList() },
         "trackMeta" to brain.trackMeta.mapValues { (_, it) ->
             // Artwork URLs are not part of recommendation state or backups.
-            linkedMapOf("title" to it.title, "artist" to it.artist, "artistKey" to it.artistKey)
+            linkedMapOf<String, Any?>("title" to it.title, "artist" to it.artist, "artistKey" to it.artistKey).apply {
+                it.uploaderKey?.let { uploader -> put("uploaderKey", uploader) }
+                if (it.creditedArtist) put("creditedArtist", true)
+            }
         },
         "recentRotation" to brain.recentRotation.toMap(),
         "artistCooc" to brain.artistCooc.toMap(),

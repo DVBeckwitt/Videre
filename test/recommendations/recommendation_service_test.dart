@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:clipious/music/models/music_artist.dart';
 import 'package:clipious/music/models/music_track.dart';
 import 'package:clipious/offline_subscriptions/models/offline_subscription.dart';
 import 'package:clipious/recommendations/recommendation_service.dart';
@@ -179,6 +180,68 @@ void main() {
     expect(service.eligibleMusic([song, other]), [other]);
     final ranked = await service.rankMusic([song, other]);
     expect(ranked.items.map((item) => item.item), [other]);
+  });
+
+  test('ranking keeps performer identity and applies separate uploader blocks',
+      () async {
+    const music = RecommendationDomain.music;
+    const label = 'UCaaaaaaaaaaaaaaaaaaaaaa';
+    const firstArtist = 'UCbbbbbbbbbbbbbbbbbbbbbb';
+    const secondArtist = 'UCcccccccccccccccccccccc';
+    const releases = [
+      MusicTrack(
+          videoId: 'firstsong01',
+          title: 'First Song',
+          uploaderChannelId: label,
+          artistCredits: [MusicArtistCredit(name: 'First', id: firstArtist)]),
+      MusicTrack(
+          videoId: 'secondsong2',
+          title: 'Second Song',
+          uploaderChannelId: label,
+          artistCredits: [MusicArtistCredit(name: 'Second', id: secondArtist)]),
+      MusicTrack(
+          videoId: 'directsong3',
+          title: 'Direct Song',
+          uploaderChannelId: firstArtist,
+          artistCredits: [MusicArtistCredit(name: 'First', id: firstArtist)]),
+      MusicTrack(
+          videoId: 'historyonly',
+          title: 'History Song',
+          artistCredits: [MusicArtistCredit(name: 'Second', id: secondArtist)]),
+    ];
+    await service.rankMusic(releases);
+    final candidates = (calls.last['candidates'] as List).cast<Map>();
+    expect(candidates.map((candidate) => candidate['artistKey']), [
+      'artist:$firstArtist',
+      'artist:$secondArtist',
+      'uploader:$firstArtist',
+      'artist:$secondArtist',
+    ]);
+    expect(candidates.map((candidate) => candidate['authorId']),
+        [label, label, firstArtist, '']);
+
+    await database.saveSetting(SettingsValue(
+        recommendationSettingName(music),
+        RecommendationSnapshot(blockedCreators: const {
+          'uploader:$label'
+        }, state: {
+          'schemaVersion': 1,
+          'domain': 'music',
+          'trackMeta': {
+            releases.last.videoId: {
+              'artistKey': 'artist:$secondArtist',
+              'uploaderKey': 'uploader:$label',
+            },
+          },
+        }).encode()));
+    expect(service.eligibleMusic(releases), [releases[2]]);
+    expect((await service.rankMusic(releases)).items.map((row) => row.item),
+        [releases[2]]);
+    await database.saveSetting(SettingsValue(
+        recommendationSettingName(music),
+        const RecommendationSnapshot(blockedCreators: {'artist:$firstArtist'})
+            .encode()));
+    expect(service.eligibleMusic(releases), [releases[1], releases.last]);
   });
 
   test('serial writes preserve concurrent events and deduplicate a session',

@@ -1,3 +1,4 @@
+import '../content_filter/community_models.dart';
 import '../music/models/music_artist.dart';
 import '../music/models/music_track.dart';
 import '../videos/models/video.dart';
@@ -57,23 +58,41 @@ class RecommendationCandidate {
 
   factory RecommendationCandidate.fromMusicVideo(Video video) {
     final metadata = video.musicMetadata;
-    final artist = _text(metadata?.artist ?? video.author, 300).trim();
-    // An Invidious uploader is not a verified YouTube Music artist entity.
-    // Keep the identity's provenance visible and never merge unknown artists.
     final uploader =
         musicUploaderChannelId(video.authorId, video.authorUrl) ?? '';
-    final artistKey = uploader.isNotEmpty
-        ? 'uploader:$uploader'
-        : artist.isNotEmpty
-            ? 'name:${artist.toLowerCase()}'
-            : 'track:${video.videoId}';
+    final catalogCredit = metadata?.artistCredits.firstOrNull;
+    // MusicTrack can synthesize unlinked credits from ordinary display names.
+    // A name without a channel link needs catalog or distributor evidence.
+    final primary = catalogCredit != null &&
+            (normalizeChannelId(catalogCredit.id) != null ||
+                metadata?.isArtTrack == true)
+        ? catalogCredit
+        : video.stockArtTrackCredits.firstOrNull;
+    final creditedName = _text(primary?.name, 300).trim();
+    final creditedArtist = creditedName.isNotEmpty;
+    final performerId = creditedArtist ? normalizeChannelId(primary?.id) : null;
+    final artist = creditedArtist
+        ? creditedName
+        : _text(metadata?.artist ?? video.author, 300).trim();
+    // When the primary credit links to the uploader, keep the existing channel
+    // affinity. A different or unlinked credit uses the performing artist.
+    final artistKey = switch (performerId) {
+      final id? when id != uploader => 'artist:$id',
+      _
+          when uploader.isNotEmpty &&
+              (!creditedArtist || performerId == uploader) =>
+        'uploader:$uploader',
+      _ when artist.isNotEmpty => 'name:${artist.toLowerCase()}',
+      _ => 'track:${video.videoId}',
+    };
     return RecommendationCandidate._(video.videoId, {
       'id': video.videoId,
       'title': _text(metadata?.title ?? video.title, 1000),
-      'author': artist,
+      'author': _text(video.author ?? artist, 300),
       'authorId': uploader,
       'artist': artist,
       'artistKey': artistKey,
+      if (creditedArtist) 'creditedArtist': true,
       'durationSeconds': _seconds(video.lengthSeconds),
       // The upload category "Music" is not a musical genre.
       'genre': null,

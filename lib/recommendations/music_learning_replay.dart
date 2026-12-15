@@ -268,6 +268,7 @@ class MusicLearningStep {
             'author' || 'artist' => _safeText(item.value, 300),
             'authorId' => _safeText(item.value, 128),
             'artistKey' => _safeText(item.value, 512),
+            'creditedArtist' => item.value == true,
             'genre' ||
             'category' =>
               item.value == null || _safeText(item.value, 100),

@@ -78,6 +78,8 @@ object MusicEvaluator {
                 percentPlayed = 0.0,
                 title = track.title,
                 thumbnail = "",
+                uploaderKey = track.uploaderKey,
+                creditedArtist = track.creditedArtist,
             )
             when (type) {
                 "listen", "like" -> {
@@ -160,7 +162,11 @@ object MusicEvaluator {
 
         // The upstream facade filters blocked singletons before calling rank(), which short-circuits.
         val tracks = candidates.map { parseTrack(it, brain) }.filter { it.id.isNotEmpty() }
-            .distinctBy { it.id }.filterNot { brain.isArtistBlocked(it.artistKey) }
+            .distinctBy { it.id }.filterNot { track ->
+                brain.isArtistBlocked(track.artistKey) ||
+                    track.uploaderKey?.let(brain::isArtistBlocked) == true ||
+                    track.creditedUploaderArtist?.let(brain::isArtistBlocked) == true
+            }
         val preferences = MusicInterestPreferences(explicitInterests, subscriptionInterests)
         val matches = tracks.map { preferences.match(it.title, it.artist, it.genre) }
         val actionScorer = brain.actions.forRanking(nowMs)
@@ -231,22 +237,47 @@ object MusicEvaluator {
         MusicStateCodec.number(event["playedMs"], 0.0, 0.0, 1.0e12) to
             MusicStateCodec.number(event["durationMs"], 0.0, 0.0, 1.0e12)
 
-    private data class Track(val id: String, val title: String, val artist: String, val artistKey: String, val genre: String?)
+    private data class Track(
+        val id: String,
+        val title: String,
+        val artist: String,
+        val artistKey: String,
+        val uploaderKey: String?,
+        val creditedArtist: Boolean,
+        val genre: String?,
+    ) {
+        val creditedUploaderArtist: String?
+            get() = artistKey.takeIf { creditedArtist && musicUploaderKey.matches(it) }
+                ?.let { "artist:${it.removePrefix("uploader:")}" }
+    }
 
-    private val uploaderKey = Regex("^uploader:UC[A-Za-z0-9_-]{22}$")
+    private val artistCreditKey = Regex("^artist:UC[A-Za-z0-9_-]{22}$")
 
     private fun parseTrack(candidate: Map<String, Any?>, brain: MusicBrain): Track {
         val id = MusicStateCodec.string(candidate["id"], 512).trim()
         val artist = MusicStateCodec.string(candidate["artist"]).trim()
-        // Recover an uploader only from the same track; display names can collide.
         val provided = MusicStateCodec.string(candidate["artistKey"], 512)
-        val known = brain.trackMeta[id]?.artistKey?.takeIf(uploaderKey::matches)
-        val key = musicArtistKey(provided.takeIf(uploaderKey::matches) ?: known ?: provided, artist)
+        val known = brain.trackMeta[id]
+        // Recover an uploader only from the same track. A verified performer
+        // credit still takes priority for artist affinity.
+        val suppliedUploader = provided.takeIf(musicUploaderKey::matches)
+            ?: (candidate["authorId"] as? String)?.let { "uploader:$it" }?.takeIf(musicUploaderKey::matches)
+        val knownUploader = known?.uploaderKey ?: known?.artistKey?.takeIf(musicUploaderKey::matches)
+        val uploader = suppliedUploader ?: knownUploader
+        val credited = candidate["creditedArtist"] == true && artist.isNotEmpty() &&
+            (artistCreditKey.matches(provided) || musicUploaderKey.matches(provided) || provided.startsWith("name:"))
+        val knownCredit = known?.takeIf {
+            !credited && it.creditedArtist && (suppliedUploader == null || suppliedUploader == knownUploader)
+        }
+        val display = knownCredit?.artist ?: artist
+        val key = musicArtistKey(if (credited) provided else knownCredit?.artistKey ?: uploader ?: provided, display)
         return Track(
             id = id,
             title = MusicStateCodec.string(candidate["title"]),
-            artist = artist,
+            artist = display,
             artistKey = key,
+            uploaderKey = uploader?.takeIf { it != key },
+            creditedArtist = credited || knownCredit != null,
             genre = MusicStateCodec.string(candidate["genre"], 512).trim().lowercase().takeIf { it.isNotEmpty() },
         )
     }

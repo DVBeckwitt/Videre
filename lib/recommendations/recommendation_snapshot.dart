@@ -565,6 +565,10 @@ final Map<String, _StateCheck> _musicFields = {
         'title': _text(maximum: 4096),
         'artist': _text(maximum: 4096),
         'artistKey': _text(maximum: 4096),
+        'creditedArtist': (value) => value == true,
+        'uploaderKey': (value) =>
+            value is String &&
+            RecommendationSnapshot._uploaderKey.hasMatch(value),
         // Older snapshots may contain the upstream placeholder; no URL is allowed.
         'thumbnail': (value) => value == '',
       }),

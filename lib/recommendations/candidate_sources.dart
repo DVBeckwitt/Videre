@@ -659,6 +659,7 @@ class RecommendationCandidates {
       title: metadata?.title ?? video.title ?? video.videoId,
       artists: [if (artist.isNotEmpty) artist],
       artistCredits: credits,
+      uploaderName: video.author,
       uploaderChannelId: video.authorId,
       uploaderChannelUrl: video.authorUrl,
       albumTitle: metadata?.album,

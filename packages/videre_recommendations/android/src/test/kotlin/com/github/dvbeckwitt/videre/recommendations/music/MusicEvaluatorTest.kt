@@ -361,6 +361,57 @@ class MusicEvaluatorTest {
     }
 
     @Test
+    fun creditedPerformersRankIndependentlyOfTheirUploader() {
+        val label = "UCaaaaaaaaaaaaaaaaaaaaaa"
+        val singer = "artist:UCbbbbbbbbbbbbbbbbbbbbbb"
+        val cover = track("cover", "Cover Singer", singer) + mapOf("authorId" to label, "creditedArtist" to true)
+        val sameSinger = cover + ("id" to "another-cover")
+        val labelMate = track("label-mate", "Other Singer", "artist:UCcccccccccccccccccccccc") +
+            mapOf("authorId" to label, "creditedArtist" to true)
+        val learned = MusicEvaluator.evaluate(emptyMap(), emptyList(), listOf(event(track = cover)), now)
+        val learnedState = state(learned)
+        val brain = MusicStateCodec.decode(learnedState)
+        assertEquals(setOf(singer), brain.artistAffinity.keys)
+        assertEquals("Cover Singer", brain.trackMeta["cover"]?.artist)
+        assertEquals("uploader:$label", brain.trackMeta["cover"]?.uploaderKey)
+
+        val ranked = MusicEvaluator.evaluate(learnedState, listOf(labelMate, sameSinger), emptyList(), now)
+        assertTrue(score(ranked, "another-cover") > score(ranked, "label-mate"))
+        val blocked = MusicEvaluator.evaluate(
+            learnedState + ("blockedArtists" to listOf("uploader:$label")),
+            listOf(labelMate, sameSinger, cover - "authorId"), emptyList(), now,
+        )
+        assertTrue(ids(blocked).isEmpty())
+        val creditedDirect = track("direct", "Cover Singer", "uploader:UCbbbbbbbbbbbbbbbbbbbbbb") + ("creditedArtist" to true)
+        val artistBlocked = MusicEvaluator.evaluate(
+            learnedState + ("blockedArtists" to listOf(singer)),
+            listOf(creditedDirect, labelMate, sameSinger), emptyList(), now,
+        )
+        assertEquals(listOf("label-mate"), ids(artistBlocked))
+    }
+
+    @Test
+    fun unlinkedDistributorCreditTakesPrecedenceOverCachedUploader() {
+        val uploader = "uploader:UCaaaaaaaaaaaaaaaaaaaaaa"
+        val prior = track("stock", "Various Artists - Topic", uploader)
+        val first = MusicEvaluator.evaluate(emptyMap(), emptyList(), listOf(event(track = prior)), now)
+        val credited = track("stock", "Cover Singer", "name:cover singer") + ("creditedArtist" to true)
+        val result = MusicEvaluator.evaluate(
+            state(first), emptyList(), listOf(event(id = "credited", track = credited)), now,
+        )
+        val brain = MusicStateCodec.decode(state(result))
+        assertEquals(1, brain.artistAffinity[uploader]?.plays)
+        assertEquals(1, brain.artistAffinity["name:cover singer"]?.plays)
+        assertEquals("name:cover singer", brain.trackMeta["stock"]?.artistKey)
+        assertEquals("Cover Singer", brain.trackMeta["stock"]?.artist)
+        assertEquals(uploader, brain.trackMeta["stock"]?.uploaderKey)
+        val sparse = MusicEvaluator.evaluate(
+            state(result), emptyList(), listOf(event(id = "sparse", track = prior)), now,
+        )
+        assertEquals(brain.trackMeta["stock"], MusicStateCodec.decode(state(sparse)).trackMeta["stock"])
+    }
+
+    @Test
     fun adjacentSessionsCreateMixSeedsWithoutRemoteRequests() {
         val events = listOf(event(track = track("one", "One", "UCone")), event(id = "two", track = track("two", "Two", "UCtwo"), at = now + 10_000))
         val result = MusicEvaluator.evaluate(emptyMap(), emptyList(), events, now + 10_000)
