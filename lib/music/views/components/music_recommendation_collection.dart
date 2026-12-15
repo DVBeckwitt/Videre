@@ -31,6 +31,8 @@ class MusicRecommendationCollection extends StatefulWidget {
   final List<MusicTrack> Function(Iterable<MusicTrack>) eligible;
   final Listenable changes;
   final MusicVisibility? snooze;
+  final Widget? status;
+  final Object? selectionSource;
 
   const MusicRecommendationCollection({
     super.key,
@@ -41,6 +43,8 @@ class MusicRecommendationCollection extends StatefulWidget {
     required this.eligible,
     required this.changes,
     this.snooze,
+    this.status,
+    this.selectionSource,
   });
 
   @override
@@ -200,12 +204,16 @@ class _MusicRecommendationCollectionState
                             ),
                         ],
                       ),
-                    ] else
+                    ] else if (widget.status == null)
                       Text(locals.musicEmptyCollection),
+                    if (widget.status case final status?) status,
                   ]),
                 );
                 return MusicDiscoverySongSelection(
-                  source: (widget.collectionId, widget.tracks),
+                  source: (
+                    widget.collectionId,
+                    widget.selectionSource ?? widget.tracks
+                  ),
                   songs: [for (final track in tracks) track.toVideo()],
                   isCurrent: widget.isCurrent,
                   fill: true,

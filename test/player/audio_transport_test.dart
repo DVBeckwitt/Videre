@@ -724,6 +724,7 @@ void main() {
     Future<AudioPlaybackSources> resolve(List<AdaptiveFormat> audio,
             {List<FormatStream> video = const [],
             String? trackId,
+            String? preferredLabel,
             String? progressiveUrl}) async =>
         (await resolveAudioPlaybackSources(
             video: _playableVideo('language001', server)
@@ -732,6 +733,7 @@ void main() {
             sessionId: 'watch-audio-test',
             isCurrent: () => true,
             watchAudio: (trackId: trackId, progressiveUrl: progressiveUrl),
+            preferredWatchLabel: preferredLabel,
             skipDownload: true))!;
 
     Iterable<String> paths(AudioPlaybackSources plan) =>
@@ -766,22 +768,59 @@ void main() {
       expect(explicit.watchTracks, primary.watchTracks);
     });
 
-    test('keeps the exact active muxed audio when no track is proven',
+    test('a declared default beats the video rendition and a missing choice',
         () async {
       final active = muxed('active-video');
       final formats = [audio('default-audio', '64000', english)];
-      final plan = await resolve(formats,
-          video: [active, muxed('other-video')],
-          progressiveUrl: active.url,
-          trackId: 'unavailable-id');
-      expect(paths(plan), ['/active-video']);
-      expect(plan.watchTrackIds, isEmpty);
+      for (final prior in [active, muxed('dub-video', french)]) {
+        final plan = await resolve(formats,
+            video: [prior, muxed('other-video')],
+            progressiveUrl: prior.url,
+            trackId: 'unavailable-id');
+        expect(paths(plan), ['/default-audio']);
+        expect(plan.watchTrackIds.values, [english.id]);
+      }
+
+      final noDefault = await resolve([],
+          video: [active, muxed('other-video')], progressiveUrl: active.url);
+      expect(paths(noDefault), ['/active-video']);
+      expect(noDefault.watchTrackIds, isEmpty);
 
       // A stale URL is not admitted just because a previous decoder used it.
       final stale = await resolve(formats,
           video: [active], progressiveUrl: '${active.url}?old-signature');
       expect(paths(stale), ['/default-audio']);
       expect(stale.watchTrackIds.values, [english.id]);
+    });
+
+    test('a language-only preference requires an unambiguous variant',
+        () async {
+      final formats = [
+        audio('default', '128000', english),
+        audio('dub', '128000', french),
+      ];
+      expect(paths(await resolve(formats, trackId: 'fr')), ['/dub']);
+      expect(
+          paths(await resolve(formats,
+              trackId: 'fr.4', preferredLabel: 'French')),
+          ['/dub']);
+      final described = audio(
+          'described',
+          '128000',
+          const AudioTrack(
+              id: 'fr.ad', displayName: 'French audio description'));
+      expect(paths(await resolve([...formats, described], trackId: 'fr')),
+          ['/default']);
+      expect(paths(await resolve([...formats, described], trackId: 'fr.ad')),
+          ['/described']);
+      expect(
+          paths(await resolve([...formats, described],
+              trackId: 'fr.3', preferredLabel: 'French audio description')),
+          ['/described']);
+      expect(
+          paths(await resolve(formats,
+              trackId: 'fr.3', preferredLabel: 'French audio description')),
+          ['/default']);
     });
 
     test('untagged original audio precedes muxed video and a labeled dub',
@@ -792,6 +831,10 @@ void main() {
       ];
       final auto = await resolve(formats, video: [muxed('muxed')]);
       expect(paths(auto), ['/original', '/muxed']);
+      final dubVideo = muxed('dub-video', french);
+      final switched = await resolve(formats,
+          video: [dubVideo], progressiveUrl: dubVideo.url);
+      expect(paths(switched), ['/original']);
       final explicit =
           await resolve(formats, video: [muxed('muxed')], trackId: french.id);
       expect(paths(explicit), ['/dub']);

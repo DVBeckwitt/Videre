@@ -10,6 +10,7 @@ import 'package:clipious/player/states/interfaces/media_player.dart';
 import 'package:clipious/player/states/player.dart';
 import 'package:clipious/player/models/backend_recovery.dart';
 import 'package:clipious/player/models/playback_recovery.dart';
+import 'package:clipious/player/models/watch_audio_track.dart';
 import 'package:clipious/player/views/components/backend_recovery_notice.dart';
 import 'package:clipious/player/views/components/player_backend_picker.dart';
 import 'package:clipious/player/views/components/playback_instance_control.dart';
@@ -193,8 +194,10 @@ class _PlayerControlsState extends State<PlayerControls> {
             source.musicMetadata == null
         ? pc
         : null;
-    final watchAudioTracks =
-        List.of(watchAudioPlayer?.watchAudioTracks ?? const []);
+    final watchAudioTracks = List<WatchAudioTrack>.of(
+        watchAudioPlayer?.watchAudioTracks ?? const []);
+    final savedTrack =
+        watchAudioPlayer == null ? null : player.savedWatchAudioTrackId;
     var preparingQuality = false;
     bool current() =>
         !pc.isClosed &&
@@ -389,7 +392,11 @@ class _PlayerControlsState extends State<PlayerControls> {
                   leading: const Icon(Icons.hd),
                   title: Text(locals.quality),
                 ),
-              if (watchAudioPlayer != null && watchAudioTracks.length > 1)
+              if (watchAudioPlayer != null &&
+                  watchAudioTracks.isNotEmpty &&
+                  (watchAudioTracks.length > 1 ||
+                      watchAudioPlayer.selectedWatchAudioTrackId == null ||
+                      savedTrack != null))
                 ListTile(
                   key: const ValueKey('player-audio-track-open'),
                   leading: const Icon(Icons.music_note),
@@ -407,28 +414,34 @@ class _PlayerControlsState extends State<PlayerControls> {
                             ? locals.audio
                             : track.label.trim(),
                     ];
+                    final trackIds = <String?>[
+                      null,
+                      for (final track in watchAudioTracks) track.id,
+                    ];
+                    final selectedId = preferredWatchAudioTrack(
+                            savedTrack, watchAudioTracks,
+                            preferredLabel: player.savedWatchAudioLabel) ??
+                        savedTrack;
                     showPlayerTrackSelection(
                       context,
                       controls,
                       tracks: [
+                        locals.downloadDefaultAudio,
                         for (final (index, label) in labels.indexed)
                           labels.indexOf(label) == labels.lastIndexOf(label)
                               ? label
                               : '$label (${watchAudioTracks[index].id})',
                       ],
-                      selected: watchAudioTracks.indexWhere((track) =>
-                          track.id ==
-                          watchAudioPlayer.selectedWatchAudioTrackId),
+                      selected: trackIds.indexOf(selectedId),
                       announceSelection: true,
                       onSelected: (index) async {
-                        final track = watchAudioTracks[index];
                         if (!watchAudioCurrent() ||
-                            !watchAudioPlayer.watchAudioTracks
-                                .contains(track)) {
+                            !listEquals(watchAudioTracks,
+                                watchAudioPlayer.watchAudioTracks)) {
                           return;
                         }
                         final changed = await watchAudioPlayer
-                            .selectWatchAudioTrack(track.id);
+                            .selectWatchAudioTrack(trackIds[index]);
                         if (!changed &&
                             context.mounted &&
                             watchAudioCurrent()) {

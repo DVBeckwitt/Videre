@@ -4182,13 +4182,38 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
 
   WatchAudioPreference? watchAudioPreferenceFor(Video video) {
     if (!_currentWatchAudioSource(video)) return null;
-    if (_watchAudioGeneration != _videoSwitchGeneration) {
-      return (trackId: null, progressiveUrl: null);
-    }
+    final sameOccurrence = _watchAudioGeneration == _videoSwitchGeneration;
     return (
-      trackId: _requestedWatchAudioTrack ?? _effectiveWatchAudioTrack,
-      progressiveUrl: _watchProgressiveUrl,
+      trackId: state.isAudio
+          ? savedWatchAudioTrackId
+          : sameOccurrence
+              ? _requestedWatchAudioTrack ?? _effectiveWatchAudioTrack
+              : null,
+      progressiveUrl: sameOccurrence ? _watchProgressiveUrl : null,
     );
+  }
+
+  String? get savedWatchAudioTrackId {
+    final id =
+        _profileDatabase.getSettings(watchAudioTrackSetting)?.value.trim();
+    return id == null || id.isEmpty ? null : id;
+  }
+
+  String? get savedWatchAudioLabel =>
+      _profileDatabase.getSettings(watchAudioTrackLabelSetting)?.value;
+
+  Future<void> saveWatchAudioChoice(Video video, String? trackId,
+      {String? label}) async {
+    if (!_currentWatchAudioSource(video)) return;
+    final id = trackId?.trim();
+    if (id != null && id.isEmpty) return;
+    _ownWatchAudioGeneration();
+    _requestedWatchAudioTrack = id;
+    await _profileDatabase.saveSettings([
+      SettingsValue(watchAudioTrackSetting, id ?? ''),
+      SettingsValue(
+          watchAudioTrackLabelSetting, id == null ? '' : label?.trim() ?? ''),
+    ]);
   }
 
   void _ownWatchAudioGeneration() {
@@ -4199,17 +4224,11 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
     _watchProgressiveUrl = null;
   }
 
-  /// Reports a successfully mounted ordinary audio rendition. A fallback
-  /// does not erase a listener's explicit choice for the current occurrence.
-  void rememberWatchAudioTrack(Video video, String trackId,
-      {bool explicit = true}) {
-    final id = trackId.trim();
-    if (!state.isAudio || !_currentWatchAudioSource(video) || id.isEmpty) {
-      return;
-    }
+  /// Retain the mounted track for returning to Video on this occurrence.
+  void rememberWatchAudioTrack(Video video, String? trackId) {
+    if (!state.isAudio || !_currentWatchAudioSource(video)) return;
     _ownWatchAudioGeneration();
-    if (explicit) _requestedWatchAudioTrack = id;
-    _effectiveWatchAudioTrack = id;
+    _effectiveWatchAudioTrack = trackId;
   }
 
   /// Keep exact muxed bytes available for the mode switch when the provider

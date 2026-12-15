@@ -8,6 +8,7 @@ import 'package:clipious/music/services/music_catalog_service.dart';
 import 'package:clipious/music/services/music_library_service.dart';
 import 'package:clipious/music/services/music_video_match.dart';
 import 'package:clipious/network/network_proxy.dart';
+import 'package:clipious/network/tor_browser.dart';
 import 'package:clipious/player/models/backend_playback.dart';
 import 'package:clipious/playlists/models/playlist.dart';
 import 'package:clipious/service.dart';
@@ -271,7 +272,8 @@ class RecommendationCandidates {
   }
 
   /// Up to three explicit Flow-selected searches or one related-video lookup.
-  /// Searches are sequential and only reused within the same admitted route.
+  /// Visible results can load two searches at a time. Background work and
+  /// SOCKS routes keep one request in flight. Cached pages stay on their route.
   /// An empty profile without a query has no invented discovery seed.
   Future<List<Video>> discoverVideos(
       {String? query,
@@ -279,6 +281,7 @@ class RecommendationCandidates {
       Video? seed,
       bool includeSubscriptions = false,
       bool forceRefresh = false,
+      void Function(List<Video>)? onPartialResults,
       bool Function(Video)? admit,
       bool Function()? isCurrent}) async {
     _check();
@@ -310,8 +313,15 @@ class RecommendationCandidates {
         final perSearch = (maximumVideoDiscoveryCandidates /
                 (searches.length + (reserveSubscription ? 1 : 0)))
             .ceil();
-        for (final cleanQuery in searches) {
+        final completed = <String, List<Video>>{};
+        bool stopped = false;
+        Future<void> checkSearch() async {
           await check();
+          if (stopped) throw const RecommendationCandidatesCancelled();
+        }
+
+        Future<List<Video>> load(String cleanQuery) async {
+          await checkSearch();
           final cacheKey = (query: cleanQuery, region: region);
           final previous = _videoSearches[cacheKey];
           final cached = previous != null &&
@@ -322,21 +332,19 @@ class RecommendationCandidates {
               : null;
           final saved = cached?.videos;
           if (!forceRefresh && cached?.complete == true && saved != null) {
-            candidates.addAll(_videos(admitted(saved), limit: perSearch));
-            continue;
+            return _videos(admitted(saved), limit: perSearch);
           }
           final page = forceRefresh ? cached?.nextPage ?? 1 : 1;
           final results = await api.getVideoRecommendationCandidates(
               query: cleanQuery,
               page: page,
               server: server,
-              beforeRequest: check);
-          await check();
+              beforeRequest: checkSearch);
+          await checkSearch();
           // At the end of the search, keep the last usable page. The next
           // explicit refresh starts over. Never fetch a second page on one pull.
           final exhausted = page > 1 && results.isEmpty;
           final batch = exhausted && saved != null ? saved : results;
-          candidates.addAll(_videos(admitted(batch), limit: perSearch));
           final complete = exhausted && cached != null
               ? cached.complete
               : results.length <= maximumVideoDiscoveryCandidates;
@@ -355,6 +363,37 @@ class RecommendationCandidates {
                 : _videos(batch, limit: maximumVideoDiscoveryCandidates),
           );
           pending[cacheKey] = (previous: previous, page: updatedPage);
+          return _videos(admitted(batch), limit: perSearch);
+        }
+
+        final waiting = searches.iterator;
+        Future<void> worker() async {
+          try {
+            while (!stopped && waiting.moveNext()) {
+              final query = waiting.current;
+              final rows = await load(query);
+              await checkSearch();
+              completed[query] = rows;
+              if (onPartialResults != null && rows.isNotEmpty) {
+                onPartialResults(_videos(
+                    admitted(completed.values.expand((page) => page)),
+                    limit: maximumVideoDiscoveryCandidates));
+              }
+            }
+          } catch (_) {
+            stopped = true;
+            rethrow;
+          }
+        }
+
+        final parallel = onPartialResults != null &&
+            searches.length > 1 &&
+            !proxy.enabled &&
+            !TorBrowser.isOnionAddress(Uri.parse(server.url));
+        await Future.wait([worker(), if (parallel) worker()], eagerError: true);
+        // Rank in requested query order regardless of network completion order.
+        for (final query in searches) {
+          candidates.addAll(completed[query]!);
         }
       } else if (selectedSeed != null &&
           _videoId.hasMatch(selectedSeed.videoId) &&

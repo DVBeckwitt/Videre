@@ -12,6 +12,7 @@ import 'package:clipious/music/models/music_card_origin.dart';
 import 'package:clipious/music/models/music_chart_preferences.dart';
 import 'package:clipious/music/models/music_charts.dart';
 import 'package:clipious/music/models/music_collection.dart';
+import 'package:clipious/music/models/music_genre_preferences.dart';
 import 'package:clipious/music/models/music_layout.dart';
 import 'package:clipious/music/models/music_library_entry.dart';
 import 'package:clipious/music/models/music_track.dart';
@@ -35,7 +36,7 @@ import 'package:clipious/music/views/components/music_library_actions.dart';
 import 'package:clipious/music/views/components/music_song_selection_bar.dart';
 import 'package:clipious/music/views/components/music_offline_recovery.dart';
 import 'package:clipious/music/views/components/music_ranked_chart.dart';
-import 'package:clipious/music/views/components/music_recommendation_collection.dart';
+import 'package:clipious/music/views/components/music_genre_collection.dart';
 import 'package:clipious/music/views/components/music_recommendation_shelves.dart';
 import 'package:clipious/music/views/components/music_starter_artists.dart';
 import 'package:clipious/music/views/components/music_tab_header.dart';
@@ -44,6 +45,7 @@ import 'package:clipious/music/views/components/music_track_results.dart';
 import 'package:clipious/music/views/screens/music_automatic_collections.dart';
 import 'package:clipious/music/views/screens/music.dart';
 import 'package:clipious/music/views/screens/music_library.dart';
+import 'package:clipious/music/views/screens/music_genre_editor.dart';
 import 'package:clipious/music/views/components/music_home_playlists.dart';
 import 'package:clipious/network/activity_instance_route.dart';
 import 'package:clipious/network/network_proxy.dart';
@@ -892,6 +894,63 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
         }
       }
 
+      // Catalog metadata and playable audio arrive independently. Verify each
+      // new candidate once and publish only tracks proven on this connection.
+      Future<List<MusicTrack>> loadWithPreviews(
+          Future<List<MusicTrack>> Function(void Function(List<MusicTrack>)?)
+              fetch,
+          {bool persist = false}) async {
+        final previous = _batches[artist];
+        if (previous != null &&
+            _playableSongs(session, artist, previous.songs).isNotEmpty) {
+          return fetch(null);
+        }
+        var loading = true;
+        bool active() => loading && current();
+        final seen = <String>{};
+        final pending = <Future<List<MusicTrack>>>[];
+        List<MusicTrack> latest = const [];
+        List<MusicTrack> published = const [];
+        void publish(List<MusicTrack> _) {
+          if (!active()) return;
+          final ready = session.playability
+              .knownPlayable(latest, toVideo: (track) => track.toVideo());
+          if (ready.isEmpty || listEquals(ready, published)) return;
+          published = ready;
+          setState(() {
+            _batches[artist] = (songs: ready, reasons: const {});
+            _refreshExisting.add(artist);
+          });
+          if (persist) {
+            unawaited(session.cache
+                ?.writePartialSongs(artist, ready, isCurrent: current));
+          }
+        }
+
+        try {
+          final tracks = await fetch((snapshot) {
+            if (!active()) return;
+            latest = recommendations.eligibleMusic(
+                snapshot.where((track) => !_hasPlayedCopy(session, track)),
+                includeCommunityHidden: true);
+            final added =
+                latest.where((track) => seen.add(track.videoId)).toList();
+            if (added.isEmpty) return;
+            final proof = session.playability.filter(added,
+                toVideo: (track) => track.toVideo(),
+                isCurrent: active,
+                onProgress: publish);
+            // A probe can fail before the catalog finishes sending metadata.
+            proof.ignore();
+            pending.add(proof);
+          });
+          await Future.wait(pending);
+          return tracks;
+        } finally {
+          loading = false;
+        }
+      }
+
       if (artist == null && interestQueries.isNotEmpty) {
         // Try at most one more distinct term when the first has no playable
         // results. Refresh continues at the next term.
@@ -900,11 +959,13 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
             attempt++) {
           final interest =
               interestQueries[_nextInterest % interestQueries.length];
-          final songs = await musicCatalogService.getInterestSongs(interest,
-              excludeVideoIds: exclusions,
-              includePlaybackWindow: true,
-              isCurrent: current,
-              onInstanceFailure: onInstanceFailure);
+          final songs = await loadWithPreviews((progress) =>
+              musicCatalogService.getInterestSongs(interest,
+                  onPartialResults: progress,
+                  excludeVideoIds: exclusions,
+                  includePlaybackWindow: true,
+                  isCurrent: current,
+                  onInstanceFailure: onInstanceFailure));
           if (!current()) return;
           final batch = await _rank(session, recommendations, songs, current);
           if (!current()) return;
@@ -931,45 +992,21 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
         await session.playability.filter(
             cached.songs.where((track) => !_hasPlayedCopy(session, track)),
             toVideo: (track) => track.toVideo(),
+            onProgress: (_) {
+              if (current()) setState(() {});
+            },
             isCurrent: current);
         if (!current()) return;
       }
-      final showPartialResults = cached == null ||
-          _playableSongs(session, artist, cached.songs).isEmpty;
-      var partial = Future<void>.value();
-      final songs = await musicCatalogService.getDiscoverySongs(
-          artist: artist,
-          excludeVideoIds: exclusions,
-          includePlaybackWindow: true,
-          isCurrent: current,
-          onPartialResults: showPartialResults
-              ? (verified) {
-                  partial = partial.then((_) async {
-                    if (!current()) return;
-                    final admitted = await session.playability.filter(
-                        recommendations.eligibleMusic(
-                            verified.where(
-                                (track) => !_hasPlayedCopy(session, track)),
-                            includeCommunityHidden: true),
-                        toVideo: (track) => track.toVideo(),
-                        isCurrent: current);
-                    if (!current() || admitted.isEmpty) return;
-                    setState(() {
-                      _batches[artist] = (songs: admitted, reasons: const {});
-                      // The visible batch is incomplete until the lookup
-                      // finishes, even if leaving Discover cancels it.
-                      _refreshExisting.add(artist);
-                    });
-                    final cache = session.cache;
-                    if (cache != null) {
-                      unawaited(cache.writePartialSongs(artist, admitted,
-                          isCurrent: current));
-                    }
-                  });
-                }
-              : null,
-          onInstanceFailure: onInstanceFailure);
-      await partial;
+      final songs = await loadWithPreviews(
+          (progress) => musicCatalogService.getDiscoverySongs(
+              artist: artist,
+              excludeVideoIds: exclusions,
+              includePlaybackWindow: true,
+              isCurrent: current,
+              onPartialResults: progress,
+              onInstanceFailure: onInstanceFailure),
+          persist: true);
       if (!current()) return;
       final batch = await _rank(session, recommendations, songs, current);
       if (!current()) return;
@@ -1629,7 +1666,11 @@ class _MusicExploreState extends State<_MusicExplore>
   final _failedGenres = <String>{};
   final _refreshGenres = <String>{};
   final _deferredProof = <String>{};
-  bool _checkedCache = false;
+  // Warm a small preview on Home. A genre tap requests its full collection.
+  static const _previewLimit = 4;
+  final _checkedCache = <String>{};
+  List<String> _previewGenres = const [];
+  DateTime? _retryAt;
   _DiscoverySession? _session;
   MusicRecommendationPlayability? _observedPlayability;
   Timer? _cooldown;
@@ -1715,7 +1756,7 @@ class _MusicExploreState extends State<_MusicExplore>
     final next = _pull = Completer<void>();
     setState(() {
       if (!_preparing) {
-        _refreshGenres.addAll(failedOnly ? _failedGenres : musicExploreGenres);
+        _refreshGenres.addAll(failedOnly ? _failedGenres : _previewGenres);
       }
     });
     return next.future;
@@ -1738,7 +1779,7 @@ class _MusicExploreState extends State<_MusicExplore>
       return;
     }
     if (_preparing || (!widget.selected && !widget.preload)) return;
-    final genre = musicExploreGenres.where(_needsGenre).firstOrNull;
+    final genre = _previewGenres.where(_needsGenre).firstOrNull;
     if (genre == null) {
       _finishPull();
       return;
@@ -1752,11 +1793,17 @@ class _MusicExploreState extends State<_MusicExplore>
       if (error.localRetryAfterFor(session.musicServer?.url) case final delay?
           when delay > Duration.zero) {
         _cooldown?.cancel();
+        _retryAt = DateTime.now().add(delay);
         _cooldown = Timer(delay, () {
-          if (mounted) setState(() => _cooldown = null);
+          if (mounted) {
+            setState(() {
+              _cooldown = null;
+              _retryAt = null;
+            });
+          }
         });
       }
-      _failedGenres.addAll(musicExploreGenres.where(_needsGenre));
+      _failedGenres.addAll(_previewGenres.where(_needsGenre));
       _refreshGenres.clear();
     }
 
@@ -1822,6 +1869,7 @@ class _MusicExploreState extends State<_MusicExplore>
       if (_session?.sameConnection(snapshot) != true) {
         _cooldown?.cancel();
         _cooldown = null;
+        _retryAt = null;
       }
       _session = snapshot;
       _recordings.clear();
@@ -1829,7 +1877,7 @@ class _MusicExploreState extends State<_MusicExplore>
       _failedGenres.clear();
       _refreshGenres.clear();
       _deferredProof.clear();
-      _checkedCache = false;
+      _checkedCache.clear();
     }
     final session = _session!;
     final playability = session.eligible ? session.playability : null;
@@ -1853,10 +1901,12 @@ class _MusicExploreState extends State<_MusicExplore>
       _finishPull();
       return const SizedBox.shrink();
     }
-    if (active && !_checkedCache) {
-      _checkedCache = true;
+    final owner = session.database.forProfile(session.app.profileId);
+    final preferences = MusicGenrePreferences.read(owner, musicExploreGenres);
+    _previewGenres = preferences.visible.take(_previewLimit).toList();
+    if (active) {
       final cache = session.cache;
-      for (final genre in musicExploreGenres) {
+      for (final genre in _previewGenres.where(_checkedCache.add)) {
         final own = cache?.readOwnGenre(genre);
         final songs = own ?? cache?.readGenre(genre);
         if (songs == null) continue;
@@ -1881,7 +1931,8 @@ class _MusicExploreState extends State<_MusicExplore>
     return ListenableBuilder(
         listenable: changes,
         builder: (context, _) {
-          if (!recommendations.canPrioritizeMusicGenres) {
+          if (preferences.hasCustomOrder ||
+              !recommendations.canPrioritizeMusicGenres) {
             return _tiles(context, session, recommendations, visibility,
                 changes, const []);
           }
@@ -1915,113 +1966,113 @@ class _MusicExploreState extends State<_MusicExplore>
             preferEquivalentVersions: true);
 
     final locals = AppLocalizations.of(context)!;
-    final labels = [
-      locals.musicGenrePop,
-      locals.musicGenreJazz,
-      locals.musicGenreClassical,
-      locals.musicGenreElectronic,
-    ];
-    final ordered = {...preferredGenres, ...musicExploreGenres};
-    final ready = [
-      for (final genre in ordered)
-        if (_recordings[genre] case final recordings?)
-          if (eligible(recordings).isNotEmpty)
-            (index: musicExploreGenres.indexOf(genre), tracks: recordings),
-    ];
-    final loading = ready.isEmpty &&
-        _active &&
-        _cooldown == null &&
-        musicExploreGenres.any(_needsGenre);
-    if (ready.isEmpty && !loading && _failedGenres.isEmpty) {
-      return Text(locals.musicNoResults);
-    }
+    final owner = session.database.forProfile(session.app.profileId);
+    final preferences = MusicGenrePreferences.read(
+        owner,
+        {
+          ...preferredGenres.where(musicExploreGenres.contains),
+          ...musicExploreGenres
+        }.toList());
     final token = recommendations.generation(RecommendationDomain.music);
     bool current() =>
-        widget.selected &&
         _same(session) &&
+        widget.selected &&
         token == recommendations.generation(RecommendationDomain.music);
     final theme = Theme.of(context);
-    final colors = theme.colorScheme;
-    final tiles = LayoutBuilder(builder: (context, constraints) {
-      final columns = constraints.maxWidth >= 760 ? 4 : 2;
-      const gap = 12.0;
-      final width = (constraints.maxWidth - gap * (columns - 1)) / columns;
-      return Wrap(
-        spacing: gap,
-        runSpacing: gap,
-        children: [
-          if (loading)
-            for (final _ in musicExploreGenres)
-              SizedBox(
-                width: width,
-                height: 48,
-                child: const _DiscoveryPlaceholderBlock(),
-              ),
-          for (final (:index, :tracks) in ready)
-            Builder(
-                builder: (tileContext) => SizedBox(
-                      width: width,
-                      child: Material(
-                        color: colors.surfaceContainerHigh,
-                        borderRadius: BorderRadius.circular(6),
-                        clipBehavior: Clip.antiAlias,
-                        child: InkWell(
-                          key: ValueKey('music-explore-$index'),
-                          onFocusChange: (focused) {
-                            if (focused) {
-                              Scrollable.ensureVisible(tileContext,
-                                  alignment: 0.5);
-                            }
-                          },
-                          onTap: () {
-                            if (!current() ||
-                                !_visible ||
-                                eligible(tracks).isEmpty) {
-                              return;
-                            }
-                            Navigator.of(context).push<void>(MaterialPageRoute(
-                                builder: (_) => MusicRecommendationCollection(
-                                    title: labels[index],
-                                    collectionId: 'explore:$index',
-                                    tracks: tracks,
-                                    isCurrent: current,
-                                    eligible: eligible,
-                                    changes: changes)));
-                          },
-                          child: ConstrainedBox(
-                            constraints: const BoxConstraints(minHeight: 48),
-                            child: Padding(
-                              padding: const EdgeInsets.symmetric(
-                                  horizontal: 12, vertical: 10),
-                              child: Align(
-                                alignment: AlignmentDirectional.centerStart,
-                                child: Text(labels[index],
-                                    style: theme.textTheme.titleSmall),
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Padding(
+          padding: const EdgeInsets.symmetric(vertical: 8),
+          child: ActionChip(
+            key: const ValueKey('music-explore-manage'),
+            avatar: const Icon(Icons.tune, size: 18),
+            label: Text(locals.musicManageGenres),
+            onPressed: () {
+              if (!current() || !_visible) return;
+              MusicGenreEditor.open(context,
+                  preferences: preferences,
+                  label: (genre) => musicExploreGenreLabel(genre, locals),
+                  onSave: (edited) async {
+                    if (!current()) return;
+                    await edited.save(owner);
+                    if (current()) setState(() {});
+                  });
+            },
+          ),
+        ),
+        if (_failedGenres.any(_previewGenres.contains))
+          TextButton(
+            key: const ValueKey('music-explore-retry'),
+            onPressed: !_active || _preparing || _cooldown != null
+                ? null
+                : () => unawaited(refresh(failedOnly: true)),
+            child: Text(locals.retry),
+          ),
+        LayoutBuilder(builder: (context, constraints) {
+          final columns = constraints.maxWidth >= 760 ? 4 : 2;
+          const gap = 12.0;
+          final width = (constraints.maxWidth - gap * (columns - 1)) / columns;
+          return Wrap(
+            spacing: gap,
+            runSpacing: gap,
+            children: [
+              for (final genre in preferences.visible)
+                Builder(
+                    key: ValueKey(genre),
+                    builder: (tileContext) {
+                      final index = musicExploreGenres.indexOf(genre);
+                      final title = musicExploreGenreLabel(genre, locals);
+                      return SizedBox(
+                        width: width,
+                        child: Material(
+                          color: theme.colorScheme.surfaceContainerHigh,
+                          borderRadius: BorderRadius.circular(6),
+                          clipBehavior: Clip.antiAlias,
+                          child: InkWell(
+                            key: ValueKey('music-explore-$index'),
+                            onFocusChange: (focused) {
+                              if (focused) {
+                                Scrollable.ensureVisible(tileContext,
+                                    alignment: 0.5);
+                              }
+                            },
+                            onTap: () {
+                              if (!current() || !_visible) return;
+                              Navigator.of(context).push<void>(
+                                  MaterialPageRoute(
+                                      builder: (_) => MusicGenreCollection(
+                                          title: title,
+                                          genre: genre,
+                                          playability: session.playability,
+                                          retryAt: _retryAt,
+                                          serverUrl: session.musicServer?.url,
+                                          collectionId: 'explore:$index',
+                                          tracks:
+                                              _recordings[genre] ?? const [],
+                                          isCurrent: current,
+                                          eligible: eligible,
+                                          changes: changes)));
+                            },
+                            child: ConstrainedBox(
+                              constraints: const BoxConstraints(minHeight: 48),
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(
+                                    horizontal: 12, vertical: 10),
+                                child: Align(
+                                  alignment: AlignmentDirectional.centerStart,
+                                  child: Text(title,
+                                      style: theme.textTheme.titleSmall),
+                                ),
                               ),
                             ),
                           ),
                         ),
-                      ),
-                    )),
-        ],
-      );
-    });
-    if (loading) {
-      return _DiscoveryPlaceholder(
-          key: const ValueKey('music-explore-loading'), child: tiles);
-    }
-    if (_failedGenres.isEmpty) return tiles;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        if (ready.isEmpty) Text(locals.musicLoadError) else tiles,
-        TextButton(
-          key: const ValueKey('music-explore-retry'),
-          onPressed: !_active || _preparing || _cooldown != null
-              ? null
-              : () => unawaited(refresh(failedOnly: true)),
-          child: Text(locals.retry),
-        ),
+                      );
+                    }),
+            ],
+          );
+        }),
       ],
     );
   }
@@ -2619,7 +2670,12 @@ class _FreshSelectionState extends State<_FreshSelection>
         return;
       }
       final tracks = await Future.sync(() => musicCatalogService
-          .getChartSongs(chart.playlistId, isCurrent: current));
+              .getChartSongs(chart.playlistId, isCurrent: current,
+                  onPartialResults: (ready) {
+            if (current() && ready.length > _chartTracks.length) {
+              setState(() => _chooseChartTracks(ready));
+            }
+          }));
       if (!current()) return;
       _chooseChartTracks(tracks);
       _resetGenreClassification();

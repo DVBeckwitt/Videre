@@ -54,6 +54,8 @@ class _ControlsTestPlayer extends TestPlayerCubit {
   _ControlsTestPlayer(super.initialState, super.settings);
 
   List<Server>? instanceChoices;
+  @override
+  String? savedWatchAudioTrackId;
   int choiceRevision = 0;
   int reloads = 0;
   final chosenInstances = <(Server, int)>[];
@@ -129,7 +131,8 @@ class _SpeedBoostVideo extends VideoPlayerCubit {
   List<String> getSubtitles() => subtitleTracks;
 
   @override
-  void selectAudioTrack(int index) => selectedAudioTracks.add(index);
+  Future<void> selectAudioTrack(int index) async =>
+      selectedAudioTracks.add(index);
 
   @override
   void selectSubtitle(int index) => selectedSubtitleTracks.add(index);
@@ -193,7 +196,7 @@ class _SpeedBoostVideo extends VideoPlayerCubit {
 class _WatchTrackAudio extends AudioPlayerCubit {
   _WatchTrackAudio(super.initialState, super.player, super.settings);
 
-  final selections = <String>[];
+  final selections = <String?>[];
   bool switchSucceeds = true;
 
   @override
@@ -209,9 +212,12 @@ class _WatchTrackAudio extends AudioPlayerCubit {
   void onInit() {}
 
   @override
-  Future<bool> selectWatchAudioTrack(String trackId) async {
+  Future<bool> selectWatchAudioTrack(String? trackId) async {
     selections.add(trackId);
-    if (switchSucceeds) selectedWatchAudioTrackId = trackId;
+    if (switchSucceeds) {
+      selectedWatchAudioTrackId = trackId;
+      (player as _ControlsTestPlayer).savedWatchAudioTrackId = trackId;
+    }
     return switchSucceeds;
   }
 }
@@ -2803,7 +2809,14 @@ void main() {
 
     final english = find.text('English (original)');
     final spanish = find.text('Spanish');
-    expect(tester.getSemantics(english).flagsCollection.isSelected, true);
+    expect(
+        tester
+            .getSemantics(find.text('Default audio'))
+            .flagsCollection
+            .isSelected,
+        true);
+    expect(
+        tester.getSemantics(english).flagsCollection.isSelected, isNot(true));
     expect(
         tester.getSemantics(spanish).flagsCollection.isSelected, isNot(true));
     await tester.tap(spanish);
@@ -2813,6 +2826,40 @@ void main() {
     expect(audio.selectedWatchAudioTrackId, 'es.dub');
     expect(player.state.isPlaying, isTrue);
     expect(find.byType(BottomSheet), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('ordinary audio can reset a saved choice with one labeled track',
+      (tester) async {
+    final audio = (await createPlayingAudio(tester))
+      ..watchAudioTracks = const [(id: 'es.dub', label: 'Spanish')]
+      ..selectedWatchAudioTrackId = 'es.dub';
+    player.savedWatchAudioTrackId = 'es';
+    await openAudioOptions(tester, audio);
+    await openWatchTrackPicker(tester);
+
+    expect(tester.getSemantics(find.text('Spanish')).flagsCollection.isSelected,
+        true);
+    final useDefault = find.text('Default audio');
+    await tester.tap(useDefault);
+    await tester.pumpAndSettle();
+    expect(audio.selections, [null]);
+    expect(player.savedWatchAudioTrackId, isNull);
+    expect(find.byType(BottomSheet), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('ordinary audio offers a single dub for an unlabeled original',
+      (tester) async {
+    final audio = (await createPlayingAudio(tester))
+      ..watchAudioTracks = const [(id: 'es.dub', label: 'Spanish')]
+      ..selectedWatchAudioTrackId = null;
+    await openAudioOptions(tester, audio);
+    await openWatchTrackPicker(tester);
+
+    await tester.tap(find.text('Spanish'));
+    await tester.pumpAndSettle();
+    expect(audio.selections, ['es.dub']);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 

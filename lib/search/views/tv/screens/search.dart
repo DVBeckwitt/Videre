@@ -188,6 +188,8 @@ class TvSearchScreen extends StatelessWidget {
                                                               maxResults) =>
                                                           service
                                                               .search(query,
+                                                                  enrichResults:
+                                                                      false,
                                                                   page: page,
                                                                   type:
                                                                       SearchType
@@ -232,6 +234,8 @@ class TvSearchScreen extends StatelessWidget {
                                                           maxResults) =>
                                                       service
                                                           .search(query,
+                                                              enrichResults:
+                                                                  false,
                                                               page: page,
                                                               type: SearchType
                                                                   .channel)
@@ -298,6 +302,8 @@ class TvSearchScreen extends StatelessWidget {
                                                     (page, maxResults) =>
                                                         service
                                                             .search(query,
+                                                                enrichResults:
+                                                                    false,
                                                                 page: page,
                                                                 type: SearchType
                                                                     .playlist)

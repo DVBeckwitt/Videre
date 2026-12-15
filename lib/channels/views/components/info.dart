@@ -14,6 +14,7 @@ import '../../../videos/models/video.dart';
 import '../../../videos/models/watch_video_selection.dart';
 import '../../../videos/views/components/community_browse.dart';
 import '../../../videos/views/components/compact_video.dart';
+import '../../../videos/views/components/feed_video_branding.dart';
 import '../../../videos/views/components/video_in_list.dart';
 import '../../../videos/views/components/video_modal_sheet.dart';
 import '../../models/channel.dart';
@@ -161,12 +162,15 @@ class ChannelInfo extends StatelessWidget {
         children: [
           if (hiddenNotice != null) hiddenNotice,
           if (items.isNotEmpty)
-            VideoListItem(
+            FeedVideoBranding(
               key: ValueKey(items.first.videoId),
               video: items.first,
-              layout: VideoCardLayout.flowFeed,
-              showChannel: false,
-              showCommunityLabels: true,
+              builder: (display) => VideoListItem(
+                video: display,
+                layout: VideoCardLayout.flowFeed,
+                showChannel: false,
+                showCommunityLabels: true,
+              ),
             ),
           if (items.length > 1)
             Padding(
@@ -185,26 +189,29 @@ class ChannelInfo extends StatelessWidget {
                 showCommunityLabels: true,
               )
             else
-              CompactVideo(
+              FeedVideoBranding(
                 key: ValueKey(item.videoId),
                 video: item,
-                onTap: item.isUpcoming == true
-                    ? null
-                    : () => context.router.push(VideoRoute(
-                        videoId: item.videoId,
-                        selection: WatchVideoSelection.fromVideo(
-                            WatchVideoSelection.fromPublicListing(item)))),
-                trailing: [
-                  if (item.isUpcoming != true)
-                    IconButton(
-                      tooltip:
-                          MaterialLocalizations.of(context).moreButtonTooltip,
-                      onPressed: () => VideoModalSheet.showVideoModalSheet(
-                          context, item,
-                          publicRecordingSource: true),
-                      icon: const Icon(Icons.more_vert),
-                    ),
-                ],
+                builder: (display) => CompactVideo(
+                  video: display,
+                  onTap: item.isUpcoming == true
+                      ? null
+                      : () => context.router.push(VideoRoute(
+                          videoId: item.videoId,
+                          selection: WatchVideoSelection.fromVideo(
+                              WatchVideoSelection.fromPublicListing(item)))),
+                  trailing: [
+                    if (item.isUpcoming != true)
+                      IconButton(
+                        tooltip:
+                            MaterialLocalizations.of(context).moreButtonTooltip,
+                        onPressed: () => VideoModalSheet.showVideoModalSheet(
+                            context, display,
+                            publicRecordingSource: true),
+                        icon: const Icon(Icons.more_vert),
+                      ),
+                  ],
+                ),
               ),
         ],
       ),

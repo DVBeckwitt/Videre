@@ -253,7 +253,7 @@ class PlaylistLoadSession {
           page: page, serverOverride: current);
     }
     return _service.getPublicPlaylists(_playlist.playlistId,
-        page: page, serverOverride: current);
+        page: page, serverOverride: current, enrichResults: false);
   }
 
   Future<void> retry() async {

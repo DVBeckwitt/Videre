@@ -7,9 +7,11 @@ import 'package:clipious/playlists/models/playlist_reference.dart';
 import 'package:clipious/playlists/services/playlist_load_session.dart';
 import 'package:clipious/service.dart';
 import 'package:clipious/settings/models/db/server.dart';
+import 'package:clipious/settings/models/db/settings.dart';
 import 'package:clipious/utils/interfaces/db.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
 import 'package:clipious/videos/models/video.dart';
+import 'package:clipious/videos/models/dearrow.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -37,6 +39,16 @@ class _Pages extends Service {
   Future<Playlist> getUserPlaylist(String playlistId,
           {int? page, Server? serverOverride}) =>
       _request(page, serverOverride, true);
+}
+
+class _BrandingRequests extends Service {
+  final ids = <String>[];
+
+  @override
+  Future<DeArrow?> getDeArrow(String videoId) async {
+    ids.add(videoId);
+    return null;
+  }
 }
 
 class _DelayedSourceDb implements IDbClient {
@@ -170,6 +182,41 @@ void main() {
     await expectLater(
         api.getServerPlaylist(id, page: 1, serverOverride: source),
         throwsA(isA<TypeError>()));
+  });
+
+  test('playlist pages filter members without waiting for optional branding',
+      () async {
+    final previousService = service;
+    final branding = _BrandingRequests();
+    service = branding;
+    addTearDown(() => service = previousService);
+    await db.saveSetting(SettingsValue(dearrowSettingName, 'true'));
+    final account = original.copyWith(authToken: 'fixture', inUse: true);
+    await db.useServer(account);
+    final transport = MockClient((request) async {
+      final id = request.url.pathSegments.last;
+      return http.Response(
+          jsonEncode({
+            ...initial.copyWith(playlistId: id).toJson(),
+            'videos': [
+              {'videoId': 'first', 'title': 'First', 'isListed': true},
+              {'videoId': 'skipped', 'title': Video.privatePlaceholderTitle},
+              {'videoId': 'second', 'title': 'Second', 'isListed': false},
+            ],
+          }),
+          200);
+    });
+    addTearDown(transport.close);
+    final api = Service(httpClient: transport);
+    for (final playlist in [
+      await api.getPublicPlaylists('PLtest',
+          serverOverride: account, saveLastSeen: false),
+      await api.getUserPlaylist('IVPtest', serverOverride: account),
+    ]) {
+      expect(playlist.videos.map((v) => v.videoId), ['first', 'second']);
+      expect(playlist.removedByFilter, 1);
+    }
+    expect(branding.ids, isEmpty);
   });
 
   test('public detail distinguishes unreadable, mixed and empty member pages',

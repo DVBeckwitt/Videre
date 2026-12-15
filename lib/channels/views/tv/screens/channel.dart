@@ -213,7 +213,8 @@ class TvChannelScreen extends StatelessWidget {
                                                         channel.channel
                                                                 ?.authorId ??
                                                             '',
-                                                        continuation)
+                                                        continuation,
+                                                        enrichResults: false)
                                                     .then((value) {
                                                   tvCubit.setHasVideos(
                                                       value.videos.isNotEmpty);

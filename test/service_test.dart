@@ -3669,6 +3669,42 @@ void main() {
       expect(calls, 2, reason: 'Playback URLs must not stay cached');
     });
 
+    test('opening Watch keeps related rows independent of DeArrow lookups',
+        () async {
+      final original = service;
+      final lookups = <String?>[];
+      final client = MockClient((request) async {
+        if (request.url.host == 'sponsor.ajay.app') {
+          lookups.add(request.url.queryParameters['videoID']);
+          return http.Response(
+              '{"titles":[{"title":"Updated"}],"thumbnails":[]}', 200);
+        }
+        return http.Response(
+            jsonEncode({
+              'videoId': 'watch',
+              'recommendedVideos': [
+                {'videoId': 'public', 'title': 'First', 'isListed': true},
+                {'videoId': 'private', 'title': Video.privatePlaceholderTitle},
+                {'videoId': 'bound', 'title': 'Second'},
+              ],
+            }),
+            200);
+      });
+      service = Service(httpClient: client);
+      addTearDown(() {
+        service = original;
+        client.close();
+      });
+      await db.saveSetting(SettingsValue(dearrowSettingName, 'true'));
+      final watch = await service.getVideo('watch');
+      expect(lookups, ['watch']);
+      expect(watch.title, 'Updated');
+      expect(
+          watch.recommendedVideos.map((row) => row.title), ['First', 'Second']);
+      expect(watch.recommendedVideos.first.canRoutePublicly, isTrue);
+      expect(watch.recommendedVideos.last.watchSource, isNotNull);
+    });
+
     test('repeated public browsing reuses a recent response', () async {
       var calls = 0;
       final client = MockClient((_) async {

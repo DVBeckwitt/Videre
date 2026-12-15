@@ -101,6 +101,9 @@ class PlaylistInList extends StatelessWidget {
                   selectedUrl.host.isNotEmpty
               ? selectedUrl.origin
               : null;
+          final publicArtwork = reference == null &&
+              playlist.allowsPublicMemberBranding &&
+              state.allowsPublicMemberBranding;
           final videos = reference?.kind == PlaylistSourceKind.account &&
                   (selectedAccount?.accountId != reference?.accountId ||
                       selectedAccount?.profileId != reference?.profileId ||
@@ -124,6 +127,7 @@ class PlaylistInList extends StatelessWidget {
                           padding: const EdgeInsets.all(8.0),
                           child: PlaylistThumbnails(
                             videos: videos,
+                            publicPlaylist: publicArtwork,
                           ),
                         )),
                     Text(
@@ -175,6 +179,7 @@ class PlaylistInList extends StatelessWidget {
                                         height: 140,
                                         child: PlaylistThumbnails(
                                           videos: videos,
+                                          publicPlaylist: publicArtwork,
                                         ),
                                       ),
                                     ),
@@ -214,6 +219,7 @@ class PlaylistInList extends StatelessWidget {
                   children: [
                     PlaylistThumbnails(
                       videos: videos,
+                      publicPlaylist: publicArtwork,
                     ),
                     Text(
                       title,
@@ -242,6 +248,7 @@ class PlaylistInList extends StatelessWidget {
                           padding: const EdgeInsets.all(8.0),
                           child: PlaylistThumbnails(
                             videos: videos,
+                            publicPlaylist: publicArtwork,
                           ),
                         )),
                     Expanded(

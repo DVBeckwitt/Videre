@@ -339,6 +339,28 @@ void main() {
       });
     }
 
+    test('Discover receives validated chart songs before page two returns',
+        () async {
+      final next = Completer<http.Request>();
+      final response = Completer<http.Response>();
+      respond = (request) async {
+        if (requestedPage(request) == '1') {
+          return _json(
+              chart([rankedSong(1), rankedSong(0)], count: 3), request);
+        }
+        next.complete(request);
+        return response.future;
+      };
+      final previews = <List<MusicTrack>>[];
+      final result =
+          catalog.getChartSongs(chartId, onPartialResults: previews.add);
+      final request = await next.future;
+      expect(previews.single.map((track) => track.playlistIndex), [0, 1]);
+      expect(previews.single.first.watchSource?.resolve(db), musicPrimary);
+      response.complete(_json(chart([rankedSong(2)], count: 3), request));
+      expect((await result).map((track) => track.playlistIndex), [0, 1, 2]);
+    });
+
     test('full chart presents the prefetched chart before refreshing',
         () async {
       final cachedId = _discoveryId(1);
@@ -937,7 +959,7 @@ void main() {
         ['search', exact, impostor]);
   });
 
-  test('Music-only previews keep order and refill an idle verification slot',
+  test('Music-only previews show ready songs past a slow verification',
       () async {
     final ids = List.generate(3, (index) => _discoveryId(index + 1));
     final fourth = _discoveryId(4);
@@ -987,8 +1009,10 @@ void main() {
       await thirdStarted.future.timeout(const Duration(seconds: 5));
       await fourthStarted.future.timeout(const Duration(seconds: 5));
       expect(peak, 2);
-      final first = previews.single;
+      final first = previews.first;
       expect(first.hits.map((hit) => hit.id), [ids.first]);
+      expect(previews.last.hits.map((hit) => hit.id),
+          containsAllInOrder([ids.first, ids.last]));
       expect(first.rawCount, 5);
       expect(first.rawKeys, [
         for (final id in [...ids, fourth, ids.first]) 'songs:$id'
@@ -1862,6 +1886,52 @@ void main() {
       }
     });
 
+    test('publishes each confirmed match while a slower candidate is pending',
+        () async {
+      final release = Completer<void>();
+      final laterReady = Completer<void>();
+      final snapshots = <List<String>>[];
+      var active = 0;
+      var peak = 0;
+      respond = (request) async {
+        final id = request.url.pathSegments.last;
+        active++;
+        if (active > peak) peak = active;
+        try {
+          if (id == weak) await release.future;
+          return _json(
+              page(id, [
+                _song(),
+                if (id == source || id == strong) _song(id: otherSong),
+              ]),
+              request);
+        } finally {
+          active--;
+        }
+      };
+
+      final result = catalog.findPlaylistsWithSongsInCommon(
+          source, [weak, strong, unknown],
+          isCurrent: () => true,
+          onProgress: (rows) {
+            final ids = rows.map((row) => row.id).toList();
+            snapshots.add(ids);
+            if (ids.length == 2) laterReady.complete();
+          });
+      try {
+        await laterReady.future.timeout(const Duration(seconds: 5));
+        expect(peak, 2);
+        expect(snapshots, [
+          [strong],
+          [strong, unknown]
+        ]);
+      } finally {
+        release.complete();
+      }
+      expect((await result).map((row) => row.id), [strong, weak, unknown]);
+      expect(snapshots.last, [strong, weak, unknown]);
+    });
+
     test('never checks candidates for empty, unlisted or unknown sources',
         () async {
       for (final (index, data) in [
@@ -1930,16 +2000,30 @@ void main() {
     });
 
     test('a rate limit stops further candidate requests', () async {
+      final disjointStarted = Completer<void>();
+      final releaseDisjoint = Completer<void>();
       respond = (request) async {
         final id = request.url.pathSegments.last;
         if (id == strong) {
+          await disjointStarted.future;
           return http.Response('{"error":"Rate limit"}', 429, request: request);
+        }
+        if (id == disjoint) {
+          disjointStarted.complete();
+          await releaseDisjoint.future;
         }
         return _json(page(id, [_song()]), request);
       };
-      expect(await findMatches(candidates: [weak, strong, disjoint]), [weak]);
-      expect(requests.map((request) => request.url.pathSegments.last),
-          [source, weak, strong]);
+      try {
+        expect(
+            await findMatches(candidates: [weak, strong, disjoint, unknown])
+                .timeout(const Duration(seconds: 5)),
+            [weak]);
+        expect(requests.map((request) => request.url.pathSegments.last),
+            [source, weak, strong, disjoint]);
+      } finally {
+        releaseDisjoint.complete();
+      }
     });
   });
 
@@ -2140,11 +2224,13 @@ void main() {
           [unrelated, wrongId, _channelId, topic]);
     });
 
-    test('overlaps two artist verifications and keeps mixed results in order',
+    test('ready artists appear past an unresolved channel in source order',
         () async {
       const second = 'UCaaaaaaaaaaaaaaaaaaaaaa';
       const third = 'UCbbbbbbbbbbbbbbbbbbbbbb';
-      final completed = <String>[];
+      final releaseFirst = Completer<void>();
+      final thirdReady = Completer<void>();
+      final snapshots = <List<String>>[];
       var active = 0;
       var peak = 0;
       respond = (request) async {
@@ -2162,19 +2248,30 @@ void main() {
         }
         active++;
         if (active > peak) peak = active;
-        await Future<void>.delayed(
-            Duration(milliseconds: id == _channelId ? 80 : 10));
+        if (id == _channelId) await releaseFirst.future;
         active--;
-        completed.add(id);
         return _json(channel(id), request);
       };
 
-      final page = await catalog.searchPage(
+      final loading = catalog.searchPageProgressively(
           'Artist', MusicCatalogSearchType.all, 1,
+          onProgress: (page) {
+            final ids = page.hits.map((hit) => hit.id).toList();
+            snapshots.add(ids);
+            if (ids.contains(third) && !thirdReady.isCompleted) {
+              thirdReady.complete();
+            }
+          },
           onArtistPreview: (_) =>
               fail('Mixed searches have no artist preview'));
+      try {
+        await thirdReady.future.timeout(const Duration(seconds: 5));
+        expect(snapshots.last, [_songId, second, third]);
+      } finally {
+        releaseFirst.complete();
+      }
+      final page = await loading;
       expect(peak, 2);
-      expect(completed, [second, _channelId, third]);
       expect(page.hits.map((hit) => hit.key), [
         'artists:$_channelId',
         'songs:$_songId',
@@ -3277,7 +3374,7 @@ void main() {
     final completed = await loading;
     expect(completed.map((song) => song.videoId),
         [_discoveryId(0), _discoveryId(2), _discoveryId(3)]);
-    expect(snapshots, hasLength(2));
+    expect(snapshots, hasLength(3));
     expect(snapshots.first.map((song) => song.videoId), [_discoveryId(0)]);
     expect(snapshots.last, completed);
     expect(requests, hasLength(5));
@@ -3571,6 +3668,166 @@ void main() {
       ]);
     });
   }
+
+  test('selected genre fills 50 accepted songs across overlapping pages',
+      () async {
+    final pages = <int>[];
+    final inspected = <String>[];
+    final snapshots = <List<MusicTrack>>[];
+    respond = (request) async {
+      expect(request.url.origin, 'https://invidious.example');
+      if (request.url.path == '/api/v1/search') {
+        expect(request.url.queryParameters['q'], 'jazz music');
+        final page = int.parse(request.url.queryParameters['page']!);
+        pages.add(page);
+        final start = (page - 1) * 19;
+        return _json([
+          for (var i = start; i < start + 20; i++) _discoveryVideo(i),
+        ], request);
+      }
+      final id = request.url.pathSegments.last;
+      inspected.add(id);
+      final index = int.parse(id.replaceAll('v', ''));
+      if (index == 3) {
+        return http.Response('{"error":"Could not retrieve video"}', 500,
+            headers: {'content-type': 'application/json'}, request: request);
+      }
+      return _json(
+          _discoveryVideo(index, genre: index < 2 ? 'Sports' : 'Music'),
+          request);
+    };
+
+    final tracks = await catalog.getGenreCollection('jazz',
+        isCurrent: () => true,
+        filterBatch: (batch) async {
+          expect(batch.length, lessThanOrEqualTo(8));
+          return batch
+              .where((song) => song.videoId != _discoveryId(4))
+              .toList();
+        },
+        onPartialResults: snapshots.add);
+
+    expect(tracks.map((track) => track.videoId), [
+      for (var i = 2; i < 54; i++)
+        if (i != 3 && i != 4) _discoveryId(i)
+    ]);
+    expect(pages, [1, 2, 3]);
+    expect(inspected.toSet().length, inspected.length);
+    expect(inspected.length, 54);
+    expect(snapshots.length, greaterThan(1));
+    expect(snapshots.first, hasLength(1));
+    expect(snapshots, hasLength(50));
+    expect(snapshots.last, tracks);
+    expect(() => snapshots.first.clear(), throwsUnsupportedError);
+  });
+
+  test('selected genre keeps a short result when the backend repeats its page',
+      () async {
+    respond = (request) async => request.url.path == '/api/v1/search'
+        ? _json([_discoveryVideo(0), _discoveryVideo(0)], request)
+        : _json(_discoveryVideo(0), request);
+
+    final tracks =
+        await catalog.getGenreCollection('jazz', isCurrent: () => true);
+    expect(tracks.single.videoId, _discoveryId(0));
+    expect(requests.map((r) => r.url.path), [
+      '/api/v1/search',
+      '/api/v1/videos/${_discoveryId(0)}',
+      '/api/v1/search'
+    ]);
+  });
+
+  test('selected genre stops searching after the view is closed', () async {
+    var current = true;
+    respond = (request) async => request.url.path == '/api/v1/search'
+        ? _json([_discoveryVideo(0)], request)
+        : _json(_discoveryVideo(0), request);
+
+    await expectLater(
+        catalog.getGenreCollection('jazz',
+            isCurrent: () => current,
+            onPartialResults: (songs) => current = false),
+        throwsA(isA<MusicCatalogException>()));
+    expect(requests.map((r) => r.url.path),
+        ['/api/v1/search', '/api/v1/videos/${_discoveryId(0)}']);
+  });
+
+  for (final selectedGenre in [true, false]) {
+    test(
+        'publishes ready ${selectedGenre ? 'genre' : 'discovery'} songs ahead of a slow first recording',
+        () async {
+      final release = Completer<void>();
+      final secondReady = Completer<void>();
+      final snapshots = <List<String>>[];
+      respond = (request) async {
+        if (request.url.path == '/api/v1/search') {
+          final page = request.url.queryParameters['page'];
+          return _json(
+              page == '1' ? [_discoveryVideo(0), _discoveryVideo(1)] : [],
+              request);
+        }
+        final index =
+            int.parse(request.url.pathSegments.last.replaceAll('v', ''));
+        if (index == 0) await release.future;
+        return _json(_discoveryVideo(index), request);
+      };
+      void report(List<MusicTrack> songs) {
+        snapshots.add(songs.map((song) => song.videoId).toList());
+        if (!secondReady.isCompleted) secondReady.complete();
+      }
+
+      final pending = selectedGenre
+          ? catalog.getGenreCollection('jazz',
+              isCurrent: () => true, onPartialResults: report)
+          : catalog.getDiscoverySongs(onPartialResults: report);
+      try {
+        await secondReady.future.timeout(const Duration(seconds: 3));
+        expect(snapshots.single, [_discoveryId(1)]);
+      } finally {
+        release.complete();
+      }
+      final tracks = await pending;
+      expect(tracks.map((track) => track.videoId),
+          [_discoveryId(0), _discoveryId(1)]);
+      expect(snapshots.last, tracks.map((track) => track.videoId));
+    });
+  }
+
+  test('selected genre retains earlier progress on a later instance cooldown',
+      () async {
+    final snapshots = <List<MusicTrack>>[];
+    final checked = <String>[];
+    respond = (request) async {
+      if (request.url.path == '/api/v1/search') {
+        return _json(
+            [for (var i = 0; i < 10; i++) _discoveryVideo(i)], request);
+      }
+      final index =
+          int.parse(request.url.pathSegments.last.replaceAll('v', ''));
+      if (index == 5) {
+        return http.Response('Back off', 429,
+            request: request, headers: {'retry-after': '60'});
+      }
+      return _json(_discoveryVideo(index), request);
+    };
+    await expectLater(
+        catalog.getGenreCollection('pop',
+            isCurrent: () => true,
+            filterBatch: (songs) async {
+              checked.addAll(songs.map((song) => song.videoId));
+              return songs;
+            },
+            onPartialResults: snapshots.add),
+        throwsA(isA<InvidiousServiceError>()
+            .having((e) => e.statusCode, 'status', 429)));
+    final published = snapshots.last.map((song) => song.videoId);
+    expect(
+        published, containsAll([for (var i = 0; i < 4; i++) _discoveryId(i)]));
+    expect(checked, containsAll(published));
+    expect(checked, isNot(contains(_discoveryId(5))));
+    expect(requests.where((r) => r.url.path == '/api/v1/search'), hasLength(1));
+    expect(requests.length, lessThanOrEqualTo(8));
+  });
 
   test('genre search stops after four inspections when enough songs verify',
       () async {

@@ -9,6 +9,7 @@ import '../../../utils/views/components/thumbnail.dart';
 import '../../models/playlist.dart';
 import '../../states/playlist.dart';
 import 'playlist_playback_actions.dart';
+import 'playlist_entry_branding.dart';
 
 class FlowPlaylistHeader extends StatelessWidget {
   final List<Widget> secondaryActions;
@@ -50,17 +51,23 @@ class FlowPlaylistHeader extends StatelessWidget {
             aspectRatio: 16 / 9,
             child: cover == null
                 ? DecoratedBox(decoration: decoration, child: placeholder)
-                : Thumbnail(
-                    images: cover.musicMetadata?.thumbnails.isNotEmpty == true
-                        ? cover.musicMetadata!.thumbnails
-                        : cover.videoThumbnails,
-                    deArrowThumbnail:
-                        cover.musicMetadata?.thumbnails.isNotEmpty == true
-                            ? null
-                            : cover.deArrowThumbnailUrl,
-                    decoration: decoration,
-                    fallback: placeholder,
-                  ),
+                : playlistEntryBranding(
+                    context,
+                    cover,
+                    (display) => Thumbnail(
+                          images:
+                              display.musicMetadata?.thumbnails.isNotEmpty ==
+                                      true
+                                  ? display.musicMetadata!.thumbnails
+                                  : display.videoThumbnails,
+                          deArrowThumbnail:
+                              display.musicMetadata?.thumbnails.isNotEmpty ==
+                                      true
+                                  ? null
+                                  : display.deArrowThumbnailUrl,
+                          decoration: decoration,
+                          fallback: placeholder,
+                        )),
           ),
           const SizedBox(height: 18),
           Semantics(

@@ -2270,7 +2270,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
   String? get selectedWatchAudioTrackId =>
       watchAudioTracks.isEmpty ? null : _selectedWatchAudioTrackId;
 
-  Future<bool> selectWatchAudioTrack(String trackId) async {
+  Future<bool> selectWatchAudioTrack(String? trackId) async {
     final generation = _playbackGeneration;
     final parentGeneration = player.backendPlaybackGeneration;
     final modeGeneration = player.playbackPositionGeneration;
@@ -2297,11 +2297,28 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
         route == null ||
         _selectingWatchAudioTrack ||
         _loadingGeneration != null ||
-        !watchAudioTracks.any((track) => track.id == trackId)) {
+        (trackId != null &&
+            !watchAudioTracks.any((track) => track.id == trackId))) {
       return false;
     }
-    if (_selectedWatchAudioTrackId == trackId) {
-      player.rememberWatchAudioTrack(video, trackId);
+    final label = watchAudioTracks
+        .where((track) => track.id == trackId)
+        .firstOrNull
+        ?.label;
+    final uniqueLabel = label != null &&
+        watchAudioTracks
+                .where((track) =>
+                    watchAudioLanguage(track.id) ==
+                        watchAudioLanguage(trackId) &&
+                    track.label.toLowerCase() == label.toLowerCase())
+                .length ==
+            1;
+    Future<void> saveChoice() => player.saveWatchAudioChoice(video, trackId,
+        label: uniqueLabel ? label : null);
+    if (trackId == null
+        ? player.savedWatchAudioTrackId == null
+        : _selectedWatchAudioTrackId == trackId) {
+      await saveChoice();
       return true;
     }
 
@@ -2315,9 +2332,13 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
           offline: false,
           startAt: null,
           selectionRoute: route,
-          requestedWatchTrack: trackId);
+          watchSelection: (trackId: trackId));
       if (!active()) return false;
-      if (loaded) return _selectedWatchAudioTrackId == trackId;
+      if (loaded &&
+          (trackId == null || _selectedWatchAudioTrackId == trackId)) {
+        await saveChoice();
+        return true;
+      }
       if (_sourceLoadRevision != previousRevision) {
         // Native setup can discard the previous source even when it rejects
         // the new one. Reopen the prior selection using the current intent.
@@ -2488,7 +2509,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
       NativePlaybackProgress? stalledAt,
       BackendPlayback? selectionRoute,
       ({Video video, bool Function() isCurrent})? cachedQuality,
-      String? requestedWatchTrack,
+      ({String? trackId})? watchSelection,
       _StandbyAudio? standby,
       _ManualMusicDecoder? selection,
       bool loadingDeferred = false,
@@ -2507,7 +2528,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
     final transportIntent = player.transportIntentRevision;
     bool measureOutcome() =>
         selectionRoute == null &&
-        requestedWatchTrack == null &&
+        watchSelection == null &&
         !player.state.isHidden &&
         !player.state.isClosing;
     var captureCurrentPosition = selectionRoute != null && startAt == null;
@@ -2573,7 +2594,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
         !isClosed &&
         parentGeneration == player.backendPlaybackGeneration &&
         player.state.isAudio &&
-        (requestedWatchTrack == null ||
+        (watchSelection == null ||
             modeGeneration == player.playbackPositionGeneration) &&
         generation == _playbackGeneration &&
         identical(audioPlayer, current) &&
@@ -2634,7 +2655,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
           final source = instanceFallback ?? video;
           final route = source?.backendPlayback ?? source?.playbackConnection;
           final canRecoverRoute = selectionRoute == null &&
-              requestedWatchTrack == null &&
+              watchSelection == null &&
               !failureFromDownload &&
               source?.downloadPlaybackOnly != true &&
               route?.manualSelection != true;
@@ -2798,7 +2819,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
           final watch = !offline && video != null
               ? player.watchAudioPreferenceFor(video)
               : null;
-          if (requestedWatchTrack != null && watch == null) return false;
+          if (watchSelection != null && watch == null) return false;
           final warmSource = warmPlan?.sources.firstOrNull;
           final plan = manual?.admittedPlan ??
               await resolveAudioPlaybackSources(
@@ -2814,12 +2835,15 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
                         warmSource.mediaCompanions == null
                     ? warmSource.sourceUrl
                     : player.preparedMusicOpening(video),
-                watchAudio: requestedWatchTrack == null
+                watchAudio: watchSelection == null
                     ? watch
                     : (
-                        trackId: requestedWatchTrack,
+                        trackId: watchSelection.trackId,
                         progressiveUrl: watch?.progressiveUrl
                       ),
+                preferredWatchLabel: watch == null || watchSelection != null
+                    ? null
+                    : player.savedWatchAudioLabel,
                 // During a crossfade the incoming song is already audible.
                 // Revalidate that rendition without restarting it at zero if
                 // the profile default changed in the middle of the overlap.
@@ -2857,10 +2881,10 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
           ) = plan;
           final remaining = remainingAfterError;
           remainingAfterError = null;
-          final sources = requestedWatchTrack != null
+          final requestedTrackId = watchSelection?.trackId;
+          final sources = requestedTrackId != null
               ? admitted
-                  .where(
-                      (source) => watchTrackIds[source] == requestedWatchTrack)
+                  .where((source) => watchTrackIds[source] == requestedTrackId)
                   .toList()
               : cachedQuality != null && _qualityPreference != null
                   ? admitted
@@ -2895,7 +2919,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
                       ? MusicPlaybackFault.blockedOrigin
                       : MusicPlaybackFault.noRendition);
             }
-            if (requestedWatchTrack != null) return false;
+            if (watchSelection != null) return false;
             if (remaining != null) throw firstError!;
             if (video?.downloadPlaybackOnly == true) {
               throw const _AudioPlaybackStall();
@@ -3268,7 +3292,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
           _sourceAdmitted = true;
           if (_setupPlaybackError case final error?) {
             _setupPlaybackError = null;
-            if (requestedWatchTrack != null || cachedQuality != null) {
+            if (watchSelection != null || cachedQuality != null) {
               throw error;
             }
             final revision = _sourceLoadRevision;
@@ -3361,9 +3385,8 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
           }
           emit(state.copyWith(loading: false, error: null));
           if (!_playbackOffline && video != null && active()) {
-            if (watchTrackId != null) {
-              player.rememberWatchAudioTrack(video, watchTrackId,
-                  explicit: requestedWatchTrack != null);
+            if (watch != null) {
+              player.rememberWatchAudioTrack(video, watchTrackId);
             }
             if (!endedOnAdmission) {
               final playing =
@@ -3398,7 +3421,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
           return true;
         } catch (error) {
           if (!active()) return false;
-          if (requestedWatchTrack != null || cachedQuality != null) {
+          if (watchSelection != null || cachedQuality != null) {
             // The original track can play throughout source resolution. Restore
             // the position where it stopped, including a newer deferred seek.
             _pendingSeek ??= startAt;
@@ -3425,7 +3448,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
         final exhaustedSong = entry != null &&
             _selectedSourceIsMusic &&
             selectionRoute == null &&
-            requestedWatchTrack == null &&
+            watchSelection == null &&
             !missingRenditionRecoveryUnavailable &&
             missingMusic?.hasUnconfirmedRoute != true &&
             (_playbackOffline && error is UnavailableLocalMusicSource ||

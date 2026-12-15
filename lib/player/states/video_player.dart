@@ -25,6 +25,7 @@ import '../../settings/models/db/settings.dart';
 import '../../settings/models/errors/invidious_service_error.dart';
 import '../../utils/interfaces/db.dart';
 import '../../utils/pretty_bytes.dart';
+import '../../videos/models/adaptive_format.dart';
 import '../../videos/models/video.dart';
 import '../adaptive_dash_manifest.dart';
 import '../media_source.dart';
@@ -2870,13 +2871,72 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
   }
 
   @override
-  selectAudioTrack(int index) {
-    var betterPlayerAsmsTrack =
-        videoController?.betterPlayerAsmsAudioTracks?[index];
-    log.fine("Selected audio track, ${betterPlayerAsmsTrack?.label}");
-    if (betterPlayerAsmsTrack != null) {
-      videoController?.setAudioTrack(betterPlayerAsmsTrack);
+  Future<void> selectAudioTrack(int index) async {
+    final controller = videoController;
+    final tracks = controller?.betterPlayerAsmsAudioTracks;
+    if (controller == null ||
+        tracks == null ||
+        index < 0 ||
+        index >= tracks.length) {
+      return;
     }
+    final selected = tracks[index];
+    controller.setAudioTrack(selected);
+    final video = state.video;
+    if (video == null ||
+        !identical(controller.betterPlayerAsmsAudioTrack, selected) ||
+        !_isCurrentAttempt(_playbackGeneration, _playbackSourceIndex)) {
+      return;
+    }
+
+    final choice = _watchChoiceForManifestTrack(
+        _qualityMetadata ?? video, selected, tracks);
+    if (choice != null) {
+      await player.saveWatchAudioChoice(video, choice, label: selected.label);
+    }
+  }
+
+  String? _watchChoiceForManifestTrack(
+      Video metadata,
+      BetterPlayerAsmsAudioTrack selected,
+      List<BetterPlayerAsmsAudioTrack> tracks) {
+    final language = watchAudioLanguage(selected.language);
+    if (language == null) return null;
+    final advertised = [
+      for (final format in metadata.adaptiveFormats ?? const [])
+        if (format.type.startsWith('audio/')) format.audioTrack,
+      for (final format in metadata.formatStreams ?? const [])
+        if (!format.isLegacyHd720) format.audioTrack,
+    ].whereType<AudioTrack>();
+    final label = selected.label?.trim().toLowerCase();
+    final siblings =
+        tracks.where((track) => watchAudioLanguage(track.language) == language);
+    if (siblings
+            .where((track) => track.label?.trim().toLowerCase() == label)
+            .length !=
+        1) {
+      return null;
+    }
+    final labeled = {
+      for (final track in advertised)
+        if (watchAudioLanguage(track.id) == null ||
+            watchAudioLanguage(track.id) == language)
+          if (track.displayName.trim().toLowerCase() == label ||
+              track.id.trim().toLowerCase() == label)
+            track.id.trim(),
+    };
+    // Manifest track indexes are local to this source. Map a named variant
+    // exactly, or keep the language if the manifest only identifies a language.
+    if (labeled.isNotEmpty) return labeled.singleOrNull;
+    if (siblings.length != 1 ||
+        (label != null && label.isNotEmpty && label != language)) {
+      return null;
+    }
+    final ids = {
+      for (final track in advertised)
+        if (watchAudioLanguage(track.id) == language) track.id.trim()
+    };
+    return ids.isEmpty ? language : ids.singleOrNull;
   }
 
   @override

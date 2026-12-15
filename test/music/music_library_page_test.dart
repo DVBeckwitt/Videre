@@ -98,8 +98,21 @@ class _PlaylistSuggestionsCatalog extends MusicCatalogService {
   final List<MusicTrack> tracks;
   final requests = <List<String>>[];
   Completer<List<MusicTrack>>? pending;
+  List<MusicTrack> preview = [];
 
   _PlaylistSuggestionsCatalog(this.tracks);
+
+  @override
+  Future<List<MusicTrack>> getRelatedToSongs(Iterable<Video> seeds,
+      {required bool Function() isCurrent,
+      bool includePlaybackWindow = false,
+      void Function(List<MusicTrack>)? onPartialResults}) {
+    if (preview.isNotEmpty) onPartialResults?.call(preview);
+    return super.getRelatedToSongs(seeds,
+        isCurrent: isCurrent,
+        includePlaybackWindow: includePlaybackWindow,
+        onPartialResults: onPartialResults);
+  }
 
   @override
   Future<List<MusicTrack>> getRelatedSongs(Iterable<String> seedIds,
@@ -1088,6 +1101,12 @@ void main() {
       MusicTrack(
           videoId: 'suggestion4', title: 'Lock target', artists: ['Artist D']),
     ]);
+    final heldProof = Completer<bool?>();
+    usePlayableMusicFixtures(db,
+        verify: (video) async =>
+            video.videoId == 'suggestion1' ? await heldProof.future : true);
+    catalog.preview = catalog.tracks.take(5).toList();
+    final catalogDone = catalog.pending = Completer<List<MusicTrack>>();
     final previousCatalog = musicCatalogService;
     addTearDown(() => musicCatalogService = previousCatalog);
     musicCatalogService = catalog;
@@ -1113,6 +1132,17 @@ void main() {
         find.byKey(const ValueKey('music-playlist-find-suggestions'));
     expect(catalog.requests, isEmpty);
     await tester.tap(request);
+    for (var frame = 0;
+        frame < 10 && find.text('Dismiss this').evaluate().isEmpty;
+        frame++) {
+      await tester.pump(const Duration(milliseconds: 10));
+    }
+    expect(find.text('Dismiss this'), findsOneWidget);
+    expect(find.text('Add this'), findsNothing);
+    heldProof.complete(true);
+    catalog.preview = [];
+    catalogDone.complete(catalog.tracks);
+    catalog.pending = null;
     await tester.pumpAndSettle();
     expect(catalog.requests, [
       [song.videoId]

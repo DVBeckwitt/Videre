@@ -34,6 +34,7 @@ class SearchVideoTab extends StatelessWidget {
           paginatedVideoList: PageBasedPaginatedList<Video>(
             getItemsFunc: (page, maxResults) => service
                 .search(query,
+                    enrichResults: false,
                     page: page,
                     sortBy: sortBy,
                     type: SearchType.video,

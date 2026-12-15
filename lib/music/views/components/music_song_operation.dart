@@ -271,10 +271,25 @@ class _MusicSongOperationState extends State<MusicSongOperation>
       final recommendations =
           RecommendationService.forProfile(db, db.profileId);
       final songs = await loadMusicSongRadio(widget.song,
-          isCurrent: () => _current, eligible: recommendations.eligibleMusic);
-      if (_continueOperation() && songs.isNotEmpty) {
-        setState(() => _songs = songs);
+          isCurrent: () => _current,
+          eligible: recommendations.eligibleMusic,
+          onPartialResults: (additions) {
+            if (_continueOperation()) {
+              setState(() => _songs = [..._songs, ...additions]);
+            }
+          });
+      if (!_continueOperation()) return;
+      final available = songs.isEmpty ? [widget.song] : songs;
+      final selected =
+          available.indexWhere((song) => song.videoId == _currentSong.videoId);
+      if (selected < 0) {
+        await _close();
+        return;
       }
+      setState(() {
+        _songs = available;
+        _songIndex = selected;
+      });
     } catch (_) {
       _continueOperation(); // A related lookup is optional for previewing.
     }

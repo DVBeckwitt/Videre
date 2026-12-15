@@ -298,7 +298,9 @@ class VideoList<T extends IdedVideo> extends StatelessWidget {
                                                     );
                                                 return v is Video
                                                     ? feedVideoCard(
-                                                        state.itemList, v, card)
+                                                        state.itemList, v, card,
+                                                        publicRecordingSource:
+                                                            publicRecordingSource)
                                                     : card(null);
                                               }, compact: small));
                                         }

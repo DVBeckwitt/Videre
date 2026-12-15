@@ -447,6 +447,7 @@ final class MusicRecommendationPlayability {
     bool Function()? isCurrent,
     bool preferEquivalentVersions = false,
     void Function(String)? onProbeConsidered,
+    void Function(List<T>)? onProgress,
   }) async {
     bool active() => isCurrent?.call() != false && _active;
     if (!active()) return const [];
@@ -471,7 +472,19 @@ final class MusicRecommendationPlayability {
         _recent((scope, video.videoId)) == null &&
         !attempted.contains(video.videoId);
 
+    List<T> playable() => knownPlayable(supplied,
+        toVideo: toVideo, preferEquivalentVersions: preferEquivalentVersions);
+    List<T> lastPublished = [];
+    void publish() {
+      if (onProgress == null) return;
+      final ready = playable();
+      if (listEquals(ready, lastPublished)) return;
+      lastPublished = ready;
+      onProgress(ready);
+    }
+
     while (current() && elapsed.elapsed < _deadline) {
+      publish();
       if (waitingForSelectedPlayback) {
         if (!values.map(toVideo).any(needsProbe)) break;
         final remaining = _deadline - elapsed.elapsed;
@@ -525,12 +538,8 @@ final class MusicRecommendationPlayability {
     if (waitingForSelectedPlayback && values.map(toVideo).any(needsProbe)) {
       _notifyAfterStartup();
     }
-    return [
-      for (final value in preferEquivalentVersions
-          ? _preferredVersions(supplied, toVideo, connection, scope)
-          : supplied)
-        if (isKnownPlayable(toVideo(value))) value,
-    ];
+    publish();
+    return playable();
   }
 
   MusicVideoRecording? _versionIdentity(Video video, Server server) =>

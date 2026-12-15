@@ -26,11 +26,13 @@ import 'package:clipious/settings/states/settings.dart';
 import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/settings/models/db/settings.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
+import 'package:clipious/videos/models/dearrow.dart';
 import 'package:clipious/videos/models/video.dart';
 import 'package:clipious/videos/models/watch_video_selection.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:visibility_detector/visibility_detector.dart';
 
 import '../test_app_cubit.dart';
 import '../test_player_cubit.dart';
@@ -63,7 +65,12 @@ const _choice = Server(id: 'other', name: 'Other', url: 'https://other.test');
 
 class _PlaylistProbe extends Service {
   final requests = <Video>[];
+  final branding = <String, Completer<DeArrow?>>{};
   bool confirmed = true;
+
+  @override
+  Future<DeArrow?> getDeArrow(String videoId) =>
+      (branding[videoId] ??= Completer<DeArrow?>()).future;
 
   @override
   Future<Video> verifyPlaylistMemberVisibility(Video video,
@@ -167,13 +174,14 @@ class _SnapshotLoader extends Fake implements PlaylistLoadSession {
   _SnapshotLoader(
       {required this.complete,
       this.hasWatchSource = false,
+      this.reference = _reference,
       this.videos = const []});
 
   @override
   Video watchEntry(Video video) => video;
 
   @override
-  PlaylistReference get reference => _reference;
+  final PlaylistReference reference;
   @override
   Future<void> get ready async {}
 
@@ -298,6 +306,50 @@ void main() {
     expect(find.text('2 videos'), findsOneWidget);
     expect(find.text('Update date unavailable'), findsOneWidget);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'public playlist entries stay usable during visible-card branding',
+      (tester) async {
+    final api = _PlaylistProbe();
+    final previousService = service;
+    service = api;
+    final controller = VisibilityDetectorController.instance;
+    final previousInterval = controller.updateInterval;
+    controller.updateInterval = Duration.zero;
+    addTearDown(() {
+      controller.updateInterval = previousInterval;
+      service = previousService;
+    });
+    await tester.runAsync(() async => settings.setDearrow(true));
+    const reference = PlaylistReference(
+        kind: PlaylistSourceKind.public,
+        playlistId: 'PLwatch',
+        profileId: 'default');
+    final data = _playlist.copyWith(playlistId: reference.playlistId, videos: [
+      _first.copyWith(videoId: 'public', isListed: true),
+      _second.copyWith(videoId: 'private', isListed: false),
+    ]);
+    final opened = <Video>[];
+    await pump(
+        tester,
+        PlaylistInnerView(
+            canDeleteVideos: false,
+            removeVideoFromPlaylist: (_, video) {},
+            openVideo: (_, video) => opened.add(video)),
+        data: data,
+        size: const Size(480, 1100),
+        loadSession: _SnapshotLoader(complete: true, reference: reference));
+    expect(api.branding.keys, ['public']);
+    await tester.tap(find.text('First occurrence'));
+    expect(opened.single.queueEntryId, _first.queueEntryId);
+    api.branding['public']!.complete(DeArrow(titles: [
+      DeArrowTitle(title: 'New title', original: false, votes: 1, locked: false)
+    ], thumbnails: []));
+    await tester.pumpAndSettle();
+    expect(find.text('New title'), findsOneWidget);
+    expect(find.text('Second occurrence'), findsOneWidget);
+    expect(api.branding.keys, ['public']);
   });
 
   testWidgets('partial playlist duration is labeled as known duration',

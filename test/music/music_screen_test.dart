@@ -186,17 +186,21 @@ class _Catalog extends MusicCatalogService {
     String playlistId,
     List<String> savedIds,
     bool Function() isCurrent,
+    void Function(List<MusicPlaylist>)? onProgress,
   })>[];
   Future<List<MusicPlaylist>>? playlistOverlap;
 
   @override
   Future<List<MusicPlaylist>> findPlaylistsWithSongsInCommon(
       String playlistId, List<String> savedPlaylistIds,
-      {WatchVideoAccount? catalogAccount, required bool Function() isCurrent}) {
+      {WatchVideoAccount? catalogAccount,
+      void Function(List<MusicPlaylist>)? onProgress,
+      required bool Function() isCurrent}) {
     playlistOverlapRequests.add((
       playlistId: playlistId,
       savedIds: List.of(savedPlaylistIds),
       isCurrent: isCurrent,
+      onProgress: onProgress,
     ));
     return playlistOverlap ?? Future.value(const []);
   }
@@ -3272,11 +3276,15 @@ void main() {
       final lookup = catalog.playlistOverlapRequests.single;
       expect(lookup.savedIds, [related.id]);
       expect(lookup.isCurrent(), isTrue);
+      lookup.onProgress!(const [related]);
+      await tester.pump();
+      expect(find.text(related.title), findsOneWidget);
 
       await tester.runAsync(
           () => library.remove(MusicLibraryKind.playlist, related.id));
       await tester.pump();
       expect(lookup.isCurrent(), isFalse);
+      lookup.onProgress!(const [related]);
       pending.complete(const [related]);
       await tester.pumpAndSettle();
       expect(find.text(heading), findsNothing);

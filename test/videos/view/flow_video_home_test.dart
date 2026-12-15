@@ -406,6 +406,10 @@ void main() {
     testWidgets(
         'For You shows DeArrow as each preview finishes (TV: $television)',
         (tester) async {
+      final visibility = VisibilityDetectorController.instance;
+      final savedInterval = visibility.updateInterval;
+      visibility.updateInterval = Duration.zero;
+      addTearDown(() => visibility.updateInterval = savedInterval);
       const publicVideo = Video(
           videoId: 'public00001', title: 'Original title', isListed: true);
       final branding = Completer<DeArrow>();
@@ -419,7 +423,12 @@ void main() {
               ..rememberPlaybackSource(publicVideo, profileId: db.profileId));
       });
       await show(tester, television: television);
-      expect(find.text('Original title'), findsOneWidget);
+      final title = find.text('Original title');
+      expect(title, findsOneWidget);
+      await tester.ensureVisible(title);
+      await tester.pump();
+      VisibilityDetectorController.instance.notifyNow();
+      await tester.pump();
       expect(api.brandedIds, [publicVideo.videoId]);
 
       branding.complete(DeArrow(
@@ -2173,6 +2182,32 @@ void main() {
     expect(find.text('Eligible local video'), findsOneWidget);
     final ranked = (calls.last.arguments as Map)['candidates'] as List;
     expect(ranked.whereType<Map>().map((row) => row['id']), ['local000001']);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('a completed topic appears while another search is still loading',
+      (tester) async {
+    await tester.runAsync(connect);
+    discoveryQueries = ['slow topic', 'ready topic'];
+    final slow = Completer<List<Video>>();
+    api.discoveryResults = (query) async => query == 'slow topic'
+        ? await slow.future
+        : const [Video(videoId: 'found000001', title: 'Ready suggestion')];
+    await show(tester, television: true);
+    final refresh = tester
+        .widget<RefreshIndicator>(find.byType(RefreshIndicator))
+        .onRefresh();
+    await tester.pump();
+    await tester.pump();
+    expect(api.queries, containsAll(discoveryQueries));
+    expect(find.text('Ready suggestion'), findsOneWidget);
+    expect(slow.isCompleted, isFalse);
+    slow.completeError(StateError('Other topic unavailable'));
+    await tester.pumpAndSettle();
+    await refresh;
+    expect(find.text('Ready suggestion'), findsOneWidget);
+    expect(
+        find.text('Could not fetch videos. Tap to try again.'), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 

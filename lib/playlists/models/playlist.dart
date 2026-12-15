@@ -37,6 +37,11 @@ class AccountPlaylistAccessDenied implements Exception {
 
 extension LocalPlaylist on Playlist {
   bool get isLocal => playlistId.startsWith('local:');
+  bool get allowsPublicMemberBranding =>
+      !isLocal &&
+      !playlistId.startsWith('IVP') &&
+      isListed != false &&
+      type != invidiousPlaylist;
   bool get isEditLocked =>
       isLocal && playlistId != localWatchLaterId && localEditLocked;
 }

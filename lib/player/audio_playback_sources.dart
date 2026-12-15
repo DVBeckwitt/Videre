@@ -133,6 +133,7 @@ Future<AudioPlaybackSources?> resolveAudioPlaybackSources({
   MusicStreamingQuality? streamingQualityOverride,
   BackendPlayback? qualityRoute,
   WatchAudioPreference? watchAudio,
+  String? preferredWatchLabel,
   bool skipDownload = false,
   bool selectedOriginOnly = false,
   String? preparedOpening,
@@ -395,7 +396,7 @@ Future<AudioPlaybackSources?> resolveAudioPlaybackSources({
     final watchPlan =
         watchAudio != null || (identifyWatchTracks && hasTrackLabels)
             ? _watchSources(watchAudio ?? (trackId: null, progressiveUrl: null),
-                audioByUrl.keys, combined, watchMetadata)
+                audioByUrl.keys, combined, watchMetadata, preferredWatchLabel)
             : null;
     final candidates = watchPlan?.urls ??
         {
@@ -511,11 +512,15 @@ Future<AudioPlaybackSources?> resolveAudioPlaybackSources({
 }
 
 ({Set<String> urls, Map<String, String> trackIds, List<WatchAudioTrack> tracks})
-    _watchSources(WatchAudioPreference preference, Iterable<String> adaptive,
-        Set<String> progressive, Map<String, List<AudioTrack?>> metadata) {
+    _watchSources(
+        WatchAudioPreference preference,
+        Iterable<String> adaptive,
+        Set<String> progressive,
+        Map<String, List<AudioTrack?>> metadata,
+        String? preferredLabel) {
   final ids = <String, String>{};
   final defaults = <String>{};
-  final labels = <String, Set<String>>{};
+  final labels = <String, String>{};
   for (final entry in metadata.entries) {
     final candidates = entry.value.map(watchAudioTrackId).toSet();
     // Signed URLs described by contradictory metadata cannot prove a track.
@@ -525,13 +530,16 @@ Future<AudioPlaybackSources?> resolveAudioPlaybackSources({
     for (final track in entry.value.whereType<AudioTrack>()) {
       if (track.audioIsDefault) defaults.add(id);
       final label = track.displayName.trim();
-      if (label.isNotEmpty && label != id) (labels[id] ??= {}).add(label);
+      if (label.isNotEmpty &&
+          label != id &&
+          (!labels.containsKey(id) || label.compareTo(labels[id]!) < 0)) {
+        labels[id] = label;
+      }
     }
   }
   final groups = ids.values.toSet();
   final tracks = [
-    for (final entry in labels.entries)
-      (id: entry.key, label: (entry.value.toList()..sort()).first),
+    for (final id in groups) (id: id, label: labels[id] ?? id),
   ]..sort((a, b) {
       final labels = a.label.toLowerCase().compareTo(b.label.toLowerCase());
       return labels == 0 ? a.id.compareTo(b.id) : labels;
@@ -544,33 +552,39 @@ Future<AudioPlaybackSources?> resolveAudioPlaybackSources({
         ...progressive.where((url) => ids[url] == id),
       };
 
-  final requested = preference.trackId;
-  final selected = groups.contains(requested) ? requested : ids[exact];
+  final selected = preferredWatchAudioTrack(preference.trackId, tracks,
+          preferredLabel: preferredLabel) ??
+      defaults.singleOrNull;
   if (selected != null) {
     return (urls: forTrack(selected), trackIds: ids, tracks: tracks);
-  }
-  if (exact != null) {
-    // A live muxed choice with unreported language is the only source proven
-    // to contain the same audio. Do not mix later attempts with other dubs.
-    return (urls: {exact}, trackIds: ids, tracks: tracks);
-  }
-  final defaultId = defaults.singleOrNull;
-  if (defaultId != null) {
-    return (urls: forTrack(defaultId), trackIds: ids, tracks: tracks);
-  }
-  if (groups.isEmpty) {
-    return (urls: {...adaptive, ...progressive}, trackIds: ids, tracks: tracks);
   }
   final unknownAudio = adaptive.where((url) => !ids.containsKey(url));
   final sole = groups.singleOrNull;
   final unknownVideo = progressive.where((url) => !ids.containsKey(url));
+  if (sole != null && unknownAudio.isNotEmpty) {
+    // Some providers identify only the dubbed track. Prefer the untagged
+    // original even if Video automatically mounted a tagged rendition.
+    return (
+      urls: {...unknownAudio, ...unknownVideo},
+      trackIds: ids,
+      tracks: tracks
+    );
+  }
+  if (exact != null) {
+    // A live muxed choice with unreported language is the only source proven
+    // to contain the same audio. Do not mix later attempts with other dubs.
+    final id = ids[exact];
+    return (
+      urls: id == null ? {exact} : forTrack(id),
+      trackIds: ids,
+      tracks: tracks
+    );
+  }
+  if (groups.isEmpty) {
+    return (urls: {...adaptive, ...progressive}, trackIds: ids, tracks: tracks);
+  }
   if (sole != null) {
-    // With one labeled alternate, an untagged audio rendition is the
-    // original. Keep the untagged muxed stream available for retries.
-    final urls = unknownAudio.isEmpty
-        ? forTrack(sole)
-        : {...unknownAudio, ...unknownVideo};
-    return (urls: urls, trackIds: ids, tracks: tracks);
+    return (urls: forTrack(sole), trackIds: ids, tracks: tracks);
   }
   // An unlabeled muxed stream is a better fallback for ambiguous alternates.
   // If every rendition is tagged, choose one stable ID and retry within it.

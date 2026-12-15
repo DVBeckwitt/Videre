@@ -32,6 +32,7 @@ class SearchChannelTab extends StatelessWidget {
           paginatedList: PageBasedPaginatedList<Channel>(
             getItemsFunc: (page, maxResults) => service
                 .search(query,
+                    enrichResults: false,
                     page: page,
                     sortBy: sortBy,
                     type: SearchType.channel,

@@ -606,7 +606,7 @@ void main() {
     final queue = player.state.currentQueueId;
     await player.onProgress(const Duration(seconds: 12));
     player.switchAudio(true);
-    player.rememberWatchAudioTrack(entry, 'fr.1');
+    await player.saveWatchAudioChoice(entry, 'fr.1');
     player.switchAudio(false);
     final after = create(entry);
     addTearDown(after.close);
@@ -1280,16 +1280,27 @@ void main() {
       bool upcoming = false,
       bool listed = true,
       int manifestStatus = 200,
+      String manifest = mpd,
+      List<AudioTrack> audioTracks = const [],
     }) async {
       service.httpClient.close();
       service = Service(httpClient: MockClient((request) async {
         requests.add(request.url);
-        return http.Response(manifestStatus == 200 ? mpd : '', manifestStatus,
+        return http.Response(
+            manifestStatus == 200 ? manifest : '', manifestStatus,
             request: request);
       }));
-      final entry = _video('watchtest01', heights: [360]).copyWith(
+      final video = _video('watchtest01', heights: [360]);
+      final entry = video.copyWith(
         dashUrl: dash,
         hlsUrl: hls,
+        formatStreams: [
+          ...video.formatStreams!,
+          for (final track in audioTracks)
+            FormatStream('$origin/${track.id}.mp4', '18', 'video/mp4', 'medium',
+                'mp4', 'h264', '360p', '360p', '640x360',
+                audioTrack: track),
+        ],
         isListed: listed,
         isUpcoming: upcoming,
         liveNow: live,
@@ -1306,6 +1317,35 @@ void main() {
       expect(sources, ['$dash?local=true']);
       expect(cubit.videoController!.betterPlayerDataSource!.inlineDashManifest,
           mpd);
+    });
+
+    test('explicit Watch and TV audio choices carry into Listen', () async {
+      final video = await open(
+        manifest: '<MPD type="static"><Period>'
+            '<AdaptationSet contentType="audio" lang="en" label="English"/>'
+            '<AdaptationSet contentType="audio" lang="fr" label="French"/>'
+            '<AdaptationSet contentType="audio" lang="fr" label="Commentary"/>'
+            '<AdaptationSet contentType="audio" lang="it"/>'
+            '</Period></MPD>',
+        audioTracks: const [
+          AudioTrack(id: 'en.1', displayName: 'English', audioIsDefault: true),
+          AudioTrack(id: 'fr.1', displayName: 'French'),
+        ],
+      );
+      final tv =
+          TvPlayerSettingsCubit(const TvPlayerSettingsState(), video, settings);
+      addTearDown(tv.close);
+      expect(tv.audioTrackNames, ['English', 'French', 'Commentary', 'it']);
+      expect(player.savedWatchAudioTrackId, isNull);
+
+      await video.selectAudioTrack(1);
+      expect(player.savedWatchAudioTrackId, 'fr.1');
+      // The provider does not identify the separate French commentary track.
+      await tv.changeChangeAudioTrack('Commentary');
+      expect(player.savedWatchAudioTrackId, 'fr.1');
+      await tv.changeChangeAudioTrack('it');
+      player.switchAudio(true);
+      expect(player.watchAudioPreferenceFor(video.state.video!)?.trackId, 'it');
     });
 
     test('a missing DASH manifest falls through to HLS then progressive',
@@ -1710,8 +1750,7 @@ void main() {
         final video = await createWatch(entry);
         if (watchAudioTrack != null) {
           player.switchAudio(true);
-          player.rememberWatchAudioTrack(entry, watchAudioTrack,
-              explicit: false);
+          player.rememberWatchAudioTrack(entry, watchAudioTrack);
           player.switchAudio(false);
           expect(
               player.watchAudioPreferenceFor(entry)?.trackId, watchAudioTrack);

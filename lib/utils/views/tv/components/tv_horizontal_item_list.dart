@@ -204,7 +204,8 @@ class TvHorizontalVideoList extends StatelessWidget {
                 onFocusChange: onItemFocus != null
                     ? (focus) => onItemFocus!(e, index, focus)
                     : null,
-              )),
+              ),
+          publicRecordingSource: publicRecordingSource),
     );
   }
 }

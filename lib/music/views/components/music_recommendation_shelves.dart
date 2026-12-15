@@ -463,24 +463,26 @@ class _ProfileMusicShelvesState extends State<_ProfileMusicShelves>
     });
     // Keep recently played and saved songs responsive even when the
     // optional native ranker has not finished evaluating other candidates.
+    void showReady(List<MusicTrack> _) {
+      if (current()) setState(() {});
+    }
+
     final familiarProof = current() && widget.options.listenNowVisible
-        ? _playability
-            .filter(
+        ? _playability.filter(
             _recommendations
                 .eligibleMusic([...history, ...localTracks])
                 .where((track) => !_visibility.isSnoozed(track.videoId))
                 .take(4),
             toVideo: (track) => track.toVideo(),
             isCurrent: current,
-          )
-            .then((playable) {
-            if (current() && playable.isNotEmpty) setState(() {});
-          })
-        : Future<void>.value();
+            onProgress: showReady)
+        : Future.value(const <MusicTrack>[]);
     final ranked = await _recommendations.rankMusic(candidates,
         subscriptionChannels: _subscriptionChannels);
-    await familiarProof;
-    if (!_current || generation != _generation) return;
+    if (!_current || generation != _generation) {
+      await familiarProof;
+      return;
+    }
     final summary =
         ranked.available ? ranked.summary : const <String, dynamic>{};
     final onRepeat = _trackIds(summary['onRepeat'], 16);
@@ -504,38 +506,6 @@ class _ProfileMusicShelvesState extends State<_ProfileMusicShelves>
             .contains(RecommendationCandidate.music(track).creatorKey))
           track.videoId: track,
     };
-    if (_active &&
-        (widget.options.listenNowVisible || widget.options.discoverVisible)) {
-      final familiar = <String, MusicTrack>{
-        for (final track in [
-          ...history,
-          for (final id in onRepeat)
-            if (tracks[id] case final track?) track,
-          ...tracks.values,
-          ..._recommendations.eligibleMusic(localTracks),
-        ])
-          if (!_visibility.isSnoozed(track.videoId)) track.videoId: track,
-      };
-      final recent = widget.options.listenNowVisible
-          ? familiar.values.toList()
-          : const <MusicTrack>[];
-      final fresh = [
-        if (widget.options.discoverVisible)
-          for (final pick in ranked.items)
-            if (!familiar.containsKey(pick.item.videoId) &&
-                !_visibility.isSnoozed(pick.item.videoId))
-              pick.item,
-      ];
-      final priority = [
-        for (var i = 0; i < math.max(recent.length, fresh.length); i++) ...[
-          if (i < recent.length) recent[i],
-          if (i < fresh.length) fresh[i],
-        ],
-      ];
-      await _playability.filter(priority,
-          toVideo: (track) => track.toVideo(), isCurrent: current);
-      if (!_current || generation != _generation) return;
-    }
     final repeatIds = onRepeat.toSet();
     // Flow MusicViewModel.refreshLocalShelves omits repeat tracks from time
     // rotation and rediscovery and hides shelves below their useful minimum.
@@ -566,6 +536,42 @@ class _ProfileMusicShelvesState extends State<_ProfileMusicShelves>
       final keys = _dailyMixes.map(_mixKey).toSet();
       _preparedMixes.removeWhere((key, _) => !keys.contains(key));
     });
+    if (_active &&
+        (widget.options.listenNowVisible || widget.options.discoverVisible)) {
+      final familiar = <String, MusicTrack>{
+        for (final track in [
+          ...history,
+          for (final id in onRepeat)
+            if (tracks[id] case final track?) track,
+          ...tracks.values,
+          ..._recommendations.eligibleMusic(localTracks),
+        ])
+          if (!_visibility.isSnoozed(track.videoId)) track.videoId: track,
+      };
+      final recent = widget.options.listenNowVisible
+          ? familiar.values.toList()
+          : const <MusicTrack>[];
+      final fresh = [
+        if (widget.options.discoverVisible)
+          for (final pick in ranked.items)
+            if (!familiar.containsKey(pick.item.videoId) &&
+                !_visibility.isSnoozed(pick.item.videoId))
+              pick.item,
+      ];
+      final priority = [
+        for (var i = 0; i < math.max(recent.length, fresh.length); i++) ...[
+          if (i < recent.length) recent[i],
+          if (i < fresh.length) fresh[i],
+        ],
+      ];
+      await _playability.filter(priority,
+          toVideo: (track) => track.toVideo(),
+          isCurrent: current,
+          onProgress: showReady);
+      if (!_current || generation != _generation) return;
+    }
+    await familiarProof;
+    if (!current()) return;
     unawaited(_prepareNextMix());
   }
 
@@ -777,10 +783,20 @@ class _ProfileMusicShelvesState extends State<_ProfileMusicShelves>
               applySnooze: false, requirePlayability: false)
           .where((track) => !used.contains(track.videoId))
           .toList();
+      void showMix(List<MusicTrack> playable) {
+        if (!current()) return;
+        final tracks = _eligible(playable, applySnooze: false)
+            .where((track) => !used.contains(track.videoId))
+            .take(14)
+            .toList();
+        if (tracks.length >= 4) setState(() => _preparedMixes[key] = tracks);
+      }
+
       var playable = await _playability.filter(candidates,
           toVideo: (track) => track.toVideo(),
           isCurrent: current,
-          preferEquivalentVersions: true);
+          preferEquivalentVersions: true,
+          onProgress: showMix);
       if (current() &&
           playable.length < 14 &&
           playable.length < candidates.length &&
@@ -788,7 +804,8 @@ class _ProfileMusicShelvesState extends State<_ProfileMusicShelves>
         playable = await _playability.filter(candidates,
             toVideo: (track) => track.toVideo(),
             isCurrent: current,
-            preferEquivalentVersions: true);
+            preferEquivalentVersions: true,
+            onProgress: showMix);
       }
       if (!current()) return;
       final tracks = _eligible(playable, applySnooze: false)

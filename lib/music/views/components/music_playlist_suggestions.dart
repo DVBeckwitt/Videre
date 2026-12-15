@@ -30,20 +30,61 @@ bool hasMusicPlaylistSuggestionSeeds(Playlist playlist) =>
 
 Future<List<MusicTrack>> loadMusicPlaylistSuggestions(
     Playlist playlist, MusicCatalogService catalog,
-    {required bool Function() isCurrent}) async {
+    {required bool Function() isCurrent,
+    void Function(List<MusicTrack>)? onProgress}) async {
   final database = db;
   final profile = database.profileId;
+  var active = true;
   bool current() =>
-      identical(db, database) && database.profileId == profile && isCurrent();
-  final tracks = await catalog.getRelatedToSongs(_seeds(playlist).take(3),
-      isCurrent: current);
-  if (!current()) return const [];
+      active &&
+      identical(db, database) &&
+      database.profileId == profile &&
+      isCurrent();
   final excluded = playlist.videos.map((video) => video.videoId).toSet();
-  return MusicRecommendationPlayability.forProfile(database, profile).filter(
-      RecommendationService.forProfile(database, profile).eligibleMusic(
-          tracks.where((track) => !excluded.contains(track.videoId))),
-      toVideo: (track) => track.toVideo(),
-      isCurrent: current);
+  final recommendations = RecommendationService.forProfile(database, profile);
+  final playability =
+      MusicRecommendationPlayability.forProfile(database, profile);
+  List<MusicTrack> eligible(List<MusicTrack> tracks) =>
+      recommendations.eligibleMusic(
+          tracks.where((track) => !excluded.contains(track.videoId)));
+  final considered = <String>{};
+  final proofs = <Future<List<MusicTrack>>>[];
+  var candidates = <MusicTrack>[];
+  List<MusicTrack> playable() => playability.knownPlayable(eligible(candidates),
+      toVideo: (track) => track.toVideo());
+
+  void prepare(List<MusicTrack> snapshot) {
+    if (!current()) return;
+    candidates = snapshot;
+    final fresh = eligible(snapshot)
+        .where((track) => considered.add(track.videoId))
+        .toList();
+    if (fresh.isEmpty) return;
+    final proof = playability.filter(fresh,
+        toVideo: (track) => track.toVideo(),
+        isCurrent: current,
+        onProgress: (_) {
+          if (current()) onProgress?.call(playable());
+        });
+    proof.ignore();
+    proofs.add(proof);
+  }
+
+  try {
+    final tracks = await catalog.getRelatedToSongs(_seeds(playlist).take(3),
+        isCurrent: current,
+        onPartialResults: onProgress == null ? null : prepare);
+    if (!current()) return const [];
+    if (onProgress == null) {
+      return await playability.filter(eligible(tracks),
+          toVideo: (track) => track.toVideo(), isCurrent: current);
+    }
+    prepare(tracks);
+    await Future.wait(proofs);
+    return current() ? playable() : const [];
+  } finally {
+    active = false;
+  }
 }
 
 List<MusicTrack> eligibleMusicPlaylistSuggestions(
@@ -121,8 +162,12 @@ class _MusicPlaylistSuggestionsState extends State<MusicPlaylistSuggestions> {
     final session = MusicLibrarySession(context.read<AppCubit>());
     if (!_canEdit(session)) return;
     final catalog = musicCatalogService;
+    final playlistId = widget.playlist.playlistId;
     bool current() =>
-        _isActive(session) && identical(musicCatalogService, catalog);
+        _canEdit(session) &&
+        widget.playlist.playlistId == playlistId &&
+        identical(musicCatalogService, catalog);
+    final previous = _candidates ?? const <MusicTrack>[];
 
     setState(() {
       _loading = true;
@@ -131,8 +176,15 @@ class _MusicPlaylistSuggestionsState extends State<MusicPlaylistSuggestions> {
     try {
       final tracks = await loadMusicPlaylistSuggestions(
           widget.playlist, catalog,
-          isCurrent: current);
-      if (current() && _canEdit(session)) setState(() => _candidates = tracks);
+          isCurrent: current, onProgress: (ready) {
+        if (!current() || ready.isEmpty) return;
+        final ids = ready.map((track) => track.videoId).toSet();
+        setState(() => _candidates = [
+              ...ready,
+              ...previous.where((track) => !ids.contains(track.videoId)),
+            ]);
+      });
+      if (current()) setState(() => _candidates = tracks);
     } catch (_) {
       if (current()) setState(() => _loadFailed = true);
     } finally {

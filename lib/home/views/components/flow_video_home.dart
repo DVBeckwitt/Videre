@@ -40,6 +40,7 @@ import '../../../videos/models/dearrow.dart';
 import '../../../videos/models/video.dart';
 import '../../../videos/services/watch_history.dart';
 import '../../../videos/views/components/community_browse.dart';
+import '../../../videos/views/components/feed_video_branding.dart';
 import '../../../videos/views/components/video_in_list.dart';
 import '../../../videos/views/components/video_modal_sheet.dart';
 import '../../../videos/views/components/recommendation_actions.dart';
@@ -186,8 +187,6 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
   final Map<String, Timer> _visibleDwell = {};
   final Set<String> _seenInViewport = {};
   final Map<String, Video> _impressionBatch = {};
-  final _deArrowPreviews =
-      <(String, bool), Future<({String? title, String? thumbnail})>>{};
   Timer? _impressionFlush;
   bool _impressionSurface = false;
   bool _discoveryVisible = false;
@@ -323,7 +322,6 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
 
   Future<void> _refreshFeed() async {
     if (!_current || _online == false) return;
-    _deArrowPreviews.clear();
     final reconnect = _refreshOnReconnect;
     if (reconnect) {
       setState(() {
@@ -855,7 +853,6 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
 
   void _resetConnection() {
     _clearImpressions();
-    _deArrowPreviews.clear();
     setState(() {
       _revision++;
       _offlineShelfVisible = false;
@@ -1183,6 +1180,13 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
               seed: seed,
               forceRefresh: refresh,
               admit: forYou ? _canRecommend : null,
+              onPartialResults: (videos) {
+                if (!requestCurrent()) return;
+                setState(() {
+                  _pendingDiscovery = videos;
+                  _pendingDiscoveryRevision = revision;
+                });
+              },
               isCurrent: requestCurrent)
           : null;
       if (!requestCurrent()) return;
@@ -1571,52 +1575,22 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
     if (!video.canRoutePublicly || video.filtered || video.deArrowed) {
       return card(video);
     }
+    if (!_sessionCurrent) return card(video);
+    if (_discoveryVisible && _online != false) {
+      return FeedVideoBranding(video: video, builder: card);
+    }
+    // An offline feed can still use previously saved community branding.
     return BlocSelector<SettingsCubit, SettingsState, (bool, bool)>(
       selector: (settings) => (settings.dearrow, settings.dearrowThumbnails),
       builder: (context, options) {
-        final (enabled, thumbnails) = options;
-        final key = (video.videoId, thumbnails);
-        var lookup = enabled ? _deArrowPreviews[key] : null;
-        if (enabled &&
-            lookup == null &&
-            _discoveryVisible &&
-            _sessionCurrent &&
-            _online != false) {
-          // Enrich cards as they are built. Candidate loading, ranking and
-          // impression tracking continue to use the original metadata.
-          lookup = DeArrow.processVideos([video],
-                  owner: _owner, timeout: const Duration(seconds: 4))
-              .then((videos) {
-            final preview = videos.single;
-            return (
-              title: preview.title == video.title ? null : preview.title,
-              thumbnail: preview.deArrowThumbnailUrl,
-            );
-          });
-          _deArrowPreviews[key] = lookup;
-          if (_deArrowPreviews.length > 128) {
-            _deArrowPreviews.remove(_deArrowPreviews.keys.first);
-          }
-        }
-        return FutureBuilder(
-          future: lookup,
-          builder: (context, snapshot) {
-            if (!enabled || !_sessionCurrent) return card(video);
-            final cached = DeArrow.cachedMetadata(_owner, video.videoId);
-            final preview = snapshot.connectionState == ConnectionState.done
-                ? snapshot.data
-                : null;
-            final title = cached?.title ?? preview?.title;
-            final thumbnail =
-                thumbnails ? cached?.url ?? preview?.thumbnail : null;
-            return card(title == null && thumbnail == null
-                ? video
-                : video.copyWith(
-                    title: title ?? video.title,
-                    deArrowThumbnailUrl: thumbnail ?? video.deArrowThumbnailUrl,
-                  ));
-          },
-        );
+        if (!options.$1) return card(video);
+        final cached = DeArrow.cachedMetadata(_owner, video.videoId);
+        return card(cached == null
+            ? video
+            : video.copyWith(
+                title: cached.title ?? video.title,
+                deArrowThumbnailUrl:
+                    options.$2 ? cached.url : video.deArrowThumbnailUrl));
       },
     );
   }
@@ -1910,13 +1884,15 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
           _videos.isEmpty) {
         readyVideos = _sources.localVideos(admit: _canRecommend);
       }
-      if (_loading && _pendingDiscoveryRevision == _revision) {
-        final present = readyVideos.map((v) => v.videoId).toSet();
-        readyVideos = [
-          ...readyVideos,
-          ..._pendingDiscovery.where((v) => present.add(v.videoId))
-        ];
-      }
+    }
+    if (_current &&
+        (_loading || _failed) &&
+        _pendingDiscoveryRevision == _revision) {
+      final present = readyVideos.map((v) => v.videoId).toSet();
+      readyVideos = [
+        ...readyVideos,
+        ..._pendingDiscovery.where((v) => present.add(v.videoId))
+      ];
     }
     final feedVideos = _engine.eligibleVideos(
         readyVideos.where((video) =>

@@ -3,13 +3,10 @@ import 'package:river_player/river_player.dart';
 import 'package:bloc/bloc.dart';
 import 'package:freezed_annotation/freezed_annotation.dart';
 import 'package:clipious/player/states/video_player.dart';
-import 'package:logging/logging.dart';
 
 import '../../settings/states/settings.dart';
 
 part 'tv_player_settings.freezed.dart';
-
-final Logger log = Logger('TvSettingsController');
 
 enum Tabs {
   video,
@@ -81,17 +78,8 @@ class TvPlayerSettingsCubit extends Cubit<TvPlayerSettingsState> {
           .getVideoTracks()
           .indexWhere((label) => label.split(' - ').first == selected));
 
-  changeChangeAudioTrack(String selected) {
-    log.fine('Audio quality selected $selected');
-    BetterPlayerAsmsAudioTrack? track = videoController
-        ?.betterPlayerAsmsAudioTracks
-        ?.firstWhere((e) => '${e.label}' == selected);
-
-    if (track != null) {
-      log.fine('Changing audio track to $selected');
-      videoController?.setAudioTrack(track);
-    }
-  }
+  Future<void> changeChangeAudioTrack(String selected) =>
+      player.selectAudioTrack(audioTrackNames.indexOf(selected));
 
   changeSubtitles(String selected) {
     final index = videoController?.betterPlayerSubtitlesSourceList

@@ -97,8 +97,13 @@ return to the artist page at the same position.
 **Home** shows saved music, listening history, and recommendations. While Music
 Home is open, Videre asks your selected Invidious instance for Discover songs
 and prepares selections for saved artists and genres. The **Discover music**
-shortcut appears when it can take you to songs. Artist and genre choices
-appear as their tracks become available. Select one to see its prepared list.
+shortcut appears when it can take you to songs. Saved artist choices appear as
+their tracks become available.
+
+Open **Music → Discover → Genres** to browse the full genre list. Choose
+**Manage genres** to show, hide or reorder genres for your profile, then select
+**Save**. Open a genre to load up to 50 songs. You can play the first verified
+song while the remaining songs load.
 
 Open **Music → Discover → For you → Recommendation interests** to add an
 artist, genre, or phrase. Choose **Use my subscriptions** to preview verified
@@ -132,10 +137,10 @@ that recently played through the current Music instance and account at your
 streaming quality. It can also use a verified audio opening or briefly check
 other matching uploads. To choose a specific upload, select it in Search.
 
-Explore can move Pop, Jazz, Classical, or Electronic higher based on the genre
-tags of songs you listen to on your device. It uses this listening only while
-Music history and recommendation learning are on. Device titles and file paths
-stay out of recommendation data.
+Until you save a custom order, Explore can move Pop, Jazz, Classical, or
+Electronic higher based on genre tags of songs you listen to on your device.
+This requires Music history and recommendation learning to be on. Device titles
+and file paths stay out of recommendation data.
 
 On touch screens, pull down from the top of **Music Home** to refresh the
 current Discover selection, the regional chart, and releases from saved
@@ -202,14 +207,13 @@ correct an uploader's inaccurate category. Online Songs search applies this
 check when **Music only** is enabled.
 
 General Discover and each of up to three saved-artist selections inspect at
-most eight unique candidates and return up to six tracks. Explore checks up to
-four candidates per genre for Pop, Jazz, Classical, and Electronic. Opening a
-ready genre shows the verified songs and playback controls immediately.
-Opening Discover loads metadata. It avoids background polling and limits each
-search to the candidate counts above. Existing bounded same-route metadata
-retries can add requests when the instance fails. On onion or SOCKS connections,
-candidate checks run one at a time. Other connections check at most two
-candidates concurrently.
+most eight initial candidates and return up to six tracks. Explore warms small
+previews for up to four visible genres. Selecting a genre starts a paged search
+on your Music instance. Songs appear as their checks finish. A genre can have
+fewer than 50 results when the instance runs out of eligible recordings.
+Same-route metadata retries can add requests when the instance fails. On onion
+or SOCKS connections, candidate checks run one at a time. Other connections
+check at most two candidates concurrently.
 An instance cooldown stops further checks and keeps tracks already verified.
 Press **Refresh** for another selection or **Retry** after a connection failure.
 Session changes discard old results. An unavailable instance never causes a

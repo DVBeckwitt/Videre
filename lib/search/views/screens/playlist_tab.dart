@@ -28,6 +28,7 @@ class SearchPlaylistTab extends StatelessWidget {
             paginatedList: PageBasedPaginatedList<Playlist>(
               getItemsFunc: (page, maxResults) => service
                   .search(query,
+                      enrichResults: false,
                       page: page,
                       sortBy: sortBy,
                       type: SearchType.playlist,

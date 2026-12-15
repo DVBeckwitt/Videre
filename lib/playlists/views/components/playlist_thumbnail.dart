@@ -4,6 +4,7 @@ import 'package:clipious/videos/models/video.dart';
 import 'package:flutter/material.dart';
 
 import '../../../videos/views/components/video_thumbnail.dart';
+import '../../../videos/views/components/feed_video_branding.dart';
 
 class PlaylistThumbnails extends StatelessWidget {
   final List<Video> videos;
@@ -11,12 +12,14 @@ class PlaylistThumbnails extends StatelessWidget {
   final double scale = 0.7;
   final int maxThumbs;
   final bool isPlaceHolder;
+  final bool publicPlaylist;
 
   const PlaylistThumbnails(
       {super.key,
       required this.videos,
       this.children,
       this.maxThumbs = 4,
+      this.publicPlaylist = false,
       this.isPlaceHolder = false});
 
   List<Widget> getThumbs(BuildContext context, BoxConstraints constraints) {
@@ -24,6 +27,17 @@ class PlaylistThumbnails extends StatelessWidget {
     var colors = Theme.of(context).colorScheme;
 
     var videosToUse = videos.where((element) => !element.filtered).toList();
+
+    Widget thumbnail(Video video) {
+      Widget image(Video display) => VideoThumbnailView(
+          musicThumbnails: display.musicMetadata?.thumbnails,
+          images: display.videoThumbnails,
+          deArrowThumbnail: display.deArrowThumbnailUrl,
+          videoId: display.videoId);
+      return publicPlaylist
+          ? FeedVideoBranding(video: video, builder: image)
+          : image(video);
+    }
 
     for (int i = 0; i < maxThumbs; i++) {
       thumbs.add(Transform.scale(
@@ -45,14 +59,7 @@ class PlaylistThumbnails extends StatelessWidget {
                           borderRadius: 10,
                         )
                       : videosToUse.length > i
-                          ? VideoThumbnailView(
-                              musicThumbnails:
-                                  videosToUse[i].musicMetadata?.thumbnails,
-                              images: videosToUse[i].videoThumbnails,
-                              deArrowThumbnail:
-                                  videosToUse[i].deArrowThumbnailUrl,
-                              videoId: videosToUse[i].videoId,
-                            )
+                          ? thumbnail(videosToUse[i])
                           : const SizedBox.shrink(),
                   secondChild: Container(
                     decoration: BoxDecoration(

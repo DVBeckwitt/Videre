@@ -5370,14 +5370,15 @@ void main() {
       expect(player.state.startAt, const Duration(seconds: 13));
     });
 
-    test('Watch audio choice stays with one occurrence across mode and retry',
+    test(
+        'Watch saves an explicit audio choice across videos and player restarts',
         () async {
       player.audioSession = await AudioSession.instance;
       app_main.mediaHandler = MediaHandler(player);
       const first =
           Video(videoId: 'watch', queueEntryId: 'first', lengthSeconds: 100);
       const second =
-          Video(videoId: 'watch', queueEntryId: 'second', lengthSeconds: 100);
+          Video(videoId: 'other', queueEntryId: 'second', lengthSeconds: 100);
       final queue = [first, second];
       await player.playVideo(queue, startAt: const Duration(seconds: 12));
       final mounted = player.state.currentlyPlaying!;
@@ -5388,8 +5389,9 @@ void main() {
       player.switchAudio(true);
       expect(player.watchAudioPreferenceFor(mounted),
           (trackId: null, progressiveUrl: combined));
-      player.rememberWatchAudioTrack(mounted, 'es.1');
-      player.rememberWatchAudioTrack(mounted, 'en.1', explicit: false);
+      expect(player.savedWatchAudioTrackId, isNull);
+      await player.saveWatchAudioChoice(mounted, 'es.1');
+      player.rememberWatchAudioTrack(mounted, 'en.1');
       player.switchAudio(false);
       player.rememberWatchProgressiveAudio(mounted, combined, 'en.1');
       expect(player.watchAudioPreferenceFor(mounted),
@@ -5404,11 +5406,19 @@ void main() {
           (trackId: 'es.1', progressiveUrl: combined));
 
       await player.playVideo(queue, startIndex: 1);
-      expect(player.state.currentlyPlaying?.videoId, 'watch');
+      expect(player.state.currentlyPlaying?.videoId, 'other');
       expect(player.state.currentQueueId, isNot(queueId));
       expect(player.watchAudioPreferenceFor(player.state.currentlyPlaying!),
           (trackId: null, progressiveUrl: null));
       expect(player.watchAudioPreferenceFor(mounted), isNull);
+      player.switchAudio(true);
+      expect(player.watchAudioPreferenceFor(player.state.currentlyPlaying!),
+          (trackId: 'es.1', progressiveUrl: null));
+      final reopened = _SessionPlayer(PlayerState.init(null), settings);
+      addTearDown(reopened.close);
+      expect(reopened.savedWatchAudioTrackId, 'es.1');
+      await player.saveWatchAudioChoice(player.state.currentlyPlaying!, null);
+      expect(reopened.savedWatchAudioTrackId, isNull);
     });
 
     test('closing an older player cannot replace the newer saved session',

@@ -60,7 +60,9 @@ class _Catalog extends MusicCatalogService {
 class _ProgressiveCatalog extends _Catalog {
   final Future<void> releaseFinal;
 
-  _ProgressiveCatalog(this.releaseFinal);
+  final Future<void>? nextSnapshot;
+
+  _ProgressiveCatalog(this.releaseFinal, {this.nextSnapshot});
 
   @override
   Future<List<MusicTrack>> getRelatedToSong(Video seed,
@@ -70,6 +72,10 @@ class _ProgressiveCatalog extends _Catalog {
       void Function()? onInstanceFailure,
       void Function(List<MusicTrack>)? onPartialResults,
       void Function()? onProgress}) async {
+    if (nextSnapshot case final next?) {
+      onPartialResults?.call(related.take(1).toList());
+      await next;
+    }
     onPartialResults?.call(related);
     await releaseFinal;
     return related;
@@ -173,6 +179,46 @@ void main() {
     ]);
   });
 
+  for (final separateSnapshots in [false, true]) {
+    test(
+        'radio publishes a ready song during a slower probe (separate snapshots: $separateSnapshots)',
+        () async {
+      final firstStarted = Completer<void>();
+      final releaseFirst = Completer<bool?>();
+      final ready = Completer<void>();
+      final releaseFinal = Completer<void>();
+      catalog = _ProgressiveCatalog(releaseFinal.future,
+          nextSnapshot: separateSnapshots ? firstStarted.future : null)
+        ..related.addAll([_track(1), _track(2)]);
+      final attempts = <String>[];
+      usePlayableMusicFixtures(db, verify: (song) async {
+        attempts.add(song.videoId);
+        if (song.videoId == _track(1).videoId) {
+          firstStarted.complete();
+          return releaseFirst.future;
+        }
+        return true;
+      });
+      final published = <Video>[];
+      final loading = refill(
+          seed: _track(0).toVideo(),
+          onPartialResults: (songs) {
+            published.addAll(songs);
+            if (!ready.isCompleted) ready.complete();
+          });
+      try {
+        await ready.future.timeout(const Duration(seconds: 2));
+        expect(ids(published), trackIds([2]));
+      } finally {
+        releaseFirst.complete(true);
+        releaseFinal.complete();
+      }
+      expect(ids(await loading), trackIds([2, 1]));
+      expect(ids(published), trackIds([2, 1]));
+      expect(attempts, trackIds([1, 2]));
+    });
+  }
+
   test('the final radio phase probes songs skipped by a partial deadline',
       () async {
     final bothProbesStarted = Completer<void>();
@@ -208,6 +254,16 @@ void main() {
     addTearDown(() => MusicStartupPriority.end(owner, request));
     var probeCount = 0;
     var cancelled = false;
+    final offered = <Video>[];
+    void resumeWhenReady() {
+      if (cancelled && offered.isNotEmpty && !releaseFinal.isCompleted) {
+        expect(ids(offered), trackIds([2]));
+        expect(MusicStartupPriority.active.value, isTrue);
+        releaseFinal.complete();
+        scheduleMicrotask(() => MusicStartupPriority.end(owner, request));
+      }
+    }
+
     final policy = MusicRecommendationPlayability.installForTesting(db,
         preflight: (song, server, current) async {
       if (song.videoId == _track(2).videoId) return true;
@@ -219,6 +275,7 @@ void main() {
       final detach = HttpRequestCancellation.current!.onCancel(() {
         cancelled = true;
         aborted.complete(null);
+        resumeWhenReady();
       });
       try {
         MusicStartupPriority.begin(owner, request);
@@ -229,18 +286,11 @@ void main() {
     });
     await policy.filter([_track(2).toVideo()], toVideo: (song) => song);
 
-    final offered = <Video>[];
     final finalRows = await refill(
         seed: _track(0).toVideo(),
         onPartialResults: (rows) {
           offered.addAll(rows);
-          if (!releaseFinal.isCompleted) {
-            expect(ids(rows), trackIds([2]));
-            expect(cancelled, isTrue);
-            expect(MusicStartupPriority.active.value, isTrue);
-            MusicStartupPriority.end(owner, request);
-            releaseFinal.complete();
-          }
+          resumeWhenReady();
         });
     expect(ids(finalRows), trackIds([2, 1]));
     expect(ids(offered), trackIds([2, 1]));

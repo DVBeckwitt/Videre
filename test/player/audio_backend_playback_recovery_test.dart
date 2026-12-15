@@ -3824,6 +3824,7 @@ void main() {
 
     expect((native.sources.single as UriAudioSource).uri.path, '/original');
     expect(audio.selectedWatchAudioTrackId, 'en.1');
+    expect(player.savedWatchAudioTrackId, isNull);
     expect(audio.watchAudioTracks.map((track) => track.id),
         unorderedEquals(['en.1', 'es.1']));
     expect(player.musicAudioQuality, isNull);
@@ -3845,6 +3846,8 @@ void main() {
     expect(native.nativePosition, const Duration(seconds: 27));
     expect(native.nativePlaying, isFalse);
     expect(audio.selectedWatchAudioTrackId, 'es.1');
+    expect(player.savedWatchAudioTrackId, 'es.1');
+    expect(player.savedWatchAudioLabel, 'Spanish');
     expect(player.state.videos, queue);
     expect(player.state.currentQueueId, playbackQueueId(video));
 
@@ -3855,14 +3858,19 @@ void main() {
         ..audioTrack = const AudioTrack(
             id: 'fr.1', displayName: 'French', audioIsDefault: true),
       _adaptive('${preferred.url}/refreshed-dub')
-        ..audioTrack = const AudioTrack(id: 'es.1', displayName: 'Spanish'),
+        ..audioTrack = const AudioTrack(id: 'es.4', displayName: 'Spanish'),
     ]);
     audio.onPlaybackError(_retryable());
     await _flush();
     expect(player.refreshCalls, 1);
     expect((native.sources.last as UriAudioSource).uri.path, '/refreshed-dub');
-    expect(audio.selectedWatchAudioTrackId, 'es.1');
+    expect(audio.selectedWatchAudioTrackId, 'es.4');
     expect(native.nativePosition, const Duration(seconds: 27));
+    expect(native.nativePlaying, isFalse);
+    expect(await audio.selectWatchAudioTrack(null), isTrue);
+    expect(
+        (native.sources.last as UriAudioSource).uri.path, '/refreshed-other');
+    expect(player.savedWatchAudioTrackId, isNull);
     expect(native.nativePlaying, isFalse);
   });
 
@@ -3892,6 +3900,7 @@ void main() {
     expect(native.sourcePositions, [position, stoppedAt, stoppedAt]);
     expect(native.nativePlaying, isTrue);
     expect(audio.selectedWatchAudioTrackId, 'en.1');
+    expect(player.savedWatchAudioTrackId, isNull);
     expect(audio.state.error, isNull);
     expect(retryService.retryCalls, 0);
     expect(await audio.selectWatchAudioTrack('unverified'), isFalse);

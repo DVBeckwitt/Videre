@@ -199,6 +199,7 @@ class _Catalog extends MusicCatalogService {
   final discoveryArtists = <String?>[];
   final interestQueries = <String>[];
   final interestGuards = <bool Function()?>[];
+  final interestPartials = <void Function(List<MusicTrack>)?>[];
   final interestResponses = <Completer<List<MusicTrack>>>[];
   final discoveryExclusions = <Set<String>>[];
   final relatedSeeds = <List<String>>[];
@@ -210,8 +211,14 @@ class _Catalog extends MusicCatalogService {
   final genreGuards = <bool Function()?>[];
   final genreFailures = <void Function(InvidiousServiceError)?>[];
   final genreResponses = <Completer<List<MusicTrack>>>[];
+  final openedGenres = <String>[];
+  final collectionGuards = <bool Function()>[];
+  final collectionPartials = <void Function(List<MusicTrack>)?>[];
+  List<MusicTrack> genreCollection = [];
+  Completer<void>? finishGenreCollection;
   final chartRequests = <String>[];
   final chartGuards = <bool Function()?>[];
+  void Function(List<MusicTrack>)? chartPartial;
   Completer<List<MusicTrack>>? chartResponse;
   List<MusicTrack>? chartTracks;
   final chartRecordingMatches = <String, List<MusicTrack>>{};
@@ -225,9 +232,11 @@ class _Catalog extends MusicCatalogService {
 
   @override
   Future<List<MusicTrack>> getChartSongs(String playlistId,
-      {bool Function()? isCurrent}) async {
+      {bool Function()? isCurrent,
+      void Function(List<MusicTrack>)? onPartialResults}) async {
     chartRequests.add(playlistId);
     chartGuards.add(isCurrent);
+    chartPartial = onPartialResults;
     if (chartFailure case final error?) throw error;
     if (chartResponse case final pending?) return pending.future;
     return chartTracks ?? (throw const MusicCatalogUnsupported());
@@ -268,6 +277,27 @@ class _Catalog extends MusicCatalogService {
   }
 
   @override
+  Future<List<MusicTrack>> getGenreCollection(String genre,
+      {required bool Function() isCurrent,
+      Future<List<MusicTrack>> Function(List<MusicTrack>)? filterBatch,
+      void Function(List<MusicTrack>)? onPartialResults}) async {
+    openedGenres.add(genre);
+    collectionGuards.add(isCurrent);
+    collectionPartials.add(onPartialResults);
+    final result = <MusicTrack>[];
+    if (genreCollection.isEmpty) await finishGenreCollection?.future;
+    for (var i = 0; i < genreCollection.length; i += 8) {
+      if (!isCurrent()) break;
+      final batch = genreCollection.skip(i).take(8).toList();
+      result.addAll(filterBatch == null ? batch : await filterBatch(batch));
+      if (!isCurrent()) break;
+      onPartialResults?.call(List.unmodifiable(result));
+      if (i == 0) await finishGenreCollection?.future;
+    }
+    return result;
+  }
+
+  @override
   Future<List<MusicTrack>> getRelatedSongs(Iterable<String> seedIds,
       {bool Function()? isCurrent}) {
     relatedSeeds.add(seedIds.toList());
@@ -305,9 +335,11 @@ class _Catalog extends MusicCatalogService {
       {Set<String> excludeVideoIds = const {},
       bool includePlaybackWindow = false,
       bool Function()? isCurrent,
-      void Function(InvidiousServiceError)? onInstanceFailure}) {
+      void Function(InvidiousServiceError)? onInstanceFailure,
+      void Function(List<MusicTrack>)? onPartialResults}) {
     interestQueries.add(interest);
     interestGuards.add(isCurrent);
+    interestPartials.add(onPartialResults);
     final response = Completer<List<MusicTrack>>();
     interestResponses.add(response);
     return response.future;
@@ -2160,6 +2192,26 @@ void main() {
     expect(find.byKey(const ValueKey('music-home-fresh-retry')), findsNothing);
   });
 
+  testWidgets('Charts shows the first ranked page while the next page loads',
+      (tester) async {
+    const first = MusicTrack(
+        videoId: 'rankedpage1', title: 'First ranked song', isListed: true);
+    const second = MusicTrack(
+        videoId: 'rankedpage2', title: 'Second ranked song', isListed: true);
+    final complete = catalog.chartResponse = Completer<List<MusicTrack>>();
+    await show(tester);
+    await selectFilter(tester, 'charts');
+    catalog.chartPartial!([first]);
+    await tester.pump();
+    expect(find.text(first.title), findsOneWidget);
+    expect(complete.isCompleted, isFalse);
+
+    complete.complete([first, second]);
+    await tester.pumpAndSettle();
+    expect(find.text(first.title), findsOneWidget);
+    expect(find.text(second.title), findsOneWidget);
+  });
+
   for (final warm in [false, true]) {
     final temperature = warm ? 'warm' : 'cold';
     testWidgets('an incomplete chart refresh keeps a $temperature preview',
@@ -2225,6 +2277,9 @@ void main() {
     await tester
         .runAsync(() => cache.invalidateChart(chartId, isCurrent: () => true));
     expect(chartCurrent(), isFalse);
+    catalog.chartPartial!([song]);
+    await tester.pump();
+    expect(find.text(song.title), findsNothing);
     lateResponse.complete([song]);
     await tester.pumpAndSettle();
 
@@ -2619,6 +2674,64 @@ void main() {
     expect(find.text(unavailable.title), findsNothing);
     expect(find.text(_discovered.title), findsOneWidget);
   });
+
+  for (final personalized in [false, true]) {
+    final source = personalized ? 'interest' : 'generic';
+    testWidgets(
+        'For You displays ready $source songs while the first song is checking',
+        (tester) async {
+      final songs = [
+        for (var i = 1; i <= 3; i++)
+          MusicTrack(
+              videoId: 'forYouSong$i',
+              title: 'For You song $i',
+              isListed: true),
+      ];
+      final slow = Completer<bool?>();
+      final checked = <String>[];
+      usePlayableMusicFixtures(db, verify: (song) async {
+        checked.add(song.videoId);
+        return song.videoId == songs.first.videoId ? await slow.future : true;
+      });
+      if (personalized) {
+        final engine = RecommendationService.forProfile(db, db.profileId);
+        await tester.runAsync(() => engine.setInterests(
+            RecommendationDomain.music,
+            explicitInterests: ['jazz piano']));
+      }
+      catalog.holdDiscovery = true;
+      await show(tester, settle: false);
+      await tester.pumpAndSettle();
+      final publish =
+          (personalized ? catalog.interestPartials : catalog.discoveryPartials)
+              .single!;
+      final response =
+          (personalized ? catalog.interestResponses : catalog.discoveries)
+              .single;
+      Finder card(int index) =>
+          find.byKey(ValueKey('music-discovery-${songs[index].videoId}'));
+      publish(songs.take(2).toList());
+      await waitForMusicState(tester, () => card(1).evaluate().isNotEmpty);
+      expect(checked, contains(songs.first.videoId));
+      expect(card(0), findsNothing);
+      publish(songs);
+      await waitForMusicState(tester, () => card(2).evaluate().isNotEmpty);
+      expect(card(1), findsOneWidget);
+      expect(card(0), findsNothing);
+      expect(response.isCompleted, isFalse);
+      slow.complete(true);
+      await waitForMusicState(tester, () => card(0).evaluate().isNotEmpty);
+      expect(tester.getTopLeft(card(0)).dx,
+          lessThan(tester.getTopLeft(card(1)).dx));
+      expect(tester.getTopLeft(card(1)).dx,
+          lessThan(tester.getTopLeft(card(2)).dx));
+      response.complete(songs);
+      await tester.pumpAndSettle();
+      for (var i = 0; i < songs.length; i++) {
+        expect(card(i), findsOneWidget);
+      }
+    });
+  }
 
   testWidgets('Discover opens the verified copy from the full candidate window',
       (tester) async {
@@ -4134,7 +4247,7 @@ void main() {
 
   testWidgets('Charts reopens from cache while its new chart is loading',
       (tester) async {
-    catalog.chartTracks = [cachedDiscovery];
+    catalog.chartTracks = [cachedDiscovery, _discovered];
     await show(tester);
     expect(catalog.chartRequests, hasLength(1));
     expect(find.text(cachedDiscovery.title), findsNothing);
@@ -4146,6 +4259,9 @@ void main() {
 
     expect(catalog.chartRequests, hasLength(2));
     expect(refresh.isCompleted, isFalse);
+    catalog.chartPartial!([updatedDiscovery]);
+    await tester.pump();
+    expect(find.text(updatedDiscovery.title), findsNothing);
     expect(find.text(cachedDiscovery.title), findsOneWidget);
     expect(
         find.byKey(const ValueKey('music-home-chart-loading')), findsNothing);
@@ -4165,6 +4281,7 @@ void main() {
 
     await tester.pumpWidget(const SizedBox.shrink());
     catalog.holdGenres = true;
+    catalog.finishGenreCollection = Completer<void>();
     await show(tester);
     expect(catalog.genres, [..._genres, 'pop']);
     await selectFilter(tester, 'genres');
@@ -4180,6 +4297,7 @@ void main() {
     await tester.tap(popTile);
     await tester.pumpAndSettle();
     expect(find.text('pop recording 1'), findsOneWidget);
+    catalog.finishGenreCollection!.complete();
     catalog.genreResponses.single.complete([]);
     await tester.pumpAndSettle();
   });
@@ -4211,7 +4329,7 @@ void main() {
 
     catalog.genreResponses.single.complete([]);
     await tester.pumpAndSettle();
-    expect(pop, findsNothing);
+    expect(pop, findsOneWidget);
     expect(destination.readOwnGenre('pop'), isEmpty);
     expect(destination.readGenre('pop'), isEmpty);
     expect(source.readOwnGenre('pop')?.single.videoId, song.videoId);
@@ -4220,7 +4338,7 @@ void main() {
     expect(anotherInstance.readGenre('pop')?.single.videoId, song.videoId);
   });
 
-  testWidgets('cached Genres honors snoozes in its tile and playback',
+  testWidgets('cached genre songs honor snoozes in the collection and playback',
       (tester) async {
     final songs = _genreTracks('pop');
     final visibility = (await tester.runAsync(() async {
@@ -4236,6 +4354,7 @@ void main() {
     }))!;
 
     catalog.holdGenres = true;
+    catalog.finishGenreCollection = Completer<void>();
     await show(tester);
     await selectFilter(tester, 'genres');
     final tile = find.byKey(const ValueKey('music-explore-0'));
@@ -4261,7 +4380,8 @@ void main() {
     }
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
-    expect(tile, findsNothing);
+    expect(tile, findsOneWidget);
+    catalog.finishGenreCollection!.complete();
   });
 
   final discoverShortcut = find.byKey(const ValueKey('music-home-discover'));
@@ -5366,20 +5486,27 @@ void main() {
     expect(discoverShortcut, findsOneWidget);
   });
 
-  testWidgets('genre tiles appear in order after their songs are prepared',
+  testWidgets(
+      'every genre appears before previews finish and opens a collection',
       (tester) async {
     catalog.holdGenres = true;
     await show(tester);
     await selectFilter(tester, 'genres');
+    expect(musicExploreGenres, containsAll(['rock', 'hip-hop/rap', 'country']));
+    for (var index = 0; index < musicExploreGenres.length; index++) {
+      expect(find.byKey(ValueKey('music-explore-$index')), findsOneWidget,
+          reason: musicExploreGenres[index]);
+    }
+    expect(catalog.openedGenres, isEmpty);
     for (var index = 0; index < _genres.length; index++) {
       expect(catalog.genres, _genres.take(index + 1).toList());
-      expect(find.byKey(ValueKey('music-explore-$index')), findsNothing);
       catalog.genreResponses.last.complete(_genreTracks(_genres[index]));
       await tester.pumpAndSettle();
       expect(find.text(_genreLabels[index]), findsOneWidget);
     }
     for (var index = 0; index < _genres.length; index++) {
       final genre = _genres[index];
+      catalog.genreCollection = _genreTracks(genre);
       final tile = find.byKey(ValueKey('music-explore-$index'));
       await tester.ensureVisible(tile);
       await tester.pumpAndSettle();
@@ -5390,6 +5517,7 @@ void main() {
       expect(find.text('$genre recording 2'), findsOneWidget);
       expect(find.byKey(const ValueKey('music-collection-load')), findsNothing);
       expect(catalog.genres, _genres);
+      expect(catalog.openedGenres, _genres.take(index + 1));
       if (index == 0) {
         await tester.tap(find.byKey(const ValueKey('music-collection-play')));
         expect(player.plays.single.ids,
@@ -5406,6 +5534,124 @@ void main() {
     expect(catalog.genres, _genres);
     expect(catalog.trendingCalls, 0);
     expect(catalog.searchCalls, 0);
+  });
+
+  testWidgets('opening a genre without a preview loads 50 playable songs',
+      (tester) async {
+    final gate = catalog.finishGenreCollection = Completer<void>();
+    final tracks = catalog.genreCollection = [
+      for (var i = 0; i < 50; i++)
+        MusicTrack(
+            videoId: 'rock${i.toString().padLeft(7, '0')}',
+            title: 'Rock recording $i',
+            artists: ['Artist $i'],
+            isListed: true)
+    ];
+    await show(tester);
+    await selectFilter(tester, 'genres');
+    expect(catalog.genres, _genres);
+    expect(catalog.openedGenres, isEmpty);
+    final tile = find
+        .byKey(ValueKey('music-explore-${musicExploreGenres.indexOf('rock')}'));
+    await tester.ensureVisible(tile);
+    await tester.tap(tile);
+    await waitForMusicState(
+        tester, () => find.text('8 songs').evaluate().isNotEmpty);
+    expect(catalog.openedGenres, ['rock']);
+    expect(find.text(tracks.first.title), findsOneWidget);
+    expect(gate.isCompleted, isFalse);
+    gate.complete();
+    await waitForMusicState(
+        tester, () => find.text('50 songs').evaluate().isNotEmpty);
+    await tester.tap(find.byKey(const ValueKey('music-collection-play')));
+    expect(player.plays.single.ids, tracks.map((song) => song.videoId));
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(catalog.collectionGuards.single(), isFalse);
+  });
+
+  testWidgets(
+      'a failed genre keeps its partial songs and cancels a retry on exit',
+      (tester) async {
+    final failed = catalog.finishGenreCollection = Completer<void>();
+    catalog.genreCollection = _genreTracks('jazz');
+    await show(tester);
+    await selectFilter(tester, 'genres');
+    final jazz = find.byKey(const ValueKey('music-explore-1'));
+    await tester.ensureVisible(jazz);
+    await tester.tap(jazz);
+    await waitForMusicState(
+        tester, () => find.text('jazz recording 1').evaluate().isNotEmpty);
+    failed.completeError(const SocketException('Connection lost'));
+    await tester.pumpAndSettle();
+    expect(find.text('jazz recording 1'), findsOneWidget);
+    final retry = find.byKey(const ValueKey('music-genre-collection-retry'));
+    final interrupted = catalog.finishGenreCollection = Completer<void>();
+    await tester.ensureVisible(retry);
+    await tester.tap(retry);
+    await tester.pumpAndSettle();
+    expect(catalog.openedGenres, ['jazz', 'jazz']);
+    final current = catalog.collectionGuards.last;
+    expect(current(), isTrue);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(current(), isFalse);
+    final late = catalog.collectionPartials.last!;
+    final pop = find.byKey(const ValueKey('music-explore-0'));
+    catalog.genreCollection = _genreTracks('pop');
+    catalog.finishGenreCollection = null;
+    await tester.ensureVisible(pop);
+    await tester.tap(pop);
+    await tester.pumpAndSettle();
+    late(_genreTracks('jazz'));
+    interrupted.complete();
+    await tester.pumpAndSettle();
+    expect(find.text('jazz recording 1'), findsNothing);
+    expect(find.text('pop recording 1'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('Discover remembers hidden and reordered genres after reopening',
+      (tester) async {
+    final manage = find.byKey(const ValueKey('music-explore-manage'));
+    final save = find.byKey(const ValueKey('music-genres-save'));
+    final popSwitch = find.byKey(const ValueKey('music-genre-pop-toggle'));
+    final pop = find.byKey(const ValueKey('music-explore-0'));
+    final jazz = find.byKey(const ValueKey('music-explore-1'));
+    final classical = find.byKey(const ValueKey('music-explore-2'));
+    Future<void> tap(Finder control) async {
+      await tester.ensureVisible(control);
+      await tester.tap(control);
+      await tester.pumpAndSettle();
+    }
+
+    void expectLayout() {
+      expect(pop, findsNothing);
+      final first = tester.getTopLeft(classical);
+      final second = tester.getTopLeft(jazz);
+      expect(
+          first.dy < second.dy ||
+              (first.dy == second.dy && first.dx < second.dx),
+          isTrue);
+    }
+
+    await show(tester);
+    await selectFilter(tester, 'genres');
+    await tap(manage);
+    await tap(popSwitch);
+    await tap(find.byKey(const ValueKey('music-genre-classical-move')));
+    await tap(find.text('Move earlier'));
+    await tap(save);
+    expectLayout();
+    await tester.pumpWidget(const SizedBox.shrink());
+    await show(tester);
+    await selectFilter(tester, 'genres');
+    expectLayout();
+    await tap(manage);
+    expect(tester.widget<SwitchListTile>(popSwitch).value, isFalse);
+    await tap(popSwitch);
+    await tap(save);
+    expect(pop, findsOneWidget);
   });
 
   testWidgets('Music genre affinity only reorders existing Explore tiles',
@@ -5479,7 +5725,7 @@ void main() {
     allowCached = false;
     await tester.pump(elapsed);
     await tester.pumpAndSettle();
-    expect(find.text('Pop'), findsNothing);
+    expect(find.text('Pop'), findsOneWidget);
     expect(catalog.genres.skip(requestCount), ['pop']);
     catalog.genreResponses.last.complete([replacement]);
     await tester.pumpAndSettle();
@@ -5487,7 +5733,7 @@ void main() {
     expect(catalog.genres.skip(requestCount), ['pop', 'jazz']);
   });
 
-  testWidgets('failed and empty genres do not advertise unavailable songs',
+  testWidgets('genres remain browsable after failed and empty previews',
       (tester) async {
     catalog.holdGenres = true;
     await show(tester);
@@ -5500,10 +5746,11 @@ void main() {
     expect(catalog.genres, ['pop', 'jazz', 'classical']);
     catalog.genreResponses.last.complete([_genreTracks('classical').first]);
     await tester.pumpAndSettle();
-    expect(find.text('Pop'), findsNothing);
-    expect(find.text('Jazz'), findsNothing);
+    expect(find.text('Pop'), findsOneWidget);
+    expect(find.text('Jazz'), findsOneWidget);
     expect(find.text('Classical'), findsOneWidget);
-    expect(find.text('Electronic'), findsNothing);
+    expect(find.text('Electronic'), findsOneWidget);
+    expect(catalog.openedGenres, isEmpty);
     expect(tester.takeException(), isNull);
   });
 
@@ -5522,7 +5769,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(catalog.genres, ['pop']);
     await show(tester);
-    expect(find.text('Pop'), findsNothing);
+    expect(find.text('Pop'), findsOneWidget);
     expect(catalog.genres, ['pop', 'pop']);
     catalog.genreResponses.last.complete(_genreTracks('pop'));
     await tester.pumpAndSettle();
@@ -5539,7 +5786,7 @@ void main() {
     catalog.genreResponses.single.complete(_genreTracks('pop'));
     await tester.pumpAndSettle();
     expect(catalog.genres, ['pop']);
-    expect(find.text('Jazz'), findsNothing);
+    expect(find.text('Jazz'), findsOneWidget);
     final retry = find.byKey(const ValueKey('music-explore-retry'));
     expect(tester.widget<TextButton>(retry).onPressed, isNull);
     final pop = find.byKey(const ValueKey('music-explore-0'));
@@ -5549,6 +5796,7 @@ void main() {
     expect(find.text('pop recording 1'), findsOneWidget);
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
+    expect(catalog.openedGenres, isEmpty);
     expect(catalog.genres, ['pop']);
     expect(pop, findsOneWidget);
 
@@ -5582,9 +5830,10 @@ void main() {
     original.complete(_genreTracks('pop'));
     await tester.pumpAndSettle();
     expect(catalog.genres, ['pop', 'pop']);
-    expect(find.text('Pop'), findsNothing);
+    expect(find.text('Pop'), findsOneWidget);
     const fresh =
         MusicTrack(videoId: 'newpopsong1', title: 'New instance recording');
+    catalog.finishGenreCollection = Completer<void>();
     catalog.genreResponses.last.complete([fresh]);
     await tester.pumpAndSettle();
     final tile = find.byKey(const ValueKey('music-explore-0'));
@@ -5593,6 +5842,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text(fresh.title), findsOneWidget);
     expect(find.text('pop recording 1'), findsNothing);
+    catalog.finishGenreCollection!.complete();
   });
 
   testWidgets('saving and removing a song updates Listen now in place',
@@ -6007,6 +6257,7 @@ void main() {
       stale.onTap!();
       expect(router.pushed, isNull);
       await tester.pumpAndSettle();
+      expect(catalog.openedGenres, isEmpty);
       expect(find.byKey(const ValueKey('music-collection-play')), findsNothing);
     });
   }
@@ -6101,6 +6352,7 @@ void main() {
   testWidgets('focusing a lower genre scrolls that tile fully into view',
       (tester) async {
     catalog.useGenreTracks = true;
+    catalog.genreCollection = _genreTracks('electronic');
     tester.view.physicalSize = const Size(320, 350);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);

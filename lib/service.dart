@@ -3608,8 +3608,8 @@ class Service {
   Future<Video> _processVideo(Video video,
       {required bool enrichResults}) async {
     if (enrichResults) video = (await DeArrow.processVideos([video]))[0];
-    final allowed = await postProcessVideos(video.recommendedVideos,
-        enrichResults: enrichResults);
+    final allowed =
+        await postProcessVideos(video.recommendedVideos, enrichResults: false);
     final source = video.playbackConnection?.server;
     video = video.copyWith(
         recommendedVideos:
@@ -6019,16 +6019,13 @@ class Service {
   Future<Channel> getChannel(String channelId,
           {bool saveLastSeen = true, Server? serverOverride}) =>
       _getChannel(channelId,
-          saveLastSeen: saveLastSeen,
-          serverOverride: serverOverride,
-          enrichResults: true);
+          saveLastSeen: saveLastSeen, serverOverride: serverOverride);
 
   Future<Channel> getMusicChannel(String channelId, Server server,
           Future<void> Function() beforeRequest) =>
       _getChannel(channelId,
           saveLastSeen: false,
           serverOverride: server,
-          enrichResults: false,
           beforeRequest: beforeRequest);
 
   Future<Channel?> getMusicArtistChannel(String channelId, Server server,
@@ -6074,7 +6071,6 @@ class Service {
   Future<Channel> _getChannel(String channelId,
       {required bool saveLastSeen,
       required Server? serverOverride,
-      required bool enrichResults,
       Future<void> Function()? beforeRequest}) async {
     // sometimes the api gives the channel with /channel/<channelid> format
     channelId = channelId.replaceAll("/channel/", '');
@@ -6088,7 +6084,7 @@ class Service {
             (channel.latestVideos ?? [])
                 .map(WatchVideoSelection.fromPublicListing)
                 .toList(),
-            enrichResults: enrichResults))
+            enrichResults: false))
         .cast();
 
     if (saveLastSeen && channel.latestVideos!.isNotEmpty) {
@@ -6316,7 +6312,8 @@ class Service {
     videosWithContinuation.videos = (await postProcessVideos(
             videosWithContinuation.videos
                 .map(WatchVideoSelection.fromPublicListing)
-                .toList()))
+                .toList(),
+            enrichResults: false))
         .cast();
     return videosWithContinuation;
   }
@@ -6333,7 +6330,8 @@ class Service {
             videosWithContinuation.videos
                 .map((video) => WatchVideoSelection.fromPublicListing(
                     video.copyWith(isShort: true)))
-                .toList()))
+                .toList(),
+            enrichResults: false))
         .cast();
     return videosWithContinuation;
   }
@@ -6397,7 +6395,8 @@ class Service {
           if (postProcessing) {
             requireAccount();
             playlist = playlist.copyWith(
-                videos: await postProcessVideos(playlist.videos));
+                videos: await postProcessVideos(playlist.videos,
+                    enrichResults: false));
           }
           list.add(playlist);
         }
@@ -6895,7 +6894,8 @@ class Service {
         ChannelPlaylists.fromInstance(handleResponse(response));
     for (int i = 0; i < channelPlaylists.playlists.length; i++) {
       var pl = channelPlaylists.playlists[i];
-      pl = pl.copyWith(videos: await postProcessVideos(pl.videos));
+      pl = pl.copyWith(
+          videos: await postProcessVideos(pl.videos, enrichResults: false));
       channelPlaylists.playlists[i] = pl;
     }
     return channelPlaylists;
@@ -7682,7 +7682,7 @@ class Service {
           {int? page,
           bool saveLastSeen = true,
           Server? serverOverride,
-          bool enrichResults = true}) =>
+          bool enrichResults = false}) =>
       _getPublicPlaylists(playlistId,
           page: page,
           saveLastSeen: saveLastSeen,
@@ -7846,7 +7846,8 @@ class Service {
     final playlist = Playlist.parseDetailPage(data, playlistId)
         .copyWith(type: invidiousPlaylist);
     final sourceCount = playlist.videos.length + playlist.removedByFilter;
-    final videos = await postProcessVideos(playlist.videos);
+    final videos =
+        await postProcessVideos(playlist.videos, enrichResults: false);
     return playlist.copyWith(
         videos: videos, removedByFilter: sourceCount - videos.length);
   }

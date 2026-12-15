@@ -18,6 +18,7 @@ import '../../models/watch_video_selection.dart';
 import '../tv/components/video_item.dart';
 import 'community_browse.dart';
 import 'compact_video.dart';
+import 'feed_video_branding.dart';
 import 'recommendation_actions.dart';
 import 'video_in_list.dart';
 import 'video_modal_sheet.dart';
@@ -221,13 +222,16 @@ class _RecommendedVideosState extends State<RecommendedVideos> {
                 for (final item in items)
                   SizedBox(
                     width: cardWidth,
-                    child: VideoListItem(
+                    child: FeedVideoBranding(
                       key: ValueKey(item.videoId),
                       video: item,
-                      layout: VideoCardLayout.flowFeed,
-                      showCommunityLabels: true,
-                      openVideoOverride: _openWatchRelated,
-                      showVideoModalSheet: _openWatchMenu,
+                      builder: (display) => VideoListItem(
+                        video: display,
+                        layout: VideoCardLayout.flowFeed,
+                        showCommunityLabels: true,
+                        openVideoOverride: _openWatchRelated,
+                        showVideoModalSheet: _openWatchMenu,
+                      ),
                     ),
                   ),
               ],
@@ -237,21 +241,24 @@ class _RecommendedVideosState extends State<RecommendedVideos> {
             for (final item in items)
               Padding(
                 padding: const EdgeInsets.only(bottom: 16),
-                child: CompactVideo(
+                child: FeedVideoBranding(
                   key: ValueKey(item.videoId),
                   video: item,
-                  onTap: item.isUpcoming == true
-                      ? null
-                      : () => _openWatchRelated(context, item),
-                  trailing: [
-                    IconButton(
-                      visualDensity: VisualDensity.compact,
-                      tooltip:
-                          MaterialLocalizations.of(context).moreButtonTooltip,
-                      onPressed: () => _openWatchMenu(context, item),
-                      icon: const Icon(Icons.more_vert_rounded, size: 20),
-                    ),
-                  ],
+                  builder: (display) => CompactVideo(
+                    video: display,
+                    onTap: item.isUpcoming == true
+                        ? null
+                        : () => _openWatchRelated(context, display),
+                    trailing: [
+                      IconButton(
+                        visualDensity: VisualDensity.compact,
+                        tooltip:
+                            MaterialLocalizations.of(context).moreButtonTooltip,
+                        onPressed: () => _openWatchMenu(context, display),
+                        icon: const Icon(Icons.more_vert_rounded, size: 20),
+                      ),
+                    ],
+                  ),
                 ),
               ),
           ]);
@@ -283,23 +290,26 @@ class _RecommendedVideosState extends State<RecommendedVideos> {
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   Expanded(
-                      child: TvVideoItem(
-                    key: ValueKey('video-item-${item.videoId}'),
-                    video: item,
-                    autoFocus: false,
-                    showCommunityLabels: true,
-                    playbackInstanceVideo: (_, video) =>
-                        _current ? video : null,
-                    onSelect: (context, video) {
-                      if (video.isUpcoming == true) return;
-                      AutoRouter.of(context).push(TvVideoRoute(
-                        videoId: video.videoId,
-                        selection: WatchVideoSelection.fromVideo(video,
-                            originatingAccount:
-                                widget.video.playbackConnection?.server),
-                      ));
-                    },
-                  )),
+                      child: FeedVideoBranding(
+                          video: item,
+                          builder: (display) => TvVideoItem(
+                                key: ValueKey('video-item-${item.videoId}'),
+                                video: display,
+                                autoFocus: false,
+                                showCommunityLabels: true,
+                                playbackInstanceVideo: (_, video) =>
+                                    _current ? video : null,
+                                onSelect: (context, video) {
+                                  if (video.isUpcoming == true) return;
+                                  AutoRouter.of(context).push(TvVideoRoute(
+                                    videoId: video.videoId,
+                                    selection: WatchVideoSelection.fromVideo(
+                                        video,
+                                        originatingAccount: widget
+                                            .video.playbackConnection?.server),
+                                  ));
+                                },
+                              ))),
                   if (!item.filtered) _actions(item),
                 ],
               ),
@@ -353,10 +363,13 @@ class _RecommendedVideosState extends State<RecommendedVideos> {
               Padding(
                 padding: const EdgeInsets.only(bottom: 16),
                 child: Column(children: [
-                  VideoListItem(
+                  FeedVideoBranding(
                     key: ValueKey(item.videoId),
                     video: item,
-                    showCommunityLabels: true,
+                    builder: (display) => VideoListItem(
+                      video: display,
+                      showCommunityLabels: true,
+                    ),
                   ),
                   _actions(item),
                 ]),

@@ -7,6 +7,7 @@ import 'package:clipious/music/services/music_catalog_service.dart';
 import 'package:clipious/music/services/music_recommendation_playability.dart';
 import 'package:clipious/music/services/music_video_match.dart';
 import 'package:clipious/network/network_proxy.dart';
+import 'package:clipious/player/models/music_startup_priority.dart';
 import 'package:clipious/settings/models/instance_activity_preferences.dart';
 import 'package:clipious/videos/models/video.dart';
 
@@ -39,12 +40,14 @@ Future<List<Video>> loadMusicSongRadio(
   required bool Function() isCurrent,
   required Iterable<MusicTrack> Function(Iterable<MusicTrack>) eligible,
   MusicCatalogService? catalog,
+  void Function(List<Video>)? onPartialResults,
 }) async {
   final songs = await loadMusicSongRadioCandidates(seed,
       excludeVideoIds: const {},
       isCurrent: isCurrent,
       eligible: eligible,
-      catalog: catalog);
+      catalog: catalog,
+      onPartialResults: onPartialResults);
   return songs.isEmpty || !isCurrent() ? const [] : [seed, ...songs];
 }
 
@@ -72,7 +75,9 @@ Future<List<Video>> loadMusicSongRadioCandidates(
   final routeRevision = InstanceActivityPreferences.revision.value;
   bool accountAvailable(Video song) =>
       song.watchSource == null || song.watchSource!.resolve(database) != null;
+  var finished = false;
   bool current() =>
+      !finished &&
       isCurrent() &&
       identical(db, database) &&
       database.profileId == profile &&
@@ -108,6 +113,7 @@ Future<List<Video>> loadMusicSongRadioCandidates(
 
   final offered = <Video>[];
   final checked = <String>{};
+  final checking = <String>{};
   Future<void> proof = Future<void>.value();
 
   void progress() {
@@ -133,38 +139,62 @@ Future<List<Video>> loadMusicSongRadioCandidates(
     if (additions.isNotEmpty) report(additions);
   }
 
-  void inspect(List<MusicTrack> tracks, bool Function() inScope) {
-    proof = proof.then((_) async {
-      if (!inScope()) return;
-      final candidates = eligibleSongs(tracks).toList();
-      final fresh =
-          candidates.where((song) => !checked.contains(song.videoId)).toList();
+  Future<void> inspect(List<MusicTrack> tracks, bool Function() inScope) async {
+    if (!inScope()) return;
+    final candidates = eligibleSongs(tracks).toList();
+    final fresh = {
+      for (final song in candidates)
+        if (!checked.contains(song.videoId) && checking.add(song.videoId))
+          song.videoId,
+    };
+    try {
       if (fresh.isNotEmpty) {
         final attempted = <String>{};
-        await playability.filter(
-            candidates.where((song) =>
-                !checked.contains(song.videoId) ||
-                playability.isKnownPlayable(song)),
-            toVideo: (song) => song,
-            isCurrent: inScope,
-            preferEquivalentVersions: true,
-            onProbeConsidered: attempted.add);
+        var preempted = playability.waitingForSelectedPlayback;
+        void priorityChanged() {
+          if (playability.waitingForSelectedPlayback) preempted = true;
+        }
+
+        MusicStartupPriority.active.addListener(priorityChanged);
+        try {
+          await playability.filter(
+              candidates.where((song) =>
+                  fresh.contains(song.videoId) ||
+                  playability.isKnownPlayable(song)),
+              toVideo: (song) => song,
+              isCurrent: inScope,
+              preferEquivalentVersions: true,
+              onProbeConsidered: attempted.add,
+              onProgress: onPartialResults == null
+                  ? null
+                  : (_) {
+                      if (inScope()) publish(tracks);
+                    });
+        } finally {
+          MusicStartupPriority.active.removeListener(priorityChanged);
+        }
         if (!inScope()) return;
         final newlySettled = [
-          for (final song in fresh)
-            if (playability.isKnownPlayable(song) ||
-                playability.isKnownUnplayable(song))
+          for (final song in candidates)
+            if (fresh.contains(song.videoId) &&
+                (playability.isKnownPlayable(song) ||
+                    playability.isKnownUnplayable(song)))
               song.videoId,
         ];
         checked.addAll(newlySettled);
-        if (!playability.waitingForSelectedPlayback) {
-          checked.addAll(attempted);
-        }
+        if (!preempted) checked.addAll(attempted);
         if (newlySettled.isNotEmpty) progress();
       }
       if (inScope()) publish(tracks);
-    });
-    // Callbacks cannot await proof. Each phase still handles its own failure.
+    } finally {
+      checking.removeAll(fresh);
+    }
+  }
+
+  void inspectPartial(List<MusicTrack> tracks, bool Function() inScope) {
+    // The catalog sends cumulative snapshots. Start only fresh candidates as
+    // they arrive and let the shared media policy allocate its probe slots.
+    proof = Future.wait([proof, inspect(tracks, inScope)]).then((_) {});
     unawaited(proof.then<void>((_) {}, onError: (Object _, StackTrace __) {}));
   }
 
@@ -192,60 +222,69 @@ Future<List<Video>> loadMusicSongRadioCandidates(
     }
   }
 
-  final List<MusicTrack> related;
   try {
-    related = await source.getRelatedToSong(seed,
-        includePlaybackWindow: true,
-        excludeVideoIds: excluded,
-        isCurrent: current,
-        onInstanceFailure: rejected,
-        onProgress: progress,
-        onPartialResults: onPartialResults == null
-            ? null
-            : (tracks) => inspect(tracks, current));
-  } catch (error) {
+    final List<MusicTrack> related;
+    try {
+      related = await source.getRelatedToSong(seed,
+          includePlaybackWindow: true,
+          excludeVideoIds: excluded,
+          isCurrent: current,
+          onInstanceFailure: rejected,
+          onProgress: progress,
+          onPartialResults: onPartialResults == null
+              ? null
+              : (tracks) => inspectPartial(tracks, current));
+    } catch (error) {
+      if (!current()) return const [];
+      checkRefusal(error);
+      rethrow;
+    }
     if (!current()) return const [];
-    checkRefusal(error);
-    rethrow;
-  }
-  if (!current()) return const [];
-  if (!instanceRejected) progress();
-  inspect(related, current);
-  await proof;
-  if (!current()) return const [];
-  final songs = result(related);
-  if (instanceRejected || songs.length >= _minimumRelatedSongs) return songs;
-  final seedArtist = _publicArtistId(seed);
-  final artist = seedArtist ?? songs.map(_publicArtistId).nonNulls.firstOrNull;
-  if (artist == null) return songs;
-  bool artistCurrent() =>
-      current() &&
-      (seedArtist != null ||
-          known(related).any((song) => _publicArtistId(song) == artist));
-  try {
-    final supplemental = await source.getSongRadioArtistSongs(artist,
-        seed: seed,
-        excludeVideoIds: {...excluded, ...related.map((song) => song.videoId)},
-        isCurrent: artistCurrent,
-        onInstanceFailure: rejected,
-        onProgress: progress,
-        onPartialResults: onPartialResults == null
-            ? null
-            : (tracks) => inspect([...related, ...tracks], artistCurrent));
-    if (!current()) return const [];
-    if (!artistCurrent()) return result(related);
     if (!instanceRejected) progress();
-    final combined = [...related, ...supplemental];
-    inspect(combined, artistCurrent);
     await proof;
-    return result(artistCurrent() ? combined : related);
-  } on MusicCatalogUnsupported {
-    return result(related);
-  } catch (error) {
+    await inspect(related, current);
     if (!current()) return const [];
-    checkRefusal(error);
-    final remaining = result(related);
-    if (!artistCurrent() || remaining.isNotEmpty) return remaining;
-    rethrow;
+    final songs = result(related);
+    if (instanceRejected || songs.length >= _minimumRelatedSongs) return songs;
+    final seedArtist = _publicArtistId(seed);
+    final artist =
+        seedArtist ?? songs.map(_publicArtistId).nonNulls.firstOrNull;
+    if (artist == null) return songs;
+    bool artistCurrent() =>
+        current() &&
+        (seedArtist != null ||
+            known(related).any((song) => _publicArtistId(song) == artist));
+    try {
+      final supplemental = await source.getSongRadioArtistSongs(artist,
+          seed: seed,
+          excludeVideoIds: {
+            ...excluded,
+            ...related.map((song) => song.videoId)
+          },
+          isCurrent: artistCurrent,
+          onInstanceFailure: rejected,
+          onProgress: progress,
+          onPartialResults: onPartialResults == null
+              ? null
+              : (tracks) =>
+                  inspectPartial([...related, ...tracks], artistCurrent));
+      if (!current()) return const [];
+      if (!artistCurrent()) return result(related);
+      if (!instanceRejected) progress();
+      final combined = [...related, ...supplemental];
+      await proof;
+      await inspect(combined, artistCurrent);
+      return result(artistCurrent() ? combined : related);
+    } on MusicCatalogUnsupported {
+      return result(related);
+    } catch (error) {
+      if (!current()) return const [];
+      checkRefusal(error);
+      final remaining = result(related);
+      if (!artistCurrent() || remaining.isNotEmpty) return remaining;
+      rethrow;
+    }
+  } finally {
+    finished = true;
   }
 }

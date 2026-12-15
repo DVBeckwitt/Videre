@@ -20,9 +20,11 @@ import 'package:clipious/settings/models/errors/invidious_service_error.dart';
 import 'package:clipious/videos/models/video.dart';
 import 'package:clipious/videos/models/watch_video_selection.dart';
 
+export '../models/music_explore_genres.dart';
+
 MusicCatalogService musicCatalogService = InvidiousMusicCatalogService();
 
-const musicExploreGenres = ['pop', 'jazz', 'classical', 'electronic'];
+const musicGenreCollectionLimit = 50;
 const musicPlaylistOverlapCandidateLimit = 6;
 
 final _publicMusicPlaylistId = RegExp(r'^PL[A-Za-z0-9_-]{1,126}$');
@@ -253,13 +255,23 @@ abstract class MusicCatalogService {
           {Set<String> excludeVideoIds = const {},
           bool includePlaybackWindow = false,
           bool Function()? isCurrent,
-          void Function(InvidiousServiceError)? onInstanceFailure}) async =>
+          void Function(InvidiousServiceError)? onInstanceFailure,
+          void Function(List<MusicTrack>)? onPartialResults}) async =>
       throw const MusicCatalogUnsupported();
 
   /// Finds verified recordings for one of the Music Home Explore genres.
   Future<List<MusicTrack>> getGenreSongs(String genre,
           {bool Function()? isCurrent,
           void Function(InvidiousServiceError)? onInstanceFailure}) async =>
+      throw const MusicCatalogUnsupported();
+
+  /// Loads up to 50 verified songs when the user opens a genre. [filterBatch]
+  /// can check playback and visibility before songs count toward the total.
+  /// [onPartialResults] receives immutable snapshots of the accepted songs.
+  Future<List<MusicTrack>> getGenreCollection(String genre,
+          {required bool Function() isCurrent,
+          Future<List<MusicTrack>> Function(List<MusicTrack>)? filterBatch,
+          void Function(List<MusicTrack>)? onPartialResults}) async =>
       throw const MusicCatalogUnsupported();
 
   /// Fetches one batch related to up to three learned recordings. The catalog
@@ -272,7 +284,8 @@ abstract class MusicCatalogService {
   /// Preflight consumers may request the full existing lookup window.
   Future<List<MusicTrack>> getRelatedToSongs(Iterable<Video> seeds,
           {required bool Function() isCurrent,
-          bool includePlaybackWindow = false}) =>
+          bool includePlaybackWindow = false,
+          void Function(List<MusicTrack>)? onPartialResults}) =>
       getRelatedSongs(seeds.map((song) => song.videoId), isCurrent: isCurrent);
 
   /// Song radio can keep a partial related batch when an instance rejects a
@@ -421,12 +434,14 @@ abstract class MusicCatalogService {
   Future<List<MusicPlaylist>> findPlaylistsWithSongsInCommon(
           String playlistId, List<String> savedPlaylistIds,
           {WatchVideoAccount? catalogAccount,
+          void Function(List<MusicPlaylist>)? onProgress,
           required bool Function() isCurrent}) async =>
       const [];
 
-  /// Reads the first page of a known regional or worldwide Music chart.
+  /// Reads a known chart, publishing ranked songs as its public pages arrive.
   Future<List<MusicTrack>> getChartSongs(String playlistId,
-          {bool Function()? isCurrent}) async =>
+          {bool Function()? isCurrent,
+          void Function(List<MusicTrack>)? onPartialResults}) async =>
       throw const MusicCatalogUnsupported();
 
   Future<MusicCollection> getPlaylist(String id) async =>

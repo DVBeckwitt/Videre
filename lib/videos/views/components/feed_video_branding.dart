@@ -20,11 +20,11 @@ bool defersFeedBranding(PaginatedList<dynamic> list) =>
     list is PublicVideoFeedList || list is SubscriptionVideoList;
 
 Widget feedVideoCard(PaginatedList<Object?> list, Video video,
-        Widget Function(Video) builder) =>
+        Widget Function(Video) builder, {bool publicRecordingSource = false}) =>
     subscriptionVideoArtwork(
         list,
         video,
-        defersFeedBranding(list)
+        publicRecordingSource || defersFeedBranding(list)
             ? FeedVideoBranding(video: video, builder: builder)
             : builder(video));
 

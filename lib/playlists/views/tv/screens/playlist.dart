@@ -20,6 +20,7 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import '../../../models/playlist.dart';
 import '../../../states/playlist.dart';
 import '../../components/playlist_bookmark_button.dart';
+import '../../components/playlist_entry_branding.dart';
 import '../../components/playlist_playback_actions.dart';
 import '../../screens/playlist.dart';
 
@@ -102,12 +103,16 @@ class TvPlaylistScreen extends PlaylistViewScreen {
                         itemCount: videos.length,
                         itemBuilder: (context, index, _) {
                           final video = videos[index];
-                          return VideoThumbnailView(
-                              musicThumbnails: video.musicMetadata?.thumbnails,
-                              images: video.videoThumbnails,
-                              deArrowThumbnail: video.deArrowThumbnailUrl,
-                              videoId: video.videoId,
-                              decoration: const BoxDecoration());
+                          return playlistEntryBranding(
+                              context,
+                              video,
+                              (display) => VideoThumbnailView(
+                                  musicThumbnails:
+                                      display.musicMetadata?.thumbnails,
+                                  images: display.videoThumbnails,
+                                  deArrowThumbnail: display.deArrowThumbnailUrl,
+                                  videoId: display.videoId,
+                                  decoration: const BoxDecoration()));
                         },
                         options: CarouselOptions(
                           autoPlayCurve: Curves.easeInOutQuad,
@@ -234,29 +239,31 @@ class TvPlaylistScreen extends PlaylistViewScreen {
                                                           video.queueEntryId),
                                                       children: [
                                                         Expanded(
-                                                          child: TvVideoItem(
-                                                            video: video,
-                                                            autoFocus: false,
-                                                            onFocusChange:
-                                                                (focused) {
-                                                              if (focused) {
-                                                                cubit
-                                                                    .setShowImage(
-                                                                        false);
-                                                              }
-                                                            },
-                                                            onSelect: (_,
-                                                                    selected) =>
-                                                                _play(context,
-                                                                    video:
-                                                                        selected),
-                                                            onChoosePlaybackInstance:
-                                                                cubit.playbackInstanceEntry(
-                                                                            video) ==
-                                                                        null
-                                                                    ? null
-                                                                    : _chooseInstance,
-                                                          ),
+                                                          child:
+                                                              playlistEntryBranding(
+                                                                  context,
+                                                                  video,
+                                                                  (display) =>
+                                                                      TvVideoItem(
+                                                                        video:
+                                                                            display,
+                                                                        autoFocus:
+                                                                            false,
+                                                                        onFocusChange:
+                                                                            (focused) {
+                                                                          if (focused) {
+                                                                            cubit.setShowImage(false);
+                                                                          }
+                                                                        },
+                                                                        onSelect: (_, selected) => _play(
+                                                                            context,
+                                                                            video:
+                                                                                selected),
+                                                                        onChoosePlaybackInstance: cubit.playbackInstanceEntry(video) ==
+                                                                                null
+                                                                            ? null
+                                                                            : _chooseInstance,
+                                                                      )),
                                                         ),
                                                         TextButton.icon(
                                                           onPressed: () async {

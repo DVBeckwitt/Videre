@@ -29,6 +29,7 @@ import 'package:clipious/utils/sembast_sqflite_database.dart';
 import 'package:clipious/utils/models/paginated_list.dart';
 import 'package:clipious/utils/views/tv/components/tv_horizontal_item_list.dart';
 import 'package:clipious/videos/views/components/video_list.dart';
+import 'package:clipious/videos/models/dearrow.dart';
 import 'package:clipious/videos/models/video.dart';
 import 'package:clipious/videos/views/components/compact_video.dart';
 import 'package:clipious/subscription_management/view/components/subscribe_button.dart';
@@ -36,6 +37,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:visibility_detector/visibility_detector.dart';
 
 import '../test_app_cubit.dart';
 import '../test_player_cubit.dart';
@@ -46,6 +48,12 @@ class _SearchService extends Service {
       <({String label, int? page, Completer<SearchResults> result})>[];
   bool deferred = false;
   bool hideFirstPage = false;
+  bool? requestedEnrichment;
+  final branding = <String, Completer<DeArrow?>>{};
+
+  @override
+  Future<DeArrow?> getDeArrow(String videoId) =>
+      (branding[videoId] ??= Completer<DeArrow?>()).future;
 
   @override
   Future<SearchSuggestion> getSearchSuggestion(String query) async =>
@@ -60,6 +68,7 @@ class _SearchService extends Service {
       SearchDuration duration = SearchDuration.any,
       Server? serverOverride,
       bool enrichResults = true}) {
+    requestedEnrichment = enrichResults;
     final result = Completer<SearchResults>();
     requests.add((
       label: '$query-${sortBy?.name}-${date.name}-${duration.name}',
@@ -191,6 +200,43 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
     });
   }
+
+  testWidgets(
+      'search displays both cards while the first branding request stalls',
+      (tester) async {
+    final visibility = VisibilityDetectorController.instance;
+    final previousInterval = visibility.updateInterval;
+    visibility.updateInterval = Duration.zero;
+    addTearDown(() => visibility.updateInterval = previousInterval);
+    await tester.runAsync(() => settings.setDearrow(true));
+    fakeService.deferred = true;
+    await showTab(tester, SearchType.video);
+    expect(fakeService.requestedEnrichment, isFalse);
+    fakeService.requests.single.result.complete(SearchResults()
+      ..videos = [
+        const Video(
+            videoId: 'aaaaaaaaaaa', title: 'First result', isListed: true),
+        const Video(
+            videoId: 'bbbbbbbbbbb', title: 'Second result', isListed: true),
+      ]);
+    await tester.pumpAndSettle();
+    expect(find.text('First result'), findsOneWidget);
+    expect(find.text('Second result'), findsOneWidget);
+    expect(fakeService.branding.keys,
+        unorderedEquals(['aaaaaaaaaaa', 'bbbbbbbbbbb']));
+    fakeService.branding['bbbbbbbbbbb']!.complete(DeArrow(titles: [
+      DeArrowTitle(
+          title: 'Second title updated',
+          original: false,
+          votes: 2,
+          locked: false),
+    ], thumbnails: []));
+    await tester.pumpAndSettle();
+    expect(find.text('Second title updated'), findsOneWidget);
+    expect(find.text('First result'), findsOneWidget);
+    fakeService.branding['aaaaaaaaaaa']!.complete(null);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
 
   testWidgets('switching Search layouts keeps the loaded results controller',
       (tester) async {

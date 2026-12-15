@@ -41,7 +41,7 @@ class ChannelVideoTab extends StatelessWidget {
                     channel: channel!,
                     getVideos: (String channelId, String? continuation) {
                       return service.getChannelVideos(channelId, continuation,
-                          sortBy: sortBy);
+                          sortBy: sortBy, enrichResults: false);
                     },
                   ),
                 ),

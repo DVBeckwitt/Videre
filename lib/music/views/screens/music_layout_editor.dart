@@ -10,6 +10,7 @@ import '../../../playlists/models/playlist_reference.dart';
 import '../../../settings/states/settings.dart';
 import '../../models/music_layout.dart';
 import '../components/local_music_folder.dart';
+import '../components/music_button_order.dart';
 import '../components/music_home_playlist_actions.dart';
 import '../components/music_home_playlists.dart';
 
@@ -154,7 +155,7 @@ class _MusicLayoutEditorState extends State<MusicLayoutEditor> {
         child: ListView(padding: const EdgeInsets.all(16), children: [
           if (enabled) ...[
             Text(locals.musicHomeSections, style: heading),
-            _ButtonOrder<MusicHomeSection>(
+            MusicButtonOrder<MusicHomeSection>(
               keyPrefix: 'music-home-section',
               items: layout.homeSections,
               itemKey: (item) => item.playlistRef?.key ?? item.kind.name,
@@ -204,7 +205,7 @@ class _MusicLayoutEditorState extends State<MusicLayoutEditor> {
             ),
             const Divider(),
             Text(locals.musicHomePinnedPlaylists, style: heading),
-            _ButtonOrder<PlaylistReference>(
+            MusicButtonOrder<PlaylistReference>(
               keyPrefix: 'music-home-pin',
               items: layout.homePins,
               itemKey: (item) => item.key,
@@ -270,7 +271,7 @@ class _MusicLayoutEditorState extends State<MusicLayoutEditor> {
             ),
             const SizedBox(height: 16),
             Text(locals.musicLayoutDestinations, style: heading),
-            _ButtonOrder<MusicDestination>(
+            MusicButtonOrder<MusicDestination>(
               keyPrefix: 'music-destination',
               items: layout.destinations,
               itemKey: (item) => item.name,
@@ -281,7 +282,7 @@ class _MusicLayoutEditorState extends State<MusicLayoutEditor> {
             ),
             const Divider(),
             Text(locals.musicLayoutShortcuts, style: heading),
-            _ButtonOrder<MusicShortcut>(
+            MusicButtonOrder<MusicShortcut>(
               keyPrefix: 'music-shortcut',
               items: visible,
               itemKey: (item) => item.name,
@@ -309,7 +310,7 @@ class _MusicLayoutEditorState extends State<MusicLayoutEditor> {
             Text(locals.musicLayoutLibraryCategories, style: heading),
           ],
           Text(locals.musicLayoutLibraryCategoriesHelp),
-          _ButtonOrder<MusicLibraryCategory>(
+          MusicButtonOrder<MusicLibraryCategory>(
             keyPrefix: 'music-library-category',
             items: categories.toList(),
             itemKey: (item) => item.name,
@@ -445,88 +446,6 @@ class _MusicLayoutEditorState extends State<MusicLayoutEditor> {
           ),
         ]),
       ),
-    );
-  }
-}
-
-class _ButtonOrder<T> extends StatelessWidget {
-  final String keyPrefix;
-  final List<T> items;
-  final String Function(T) label;
-  final String Function(T) itemKey;
-  final bool enabled;
-  final ValueChanged<List<T>> onChanged;
-  final void Function(T item, bool show)? onToggle;
-  final bool Function(T item)? isChecked;
-
-  const _ButtonOrder({
-    required this.keyPrefix,
-    required this.items,
-    required this.label,
-    required this.itemKey,
-    required this.enabled,
-    required this.onChanged,
-    this.onToggle,
-    this.isChecked,
-  });
-
-  void _move(int from, int to) {
-    if (!enabled || from == to) return;
-    final result = List.of(items);
-    result.insert(to, result.removeAt(from));
-    onChanged(result);
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final locals = AppLocalizations.of(context)!;
-    return ReorderableListView.builder(
-      shrinkWrap: true,
-      physics: const NeverScrollableScrollPhysics(),
-      buildDefaultDragHandles: false,
-      itemCount: items.length,
-      onReorder: (from, to) => _move(from, to > from ? to - 1 : to),
-      itemBuilder: (context, index) {
-        final item = items[index];
-        final key = '$keyPrefix-${itemKey(item)}';
-        return Row(key: ValueKey(key), children: [
-          ReorderableDragStartListener(
-            index: index,
-            enabled: enabled,
-            child: Padding(
-                padding: const EdgeInsets.all(12),
-                child: Icon(Icons.drag_handle,
-                    semanticLabel: locals.phoneNavigationMove)),
-          ),
-          Expanded(
-              child: onToggle == null
-                  ? ListTile(
-                      contentPadding: EdgeInsets.zero, title: Text(label(item)))
-                  : SwitchListTile(
-                      key: ValueKey('$key-toggle'),
-                      contentPadding: EdgeInsets.zero,
-                      title: Text(label(item)),
-                      value: isChecked?.call(item) ?? true,
-                      onChanged:
-                          enabled ? (show) => onToggle!(item, show) : null,
-                    )),
-          PopupMenuButton<bool>(
-            key: ValueKey('$key-move'),
-            enabled: enabled && items.length > 1,
-            tooltip: '${locals.phoneNavigationMove} · ${label(item)}',
-            onSelected: (earlier) =>
-                _move(index, earlier ? index - 1 : index + 1),
-            itemBuilder: (_) => [
-              if (index > 0)
-                PopupMenuItem(
-                    value: true, child: Text(locals.phoneNavigationEarlier)),
-              if (index < items.length - 1)
-                PopupMenuItem(
-                    value: false, child: Text(locals.phoneNavigationLater)),
-            ],
-          ),
-        ]);
-      },
     );
   }
 }

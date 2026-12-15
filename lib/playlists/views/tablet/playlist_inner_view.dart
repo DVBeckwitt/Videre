@@ -12,6 +12,7 @@ import '../../../globals.dart';
 import '../../../music/views/components/music_alternate_upload_button.dart';
 import '../../states/playlist.dart';
 import '../components/flow_playlist_header.dart';
+import '../components/playlist_entry_branding.dart';
 import '../components/playlist_playback_actions.dart';
 
 class TabletPlaylistInnerView extends StatelessWidget {
@@ -87,26 +88,31 @@ class TabletPlaylistInnerView extends StatelessWidget {
                       selected: playing,
                       child: Stack(children: [
                         Positioned.fill(
-                            child: VideoListItem(
-                          key: ValueKey('video-$entryId'),
-                          video: video,
-                          showMetrics: false,
-                          showVideoModalSheet: showVideoModalSheet,
-                          allowModalSheet: true,
-                          openVideoOverride: (context, video) {
-                            final row = context.read<VideoInListCubit>();
-                            final selected = row.state.video;
-                            if (!cubit.canPlayEntries || selected == null) {
-                              return;
-                            }
-                            if (selected.filtered) {
-                              row.showVideoDetails();
-                            } else if (!selected.filterHide &&
-                                selected.isUpcoming != true) {
-                              openVideo(context, selected);
-                            }
-                          },
-                        )),
+                            child: playlistEntryBranding(
+                                context,
+                                video,
+                                (display) => VideoListItem(
+                                      key: ValueKey('video-$entryId'),
+                                      video: display,
+                                      showMetrics: false,
+                                      showVideoModalSheet: showVideoModalSheet,
+                                      allowModalSheet: true,
+                                      openVideoOverride: (context, video) {
+                                        final row =
+                                            context.read<VideoInListCubit>();
+                                        final selected = row.state.video;
+                                        if (!cubit.canPlayEntries ||
+                                            selected == null) {
+                                          return;
+                                        }
+                                        if (selected.filtered) {
+                                          row.showVideoDetails();
+                                        } else if (!selected.filterHide &&
+                                            selected.isUpcoming != true) {
+                                          openVideo(context, selected);
+                                        }
+                                      },
+                                    ))),
                         if (cubit.reference case final source?
                             when cubit.canPlayEntries &&
                                 !video.filtered &&

@@ -754,6 +754,46 @@ void main() {
     expect(requests, hasLength(3), reason: 'reuse in-connection query results');
   });
 
+  test('visible searches publish independently at most two at a time',
+      () async {
+    final started = <String, Completer<void>>{
+      for (final query in ['first', 'second', 'third']) query: Completer<void>()
+    };
+    final replies = {
+      for (final query in started.keys) query: Completer<void>()
+    };
+    var active = 0;
+    var peak = 0;
+    respond = (request) async {
+      final query = request.url.queryParameters['q']!;
+      active++;
+      if (active > peak) peak = active;
+      started[query]!.complete();
+      await replies[query]!.future;
+      active--;
+      return http.Response(
+          jsonEncode([_video(started.keys.toList().indexOf(query) + 1)]), 200,
+          request: request);
+    };
+    final snapshots = <List<String>>[];
+    final result = RecommendationCandidates(db, api: api).discoverVideos(
+        queries: started.keys.toList(),
+        onPartialResults: (videos) =>
+            snapshots.add(videos.map((video) => video.videoId).toList()));
+    await started['second']!.future;
+    expect(started['third']!.isCompleted, isFalse);
+    replies['second']!.complete();
+    await started['third']!.future;
+    expect(snapshots, [
+      [_id(2)]
+    ]);
+    replies['third']!.complete();
+    replies['first']!.complete();
+    expect(
+        (await result).map((video) => video.videoId), [_id(1), _id(2), _id(3)]);
+    expect(peak, 2);
+  });
+
   test('invalidating discovery prevents pending 429 retry and next query',
       () async {
     var current = true;

@@ -2418,6 +2418,7 @@
   "musicBrowseLibrary": "Browse library",
   "musicExplore": "Explore music",
   "musicExploreHint": "Search your instance for a style you enjoy.",
+  "musicManageGenres": "Manage genres",
   "musicGenrePop": "Pop",
   "musicGenreJazz": "Jazz",
   "musicGenreClassical": "Classical",

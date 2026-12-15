@@ -1282,6 +1282,12 @@ void main() {
       (tester) async {
     final catalog = useSongOperationCatalog();
     final current = await showSongActions(tester, initial: playingPlaylist());
+    final laterProof = Completer<bool?>();
+    const later = MusicTrack(videoId: 'laterproof3', title: 'Later song');
+    usePlayableMusicFixtures(db,
+        verify: (video) => video.videoId == later.videoId
+            ? laterProof.future
+            : Future.value(true));
     await openPreview(tester);
     final seed = catalog.previews.single;
     const related = MusicTrack(
@@ -1289,6 +1295,7 @@ void main() {
     catalog.related.complete(const [
       MusicTrack(videoId: 'firstsong01', title: 'Duplicate seed'),
       MusicTrack(videoId: 'not-online', title: 'Ineligible'),
+      later,
       related,
       related,
     ]);
@@ -1306,6 +1313,10 @@ void main() {
     await tester.pump();
     expect(find.text('Related song'), findsOneWidget);
     expect(tester.widget<IconButton>(next).onPressed, isNull);
+    laterProof.complete(true);
+    await tester.pump();
+    expect(tester.widget<IconButton>(next).onPressed, isNotNull);
+    expect(find.text('Related song'), findsOneWidget);
     final abandoned = catalog.previews.last;
     expect(abandoned.id, related.videoId);
     expect(seed.observer.isCurrent(), isFalse);
