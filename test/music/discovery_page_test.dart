@@ -298,7 +298,9 @@ class _Catalog extends MusicCatalogService {
       if (!isCurrent()) break;
       onPartialResults?.call(List.unmodifiable(result));
       if ((countSlots?.call(result) ?? result.length) >=
-          musicGenreCollectionLimit) break;
+          musicGenreCollectionLimit) {
+        break;
+      }
       if (i == 0) await finishGenreCollection?.future;
     }
     return result;
