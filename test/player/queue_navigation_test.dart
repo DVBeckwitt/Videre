@@ -352,6 +352,76 @@ class _RefreshOpeningService extends _AdjacentService {
   }
 }
 
+class _SlowRadioCatalog extends MusicCatalogService {
+  _SlowRadioCatalog(this.seedId);
+
+  final String seedId;
+  final related = Completer<List<MusicTrack>>();
+  final supplement = Completer<List<MusicTrack>>();
+  final relatedStarted = Completer<void>();
+  final supplementStarted = <Completer<void>>[
+    Completer<void>(),
+    Completer<void>()
+  ];
+  bool Function()? supplementCurrent;
+  void Function()? supplementProgress;
+  void Function(List<MusicTrack>)? supplementPartial;
+  int _supplements = 0;
+
+  @override
+  Future<List<MusicTrack>> getRelatedToSong(Video seed,
+      {Set<String> excludeVideoIds = const {},
+      bool includePlaybackWindow = false,
+      bool Function()? isCurrent,
+      void Function()? onInstanceFailure,
+      void Function(List<MusicTrack>)? onPartialResults,
+      void Function()? onProgress}) async {
+    if (seed.videoId != seedId) return const [];
+    if (!relatedStarted.isCompleted) relatedStarted.complete();
+    return related.future;
+  }
+
+  @override
+  Future<List<MusicTrack>> getSongRadioArtistSongs(String artistId,
+      {required Video seed,
+      Set<String> excludeVideoIds = const {},
+      bool Function()? isCurrent,
+      void Function()? onInstanceFailure,
+      void Function(List<MusicTrack>)? onPartialResults,
+      void Function()? onProgress}) async {
+    if (seed.videoId != seedId) return const [];
+    supplementCurrent = isCurrent;
+    supplementProgress = onProgress;
+    supplementPartial = onPartialResults;
+    if (_supplements < supplementStarted.length) {
+      supplementStarted[_supplements++].complete();
+    }
+    return supplement.future;
+  }
+}
+
+class _RadioTestTimer implements Timer {
+  final void Function() callback;
+
+  _RadioTestTimer(this.callback);
+
+  @override
+  bool isActive = true;
+
+  @override
+  int tick = 0;
+
+  @override
+  void cancel() => isActive = false;
+
+  void fire() {
+    if (!isActive) return;
+    isActive = false;
+    tick++;
+    callback();
+  }
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   late TestAppCubit app;
@@ -1833,6 +1903,131 @@ void main() {
     expect(next.playedVideos, [...before.playedVideos, ids[1]]);
     expect(next.playQueue, [...expected.skip(1), appended]);
   });
+
+  for (final scenario in [
+    'publishes related audio before a slow artist supplement',
+    'keeps published audio through inactivity and retry',
+    'stops a progressing page at its hard ceiling',
+    'rejects late artist results after a Music route change',
+  ]) {
+    test('radio $scenario', () async {
+      const channel = 'UCabcdefghijklmnopqrstuv';
+      const seed = Video(
+          videoId: 'radioSeed01',
+          isListed: true,
+          authorId: channel,
+          lengthSeconds: 180,
+          musicMetadata: MusicMetadata(title: 'Seed', artist: 'Artist'),
+          formatStreams: [],
+          adaptiveFormats: []);
+      const first = MusicTrack(videoId: 'radioEarly1', title: 'Related');
+      const second = MusicTrack(videoId: 'radioLate01', title: 'Artist song');
+      final catalog = _SlowRadioCatalog(seed.videoId);
+      final idleTimers = <_RadioTestTimer>[];
+      final ceilingTimers = <_RadioTestTimer>[];
+      Future<void> waitUntil(bool Function() ready) async {
+        final deadline = Stopwatch()..start();
+        while (!ready() && deadline.elapsed < const Duration(seconds: 3)) {
+          await Future<void>.delayed(const Duration(milliseconds: 5));
+        }
+        expect(ready(), isTrue);
+      }
+
+      Future<void> switchRoute() async {
+        const next = Server(url: 'https://music-next.example');
+        await db.upsertServer(next);
+        await InstanceActivityPreferences.save(
+            db,
+            InstanceActivity.music,
+            InstanceActivityPreference(
+                primaryChoice: InstanceActivityPreferences.choiceId(next)));
+      }
+
+      // Control just the page deadlines. The app database and player's
+      // ordinary futures continue to use their real timers.
+      final timers = ZoneSpecification(
+          createTimer: (self, delegate, zone, duration, callback) {
+        if (StackTrace.current
+            .toString()
+            .contains('rolling_music_queue.dart')) {
+          final lane = duration == const Duration(seconds: 60)
+              ? ceilingTimers
+              : duration > const Duration(seconds: 18)
+                  ? idleTimers
+                  : null;
+          if (lane != null) {
+            final timer = _RadioTestTimer(zone.bindCallback(callback));
+            lane.add(timer);
+            return timer;
+          }
+        }
+        return delegate.createTimer(zone, duration, callback);
+      });
+      await runZoned(() async {
+        try {
+          await player.playMusicSongRadio(seed,
+              queueTitle: 'Related radio', catalog: catalog);
+          await catalog.relatedStarted.future
+              .timeout(const Duration(seconds: 3));
+          expect(ceilingTimers.single.isActive, isTrue);
+          expect(idleTimers, isEmpty);
+          player.confirmMusicStartup(player.state.currentlyPlaying!,
+              generation: player.backendPlaybackGeneration);
+          await waitUntil(() => idleTimers.isNotEmpty);
+          final initialDeadline = idleTimers.last;
+          catalog.related.complete([first]);
+          await catalog.supplementStarted.first.future
+              .timeout(const Duration(seconds: 3));
+          final original = catalog.supplementCurrent!;
+          expect(original(), isTrue);
+          expect(player.state.playQueue, [first.videoId]);
+          expect(initialDeadline.isActive, isFalse);
+
+          if (scenario.startsWith('stops')) {
+            final beforeProgress = idleTimers.last;
+            catalog.supplementProgress?.call();
+            expect(beforeProgress.isActive, isFalse);
+            expect(idleTimers.last.isActive, isTrue);
+            ceilingTimers.first.fire();
+            expect(original(), isFalse);
+            expect(player.state.playQueue, [first.videoId]);
+            await switchRoute();
+          } else if (scenario.startsWith('rejects')) {
+            await switchRoute();
+            expect(original(), isFalse);
+            await waitUntil(() => !ceilingTimers.first.isActive);
+          } else if (scenario.startsWith('keeps')) {
+            idleTimers.last.fire();
+            expect(original(), isFalse);
+            expect(player.state.playQueue, [first.videoId]);
+            await catalog.supplementStarted.last.future
+                .timeout(const Duration(seconds: 3));
+            expect(catalog.supplementCurrent?.call(), isTrue);
+          } else {
+            initialDeadline.fire();
+            expect(original(), isTrue);
+            expect(player.playlistLoadingError, isNull);
+          }
+
+          catalog.supplementPartial?.call([first, second]);
+          catalog.supplement.complete([first, second]);
+          final shouldAppend =
+              scenario.startsWith('publishes') || scenario.startsWith('keeps');
+          if (shouldAppend) {
+            await waitUntil(
+                () => player.state.playQueue.contains(second.videoId));
+          } else {
+            await Future<void>.delayed(Duration.zero);
+          }
+          expect(player.state.playQueue,
+              [first.videoId, if (shouldAppend) second.videoId]);
+        } finally {
+          if (!catalog.related.isCompleted) catalog.related.complete([]);
+          if (!catalog.supplement.isCompleted) catalog.supplement.complete([]);
+        }
+      }, zoneSpecification: timers);
+    });
+  }
 
   test('a song mix starts its seed while related tracks are pending', () async {
     const seed = Video(

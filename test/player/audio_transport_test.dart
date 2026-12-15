@@ -78,6 +78,7 @@ class _RadioCatalog extends MusicCatalogService {
     Completer<List<MusicTrack>> result,
     bool Function() isCurrent,
     HttpRequestCancellation? cancellation,
+    void Function(List<MusicTrack>)? partial,
   })>[];
   void Function()? refuse;
 
@@ -96,6 +97,7 @@ class _RadioCatalog extends MusicCatalogService {
       result: result,
       isCurrent: isCurrent,
       cancellation: HttpRequestCancellation.current,
+      partial: onPartialResults,
     ));
     return result.future;
   }
@@ -1899,6 +1901,14 @@ void main() {
         'radioTail04',
         'radioTail05'
       ];
+      final firstPage = catalog.requests.single;
+      firstPage.partial!([_PlayableRadioTrack(song(initial.first))]);
+      await _waitForRadio(
+          () =>
+              player.state.currentQueueId == initial.first &&
+              player.state.isPlaying,
+          'A verified partial advances at EOF while the catalog page is pending.');
+      expect(firstPage.result.isCompleted, isFalse);
       catalog.requests.single.result.complete([
         for (final id in initial) _PlayableRadioTrack(song(id)),
       ]);
