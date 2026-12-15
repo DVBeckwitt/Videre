@@ -67,7 +67,9 @@ Future<void> showMusicPerformances(
   final error = AppLocalizations.of(context)!.musicPlaybackError;
   try {
     if (await player.playMusicPerformance(original, choice,
-        occurrenceId: occurrence)) return;
+        occurrenceId: occurrence)) {
+      return;
+    }
   } catch (_) {
     // The current route reports the failed selection below.
   }
