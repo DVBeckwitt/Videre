@@ -540,12 +540,15 @@ void main() {
         }),
         200,
         request: request);
-    final videos = await RecommendationCandidates(db, api: api)
-        .discoverVideos(seed: Video(videoId: _id(1), title: 'Seed'));
+    late Map<String, VideoDiscoverySubject> subjects;
+    final videos = await RecommendationCandidates(db, api: api).discoverVideos(
+        seed: Video(videoId: _id(1), title: 'Seed'),
+        onSubjects: (value) => subjects = value);
 
     expect(requests, hasLength(1));
     expect(requests.single.url.path, '/api/v1/videos/${_id(1)}');
     expect(videos.map((item) => item.videoId), [_id(2)]);
+    expect(subjects, {_id(2): (query: null, relatedSeedId: _id(1))});
     expect(videos.single.dashUrl, isNull);
     expect(videos.single.hlsUrl, isNull);
     expect(videos.single.likeCount, 12);
@@ -792,6 +795,63 @@ void main() {
     expect(
         (await result).map((video) => video.videoId), [_id(1), _id(2), _id(3)]);
     expect(peak, 2);
+  });
+
+  test('overlapping pages fill from unique tails without extra requests',
+      () async {
+    const queries = ['astronomy', 'spaceflight', 'telescopes'];
+    respond = (request) async {
+      final source = queries.indexOf(request.url.queryParameters['q']!);
+      expect(source, isNonNegative);
+      return http.Response(
+          jsonEncode([
+            for (var i = 0; i < 14; i++) _video(i),
+            for (var i = 0; i < 6; i++) _video(14 + 6 * source + i),
+          ]),
+          200,
+          request: request);
+    };
+    final provider = RecommendationCandidates(db, api: api);
+    late Map<String, VideoDiscoverySubject> subjects;
+    final snapshots = <List<String>>[];
+    final result = await provider.discoverVideos(
+        queries: queries,
+        onPartialResults: (videos) =>
+            snapshots.add(videos.map((video) => video.videoId).toList()),
+        onSubjects: (value) => subjects = value);
+    expect(requests.map((r) => r.url.queryParameters['q']),
+        unorderedEquals(queries));
+    expect(requests.every((r) => r.url.queryParameters['page'] == '1'), isTrue);
+    final ids = result.map((v) => v.videoId).toList();
+    expect(ids, unorderedEquals(List.generate(32, _id)));
+    expect(snapshots.map((p) => p.length), [20, 26, 32]);
+    expect(snapshots.every((p) => p.toSet().length == p.length), isTrue);
+    expect(subjects[_id(0)]?.query, queries.first);
+    for (var source = 0; source < queries.length; source++) {
+      expect(subjects[_id(14 + 6 * source)]?.query, queries[source]);
+    }
+    final cached = await provider.discoverVideos(
+        queries: queries, admit: (video) => video.videoId != _id(0));
+    expect(cached.map((v) => v.videoId), ids.where((id) => id != _id(0)));
+    expect(requests, hasLength(3));
+  });
+
+  test('thin pages lend slots to admitted candidates beyond a fixed share',
+      () async {
+    respond = (request) async {
+      final page = switch (request.url.queryParameters['q']) {
+        'long' => [for (var i = 0; i < 60; i++) _video(i)],
+        'short' => [_video(99)],
+        _ => <Map<String, Object?>>[],
+      };
+      return http.Response(jsonEncode(page), 200, request: request);
+    };
+    final videos = await RecommendationCandidates(db, api: api).discoverVideos(
+        queries: ['long', 'short', 'empty'], admit: (v) => v.videoId != _id(0));
+    expect(videos, hasLength(40));
+    expect(videos.map((v) => v.videoId),
+        [_id(1), _id(99), for (var i = 2; i <= 39; i++) _id(i)]);
+    expect(requests, hasLength(3));
   });
 
   test('invalidating discovery prevents pending 429 retry and next query',

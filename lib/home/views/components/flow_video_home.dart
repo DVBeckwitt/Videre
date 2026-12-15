@@ -195,6 +195,7 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
   AppLifecycleState? _lifecycle;
   final Set<String> _historyRemovals = {};
   final List<Video> _discovered = [];
+  Map<String, VideoDiscoverySubject> _discoveredSubjects = const {};
   final List<Video> _interestVideos = [];
   RecommendationInterest? _selectedInterest;
   List<RecommendationInterest> _interests = const [];
@@ -541,6 +542,9 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
     final requested = <String, _TabRequest>{};
     for (final id in enabled) {
       if (topics[id] case final item?) {
+        if (!item.canPrefetch && _layout.enabledOrder?.contains(id) != true) {
+          continue;
+        }
         requested[id] = (tab: id, queries: item.queries);
       }
     }
@@ -632,7 +636,7 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
           return;
         }
         final ranked = await _engine.rankVideos(found,
-            subscriptionChannels: _followedChannels);
+            surface: 'home_topic', subscriptionChannels: _followedChannels);
         if (current()) {
           _preparedTabs[key] = _snapshot(found, ranked);
         }
@@ -878,6 +882,7 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
       _videos = [];
       _reasons = {};
       _discovered.clear();
+      _discoveredSubjects = const {};
       _interestVideos.clear();
       _sources.clearVideoDiscovery();
       _retireSubscriptions();
@@ -972,6 +977,7 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
       _automaticDiscoveryAttempted = false;
       _preparation = null;
       _discovered.clear();
+      _discoveredSubjects = const {};
       _interestVideos.clear();
       _sources.clearVideoDiscovery();
       if (generationChanged) {
@@ -1173,6 +1179,7 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
     });
     try {
       final historyRevision = playbackHistoryRevision.value;
+      Map<String, VideoDiscoverySubject> freshSubjects = const {};
       final fresh = prepare
           ? await _sources.discoverVideos(
               query: query,
@@ -1180,6 +1187,8 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
               seed: seed,
               forceRefresh: refresh,
               admit: forYou ? _canRecommend : null,
+              onSubjects:
+                  forYou ? (subjects) => freshSubjects = subjects : null,
               onPartialResults: (videos) {
                 if (!requestCurrent()) return;
                 setState(() {
@@ -1220,10 +1229,19 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
         if (forYou) admittedAtStart = _admittedIds(candidates);
         feedbackRevision = _engine.videoFeedbackRevision;
         _subscriptionRankWaiting = false;
-        final seed =
-            forYou && !refresh && _discovered.isEmpty ? _warmSeed : null;
+        final prefix = forYou && _appendForYouCards && !_rebuildForYouOrder
+            ? _stillInFeed(_videos)
+            : const <Video>[];
+        final seed = forYou && !refresh && _discovered.isEmpty && prefix.isEmpty
+            ? _warmSeed
+            : null;
         result = await (seed?.rank(candidates, _followedChannels) ??
             _engine.rankVideos(candidates,
+                surface: forYou ? 'home' : 'home_topic',
+                discoverySubjects: forYou
+                    ? (found == null ? _discoveredSubjects : freshSubjects)
+                    : const {},
+                homePrefix: prefix,
                 subscriptionChannels: _followedChannels));
         if (!requestCurrent()) return;
       } while (_subscriptionRankWaiting ||
@@ -1236,6 +1254,7 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
           if (seed != null) _lastRelatedSeedId = seed.videoId;
         }
         if (found != null) {
+          if (forYou) _discoveredSubjects = freshSubjects;
           (forYou ? _discovered : _interestVideos)
             ..clear()
             ..addAll(found);

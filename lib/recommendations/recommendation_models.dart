@@ -4,6 +4,9 @@ import '../videos/models/video.dart';
 
 enum RecommendationDomain { video, music }
 
+/// Local retrieval evidence for the current Home batch. Only ranking uses it.
+typedef VideoDiscoverySubject = ({String? query, String? relatedSeedId});
+
 const maximumRecommendationInterests = 32;
 const maximumRecommendationInterestLength = 80;
 
@@ -105,9 +108,10 @@ class RecommendationInterest {
   final String? category;
   final List<String> topics;
   final List<String> queries;
+  final bool canPrefetch;
 
-  const RecommendationInterest._(
-      this.id, this.label, this.category, this.topics, this.queries);
+  const RecommendationInterest._(this.id, this.label, this.category,
+      this.topics, this.queries, this.canPrefetch);
 
   static RecommendationInterest? _parse(Object? value) {
     if (value is! Map) return null;
@@ -125,8 +129,13 @@ class RecommendationInterest {
         queries.isEmpty) {
       return null;
     }
-    return RecommendationInterest._(id, label, category as String?,
-        _boundedStrings(value['topics'], 5), queries);
+    return RecommendationInterest._(
+        id,
+        label,
+        category as String?,
+        _boundedStrings(value['topics'], 5),
+        queries,
+        value['canPrefetch'] != false);
   }
 }
 

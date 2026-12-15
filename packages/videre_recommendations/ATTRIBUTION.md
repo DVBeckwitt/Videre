@@ -26,7 +26,67 @@ The original import remains the source for the files listed below. [Upstream com
   Videre receives a single list of related videos from Invidious and applies
   its existing video filters there. [Flow related-content change](https://github.com/Flow-Tube/Flow/commit/41c45ca449ccacb4c45cc4e4b5f4c2dd5125cff9)
 
+## Similar songs in Music radio
+
+The radio provider and candidate selection use Flow revision
+[`80a3ee129d3cf5d5430fe126bce706181b06736b`](https://github.com/Flow-Tube/Flow/tree/80a3ee129d3cf5d5430fe126bce706181b06736b)
+from December 15, 2026. The implementation is derived from Flow / A-EDev
+under the package's GPL v3 license.
+
+- `lib/music/services/music_similarity_provider.dart` adapts Flow's first
+  nonempty answer, six-hour bounded cache, shared in-flight requests, recording
+  search, artist spreading and three-candidate radio selection. Last.fm uses
+  a Videre build's own optional API key. The open fallback resolves public
+  artist and song names to a MusicBrainz recording ID in ListenBrainz Labs.
+  [MusicSimilarity](https://github.com/Flow-Tube/Flow/blob/80a3ee129d3cf5d5430fe126bce706181b06736b/app/src/main/java/io/github/aedev/flow/data/music/similarity/MusicSimilarity.kt) · [SimilarityCache](https://github.com/Flow-Tube/Flow/blob/80a3ee129d3cf5d5430fe126bce706181b06736b/app/src/main/java/io/github/aedev/flow/data/music/similarity/SimilarityCache.kt) · [OpenMusicSource](https://github.com/Flow-Tube/Flow/blob/80a3ee129d3cf5d5430fe126bce706181b06736b/app/src/main/java/io/github/aedev/flow/data/music/similarity/OpenMusicSource.kt) · [OpenMusicParsing](https://github.com/Flow-Tube/Flow/blob/80a3ee129d3cf5d5430fe126bce706181b06736b/app/src/main/java/io/github/aedev/flow/data/music/similarity/OpenMusicParsing.kt) · [OpenMusicClient](https://github.com/Flow-Tube/Flow/blob/80a3ee129d3cf5d5430fe126bce706181b06736b/app/src/main/java/io/github/aedev/flow/data/music/similarity/OpenMusicClient.kt) · [Last.fm client](https://github.com/Flow-Tube/Flow/blob/80a3ee129d3cf5d5430fe126bce706181b06736b/app/src/main/java/io/github/aedev/flow/data/scrobble/AudioscrobblerClient.kt)
+- `lib/music/services/similar_radio_songs.dart` resolves the proposed names
+  through the active Music instance. Videre checks the selected profile's
+  opt-in, filters, public origin, recording identity and decoder opening
+  before a candidate can enter the queue. The radio planner mixes a matched
+  song after three ordinary songs. [SimilarRadioSongs](https://github.com/Flow-Tube/Flow/blob/80a3ee129d3cf5d5430fe126bce706181b06736b/app/src/main/java/io/github/aedev/flow/data/music/similarity/SimilarRadioSongs.kt) · [MusicRadioPlanner](https://github.com/Flow-Tube/Flow/blob/80a3ee129d3cf5d5430fe126bce706181b06736b/app/src/main/java/io/github/aedev/flow/player/MusicRadioPlanner.kt)
+
 ## Source mapping
+
+### Music Discover interest paging at Flow revision 80a3ee12
+
+Flow keeps a continuation for each Music Home chip, consumes it on load-more,
+and keeps the visible sections if a refresh fails. Music Search deduplicates
+successive pages by recording ID. Videre adapts these behaviors to numbered
+Invidious search pages. Explicit refresh advances the selected interest's
+page. A failed request retries that page, and an empty source page keeps
+the visible songs and starts the next refresh at page one. The cursor lives
+in the current Discover session and resets when the connection or interest
+settings change. [MusicHomeChipFeed](https://github.com/Flow-Tube/Flow/blob/80a3ee129d3cf5d5430fe126bce706181b06736b/app/src/main/java/io/github/aedev/flow/ui/screens/music/MusicHomeChipFeed.kt#L82-L150) · [MusicSearchViewModel](https://github.com/Flow-Tube/Flow/blob/80a3ee129d3cf5d5430fe126bce706181b06736b/app/src/main/java/io/github/aedev/flow/ui/screens/music/MusicSearchViewModel.kt#L259-L292)
+
+### Video Home and discovery at Flow revision 80a3ee12
+
+The Video For You feed uses Flow's subject keys, two-card run, twelve-card
+lookahead and ten-channel spacing window. The keys come from the originating
+search, related seed and strongest topic in the candidate's existing feature
+vector. During an append Videre supplies up to ten admitted cards from the end
+of the visible feed, in order. This preserves the spacing window when the feed
+has grown beyond a single ranking batch. Flow's source
+implementations and fixtures are in
+[HomeSubjectSpacing.kt](https://github.com/Flow-Tube/Flow/blob/80a3ee129d3cf5d5430fe126bce706181b06736b/app/src/main/java/io/github/aedev/flow/ui/screens/home/HomeSubjectSpacing.kt),
+[HomeFeedAssembly.kt](https://github.com/Flow-Tube/Flow/blob/80a3ee129d3cf5d5430fe126bce706181b06736b/app/src/main/java/io/github/aedev/flow/ui/screens/home/HomeFeedAssembly.kt),
+[HomeLoadMorePages.kt](https://github.com/Flow-Tube/Flow/blob/80a3ee129d3cf5d5430fe126bce706181b06736b/app/src/main/java/io/github/aedev/flow/ui/screens/home/HomeLoadMorePages.kt)
+and [HomeSubjectSpacingTest.kt](https://github.com/Flow-Tube/Flow/blob/80a3ee129d3cf5d5430fe126bce706181b06736b/app/src/test/java/io/github/aedev/flow/ui/screens/home/HomeSubjectSpacingTest.kt).
+Videre assembles its own bounded Invidious pool and credits distinct, admitted
+video IDs across already-fetched pages before applying the shared limit.
+
+The discovery engine uses Flow's search and exploration evidence rules for
+learned topics. Videre also checks an exact automatic proposal before balancing
+so a high cluster score cannot reintroduce the same unearned bare word.
+Positive playback evidence preserves prior negative signals when updating a
+topic's counts. Videre also checks evidence before preparing a learned Home
+topic tab in the background. Users can still enable that tab in the Home editor.
+Chosen interests and manual queries retain their separate input paths.
+[NeuroQueryEvidence.kt](https://github.com/Flow-Tube/Flow/blob/80a3ee129d3cf5d5430fe126bce706181b06736b/app/src/main/java/io/github/aedev/flow/data/recommendation/NeuroQueryEvidence.kt),
+[NeuroDiscovery.kt](https://github.com/Flow-Tube/Flow/blob/80a3ee129d3cf5d5430fe126bce706181b06736b/app/src/main/java/io/github/aedev/flow/data/recommendation/NeuroDiscovery.kt)
+and [the introducing change with fixtures](https://github.com/Flow-Tube/Flow/commit/4424dec9c34b0dec901c4109237194069fd44b81)
+document these rules.
+
+### Original extraction
 
 The destination source prefix below is
 `android/src/main/kotlin/com/github/dvbeckwitt/videre/recommendations/`.
@@ -120,3 +180,22 @@ The upstream Android Chinese segmentation fixture predates its current key-spec
 matching upstream `NeuroHanRunsTest` and `key_spec_golden.json`; `教学` is required
 as the `tutorial` format instead of a topic, matching `NeuroFormats`, and the
 Chinese stop-list removal of `入门` is asserted separately.
+
+### Music playback credit
+
+Flow pins the playing track for each listening session, finalizes it when the
+performance changes, and keeps the session across equivalent Song/Video
+switches and same-track retries. MusicBrain takes the primary artist from the
+pinned track and applies the listening milestones to that artist.
+[Media3MusicService transitions](https://github.com/Flow-Tube/Flow/blob/80a3ee129d3cf5d5430fe126bce706181b06736b/app/src/main/java/io/github/aedev/flow/service/Media3MusicService.kt#L701-L719),
+[session finalization](https://github.com/Flow-Tube/Flow/blob/80a3ee129d3cf5d5430fe126bce706181b06736b/app/src/main/java/io/github/aedev/flow/service/Media3MusicService.kt#L939-L1043),
+[MusicBrainEngine artist selection](https://github.com/Flow-Tube/Flow/blob/80a3ee129d3cf5d5430fe126bce706181b06736b/app/src/main/java/io/github/aedev/flow/data/recommendation/music/MusicBrainEngine.kt#L621-L630),
+and [MusicBrainLearn milestones](https://github.com/Flow-Tube/Flow/blob/80a3ee129d3cf5d5430fe126bce706181b06736b/app/src/main/java/io/github/aedev/flow/data/recommendation/music/MusicBrainLearn.kt#L55-L75).
+
+Videre measures each performance using advancing decoder positions. A cover
+chosen in the versions picker receives selected-play credit. Automatic
+substitution receives autoplay credit. An equivalent upload keeps the original
+recording's clock. For a different performance, the local checkpoint and replay
+also retain the requested recording's identity so ignoring either recording
+excludes this particular listen. Independent plays of the cover keep their own
+identity.

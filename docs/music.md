@@ -112,8 +112,9 @@ the suggestions before choosing **Save**. Each profile keeps its own Music
 interests. With recommendation learning on, saved interests influence local
 ranking and may be used in searches through your Music instance. When the first
 interest yields no playable matches, Discover can try one more interest.
-Refresh keeps the current playable selection if neither search finds a
-replacement.
+Refresh advances through each interest’s search pages. A failed request keeps
+the current songs and retries the same page on the next refresh. After the
+last page, the next refresh starts that interest again.
 
 With recommendation learning on, saving a catalog song, adding it individually
 to a playlist, or repeating an Online search can influence Music recommendations.
@@ -402,6 +403,14 @@ their audio is verified and keeps them queued if a later lookup stalls.
 If loading more songs fails, the songs already queued remain available.
 In **Queue**, choose **Retry** when it appears.
 
+**Settings → YT Music → Queue & controls → Mix similar songs into radio**
+starts off for each profile. When enabled, radio can mix in a suggestion
+after three regular songs. For a public seed, it sends the artist and title
+to ListenBrainz Labs or, in builds configured for Last.fm, to Last.fm first.
+Videre looks up the suggested recording on your Music instance and decodes
+its audio opening on Android before adding it. If the provider or recording
+is unavailable, radio continues with its usual songs.
+
 In **Queue**, use **Steer mix** to adjust artist variety. With recommendation
 learning enabled, you can also favor familiar songs or new discoveries.
 Tracks left out of the upcoming selection can still appear in a later refill.
@@ -549,6 +558,10 @@ On **Now Playing**, choose **Other versions** to look for another performance
 of an online song. The list identifies each performer and shows matches as
 their audio becomes available. Select a version to play it in the current
 queue position.
+
+With Music learning enabled, listening time and skips for a cover count
+toward the performer you heard. An equivalent upload of the same recording
+keeps the original song’s credit.
 
 In **Now Playing**, tap the heart to like or unlike the song. **Passage
 bookmarks** opens the timestamp list for a track that supports seeking. Tap

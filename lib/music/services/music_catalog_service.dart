@@ -273,9 +273,13 @@ abstract class MusicCatalogService {
           void Function(List<MusicTrack>)? onPartialResults}) async =>
       throw const MusicCatalogUnsupported();
 
-  /// Finds verified recordings for one user-selected recommendation interest.
+  /// Finds verified recordings on one page of a user-selected interest.
+  /// [onNextPage] receives the following page when the source returned rows
+  /// (including filtered rows), or one when the search reached its end.
   Future<List<MusicTrack>> getInterestSongs(String interest,
-          {Set<String> excludeVideoIds = const {},
+          {int page = 1,
+          void Function(int)? onNextPage,
+          Set<String> excludeVideoIds = const {},
           bool includePlaybackWindow = false,
           bool Function()? isCurrent,
           void Function(InvidiousServiceError)? onInstanceFailure,
@@ -357,6 +361,15 @@ abstract class MusicCatalogService {
   Future<MusicRecordingAvailability> checkRecordingSource(Video entry,
           {required bool Function() isCurrent}) =>
       checkRecordingAvailability(entry.videoId, isCurrent: isCurrent);
+
+  /// Resolve up to three similar public recordings on the current Music route.
+  Future<List<Video>> findSimilarRadioSongs(Video anchor,
+          {required Iterable<Video> known,
+          required Set<String> excludeVideoIds,
+          Set<String> hiddenArtists = const {},
+          required bool Function() isCurrent,
+          void Function(List<Video>)? onPartialResults}) async =>
+      const [];
 
   /// A visual counterpart for the active online recording, if its selected
   /// instance supplies one. Local files and downloaded recordings stay local.

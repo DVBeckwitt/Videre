@@ -682,6 +682,7 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
   (int, int)? _interestScope;
   List<String> _interestQueries = const [];
   int _nextInterest = 0;
+  final _interestPages = <String, ({int requested, int next})>{};
 
   @override
   void initState() {
@@ -764,6 +765,7 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
     _interestScope = null;
     _interestQueries = const [];
     _nextInterest = 0;
+    _interestPages.clear();
   }
 
   void _cancelLoading() {
@@ -854,14 +856,16 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
         .toList(growable: false);
   }
 
-  Future<void> _load(_DiscoverySession session, String? artist) {
+  Future<void> _load(_DiscoverySession session, String? artist,
+      {bool refresh = false}) {
     if (!_current(session, artist)) return Future.value();
     if (_loading) return _request!;
     if (_paused) return Future.value();
-    return _request = _loadDiscovery(session, artist);
+    return _request = _loadDiscovery(session, artist, refresh: refresh);
   }
 
-  Future<void> _loadDiscovery(_DiscoverySession session, String? artist) async {
+  Future<void> _loadDiscovery(_DiscoverySession session, String? artist,
+      {required bool refresh}) async {
     final generation = _generation;
     final recommendations = RecommendationService.forProfile(
         session.database, session.app.profileId);
@@ -959,10 +963,23 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
             attempt++) {
           final interest =
               interestQueries[_nextInterest % interestQueries.length];
+          final cursor = _interestPages[interest] ?? (requested: 1, next: 1);
+          final page = refresh ? cursor.next : cursor.requested;
+          // Passive rechecks and retries use the requested page. Only a
+          // completed search on this session advances the next explicit pull.
+          _interestPages[interest] = (requested: page, next: cursor.next);
+          var nextPage = page;
+          final excluded = {
+            ...exclusions,
+            if (page > 1 && page == cursor.next)
+              ...?_batches[artist]?.songs.map((track) => track.videoId),
+          };
           final songs = await loadWithPreviews((progress) =>
               musicCatalogService.getInterestSongs(interest,
+                  page: page,
+                  onNextPage: (next) => nextPage = next,
                   onPartialResults: progress,
-                  excludeVideoIds: exclusions,
+                  excludeVideoIds: excluded,
                   includePlaybackWindow: true,
                   isCurrent: current,
                   onInstanceFailure: onInstanceFailure));
@@ -970,7 +987,6 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
           final batch = await _rank(session, recommendations, songs, current);
           if (!current()) return;
           deferProof(songs, batch);
-          _nextInterest++;
           final playable =
               _playableSongs(session, artist, batch.songs).isNotEmpty;
           final previous = _batches[artist];
@@ -980,7 +996,10 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
                   _playableSongs(session, artist, previous.songs).isEmpty)) {
             _batches[artist] = batch;
           }
-          if (playable || _paused) return;
+          if (_paused || _deferredProof.contains(artist)) return;
+          _interestPages[interest] = (requested: page, next: nextPage);
+          _nextInterest++;
+          if (playable) return;
         }
         return;
       }
@@ -1061,9 +1080,9 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
     final artist = _artist;
     final primingAnotherSeed = _loading && _loadingArtist != artist;
 
-    await _load(session, artist);
+    await _load(session, artist, refresh: true);
     if (primingAnotherSeed && current() && !_paused && _artist == artist) {
-      await _load(session, artist);
+      await _load(session, artist, refresh: true);
     }
     if (!current() ||
         fresh == null ||
@@ -1285,6 +1304,7 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
       _interestQueries =
           queries.where((q) => seen.add(q.toLowerCase())).toList();
       _nextInterest = 0;
+      _interestPages.clear();
     }
     final seeds = <String?>[null, ..._savedArtistNames(library)];
     Iterable<MusicTrack> ordered(String? seed, Iterable<MusicTrack> tracks) {
@@ -1434,8 +1454,9 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
                 IconButton(
                   key: const ValueKey('music-discovery-refresh'),
                   tooltip: locals.refresh,
-                  onPressed:
-                      _loading || _paused ? null : () => _load(session, artist),
+                  onPressed: _loading || _paused
+                      ? null
+                      : () => _load(session, artist, refresh: true),
                   icon: const Icon(Icons.refresh_rounded),
                 ),
             ]),

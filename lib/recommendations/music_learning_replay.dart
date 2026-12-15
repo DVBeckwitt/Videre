@@ -32,10 +32,14 @@ class MusicLearningRecording {
   final String? releaseTrack;
   final int? seconds;
 
-  const MusicLearningRecording(this.id,
-      {this.originalId, this.releaseTrack, this.seconds});
+  /// The requested queue song when this particular listen used a different
+  /// performance. Used only for this listen's exclusion and replay.
+  final MusicLearningRecording? requested;
 
-  factory MusicLearningRecording.of(Video video) {
+  const MusicLearningRecording(this.id,
+      {this.originalId, this.releaseTrack, this.seconds, this.requested});
+
+  factory MusicLearningRecording.of(Video video, {Video? requested}) {
     final music = video.musicMetadata;
     final version = music?.versionOrigin;
     final account = video.watchSource;
@@ -66,7 +70,10 @@ class MusicLearningRecording {
     return MusicLearningRecording(video.videoId,
         originalId: originalId,
         releaseTrack: releaseTrack,
-        seconds: releaseTrack == null ? null : duration);
+        seconds: releaseTrack == null ? null : duration,
+        requested: requested != null && requested.videoId != video.videoId
+            ? MusicLearningRecording.of(requested)
+            : null);
   }
 
   bool matches(MusicLearningRecording other) =>
@@ -78,7 +85,13 @@ class MusicLearningRecording {
           releaseTrack == other.releaseTrack &&
           (seconds! - other.seconds!).abs() <= 3);
 
-  Object toJson() => [id, originalId, releaseTrack, seconds];
+  Object toJson() => [
+        id,
+        originalId,
+        releaseTrack,
+        seconds,
+        if (requested != null) requested!.toJson()
+      ];
 
   static MusicLearningRecording? tryParse(Object? value) {
     if (value
@@ -86,18 +99,35 @@ class MusicLearningRecording {
           final String id,
           final String? origin,
           final String? release,
-          final int? seconds
+          final int? seconds,
+          ...final originSong
         ]
         when _validId(id) &&
             (origin == null || _videoId.hasMatch(origin)) &&
+            originSong.length <= 1 &&
             (release == null && seconds == null ||
                 release != null &&
                     _hash.hasMatch(release) &&
                     seconds != null &&
                     seconds > 0 &&
                     seconds <= 604800)) {
+      MusicLearningRecording? requested;
+      if (originSong.isNotEmpty) {
+        final raw = originSong.single;
+        if (raw is! List || raw.length != 4) return null;
+        requested = tryParse(raw);
+        if (requested == null ||
+            !_videoId.hasMatch(id) ||
+            !_videoId.hasMatch(requested.id) ||
+            requested.id == id) {
+          return null;
+        }
+      }
       return MusicLearningRecording(id,
-          originalId: origin, releaseTrack: release, seconds: seconds);
+          originalId: origin,
+          releaseTrack: release,
+          seconds: seconds,
+          requested: requested);
     }
     return null;
   }
@@ -133,7 +163,7 @@ class IgnoredMusicSong {
             revision >= 0 &&
             revision <= 9007199254740991) {
       final identity = MusicLearningRecording.tryParse(recording);
-      if (identity != null) {
+      if (identity != null && identity.requested == null) {
         return IgnoredMusicSong(identity, title, artist, revision);
       }
     }

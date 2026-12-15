@@ -15,6 +15,7 @@ import '../../../music/models/music_mini_player_preferences.dart';
 import '../../../music/models/music_song_row_swipe_action.dart';
 import '../../../music/models/music_song_tap_queue_scope.dart';
 import '../../../music/models/music_player_appearance.dart';
+import '../../../music/models/music_similar_radio_preferences.dart';
 import '../../../music/models/song_transition.dart';
 import '../../../music/services/music_community_cover_preferences.dart';
 import '../../../music/services/music_lyrics_preferences.dart';
@@ -491,6 +492,18 @@ class MusicProviderSettings extends StatelessWidget {
             onChanged:
                 onPreferenceChanged(settings.setMusicRetainShuffleOnSongTap),
           ),
+        ),
+        _ProviderSwitch(
+          tileKey: const ValueKey('music-similar-radio-setting'),
+          focusNode: _focusFor('music-similar-radio-setting'),
+          icon: Icons.radio_outlined,
+          title: locals.musicSimilarRadioSetting,
+          help: locals.musicSimilarRadioHelp,
+          revision: MusicSimilarRadioPreferences.revision,
+          read: () => MusicSimilarRadioPreferences.enabled(db),
+          write: (value, {expectedProfileId}) =>
+              MusicSimilarRadioPreferences.setEnabled(db, value,
+                  expectedProfileId: expectedProfileId),
         ),
         _MusicChoice<MusicUnavailableSongAction>(
           tileKey: const ValueKey('music-skip-unavailable-setting'),

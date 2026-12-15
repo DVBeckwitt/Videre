@@ -40,12 +40,18 @@ internal fun interestChips(
         brain.topicEvidence[key]?.let { it.watchSignals + it.explicitSignals } ?: 0
     }
     return set to chips.map { chip ->
+        val queries = interestQueries(chip)
         mapOf(
             "id" to chip.representative,
             "label" to chip.label,
             "category" to chip.category,
             "topics" to chip.topics.take(5),
-            "queries" to interestQueries(chip).map { NeuroDisplayForms.searchText(brain.displayForms, it) },
+            "queries" to queries.map { NeuroDisplayForms.searchText(brain.displayForms, it) },
+            // Home prepares learned tabs before a tap. A pinned tab can still
+            // open its query even when that query has too little automatic evidence.
+            "canPrefetch" to queries.all { query ->
+                query in picks || NeuroQueryEvidence.earnsExploration(query, brain.topicEvidence[query], NeuroQueryEvidence.isMature(brain))
+            },
         )
     }
 }

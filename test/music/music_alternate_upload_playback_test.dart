@@ -652,6 +652,12 @@ void main() {
     expect(
         player.state.currentlyPlaying?.lengthSeconds, alternate.lengthSeconds);
     expect(api.sponsors, contains(_otherId));
+    final selection =
+        player.state.currentlyPlaying!.playbackSourceId as MusicAlternateUpload;
+    expect(selection.userSelected, isTrue);
+    expect(selection.sameRecording, isFalse);
+    expect(
+        player.state.currentlyPlaying!.soundingMusicVersion.videoId, _otherId);
     player.reportMusicUploadProgress(player.state.currentlyPlaying!);
     await Future<void>.delayed(Duration.zero);
     expect(library.savedSong(_song.videoId), isNotNull);
@@ -673,6 +679,30 @@ void main() {
     expect(player.state.mediaCommand, same(currentCommand));
     expect(player.state.currentlyPlaying?.videoId, next.videoId);
     expect(api.sponsors, isNot(contains(_otherId)));
+  });
+
+  test('choosing another upload of a verified release keeps its recording',
+      () async {
+    const release = MusicMetadata(
+        title: 'First light',
+        artist: 'Artist',
+        album: 'Dawn',
+        albumPlaylistId: 'OLAK5uy_release',
+        isArtTrack: true);
+    final original = _song.copyWith(musicMetadata: release);
+    final mirror = alternate.copyWith(musicMetadata: release);
+    catalog.result = MusicAlternateUploadResult(
+        MusicAlternateUploadStatus.choose,
+        choices: [mirror]);
+    await player.playVideo([original], fromMusic: true, audio: true);
+    await player.playAlternateMusicUpload(
+        player.alternateMusicUploadChoices.value.single);
+
+    final mounted = player.state.currentlyPlaying!;
+    final selection = mounted.playbackSourceId as MusicAlternateUpload;
+    expect(selection.userSelected, isTrue);
+    expect(selection.sameRecording, isTrue);
+    expect(mounted.soundingMusicVersion.videoId, original.videoId);
   });
 
   test('a staged playlist choice keeps playing the old song until admitted',
@@ -1019,6 +1049,8 @@ void main() {
         player.state.currentlyPlaying!.playbackSourceId as MusicAlternateUpload;
     expect(transport.upload.videoId, _otherId);
     expect(transport.confident, isFalse);
+    expect(transport.userSelected, isTrue);
+    expect(transport.sameRecording, isFalse);
   });
 
   for (final status in [

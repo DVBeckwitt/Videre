@@ -26,6 +26,10 @@ PlaybackFailureReason? musicUploadFailureReasonFor(
     };
 
 extension _MusicUploadRecovery on PlayerCubit {
+  bool _sameReleaseRecording(Video original, Video choice) =>
+      MusicLearningRecording.of(original)
+          .matches(MusicLearningRecording.of(choice));
+
   Future<bool> _playMusicPerformance(
       Video original, Video performance, String occurrenceId) async {
     final route = performance.playbackConnection;
@@ -66,7 +70,7 @@ extension _MusicUploadRecovery on PlayerCubit {
     }
     final playback = MusicAlternateUpload(performance,
             confident: true,
-            sameRecording: false,
+            sameRecording: _sameReleaseRecording(requested, performance),
             userSelected: true,
             allowSavingMatch: false)
         .playbackFor(requested);
@@ -129,7 +133,9 @@ extension _MusicUploadRecovery on PlayerCubit {
       }
       final alternate = MusicAlternateUpload(choice,
               userSelected: true,
-              sameRecording: result.sameRecording,
+              sameRecording: result.status == MusicAlternateUploadStatus.ready
+                  ? result.sameRecording
+                  : _sameReleaseRecording(entry, choice),
               confident: result.status == MusicAlternateUploadStatus.ready)
           .playbackFor(entry);
       final played = state.currentQueueId == id
@@ -181,7 +187,10 @@ extension _MusicUploadRecovery on PlayerCubit {
       return;
     }
     final staged = pending.staged;
-    final playback = MusicAlternateUpload(choice).playbackFor(pending.original);
+    final playback = MusicAlternateUpload(choice,
+            userSelected: true,
+            sameRecording: _sameReleaseRecording(pending.original, choice))
+        .playbackFor(pending.original);
     if (staged != null) {
       staged.complete(playback);
       _clearMusicUploadChoice();

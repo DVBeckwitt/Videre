@@ -14,6 +14,9 @@ import 'package:clipious/music/models/music_collection.dart';
 import 'package:clipious/music/models/music_library_entry.dart';
 import 'package:clipious/music/models/music_playlist.dart';
 import 'package:clipious/music/models/music_track.dart';
+import 'package:clipious/music/models/music_similar_radio_preferences.dart';
+import 'package:clipious/music/services/music_similarity_provider.dart';
+import 'package:clipious/recommendations/recommendation_service.dart';
 import 'package:clipious/music/models/song_artwork.dart';
 import 'package:clipious/music/services/cached_music.dart';
 import 'package:clipious/music/services/music_availability_history.dart';
@@ -60,19 +63,25 @@ import 'package:crypto/crypto.dart';
 part 'saved_music_playlist_cache.dart';
 part 'alternate_upload_preparation.dart';
 part 'manual_music_versions.dart';
+part 'similar_radio_songs.dart';
 
 /// Music browsing through the selected Invidious instance's standard API.
 /// Unsupported YouTube Music feeds never fall back to Google's catalog.
 class InvidiousMusicCatalogService extends MusicCatalogService {
   final Service? _service;
+  final MusicSimilarityProvider _similarity;
   final DateTime Function() _now;
   _SavedPlaylistScope? _savedPlaylists;
   final _artistReleaseCooldown = _ArtistPageCooldown();
   final _artistUploadsCooldown = _ArtistPageCooldown();
   ({Object owner, BackendPlayback route, DateTime until})? _alternateCooldown;
 
-  InvidiousMusicCatalogService({Service? api, DateTime Function()? now})
-      : _service = api,
+  InvidiousMusicCatalogService(
+      {Service? api,
+      DateTime Function()? now,
+      MusicSimilarityProvider? similarity})
+      : _similarity = similarity ?? MusicSimilarityProvider(),
+        _service = api,
         _now = now ?? DateTime.now;
 
   static final _videoId = RegExp(r'^[a-zA-Z0-9_-]{11}$');
@@ -1060,12 +1069,16 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
 
   @override
   Future<List<MusicTrack>> getInterestSongs(String interest,
-          {Set<String> excludeVideoIds = const {},
+          {int page = 1,
+          void Function(int)? onNextPage,
+          Set<String> excludeVideoIds = const {},
           bool includePlaybackWindow = false,
           bool Function()? isCurrent,
           void Function(InvidiousServiceError)? onInstanceFailure,
           void Function(List<MusicTrack>)? onPartialResults}) =>
       _verifiedSongSearch('$interest music',
+          searchPage: page,
+          onNextPage: onNextPage,
           candidateLimit: _discoveryCandidateLimit,
           resultLimit: includePlaybackWindow
               ? _discoveryCandidateLimit
@@ -1269,6 +1282,8 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
 
   Future<List<MusicTrack>> _verifiedSongSearch(String query,
       {required int candidateLimit,
+      int searchPage = 1,
+      void Function(int)? onNextPage,
       int resultLimit = _discoverySongLimit,
       String artist = '',
       String? genre,
@@ -1289,7 +1304,7 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
         await check();
         final rows = await MusicStartupPriority.runBackground(
             checkCurrent: check,
-            read: () => api.searchMusicPage(query, SearchType.video, 1,
+            read: () => api.searchMusicPage(query, SearchType.video, searchPage,
                 server: server, beforeRequest: check));
         await check();
         final sparseLimit = candidateLimit + _additionalDiscoveryCandidates;
@@ -1306,7 +1321,8 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
             seen: seen,
             artist: artist,
             genre: genre);
-        return _inspectDiscoverySongs(api, server, page.ids, check, isCurrent,
+        final songs = await _inspectDiscoverySongs(
+            api, server, page.ids, check, isCurrent,
             onInstanceFailure: onInstanceFailure,
             initialCandidateLimit: candidateLimit,
             sparseCandidateLimit: sparseLimit,
@@ -1316,6 +1332,11 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
             hasMusicEvidence: page.musicEvidence,
             publishEachRecording: true,
             onPartialResults: onPartialResults);
+        if (onNextPage != null) {
+          await check();
+          onNextPage(rows.isEmpty ? 1 : searchPage + 1);
+        }
+        return songs;
       }
 
       Future<List<MusicTrack>> chartFallback() async {
@@ -1943,6 +1964,16 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
         original.copyWith(musicMetadata: music), null, isCurrent,
         manualSearch: true);
   }
+
+  @override
+  Future<List<Video>> findSimilarRadioSongs(Video anchor,
+          {required Iterable<Video> known,
+          required Set<String> excludeVideoIds,
+          Set<String> hiddenArtists = const {},
+          required bool Function() isCurrent,
+          void Function(List<Video>)? onPartialResults}) =>
+      _similarRadioSongs(anchor, known, excludeVideoIds, hiddenArtists,
+          isCurrent, onPartialResults);
 
   @override
   Future<List<Video>> findMusicVersions(Video original,

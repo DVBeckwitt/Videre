@@ -110,7 +110,10 @@ extension MusicRecommendationLearning on RecommendationService {
   bool _matchesIgnored(
           List<IgnoredMusicSong> ignored, MusicLearningRecording? recording) =>
       recording != null &&
-      ignored.any((song) => song.recording.matches(recording));
+      ignored.any((song) =>
+          song.recording.matches(recording) ||
+          (recording.requested != null &&
+              song.recording.matches(recording.requested!)));
 
   Future<Map<String, dynamic>> _replayMusic(
       Map<String, dynamic> baseline,

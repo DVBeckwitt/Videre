@@ -1054,11 +1054,13 @@ void main() {
 
       final finishRank = Completer<void>();
       var remoteRanks = 0;
+      Map? firstAppend;
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
           .setMockMethodCallHandler(channel, (call) async {
-        final candidates =
-            ((call.arguments as Map)['candidates'] as List).whereType<Map>();
+        final request = call.arguments as Map;
+        final candidates = (request['candidates'] as List).whereType<Map>();
         if (candidates.any((row) => row['id'] == remote.videoId)) {
+          firstAppend ??= request;
           remoteRanks++;
           await finishRank.future;
         }
@@ -1074,6 +1076,12 @@ void main() {
           CommunityRule.youtubeWarn, CommunityAction.label));
       await tester.pump();
       expect(remoteRanks, 1);
+      expect(firstAppend!['homePrefixIds'], local);
+      final input = (firstAppend!['candidates'] as List).whereType<Map>();
+      expect(
+          input.singleWhere(
+              (row) => row['id'] == remote.videoId)['searchSubject'],
+          'discovery');
       expect(ids(), local);
       if (leaveDuringRank) await selectTab('video-home-your-feeds');
       finishRank.complete();
@@ -1205,6 +1213,34 @@ void main() {
     expect(api.queries, ['enabled topic']);
     expect(find.byKey(const ValueKey('flow-interest-enabled')), findsOneWidget);
     expect(find.byKey(const ValueKey('flow-interest-disabled')), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('a weak learned chip only prepares after the user pins its tab',
+      (tester) async {
+    await tester.runAsync(connect);
+    interestChips = [
+      {
+        'id': 'regatta',
+        'label': 'Regatta',
+        'queries': ['regatta'],
+        'canPrefetch': false,
+      }
+    ];
+    api.discoveryResults =
+        (_) => const [Video(videoId: 'regatta0001', title: 'Harbor regatta')];
+    await show(tester);
+    expect(api.queries, isNot(contains('regatta')));
+    await tester.runAsync(() => settings.setHomeTabsLayout(HomeTabsLayout(
+            enabledOrder: [
+              HomeTabsLayout.forYou,
+              HomeTabsLayout.topicId('regatta')
+            ])));
+    await tester.pumpAndSettle();
+    expect(api.queries, contains('regatta'));
+    await tester.tap(find.byKey(const ValueKey('flow-interest-regatta')));
+    await tester.pumpAndSettle();
+    expect(find.text('Harbor regatta'), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 

@@ -116,6 +116,15 @@ class VideoLearningTest {
     }
 
     @Test
+    fun newPositivePlaybackPreservesEarlierNegativeQueryEvidence() {
+        val rejected = learn(learn(UserBrain(), InteractionType.DISLIKED), InteractionType.DISLIKED)
+        val saved = learn(rejected, InteractionType.SAVED)
+        val evidence = saved.topicEvidence.values.first { it.explicitSignals > 0 }
+        assertEquals(2, evidence.negativeSignals)
+        assertTrue(NeuroQueryEvidence.isTurnedDown(evidence))
+    }
+
+    @Test
     fun missingCreatorIdDoesNotCombineUnidentifiedCreators() {
         val unknown = video.copy(channelId = "")
         val watched = learn(UserBrain(), InteractionType.WATCHED, 0.9f, unknown)

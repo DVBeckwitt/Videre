@@ -89,6 +89,7 @@ import '../../utils/video_post_processing.dart' show privateVideoString;
 import '../../music/services/music_video_match.dart'
     show automaticMusicCandidate, musicVideoAllowed;
 import '../../music/services/music_song_radio.dart';
+import '../../music/models/music_similar_radio_preferences.dart';
 import '../../music/services/music_lyrics_widget.dart';
 import '../../music/services/music_listening_history.dart';
 import '../../music/services/cached_music.dart';
@@ -280,6 +281,8 @@ class _PlaybackRefreshRequest {
 
 class _RecommendationPlayback {
   final Video? video;
+  final Video? requestedMusicSong;
+  String? activeRecordingId;
   final String? deviceGenre;
   final String? deviceRecordingId;
   final String? playlistKey;
@@ -299,10 +302,12 @@ class _RecommendationPlayback {
   _RecommendationPlayback(this.video, this.domain, this.service, this.id,
       this.clickPending, this.duration, this.occurrence,
       {this.deviceGenre,
+      this.requestedMusicSong,
       this.musicSource,
       this.deviceRecordingId,
       this.playlistKey})
-      : generation = service.generation(domain);
+      : activeRecordingId = video?.videoId,
+        generation = service.generation(domain);
 }
 
 /// A single, short-lived removal from the current live queue.
@@ -4570,17 +4575,40 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
           isMusicPlaylistRecommendationExcluded(_profileDatabase, source);
       if (_learningOccurrenceExcluded) return;
     }
-    final sameOccurrence = previous != null &&
+    final upload = video?.playbackSourceId;
+    final performance =
+        upload is MusicAlternateUpload && !upload.sameRecording ? upload : null;
+    final creditedId = performance?.upload.videoId ?? video?.videoId;
+    final sameQueueEntry = previous != null &&
         previous.occurrence == state.currentQueueId &&
-        previous.video?.videoId == video?.videoId &&
         previous.deviceGenre == genre &&
         (genre == null ||
             previous.historyPrivacyRevision ==
                 db_progress.musicHistoryPrivacyRevision.value) &&
         previous.domain == domain;
-    if (sameOccurrence &&
+    final sameOccurrence =
+        sameQueueEntry && previous.activeRecordingId == creditedId;
+    // An equivalent upload keeps its clock. A new performance in the same
+    // queue slot closes the outgoing recording at its last decoder sample.
+    if (sameQueueEntry &&
         previous.generation == recommendations.generation(domain)) {
-      return;
+      if (sameOccurrence) return;
+      if (performance != null &&
+          previous.video != null &&
+          video != null &&
+          _sameReleaseRecording(previous.video!, video.soundingMusicVersion)) {
+        previous.activeRecordingId = creditedId;
+        return;
+      }
+      unawaited(_finishLearning());
+    }
+    final requestedMusicSong =
+        performance == null ? null : performance.original ?? video;
+    if (performance != null && video != null) {
+      video = video.soundingMusicVersion;
+      musicSource = performance.userSelected
+          ? MusicPlaybackSource.selected
+          : MusicPlaybackSource.autoplay;
     }
     final duration = genre != null
         ? localMusicCueDuration(device) ??
@@ -4594,6 +4622,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
         selectedByUser && domain == RecommendationDomain.video,
         duration,
         state.currentQueueId,
+        requestedMusicSong: requestedMusicSong,
         deviceGenre: genre,
         deviceRecordingId: device == null
             ? null
@@ -4710,6 +4739,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
     unawaited(session.service
         .checkpointPlayback(video,
             domain: session.domain,
+            requestedMusicSong: session.requestedMusicSong,
             played: played,
             duration: session.duration,
             sessionId: session.id,
@@ -4746,6 +4776,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
         if (session.video case final video?) {
           await session.service.recordPlayback(video,
               domain: session.domain,
+              requestedMusicSong: session.requestedMusicSong,
               played: played,
               duration: session.duration,
               sessionId: session.id,

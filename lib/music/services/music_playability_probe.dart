@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/io_client.dart';
 
@@ -16,7 +17,11 @@ import '../../settings/models/db/server.dart';
 import '../../videos/models/video.dart';
 
 const _prefixLimit = 64 * 1024;
+const _decoderPrefixLimit = 256 * 1024;
+const _decoderChannel =
+    MethodChannel('com.github.dvbeckwitt.videre/music_opening');
 const _renditionDeadline = Duration(milliseconds: 1600);
+const _decodedRenditionBudget = Duration(milliseconds: 4800);
 final _range = RegExp(r'^bytes 0-([0-9]+)/([0-9]+)$');
 
 enum _Container { mp4, webm }
@@ -29,7 +34,9 @@ Future<bool?> probeMusicRenditions(
   required bool Function() isCurrent,
   http.Client Function()? openClient,
   void Function()? onRouteFailure,
+  void Function(String url)? onDecodedRendition,
 }) async {
+  final requireDecodedAudio = onDecodedRendition != null;
   final sources = collectAudioStreamSources(
     video,
     (url) => proxiedPlaybackMediaUrl(url, server),
@@ -60,8 +67,16 @@ Future<bool?> probeMusicRenditions(
     onRouteFailure?.call();
   }
 
-  for (final (url, format) in available) {
+  final elapsed = Stopwatch()..start();
+  for (final (index, (url, format)) in available.indexed) {
     if (!isCurrent() || routeFailed) return null;
+    // A stalled higher-quality opening must leave time to try the fallback.
+    final milliseconds = requireDecodedAudio
+        ? ((_decodedRenditionBudget - elapsed.elapsed).inMilliseconds ~/
+                (available.length - index))
+            .clamp(0, 3000)
+        : _renditionDeadline.inMilliseconds;
+    if (milliseconds == 0) return null;
     final parent = HttpRequestCancellation.current;
     final request = HttpRequestCancellation();
     final release = parent?.onCancel(request.cancel);
@@ -71,8 +86,9 @@ Future<bool?> probeMusicRenditions(
           .run(() => _probe(Uri.parse(url), format, server,
               isCurrent: () => !request.isCancelled && isCurrent(),
               openClient: openClient ?? _openClient,
+              requireDecodedAudio: requireDecodedAudio,
               onRouteFailure: stopRoute))
-          .timeout(_renditionDeadline, onTimeout: () {
+          .timeout(Duration(milliseconds: milliseconds), onTimeout: () {
         request.cancel();
         return null;
       });
@@ -81,7 +97,10 @@ Future<bool?> probeMusicRenditions(
     } finally {
       release?.call();
     }
-    if (result == true) return true;
+    if (result == true && isCurrent()) {
+      onDecodedRendition?.call(url);
+      return true;
+    }
     if (result == null) conclusivelyBad = false;
   }
   // Failure of a sample cannot establish an unprobed rendition is absent.
@@ -139,6 +158,7 @@ Future<bool?> _probe(
   required bool Function() isCurrent,
   required http.Client Function() openClient,
   required void Function() onRouteFailure,
+  required bool requireDecodedAudio,
 }) async {
   if (!_admittedTarget(uri, server)) return null;
   final client = openClient();
@@ -154,7 +174,8 @@ Future<bool?> _probe(
           mediaHeaders(server, uri.toString()) ?? const {},
         );
       }
-      request.headers['range'] = 'bytes=0-${_prefixLimit - 1}';
+      final limit = requireDecodedAudio ? _decoderPrefixLimit : _prefixLimit;
+      request.headers['range'] = 'bytes=0-${limit - 1}';
       request.headers['accept-encoding'] = 'identity';
       final response = await client.send(request);
       final chunks = StreamIterator(response.stream);
@@ -193,7 +214,7 @@ Future<bool?> _probe(
             _format(mime) != format) {
           return null;
         }
-        var count = _prefixLimit;
+        var count = limit;
         if (status == 206) {
           final range = _range.firstMatch(
             response.headers['content-range'] ?? '',
@@ -222,6 +243,14 @@ Future<bool?> _probe(
           return null;
         }
         final body = prefix.takeBytes();
+        if (requireDecodedAudio) {
+          if (body.isEmpty || !isCurrent()) return null;
+          // Android receives bytes only. All network access stays on the
+          // admitted playback route above, including redirects and headers.
+          final decoded =
+              await _decoderChannel.invokeMethod<bool>('decode', body);
+          return isCurrent() && decoded == true ? true : null;
+        }
         final recognizable = switch (format) {
           _Container.mp4 => _mp4Opening(body),
           _Container.webm => _webmOpening(body),
@@ -239,6 +268,10 @@ Future<bool?> _probe(
     if (isCurrent()) onRouteFailure();
     return null;
   } on FormatException {
+    return null;
+  } on MissingPluginException {
+    return null;
+  } on PlatformException {
     return null;
   } finally {
     release?.call();

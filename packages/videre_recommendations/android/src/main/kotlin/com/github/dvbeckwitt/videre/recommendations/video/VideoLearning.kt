@@ -727,6 +727,7 @@ internal object VideoLearning {
             updated[topic] =
                 TopicEvidence(
                     positiveSignals = (existing?.positiveSignals ?: 0) + 1,
+                    negativeSignals = existing?.negativeSignals ?: 0,
                     watchSignals = (existing?.watchSignals ?: 0) + if (isWatchSignal) 1 else 0,
                     explicitSignals = (existing?.explicitSignals ?: 0) + if (isExplicitSignal) 1 else 0,
                     positiveScore = ((existing?.positiveScore ?: 0.0) + signalScore).coerceAtMost(TopicEvidence.MAX_SCORE),

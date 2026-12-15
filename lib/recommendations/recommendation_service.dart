@@ -503,7 +503,9 @@ class RecommendationService extends ChangeNotifier {
   Future<RecommendationResult<Video>> rankVideos(List<Video> videos,
       {String surface = 'home',
       Set<String> onlineSubscriptionCreators = const {},
-      Map<String, String>? subscriptionChannels}) async {
+      Map<String, String>? subscriptionChannels,
+      Map<String, VideoDiscoverySubject> discoverySubjects = const {},
+      List<Video> homePrefix = const []}) async {
     final token = generation(RecommendationDomain.video);
     if (!_valid(RecommendationDomain.video, token)) {
       return const RecommendationResult.cancelled();
@@ -523,9 +525,24 @@ class RecommendationService extends ChangeNotifier {
     if (!_valid(RecommendationDomain.video, token)) {
       return const RecommendationResult.cancelled();
     }
-    return _rank(RecommendationDomain.video, videos,
+    var inputs = videos;
+    List<String> tailIds = const [];
+    if (surface == 'home' && homePrefix.isNotEmpty) {
+      final visibleIds = homePrefix.map((v) => v.videoId).toSet();
+      // The visible Home feed can exceed the native ranking batch. Flow
+      // carries ten previous channels and two subjects into an append.
+      final tail = eligibleVideos(homePrefix.reversed, limit: 10).reversed;
+      tailIds = tail.map((v) => v.videoId).toList();
+      inputs = [
+        ...tail,
+        ...videos.where((v) => !visibleIds.contains(v.videoId))
+      ];
+    }
+    return _rank(RecommendationDomain.video, inputs,
         RecommendationCandidate.video, (v) => v.videoId,
         surface: surface,
+        discoverySubjects: surface == 'home' ? discoverySubjects : const {},
+        homePrefixIds: tailIds,
         subscriptionChannels: subscriptions,
         expectedGeneration: token,
         toVideo: (v) => v);
@@ -588,6 +605,8 @@ class RecommendationService extends ChangeNotifier {
       String Function(T) id,
       {required String surface,
       required Map<String, String> subscriptionChannels,
+      Map<String, VideoDiscoverySubject> discoverySubjects = const {},
+      List<String> homePrefixIds = const [],
       int? expectedGeneration,
       required Video Function(T) toVideo}) {
     final token = expectedGeneration ?? generation(domain);
@@ -619,8 +638,11 @@ class RecommendationService extends ChangeNotifier {
           continue;
         }
         items[id(item)] = item;
+        final subject = discoverySubjects[candidate.id];
         candidates.add({
           ...candidate.data,
+          if (subject?.query case final query?) 'searchSubject': query,
+          if (subject?.relatedSeedId case final seed?) 'relatedSubject': seed,
           if (domain == RecommendationDomain.video)
             'isSubscribed':
                 subscriptions.containsKey(candidate.data['authorId']),
@@ -633,6 +655,8 @@ class RecommendationService extends ChangeNotifier {
           'domain': domain.name,
           'state': state,
           'candidates': candidates,
+          if (homePrefixIds.isNotEmpty)
+            'homePrefixIds': homePrefixIds.where(items.containsKey).toList(),
           'events': <Object?>[],
           if (snapshot.enabled) ...{
             if (snapshot.explicitInterests.isNotEmpty)
@@ -658,7 +682,8 @@ class RecommendationService extends ChangeNotifier {
         if (rows is! List || rows.length > recommendationMaximumCandidates) {
           throw const FormatException('Invalid recommendation ranking');
         }
-        if (domain == RecommendationDomain.video && surface == 'home') {
+        if (domain == RecommendationDomain.video &&
+            (surface == 'home' || surface == 'home_topic')) {
           final saving = _saveInterestChips(response['state'], snapshot, token);
           if (saving != null) {
             await saving;
@@ -736,6 +761,7 @@ class RecommendationService extends ChangeNotifier {
 
   Future<void> recordPlayback(Video video,
       {required RecommendationDomain domain,
+      Video? requestedMusicSong,
       required Duration played,
       required Duration duration,
       required String sessionId,
@@ -768,6 +794,7 @@ class RecommendationService extends ChangeNotifier {
           'completed': completed,
         },
         playbackVideo: video,
+        requestedMusicSong: requestedMusicSong,
         playlistKey: playlistKey,
         relatedVideos: domain == RecommendationDomain.video
             ? video.recommendedVideos
@@ -810,6 +837,7 @@ class RecommendationService extends ChangeNotifier {
   /// not apply any learning or notify recommendation shelves.
   Future<void> checkpointPlayback(Video video,
       {required RecommendationDomain domain,
+      Video? requestedMusicSong,
       required Duration played,
       required Duration duration,
       required String sessionId,
@@ -822,21 +850,19 @@ class RecommendationService extends ChangeNotifier {
     return _serialized(() async {
       if (!_valid(domain, expectedGeneration)) return;
       final snapshot = _read(domain);
+      final recording = domain == RecommendationDomain.music
+          ? MusicLearningRecording.of(video, requested: requestedMusicSong)
+          : null;
       if (!snapshot.enabled ||
           (domain == RecommendationDomain.music &&
               !canDiscoverInterests(domain)) ||
           snapshot.eventIds.contains(event['id']) ||
-          (domain == RecommendationDomain.music &&
-              _matchesIgnored(snapshot.ignoredMusicSongs,
-                  MusicLearningRecording.of(video))) ||
+          _matchesIgnored(snapshot.ignoredMusicSongs, recording) ||
           !_admittedPlayback(domain, snapshot, video, event)) {
         return;
       }
       await _storeCheckpoint(domain, snapshot, event, expectedGeneration,
-          recording: domain == RecommendationDomain.music
-              ? MusicLearningRecording.of(video)
-              : null,
-          playlistKey: playlistKey);
+          recording: recording, playlistKey: playlistKey);
     });
   }
 
@@ -1252,6 +1278,7 @@ class RecommendationService extends ChangeNotifier {
       RecommendationFeedback? feedback,
       Video? passiveVideo,
       Video? playbackVideo,
+      Video? requestedMusicSong,
       PlaybackCheckpoint? recovery,
       MusicLearningRecording? deviceRecording,
       String? playlistKey,
@@ -1308,7 +1335,9 @@ class RecommendationService extends ChangeNotifier {
       final recording = domain != RecommendationDomain.music
           ? null
           : playback != null
-              ? recovery?.recording ?? MusicLearningRecording.of(playback)
+              ? recovery?.recording ??
+                  MusicLearningRecording.of(playback,
+                      requested: requestedMusicSong)
               : deviceRecording;
       if (snapshot.eventIds.contains(eventId) ||
           _matchesIgnored(snapshot.ignoredMusicSongs, recording) ||

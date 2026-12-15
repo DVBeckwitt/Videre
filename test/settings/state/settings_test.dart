@@ -24,6 +24,7 @@ import 'package:clipious/music/models/music_background_playback.dart';
 import 'package:clipious/music/models/music_cover_corners.dart';
 import 'package:clipious/music/models/music_download_order.dart';
 import 'package:clipious/music/models/music_mini_player_preferences.dart';
+import 'package:clipious/music/models/music_similar_radio_preferences.dart';
 import 'package:clipious/music/models/music_song_row_swipe_action.dart';
 import 'package:clipious/music/models/song_transition.dart';
 import 'package:clipious/music/services/music_community_cover_preferences.dart';
@@ -1422,6 +1423,24 @@ Future<void> main() async {
     expect(() => UserBackup.parse(jsonEncode(backup)), throwsFormatException);
     await setCommunityCoverArtEnabled(false);
     expect(isLrclibEnabled(), isTrue);
+  });
+
+  test('similar-song radio requires a local opt-in for each profile', () async {
+    final first = db.profileId;
+    final other = await db.createProfile('Other');
+    expect(MusicSimilarRadioPreferences.enabled(db), isFalse);
+    await MusicSimilarRadioPreferences.setEnabled(db, true);
+    final backup = jsonDecode((await db.exportBackup()).encode()) as Map;
+    expect((backup['settings'] as List).map((row) => row['name']),
+        isNot(contains(musicSimilarRadioSettingName)));
+    backup['settings'] = [
+      SettingsValue(musicSimilarRadioSettingName, 'true').toJson()
+    ];
+    expect(() => UserBackup.parse(jsonEncode(backup)), throwsFormatException);
+    await db.useProfile(other.id);
+    expect(MusicSimilarRadioPreferences.enabled(db), isFalse);
+    await db.useProfile(first);
+    expect(MusicSimilarRadioPreferences.enabled(db), isTrue);
   });
 
   for (final (provider, read, write, revision) in [

@@ -8,6 +8,7 @@ import android.os.OperationCanceledException
 import io.flutter.embedding.engine.plugins.FlutterPlugin
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
+import io.flutter.plugin.common.StandardMethodCodec
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.ThreadPoolExecutor
@@ -17,6 +18,7 @@ import java.util.concurrent.TimeUnit
 internal class MusicWaveformPlugin : FlutterPlugin {
     private val main = Handler(Looper.getMainLooper())
     private var channel: MethodChannel? = null
+    private var openingChannel: MethodChannel? = null
     private var worker: ThreadPoolExecutor? = null
     private var cancellationWorker: ThreadPoolExecutor? = null
     private var latestRequestId: Long? = null
@@ -24,6 +26,18 @@ internal class MusicWaveformPlugin : FlutterPlugin {
 
     override fun onAttachedToEngine(binding: FlutterPlugin.FlutterPluginBinding) {
         val audio = LocalMusicWaveform(binding.applicationContext)
+        val messenger = binding.binaryMessenger
+        openingChannel = MethodChannel(messenger, "com.github.dvbeckwitt.videre/music_opening",
+            StandardMethodCodec.INSTANCE, messenger.makeBackgroundTaskQueue()).also { channel ->
+            channel.setMethodCallHandler { call, result ->
+                if (call.method != "decode") {
+                    result.notImplemented()
+                } else {
+                    val prefix = call.arguments as? ByteArray
+                    result.success(prefix != null && audio.decodesOpening(prefix))
+                }
+            }
+        }
         worker = ThreadPoolExecutor(1, 1, 0, TimeUnit.MILLISECONDS, ArrayBlockingQueue(1))
         // Keep a provider's cancellation callback off the UI thread, too.
         cancellationWorker = ThreadPoolExecutor(0, 1, 5, TimeUnit.SECONDS, ArrayBlockingQueue(1),
@@ -110,6 +124,8 @@ internal class MusicWaveformPlugin : FlutterPlugin {
     }
 
     override fun onDetachedFromEngine(binding: FlutterPlugin.FlutterPluginBinding) {
+        openingChannel?.setMethodCallHandler(null)
+        openingChannel = null
         channel?.setMethodCallHandler(null)
         channel = null
         latestRequestId = null

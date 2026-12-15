@@ -63,6 +63,7 @@ android {
 
     sourceSets {
         main.java.srcDirs += 'src/main/kotlin'
+        androidTest.assets.srcDir '../../test/fixtures/music_playability'
     }
 
     defaultConfig {

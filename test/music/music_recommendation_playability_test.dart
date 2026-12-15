@@ -19,6 +19,7 @@ import 'package:clipious/videos/models/music_metadata.dart';
 import 'package:clipious/videos/models/video.dart';
 import 'package:clipious/videos/models/watch_video_selection.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -88,6 +89,45 @@ void main() {
       });
       expect(result, isTrue, reason: mime);
     }
+  });
+
+  test('a native decode failure falls through to the exact working rendition',
+      () async {
+    const channel = MethodChannel('com.github.dvbeckwitt.videre/music_opening');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final samples = <int>[];
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      expect(call.method, 'decode');
+      final bytes = call.arguments as Uint8List;
+      samples.add(bytes.length);
+      return listEquals(bytes, opus);
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    final attempts = <String>[];
+    String? decoded;
+    final result = await probeMusicRenditions(
+      _song.copyWith(adaptiveFormats: [
+        _audio('bad', 'audio/mp4', bitrate: '160000'),
+        _audio('good', 'audio/webm'),
+      ]),
+      _primary,
+      quality: MusicStreamingQuality.auto,
+      isCurrent: () => true,
+      onDecodedRendition: (url) => decoded = url,
+      openClient: () => MockClient((request) async {
+        expect(request.headers['range'], 'bytes=0-262143');
+        final name = request.url.pathSegments.last;
+        attempts.add(name);
+        return name == 'bad'
+            ? opened(aac, 'audio/mp4')
+            : opened(opus, 'audio/webm');
+      }),
+    );
+    expect(result, isTrue);
+    expect(attempts, ['bad', 'good']);
+    expect(samples, [aac.length, opus.length]);
+    expect(decoded, 'https://music.example/videoplayback/good');
   });
 
   test('rejects HTML gateway, malformed range and MIME-only media', () async {

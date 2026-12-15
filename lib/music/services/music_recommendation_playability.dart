@@ -9,6 +9,7 @@ import '../../network/activity_instance_route.dart';
 import '../../network/http_request_cancellation.dart';
 import '../../network/media_companion.dart';
 import '../../network/network_proxy.dart';
+import '../../player/media_source.dart';
 import '../../player/models/backend_playback.dart';
 import '../../player/models/music_audio_quality.dart';
 import '../../player/models/music_startup_budget.dart';
@@ -20,6 +21,7 @@ import '../../settings/models/instance_activity_preferences.dart';
 import '../../utils/interfaces/db.dart';
 import '../../videos/models/db/progress.dart';
 import '../../videos/models/video.dart';
+import '../models/music_similar_radio_preferences.dart';
 import 'music_catalog_service.dart'
     show
         musicDiscoveryMustStop,
@@ -57,6 +59,7 @@ final class MusicRecommendationPlayability {
   static final _testOverrides = Expando<
       ({
         MusicRecommendationPreflight preflight,
+        MusicRecommendationPreflight? decodedPreflight,
         DateTime Function()? clock,
         Server primary,
         bool respectStartupPriority,
@@ -81,6 +84,7 @@ final class MusicRecommendationPlayability {
         profileId,
         () => MusicRecommendationPlayability._(database, profileId,
             preflight: injected?.preflight,
+            decodedPreflight: injected?.decodedPreflight,
             clock: injected?.clock,
             testPrimary: injected?.primary.copyWith(profileId: profileId),
             respectStartupPriority: injected?.respectStartupPriority ?? true));
@@ -89,11 +93,13 @@ final class MusicRecommendationPlayability {
   @visibleForTesting
   static MusicRecommendationPlayability installForTesting(IDbClient database,
       {required MusicRecommendationPreflight preflight,
+      MusicRecommendationPreflight? decodedPreflight,
       DateTime Function()? clock,
       Server? primary,
       bool respectStartupPriority = true}) {
     _testOverrides[database] = (
       preflight: preflight,
+      decodedPreflight: decodedPreflight,
       clock: clock,
       primary: primary ??
           const Server(url: 'https://music.fixture.invalid', inUse: true),
@@ -106,11 +112,13 @@ final class MusicRecommendationPlayability {
 
   MusicRecommendationPlayability._(this._database, this._profile,
       {MusicRecommendationPreflight? preflight,
+      MusicRecommendationPreflight? decodedPreflight,
       DateTime Function()? clock,
       Server? testPrimary,
       required bool respectStartupPriority})
       : _owner = _database.forProfile(_profile),
         _testPreflight = preflight,
+        _testDecodedPreflight = decodedPreflight,
         _testPrimary = testPrimary,
         _respectStartupPriority = respectStartupPriority,
         _clock = clock ?? DateTime.now;
@@ -119,6 +127,7 @@ final class MusicRecommendationPlayability {
   final IDbClient _owner;
   final String _profile;
   final MusicRecommendationPreflight? _testPreflight;
+  final MusicRecommendationPreflight? _testDecodedPreflight;
   final Server? _testPrimary;
   final bool _respectStartupPriority;
   bool get waitingForSelectedPlayback =>
@@ -126,6 +135,10 @@ final class MusicRecommendationPlayability {
   final DateTime Function() _clock;
   final _evidence = <_Recording, _Observation>{};
   final _decoderEvidence = <_Recording, _Observation>{};
+  // Transfer a fresh proof from catalog matching to queue admission. Copies
+  // of the metadata, other routes and later radio sessions must decode again.
+  final _decodedOpenings =
+      Expando<({_Scope scope, int consent, DateTime until})>();
   final _inFlight = <_Recording, _PendingProbe>{};
   late final _revision = _PlayabilityChanges(_scheduleExpiry);
   Timer? _expiryTimer;
@@ -328,7 +341,68 @@ final class MusicRecommendationPlayability {
   /// Verify the prepared upload's exact renditions on their admitted route.
   /// A catalog preview may have played through a different media origin.
   Future<bool> verifyPreparedOpening(Video video, BackendPlayback route,
+          {required bool Function() isCurrent}) =>
+      _verifyOpening(video, route,
+          isCurrent: isCurrent, probe: _testPreflight ?? _probePrepared);
+
+  /// A fresh audio frame from the same admitted upload is required for each
+  /// externally suggested radio track, even if its metadata was seen before.
+  Future<Video?> prepareDecodedOpening(Video video, BackendPlayback route,
       {required bool Function() isCurrent}) async {
+    final scope = _scope(route.server);
+    final consent = MusicSimilarRadioPreferences.revision.value;
+    bool current() =>
+        isCurrent() &&
+        _active &&
+        MusicSimilarRadioPreferences.revision.value == consent &&
+        route.isAdmitted(_database) &&
+        _admitted(video, route.server) &&
+        _scope(route.server) == scope;
+    if (!current()) return null;
+    final receipt = _decodedOpenings[video];
+    _decodedOpenings[video] = null;
+    if (receipt != null &&
+        receipt.scope == scope &&
+        receipt.consent == consent &&
+        receipt.until.isAfter(_clock()) &&
+        _preference((scope, video.videoId)) !=
+            MusicPlayabilityPreference.rejected) {
+      return video;
+    }
+    String? decodedUrl;
+    final verified = await _verifyOpening(video, route,
+        isCurrent: current,
+        probe: _testDecodedPreflight ??
+            (upload, server, current) => _probePrepared(upload, server, current,
+                onDecodedRendition: (url) => decodedUrl = url));
+    if (!verified || !current()) return null;
+    var prepared = video;
+    if (_testDecodedPreflight == null) {
+      if (decodedUrl == null) return null;
+      bool matches(String url) =>
+          proxiedPlaybackMediaUrl(url, route.server) == decodedUrl;
+      prepared = video.copyWith(
+        adaptiveFormats:
+            video.adaptiveFormats?.where((f) => matches(f.url)).toList() ??
+                const [],
+        formatStreams:
+            video.formatStreams?.where((f) => matches(f.url)).toList() ??
+                const [],
+        hlsUrl: null,
+        dashUrl: null,
+      );
+    }
+    _decodedOpenings[prepared] = (
+      scope: scope,
+      consent: consent,
+      until: _clock().add(const Duration(seconds: 30))
+    );
+    return prepared;
+  }
+
+  Future<bool> _verifyOpening(Video video, BackendPlayback route,
+      {required bool Function() isCurrent,
+      required MusicRecommendationPreflight probe}) async {
     final server = route.server;
     final scope = _scope(server);
     final key = (scope, video.videoId);
@@ -353,8 +427,7 @@ final class MusicRecommendationPlayability {
         bool? verified;
         await _start(video, server, key, admitted,
             preparedProbe: (upload, destination, current) async {
-          final result = await (_testPreflight ?? _probePrepared)(
-              upload, destination, current);
+          final result = await probe(upload, destination, current);
           verified = current() ? result : null;
           return verified;
         });
@@ -706,6 +779,7 @@ final class MusicRecommendationPlayability {
       NetworkProxy.instance.changes,
       InstanceActivityPreferences.revision,
       musicHistoryPrivacyRevision,
+      MusicSimilarRadioPreferences.revision,
       MusicStartupPriority.active,
     ];
     for (final gate in gates) {
@@ -802,12 +876,14 @@ final class MusicRecommendationPlayability {
   }
 
   Future<bool?> _probePrepared(
-          Video detail, Server server, bool Function() isCurrent) =>
+          Video detail, Server server, bool Function() isCurrent,
+          {void Function(String url)? onDecodedRendition}) =>
       probeMusicRenditions(
         detail,
         server,
         quality: MusicStreamingQuality.forDatabase(_owner),
         isCurrent: isCurrent,
+        onDecodedRendition: onDecodedRendition,
         onRouteFailure: () {
           if (isCurrent()) _routeFailureRevision++;
         },

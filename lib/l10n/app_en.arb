@@ -3270,6 +3270,8 @@
   "musicReconnectSetting": "After a stream disconnects",
   "musicReconnectAuto": "Retry automatically",
   "musicReconnectManual": "Retry manually",
+  "musicSimilarRadioSetting": "Mix similar songs into radio",
+  "musicSimilarRadioHelp": "Look up the artist and song title with ListenBrainz or, when available, Last.fm. Radio can add one playable suggestion after every three regular songs.",
   "musicUnavailableSongSetting": "When a song can’t play",
   "musicUnavailableSongHelp": "If there’s no matching version, playback moves to the next song. You can return to a skipped song to look for another version.",
   "musicFindAndPlayAnotherVersion": "Find and play another version",

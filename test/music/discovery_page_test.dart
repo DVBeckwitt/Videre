@@ -198,6 +198,8 @@ class _Catalog extends MusicCatalogService {
   final discoveryPartials = <void Function(List<MusicTrack>)?>[];
   final discoveryArtists = <String?>[];
   final interestQueries = <String>[];
+  final interestPages = <int>[];
+  final interestExclusions = <Set<String>>[];
   final interestGuards = <bool Function()?>[];
   final interestPartials = <void Function(List<MusicTrack>)?>[];
   final interestResponses = <Completer<List<MusicTrack>>>[];
@@ -332,17 +334,24 @@ class _Catalog extends MusicCatalogService {
 
   @override
   Future<List<MusicTrack>> getInterestSongs(String interest,
-      {Set<String> excludeVideoIds = const {},
+      {int page = 1,
+      void Function(int)? onNextPage,
+      Set<String> excludeVideoIds = const {},
       bool includePlaybackWindow = false,
       bool Function()? isCurrent,
       void Function(InvidiousServiceError)? onInstanceFailure,
       void Function(List<MusicTrack>)? onPartialResults}) {
     interestQueries.add(interest);
+    interestPages.add(page);
+    interestExclusions.add(excludeVideoIds);
     interestGuards.add(isCurrent);
     interestPartials.add(onPartialResults);
     final response = Completer<List<MusicTrack>>();
     interestResponses.add(response);
-    return response.future;
+    return response.future.then((tracks) {
+      onNextPage?.call(tracks.isEmpty ? 1 : page + 1);
+      return tracks;
+    });
   }
 
   @override
@@ -842,6 +851,7 @@ void main() {
     await tester.pump();
     await tester.pump();
     expect(catalog.interestQueries, ['jazz piano', 'synthwave', 'synthwave']);
+    expect(catalog.interestPages, [1, 1, 1]);
     expect(catalog.interestGuards.first!(), isFalse);
     expect(catalog.interestGuards.last!(), isTrue);
     catalog.interestResponses.last.complete(const [_discovered]);
@@ -4663,6 +4673,90 @@ void main() {
     expect(catalog.discoveryArtists, ['Saved artist']);
   });
 
+  testWidgets('single Music interest refresh pages, retries and wraps',
+      (tester) async {
+    const next = MusicTrack(
+        videoId: 'discover002', title: 'Second page of jazz recordings');
+    final engine = RecommendationService.forProfile(db, db.profileId);
+    await tester.runAsync(() => engine
+        .setInterests(RecommendationDomain.music, explicitInterests: ['jazz']));
+    await show(tester, settle: false);
+    await tester.pump();
+    expect(catalog.interestPages, [1]);
+    catalog.interestResponses.single.complete([_discovered]);
+    await tester.pumpAndSettle();
+
+    final refresh = find.byKey(const ValueKey('music-discovery-refresh'));
+    Future<void> tapRefresh() async {
+      await tester.ensureVisible(refresh);
+      await tester.tap(refresh);
+      await tester.pump();
+    }
+
+    await pullHome(tester);
+    expect(catalog.interestPages, [1, 2]);
+    expect(catalog.interestExclusions.last, contains(_discovered.videoId));
+    expect(find.text(_discovered.title), findsOneWidget);
+    catalog.interestResponses.last.completeError(TimeoutException('Offline'));
+    await tester.pumpAndSettle();
+    expect(find.text(_discovered.title), findsOneWidget);
+    final retry = find.byKey(const ValueKey('music-discovery-retry'));
+    await tester.ensureVisible(retry);
+    await tester.tap(retry);
+    await tester.pump();
+    expect(catalog.interestPages, [1, 2, 2]);
+    expect(catalog.interestExclusions.last, contains(_discovered.videoId));
+    catalog.interestResponses.last.complete([next]);
+    await tester.pumpAndSettle();
+    expect(find.text(next.title), findsOneWidget);
+    expect(find.text(_discovered.title), findsNothing);
+
+    await tapRefresh();
+    expect(catalog.interestPages, [1, 2, 2, 3]);
+    catalog.interestResponses.last.complete([]);
+    await tester.pumpAndSettle();
+    expect(find.text(next.title), findsOneWidget);
+    await tapRefresh();
+    expect(catalog.interestPages, [1, 2, 2, 3, 1]);
+    catalog.interestResponses.last.complete([_discovered]);
+    await tester.pumpAndSettle();
+    expect(find.text(_discovered.title), findsOneWidget);
+    expect(catalog.discoveryCalls, 0);
+  });
+
+  testWidgets('changing Music routes discards an outstanding interest page',
+      (tester) async {
+    final engine = RecommendationService.forProfile(db, db.profileId);
+    await tester.runAsync(() => engine
+        .setInterests(RecommendationDomain.music, explicitInterests: ['jazz']));
+    await show(tester, settle: false);
+    await tester.pump();
+    catalog.interestResponses.single.complete([_discovered]);
+    await tester.pumpAndSettle();
+    final refresh = find.byKey(const ValueKey('music-discovery-refresh'));
+    await tester.ensureVisible(refresh);
+    await tester.tap(refresh);
+    await tester.pump();
+    expect(catalog.interestPages, [1, 2]);
+    final stalePage = catalog.interestResponses.last;
+    await app.change(tester,
+        app.state.copyWith(server: const Server(url: 'https://other.example')));
+    await tester.pump();
+    await tester.pump();
+    expect(catalog.interestPages, [1, 2, 1]);
+    expect(catalog.interestGuards[1]!(), isFalse);
+    stalePage.complete([_discovered]);
+    catalog.interestResponses.last.complete([]);
+    await tester.pumpAndSettle();
+    expect(find.text(_discovered.title), findsNothing);
+    await tester.ensureVisible(refresh);
+    await tester.tap(refresh);
+    await tester.pump();
+    expect(catalog.interestPages, [1, 2, 1, 1]);
+    catalog.interestResponses.last.complete([_discovered]);
+    await tester.pumpAndSettle();
+  });
+
   testWidgets('an empty interest refresh keeps the prior playable recordings',
       (tester) async {
     final engine = RecommendationService.forProfile(db, db.profileId);
@@ -4682,11 +4776,22 @@ void main() {
     catalog.interestResponses.last.complete([]);
     await tester.pump();
     expect(catalog.interestQueries, ['jazz', 'empty', 'another empty']);
+    expect(catalog.interestPages, [1, 1, 1]);
     expect(find.text(_discovered.title), findsOneWidget);
     catalog.interestResponses.last.complete([]);
     await tester.pumpAndSettle();
     expect(find.text(_discovered.title), findsOneWidget);
     expect(find.byKey(const ValueKey('music-discovery-empty')), findsNothing);
+    await tester.tap(refresh);
+    await tester.pump();
+    expect(catalog.interestQueries.last, 'jazz');
+    expect(catalog.interestPages, [1, 1, 1, 2]);
+    catalog.interestResponses.last.complete([]);
+    await tester.pump();
+    expect(catalog.interestQueries.last, 'empty');
+    expect(catalog.interestPages, [1, 1, 1, 2, 1]);
+    catalog.interestResponses.last.complete([]);
+    await tester.pumpAndSettle();
     expect(catalog.discoveryCalls, 0);
   });
 

@@ -188,6 +188,9 @@ List<SettingsSearchEntry> musicSettingsSearchEntries(
           locals.musicCollectionDetailSongTapInherit,
           ...songTapOptions
         ]),
+    setting(
+        queue, 'music-similar-radio-setting', locals.musicSimilarRadioSetting,
+        description: locals.musicSimilarRadioHelp),
     setting(queue, 'music-retain-shuffle-on-song-tap-setting',
         locals.musicRetainShuffleOnSongTap,
         description: locals.musicRetainShuffleOnSongTapHelp),

@@ -80,6 +80,7 @@ const musicPlaybackVolumeSettingName = 'music-playback-volume';
 const musicScreenPrivacySettingName = 'music-screen-privacy';
 const musicQueueLockedSettingName = 'music-queue-locked';
 const musicQueuePrefetchCountSettingName = 'music-queue-prefetch-count';
+const musicSimilarRadioSettingName = 'music-similar-radio-enabled';
 // These opt-ins allow network requests before selection. Keep them local to
 // the profile and outside the backup allowlist.
 const preloadMusicWhileBrowsingSettingName = 'preload-music-while-browsing';

@@ -28,6 +28,8 @@ object VideoEvaluator {
         subscriptionChannels: List<SubscriptionChannel> = emptyList(),
         explicitInterests: List<String> = emptyList(),
         subscriptionInterests: List<String> = emptyList(),
+        surface: String = "home",
+        homePrefixIds: List<String> = emptyList(),
     ): Map<String, Any?> {
         var brain = VideoStateCodec.decode(state)
         var coWatchSources = VideoStateCodec.coWatchSources(state)
@@ -146,7 +148,8 @@ object VideoEvaluator {
             visibleChannel(it.id) && !NeuroScoring.isBlockedByText("", it.name, matchers, tokenizer::keyOf)
         }
         brain = VideoSubscriptionPrior.apply(learned, followed.map { it.name }, tokenizer)
-        val videos = candidates.distinctBy { it["id"] }.map { candidate(it, nowMs) }
+        val uniqueCandidates = candidates.distinctBy { it["id"] }
+        val videos = uniqueCandidates.map { candidate(it, nowMs) }
         val subscriptions = candidates.filter { it["isSubscribed"] == true }.map { VideoStateCodec.text(it["authorId"]) }
             .filter { it.isNotBlank() }.toSet() + followed.map { it.id }
         val idf = IdfSnapshot(brain.idfWordFrequency, brain.idfTotalDocuments)
@@ -154,7 +157,17 @@ object VideoEvaluator {
             video.id !in brain.suppressedVideoIds && visibleChannel(video.channelId) &&
                 !NeuroScoring.isBlockedByText(video.title, video.channelName, matchers, tokenizer::keyOf)
         }
-        val gated = NeuroScoring.applySeenGate(filtered, brain.feedHistory, nowMs) { it.id }
+        val prefixIds = if (surface == "home") homePrefixIds.toHashSet() else emptySet()
+        val gated = if (prefixIds.isEmpty()) {
+            NeuroScoring.applySeenGate(filtered, brain.feedHistory, nowMs) { it.id }
+        } else {
+            // A viewport impression on this page must not remove its card or erase its
+            // spacing context during append. All cards still pass the explicit filters.
+            val suffix = filtered.filterNot { it.id in prefixIds }
+            val eligible = NeuroScoring.applySeenGate(suffix, brain.feedHistory, nowMs) { it.id }
+                .mapTo(HashSet()) { it.id }
+            filtered.filter { it.id in prefixIds || it.id in eligible }
+        }
         val blockedTopicKeys = brain.blockedTopics.map(tokenizer::keyOf).toSet()
         val vectors = gated.map { it to tokenizer.extractFeatures(it, idf, brain.channelTopicProfiles[it.channelId]) }.filter { (_,vector) ->
             vector.topics.entries.sortedByDescending { it.value }.take(3).none { topic ->
@@ -201,8 +214,18 @@ object VideoEvaluator {
                 (brain.channelScores[it.video.channelId] ?: 0.0) < NeuroScoring.KNOWN_CHANNEL_SCORE &&
                 NeuroVectorMath.topicSimilarity(viewer, it.vector, tokenizer::specificity) < NeuroScoring.UNRELATED_SIMILARITY
         }
-        val ordered = NeuroScoring.applySmartDiversity(scored, tokenizer, if (brain.consecutiveSkips >= NeuroScoring.BOREDOM_SKIPS) 1 else 0, unrelated)
+        val diverse = NeuroScoring.applySmartDiversity(scored, tokenizer, if (brain.consecutiveSkips >= NeuroScoring.BOREDOM_SKIPS) 1 else 0, unrelated)
         val byId = scored.associateBy { it.video.id }
+        val ordered = if (surface == "home" && scored.size > 1) {
+            val keys = uniqueCandidates.associate { row ->
+                val id = row["id"] as String
+                val primary = byId[id]?.vector?.topics?.maxByOrNull { it.value }?.key
+                id to homeSubjectKeys(row["searchSubject"] as? String, row["relatedSubject"] as? String,
+                    primary?.let(NeuroScoring::stripDomainTag))
+            }
+            val prefix = homePrefixIds.mapNotNull { byId[it]?.video }
+            prefix + spaceHomeSubjects(diverse.filterNot { it.id in prefixIds }, keys, prefix)
+        } else diverse
         val ranked = ordered.map { video ->
             val item = byId.getValue(video.id)
             val shared = item.vector.topics.keys.filter { it in brain.interests.topics }.maxByOrNull { brain.interests.topics[it] ?: 0.0 }

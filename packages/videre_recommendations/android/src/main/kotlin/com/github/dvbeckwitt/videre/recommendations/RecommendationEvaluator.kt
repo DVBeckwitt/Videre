@@ -32,8 +32,11 @@ object RecommendationEvaluator {
             MusicEvaluator.evaluate(state, candidates, events, now, request["surface"] as? String ?: "quick_picks",
                 subscriptions, explicitInterests, subscriptionInterests)
         } else {
+            val prefix = request["homePrefixIds"] ?: emptyList<String>()
+            require(prefix is List<*> && prefix.size <= 1000 && prefix.all(::validId)) { "Invalid Home ranking prefix." }
             VideoEvaluator.evaluate(state, candidates, events, now, seed, subscriptions,
-                explicitInterests, subscriptionInterests)
+                explicitInterests, subscriptionInterests, surface = request["surface"] as? String ?: "home",
+                homePrefixIds = prefix.filterIsInstance<String>().distinct())
         }
         return result + mapOf("schemaVersion" to 1, "domain" to domain)
     }

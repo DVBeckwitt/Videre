@@ -245,6 +245,48 @@ void main() {
     expect(candidates[2]['category'], isEmpty);
   });
 
+  test('Home rank receives subjects and only the admitted prefix', () async {
+    final related = sample.copyWith(videoId: 'related0001');
+    final hidden = sample.copyWith(videoId: 'hidden00000', filtered: true);
+    await service.rankVideos([
+      sample,
+      related,
+      hidden
+    ], discoverySubjects: {
+      sample.videoId: (query: 'spaceflight', relatedSeedId: null),
+      related.videoId: (query: null, relatedSeedId: 'oldvideo001'),
+      hidden.videoId: (query: 'hidden', relatedSeedId: null),
+    }, homePrefix: [
+      hidden,
+      related,
+      sample,
+    ]);
+    final request = calls.single;
+    final candidates = (request['candidates'] as List).cast<Map>();
+    expect(candidates, hasLength(2));
+    expect(candidates.last['searchSubject'], 'spaceflight');
+    expect(candidates.last.containsKey('relatedSubject'), isFalse);
+    expect(candidates.first['relatedSubject'], 'oldvideo001');
+    expect(request['homePrefixIds'], [related.videoId, sample.videoId]);
+    expect(jsonEncode(request['state']), isNot(contains('spaceflight')));
+  });
+
+  test('a long Home feed supplies its actual visible tail to new candidates',
+      () async {
+    final previous = [
+      for (var i = 0; i < 125; i++)
+        sample.copyWith(videoId: 'v${i.toString().padLeft(10, '0')}'),
+    ];
+    // The next retrieval batch only overlaps the start of this long feed.
+    await service
+        .rankVideos([...previous.take(80), sample], homePrefix: previous);
+    final request = calls.single;
+    final tail = previous.skip(115).map((v) => v.videoId).toList();
+    expect(request['homePrefixIds'], tail);
+    expect((request['candidates'] as List).map((v) => v['id']),
+        [...tail, sample.videoId]);
+  });
+
   test('known local subscriptions reach the native scoring input', () async {
     await database.addOfflineSubscription(OfflineSubscription(
         channelId: sample.authorId!, channelName: sample.author!));

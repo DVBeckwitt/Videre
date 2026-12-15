@@ -10,6 +10,7 @@ import 'package:clipious/music/services/music_video_match.dart';
 import 'package:clipious/network/network_proxy.dart';
 import 'package:clipious/network/tor_browser.dart';
 import 'package:clipious/player/models/backend_playback.dart';
+import 'package:clipious/recommendations/recommendation_models.dart';
 import 'package:clipious/playlists/models/playlist.dart';
 import 'package:clipious/service.dart';
 import 'package:clipious/settings/models/db/server.dart';
@@ -29,6 +30,7 @@ class RecommendationCandidatesCancelled implements Exception {
 }
 
 typedef _SearchKey = ({String query, String region});
+typedef _VideoPage = ({List<Video> rows, VideoDiscoverySubject? subject});
 typedef _SearchPage = ({
   BackendPlayback route,
   Object proxy,
@@ -282,6 +284,7 @@ class RecommendationCandidates {
       bool includeSubscriptions = false,
       bool forceRefresh = false,
       void Function(List<Video>)? onPartialResults,
+      void Function(Map<String, VideoDiscoverySubject>)? onSubjects,
       bool Function(Video)? admit,
       bool Function()? isCurrent}) async {
     _check();
@@ -301,19 +304,53 @@ class RecommendationCandidates {
       return const [];
     }
     final pending = <_SearchKey, ({_SearchPage? previous, _SearchPage page})>{};
+    final subjects = <String, VideoDiscoverySubject>{};
     final discovered = await _inSession((api, server, check) async {
-      final candidates = <Video>[];
+      final pages = <_VideoPage>[];
       final reserveSubscription = includeSubscriptions && query == null;
       final remaining =
           maximumVideoDiscoveryQueries - (reserveSubscription ? 1 : 0);
+      // Search pages often share their head results. Interleave their rows
+      // and charge only unique, admitted videos against the shared limit.
+      // Short and overlapping pages release their unused slots immediately.
+      List<Video> pool(Iterable<_VideoPage> sources,
+          {Map<String, VideoDiscoverySubject>? origins}) {
+        final checked = [
+          for (final page in sources)
+            (
+              rows: _videos(admitted(page.rows),
+                  limit: maximumVideoDiscoveryCandidates,
+                  excludedId:
+                      cleanQueries.isEmpty ? selectedSeed?.videoId : null),
+              subject: page.subject,
+            ),
+        ];
+        final ids = <String>{};
+        final videos = <Video>[];
+        for (var index = 0;
+            checked.any((p) => index < p.rows.length);
+            index++) {
+          for (final page in checked) {
+            if (index >= page.rows.length) continue;
+            final video = page.rows[index];
+            if (!ids.add(video.videoId)) continue;
+            videos.add(video);
+            if (page.subject case final subject?) {
+              origins?[video.videoId] = subject;
+            }
+            if (videos.length == maximumVideoDiscoveryCandidates) {
+              return List.unmodifiable(videos);
+            }
+          }
+        }
+        return List.unmodifiable(videos);
+      }
+
       if (cleanQueries.isNotEmpty) {
         final proxy = NetworkProxy.instance.config;
         final region = _database.getSettings(browsingCountry)?.value ?? 'US';
         final searches = cleanQueries.take(remaining).toList();
-        final perSearch = (maximumVideoDiscoveryCandidates /
-                (searches.length + (reserveSubscription ? 1 : 0)))
-            .ceil();
-        final completed = <String, List<Video>>{};
+        final completed = <String, _VideoPage>{};
         bool stopped = false;
         Future<void> checkSearch() async {
           await check();
@@ -332,7 +369,7 @@ class RecommendationCandidates {
               : null;
           final saved = cached?.videos;
           if (!forceRefresh && cached?.complete == true && saved != null) {
-            return _videos(admitted(saved), limit: perSearch);
+            return saved;
           }
           final page = forceRefresh ? cached?.nextPage ?? 1 : 1;
           final results = await api.getVideoRecommendationCandidates(
@@ -363,7 +400,10 @@ class RecommendationCandidates {
                 : _videos(batch, limit: maximumVideoDiscoveryCandidates),
           );
           pending[cacheKey] = (previous: previous, page: updatedPage);
-          return _videos(admitted(batch), limit: perSearch);
+          return complete
+              ? updatedPage.videos
+              : _videos(admitted(batch),
+                  limit: maximumVideoDiscoveryCandidates);
         }
 
         final waiting = searches.iterator;
@@ -373,11 +413,11 @@ class RecommendationCandidates {
               final query = waiting.current;
               final rows = await load(query);
               await checkSearch();
-              completed[query] = rows;
+              completed[query] =
+                  (rows: rows, subject: (query: query, relatedSeedId: null));
               if (onPartialResults != null && rows.isNotEmpty) {
-                onPartialResults(_videos(
-                    admitted(completed.values.expand((page) => page)),
-                    limit: maximumVideoDiscoveryCandidates));
+                final partial = pool(completed.values);
+                if (partial.isNotEmpty) onPartialResults(partial);
               }
             }
           } catch (_) {
@@ -393,7 +433,7 @@ class RecommendationCandidates {
         await Future.wait([worker(), if (parallel) worker()], eagerError: true);
         // Rank in requested query order regardless of network completion order.
         for (final query in searches) {
-          candidates.addAll(completed[query]!);
+          pages.add(completed[query]!);
         }
       } else if (selectedSeed != null &&
           _videoId.hasMatch(selectedSeed.videoId) &&
@@ -407,8 +447,10 @@ class RecommendationCandidates {
         if (metadata.videoId != selectedSeed.videoId) {
           throw const FormatException('Unexpected discovery recording.');
         }
-        candidates.addAll(admitted(metadata.recommendedVideos)
-            .take(reserveSubscription ? 20 : maximumVideoDiscoveryCandidates));
+        pages.add((
+          rows: metadata.recommendedVideos,
+          subject: (query: null, relatedSeedId: selectedSeed.videoId)
+        ));
       }
       if (reserveSubscription) {
         try {
@@ -436,7 +478,7 @@ class RecommendationCandidates {
               ..clear()
               ..addAll(
                   videos.map((video) => video.authorId).whereType<String>());
-            candidates.addAll(videos);
+            pages.add((rows: videos, subject: null));
           } else {
             final followed = (await _database.getOfflineSubscriptions())
                 .where((channel) => _channelId.hasMatch(channel.channelId))
@@ -448,20 +490,18 @@ class RecommendationCandidates {
                   server: server,
                   beforeRequest: check);
               await check();
-              candidates.addAll(uploads);
+              pages.add((rows: uploads, subject: null));
             }
           }
         } on RecommendationCandidatesCancelled {
           rethrow;
         } on Exception {
-          if (candidates.isEmpty) rethrow;
+          if (pool(pages).isEmpty) rethrow;
           // An unavailable optional feed does not discard usable search results.
         }
       }
       await check();
-      return _videos(admitted(candidates),
-          limit: maximumVideoDiscoveryCandidates,
-          excludedId: cleanQueries.isEmpty ? selectedSeed?.videoId : null);
+      return pool(pages, origins: subjects);
     }, isCurrent: isCurrent);
     // Advance together only after every search and the final route check.
     // Background preparation must not overwrite a later explicit refresh.
@@ -475,6 +515,7 @@ class RecommendationCandidates {
         _videoSearches.remove(_videoSearches.keys.first);
       }
     }
+    onSubjects?.call(Map.unmodifiable(subjects));
     return discovered;
   }
 
