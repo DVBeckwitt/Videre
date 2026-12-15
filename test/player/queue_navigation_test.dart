@@ -2465,7 +2465,7 @@ void main() {
           musicMetadata: MusicMetadata(title: 'Seed', artist: 'Artist'),
           formatStreams: [],
           adaptiveFormats: []);
-      final server = (await db.getCurrentlySelectedServer())!;
+      final server = await db.getCurrentlySelectedServer();
       final requests = <String>[];
       final playability = MusicRecommendationPlayability.installForTesting(db,
           primary: server,

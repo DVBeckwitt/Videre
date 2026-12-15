@@ -2547,7 +2547,7 @@ void main() {
                 });
     await tester.runAsync(() async {
       await db.useServer(app.state.server!);
-      final primary = (await db.getCurrentlySelectedServer())!;
+      final primary = await db.getCurrentlySelectedServer();
       final policy =
           MusicRecommendationPlayability.forProfile(db, db.profileId);
       for (final item in items) {
@@ -3101,7 +3101,7 @@ void main() {
     await saveLearnedTracks(tester);
     await tester.runAsync(() async {
       await db.useServer(app.state.server!);
-      final primary = (await db.getCurrentlySelectedServer())!;
+      final primary = await db.getCurrentlySelectedServer();
       MusicRecommendationPlayability.forProfile(db, db.profileId)
           .recordPlayback(preferred.toVideo(), BackendPlayback(primary),
               MusicPlayabilityOutcome.played);
