@@ -5,6 +5,8 @@ import '../videos/models/video.dart';
 
 enum RecommendationDomain { video, music }
 
+enum MusicDiscoveryVariety { familiar, balanced, newArtists }
+
 /// Local retrieval evidence for the current Home batch. Only ranking uses it.
 typedef VideoDiscoverySubject = ({String? query, String? relatedSeedId});
 

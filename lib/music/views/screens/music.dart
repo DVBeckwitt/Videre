@@ -62,6 +62,7 @@ import 'package:clipious/music/views/components/music_browse_preload.dart';
 import 'package:clipious/music/views/components/music_selection_row.dart';
 import 'package:clipious/music/views/components/music_playlist_recommendation_toggle.dart';
 import 'package:clipious/music/views/components/music_playlist_resume.dart';
+import 'package:clipious/music/views/components/music_playlist_repair.dart';
 import 'package:clipious/music/views/components/music_playlist_hidden_songs.dart';
 import 'package:clipious/music/views/components/music_sound_sheet.dart';
 import 'package:clipious/music/views/components/music_playlist_overlap_shelf.dart';
@@ -4685,6 +4686,30 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
             videos: offline.enabled ? queue : onlineQueue,
             compact: false,
             recommendationSource: reference),
+      if (!offline.enabled &&
+          collection.loadingComplete &&
+          collection.isListed == true &&
+          allVideos.isNotEmpty &&
+          allVideos.length == (collection.videoCount ?? allVideos.length) &&
+          hidden.isEmpty &&
+          _isSavedPublicPlaylist(collection.id))
+        OutlinedButton.icon(
+          key: const ValueKey('music-saved-playlist-repair'),
+          icon: const Icon(Icons.playlist_add_check_rounded),
+          label: Text(locals.musicPlaylistRepair),
+          onPressed: _loading || _starting
+              ? null
+              : () => showMusicPlaylistRepair(context,
+                  reference: reference,
+                  collection: collection,
+                  songs: allVideos,
+                  isCurrent: () =>
+                      !_loading &&
+                      !_starting &&
+                      identical(collection, _collection) &&
+                      _active(generation, session) &&
+                      _isSavedPublicPlaylist(collection.id)),
+        ),
       if (musicHomeCatalogReference(collection, db) case final homeReference?)
         MusicHomePlaylistMenu(reference: homeReference),
       MusicPlaylistRecommendationToggle(reference: reference),

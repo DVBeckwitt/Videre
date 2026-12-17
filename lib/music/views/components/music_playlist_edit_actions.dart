@@ -1,6 +1,7 @@
 import 'package:clipious/app/states/app.dart';
 import 'package:clipious/globals.dart';
 import 'package:clipious/l10n/generated/app_localizations.dart';
+import 'package:clipious/music/services/music_playlist_repair.dart';
 import 'package:clipious/playlists/models/playlist.dart';
 import 'package:clipious/playlists/models/playlist_reference.dart';
 import 'package:flutter/material.dart';
@@ -9,9 +10,10 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import '../screens/music_playlist_reorder.dart';
 import 'music_library_actions.dart';
 import 'music_playlist_duplicates_dialog.dart';
+import 'music_playlist_repair.dart';
 import 'music_playlist_undo.dart';
 
-enum _EditAction { reorder, findDuplicates, toggleLock }
+enum _EditAction { reorder, findDuplicates, repair, toggleLock }
 
 class MusicPlaylistEditActions extends StatelessWidget {
   const MusicPlaylistEditActions({
@@ -80,6 +82,15 @@ class MusicPlaylistEditActions extends StatelessWidget {
     if (!session.isCurrent || !reference.matchesOwner(db)) return;
     if (action == _EditAction.findDuplicates) {
       await _findDuplicates(context, session);
+      return;
+    }
+    if (action == _EditAction.repair) {
+      if (!playlist.isLocal || playlist.isEditLocked) return;
+      await showMusicPlaylistRepair(context,
+          reference: reference,
+          songs: playlist.videos,
+          local: playlist,
+          isCurrent: () => context.mounted);
       return;
     }
     final playlists = service;
@@ -187,6 +198,13 @@ class MusicPlaylistEditActions extends StatelessWidget {
           value: _EditAction.findDuplicates,
           enabled: canEditSongs,
           child: Text(locals.musicPlaylistFindDuplicates),
+        ),
+        PopupMenuItem(
+          value: _EditAction.repair,
+          enabled: playlist.isLocal &&
+              !locked &&
+              playlist.videos.any(MusicPlaylistRepair.eligible),
+          child: Text(locals.musicPlaylistRepair),
         ),
         PopupMenuItem(
           value: _EditAction.toggleLock,

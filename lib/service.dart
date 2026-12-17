@@ -290,23 +290,30 @@ class _InteractiveVideoRequest {
   _InteractiveVideoRequest(this.cancellable);
 
   final bool cancellable;
-  final observers = <VideoLoadObserver, int>{};
+  final _observers = <({VideoLoadObserver observer, bool music}), int>{};
+  final musicUnavailable = Completer<InvidiousServiceError>();
   final abandoned = Completer<void>();
   HttpRequestCancellation? _transport;
   VoidCallback? onAbandoned;
 
   bool get hasAbandoned => abandoned.isCompleted;
 
-  void add(VideoLoadObserver observer) =>
-      observers.update(observer, (count) => count + 1, ifAbsent: () => 1);
+  Iterable<VideoLoadObserver> get observers => _observers.keys
+      .where((entry) => !entry.music || !musicUnavailable.isCompleted)
+      .map((entry) => entry.observer);
 
-  void remove(VideoLoadObserver observer) {
-    final count = observers[observer];
+  void add(VideoLoadObserver observer, {required bool music}) => _observers
+      .update((observer: observer, music: music), (count) => count + 1,
+          ifAbsent: () => 1);
+
+  void remove(VideoLoadObserver observer, {required bool music}) {
+    final key = (observer: observer, music: music);
+    final count = _observers[key];
     if (count == null) return;
     if (count == 1) {
-      observers.remove(observer);
+      _observers.remove(key);
     } else {
-      observers[observer] = count - 1;
+      _observers[key] = count - 1;
     }
   }
 
@@ -336,7 +343,7 @@ class _InteractiveVideoRequest {
   late final Future<_VideoMetadata> result;
   bool retrying = false;
 
-  bool get hasActiveObserver => observers.keys.any((observer) {
+  bool get hasActiveObserver => observers.any((observer) {
         try {
           return observer.isCurrent();
         } on Object {
@@ -346,7 +353,7 @@ class _InteractiveVideoRequest {
 
   void announceRetry() {
     retrying = true;
-    for (final observer in List.of(observers.keys)) {
+    for (final observer in observers.toSet()) {
       if (observer.isCurrent()) observer.onRetry();
     }
   }
@@ -1817,6 +1824,7 @@ class Service {
                 })
             : observer;
         video = await _getVideoMetadata(videoId, playback?.server ?? server,
+            music: !enrichResults,
             preparingMusic: primary ? detail : null,
             onRecentMusicExpiry: primary && recentScope != null
                 ? (until) => recentUntil = until
@@ -1964,6 +1972,7 @@ class Service {
       Video loaded;
       try {
         loaded = await _getVideoMetadata(videoId, playback.server,
+            music: !enrichResults,
             rejectPrivatePlaceholder: true,
             backendRequest: playback,
             onBackendRequest: onBackendRequest,
@@ -2058,6 +2067,7 @@ class Service {
 
   Future<Video> _getVideoMetadata(String videoId, Server server,
       {BackendPlayback? backendRequest,
+      bool music = false,
       _MusicDetail? preparingMusic,
       bool usePreparedMusic = false,
       bool rejectPrivatePlaceholder = false,
@@ -2077,6 +2087,7 @@ class Service {
     }
     try {
       metadata = await _loadVideoMetadata(videoId, server,
+          music: music,
           usePreparedMusic: usePreparedMusic,
           browseLookup: preparingMusic?.browse,
           backendRequest: backendRequest,
@@ -2255,6 +2266,7 @@ class Service {
 
   Future<_VideoMetadata> _loadVideoMetadata(String videoId, Server server,
       {BackendPlayback? backendRequest,
+      required bool music,
       bool usePreparedMusic = false,
       _MusicBrowseLookup? browseLookup,
       void Function(BackendPlayback request)? onBackendRequest,
@@ -2326,6 +2338,7 @@ class Service {
                     VideoLoadObserver(isCurrent: () => true, onRetry: () {}),
                 unchanged: unchanged,
                 retry: metadataRetry,
+                music: music,
                 musicFailover: musicFailover,
                 browseLookup: browseLookup,
                 handoff: handoff);
@@ -2446,6 +2459,7 @@ class Service {
       ServerRequest request, BackendPlayback route, VideoLoadObserver observer,
       {required Future<bool> Function() unchanged,
       required _MetadataRetry retry,
+      required bool music,
       _SelectedMusicFailover? musicFailover,
       _MusicBrowseLookup? browseLookup,
       _MusicMetadataHandoff? handoff}) async {
@@ -2473,7 +2487,7 @@ class Service {
         observer.usePreparedMusic ||
         MusicStartupBudget.current != null;
     final pending = existing ?? _InteractiveVideoRequest(cancellable);
-    pending.add(observer);
+    pending.add(observer, music: music);
     if (existing == null) {
       _interactiveVideoRequests[key] = pending;
       browseLookup?.abandonRequest = pending.abandon;
@@ -2549,12 +2563,19 @@ class Service {
         signal.then((_) => throw _MusicMetadataCancelled());
 
     try {
+      if (music && pending.musicUnavailable.isCompleted) {
+        throw await pending.musicUnavailable.future;
+      }
       if (pending.retrying && observer.isCurrent()) observer.onRetry();
-      final video = pending.cancellable
-          ? await Future.any([
+      final video = pending.cancellable || music
+          ? await Future.any<_VideoMetadata>([
               pending.result,
-              cancelled(pending.abandoned.future),
-              cancelled(detached.future),
+              if (music)
+                pending.musicUnavailable.future.then((error) => throw error),
+              if (pending.cancellable) ...[
+                cancelled(pending.abandoned.future),
+                cancelled(detached.future),
+              ],
             ])
           : await pending.result;
       if (!(browseLookup?.canAcceptResponse ?? observer.isCurrent())) {
@@ -2570,7 +2591,7 @@ class Service {
       for (final signal in signals) {
         signal.removeListener(admissionChanged);
       }
-      pending.remove(observer);
+      pending.remove(observer, music: music);
     }
   }
 
@@ -2818,6 +2839,14 @@ class Service {
           if (musicFailover.canAdvance()) {
             throw _AdvanceSelectedMusicMetadata(error);
           }
+        }
+        // Share the initial request. A Music caller can move on immediately
+        // even when a concurrent Watch caller needs its normal HTTP 500 retry.
+        if (error is InvidiousServiceError &&
+            error.statusCode == 500 &&
+            error.isUnavailableMusicRecording) {
+          pending.musicUnavailable.complete(error);
+          if (!pending.hasActiveObserver) rethrow;
         }
         final delay = retry == _MetadataRetry.none
             ? null
@@ -3098,6 +3127,7 @@ class Service {
         Video loaded;
         try {
           loaded = await _getVideoMetadata(video.videoId, next.server,
+              music: video.musicMetadata != null,
               rejectPrivatePlaceholder: true,
               backendRequest: next,
               onBackendRequest: onRetry,
@@ -3458,8 +3488,13 @@ class Service {
             if (expectedTarget != null) return null;
             continue;
           }
-          if (missingMusic != null && isUnavailableMusicVideo(error)) {
-            missingFailure = error;
+          if (isUnavailableMusicVideo(error) &&
+              (missingMusic != null ||
+                  (expectedTarget == null &&
+                      plan.activity == InstanceActivity.music))) {
+            // A miss on a backup after a primary outage is not proof the
+            // recording is unavailable everywhere. Try the remaining choices.
+            if (missingMusic != null) missingFailure = error;
             continue;
           }
           missingMusic?.hasUnconfirmedRoute = true;
@@ -7288,34 +7323,65 @@ class Service {
   Future<bool> replaceLocalPlaylistMusicEntry(
       PlaylistReference source, Video entry, Video replacement,
       {required bool Function() isCurrent}) async {
-    if (!_canEditLocalPlaylist(source) ||
-        entry.musicMetadata == null ||
-        replacement.musicMetadata == null ||
-        replacement.videoId == entry.videoId) {
-      return false;
-    }
+    if (entry.musicMetadata == null) return false;
+    return _replaceLocalPlaylistMusic(source, (playlist) {
+      final match =
+          _findLocalPlaylistOccurrence([playlist], source.playlistId, entry);
+      if (match == null) return null;
+      return {playlist.videos.indexOf(match.$2): replacement};
+    }, isCurrent: isCurrent);
+  }
 
+  /// Apply the entire review to the exact saved snapshot in one write. A
+  /// recording can occur more than once with different decisions on each row.
+  Future<bool> replaceLocalPlaylistMusicEntries(
+    PlaylistReference source, {
+    required Playlist expected,
+    required Map<int, Video> replacements,
+    required bool Function() isCurrent,
+  }) {
+    final selected = Map.of(replacements);
+    final snapshot = jsonEncode(encodeStoredLocalPlaylist(expected));
+    return _replaceLocalPlaylistMusic(
+        source,
+        (playlist) =>
+            jsonEncode(encodeStoredLocalPlaylist(playlist)) == snapshot
+                ? selected
+                : null,
+        isCurrent: isCurrent);
+  }
+
+  Future<bool> _replaceLocalPlaylistMusic(
+      PlaylistReference source, Map<int, Video>? Function(Playlist) review,
+      {required bool Function() isCurrent}) async {
+    if (!_canEditLocalPlaylist(source)) return false;
     final owner = db.forProfile(source.profileId);
     var replaced = false;
     await _updateLocalPlaylists((playlists) {
       if (!_canEditLocalPlaylist(source) || !isCurrent()) return false;
-      final match =
-          _findLocalPlaylistOccurrence(playlists, source.playlistId, entry);
-      if (match == null) return false;
-
-      final (playlist, saved) = match;
-      // A legacy index equal to the new recording ID would be remapped on read.
-      if (playlist.isEditLocked ||
-          saved.musicMetadata == null ||
-          saved.indexId == replacement.videoId) {
-        return false;
-      }
+      final playlist = playlists
+          .where((item) => item.isLocal && item.playlistId == source.playlistId)
+          .singleOrNull;
+      if (playlist == null || playlist.isEditLocked) return false;
+      final selected = review(playlist);
+      if (selected == null || selected.isEmpty) return false;
       final videos = List<Video>.of(playlist.videos);
-      videos[videos.indexOf(saved)] = _newLocalPlaylistEntry(
-          replacement.copyWith(
-              musicMetadata: replacement.musicMetadata!
-                  .withVersionOrigin(const MusicVersionOrigin.manual())),
-          indexId: saved.indexId);
+      for (final MapEntry(key: index, value: replacement) in selected.entries) {
+        if (index < 0 || index >= videos.length) return false;
+        final saved = videos[index];
+        // An index equal to the new recording ID would be remapped on read.
+        if (saved.musicMetadata == null ||
+            replacement.musicMetadata == null ||
+            saved.videoId == replacement.videoId ||
+            saved.indexId == replacement.videoId) {
+          return false;
+        }
+        videos[index] = _newLocalPlaylistEntry(
+            replacement.copyWith(
+                musicMetadata: replacement.musicMetadata!
+                    .withVersionOrigin(const MusicVersionOrigin.manual())),
+            indexId: saved.indexId);
+      }
       playlists[playlists.indexOf(playlist)] = playlist.copyWith(
           videos: videos,
           updated: DateTime.now().millisecondsSinceEpoch ~/ 1000);

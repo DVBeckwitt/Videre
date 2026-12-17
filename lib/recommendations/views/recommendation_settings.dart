@@ -13,6 +13,13 @@ String _blockedCreatorsTitle(
         ? locals.recommendationBlockedCreators
         : locals.recommendationBlockedArtists;
 
+String _varietyLabel(AppLocalizations locals, MusicDiscoveryVariety value) =>
+    switch (value) {
+      MusicDiscoveryVariety.familiar => locals.musicDiscoveryVarietyFamiliar,
+      MusicDiscoveryVariety.balanced => locals.musicDiscoveryVarietyBalanced,
+      MusicDiscoveryVariety.newArtists => locals.musicDiscoveryVarietyNew,
+    };
+
 Future<void> showRecommendationSettings(BuildContext context) =>
     showDialog<void>(
       context: context,
@@ -85,6 +92,57 @@ class _RecommendationSettingsState extends State<_RecommendationSettings> {
     );
   }
 
+  Future<void> _chooseVariety() async {
+    final service = widget.service;
+    if (_busy || !service.isCurrent) return;
+    final token = service.generation(RecommendationDomain.music);
+    final current = service.musicDiscoveryVariety;
+    final locals = AppLocalizations.of(context)!;
+    final selected = await showDialog<MusicDiscoveryVariety>(
+      context: context,
+      useRootNavigator: false,
+      animationStyle: AppMotion.dialogStyle(context),
+      builder: (context) => AlertDialog(
+        title: Text(locals.musicDiscoveryVariety),
+        scrollable: true,
+        content: SizedBox(
+          width: 360,
+          child: RadioGroup<MusicDiscoveryVariety>(
+            groupValue: current,
+            onChanged: (value) => Navigator.pop(context, value),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(locals.musicDiscoveryVarietyHint),
+                for (final option in MusicDiscoveryVariety.values)
+                  RadioListTile<MusicDiscoveryVariety>(
+                    key: ValueKey('music-variety-${option.name}'),
+                    contentPadding: EdgeInsets.zero,
+                    autofocus: option == current,
+                    title: Text(_varietyLabel(locals, option)),
+                    value: option,
+                  ),
+              ],
+            ),
+          ),
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: Text(locals.cancel)),
+        ],
+      ),
+    );
+    if (!mounted ||
+        selected == null ||
+        current == selected ||
+        !service.isCurrent ||
+        token != service.generation(RecommendationDomain.music)) {
+      return;
+    }
+    await _run(() => service.setMusicDiscoveryVariety(selected));
+  }
+
   Widget? _blockedCreatorsEntry(
       AppLocalizations locals, RecommendationDomain domain) {
     final blocked = widget.service.blockedCreators(domain);
@@ -151,6 +209,17 @@ class _RecommendationSettingsState extends State<_RecommendationSettings> {
                     onTap: () => showRecommendationInterestsEditor(context,
                         service: widget.service, domain: domain),
                   ),
+                  if (domain == RecommendationDomain.music)
+                    ListTile(
+                      key: const ValueKey('recommendation-music-variety'),
+                      contentPadding: EdgeInsets.zero,
+                      leading: const Icon(Icons.explore_outlined),
+                      title: Text(locals.musicDiscoveryVariety),
+                      subtitle: Text(_varietyLabel(
+                          locals, widget.service.musicDiscoveryVariety)),
+                      enabled: !_busy && widget.service.isCurrent,
+                      onTap: _chooseVariety,
+                    ),
                   ListTile(
                     key: ValueKey('recommendation-reset-${domain.name}'),
                     contentPadding: EdgeInsets.zero,

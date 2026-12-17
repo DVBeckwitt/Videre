@@ -28,6 +28,7 @@ import 'package:clipious/music/services/on_device_music_downloads.dart';
 import 'package:clipious/music/services/music_catalog_service.dart';
 import 'package:clipious/music/services/local_music_video_pairings.dart';
 import 'package:clipious/music/services/music_library_service.dart';
+import 'package:clipious/network/activity_instance_route.dart';
 import 'package:clipious/network/network_proxy.dart';
 import 'package:clipious/music/services/music_passage_bookmarks.dart';
 import 'package:clipious/music/services/music_song_radio.dart';
@@ -156,6 +157,47 @@ class MusicLibrarySession {
   List<Playlist> get playlists {
     _requireCurrent();
     return _service.getLocalPlaylists(database: _playlistOwner);
+  }
+
+  Future<bool> hasOfflineSource(Video entry, bool Function() isCurrent) async {
+    final database = db;
+    if (database.getDownloadByVideoId(entry.videoId) == null) return false;
+    final account = entry.watchSource?.resolve(database);
+    if (entry.watchSource != null && account == null) {
+      throw const MusicPlaylistAccessChanged();
+    }
+    // Match player startup. A public song may have a Music first choice,
+    // while a playlist member can be bound to its originating account.
+    final activity = entry.canRoutePublicly || account != null
+        ? await ActivityInstanceRoute.resolve(database, InstanceActivity.music,
+            publicContent: entry.canRoutePublicly,
+            originatingAccount: account,
+            allowSharedBackups: false)
+        : null;
+    final route = activity?.requiresScopedPlayback == true ? activity : null;
+    bool current() =>
+        isCurrent() &&
+        identical(database, db) &&
+        activity?.isCurrentPrimary() != false &&
+        activity?.hasCurrentPreference != false;
+    if (!current()) throw const MusicPlaylistAccessChanged();
+    final saved = admittedMusicDownload(await prepareDownloadedPlaybackVideo(
+      database: database,
+      video: entry,
+      server: route?.primary,
+      requireSelectedAccount: route == null,
+      audioOnly: true,
+      isCurrent: current,
+    ));
+    if (!current()) throw const MusicPlaylistAccessChanged();
+    if (saved == null) return false;
+    final proof =
+        await DownloadStorage().musicFileProof(saved, verifyCompletion: true);
+    if (!current()) throw const MusicPlaylistAccessChanged();
+    if (proof == null) {
+      throw StateError('The saved Music file could not be verified.');
+    }
+    return true;
   }
 
   List<DeletedMusicPlaylist> get recentlyDeletedPlaylists {
@@ -1666,23 +1708,8 @@ class MusicLibraryActions extends StatefulWidget {
             identical(db, database) &&
             session.isCurrent &&
             isCurrent?.call() != false,
-        hasOfflineSource: (isCurrent) async {
-          final saved =
-              admittedMusicDownload(await prepareDownloadedPlaybackVideo(
-            database: database,
-            video: entry,
-            server: session.app.state.server,
-            audioOnly: true,
-            isCurrent: isCurrent,
-          ));
-          if (saved == null || !isCurrent()) return false;
-          final proof = await DownloadStorage()
-              .musicFileProof(saved, verifyCompletion: true);
-          if (proof == null) {
-            throw StateError('The saved Music file could not be verified.');
-          }
-          return true;
-        },
+        hasOfflineSource: (isCurrent) =>
+            session.hasOfflineSource(entry, isCurrent),
         onReplace: (replacement, isCurrent) async {
           final changed = await api.replaceLocalPlaylistMusicEntry(
               reference, entry, replacement,

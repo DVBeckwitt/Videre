@@ -2215,7 +2215,18 @@ void main() {
 
   group('playlist recording availability', () {
     const missingBody = '{"error":"Video unavailable"}';
+    const missing500 = '{"error":"This video is unavailable"}';
     const jsonHeaders = {'content-type': 'application/json'};
+
+    test('recognizes the exact unavailable-recording JSON on HTTP 500',
+        () async {
+      respond = (request) async => http.Response(missing500, 500,
+          request: request, headers: jsonHeaders);
+      expect(
+          await catalog.checkRecordingAvailability(_songId,
+              isCurrent: () => true),
+          MusicRecordingAvailability.missing);
+    });
 
     test('checks the current metadata after a recording-specific 404',
         () async {
@@ -2251,6 +2262,11 @@ void main() {
       (missingBody, 404, const {'content-type': 'text/html'}),
       (missingBody, 410, const {'retry-after': '600'}),
       (missingBody, 500, jsonHeaders),
+      ('This video is unavailable', 500, const {'content-type': 'text/plain'}),
+      (missing500, 500, const {'content-type': 'text/html'}),
+      (missing500, 500, const {'retry-after': '0'}),
+      (missing500, 500, const {'retry-after': 'invalid'}),
+      (missing500, 403, jsonHeaders),
       ('{"error":"Temporarily unavailable"}', 503, jsonHeaders),
       ('{"error":"Unauthorized"}', 403, jsonHeaders),
       ('', 200, jsonHeaders),
@@ -4560,6 +4576,10 @@ void main() {
           int.parse(request.url.pathSegments.last.replaceAll('v', ''));
       if (index == 1) {
         return http.Response('{"error":"Video unavailable"}', 404,
+            headers: {'content-type': 'application/json'}, request: request);
+      }
+      if (index == 2) {
+        return http.Response('{"error":"This video is unavailable"}', 500,
             headers: {'content-type': 'application/json'}, request: request);
       }
       return _json(

@@ -7,6 +7,7 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import '../../../app/states/app.dart';
 import '../../../globals.dart';
 import '../../../main.dart' show isTv;
+import '../../../music/views/components/music_home_warm_host.dart';
 import '../../../network/network_proxy.dart';
 import '../../../player/states/player.dart';
 import '../../../recommendations/subscription_revision.dart';
@@ -15,6 +16,7 @@ import '../../../subscription_management/services/subscription_account.dart';
 import '../../../utils/models/paginated_list.dart';
 import '../../models/db/home_layout.dart';
 import '../../models/home_tabs_layout.dart';
+import '../../models/phone_navigation.dart';
 import 'flow_video_home.dart';
 
 /// Lives above the navigators so a TV grid, Home shelf and overflow route
@@ -180,7 +182,15 @@ class _HomeFeedWarmHostState extends State<HomeFeedWarmHost>
     return _HomeFeedScope(
       seed: _subscriptions,
       admitted: admitted,
-      child: ForYouWarmHost(enabled: forYou, child: widget.child),
+      child: ForYouWarmHost(
+        enabled: forYou,
+        child: MusicHomeWarmHost(
+          enabled: !isTv &&
+              (!phone || navigation.bottom.contains(PhoneNavigationItem.music)),
+          foreground: _foreground,
+          child: widget.child,
+        ),
+      ),
     );
   }
 }

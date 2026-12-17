@@ -30,6 +30,7 @@ export 'recommendation_models.dart';
 
 part 'music_dismissal.dart';
 part 'music_recommendation_learning.dart';
+part 'recommendation_variety.dart';
 
 typedef RecommendationBridge = Future<Map<String, dynamic>> Function(
     Map<String, Object?> request);
@@ -213,6 +214,24 @@ class RecommendationService extends ChangeNotifier {
 
   List<String> subscriptionInterests(RecommendationDomain domain) =>
       _read(domain).subscriptionInterests;
+
+  MusicDiscoveryVariety get musicDiscoveryVariety =>
+      _read(_music).musicDiscoveryVariety;
+
+  Future<void> setMusicDiscoveryVariety(MusicDiscoveryVariety value) {
+    final token = generation(_music);
+    return _serialized(() async {
+      if (!_valid(_music, token)) return;
+      final snapshot = _read(_music);
+      if (snapshot.musicDiscoveryVariety == value) return;
+      await _write(
+          _music,
+          snapshot.copyWith(
+              musicDiscoveryVariety: value, revision: snapshot.revision + 1),
+          token);
+      if (_valid(_music, token)) _musicLearningChanged();
+    });
+  }
 
   static List<String> _normalizeInterests(List<String> terms) {
     final unique = <String, String>{};
@@ -530,6 +549,7 @@ class RecommendationService extends ChangeNotifier {
 
   Future<RecommendationResult<Video>> rankVideos(List<Video> videos,
       {String surface = 'home',
+      Set<String> recentIds = const {},
       Set<String> onlineSubscriptionCreators = const {},
       Map<String, String>? subscriptionChannels,
       Map<String, VideoDiscoverySubject> discoverySubjects = const {},
@@ -569,6 +589,7 @@ class RecommendationService extends ChangeNotifier {
     return _rank(RecommendationDomain.video, inputs,
         RecommendationCandidate.video, (v) => v.videoId,
         surface: surface,
+        recentIds: recentIds,
         discoverySubjects: surface == 'home' ? discoverySubjects : const {},
         homePrefixIds: tailIds,
         subscriptionChannels: subscriptions,
@@ -578,10 +599,12 @@ class RecommendationService extends ChangeNotifier {
 
   Future<RecommendationResult<MusicTrack>> rankMusic(List<MusicTrack> tracks,
           {String surface = 'quick_picks',
+          Set<String> recentIds = const {},
           Map<String, String> subscriptionChannels = const {}}) =>
       _rank(RecommendationDomain.music, tracks, RecommendationCandidate.music,
           (track) => track.videoId,
           surface: surface,
+          recentIds: recentIds,
           subscriptionChannels: subscriptionChannels,
           toVideo: (track) => track.toVideo());
 
@@ -632,6 +655,7 @@ class RecommendationService extends ChangeNotifier {
       RecommendationCandidate Function(T) metadata,
       String Function(T) id,
       {required String surface,
+      required Set<String> recentIds,
       required Map<String, String> subscriptionChannels,
       Map<String, VideoDiscoverySubject> discoverySubjects = const {},
       List<String> homePrefixIds = const [],
@@ -679,6 +703,7 @@ class RecommendationService extends ChangeNotifier {
       }
       try {
         final state = _nativeState(domain, snapshot);
+        final now = _clock().millisecondsSinceEpoch;
         final response = await _bridge({
           'domain': domain.name,
           'state': state,
@@ -698,7 +723,7 @@ class RecommendationService extends ChangeNotifier {
                 {'id': entry.key, 'name': entry.value},
             ],
           'surface': surface,
-          'nowMs': _clock().millisecondsSinceEpoch,
+          'nowMs': now,
           'seed': 0,
         });
         if (!_valid(domain, token) ||
@@ -745,8 +770,16 @@ class RecommendationService extends ChangeNotifier {
               RecommendedItem(item, score: score.toDouble(), reason: reason));
         }
         final summary = response['summary'];
+        // Keep native spacing when appending to an existing Video page.
+        final order = homePrefixIds.isEmpty &&
+                const {'home', 'home_topic', 'discover', 'quick_picks'}
+                    .contains(surface)
+            ? _discoveryOrder(ranked, id, candidates, domain, snapshot,
+                subscriptions, recentIds, now,
+                hiddenArtists: summary is Map ? summary['hiddenArtists'] : null)
+            : ranked;
         return RecommendationResult(
-            items: List.unmodifiable(ranked),
+            items: List.unmodifiable(order),
             available: true,
             summary:
                 summary is Map ? Map<String, dynamic>.from(summary) : const {});
@@ -1132,6 +1165,42 @@ class RecommendationService extends ChangeNotifier {
         passiveVideo: video,
         expectedGeneration: expectedGeneration,
         canLearn: allowed);
+  }
+
+  /// Retain only recording IDs and display times from the visible Music shelf.
+  /// No notification is sent: recording a view must not replace its own row.
+  Future<void> recordMusicImpressions(Iterable<MusicTrack> tracks,
+      {int? expectedGeneration, bool Function()? isCurrent}) {
+    final token = expectedGeneration ?? generation(_music);
+    final privacy = musicHistoryPrivacyRevision.value;
+    final time = _clock().millisecondsSinceEpoch;
+    bool active() =>
+        _valid(_music, token) &&
+        privacy == musicHistoryPrivacyRevision.value &&
+        !_pendingLearningChanges.containsKey(_music) &&
+        !_database.musicHistoryRecordingPaused &&
+        isCurrent?.call() != false;
+    return _serialized(() async {
+      try {
+        if (!active()) return;
+        final snapshot = _read(_music);
+        if (!snapshot.enabled) return;
+        final admitted = eligibleMusic(tracks).where((track) =>
+            snapshot.ignoredMusicSongs.isEmpty ||
+            !_matchesIgnored(snapshot.ignoredMusicSongs,
+                MusicLearningRecording.of(track.toVideo())));
+        final updated =
+            _musicExposureHistory(snapshot, admitted.take(24), time);
+        if (updated == null || !active()) return;
+        await _write(
+            _music,
+            snapshot.copyWith(
+                musicImpressions: updated, revision: snapshot.revision + 1),
+            token);
+      } on Object {
+        _log.fine('Could not record local music impressions');
+      }
+    });
   }
 
   /// Only the owning viewport supplies cards it has actually shown.
@@ -1634,6 +1703,10 @@ class RecommendationService extends ChangeNotifier {
         // privacy changes still compose in order for their original session.
         if (_sessionGeneration != session || !_current) return;
         await _write(domain, change(_read(domain)), generation(domain));
+        if (domain == RecommendationDomain.video &&
+            _database.getSettings(videoForYouCacheSettingName) != null) {
+          await _database.deleteSetting(videoForYouCacheSettingName);
+        }
       } finally {
         if (_pendingLearningChanges[domain] == token) {
           _pendingLearningChanges.remove(domain);

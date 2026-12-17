@@ -94,11 +94,27 @@ return to the artist page at the same position.
 
 ## Home and Search
 
-**Home** shows saved music, listening history, and recommendations. While Music
-Home is open, Videre asks your selected Invidious instance for Discover songs
-and prepares selections for saved artists and genres. The **Discover music**
+**Home** shows saved music, listening history, and recommendations. On phones
+and tablets with a Music tab, Videre can prepare local picks before you swipe
+to Music. After two quiet seconds in the foreground, it can also prepare one
+general Discover selection and check up to two public songs through your Music
+instance. This follows **Download on Wi-Fi only**, pauses during playback
+startup, and stays off when Music history recording is paused. Searches for
+saved interests, artists and genres wait until you open Music.
+
+Returning to Music keeps eligible recommendations in place. After six hours,
+Videre can replace a few songs at a time. If an audio link needs checking
+sooner, Videre can check the same songs without fetching a whole new selection.
+Use the refresh button beside a row to change just that selection. Pull down
+to refresh the page. If you open Music during a background lookup, songs can
+appear as soon as they pass their playback checks. The **Discover music**
 shortcut appears when it can take you to songs. Saved artist choices appear as
 their tracks become available.
+
+In Music recommendation settings, **Discovery variety** lets you favor
+**Familiar artists** or **New artists**. **Balanced mix** is the default.
+Videre can give other songs a turn when you have recently seen a suggestion,
+including on a previous visit. Songs remain eligible when choices are limited.
 
 Open **Music → Discover → Genres** to browse the full genre list. Choose
 **Manage genres** to show, hide or reorder genres for your profile, then select
@@ -836,6 +852,19 @@ a queued download is missing, its row shows **File unavailable**. You can still
 remove that row. For audio stored on this device, the queue, speed and pitch
 controls work offline.
 
+## Repair unavailable songs
+
+Open a saved playlist and choose **Repair unavailable songs**. Videre checks
+public recordings through your Music instance and looks for playable versions
+of unavailable songs. A timeout or server cooldown can interrupt the scan.
+It does not establish that a song has disappeared.
+
+Review the proposed versions by playlist position. Select only the changes
+you want. **Replace selected** rechecks your choices before updating a local
+playlist. For a fully loaded, supported saved catalog playlist, **Save a
+repaired copy** creates a new playlist on this device and leaves the original
+unchanged.
+
 ## Import a Spotify or Apple Music playlist
 
 Open **Music → Library → More → Import playlist** and choose your Spotify
@@ -1044,6 +1073,20 @@ can move playback directly to another allowed backend, then to an eligible
 configured backup instance. Videre follows the server's retry instructions and
 current access and cooldown rules.
 
+If an instance reports a public upload as unavailable, Music can check the
+same upload on the remaining backups before looking for another version.
+This includes the specific HTTP 500 response `This video is unavailable`.
+Other server errors do not by themselves identify a missing upload.
+
+On Android, if the audio URL returns a plain HTTP 403 refusal while opening,
+Music can continue to the next configured backup for that public song.
+Sign-in challenges, blocked media hosts and cooldowns still stop this
+recovery. Under **Settings → Instances → Music**, **Best saved instance**
+selects one backup. Use **Try multiple saved instances** for automatic
+ranking across eligible servers in your profile, or add them individually
+to specify the order. Save, then select **Test all backups** to check a
+public recording and compare response times.
+
 Song-detail requests normally have a 15-second timeout. When an eligible
 fallback is available, recent response times can give a delayed request a
 shorter deadline of 3–10 seconds before Videre tries the fallback. With too few
@@ -1070,6 +1113,7 @@ seconds with a ready, buffered stream at a fixed position, or after at least
 audio-focus interruptions, and missing observations break the check. Videre
 first tries to recover the same song. If those attempts fail and the problem
 is specific to that song, playback can continue with the next queued song.
+A brief message explains why Videre skipped it.
 Connection problems, account restrictions, and server cooldowns can interrupt
 recovery.
 
@@ -1119,6 +1163,10 @@ check confirms progress. The dialog groups progress times by how the player
 was prepared.
 **Standby source** includes manual song switches where Videre prepares a second
 player after you select the song.
+
+The summary also shows why starts failed, how often a server asked Videre
+to wait, and which backups recovered playback. A recovery counts only after
+the player confirms progress. Its startup time includes earlier attempts.
 
 Measurements stay on this device in memory for the active profile. Choose
 **Stop and clear** to discard them. Fully exiting the app, switching profiles,

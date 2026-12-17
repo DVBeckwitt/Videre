@@ -21,6 +21,27 @@ class InvidiousServiceError extends Error {
 
   bool get isRateLimited => statusCode == 429;
 
+  bool get _canIdentifyRecordingFailure =>
+      !responseWasHtml &&
+      !isGatewayAccessFailure &&
+      !retryAfterIsInvalid &&
+      retryAfter == null;
+
+  /// A bare 404 can also mean that the endpoint is missing.
+  bool get isUnavailableRecording =>
+      (statusCode == 404 || statusCode == 410) &&
+      errorCode == 'Video unavailable' &&
+      _canIdentifyRecordingFailure;
+
+  /// Some instances return the upstream player's missing-upload message as
+  /// HTTP 500. Match only the exact JSON error, never the display message.
+  bool get isUnavailableMusicRecording =>
+      isUnavailableRecording ||
+      (statusCode == 500 &&
+          errorCode == 'This video is unavailable' &&
+          !isGatewayResponse &&
+          _canIdentifyRecordingFailure);
+
   bool get blocksFurtherFeedRequests =>
       isGatewayAccessFailure ||
       statusCode == 401 ||

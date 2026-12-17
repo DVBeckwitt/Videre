@@ -703,6 +703,7 @@ class SembastSqfDb extends IDbClient {
         .where((setting) =>
             !_deviceSettings.contains(setting.name) &&
             setting.name != musicDiscoverCacheSettingName &&
+            setting.name != videoForYouCacheSettingName &&
             !setting.name.startsWith(watchNotesSettingPrefix));
     final device = _globalSettingsStore
         .findSync(db)
@@ -1244,6 +1245,7 @@ class SembastSqfDb extends IDbClient {
     _cancelPendingHistory(origin: origin);
     return _writeProfile((owner, txn) async {
       await owner.playbackHistoryStore(origin).delete(txn);
+      await owner.settingsStore.record(videoForYouCacheSettingName).delete(txn);
       await owner._clearWatchCommentPages(txn);
     });
   }
@@ -1291,6 +1293,7 @@ class SembastSqfDb extends IDbClient {
     Future<void> remove(Transaction txn) async {
       await ensureProfileExists(txn);
       await historyVideoCacheStore.delete(txn);
+      await settingsStore.record(videoForYouCacheSettingName).delete(txn);
       await _clearWatchCommentPages(txn);
       for (final origin in PlaybackHistoryOrigin.values) {
         await playbackHistoryStore(origin).delete(txn);
@@ -1341,6 +1344,7 @@ class SembastSqfDb extends IDbClient {
   static const _fullBackupDeviceSettings = {musicLibraryGridViewSettingName};
   static const _nonportableProfileSettings = {
     musicDiscoverCacheSettingName,
+    videoForYouCacheSettingName,
     playbackSessionSetting,
     suspendedMusicSessionSetting,
     'podcast-downloads-v1',

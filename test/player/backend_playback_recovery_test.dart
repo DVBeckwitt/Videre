@@ -24,6 +24,7 @@ import 'package:clipious/player/models/media_event.dart';
 import 'package:clipious/player/models/playback_instance_fallback.dart';
 import 'package:clipious/player/models/playback_recovery.dart';
 import 'package:clipious/player/models/playback_reliability.dart';
+import 'package:clipious/player/models/recording_playback_failure.dart';
 import 'package:clipious/player/states/player.dart';
 import 'package:clipious/player/states/video_player.dart';
 import 'package:clipious/service.dart';
@@ -453,6 +454,16 @@ void main() {
         diagnostics.single.exception,
         isA<PlatformException>()
             .having((error) => error.code, 'code', 'unexpected'));
+  });
+
+  test('Watch keeps Nadeko advice for a Music-only unavailable response', () {
+    final failure = RecordingPlaybackFailure(
+        error: InvidiousServiceError('Server error',
+            statusCode: 500, errorCode: 'This video is unavailable'),
+        instance: const Server(id: 'nadeko', url: 'https://inv.nadeko.net'),
+        stage: RecordingFailureStage.metadata);
+    expect(failure.showsNadekoAdvice, isTrue);
+    expect(failure.offersNadekoInstanceChoice, isTrue);
   });
 
   for (final (duringStartup, listed, marked, knownOrigin) in [
@@ -1457,6 +1468,59 @@ void main() {
         destinations, [for (var i = 0; i < 4; i++) primary.url, healthy.url]);
     expect(recovered?.playbackConnection?.server.accountId, healthy.accountId);
   });
+
+  for (final activity in [InstanceActivity.music, InstanceActivity.video]) {
+    for (final status in [503, 403]) {
+      test('ranked ${activity.name} backups after HTTP $status', () async {
+        const first = Server(id: 'a-ranked', url: 'https://one.example');
+        const duplicate = Server(id: 'b-ranked', url: 'https://one.example/b');
+        const healthy = Server(id: 'c-ranked', url: 'https://two.example');
+        for (final account in [first, duplicate, healthy]) {
+          await db.upsertServer(account);
+        }
+        await InstanceActivityPreferences.save(
+            db,
+            activity,
+            InstanceActivityPreference(
+                backups: [InstanceActivityPreferences.rankedSaved]));
+        final plan = await ActivityInstanceRoute.resolve(db, activity,
+            publicContent: true);
+        const id = 'recording01';
+        final destinations = <String>[];
+        final client = MockClient((request) async {
+          destinations.add(request.url.origin);
+          final failed = request.url.origin == first.url;
+          return http.Response(
+              failed
+                  ? '{"error":"Request failed"}'
+                  : jsonEncode(_video(id, null).toJson()),
+              failed ? status : 200,
+              request: request,
+              headers: {'content-type': 'application/json'});
+        });
+        addTearDown(client.close);
+        final api = Service(httpClient: client, wait: (_) async {});
+        final original = await api.getActivityVideo(id, plan);
+        destinations.clear();
+        final recovery = api.fetchPlaybackInstanceFallback(
+            original.copyWith(isListed: true),
+            isCurrent: () => true);
+        if (status == 403) {
+          await expectLater(
+              recovery,
+              throwsA(isA<InvidiousServiceError>()
+                  .having((error) => error.statusCode, 'status', 403)));
+          expect(destinations, [first.url]);
+        } else {
+          final recovered = await recovery;
+          expect(recovered?.playbackConnection?.server.accountId,
+              healthy.accountId);
+          expect(destinations, [first.url, healthy.url]);
+        }
+        expect(await db.getCurrentlySelectedServer(), plan.primary);
+      });
+    }
+  }
 
   for (final (cooldownAfterOpening, named) in [
     (false, false),

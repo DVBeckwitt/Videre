@@ -283,6 +283,8 @@ class RecommendationCandidates {
       Video? seed,
       bool includeSubscriptions = false,
       bool forceRefresh = false,
+      int? Function(String query)? restoredPage,
+      void Function(String query, int page)? onNextPage,
       void Function(List<Video>)? onPartialResults,
       void Function(Map<String, VideoDiscoverySubject>)? onSubjects,
       bool Function(Video)? admit,
@@ -371,7 +373,9 @@ class RecommendationCandidates {
           if (!forceRefresh && cached?.complete == true && saved != null) {
             return saved;
           }
-          final page = forceRefresh ? cached?.nextPage ?? 1 : 1;
+          final page = forceRefresh
+              ? cached?.nextPage ?? restoredPage?.call(cleanQuery) ?? 1
+              : 1;
           final results = await api.getVideoRecommendationCandidates(
               query: cleanQuery,
               page: page,
@@ -511,6 +515,7 @@ class RecommendationCandidates {
       }
       _videoSearches.remove(entry.key);
       _videoSearches[entry.key] = entry.value.page;
+      onNextPage?.call(entry.key.query, entry.value.page.nextPage);
       if (_videoSearches.length > 12) {
         _videoSearches.remove(_videoSearches.keys.first);
       }

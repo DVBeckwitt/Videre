@@ -203,6 +203,13 @@ class _ManualMusicDecoder {
             index = error.next - 1;
             continue;
           }
+          if (openingSource &&
+              _remoteAudioSource(plan.sources[index]) &&
+              _canSwitchAfterMediaRefusal(entry, error)) {
+            exhaustedSourceFailure = ManualMusicSourceFailure(error,
+                canTryInstanceFallback: true, failedRemoteSource: remoteSource);
+            return false;
+          }
           if (!missingMusicRendition &&
               !error.backendRetryable &&
               !error.mediaOriginBlocked) {

@@ -210,6 +210,11 @@ void main() {
     expect(api.discovery, isEmpty);
     expect(impressions(), isEmpty);
 
+    playbackHistoryRevision.value++;
+    await tester.pumpAndSettle();
+    expect(candidateRanks(), hasLength(1),
+        reason: 'A progress tick with unchanged candidates keeps the rank.');
+
     home.value = true;
     await tester.pumpAndSettle();
     expect(find.text('Eligible recommendation'), findsOneWidget);

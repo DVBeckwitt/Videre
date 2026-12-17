@@ -269,6 +269,21 @@ void main() {
     await player.playMusicCollectionQueue([current, next], queueTitle: 'Queue');
   }
 
+  test('a public Music tap replaces a confirmed unavailable HTTP 500 upload',
+      () async {
+    api.failure = InvidiousServiceError('Request failed with HTTP 500',
+        statusCode: 500, errorCode: 'This video is unavailable');
+    await playTapped(_song.copyWith(isListed: true));
+
+    expect(api.metadata, [_song.videoId]);
+    expect(catalog.requests.single.videoId, _song.videoId);
+    final playing = player.state.currentlyPlaying!;
+    expect(playing.videoId, _song.videoId);
+    expect(musicTimelineId(playing), _otherId);
+    player.setEvent(const MediaEvent(state: MediaState.ready));
+    expect(player.musicSelectionFeedback.value, isNull);
+  });
+
   test('public Topic 404 preserves the queue and can try B exactly once',
       () async {
     await db.upsertServer(_backup);

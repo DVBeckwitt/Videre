@@ -135,6 +135,7 @@ void main() {
     final error = PlayerException(0, 'Source error', 0);
     expect(error.backendRetryable, isFalse);
     expect(error.mediaOriginBlocked, isFalse);
+    expect(error.mediaAccessRefused, isFalse);
     expect(error.uploadUnavailable, isFalse);
     expect(error.renditionUnplayable, isFalse);
     expect(error.hasInstanceCooldown, isFalse);
@@ -281,6 +282,7 @@ void main() {
   });
 
   for (final classification in [
+    'mediaAccessRefused',
     'uploadUnavailable',
     'hasInstanceCooldown',
     'renditionUnplayable',
@@ -292,6 +294,9 @@ void main() {
       platform.loadError = PlatformException(
           code: '0', message: 'Source error', details: details);
       final matcher = isA<PlayerException>()
+          .having((e) => e.backendRetryable, 'backendRetryable', isFalse)
+          .having((e) => e.mediaAccessRefused, 'mediaAccessRefused',
+              classification == 'mediaAccessRefused')
           .having((e) => e.uploadUnavailable, 'uploadUnavailable',
               classification == 'uploadUnavailable')
           .having((e) => e.renditionUnplayable, 'renditionUnplayable',
@@ -314,6 +319,8 @@ void main() {
       native.events
           .add(native.event(errorCode: 0, errorMessage: 'Source error'));
       final error = await result;
+      expect(error.backendRetryable, isFalse);
+      expect(error.mediaAccessRefused, classification == 'mediaAccessRefused');
       expect(error.uploadUnavailable, classification == 'uploadUnavailable');
       expect(
           error.renditionUnplayable, classification == 'renditionUnplayable');
@@ -324,6 +331,7 @@ void main() {
       platform.player!.events.add(
           platform.player!.event(errorCode: 0, errorMessage: 'Source error'));
       final unrelated = await next;
+      expect(unrelated.mediaAccessRefused, isFalse);
       expect(unrelated.uploadUnavailable, isFalse);
       expect(unrelated.renditionUnplayable, isFalse);
       expect(unrelated.hasInstanceCooldown, isFalse);

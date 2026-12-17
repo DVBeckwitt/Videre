@@ -53,8 +53,18 @@ an eligible Watch title or in the item's actions. On TV, focus the video and
 hold Select to open its playback options. Subsequent entries follow the
 activity's first choice and backup order.
 
-Video and Music can use **Best saved instance** to choose one eligible backup
-from the active profile. An ordered list uses the accounts you choose.
+In **Settings → Instances**, open Music or Video and choose **Add backup**.
+Use **Best saved instance** for a single automatic choice. To let Videre try
+several eligible servers from your profile, select **Try multiple saved
+instances** and save. Videre ranks them by playback reliability and tries each
+server at most once within the retry limit. Each server tried receives the
+public recording ID. For a fixed order, add individual accounts instead.
+
+After saving, choose **Test all backups** to check a public sample. The test
+times the lookup and opens a small audio sample without playing it. Even for
+Video backups, it tests audio only. A successful check cannot guarantee that
+a particular recording or video stream will work.
+
 Primary choices, Music catalog requests, and downloads use the active person's
 own saved accounts. To let another profile use your saved instances as Video or
 Music playback backups, open **Instances → Playback recovery** in your profile
@@ -67,7 +77,7 @@ a limit of zero to four and a default of two. These attempts try alternative
 backends within an instance. **Playback reliability** shows successful starts
 and retry-eligible failures for saved instances and their configured backends.
 Videre keeps the counts in the active profile and uses them to rank eligible
-choices for **Best saved instance**.
+choices for both automatic backup modes.
 
 In **Settings → Profiles**, **Subscription account** sets which saved sign-in
 provides channel follows and the subscription feed. **Use the selected

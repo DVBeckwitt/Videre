@@ -764,6 +764,65 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  for (final cancel in [false, true]) {
+    testWidgets(
+        'fullscreen volume slider hides after ${cancel ? 'cancel' : 'release'}',
+        (tester) async {
+      final setVolume = Completer<void>();
+      var volumeWrites = 0;
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          const MethodChannel(
+              'com.yosemiteyss.flutter_volume_controller/method'),
+          (call) async {
+        if (call.method == 'getVolume') return '0.5';
+        if (call.method == 'setVolume' && ++volumeWrites == 2) {
+          await setVolume.future;
+        }
+        return null;
+      });
+
+      final video = await createPlayingVideo(tester);
+      player.setFullScreen(FullScreenState.fullScreen);
+      await tester.pumpWidget(hostControls(SizedBox(
+        width: 540,
+        height: 320,
+        child: PlayerControls(mediaPlayerCubit: video),
+      )));
+      await tester.pump(const Duration(seconds: 4));
+      final controls = find.byType(PlayerControls);
+      final cubit = tester
+          .element(find
+              .descendant(of: controls, matching: find.byType(LayoutBuilder))
+              .first)
+          .read<PlayerControlsCubit>();
+      final frame = tester.getRect(controls);
+      final touch = await tester.startGesture(
+          frame.topLeft + Offset(frame.width * .75, frame.height * .5));
+      await touch.moveBy(const Offset(0, -24));
+      await tester.pump();
+      await touch.moveBy(const Offset(0, -40));
+      await tester.pump();
+      expect(cubit.state.showVolumeSlider, isTrue);
+      await touch.moveBy(const Offset(0, -20));
+      await tester.pump();
+      expect(volumeWrites, 2);
+
+      if (cancel) {
+        await touch.cancel();
+      } else {
+        await touch.up();
+      }
+      await tester.pump();
+      final hiddenWhenSwipeStopped = !cubit.state.showVolumeSlider;
+      setVolume.complete();
+      await tester.pump();
+
+      expect(hiddenWhenSwipeStopped, isTrue);
+      expect(cubit.state.showVolumeSlider, isFalse);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
   testWidgets('center swipe can exit with controls visible and sliders off',
       (tester) async {
     await tester.runAsync(() => settings.setScreenControls(false));

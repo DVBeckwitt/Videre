@@ -132,10 +132,12 @@ Future<void> _showMusicStartupMeasurements(BuildContext context) =>
                       : locals.musicStartupMeasurementsPaused),
                   if (summary != null) ...[
                     const Divider(),
-                    ..._measurementRows(locals, summary).map((line) => Padding(
-                          padding: const EdgeInsets.only(bottom: 8),
-                          child: Text(line),
-                        )),
+                    ..._measurementRows(context, locals, summary)
+                        .map((line) => Padding(
+                              padding: const EdgeInsets.only(bottom: 8),
+                              child: line,
+                            )),
+                    const _MusicCooldownSnapshot(),
                   ],
                 ],
               ),
@@ -163,20 +165,26 @@ Future<void> _showMusicStartupMeasurements(BuildContext context) =>
       }),
     );
 
-Iterable<String> _measurementRows(
-    AppLocalizations locals, MusicStartupSummary summary) sync* {
-  String latency(String label, MusicStartupLatency stats) =>
-      locals.musicStartupMeasurementsLatency(
+Widget _measurementHeading(BuildContext context, String label) => Semantics(
+    header: true,
+    child: Padding(
+        padding: const EdgeInsets.only(top: 8),
+        child: Text(label, style: Theme.of(context).textTheme.titleMedium)));
+
+Iterable<Widget> _measurementRows(BuildContext context, AppLocalizations locals,
+    MusicStartupSummary summary) sync* {
+  Widget latency(String label, MusicStartupLatency stats) =>
+      Text(locals.musicStartupMeasurementsLatency(
         label,
         stats.count,
         stats.averageMs?.toString() ?? '—',
         stats.medianMs?.toString() ?? '—',
         stats.p95Ms?.toString() ?? '—',
-      );
+      ));
 
-  yield locals.musicStartupMeasurementsRecent;
-  yield locals.musicStartupMeasurementsOutcomes(summary.completed,
-      summary.failed, summary.abandoned, summary.endedWithoutProgress);
+  yield _measurementHeading(context, locals.musicStartupMeasurementsRecent);
+  yield Text(locals.musicStartupMeasurementsOutcomes(summary.completed,
+      summary.failed, summary.abandoned, summary.endedWithoutProgress));
   yield latency(locals.musicStartupMeasurementsReady, summary.ready);
   yield latency(locals.musicStartupMeasurementsProgress, summary.progress);
   for (final entry in summary.byDecoder.entries) {
@@ -190,14 +198,119 @@ Iterable<String> _measurementRows(
     yield latency(label, entry.value);
   }
 
-  yield locals.musicStartupMeasurementsPreloads;
+  yield _measurementHeading(context, locals.musicStartupRescues);
+  if (summary.recoveredBy.isEmpty) {
+    yield Text(locals.musicStartupNoRescues);
+  } else {
+    yield Text(locals.musicStartupRescuesHelp);
+    for (final entry in summary.recoveredBy.entries) {
+      yield latency(_instanceName(locals, entry.key), entry.value);
+    }
+  }
+  if (summary.failures.isNotEmpty) {
+    yield _measurementHeading(context, locals.musicStartupFailureReasons);
+    final reasons = summary.failures.entries.toList()
+      ..sort((a, b) => b.value.compareTo(a.value));
+    for (final entry in reasons) {
+      yield Text(locals.musicStartupReasonCount(
+          _faultName(locals, entry.key), entry.value));
+    }
+  }
+  yield Text(locals.musicStartupCooldownCount(summary.encounteredCooldown));
+  yield _measurementHeading(context, locals.musicStartupMeasurementsPreloads);
   final preloads = summary.preloads;
-  yield locals.musicStartupMeasurementsPreloadCounts(
+  yield Text(locals.musicStartupMeasurementsPreloadCounts(
     preloads.started,
     preloads.readyUsed,
     preloads.joined,
     preloads.joinedUsed,
     preloads.unused,
     preloads.pending,
-  );
+  ));
+}
+
+String _instanceName(AppLocalizations locals, MusicStartupInstance instance) =>
+    switch (instance.provider) {
+      MusicStartupProvider.dvBeckwitt => 'DVBeckwitt',
+      MusicStartupProvider.chocolateMooUS => 'ChocolateMoo US',
+      MusicStartupProvider.chocolateMooEU => 'ChocolateMoo EU',
+      MusicStartupProvider.nerdVpn => 'NerdVPN',
+      MusicStartupProvider.nadeko => 'Nadeko',
+      MusicStartupProvider.custom => switch (instance.position) {
+          null => locals.musicStartupOtherBackup,
+          0 => locals.instancesFirstChoice,
+          final number => locals.musicStartupBackupNumber(number),
+        },
+    };
+
+String _faultName(AppLocalizations locals, MusicPlaybackFault fault) =>
+    switch (fault) {
+      MusicPlaybackFault.missingRecording => locals.musicStartupMissing,
+      MusicPlaybackFault.unknownNotFound => locals.musicStartupNotFound,
+      MusicPlaybackFault.access => locals.musicStartupAccess,
+      MusicPlaybackFault.cooldown => locals.musicStartupCooldown,
+      MusicPlaybackFault.unavailableRoute => locals.musicStartupRoute,
+      MusicPlaybackFault.invalidMetadata => locals.musicStartupInvalidDetails,
+      MusicPlaybackFault.noRendition => locals.musicStartupNoAudio,
+      MusicPlaybackFault.blockedOrigin => locals.musicStartupBlocked,
+      MusicPlaybackFault.openTimeout => locals.musicStartupOpenTimeout,
+      MusicPlaybackFault.noProgress => locals.musicStartupNoProgress,
+      MusicPlaybackFault.budgetExhausted => locals.musicStartupBudget,
+      MusicPlaybackFault.chooseVersion => locals.musicStartupVersion,
+      MusicPlaybackFault.decoder => locals.musicStartupPlayer,
+      MusicPlaybackFault.unknown => locals.musicStartupOther,
+    };
+
+class _MusicCooldownSnapshot extends StatefulWidget {
+  const _MusicCooldownSnapshot();
+
+  @override
+  State<_MusicCooldownSnapshot> createState() => _MusicCooldownSnapshotState();
+}
+
+class _MusicCooldownSnapshotState extends State<_MusicCooldownSnapshot> {
+  var _snapshot = MusicStartupMeasurements.cooldowns();
+
+  @override
+  Widget build(BuildContext context) {
+    final locals = AppLocalizations.of(context)!;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Row(children: [
+          Expanded(
+              child: _measurementHeading(
+                  context, locals.musicStartupCooldownSnapshot)),
+          IconButton(
+            tooltip: locals.refresh,
+            icon: const Icon(Icons.refresh),
+            onPressed: () => setState(() {
+              _snapshot = MusicStartupMeasurements.cooldowns();
+            }),
+          ),
+        ]),
+        FutureBuilder<List<MusicStartupCooldown>?>(
+          future: _snapshot,
+          builder: (context, snapshot) {
+            if (snapshot.connectionState != ConnectionState.done) {
+              return const SizedBox.shrink();
+            }
+            final holds = snapshot.data;
+            if (holds == null) return Text(locals.musicStartupCooldownUnknown);
+            if (holds.isEmpty) return Text(locals.musicStartupNoCooldown);
+            return Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                for (final hold in holds)
+                  Text(locals.musicStartupCooldownRemaining(
+                      _instanceName(locals, hold.instance), hold.seconds)),
+              ],
+            );
+          },
+        ),
+      ],
+    );
+  }
 }

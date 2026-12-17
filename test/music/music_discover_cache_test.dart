@@ -73,6 +73,30 @@ void main() {
         isNull);
   });
 
+  test('only a full discovery snapshot is dated for the matching connection',
+      () async {
+    final shelf = cache();
+    await shelf.writePartialSongs(null, [song], isCurrent: () => true);
+    expect(shelf.readSongs(null), isNotEmpty);
+    expect(shelf.songsUpdatedAt(null), isNull);
+    final when = DateTime(2026, 12, 15, 20);
+    await shelf.writeSongs(null, [song],
+        isCurrent: () => true,
+        publicCandidates: [song],
+        updatedAt: when,
+        rotation: 2);
+    await shelf.writePartialSongs(null, [song], isCurrent: () => true);
+    expect(
+        cache(owner: database.forProfile(profile)).songsUpdatedAt(null), when);
+    expect(shelf.songsUpdatedAt('Artist'), isNull);
+    expect(cache(owner: database.forProfile(profile)).songRotation(null), 2);
+    expect(cache(country: 'GB').songsUpdatedAt(null), isNull);
+    final second = cache(server: source.copyWith(id: 'second'));
+    expect(second.readSongs(null), isNotEmpty);
+    expect(second.songsUpdatedAt(null), isNull);
+    expect(second.songRotation(null), 0);
+  });
+
   test('Discover hides definitive misses only within their route and lifetime',
       () async {
     final shelf = cache();

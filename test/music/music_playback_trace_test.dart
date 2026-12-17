@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:clipious/globals.dart' as globals;
+import 'package:clipious/player/models/backend_playback.dart';
 import 'package:clipious/settings/models/db/app_logs.dart';
 import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/player/models/music_playback_trace.dart';
@@ -174,6 +175,41 @@ void main() {
         MusicPlaybackFault.invalidMetadata);
   });
 
+  test('only an explicit unavailable recording is missing on HTTP 500', () {
+    const unavailable = 'This video is unavailable';
+    InvidiousServiceError failure(
+            {String? code = unavailable,
+            bool gateway = false,
+            bool html = false,
+            Duration? retryAfter,
+            bool invalidRetry = false}) =>
+        InvidiousServiceError(unavailable,
+            statusCode: 500,
+            errorCode: code,
+            isGatewayResponse: gateway,
+            responseWasHtml: html,
+            retryAfter: retryAfter,
+            retryAfterIsInvalid: invalidRetry);
+
+    expect(musicPlaybackFault(failure()), MusicPlaybackFault.missingRecording);
+    for (final ambiguous in [
+      failure(code: null),
+      failure(code: 'Video unavailable'),
+      failure(code: 'This video is unavailable in your country'),
+      failure(gateway: true),
+      failure(html: true),
+    ]) {
+      expect(
+          musicPlaybackFault(ambiguous), MusicPlaybackFault.unavailableRoute);
+    }
+    for (final held in [
+      failure(retryAfter: Duration.zero),
+      failure(invalidRetry: true),
+    ]) {
+      expect(musicPlaybackFault(held), MusicPlaybackFault.cooldown);
+    }
+  });
+
   test('the final queue error retains the last recording-specific evidence',
       () {
     final rows = <String>[];
@@ -262,9 +298,77 @@ void main() {
       expect(summary.byDecoder[MusicStartupDecoder.unknown]?.medianMs, 450);
     });
 
+    test('only a confirmed backup supplies a rescue and its full startup time',
+        () {
+      const primary = Server(url: 'https://private.example');
+      final backup = BackendPlayback.instanceFallback(
+          primary,
+          const Server(
+              url: 'https://invidious.dvbeckwitt.duckdns.org/',
+              id: 'private-id',
+              name: 'private account'));
+      MusicStartupMeasurements.start();
+      final lines = <String>[];
+      for (final outcome in MusicPlaybackOutcome.values) {
+        final trace = MusicPlaybackTrace(write: lines.add);
+        MusicPlaybackTrace.event(MusicPlaybackStage.ready,
+            trace: trace, route: MusicPlaybackRoute.backup);
+        trace.finish(outcome,
+            confirmedRoute: outcome == MusicPlaybackOutcome.played
+                ? BackendPlayback(primary)
+                : backup);
+        trace.finish(MusicPlaybackOutcome.played, confirmedRoute: backup);
+      }
+      expect(MusicStartupMeasurements.summary!.recoveredBy, isEmpty);
+
+      for (final elapsed in [100, 300]) {
+        final clock = _TraceClock();
+        final trace = MusicPlaybackTrace(clock: clock, write: lines.add);
+        clock.elapsedMilliseconds = elapsed - 50;
+        MusicPlaybackTrace.event(MusicPlaybackStage.metadata,
+            trace: trace, route: MusicPlaybackRoute.backup);
+        clock.elapsedMilliseconds = elapsed;
+        trace.finish(MusicPlaybackOutcome.played, confirmedRoute: backup);
+      }
+      final entry =
+          MusicStartupMeasurements.summary!.recoveredBy.entries.single;
+      expect(entry.key,
+          (provider: MusicStartupProvider.dvBeckwitt, position: null));
+      expect(
+          entry.value, (count: 2, averageMs: 200, medianMs: 200, p95Ms: 300));
+      expect(lines.join(), isNot(contains('private')));
+      expect(lines.join(), isNot(contains('duckdns')));
+    });
+
+    test('one failure reason and one cooldown at most per attempt', () {
+      MusicStartupMeasurements.start();
+      for (final outcome in [
+        MusicPlaybackOutcome.failed,
+        MusicPlaybackOutcome.played,
+      ]) {
+        final trace = MusicPlaybackTrace();
+        MusicPlaybackTrace.event(MusicPlaybackStage.httpResponse,
+            trace: trace, status: 429);
+        MusicPlaybackTrace.event(MusicPlaybackStage.metadata,
+            trace: trace, failure: MusicPlaybackFault.cooldown);
+        trace.finish(outcome);
+      }
+      final stalled = MusicPlaybackTrace();
+      MusicPlaybackTrace.event(MusicPlaybackStage.decoder,
+          trace: stalled, failure: MusicPlaybackFault.noProgress);
+      stalled.finish(MusicPlaybackOutcome.failed,
+          error: InvidiousServiceError('gateway', statusCode: 503));
+      final summary = MusicStartupMeasurements.summary!;
+      expect(summary.encounteredCooldown, 2);
+      expect(summary.failed, 2);
+      expect(summary.failures,
+          {MusicPlaybackFault.cooldown: 1, MusicPlaybackFault.noProgress: 1});
+    });
+
     test('the last 120 completed attempts define the window', () {
       MusicStartupMeasurements.start();
-      MusicPlaybackTrace().finish(MusicPlaybackOutcome.failed);
+      MusicPlaybackTrace().finish(MusicPlaybackOutcome.failed,
+          error: InvidiousServiceError('retry', statusCode: 429));
       for (var i = 1; i <= 120; i++) {
         MusicPlaybackTrace(clock: _TraceClock()..elapsedMilliseconds = i * 10)
             .finish(MusicPlaybackOutcome.played);
@@ -272,6 +376,8 @@ void main() {
       final summary = MusicStartupMeasurements.summary!;
       expect(summary.completed, 120);
       expect(summary.failed, 0);
+      expect(summary.failures, isEmpty);
+      expect(summary.encounteredCooldown, 0);
       expect(summary.progress,
           (count: 120, averageMs: 605, medianMs: 605, p95Ms: 1140));
       expect(summary.ready,

@@ -4120,5 +4120,175 @@
         "type": "String"
       }
     }
-  }
+  },
+  "musicStartupRescues": "Starts recovered by backup instances",
+  "musicStartupRescuesHelp": "Only confirmed playback counts. Times include earlier attempts on other instances.",
+  "musicStartupNoRescues": "No confirmed backup starts yet.",
+  "musicStartupBackupNumber": "Backup {number}",
+  "@musicStartupBackupNumber": {
+    "placeholders": {
+      "number": {
+        "type": "int"
+      }
+    }
+  },
+  "musicStartupOtherBackup": "Other backup",
+  "musicStartupFailureReasons": "Why playback failed",
+  "musicStartupReasonCount": "{reason} · {count}",
+  "@musicStartupReasonCount": {
+    "placeholders": {
+      "reason": {
+        "type": "String"
+      },
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "musicStartupMissing": "Recording unavailable",
+  "musicStartupNotFound": "Not found, cause unknown",
+  "musicStartupAccess": "Access denied",
+  "musicStartupCooldown": "Instance requested a pause",
+  "musicStartupRoute": "Server or connection unavailable",
+  "musicStartupInvalidDetails": "Invalid recording details",
+  "musicStartupNoAudio": "No playable audio format",
+  "musicStartupBlocked": "Media host blocked",
+  "musicStartupOpenTimeout": "Audio took too long to open",
+  "musicStartupNoProgress": "Playback did not advance",
+  "musicStartupBudget": "Startup limit reached",
+  "musicStartupVersion": "Version choice needed",
+  "musicStartupPlayer": "Audio player error",
+  "musicStartupOther": "Unknown cause",
+  "musicStartupCooldownCount": "Attempts that encountered a cooldown · {count}",
+  "@musicStartupCooldownCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "musicStartupCooldownSnapshot": "Music instance cooldowns at last check",
+  "musicStartupNoCooldown": "No active cooldowns",
+  "musicStartupCooldownRemaining": "{instance} · {seconds} s remaining",
+  "@musicStartupCooldownRemaining": {
+    "placeholders": {
+      "instance": {
+        "type": "String"
+      },
+      "seconds": {
+        "type": "int"
+      }
+    }
+  },
+  "musicStartupCooldownUnknown": "Cooldown information unavailable",
+  "instancesTestBackups": "Test all backups",
+  "instancesTestBackupsHelp": "Checks the details and opening audio of a public sample on each eligible backup. Nothing plays. Video playback is not tested.",
+  "instancesTestBackupsSave": "Save your changes before testing backups.",
+  "instancesTestBackupsEmpty": "No eligible backups to test.",
+  "instancesTestBackupsChanged": "Settings or access changed. Run the test again.",
+  "instancesTestBackupsElapsed": "{result} · {milliseconds} ms",
+  "@instancesTestBackupsElapsed": {
+    "placeholders": {
+      "result": {
+        "type": "String"
+      },
+      "milliseconds": {
+        "type": "int"
+      }
+    }
+  },
+  "instancesTestBackupsAudio": "Sample audio decoded",
+  "instancesTestBackupsInconclusive": "Details loaded. Couldn’t verify the audio.",
+  "instancesTestBackupsAudioFailed": "Details loaded. Audio request failed.",
+  "instancesTestBackupsMetadataFailed": "Couldn’t load sample details",
+  "instancesTestBackupsMissing": "Sample recording unavailable",
+  "instancesTestBackupsCooldown": "Skipped during cooldown",
+  "instancesTestBackupsAccess": "Access required",
+  "instancesTestBackupsTimeout": "Timed out",
+  "instancesRankedBackups": "Try multiple saved instances",
+  "instancesRankedBackupsHelp": "For public playback, try eligible instances in this profile in order of reliability, within the retry limit. Each instance tried receives the recording ID.",
+  "musicPlaylistRepair": "Repair unavailable songs",
+  "musicPlaylistRepairScanning": "Checking public songs · {checked} of {total}",
+  "@musicPlaylistRepairScanning": {
+    "placeholders": {
+      "checked": {
+        "type": "int"
+      },
+      "total": {
+        "type": "int"
+      }
+    }
+  },
+  "musicPlaylistRepairReview": "Select the replacements to save. Unchecked songs will stay as they are.",
+  "musicPlaylistRepairPosition": "Position {position} · {title}",
+  "@musicPlaylistRepairPosition": {
+    "placeholders": {
+      "position": {
+        "type": "int"
+      },
+      "title": {
+        "type": "String"
+      }
+    }
+  },
+  "musicPlaylistRepairNone": "No unavailable public songs found.",
+  "musicPlaylistRepairChanged": "The playlist or connection changed. Scan again before saving.",
+  "musicPlaylistRepairFailed": "Couldn’t verify all recordings. No changes were made. Try again later.",
+  "musicPlaylistRepairApply": "Replace selected ({count})",
+  "@musicPlaylistRepairApply": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "musicPlaylistRepairSaving": "Rechecking selected recordings…",
+  "musicPlaylistRepairSaved": "{count, plural, one{{count} recording replaced.} other{{count} recordings replaced.}}",
+  "@musicPlaylistRepairSaved": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "musicPlaylistRepairCopy": "Save a repaired copy ({count})",
+  "@musicPlaylistRepairCopy": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "musicPlaylistRepairCopyReview": "Select replacements for a new playlist on this device. The original playlist will stay as it is.",
+  "musicPlaylistRepairCopyName": "{title} (repaired)",
+  "@musicPlaylistRepairCopyName": {
+    "placeholders": {
+      "title": {
+        "type": "String"
+      }
+    }
+  },
+  "musicPlaylistRepairCopySaved": "Saved “{name}” on this device.",
+  "@musicPlaylistRepairCopySaved": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "recommendationsRefreshShelf": "Refresh {name}",
+  "@recommendationsRefreshShelf": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "musicSkippedUnplayable": "Skipped a song because it couldn’t play.",
+  "musicSkippedStalled": "Skipped a song because playback stalled.",
+  "musicDiscoveryVariety": "Discovery variety",
+  "musicDiscoveryVarietyHint": "Choose which artists to favor when Music suggests songs.",
+  "musicDiscoveryVarietyFamiliar": "Familiar artists",
+  "musicDiscoveryVarietyBalanced": "Balanced mix",
+  "musicDiscoveryVarietyNew": "New artists"
 }

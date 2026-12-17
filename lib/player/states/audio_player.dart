@@ -30,6 +30,8 @@ import '../../music/services/music_queue_preparation.dart';
 import '../../videos/models/ided_video.dart';
 import '../../videos/models/db/progress.dart' show musicHistoryPrivacyRevision;
 import '../../network/network_proxy.dart';
+import '../../network/activity_instance_route.dart' show InstanceActivity;
+import '../../network/nerdvpn_origin.dart';
 import '../audio_playback_sources.dart';
 import '../media_source.dart';
 import '../models/playback_queue.dart';
@@ -256,6 +258,31 @@ bool _transientAudioOpenFailure(Object error) =>
     error.backendRetryable &&
     !error.hasInstanceCooldown &&
     !error.mediaOriginBlocked;
+
+/// A refused public stream can be opened on another opted-in instance.
+/// Keep this separate from same-instance retries and missing-upload recovery.
+bool _canSwitchAfterMediaRefusal(IdedVideo? entry, Object error) {
+  if (error is! PlayerException ||
+      !error.mediaAccessRefused ||
+      error.hasInstanceCooldown ||
+      error.retryAfter != null ||
+      error.mediaOriginBlocked ||
+      error.nadekoMediaRefused ||
+      entry is! Video ||
+      entry.musicMetadata == null ||
+      entry.playbackSourceId is MusicAlternateUpload ||
+      !isKnownPublicRecording(entry)) {
+    return false;
+  }
+  final route = entry.playbackConnection ?? entry.backendPlayback;
+  return route != null &&
+      !route.manualSelection &&
+      route.activityRoute?.activity == InstanceActivity.music &&
+      route.activityRoute?.hasBackups == true &&
+      !route.server.gatewayEnabled &&
+      !isNerdVpnUrl(route.server.url) &&
+      !isNadekoPlaybackOrigin(route.server);
+}
 
 BackendPlayback? _crossProfileRoute(BackendPlayback? route) => route != null &&
         route.isInstanceFallback &&
@@ -2150,6 +2177,12 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
       // Keep the parent's Play intent for the successor, while stopping the
       // failed decoder before the queue switch can start another one.
       unawaited(audioPlayer?.pause());
+      // A successful skip bypasses the normal error event. Finish the failed
+      // selection before the successor replaces its trace.
+      if (unavailableOccurrence == id && _selectedSourceIsMusic) {
+        player.musicTraceForCurrentSource
+            ?.finish(MusicPlaybackOutcome.failed, error: error);
+      }
       final skipped = afterStall
           ? player.trySkipStalledMusicOccurrence(
               generation: _parentPlaybackGeneration,
@@ -2642,6 +2675,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
     var failureFromDownload = firstError != null && _usingDownloadedSource;
     var reconnectDisabled = false;
     var eligibleBackupFailure = false;
+    var refusedOpening = false;
     var triedBackupForMissingPrimaryRendition = false;
     var missingRenditionRecoveryUnavailable = false;
     MissingMusicPlaybackRecovery? missingMusic;
@@ -2672,6 +2706,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
           }
           if (_playbackOffline ||
               (!_retryableAudioFailure(failure) &&
+                  !refusedOpening &&
                   !refreshPrepared &&
                   source?.playbackSourceId is! ReusedMusicAudio &&
                   !missingBackupRendition &&
@@ -2693,7 +2728,8 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
           try {
             // A confirmed trickle during recovery exhausted this plan.
             // Other admitted routes can still offer a healthy transfer.
-            if (failure is! _StalledMusicReopen &&
+            if (!refusedOpening &&
+                failure is! _StalledMusicReopen &&
                 ((allowStreamRefresh && instanceFallback == null) ||
                     source.downloadPlaybackOnly ||
                     source.playbackSourceId is ReusedMusicAudio ||
@@ -2718,7 +2754,9 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
               }
             }
             if (!active() || finishOutgoingSource()) return false;
-            if (next == null && source.backendPlayback != null) {
+            if (next == null &&
+                !refusedOpening &&
+                source.backendPlayback != null) {
               try {
                 next = await player.retryPlaybackBackend(source,
                     isCurrent: active,
@@ -2744,6 +2782,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
                 (route?.isInstanceFallback != true ||
                     route?.activityRoute?.hasBackups == true) &&
                 (missingBackupRendition ||
+                    refusedOpening ||
                     failure is _AudioPlaybackStall ||
                     _transientAudioOpenFailure(failure))) {
               eligibleBackupFailure = true;
@@ -3430,7 +3469,10 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
           // Keep the attempted route even if recovery subsequently exhausts
           // the remaining backups without committing a replacement.
           failedBackup = instanceFallback;
+          refusedOpening = identical(remoteFailure?.error, error) &&
+              _canSwitchAfterMediaRefusal(instanceFallback ?? video, error);
           if (instanceFallback != null &&
+              !refusedOpening &&
               !canTryBackupForMissingRendition(instanceFallback, error) &&
               (instanceFallback.playbackConnection?.activityRoute?.hasBackups !=
                       true ||

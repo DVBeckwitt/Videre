@@ -46,15 +46,18 @@ import 'package:clipious/music/views/screens/music.dart';
 import 'package:clipious/network/http_request_cancellation.dart';
 import 'package:clipious/network/network_proxy.dart';
 import 'package:clipious/network/socks_proxy.dart';
+import 'package:clipious/offline_subscriptions/models/offline_subscription.dart';
 import 'package:clipious/player/models/backend_playback.dart';
 import 'package:clipious/player/models/music_startup_priority.dart';
 import 'package:clipious/player/states/player.dart';
 import 'package:clipious/player/models/playback_session.dart';
 import 'package:clipious/podcasts/models/podcast.dart';
 import 'package:clipious/podcasts/services/podcast_library_service.dart';
+import 'package:clipious/recommendations/recommendation_refresh.dart';
 import 'package:clipious/recommendations/recommendation_service.dart';
 import 'package:clipious/recommendations/recommendation_snapshot.dart';
 import 'package:clipious/router.dart';
+import 'package:clipious/service.dart';
 import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/settings/models/db/settings.dart';
 import 'package:clipious/settings/models/db/video_filter.dart';
@@ -189,7 +192,43 @@ class _App extends Cubit<AppState> implements AppCubit {
   dynamic noSuchMethod(Invocation invocation) => throw UnimplementedError();
 }
 
+class _FollowedMusic extends Service {
+  int reads = 0;
+  bool empty = false;
+
+  @override
+  Future<List<Video>> getVideoRecommendationCandidates({
+    required Server server,
+    required Future<void> Function() beforeRequest,
+    String? query,
+    String? channelId,
+    int page = 1,
+  }) async {
+    await beforeRequest();
+    reads++;
+    if (empty) return [];
+    return [
+      Video(
+          videoId: 'followed00$reads',
+          title: 'Upload $reads',
+          authorId: channelId),
+    ];
+  }
+}
+
 class _Catalog extends MusicCatalogService {
+  @override
+  Future<List<MusicTrack>> getSubscriptionSongs(Iterable<Video> uploads,
+          {required Server expectedServer, bool Function()? isCurrent}) async =>
+      [
+        for (final song in uploads)
+          MusicTrack(
+              videoId: song.videoId,
+              title: song.title!,
+              uploaderChannelId: song.authorId,
+              artists: const ['Followed artist']),
+      ];
+
   int trendingCalls = 0;
   int searchCalls = 0;
   int discoveryCalls = 0;
@@ -2996,6 +3035,35 @@ void main() {
         }
       });
 
+  testWidgets('returning to Music preserves Quick Picks without reranking',
+      (tester) async {
+    var rankings = 0;
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(const MethodChannel('videre/recommendations'),
+            (call) async {
+      final quick = (call.arguments as Map)['surface'] == 'quick_picks';
+      if (quick) rankings++;
+      return {
+        'summary': <String, Object?>{},
+        'ranked': [
+          if (quick)
+            for (final id in rankings == 1 ? [1, 2] : [2, 1])
+              {'id': 'learnmusic$id', 'score': 1.0, 'reason': 'Saved song'},
+        ]
+      };
+    });
+    await saveLearnedTracks(tester);
+    await show(tester);
+    final initialCalls = rankings;
+    Finder pick(int id) =>
+        find.byKey(ValueKey('music-listen-now-learnmusic$id'));
+    final first = tester.getTopLeft(pick(1));
+    await show(tester, active: false);
+    await show(tester);
+    expect(rankings, initialCalls);
+    expect(tester.getTopLeft(pick(1)), first);
+  });
+
   for (final rtl in [false, true]) {
     testWidgets(
         'Quick Picks snap one column per swipe (${rtl ? 'RTL' : 'LTR'})',
@@ -3236,6 +3304,158 @@ void main() {
       MusicTrack(videoId: 'related000$index', title: 'Related song $index'),
   ];
   final mix = find.byKey(const ValueKey('music-daily-mix-0'));
+
+  testWidgets('refreshing Quick picks gets new uploads only for that row',
+      (tester) async {
+    final oldService = service;
+    final uploads = _FollowedMusic();
+    service = uploads;
+    addTearDown(() => service = oldService);
+    final server = app.state.server!.copyWith(inUse: true);
+    await app.change(tester, app.state.copyWith(server: server));
+    await tester.runAsync(() => db.addOfflineSubscription(OfflineSubscription(
+        channelId: 'UC${'a' * 22}', channelName: 'Followed artist')));
+    await saveLearnedTracks(tester);
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(
+            const MethodChannel('videre/recommendations'),
+            (call) async => {
+                  'summary': <String, Object?>{},
+                  'ranked': [
+                    for (final song
+                        in (call.arguments as Map)['candidates'] as List)
+                      {
+                        'id': (song as Map)['id'],
+                        'score': 1,
+                        'reason': 'Followed'
+                      }
+                  ],
+                });
+    await show(tester);
+    final calls = catalog.discoveryCalls;
+    final first = find.byKey(const ValueKey('music-listen-now-learnmusic7'));
+    final before = tester.getTopLeft(first);
+    expect(uploads.reads, 1);
+    expect(find.text('Upload 1'), findsOneWidget);
+    final refresh = find.byKey(const ValueKey('music-quick-picks-refresh'));
+    await tester.ensureVisible(refresh);
+    await tester.tap(refresh);
+    await tester.pumpAndSettle();
+    expect(uploads.reads, 2);
+    expect(find.text('Upload 2'), findsOneWidget);
+    expect(find.text('Upload 1'), findsNothing);
+    uploads.empty = true;
+    await tester.tap(refresh);
+    await tester.pumpAndSettle();
+    expect(uploads.reads, 3);
+    expect(find.text('Upload 2'), findsOneWidget);
+    expect(
+        find.text(
+            'Could not refresh. Showing the previously loaded selection.'),
+        findsOneWidget);
+    expect(catalog.discoveryCalls, calls);
+    await tester.ensureVisible(first);
+    await tester.pumpAndSettle();
+    final row = find.byKey(const ValueKey('music-listen-now-tracks'));
+    expect(tester.getTopLeft(first).dy, closeTo(tester.getTopLeft(row).dy, 1));
+    expect(tester.getTopLeft(first).dx, before.dx);
+  });
+
+  testWidgets('refreshing Listen now keeps Discover and prepared mixes',
+      (tester) async {
+    stubMixRanking();
+    await saveLearnedTracks(tester);
+    await show(tester);
+    catalog.relatedResponses.single.complete(mixTracks);
+    await tester.pumpAndSettle();
+    expect(mix, findsOneWidget);
+    final calls = catalog.discoveryCalls;
+    expect(catalog.relatedSeeds, hasLength(1));
+    final first = find.byKey(const ValueKey('music-listen-now-learnmusic7'));
+    final next = find.byKey(const ValueKey('music-listen-now-learnmusic6'));
+    expect(tester.getTopLeft(first).dy, lessThan(tester.getTopLeft(next).dy));
+    final refresh = find.byKey(const ValueKey('music-listen-now-refresh'));
+    expect(tester.widget<IconButton>(refresh).tooltip, 'Refresh Listen now');
+    await tester.ensureVisible(refresh);
+    await tester.tap(refresh);
+    await tester.pumpAndSettle();
+    expect(tester.getTopLeft(next).dy, lessThan(tester.getTopLeft(first).dy));
+    expect(catalog.discoveryCalls, calls);
+    expect(catalog.relatedSeeds, hasLength(1));
+    expect(mix, findsOneWidget);
+  });
+
+  testWidgets('refreshing one daily mix keeps prior songs on failure',
+      (tester) async {
+    stubMixRanking();
+    await saveLearnedTracks(tester);
+    await show(tester);
+    catalog.relatedResponses.single.complete(mixTracks);
+    await tester.pumpAndSettle();
+    final calls = catalog.discoveryCalls;
+    final refresh = find.byKey(const ValueKey('music-daily-mix-refresh-0'));
+    expect(tester.widget<IconButton>(refresh).tooltip, 'Refresh Artist Mix');
+    await tester.ensureVisible(refresh);
+    await tester.tap(refresh);
+    await tester.pump();
+    expect(tester.widget<IconButton>(refresh).onPressed, isNull);
+    expect(mix, findsOneWidget);
+    expect(catalog.relatedSeeds, hasLength(2));
+    catalog.relatedResponses.last.complete([]);
+    await tester.pumpAndSettle();
+    expect(mix, findsOneWidget);
+    expect(tester.widget<IconButton>(refresh).onPressed, isNotNull);
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(refresh);
+    await tester.tap(refresh);
+    await tester.pump();
+    expect(catalog.relatedSeeds, hasLength(3));
+    const newSong = MusicTrack(videoId: 'related0005', title: 'Added song');
+    catalog.relatedResponses.last.complete([newSong, ...mixTracks]);
+    await tester.pumpAndSettle();
+    expect(catalog.discoveryCalls, calls);
+    await tester.tap(mix);
+    await tester.pumpAndSettle();
+    final play = find.byKey(const ValueKey('music-collection-play'));
+    await tester.ensureVisible(play);
+    await tester.tap(play);
+    expect(player.plays.single.ids.first, newSong.videoId);
+    expect(player.plays.single.ids, hasLength(5));
+  });
+
+  testWidgets('daily mix renews playback checks without replacing the songs',
+      (tester) async {
+    var now = DateTime.utc(2026, 12, 14);
+    final fullMix = [
+      for (var index = 1; index <= 14; index++)
+        MusicTrack(
+            videoId: 'related${index.toString().padLeft(4, '0')}',
+            title: 'Related song $index'),
+    ];
+    final checked = <String>[];
+    usePlayableMusicFixtures(db,
+        clock: () => now,
+        verify: (song) async {
+          checked.add(song.videoId);
+          return true;
+        });
+    stubMixRanking();
+    await saveLearnedTracks(tester);
+    await show(tester);
+    catalog.relatedResponses.single.complete(fullMix);
+    await tester.pumpAndSettle();
+    expect(mix, findsOneWidget);
+    const elapsed = Duration(minutes: 9);
+    now = now.add(elapsed);
+    await tester.pump(elapsed);
+    await tester.pumpAndSettle();
+    expect(catalog.relatedSeeds, hasLength(1));
+    expect(mix, findsOneWidget);
+    for (final song in fullMix) {
+      expect(checked.where((id) => id == song.videoId), hasLength(2));
+    }
+  });
 
   for (final tablet in [false, true]) {
     testWidgets(
@@ -4211,6 +4431,187 @@ void main() {
       artists: ['Artist'],
       isListed: true);
 
+  testWidgets('refresh never promotes a new recording on artist cooldown',
+      (tester) async {
+    await tester.runAsync(() => db.saveSetting(
+        SettingsValue(musicStarterArtistsSettingName, '["Cooldown"]')));
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(
+            const MethodChannel('videre/recommendations'),
+            (call) async => {
+                  'summary': {
+                    'hiddenArtists': ['name:cooldown']
+                  },
+                  'ranked': [
+                    for (final song
+                        in (call.arguments as Map)['candidates'] as List)
+                      {
+                        'id': (song as Map)['id'],
+                        'score': 1,
+                        'reason': 'Chosen'
+                      }
+                  ],
+                });
+    final previous = [
+      for (var i = 0; i < 6; i++)
+        MusicTrack(
+            videoId: 'discover00$i',
+            title: 'Visible song $i',
+            artists: ['Singer $i'],
+            isListed: true),
+    ];
+    const fresh = MusicTrack(
+        videoId: 'discover009',
+        title: 'New recording',
+        artists: ['Cooldown'],
+        isListed: true);
+    catalog.holdDiscovery = true;
+    await show(tester, settle: false);
+    await finishDiscovery(tester, previous);
+    await tester.pumpAndSettle();
+    final refresh = find.byKey(const ValueKey('music-discovery-refresh'));
+    await tester.ensureVisible(refresh);
+    await tester.tap(refresh);
+    await tester.pump();
+    await finishDiscovery(tester, [...previous, fresh]);
+    await tester.pumpAndSettle();
+    expect(find.text(fresh.title), findsNothing);
+    expect(tester.getTopLeft(find.text(previous.first.title)).dx,
+        lessThan(tester.getTopLeft(find.text(previous[1].title)).dx));
+  });
+
+  testWidgets('changing variety reranks fresh Discover without a new lookup',
+      (tester) async {
+    await tester.runAsync(() => db.saveSetting(
+        SettingsValue(musicStarterArtistsSettingName, '["Artist"]')));
+    const newArtist = MusicTrack(
+        videoId: 'discover103',
+        title: 'Different artist',
+        artists: ['Another singer'],
+        isListed: true);
+    var rerank = false;
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(const MethodChannel('videre/recommendations'),
+            (call) async {
+      final args = call.arguments as Map;
+      final candidates = args['candidates'] as List;
+      return {
+        'summary': <String, Object?>{},
+        'ranked': [
+          for (final song in rerank ? candidates.reversed : candidates)
+            {'id': (song as Map)['id'], 'score': 1, 'reason': 'Chosen'}
+        ],
+      };
+    });
+    catalog.holdDiscovery = true;
+    await show(tester, settle: false);
+    await finishDiscovery(tester, [cachedDiscovery, newArtist]);
+    await tester.pumpAndSettle();
+    final first = find.text(cachedDiscovery.title);
+    final second = find.text(newArtist.title);
+    expect(tester.getTopLeft(first).dx, lessThan(tester.getTopLeft(second).dx));
+    rerank = true;
+    final engine = RecommendationService.forProfile(db, db.profileId);
+    await tester.runAsync(() =>
+        engine.setMusicDiscoveryVariety(MusicDiscoveryVariety.newArtists));
+    await tester.pumpAndSettle();
+    expect(tester.getTopLeft(second).dx, lessThan(tester.getTopLeft(first).dx));
+    expect(catalog.discoveryCalls, 1);
+  });
+
+  testWidgets('fresh Discover keeps its order across remount and proof expiry',
+      (tester) async {
+    var now = DateTime.utc(2026, 12, 14);
+    final checked = <String>[];
+    usePlayableMusicFixtures(db,
+        clock: () => now,
+        verify: (song) async {
+          checked.add(song.videoId);
+          return true;
+        });
+    catalog.holdDiscovery = true;
+    await show(tester, settle: false);
+    await finishDiscovery(tester, [cachedDiscovery, updatedDiscovery]);
+    await tester.pumpAndSettle();
+    await tester.pumpWidget(const SizedBox.shrink());
+    await show(tester);
+    expect(catalog.discoveryCalls, 1);
+    expect(checked, [cachedDiscovery.videoId, updatedDiscovery.videoId]);
+    const elapsed = Duration(minutes: 9);
+    now = now.add(elapsed);
+    await tester.pump(elapsed);
+    await tester.pumpAndSettle();
+    expect(checked.where((id) => id == cachedDiscovery.videoId), hasLength(2));
+    expect(catalog.discoveryCalls, 1);
+    expect(tester.getTopLeft(find.text(cachedDiscovery.title)).dx,
+        lessThan(tester.getTopLeft(find.text(updatedDiscovery.title)).dx));
+    final refresh = find.byKey(const ValueKey('music-discovery-refresh'));
+    await tester.ensureVisible(refresh);
+    await tester.tap(refresh);
+    await tester.pump();
+    expect(catalog.discoveryCalls, 2);
+    await finishDiscovery(tester, [updatedDiscovery]);
+    await tester.pumpAndSettle();
+    expect(find.text(cachedDiscovery.title), findsNothing);
+    expect(find.text(updatedDiscovery.title), findsOneWidget);
+  });
+
+  Future<MusicDiscoverCache> ageDiscovery(
+      WidgetTester tester, List<MusicTrack> songs) async {
+    final cache = MusicDiscoverCache.forProfile(
+        db.forProfile(db.profileId), db.profileId,
+        source: app.state.server!,
+        country: 'US',
+        filters: MusicDiscoverCache.filterFingerprint(db),
+        proxy: NetworkProxy.instance.config);
+    await tester.runAsync(() => cache.writeSongs(null, songs,
+        updatedAt: DateTime.now().subtract(recommendationRefreshAge),
+        isCurrent: () => true));
+    return cache;
+  }
+
+  testWidgets('aged Discover rotates one of six songs and keeps the new order',
+      (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(1400, 960);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    List<MusicTrack> songs(String group) => [
+          for (var i = 0; i < 6; i++)
+            MusicTrack(
+                videoId: 'rotate${group}0$i',
+                title: '$group $i',
+                artists: ['Artist $i'],
+                isListed: true),
+        ];
+    final old = songs('old');
+    final fresh = songs('new');
+    final cache = await ageDiscovery(tester, old);
+    catalog.holdDiscovery = true;
+    await show(tester);
+    expect(catalog.discoveryCalls, 1);
+    expect(find.text(old.last.title), findsOneWidget);
+    await finishDiscovery(tester, fresh);
+    await tester.pumpAndSettle();
+    void checkSelection() {
+      for (final track in old.take(5)) {
+        expect(find.text(track.title), findsOneWidget);
+      }
+      expect(find.text(old.last.title), findsNothing);
+      expect(find.text(fresh.first.title), findsOneWidget);
+      expect(find.text(fresh.last.title), findsNothing);
+    }
+
+    checkSelection();
+    await waitForMusicState(tester,
+        () => !recommendationsDue(cache.songsUpdatedAt(null), DateTime.now()));
+    expect(cache.songRotation(null), 1);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await show(tester);
+    checkSelection();
+    expect(catalog.discoveryCalls, 1);
+  });
+
   Future<void> reopenWithCachedDiscovery(WidgetTester tester) async {
     catalog.holdDiscovery = true;
     await show(tester, settle: false);
@@ -4219,6 +4620,7 @@ void main() {
     expect(find.text(cachedDiscovery.title), findsOneWidget);
 
     await tester.pumpWidget(const SizedBox.shrink());
+    await ageDiscovery(tester, [cachedDiscovery]);
     await show(tester, settle: false);
     await tester.pumpAndSettle();
     expect(catalog.discoveries, hasLength(2));
@@ -4888,6 +5290,37 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text(_discovered.title), findsOneWidget);
     expect(catalog.discoveryCalls, 0);
+  });
+
+  testWidgets('refreshing a selected artist leaves All music and charts alone',
+      (tester) async {
+    const next = MusicTrack(videoId: 'artist00002', title: 'Another song');
+    await tester.runAsync(() => library.save(_saved));
+    catalog.holdDiscovery = true;
+    await show(tester, settle: false);
+    await finishDiscovery(tester, [_discovered]);
+    await finishDiscovery(tester, [artistSong]);
+    await tester.pumpAndSettle();
+    final charts = catalog.chartRequests.length;
+    final artist = artistChip('Saved artist');
+    await tester.ensureVisible(artist);
+    await tester.tap(artist);
+    await tester.pumpAndSettle();
+    final refresh = find.byKey(const ValueKey('music-discovery-refresh'));
+    expect(tester.widget<IconButton>(refresh).tooltip, 'Refresh Saved artist');
+    await tester.ensureVisible(refresh);
+    await tester.tap(refresh);
+    await tester.pump();
+    expect(catalog.discoveryArtists, [null, 'Saved artist', 'Saved artist']);
+    await finishDiscovery(tester, [artistSong, next]);
+    await tester.pumpAndSettle();
+    expect(tester.getTopLeft(find.text(next.title)).dx,
+        lessThan(tester.getTopLeft(find.text(artistSong.title)).dx));
+    await tester.tap(artistChip('All music'));
+    await tester.pumpAndSettle();
+    expect(find.text(_discovered.title), findsOneWidget);
+    expect(catalog.chartRequests, hasLength(charts));
+    expect(catalog.discoveryCalls, 3);
   });
 
   testWidgets('Home pull waits for a different seed then refreshes its own',

@@ -240,6 +240,9 @@ enum PlayerRepeat {
 
 enum _MusicEndWait { selection, replay, skipUnavailable, manualSkip }
 
+/// A short, non-identifying explanation for a Music queue advance.
+enum MusicSkipReason { unplayable, stalled }
+
 typedef _MusicHandoff = ({
   int generation,
   int intentRevision,
@@ -1074,14 +1077,17 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
         playbackQueueId(entry) != state.currentQueueId) {
       return;
     }
+    BackendPlayback? confirmedRoute;
     if (remote && entry is Video && _currentPlaybackSource(entry)) {
       service.confirmRecentMusicMetadata(entry);
       if (route != null) {
+        confirmedRoute = route;
         _recordMusicPlayability(entry, route, MusicPlayabilityOutcome.played,
             quality: quality);
       }
     }
     musicTraceForCurrentSource?.finish(MusicPlaybackOutcome.played,
+        confirmedRoute: confirmedRoute,
         candidate: musicCandidateOrdinal(entry));
     finishMusicStartupBudget(entry);
   }
@@ -1488,6 +1494,9 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
         NetworkProxy.instance.revision
       );
   final _unavailableMusicOccurrences = <String>{};
+  final _musicSkipNotice = ValueNotifier<MusicSkipReason?>(null);
+  ValueListenable<MusicSkipReason?> get musicSkipNotice => _musicSkipNotice;
+
   ({
     PlaybackFailureReason reason,
     int intentRevision
@@ -2721,6 +2730,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
     _musicMixGenerated.clear();
     _musicMixRemoved.clear();
     _unavailableMusicOccurrences.clear();
+    _clearMusicSkipNotice();
     _failedMusicPreparationsAtEnd = null;
     _waitingForUnavailableSong = null;
     _automaticMusicSwitch = null;
@@ -2804,7 +2814,11 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
           hasMusicRequestSuccessor) {
         _waitingForUnavailableSong = null;
         _musicEndWait = _MusicEndWait.skipUnavailable;
-        unawaited(_playNextNow(skipUnavailable: true));
+        unawaited(_playNextNow(
+            failedSong:
+                wait.reason == PlaybackFailureReason.temporaryStreamFailure
+                    ? MusicSkipReason.stalled
+                    : MusicSkipReason.unplayable));
       } else if (complete || error != null) {
         _waitingForUnavailableSong = null;
         pause();
@@ -4421,6 +4435,8 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
         } catch (error) {
           await check();
           if (MusicStartupBudget.current?.retriedStalledOpening == true ||
+              (source.musicMetadata != null &&
+                  isUnavailableMusicVideo(error)) ||
               (MusicStartupBudget.current != null &&
                   source.playbackSourceId is PreparedMusicSource) ||
               !isPlaybackRefreshRetryable(error,
@@ -5041,6 +5057,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
         unawaited(service.syncHistory());
       }
     } else {
+      _clearMusicSkipNotice();
       _runtimeAudio?.cancelColdMusicDecoder();
       _checkpointPlayback();
       unawaited(_saveSession(state));
@@ -6013,6 +6030,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
     await _saveSession(state);
     _bindPlaylist(null, []);
     playlistLoadingRevision.dispose();
+    _musicSkipNotice.dispose();
     musicSelectionFailureRevision.dispose();
     _alternateChoices.dispose();
     _alternateReady.dispose();
@@ -7581,13 +7599,35 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
     }
   }
 
+  void _clearMusicSkipNotice() {
+    _timers.remove('music-skip-notice')?.cancel();
+    _musicSkipNotice.value = null;
+  }
+
+  void _showMusicSkipNotice(MusicSkipReason reason) {
+    if (isClosed ||
+        _isDisposing ||
+        _switchingProfile ||
+        state.isClosing ||
+        state.isHidden ||
+        state.isPip ||
+        WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
+      return;
+    }
+    // Consecutive failures share one notice, without queueing more messages.
+    _musicSkipNotice.value = reason;
+    _debounce(
+        'music-skip-notice', const Duration(seconds: 3), _clearMusicSkipNotice);
+  }
+
   Future<void> _playNextNow(
       {bool userInitiated = false,
-      bool skipUnavailable = false,
+      MusicSkipReason? failedSong,
       bool keepMediaSessionActive = false,
       bool nativeMusicBoundary = false,
       Video? nativeCachedEntry}) async {
     _clearVideoAutoplayCountdown();
+    final skipUnavailable = failedSong != null;
     final skipped = userInitiated || _waitingForPlaylistUserSkip;
     final skipKnownFailures = !skipped || _inMusicQueue;
     final next = _firstPlayableUpcomingId(state, automatic: skipKnownFailures);
@@ -7598,6 +7638,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
       final generation = _videoSwitchGeneration;
       final advanced =
           await _musicRequests.advance(userInitiated: userInitiated);
+      if (advanced && failedSong != null) _showMusicSkipNotice(failedSong);
       if (!advanced && generation == _videoSwitchGeneration) {
         if (_musicEndWait == _MusicEndWait.manualSkip) _releaseMusicEndWait();
         _clearMusicHandoff(endAudioWait: true);
@@ -7684,6 +7725,10 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
         emit(state.copyWith(
             playQueue: remaining,
             playedVideos: [...state.playedVideos, ...passed]));
+        if (failedSong != null ||
+            (!skipped && _inMusicQueue && passed.isNotEmpty)) {
+          _showMusicSkipNotice(failedSong ?? MusicSkipReason.unplayable);
+        }
         await _switchQueueSuccessor(_queueEntry(next)!,
             automatic: !skipped,
             nativeMusicBoundary: nativeMusicBoundary,
@@ -7694,6 +7739,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
         // Publish the new cycle before metadata loads. If its first occurrence
         // fails synchronously, the terminal handler sees the new shuffle order.
         final prepareCycle = _inMusicQueue;
+        if (failedSong != null) _showMusicSkipNotice(failedSong);
         emit(state.copyWith(
             playedVideos: [],
             playQueue: prepareCycle
@@ -7874,7 +7920,9 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
     _automaticMusicSwitch = null;
     // Source failures bypass the normal EOF handoff and song-transition gap.
     _musicEndWait = _MusicEndWait.skipUnavailable;
-    unawaited(_playNextNow(skipUnavailable: true));
+    unawaited(_playNextNow(
+        failedSong:
+            afterStall ? MusicSkipReason.stalled : MusicSkipReason.unplayable));
     return true;
   }
 
@@ -8492,14 +8540,17 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
             Video? next;
             Object? metadataFailure;
             try {
-              next = failed.downloadPlaybackOnly ||
-                      failure.refreshStalledOpening ||
-                      refreshPrepared
-                  ? await service.refreshPlaybackVideo(failed,
-                      isCurrent: current)
-                  : await service.retryVideoBackend(failed,
-                      isCurrent: current,
-                      missingMusic: canTryBackend ? missingMusic : null);
+              if (failed.downloadPlaybackOnly ||
+                  failure.refreshStalledOpening ||
+                  refreshPrepared) {
+                next = await service.refreshPlaybackVideo(failed,
+                    isCurrent: current);
+              } else if (cause is! PlayerException ||
+                  !cause.mediaAccessRefused) {
+                next = await service.retryVideoBackend(failed,
+                    isCurrent: current,
+                    missingMusic: canTryBackend ? missingMusic : null);
+              }
             } catch (error) {
               if (!canTryInstanceFallback ||
                   !isPlaybackMetadataRetryable(error)) {
@@ -9432,6 +9483,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
       }
       if (backendRequest != null ||
           attempt == null ||
+          (audio && music && isUnavailableMusicVideo(error)) ||
           !isPlaybackMetadataRetryable(error)) {
         rethrow;
       }

@@ -17,6 +17,7 @@ import 'package:clipious/music/services/music_starter_artists.dart';
 import 'package:clipious/music/services/music_visibility.dart';
 import 'package:clipious/network/network_proxy.dart';
 import 'package:clipious/recommendations/candidate_sources.dart';
+import 'package:clipious/recommendations/recommendation_refresh.dart';
 import 'package:clipious/recommendations/recommendation_service.dart';
 import 'package:clipious/recommendations/subscription_recommendations.dart';
 import 'package:clipious/recommendations/subscription_revision.dart';
@@ -36,8 +37,10 @@ import 'community_music_artwork.dart';
 import 'music_discovery_snooze.dart';
 import 'music_discovery_song_selection.dart';
 import 'music_dismissal_notice.dart';
+import 'music_home_warm_host.dart';
 import 'music_library_actions.dart';
 import 'music_recommendation_collection.dart';
+import 'music_recommendation_impression.dart';
 import 'music_selection_row.dart';
 import 'music_song_hold.dart';
 import 'music_song_selection_bar.dart';
@@ -64,6 +67,7 @@ MusicHomeTracks musicHomeTracks({
   required List<MusicTrack> onRepeat,
   required List<MusicTrack> local,
   required List<RecommendedItem<MusicTrack>> ranked,
+  List<String> listenFirst = const [],
   Iterable<MusicTrack> Function(Iterable<MusicTrack>)? preferFamiliar,
 }) {
   final known = {
@@ -78,6 +82,9 @@ MusicHomeTracks musicHomeTracks({
     }
   }
 
+  for (final id in listenFirst) {
+    if (known[id] case final track?) add(track);
+  }
   for (var i = 0; i < math.max(recent.length, onRepeat.length); i++) {
     if (i < recent.length) add(recent[i]);
     if (i < onRepeat.length) add(onRepeat[i]);
@@ -103,6 +110,51 @@ MusicHomeTracks musicHomeTracks({
 
 final _recordingId = RegExp(r'^[A-Za-z0-9_-]{11}$');
 const _maxQuickPicks = 12;
+
+bool musicHasArtistCooldown(RecommendationResult<MusicTrack> ranking) {
+  final hidden = ranking.summary['hiddenArtists'];
+  return hidden is List && hidden.isNotEmpty;
+}
+
+/// The ranker already applies recent IDs, variety and artist cooldowns. Only
+/// supply a fallback order when ranking is unavailable, or when the same
+/// small library would otherwise keep the same lead song.
+List<MusicTrack> refreshedMusicRow(Iterable<MusicTrack> candidates,
+    Set<String> previous, RecommendationResult<MusicTrack> ranking) {
+  final seen = <String>{};
+  final songs = candidates.where((song) => seen.add(song.videoId)).toList();
+  if (songs.length < 2 || previous.isEmpty || musicHasArtistCooldown(ranking)) {
+    return songs;
+  }
+  if (previous.containsAll(seen)) {
+    if (songs.first.videoId == previous.first) {
+      songs.add(songs.removeAt(0));
+    }
+    return songs;
+  }
+  if (ranking.available && ranking.items.isNotEmpty) return songs;
+  return [
+    ...songs.where((song) => !previous.contains(song.videoId)),
+    ...songs.where((song) => previous.contains(song.videoId)),
+  ];
+}
+
+/// A new uploads page may be completely disjoint from the previous one.
+/// Retain only still-eligible tracks from channels in the current membership.
+List<MusicTrack> musicSubscriptionPicks(
+        {required List<MusicTrack> previous,
+        required List<MusicTrack> incoming,
+        int rotation = 0,
+        required Map<String, String> channels}) =>
+    stableRecommendations(
+        previous: previous
+            .where((track) => channels.containsKey(track.uploaderChannelId)),
+        incoming: incoming
+            .where((track) => channels.containsKey(track.uploaderChannelId)),
+        id: (track) => track.videoId,
+        limit: math.max(previous.length, incoming.length),
+        rotation: rotation,
+        rotate: true);
 
 List<String> _trackIds(Object? value, int limit) => value is List
     ? value
@@ -191,21 +243,31 @@ class _ProfileMusicShelvesState extends State<_ProfileMusicShelves>
   late final RecommendationCandidates _candidates;
   late final MusicStarterArtists _starterArtists;
   late final SubscriptionRecommendationSource _subscriptionSource;
+  MusicHomeSeed? _seed;
+  DateTime? _subscriptionsUpdatedAt;
+  int _subscriptionRotation = 0;
+  DateTime? _rankedAt;
+  int _pickRotation = 0;
+  RecommendationResult<MusicTrack>? _lastRanking;
   Map<String, String> _subscriptionChannels = const {};
   List<MusicTrack> _subscribedMusic = const [];
   bool _active = false;
   bool _pageVisible = false;
   int _subscriptionLoad = 0;
   late int _tasteGeneration;
+  late int _interestRevision;
   late int _dismissalRevision;
   UndoMusicDismissal? _visibleUndo;
   List<RecommendedItem<MusicTrack>> _picks = const [];
   List<MusicTrack> _localTracks = const [];
+  List<String> _listenFirst = const [];
+  final _refreshingPicks = <bool>{};
   MusicHomeTracks _tracks(bool showRecent) {
     final visible = _eligible(_picks.map((pick) => pick.item))
         .map((track) => track.videoId)
         .toSet();
     return musicHomeTracks(
+      listenFirst: _listenFirst,
       recent: showRecent
           ? _eligible(_history, requirePlayability: false)
           : const [],
@@ -229,6 +291,8 @@ class _ProfileMusicShelvesState extends State<_ProfileMusicShelves>
   // An empty list is a completed search below the display minimum. A null
   // entry is a failed request that can be retried on a later visit.
   final _preparedMixes = <String, List<MusicTrack>?>{};
+  final _pendingMixChecks = <String>{};
+  final _requestedMixes = <String>{};
   _MixScope? _mixScope;
   DateTime? _mixRetryAfter;
   int _mixVisit = 0;
@@ -271,6 +335,8 @@ class _ProfileMusicShelvesState extends State<_ProfileMusicShelves>
         MusicStarterArtists(widget.database, widget.session.profileId);
     _subscriptionSource = SubscriptionRecommendationSource(widget.database);
     _tasteGeneration = _recommendations.generation(RecommendationDomain.music);
+    _interestRevision =
+        _recommendations.interestsRevision(RecommendationDomain.music);
     _dismissalRevision = _recommendations.musicDismissalRevision;
     _recommendations.changes.addListener(_recommendationsChanged);
     _playability.changes.addListener(_playabilityChanged);
@@ -286,15 +352,16 @@ class _ProfileMusicShelvesState extends State<_ProfileMusicShelves>
     super.didUpdateWidget(oldWidget);
     if (_active &&
         oldWidget.options.listenNowVisible != widget.options.listenNowVisible) {
-      unawaited(_refresh());
+      unawaited(_refresh(reuseRecent: true));
     }
     if (oldWidget.options.discoverVisible == widget.options.discoverVisible) {
       return;
     }
     _mixVisit++;
+    _requestedMixes.clear();
     _subscriptionLoad++;
     if (_active && widget.options.discoverVisible) {
-      unawaited(_refresh());
+      unawaited(_refresh(reuseRecent: true));
       unawaited(_warmSubscriptions());
       unawaited(_prepareNextMix());
     }
@@ -303,6 +370,7 @@ class _ProfileMusicShelvesState extends State<_ProfileMusicShelves>
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    _seed = MusicHomeWarmHost.maybeOf(context);
     _pageVisible =
         TickerMode.of(context) && (ModalRoute.isCurrentOf(context) ?? true);
     _updateActivity(WidgetsBinding.instance.lifecycleState);
@@ -315,18 +383,20 @@ class _ProfileMusicShelvesState extends State<_ProfileMusicShelves>
   void _updateActivity(AppLifecycleState? lifecycle) {
     final active = _pageVisible &&
         (lifecycle == null || lifecycle == AppLifecycleState.resumed);
+    if (active) _seed?.visit();
     if (active == _active) return;
     _active = active;
     _mixVisit++;
     if (active) {
-      _dropUnverifiedMixes();
-      unawaited(_refresh());
+      _scheduleMixChecks();
+      unawaited(_refresh(reuseRecent: true));
       if (_mixRetryAfter?.isAfter(DateTime.now()) != true) {
         _preparedMixes.removeWhere((_, tracks) => tracks == null);
       }
       unawaited(_prepareNextMix());
       unawaited(_warmSubscriptions());
     } else {
+      _requestedMixes.clear();
       _subscriptionLoad++;
     }
   }
@@ -352,38 +422,58 @@ class _ProfileMusicShelvesState extends State<_ProfileMusicShelves>
 
   void _playabilityChanged() {
     if (!_active || !_current) return;
-    _dropUnverifiedMixes();
-    unawaited(_refresh(keepPickOrder: true));
+    _scheduleMixChecks();
+    unawaited(_refresh(keepPickOrder: true, reuseRecent: true));
   }
 
-  void _dropUnverifiedMixes() {
-    _preparedMixes.removeWhere((_, songs) =>
-        songs != null &&
-        songs.isNotEmpty &&
-        songs.any((song) => !_playability.isKnownPlayable(song.toVideo())));
+  void _scheduleMixChecks() {
+    _pendingMixChecks.clear();
+    for (final entry in _preparedMixes.entries) {
+      if (entry.value
+              ?.any((song) => !_playability.isKnownPlayable(song.toVideo())) ==
+          true) {
+        _pendingMixChecks.add(entry.key);
+      }
+    }
   }
 
   void _recommendationsChanged() {
     final generation = _recommendations.generation(RecommendationDomain.music);
+    final interests =
+        _recommendations.interestsRevision(RecommendationDomain.music);
     final dismissalRevision = _recommendations.musicDismissalRevision;
-    final keepPickOrder = generation == _tasteGeneration &&
-        dismissalRevision != _dismissalRevision;
+    final reset =
+        generation != _tasteGeneration || interests != _interestRevision;
+    final dismissal = dismissalRevision != _dismissalRevision;
     _dismissalRevision = dismissalRevision;
+    _interestRevision = interests;
+    if (reset) {
+      _listenFirst = const [];
+      _requestedMixes.clear();
+      _mixVisit++;
+      _lastRanking = null;
+      _rankedAt = null;
+      _pickRotation = 0;
+      _picks = const [];
+    }
     if (generation != _tasteGeneration) {
       _tasteGeneration = generation;
       _visibleUndo = null;
       _dailyMixes = const [];
       _preparedMixes.clear();
       _subscriptionLoad++;
+      _subscriptionsUpdatedAt = null;
       _subscriptionChannels = const {};
       _subscribedMusic = const [];
       if (_active) unawaited(_warmSubscriptions());
     }
-    unawaited(_refresh(keepPickOrder: keepPickOrder));
+    unawaited(_refresh(
+        keepPickOrder: !reset && dismissal, reuseRecent: !reset && !dismissal));
   }
 
   void _subscriptionsChanged() {
     _subscriptionLoad++;
+    _subscriptionsUpdatedAt = null;
     _subscriptionChannels = const {};
     _subscribedMusic = const [];
     unawaited(_refresh());
@@ -393,7 +483,11 @@ class _ProfileMusicShelvesState extends State<_ProfileMusicShelves>
   }
 
   Future<void> _warmSubscriptions({bool forceRefresh = false}) async {
-    if (!widget.options.discoverVisible) return;
+    if (!widget.options.discoverVisible ||
+        !forceRefresh &&
+            !recommendationsDue(_subscriptionsUpdatedAt, DateTime.now())) {
+      return;
+    }
     final load = ++_subscriptionLoad;
     bool current() =>
         _active &&
@@ -401,18 +495,45 @@ class _ProfileMusicShelvesState extends State<_ProfileMusicShelves>
         load == _subscriptionLoad &&
         _recommendations.learningEnabled(RecommendationDomain.music);
     if (!current()) return;
+    var failed = false;
+    final previous = _eligible(_subscribedMusic, requirePlayability: false)
+        .where((song) => !_playability.isKnownUnplayable(song.toVideo()))
+        .toList();
+    Map<String, String> latestChannels = const {};
     try {
       await for (final batch in _subscriptionSource.warm(
           server: widget.session.server,
           isCurrent: current,
           music: true,
+          onReadError: (_) => failed = true,
           forceRefresh: forceRefresh,
-          localMusic:
-              _recommendations.eligibleMusic(_candidates.localMusic()))) {
+          localMusic: [
+            ...previous,
+            ..._recommendations.eligibleMusic(_candidates.localMusic()),
+          ])) {
         if (!current()) return;
-        _subscriptionChannels = batch.channels;
-        if (batch.music.isNotEmpty) _subscribedMusic = batch.music;
+        latestChannels = _subscriptionChannels = batch.channels;
+        if (batch.music.isNotEmpty) {
+          _subscribedMusic = musicSubscriptionPicks(
+              previous: previous,
+              incoming: _recommendations.eligibleMusic(batch.music),
+              rotation: _subscriptionRotation,
+              channels: batch.channels);
+        }
         await _refresh();
+      }
+      if (current() && !failed) {
+        if (_subscriptionsUpdatedAt != null) _subscriptionRotation++;
+        _subscriptionsUpdatedAt = DateTime.now();
+        final retained = _subscribedMusic
+            .where((song) => latestChannels.containsKey(song.uploaderChannelId))
+            .toList();
+        if (retained.length != _subscribedMusic.length ||
+            !mapEquals(latestChannels, _subscriptionChannels)) {
+          _subscribedMusic = retained;
+          _subscriptionChannels = latestChannels;
+          await _refresh();
+        }
       }
     } on Exception {
       // A follow source can be unavailable while the local shelf works.
@@ -431,6 +552,7 @@ class _ProfileMusicShelvesState extends State<_ProfileMusicShelves>
         current.map(identity).toList(), _history.map(identity).toList())) {
       return;
     }
+    _listenFirst = const [];
     _refresh();
   }
 
@@ -438,10 +560,14 @@ class _ProfileMusicShelvesState extends State<_ProfileMusicShelves>
     if (_current) setState(() {});
   }
 
-  Future<void> _refresh({bool keepPickOrder = false}) => _ranking =
-      _refreshShelves(keepPickOrder: keepPickOrder || _visibleUndo != null);
+  Future<void> _refresh(
+          {bool keepPickOrder = false, bool reuseRecent = false}) =>
+      _ranking = _refreshShelves(
+          keepPickOrder: keepPickOrder || _visibleUndo != null,
+          reuseRecent: reuseRecent);
 
-  Future<void> _refreshShelves({required bool keepPickOrder}) async {
+  Future<void> _refreshShelves(
+      {required bool keepPickOrder, required bool reuseRecent}) async {
     final generation = ++_generation;
     if (!_current) return;
     bool current() => _active && _current && generation == _generation;
@@ -449,17 +575,17 @@ class _ProfileMusicShelvesState extends State<_ProfileMusicShelves>
         _recommendations.eligibleMusic(_candidates.listeningHistory(limit: 12));
     final localTracks = _candidates.localMusic();
     final candidates = [..._subscribedMusic, ...localTracks];
-    // Keep dismissed slots while Undo is visible, even if other signals rerank.
-    final candidateIds =
-        keepPickOrder ? candidates.map((track) => track.videoId).toSet() : null;
+    // Keep admitted rows visible while an updated ranking is in flight.
+    // Dismissal and filtering are applied again at display and tap time.
+    final candidateIds = candidates.map((track) => track.videoId).toSet();
+    final due = recommendationsDue(_rankedAt, DateTime.now());
+    final recent = reuseRecent && !due ? _lastRanking : null;
     setState(() {
       _history = history;
       _localTracks = localTracks;
-      _picks = candidateIds == null
-          ? const []
-          : _picks
-              .where((pick) => candidateIds.contains(pick.item.videoId))
-              .toList();
+      _picks = _picks
+          .where((pick) => candidateIds.contains(pick.item.videoId))
+          .toList();
     });
     // Keep recently played and saved songs responsive even when the
     // optional native ranker has not finished evaluating other candidates.
@@ -477,8 +603,10 @@ class _ProfileMusicShelvesState extends State<_ProfileMusicShelves>
             isCurrent: current,
             onProgress: showReady)
         : Future.value(const <MusicTrack>[]);
-    final ranked = await _recommendations.rankMusic(candidates,
-        subscriptionChannels: _subscriptionChannels);
+    final ranked = recent ??
+        await (_seed?.rank(candidates, _subscriptionChannels) ??
+            _recommendations.rankMusic(candidates,
+                subscriptionChannels: _subscriptionChannels));
     if (!_current || generation != _generation) {
       await familiarProof;
       return;
@@ -514,9 +642,14 @@ class _ProfileMusicShelvesState extends State<_ProfileMusicShelves>
             if (tracks[id] case final track?) track,
         ];
     setState(() {
-      // An unavailable native ranker is not replaced with an invented score.
-      if (!keepPickOrder || _picks.isEmpty) {
-        _picks = ranked.available ? ranked.items : const [];
+      if (recent == null && ranked.available) {
+        _lastRanking = ranked;
+        if (!keepPickOrder || _picks.isEmpty) {
+          _picks = _orderedPicks(ranked.items, rotate: due);
+          if (due) _listenFirst = const [];
+          if (due && _rankedAt != null) _pickRotation++;
+          if (due) _rankedAt = DateTime.now();
+        }
       }
       _onRepeat = resolve(onRepeat);
       _rotation = resolve(rotation.where((id) => !repeatIds.contains(id)));
@@ -535,6 +668,7 @@ class _ProfileMusicShelvesState extends State<_ProfileMusicShelves>
           .toList();
       final keys = _dailyMixes.map(_mixKey).toSet();
       _preparedMixes.removeWhere((key, _) => !keys.contains(key));
+      _requestedMixes.retainAll(keys);
     });
     if (_active &&
         (widget.options.listenNowVisible || widget.options.discoverVisible)) {
@@ -553,10 +687,9 @@ class _ProfileMusicShelvesState extends State<_ProfileMusicShelves>
           : const <MusicTrack>[];
       final fresh = [
         if (widget.options.discoverVisible)
-          for (final pick in ranked.items)
-            if (!familiar.containsKey(pick.item.videoId) &&
-                !_visibility.isSnoozed(pick.item.videoId))
-              pick.item,
+          for (final track in _eligible(_picks.map((pick) => pick.item),
+              requirePlayability: false))
+            if (!familiar.containsKey(track.videoId)) track,
       ];
       final priority = [
         for (var i = 0; i < math.max(recent.length, fresh.length); i++) ...[
@@ -573,6 +706,137 @@ class _ProfileMusicShelvesState extends State<_ProfileMusicShelves>
     await familiarProof;
     if (!current()) return;
     unawaited(_prepareNextMix());
+  }
+
+  List<RecommendedItem<MusicTrack>> _orderedPicks(
+      List<RecommendedItem<MusicTrack>> incoming,
+      {required bool rotate}) {
+    final familiar = {
+      for (final track in [..._history, ..._localTracks, ..._onRepeat])
+        track.videoId,
+    };
+    String id(RecommendedItem<MusicTrack> pick) => pick.item.videoId;
+    // Candidate membership was checked before ranking. A previously ranked
+    // song may still be eligible when it falls outside today's ranked set.
+    final current =
+        _eligible(_picks.map((pick) => pick.item), requirePlayability: false)
+            .map((song) => song.videoId)
+            .toSet();
+    // The two rows have separate visible limits. Keep the remaining candidates
+    // as a fallback if another song fails its playback check.
+    Iterable<RecommendedItem<MusicTrack>> row(bool local) sync* {
+      bool belongs(RecommendedItem<MusicTrack> pick) =>
+          familiar.contains(id(pick)) == local;
+      final fresh = incoming.where(belongs);
+      final visible = stableRecommendations(
+          previous: _picks
+              .where((pick) => current.contains(id(pick)) && belongs(pick)),
+          incoming: fresh,
+          id: id,
+          limit: _maxQuickPicks,
+          rotation: _pickRotation,
+          rotate: rotate);
+      yield* visible;
+      final shown = visible.map(id).toSet();
+      yield* fresh.where((pick) => !shown.contains(id(pick)));
+    }
+
+    return [...row(true), ...row(false)];
+  }
+
+  void _refreshFailed() {
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content:
+            Text(AppLocalizations.of(context)!.musicDiscoverRefreshFailed)));
+  }
+
+  /// A row request never installs the ranker's summary. That would replace
+  /// unrelated repeats, mixes and time-of-day picks as a side effect.
+  Future<void> _refreshPicks(List<MusicHomeSong> shown,
+      {required bool familiar, required bool showRecent}) async {
+    if (!_active || !_current || _refreshingPicks.contains(familiar)) return;
+    final visit = _mixVisit;
+    final load = familiar ? null : ++_subscriptionLoad;
+    bool current() =>
+        _active &&
+        _current &&
+        visit == _mixVisit &&
+        (familiar
+            ? widget.options.listenNowVisible
+            : widget.options.discoverVisible &&
+                load == _subscriptionLoad &&
+                _recommendations.learningEnabled(RecommendationDomain.music));
+    setState(() => _refreshingPicks.add(familiar));
+    try {
+      final recentIds = {for (final song in shown) song.track.videoId};
+      final local = [
+        if (showRecent) ..._history,
+        ..._onRepeat,
+        ..._localTracks,
+      ];
+      final localIds = local.map((song) => song.videoId).toSet();
+      var candidates = familiar ? local : const <MusicTrack>[];
+      var channels = _subscriptionChannels;
+      if (!familiar) {
+        await for (final batch in _subscriptionSource.warm(
+            server: widget.session.server,
+            forceRefresh: true,
+            music: true,
+            localMusic:
+                _recommendations.eligibleMusic([...local, ..._subscribedMusic]),
+            isCurrent: current)) {
+          if (!current()) return;
+          if (batch.music.isNotEmpty) {
+            channels = batch.channels;
+            candidates = batch.music;
+          }
+        }
+        if (!current()) return;
+        // A roster or failed upload request is not a new batch. Keep the
+        // previous songs and timestamp available for a later retry.
+        if (candidates.isEmpty) return _refreshFailed();
+      }
+      final admitted = _eligible(
+          candidates.where((song) =>
+              familiar ||
+              !localIds.contains(song.videoId) &&
+                  channels.containsKey(song.uploaderChannelId)),
+          requirePlayability: false);
+      final ranked = await _recommendations.rankMusic(admitted,
+          recentIds: recentIds, subscriptionChannels: channels);
+      if (!current()) return;
+      final byId = {for (final pick in ranked.items) pick.item.videoId: pick};
+      final ordered = refreshedMusicRow([
+        for (final pick in ranked.items) pick.item,
+        if (familiar) ...admitted,
+      ], recentIds, ranked);
+      final playable = await _playability.filter(ordered,
+          toVideo: (song) => song.toVideo(),
+          preferEquivalentVersions: true,
+          isCurrent: current);
+      if (!current()) return;
+      final ready = _eligible(playable);
+      if (ready.isEmpty) return _refreshFailed();
+      setState(() {
+        if (familiar) {
+          _listenFirst =
+              ready.take(_maxQuickPicks).map((song) => song.videoId).toList();
+        } else {
+          _subscriptionChannels = channels;
+          _subscribedMusic = admitted;
+          _subscriptionsUpdatedAt = DateTime.now();
+          _picks = [
+            for (final pick in _picks)
+              if (localIds.contains(pick.item.videoId)) pick,
+            for (final song in ready) byId[song.videoId]!,
+          ];
+        }
+      });
+    } on Exception {
+      if (current()) _refreshFailed();
+    } finally {
+      if (mounted) setState(() => _refreshingPicks.remove(familiar));
+    }
   }
 
   Future<void> _open(
@@ -719,12 +983,24 @@ class _ProfileMusicShelvesState extends State<_ProfileMusicShelves>
 
   String _mixKey(_DailyMix mix) => (mix.seeds.toList()..sort()).join(',');
 
+  void _refreshMix(_DailyMix mix) {
+    if (!_current || !_active || _mixScope != _currentMixScope) return;
+    if (_mixRetryAfter?.isAfter(DateTime.now()) == true) {
+      return _refreshFailed();
+    }
+    setState(() => _requestedMixes.add(_mixKey(mix)));
+    unawaited(_prepareNextMix());
+  }
+
   Future<void> _proxyChanging() async {
     if (!mounted) return;
     setState(() {
       _generation++;
       _mixVisit++;
+      _subscriptionsUpdatedAt = null;
+      _lastRanking = null;
       _preparedMixes.clear();
+      _requestedMixes.clear();
       _mixScope = null;
     });
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -743,15 +1019,23 @@ class _ProfileMusicShelvesState extends State<_ProfileMusicShelves>
     final scope = _currentMixScope;
     if (scope != _mixScope) {
       _preparedMixes.clear();
+      _requestedMixes.clear();
+      _pendingMixChecks.clear();
       _mixScope = scope;
       _mixRetryAfter = null;
     }
     if (_mixRetryAfter?.isAfter(DateTime.now()) == true) return;
     final mix = _dailyMixes
-        .where((mix) => !_preparedMixes.containsKey(_mixKey(mix)))
-        .firstOrNull;
+            .where((mix) => _requestedMixes.contains(_mixKey(mix)))
+            .firstOrNull ??
+        _dailyMixes
+            .where((mix) =>
+                !_preparedMixes.containsKey(_mixKey(mix)) ||
+                _pendingMixChecks.contains(_mixKey(mix)))
+            .firstOrNull;
     if (mix == null) return;
     final key = _mixKey(mix);
+    final refresh = _requestedMixes.contains(key);
     final visit = _mixVisit;
     bool current() =>
         _current &&
@@ -760,31 +1044,76 @@ class _ProfileMusicShelvesState extends State<_ProfileMusicShelves>
         scope == _currentMixScope &&
         _dailyMixes.any((mix) => _mixKey(mix) == key);
 
+    Future<List<MusicTrack>> verifyMix(List<MusicTrack> candidates,
+        void Function(List<MusicTrack>) onProgress) async {
+      Future<List<MusicTrack>> check() => _playability.filter(candidates,
+          toVideo: (track) => track.toVideo(),
+          isCurrent: current,
+          preferEquivalentVersions: true,
+          onProgress: onProgress);
+      final playable = await check();
+      if (current() &&
+          playable.length < 14 &&
+          playable.length < candidates.length &&
+          !_playability.waitingForSelectedPlayback) {
+        return check();
+      }
+      return playable;
+    }
+
     // Prepare one group at a time, even if history changes during a request.
     // The selected instance verifies the recordings before they enter a mix.
     _preparingMix = true;
     try {
+      final previous = _preparedMixes[key];
+      if (_pendingMixChecks.remove(key) && previous != null && !refresh) {
+        // The mix lasts a day. Renew expired playback checks in place before
+        // requesting a new set of related songs.
+        final verified = await verifyMix(
+            _eligible(previous, applySnooze: false, requirePlayability: false),
+            (_) {
+          if (current()) setState(() {});
+        });
+        if (!current() ||
+            verified.length >= 4 ||
+            _playability.waitingForSelectedPlayback) {
+          return;
+        }
+        _preparedMixes.remove(key);
+      }
       final related = await musicCatalogService.getRelatedToSongs(
           [for (final id in mix.seeds) _mixCovers[id]!.toVideo()],
           includePlaybackWindow: true, isCurrent: current);
       if (!current()) return;
-      final ranked =
-          await _recommendations.rankMusic(related, surface: 'discover');
+      final recentIds = <String>{
+        if (refresh && previous != null)
+          for (final song in previous) song.videoId,
+      };
+      final ranked = await _recommendations.rankMusic(related,
+          surface: 'discover', recentIds: recentIds);
       if (!current()) return;
       if (!ranked.available) {
-        _preparedMixes[key] = null;
+        if (refresh) {
+          _refreshFailed();
+        } else {
+          _preparedMixes[key] = null;
+        }
         return;
       }
-      final used = _preparedMixes.values.nonNulls
-          .expand((tracks) => tracks)
-          .map((track) => track.videoId)
-          .toSet();
-      final candidates = _eligible(ranked.items.map((item) => item.item),
+      final used = {
+        for (final entry in _preparedMixes.entries)
+          if (entry.key != key)
+            for (final song in entry.value ?? const <MusicTrack>[])
+              song.videoId,
+      };
+      final admitted = _eligible(ranked.items.map((item) => item.item),
               applySnooze: false, requirePlayability: false)
           .where((track) => !used.contains(track.videoId))
           .toList();
+      final candidates =
+          refresh ? refreshedMusicRow(admitted, recentIds, ranked) : admitted;
       void showMix(List<MusicTrack> playable) {
-        if (!current()) return;
+        if (!current() || refresh) return;
         final tracks = _eligible(playable, applySnooze: false)
             .where((track) => !used.contains(track.videoId))
             .take(14)
@@ -792,31 +1121,22 @@ class _ProfileMusicShelvesState extends State<_ProfileMusicShelves>
         if (tracks.length >= 4) setState(() => _preparedMixes[key] = tracks);
       }
 
-      var playable = await _playability.filter(candidates,
-          toVideo: (track) => track.toVideo(),
-          isCurrent: current,
-          preferEquivalentVersions: true,
-          onProgress: showMix);
-      if (current() &&
-          playable.length < 14 &&
-          playable.length < candidates.length &&
-          !_playability.waitingForSelectedPlayback) {
-        playable = await _playability.filter(candidates,
-            toVideo: (track) => track.toVideo(),
-            isCurrent: current,
-            preferEquivalentVersions: true,
-            onProgress: showMix);
-      }
+      final playable = await verifyMix(candidates, showMix);
       if (!current()) return;
       final tracks = _eligible(playable, applySnooze: false)
           .where((track) => used.add(track.videoId))
           .take(14)
           .toList();
+      if (refresh && tracks.length < 4) return _refreshFailed();
       setState(
           () => _preparedMixes[key] = tracks.length >= 4 ? tracks : const []);
     } catch (error) {
       if (!current()) return;
-      _preparedMixes[key] = null;
+      if (refresh) {
+        _refreshFailed();
+      } else {
+        _preparedMixes[key] = null;
+      }
       // An instance-wide rejection applies to the remaining groups as well.
       if (error is InvidiousServiceError &&
           (error.isRateLimited ||
@@ -824,6 +1144,7 @@ class _ProfileMusicShelvesState extends State<_ProfileMusicShelves>
               (error.retryAfter ?? Duration.zero) > Duration.zero ||
               error.isAuthenticationFailure ||
               error.isGatewayAccessFailure)) {
+        _requestedMixes.clear();
         if (error.localRetryAfterFor(widget.session.server?.url)
             case final delay? when delay > Duration.zero) {
           _mixRetryAfter = DateTime.now().add(delay);
@@ -834,6 +1155,7 @@ class _ProfileMusicShelvesState extends State<_ProfileMusicShelves>
       }
     } finally {
       _preparingMix = false;
+      if (mounted && refresh) setState(() => _requestedMixes.remove(key));
       if (mounted) unawaited(_prepareNextMix());
     }
   }
@@ -845,6 +1167,7 @@ class _ProfileMusicShelvesState extends State<_ProfileMusicShelves>
       if (feedback == RecommendationFeedback.like) {
         await _recommendations.feedback(
             track.toVideo(), RecommendationDomain.music, feedback);
+        if (_active && _current) unawaited(_refresh());
       } else {
         final undo =
             await _recommendations.dismissMusicRecommendation(track, feedback);
@@ -897,6 +1220,19 @@ class _ProfileMusicShelvesState extends State<_ProfileMusicShelves>
     final showRecent = context.select((SettingsCubit? settings) =>
         settings?.state.musicLayout.showRecentActivity ?? true);
     final tracks = _tracks(showRecent);
+    Widget refreshPicks(List<MusicHomeSong> shown, {required bool familiar}) =>
+        IconButton(
+          key: ValueKey(familiar
+              ? 'music-listen-now-refresh'
+              : 'music-quick-picks-refresh'),
+          tooltip: locals.recommendationsRefreshShelf(
+              familiar ? locals.musicHomeListenNow : locals.musicQuickPicks),
+          icon: const Icon(Icons.refresh_rounded),
+          onPressed: _refreshingPicks.contains(familiar)
+              ? null
+              : () => _refreshPicks(shown,
+                  familiar: familiar, showRecent: showRecent),
+        );
     final seeds = _starterArtists.picks ?? const [];
     final collections = <({String id, String title, List<MusicTrack> tracks})>[
       if (seeds.isNotEmpty)
@@ -920,7 +1256,9 @@ class _ProfileMusicShelvesState extends State<_ProfileMusicShelves>
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         _songRows(tracks.listenNow, familiar: true),
-        Wrap(children: [
+        Wrap(crossAxisAlignment: WrapCrossAlignment.center, children: [
+          if (tracks.listenNow.length > 1)
+            refreshPicks(tracks.listenNow, familiar: true),
           if (tracks.listenNow.isNotEmpty)
             TextButton.icon(
               key: const ValueKey('music-random-pick'),
@@ -942,20 +1280,39 @@ class _ProfileMusicShelvesState extends State<_ProfileMusicShelves>
     final discover = Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
+        if (tracks.discover.isNotEmpty)
+          Row(children: [
+            Expanded(
+                child: Text(locals.musicQuickPicks,
+                    style: Theme.of(context).textTheme.titleMedium)),
+            refreshPicks(tracks.discover, familiar: false),
+          ]),
         _songRows(tracks.discover, familiar: false),
         if (_mixScope == _currentMixScope)
           Wrap(children: [
             for (final (index, mix) in _dailyMixes.indexed)
               if (_preparedMixes[_mixKey(mix)] case final prepared?
                   when _eligible(prepared).length >= 4)
-                TextButton.icon(
-                  key: ValueKey('music-daily-mix-$index'),
-                  onPressed: () => _openShelf(
-                      locals.musicDailyMixTitle(mix.label), prepared,
-                      collectionId: 'mix:${_mixKey(mix)}'),
-                  icon: const Icon(Icons.queue_music),
-                  label: Text(locals.musicDailyMixTitle(mix.label)),
-                ),
+                Row(mainAxisSize: MainAxisSize.min, children: [
+                  Flexible(
+                      child: TextButton.icon(
+                    key: ValueKey('music-daily-mix-$index'),
+                    onPressed: () => _openShelf(
+                        locals.musicDailyMixTitle(mix.label), prepared,
+                        collectionId: 'mix:${_mixKey(mix)}'),
+                    icon: const Icon(Icons.queue_music),
+                    label: Text(locals.musicDailyMixTitle(mix.label)),
+                  )),
+                  IconButton(
+                    key: ValueKey('music-daily-mix-refresh-$index'),
+                    tooltip: locals.recommendationsRefreshShelf(
+                        locals.musicDailyMixTitle(mix.label)),
+                    icon: const Icon(Icons.refresh_rounded),
+                    onPressed: _requestedMixes.contains(_mixKey(mix))
+                        ? null
+                        : () => _refreshMix(mix),
+                  ),
+                ]),
           ]),
       ],
     );
@@ -1270,6 +1627,11 @@ class _QuickPickRow extends StatelessWidget {
             index: slot,
             occurrence: musicCardOccurrence(origin, track.title),
             isCurrent: () => selected == null && isCurrent(),
-            child: row));
+            child: familiar
+                ? row
+                : MusicRecommendationImpression(
+                    track: track,
+                    isCurrent: () => selected == null && isCurrent(),
+                    child: row)));
   }
 }

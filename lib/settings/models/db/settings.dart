@@ -126,6 +126,7 @@ const deviceMusicArtworkQualitySettingName = 'device-music-artwork-quality';
 const deviceMusicArtworkCropSettingName = 'device-music-artwork-crop';
 const musicCommunityCoverSettingName = 'music-community-cover-art-enabled';
 const musicDiscoverCacheSettingName = 'music-discover-cache-v1';
+const videoForYouCacheSettingName = 'video-for-you-cache-v1';
 const musicPublicDiscoverCacheSettingName = 'music-public-discover-cache-v1';
 const musicDownloadFormatSettingName = 'music-download-output-format';
 const musicDownloadOrderSettingName = 'music-download-order';

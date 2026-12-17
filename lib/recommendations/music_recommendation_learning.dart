@@ -87,6 +87,11 @@ extension MusicRecommendationLearning on RecommendationService {
         snapshot.copyWith(
           state: durable,
           ignoredMusicSongs: songs,
+          musicImpressions: {
+            for (final entry in snapshot.musicImpressions.entries)
+              if (!_matchesIgnored(songs, MusicLearningRecording(entry.key)))
+                entry.key: entry.value,
+          },
           musicReplay: replay,
           revision: snapshot.revision + 1,
           pendingPlayback: snapshot.pendingPlayback

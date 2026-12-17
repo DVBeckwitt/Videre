@@ -15,6 +15,8 @@ class ForYouWarmHost extends StatefulWidget {
 class _ForYouWarmHostState extends State<ForYouWarmHost>
     with WidgetsBindingObserver {
   Object? _scope;
+  Object? _connection;
+  var _published = _PublishedForYou();
   int _epoch = 0;
   int _followRevision = recommendationSubscriptionRevision.value;
   _ForYouSeed? _seed;
@@ -95,8 +97,7 @@ class _ForYouWarmHostState extends State<ForYouWarmHost>
         recommendationSubscriptionRevision.value == follows &&
         !NetworkProxy.instance.isChanging &&
         NetworkProxy.instance.changes.value == proxy;
-    final scope = (
-      epoch,
+    final connection = (
       owner,
       profile,
       api,
@@ -106,8 +107,15 @@ class _ForYouWarmHostState extends State<ForYouWarmHost>
       account,
       follows,
       proxy,
-      admitted()
+      enabled() &&
+          !app.state.globalLoading &&
+          !app.state.sessionRecoveryRequired
     );
+    if (_connection != connection) {
+      _connection = connection;
+      _published = _PublishedForYou();
+    }
+    final scope = (epoch, connection, admitted());
     if (scope != _scope) {
       _scope = scope;
       _seed?.engine.changes.removeListener(_sourcesChanged);
@@ -115,6 +123,7 @@ class _ForYouWarmHostState extends State<ForYouWarmHost>
       if (admitted()) {
         final seed = _ForYouSeed(
             owner, server, () => _scope == scope && admitted(),
+            published: _published,
             forceInitialMembership: _followRevision != follows);
         _followRevision = follows;
         _seed = seed;
@@ -136,9 +145,27 @@ class _ForYouWarmScope extends InheritedWidget {
   bool updateShouldNotify(_ForYouWarmScope oldWidget) => seed != oldWidget.seed;
 }
 
+/// The visible route owns discovery. A new route can reuse its last published
+/// order, but must resolve local IDs and subscription membership again.
+class _PublishedForYou {
+  ({
+    int generation,
+    int feedback,
+    DateTime refreshed,
+    int nextQuery,
+    Map<String, int> pages,
+    String? lastSeed,
+    List<String> order,
+    List<Video> discovered,
+    Map<String, VideoDiscoverySubject> subjects,
+    Map<String, String> reasons,
+    Map<String, _PreparedTab?> topics,
+  })? page;
+}
+
 class _ForYouSeed {
   _ForYouSeed(this.owner, this.server, this.current,
-      {required this.forceInitialMembership})
+      {required this.forceInitialMembership, required this.published})
       : engine = RecommendationService.forProfile(owner, owner.profileId),
         admission = _ForYouAdmission(owner.forProfile(owner.profileId));
 
@@ -146,6 +173,10 @@ class _ForYouSeed {
   final Server? server;
   final bool Function() current;
   final RecommendationService engine;
+  final _PublishedForYou published;
+  // Preserve the subject cursors on a remount so a pull still asks for the
+  // next page. Each visible route supplies its own admission callback.
+  late final discovery = RecommendationCandidates(owner, isCurrent: current);
   final _ForYouAdmission admission;
   Future<RecommendationMembership>? _membership;
   bool Function()? _canReuse;
@@ -156,6 +187,7 @@ class _ForYouSeed {
   List<Map<String, Object?>> _inputs = const [];
   Map<String, String> _roster = const {};
   Future<RecommendationResult<Video>>? _rank;
+  DateTime? _rankedAt;
 
   Future<RecommendationMembership> membership({bool force = false}) {
     final existing = _membership;
@@ -238,13 +270,13 @@ class _ForYouSeed {
     final scope = (
       engine.generation(RecommendationDomain.video),
       engine.videoFeedbackRevision,
-      playbackHistoryRevision.value,
       communityFilters.revision
     );
     final inputs = [
       for (final video in candidates) RecommendationCandidate.video(video).data
     ];
     if (_rank != null &&
+        !recommendationsDue(_rankedAt, DateTime.now()) &&
         _rankScope == scope &&
         const DeepCollectionEquality().equals(inputs, _inputs) &&
         mapEquals(roster, _roster)) {
@@ -265,6 +297,7 @@ class _ForYouSeed {
     _inputs = inputs;
     _roster = roster;
     _rankScope = scope;
+    _rankedAt = DateTime.now();
     return _rank = engine.rankVideos(candidates, subscriptionChannels: roster);
   }
 }

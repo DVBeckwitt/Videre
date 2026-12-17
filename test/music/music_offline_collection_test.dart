@@ -7,8 +7,10 @@ import 'package:clipious/globals.dart';
 import 'package:clipious/home/models/db/home_layout.dart';
 import 'package:clipious/music/services/cached_music.dart';
 import 'package:clipious/music/services/music_offline_collection.dart';
+import 'package:clipious/music/views/components/music_library_actions.dart';
 import 'package:clipious/music/views/components/music_offline_filter.dart';
 import 'package:clipious/settings/models/db/server.dart';
+import 'package:clipious/settings/models/instance_activity_preferences.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
 import 'package:clipious/videos/models/adaptive_format.dart';
 import 'package:clipious/videos/models/format_stream.dart';
@@ -210,6 +212,42 @@ void main() {
       },
     ];
     expect(await readyQueue(entries), {_song.videoId, 'repeat'});
+  });
+
+  test('playlist repair protects downloads on the Music or origin account',
+      () async {
+    const selected =
+        Server(url: 'https://current.example', id: 'current', inUse: true);
+    final music = _server.copyWith(inUse: false);
+    await database.upsertServer(music);
+    await database.upsertServer(selected);
+    await database.upsertDownload(_download());
+    await InstanceActivityPreferences.save(
+        database,
+        InstanceActivity.music,
+        InstanceActivityPreference(
+            primaryChoice: InstanceActivityPreferences.choiceId(music)));
+    final app = _OfflineSession(session.copyWith(server: selected));
+    addTearDown(app.close);
+    final library = MusicLibrarySession(app);
+    expect((await database.getCurrentlySelectedServer()).accountId,
+        selected.accountId);
+    expect(
+        await library.hasOfflineSource(
+            _song.copyWith(isListed: true), () => true),
+        isTrue);
+    await InstanceActivityPreferences.save(
+        database, InstanceActivity.music, InstanceActivityPreference());
+    expect(
+        await library.hasOfflineSource(
+            _song.copyWith(isListed: true), () => true),
+        isFalse);
+    expect(
+        await library.hasOfflineSource(
+            WatchVideoSelection.bindProvisionalPlaylistMember(_song, music),
+            () => true),
+        isTrue);
+    expect(downloadProbes, 2);
   });
 
   test('pins a verified complete download and keeps duplicate occurrences',

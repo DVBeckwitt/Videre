@@ -31,6 +31,8 @@ Captured from Videre 1.22.46 on Android. *Spring* © Blender Foundation, [CC BY 
 2. Choose **Public instances** or enter your server address, then select **Test and add server**.
 3. Find videos, follow channels, and save to Watch Later.
 
+Switching tabs keeps eligible **For You** videos in place. Videre can also restore the order and public previews after an app restart for the same profile and connection. After six hours, returning to the feed can refresh one topic and replace about a quarter of the cards. Refresh a topic to get another selection just for that topic. Watching a video, changing filters or giving feedback can change what appears sooner.
+
 To shape your feed, open **For You → Recommendation interests**. Enter one keyword or phrase per line, such as “backyard astronomy.” Choose **Use my subscriptions** to preview topics from the channels you already follow. Edit or remove any suggestions, then choose **Save**. Saved suggestions stay in your list until you edit, clear, or reset them.
 
 Music has its own **Recommendation interests** under **Music → Discover → For you**. Try an artist or genre there. Each profile keeps its Video and Music interests separately. With learning enabled, saved interests influence local ranking and can be used as searches through your selected instance.

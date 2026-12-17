@@ -962,12 +962,10 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
       return MusicCatalogSongHit(_track(video, covers, server,
           knownPublic: true, verifiedRecordingPublisher: verifiedRecording));
     } on InvidiousServiceError catch (error) {
-      final removed = const {404, 410}.contains(error.statusCode) &&
-          error.errorCode == 'Video unavailable';
       final malformed = error.statusCode == 200;
       if (musicDiscoveryMustStop(error) ||
           error.responseWasHtml ||
-          !(removed || malformed)) {
+          !(error.isUnavailableMusicRecording || malformed)) {
         rethrow;
       }
       return null;
@@ -1705,16 +1703,6 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
           error.retryAfterIsInvalid ||
           (error.retryAfter ?? Duration.zero) > Duration.zero);
 
-  // Invidious reports this recording-specific error as JSON. An unavailable
-  // endpoint or gateway can also return 404, so the status alone is insufficient.
-  static bool _isUnavailableRecording(InvidiousServiceError error) =>
-      (error.statusCode == 404 || error.statusCode == 410) &&
-      error.errorCode == 'Video unavailable' &&
-      !error.responseWasHtml &&
-      !error.isGatewayAccessFailure &&
-      !error.retryAfterIsInvalid &&
-      error.retryAfter == null;
-
   static Future<Video> _discoveryVideo(Service api, Server server, String id,
       bool Function()? isCurrent, Future<void> Function() check,
       {void Function(bool)? onAuthorVerified}) async {
@@ -1842,8 +1830,8 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
         availability.recordFailure(id, error, check: observation);
         // A deleted result uses one lookup slot without making the batch
         // unhealthy. Connection failures still prevent supplemental requests.
-        failed =
-            error is! InvidiousServiceError || !_isUnavailableRecording(error);
+        failed = error is! InvidiousServiceError ||
+            !error.isUnavailableMusicRecording;
         connectionFailed = isMusicBrowseConnectionFailure(error);
         if (_discoveryCooldown(error) ||
             onInstanceFailure != null && musicDiscoveryMustStop(error) ||
@@ -2157,7 +2145,7 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
             ? MusicRecordingAvailability.missing
             : MusicRecordingAvailability.available;
       } on InvidiousServiceError catch (error) {
-        if (_isUnavailableRecording(error)) {
+        if (error.isUnavailableMusicRecording) {
           return MusicRecordingAvailability.missing;
         }
         rethrow;

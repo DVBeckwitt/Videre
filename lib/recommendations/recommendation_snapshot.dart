@@ -10,6 +10,7 @@ const recommendationMaximumCandidates = 100;
 const recommendationMaximumEvents = 2048;
 const recommendationMaximumPending = 4;
 const recommendationMaximumLocalExclusions = 2000;
+const recommendationMaximumMusicImpressions = 256;
 const musicSearchEvidenceField = 'musicSearches';
 
 String recommendationSettingName(RecommendationDomain domain) =>
@@ -32,6 +33,8 @@ class RecommendationSnapshot {
   final List<String> subscriptionInterests;
   final MusicLearningReplay? musicReplay;
   final List<IgnoredMusicSong> ignoredMusicSongs;
+  final MusicDiscoveryVariety musicDiscoveryVariety;
+  final Map<String, int> musicImpressions;
 
   const RecommendationSnapshot({
     this.enabled = true,
@@ -48,6 +51,8 @@ class RecommendationSnapshot {
     this.subscriptionInterests = const [],
     this.musicReplay,
     this.ignoredMusicSongs = const [],
+    this.musicDiscoveryVariety = MusicDiscoveryVariety.balanced,
+    this.musicImpressions = const {},
   });
 
   RecommendationSnapshot copyWith({
@@ -65,6 +70,8 @@ class RecommendationSnapshot {
     List<String>? subscriptionInterests,
     MusicLearningReplay? musicReplay,
     List<IgnoredMusicSong>? ignoredMusicSongs,
+    MusicDiscoveryVariety? musicDiscoveryVariety,
+    Map<String, int>? musicImpressions,
   }) =>
       RecommendationSnapshot(
         enabled: enabled ?? this.enabled,
@@ -83,6 +90,9 @@ class RecommendationSnapshot {
             subscriptionInterests ?? this.subscriptionInterests,
         musicReplay: musicReplay ?? this.musicReplay,
         ignoredMusicSongs: ignoredMusicSongs ?? this.ignoredMusicSongs,
+        musicDiscoveryVariety:
+            musicDiscoveryVariety ?? this.musicDiscoveryVariety,
+        musicImpressions: musicImpressions ?? this.musicImpressions,
       );
 
   Map<String, Object?> toJson() => {
@@ -98,6 +108,9 @@ class RecommendationSnapshot {
         if (subscriptionInterests.isNotEmpty)
           'subscriptionInterests': subscriptionInterests,
         if (musicReplay != null) 'musicReplay': musicReplay!.toJson(),
+        if (musicDiscoveryVariety != MusicDiscoveryVariety.balanced)
+          'musicDiscoveryVariety': musicDiscoveryVariety.name,
+        if (musicImpressions.isNotEmpty) 'musicImpressions': musicImpressions,
         if (ignoredMusicSongs.isNotEmpty)
           'ignoredMusicSongs':
               ignoredMusicSongs.map((song) => song.toJson()).toList(),
@@ -139,6 +152,8 @@ class RecommendationSnapshot {
                 'subscriptionInterests',
                 'musicReplay',
                 'ignoredMusicSongs',
+                'musicDiscoveryVariety',
+                'musicImpressions',
               }.contains(key)) ||
           data['version'] != 1 ||
           data['enabled'] is! bool ||
@@ -152,9 +167,27 @@ class RecommendationSnapshot {
       final state = data['state'] as Map<String, dynamic>;
       final musicReplay = MusicLearningReplay.tryParse(data['musicReplay']);
       final rawIgnored = data['ignoredMusicSongs'] ?? const [];
+      final variety = data.containsKey('musicDiscoveryVariety')
+          ? MusicDiscoveryVariety.values
+              .where((v) => v.name == data['musicDiscoveryVariety'])
+              .firstOrNull
+          : MusicDiscoveryVariety.balanced;
+      final impressions = data.containsKey('musicImpressions')
+          ? data['musicImpressions']
+          : const <String, int>{};
       if ((domain == RecommendationDomain.video &&
               (data.containsKey('musicReplay') ||
+                  data.containsKey('musicDiscoveryVariety') ||
+                  data.containsKey('musicImpressions') ||
                   data.containsKey('ignoredMusicSongs'))) ||
+          variety == null ||
+          impressions is! Map ||
+          impressions.length > recommendationMaximumMusicImpressions ||
+          impressions.entries.any((row) =>
+              row.key is! String ||
+              !_recordingId.hasMatch(row.key as String) ||
+              row.value is! int ||
+              !_timestamp(row.value)) ||
           (data.containsKey('musicReplay') && musicReplay == null) ||
           rawIgnored is! List ||
           rawIgnored.length > maximumIgnoredSongs) {
@@ -261,6 +294,8 @@ class RecommendationSnapshot {
         subscriptionInterests: subscriptionInterests,
         musicReplay: musicReplay,
         ignoredMusicSongs: ignoredMusicSongs,
+        musicDiscoveryVariety: variety,
+        musicImpressions: Map<String, int>.from(impressions),
       );
     } on FormatException {
       return null;

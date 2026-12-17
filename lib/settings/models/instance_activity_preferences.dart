@@ -23,6 +23,12 @@ final class InstanceActivityPreference {
 
 abstract final class InstanceActivityPreferences {
   static const bestSaved = PlaybackInstanceFallback.bestSaved;
+  // This reserved prefix cannot be a raw account ID. The suffix is not an
+  // encoded account, so older versions cannot mistake it for a named grant.
+  static const rankedSaved = '@profile:ranked-saved';
+
+  static bool isAutomatic(String id) => id == bestSaved || id == rankedSaved;
+
   static const _version = 1;
   static const _unavailable = '';
 
@@ -43,7 +49,11 @@ abstract final class InstanceActivityPreferences {
       final legacy = activity == InstanceActivity.downloads
           ? null
           : PlaybackInstanceFallback.preference(owner);
-      return InstanceActivityPreference(backups: [if (legacy != null) legacy]);
+      // Only an explicit per-activity save can authorize multiple automatic
+      // destinations. An invalid legacy choice cannot opt a profile in.
+      return InstanceActivityPreference(backups: [
+        if (legacy != null) legacy == rankedSaved ? _unavailable : legacy,
+      ]);
     }
 
     try {
@@ -129,7 +139,7 @@ abstract final class InstanceActivityPreferences {
   }
 
   /// Resolve eligible backups in order with one attempt per origin. The local
-  /// account list is only used to rank a standalone Best saved choice.
+  /// account list is only used for standalone automatic choices.
   static List<Server> resolveBackups(
     IDbClient owner,
     InstanceActivity activity,
@@ -144,7 +154,7 @@ abstract final class InstanceActivityPreferences {
             .backups;
     if (_isRanked(order)) {
       if (activity == InstanceActivity.downloads) return const [];
-      final ranked = PlaybackInstanceFallback.rankedTarget(
+      final ranked = PlaybackInstanceFallback.rankedTargets(
           owner,
           primary,
           [
@@ -154,7 +164,7 @@ abstract final class InstanceActivityPreferences {
                   live,
           ],
           recentlyFailed: recentlyFailed);
-      return [if (ranked != null) ranked];
+      return order.single == bestSaved ? ranked.take(1).toList() : ranked;
     }
 
     final origins = <String>{};
@@ -225,7 +235,7 @@ abstract final class InstanceActivityPreferences {
               PlaybackInstanceFallback.eligibleBackup(primary, account))) {
         throw StateError('Best saved instance is unavailable.');
       }
-      backups.add(bestSaved);
+      backups.add(value.backups.single);
     } else {
       final origins = <String>{};
       for (final id in value.backups) {
@@ -259,7 +269,7 @@ abstract final class InstanceActivityPreferences {
   }
 
   static bool _isRanked(List<String> order) =>
-      order.length == 1 && order.single == bestSaved;
+      order.length == 1 && isAutomatic(order.single);
 
   static String? _origin(Server account) =>
       PlaybackInstanceFallback.eligibleOrigin(account);

@@ -3429,6 +3429,86 @@ void main() {
           api.getMusicVideo('firstsong01'), throwsA(isA<FormatException>()));
     });
 
+    for (final musicFirst in [true, false]) {
+      test(
+          'a shared unavailable response only retries for Watch '
+          '(Music first: $musicFirst)', () async {
+        const id = 'topicSong01';
+        final attached = Completer<void>();
+        final retry = Completer<void>();
+        var readers = 0;
+        var calls = 0;
+        var watchRetries = 0;
+        void onRequest(BackendPlayback request) {
+          if (++readers == 2) attached.complete();
+        }
+
+        final client = MockClient((request) async {
+          final first = ++calls == 1;
+          await attached.future;
+          const headers = {'content-type': 'application/json'};
+          if (first) {
+            return http.Response('{"error":"This video is unavailable"}', 500,
+                request: request, headers: headers);
+          }
+          await retry.future;
+          return http.Response('{"videoId":"$id"}', 200,
+              request: request, headers: headers);
+        });
+        addTearDown(client.close);
+        final api = Service(httpClient: client, wait: (_) async {});
+        Future<void> music() => expectLater(
+            api.getMusicVideo(id,
+                onBackendRequest: onRequest,
+                loadObserver: VideoLoadObserver(
+                    isCurrent: () => true,
+                    onRetry: () => fail('Music retried the missing upload'))),
+            throwsA(isA<InvidiousServiceError>()
+                .having(isUnavailableMusicVideo, 'unavailable', true)));
+        Future<Video> watch() => api.getVideo(id,
+            onBackendRequest: onRequest,
+            loadObserver: VideoLoadObserver(
+                isCurrent: () => true, onRetry: () => watchRetries++));
+
+        final first = musicFirst ? music() : null;
+        final video = watch();
+        try {
+          await (first ?? music()).timeout(const Duration(seconds: 3));
+        } finally {
+          retry.complete();
+        }
+        expect((await video).videoId, id);
+        expect((calls, watchRetries), (2, 1));
+      });
+    }
+
+    test('unscoped Music skips a same-route retry only for a missing upload',
+        () async {
+      const id = 'topicSong01';
+      var body = '{"error":"This video is unavailable"}';
+      var calls = 0;
+      var retries = 0;
+      final client = MockClient((request) async {
+        calls++;
+        return http.Response(body, 500,
+            headers: {'content-type': 'application/json'}, request: request);
+      });
+      addTearDown(client.close);
+      final api = Service(httpClient: client, wait: (_) async {});
+      final observer =
+          VideoLoadObserver(isCurrent: () => true, onRetry: () => retries++);
+      final failure = throwsA(isA<InvidiousServiceError>()
+          .having((error) => error.statusCode, 'HTTP status', 500));
+
+      await expectLater(api.getMusicVideo(id, loadObserver: observer), failure);
+      expect((calls, retries), (1, 0));
+      await expectLater(api.getVideo(id, loadObserver: observer), failure);
+      expect((calls, retries), (3, 1));
+      body = '{"error":"Temporarily unavailable"}';
+      await expectLater(api.getMusicVideo(id, loadObserver: observer), failure);
+      expect((calls, retries), (5, 2));
+    });
+
     for (final (body, type, status, availableBackup, unavailable) in [
       ('', 'text/plain', 404, true, false),
       ('<html>Not found</html>', 'text/html', 404, true, false),

@@ -106,6 +106,24 @@ void main() {
     }
   });
 
+  test('Music backups retain discovery variety without local impression IDs',
+      () async {
+    final database = await SembastSqfDb.createInMemory();
+    addTearDown(database.close);
+    await database.saveSetting(
+        _setting(RecommendationDomain.music, _musicState(), extraEnvelope: {
+      'musicDiscoveryVariety': 'newArtists',
+      'musicImpressions': {'aaaaaaaaaaa': 1800000000000}
+    }));
+    final backup = await database.exportBackup();
+    final portable = backup.sections['settings']!.single as Map;
+    final snapshot =
+        RecommendationSnapshot.tryParse(portable['value'] as String)!;
+    expect(snapshot.musicDiscoveryVariety, MusicDiscoveryVariety.newArtists);
+    expect(snapshot.musicImpressions, isEmpty);
+    expect(snapshot.state['totalPlays'], 1);
+  });
+
   test('co-watch and category indexes stay device local when backing up',
       () async {
     final database = await SembastSqfDb.createInMemory();

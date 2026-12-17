@@ -962,6 +962,11 @@ class _PlayerControlsState extends State<PlayerControls> {
                                             ? (_) =>
                                                 cubit.stopVolumeAdjustments()
                                             : null,
+                                        onVerticalDragCancel:
+                                            playerState.fullScreenState ==
+                                                    FullScreenState.fullScreen
+                                                ? cubit.stopVolumeAdjustments
+                                                : null,
                                         onTap: flowGestures
                                             ? null
                                             : playerState.justDoubleTappedSkip

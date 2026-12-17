@@ -110,6 +110,7 @@ void main() {
     await _tap(tester, 'Add backup');
     expect(find.text('Another B · https://b.example'), findsNothing);
     expect(find.text('Best saved instance'), findsNothing);
+    expect(find.text('Try multiple saved instances'), findsNothing);
     await _tap(tester, 'A · https://a.example');
     await _tap(tester, 'Add backup');
     expect(find.text('Another A · https://a.example'), findsNothing);
@@ -220,6 +221,33 @@ void main() {
     await tester.binding.handlePopRoute();
     await _settle(tester);
     expect(find.text('Open settings'), findsOneWidget);
+  });
+
+  testWidgets('multiple ranked backups are opt-in and replaceable per activity',
+      (tester) async {
+    const label = 'Try multiple saved instances';
+    const activity = InstanceActivity.music;
+    await _open(tester, activity: activity);
+    await _tap(tester, 'Add backup');
+    expect(find.text('Best saved instance'), findsOneWidget);
+    await _tap(tester, label);
+    expect(find.textContaining('receives the recording ID'), findsOneWidget);
+    expect(
+        InstanceActivityPreferences.preference(db, activity).backups, isEmpty);
+    await _tap(tester, 'Save');
+    expect(InstanceActivityPreferences.preference(db, activity).backups,
+        [InstanceActivityPreferences.rankedSaved]);
+    expect(
+        InstanceActivityPreferences.preference(db, InstanceActivity.video)
+            .backups,
+        isEmpty);
+    await _tap(tester, 'Open settings');
+    await _tap(tester, label);
+    await _tap(tester, 'Replace backup');
+    await _tap(tester, 'B · https://b.example');
+    await _tap(tester, 'Save');
+    expect(InstanceActivityPreferences.preference(db, activity).backups,
+        [InstanceActivityPreferences.choiceId(_second)]);
   });
 
   testWidgets('a revoked shared backup stays visible and can be replaced',

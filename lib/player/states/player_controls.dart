@@ -351,9 +351,10 @@ class PlayerControlsCubit extends Cubit<PlayerControlsState>
     if (movedBy.abs() > 0.05 || state.showVolumeSlider) {
       double volume = min(1, max(0, state.screenControlStartValue + movedBy));
 
-      await FlutterVolumeController.setVolume(volume);
       if (isClosed) return;
+      // A delayed platform reply must not show the slider after the drag ends.
       emit(state.copyWith(systemVolume: volume, showVolumeSlider: true));
+      await FlutterVolumeController.setVolume(volume);
     }
   }
 

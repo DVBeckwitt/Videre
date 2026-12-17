@@ -5446,10 +5446,13 @@ void main() {
     expect(api.pages, [1, 2]);
     expect(find.text(opening.title!), findsOneWidget);
     expect(find.text(reprise.title!), findsNothing);
+    final repair = find.byKey(const ValueKey('music-saved-playlist-repair'));
+    expect(repair, findsNothing);
 
     pending.complete(playlist.copyWith(videos: [middle, reprise]));
     await tester.pumpAndSettle();
     expect(find.text(reprise.title!), findsOneWidget);
+    expect(repair, findsOneWidget);
     await tester.pageBack();
     await tester.pumpAndSettle();
     await openSaved();

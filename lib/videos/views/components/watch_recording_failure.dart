@@ -97,8 +97,8 @@ class _WatchRecordingFailureViewState extends State<WatchRecordingFailureView> {
     final showConnectionHelp = cause == null ||
         !(isUnexplainedRecordingNotFound(cause) ||
             isPrivateRecordingPlaceholder(cause) ||
-            isUnavailableMusicVideo(cause) ||
-            (cause is InvidiousServiceError && cause.isRateLimited));
+            (cause is InvidiousServiceError &&
+                (cause.isUnavailableRecording || cause.isRateLimited)));
     final connectionHelp = showConnectionHelp
         ? TextButton.icon(
             onPressed: () => AddServerScreen.showConnectionHelp(context,

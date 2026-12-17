@@ -60,6 +60,37 @@ void main() {
     expect(find.text('Learning paused'), findsOneWidget);
   });
 
+  testWidgets('Music discovery variety is opt-in and persists across dialogs',
+      (tester) async {
+    await show(tester);
+    final entry = find.byKey(const ValueKey('recommendation-music-variety'));
+    Future<void> openVariety() async {
+      await tester.ensureVisible(entry);
+      await tester.tap(entry);
+      await tester.pumpAndSettle();
+    }
+
+    await openVariety();
+    expect(find.text('Familiar artists'), findsOneWidget);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(find.text('Balanced mix'), findsOneWidget);
+    await openVariety();
+    await tester.tap(find.text('New artists'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Close'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Open taste'));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(entry);
+    expect(find.descendant(of: entry, matching: find.text('New artists')),
+        findsOneWidget);
+    expect(
+        database
+            .getSettings(recommendationSettingName(RecommendationDomain.video)),
+        isNull);
+  });
+
   Future<void> openInterests(WidgetTester tester, String domain) async {
     final entry = find.byKey(ValueKey('recommendation-interests-$domain'));
     await tester.ensureVisible(entry);

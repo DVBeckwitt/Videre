@@ -17,6 +17,7 @@ import '../../states/add_server.dart';
 import '../components/instance_playback_recovery.dart';
 import '../components/saved_account_setting.dart' show savedAccountLabel;
 import '../components/saved_instance_navigation.dart';
+import '../components/test_all_backups.dart';
 import '../components/unsaved_settings_guard.dart';
 
 final _remoteSelect = <ShortcutActivator, Intent>{
@@ -168,7 +169,7 @@ class _InstancesPageState extends State<_InstancesPage> {
       Server? first, List<String> choices) {
     final found = <Server>[];
     return choices.map((id) {
-      if (id == InstanceActivityPreferences.bestSaved) {
+      if (InstanceActivityPreferences.isAutomatic(id)) {
         return choices.length == 1 && _canRank(activity, accounts, first);
       }
       final candidate = _resolveBackup(activity, first, id);
@@ -262,7 +263,7 @@ class _InstancesPageState extends State<_InstancesPage> {
       if (!_current) return;
       final retained = [
         for (final (index, id) in _backups.indexed)
-          if (index != replace && id != InstanceActivityPreferences.bestSaved)
+          if (index != replace && !InstanceActivityPreferences.isAutomatic(id))
             id,
       ];
       final used = retained
@@ -274,11 +275,16 @@ class _InstancesPageState extends State<_InstancesPage> {
       final options = <_Option<String>>[
         if (!replacingBest &&
             retained.isEmpty &&
-            _canRank(activity, accounts, first))
+            _canRank(activity, accounts, first)) ...[
           (
             value: InstanceActivityPreferences.bestSaved,
             label: _locals.playbackBackupInstanceBest
           ),
+          (
+            value: InstanceActivityPreferences.rankedSaved,
+            label: _locals.instancesRankedBackups
+          ),
+        ],
         for (final account in available)
           if (!used.any((other) =>
               InstanceActivityPreferences.sameOrigin(other, account)))
@@ -492,6 +498,9 @@ class _InstancesPageState extends State<_InstancesPage> {
     if (id == InstanceActivityPreferences.bestSaved) {
       return _locals.playbackBackupInstanceBest;
     }
+    if (id == InstanceActivityPreferences.rankedSaved) {
+      return _locals.instancesRankedBackups;
+    }
     final server = InstanceActivityPreferences.resolveChoice(
       _owner,
       id,
@@ -526,7 +535,10 @@ class _InstancesPageState extends State<_InstancesPage> {
           : savedAccountLabel(first, _locals),
       backups.isEmpty
           ? _locals.instancesNoBackups
-          : _locals.instancesBackupSummary(backups.length, backups.join(', ')),
+          : pref.backups.singleOrNull == InstanceActivityPreferences.rankedSaved
+              ? backups.single
+              : _locals.instancesBackupSummary(
+                  backups.length, backups.join(', ')),
     );
   }
 
@@ -578,6 +590,8 @@ class _InstancesPageState extends State<_InstancesPage> {
 
   Widget _editor(_Accounts accounts, InstanceActivity activity) {
     final first = _editorPrimary(accounts, activity);
+    final ranked =
+        _backups.singleOrNull == InstanceActivityPreferences.rankedSaved;
     final available = _availableBackups(activity, accounts, first, _backups);
     final valid =
         (_primary == null || first != null) && available.every((item) => item);
@@ -628,11 +642,16 @@ class _InstancesPageState extends State<_InstancesPage> {
                 _move(from, to > from ? to - 1 : to, accounts),
             footer: Column(
               children: [
-                ListTile(
-                  leading: const Icon(Icons.add),
-                  title: Text(_locals.instancesAddBackup),
-                  onTap: _saving ? null : () => _chooseBackup(accounts),
-                ),
+                if (!ranked)
+                  ListTile(
+                    leading: const Icon(Icons.add),
+                    title: Text(_locals.instancesAddBackup),
+                    onTap: _saving ? null : () => _chooseBackup(accounts),
+                  ),
+                if (activity != InstanceActivity.downloads &&
+                    _backups.isNotEmpty)
+                  TestAllBackups(
+                      activity: activity, enabled: !_saving && !_changed),
                 if (accounts.owned.length <= 1)
                   ListTile(
                     leading: const Icon(Icons.dns_outlined),
@@ -688,9 +707,11 @@ class _InstancesPageState extends State<_InstancesPage> {
           (id, _backups.take(index).where((item) => item == id).length)),
       title: Text(available ? name : _locals.instancesUnavailable),
       subtitle: Text(
-        available || name == _locals.instancesUnavailable
-            ? position
-            : '$name · $position',
+        id == InstanceActivityPreferences.rankedSaved && available
+            ? _locals.instancesRankedBackupsHelp
+            : available || name == _locals.instancesUnavailable
+                ? position
+                : '$name · $position',
       ),
       trailing: Row(
         mainAxisSize: MainAxisSize.min,

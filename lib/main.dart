@@ -35,6 +35,7 @@ import 'package:clipious/music/views/components/music_library_actions.dart';
 import 'package:clipious/notifications/notifications.dart';
 import 'package:clipious/player/models/media_event.dart';
 import 'package:clipious/player/states/player.dart';
+import 'package:clipious/player/views/components/music_skip_notice.dart';
 import 'package:clipious/podcasts/services/podcast_downloads.dart';
 import 'package:clipious/podcasts/services/podcast_background_refresh.dart';
 import 'package:clipious/router.dart';
@@ -433,6 +434,8 @@ class _MyAppState extends State<MyApp> {
                                 child: KeyedSubtree(
                                     key: ValueKey(state.routeRevision),
                                     child: HomeFeedWarmHost(child: child!))))),
+                    if (!state.globalLoading && !state.sessionRecoveryRequired)
+                      const MusicSkipNotice(),
                     if (state.sessionRecoveryRequired)
                       Positioned.fill(
                         child: Material(

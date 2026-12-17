@@ -155,9 +155,16 @@ abstract final class PlaybackInstanceFallback {
 
   /// Rank one eligible account using the active profile's local history.
   static Server? rankedTarget(
+          IDbClient owner, Server selected, Iterable<Server> accounts,
+          {bool Function(Server)? recentlyFailed}) =>
+      rankedTargets(owner, selected, accounts, recentlyFailed: recentlyFailed)
+          .firstOrNull;
+
+  /// Keep the highest-ranked eligible account for each distinct origin.
+  static List<Server> rankedTargets(
       IDbClient owner, Server selected, Iterable<Server> accounts,
       {bool Function(Server)? recentlyFailed}) {
-    if (selected.profileId != owner.profileId) return null;
+    if (selected.profileId != owner.profileId) return const [];
     final ranked = [
       for (final account in accounts)
         if (account.profileId == owner.profileId &&
@@ -173,7 +180,11 @@ abstract final class PlaybackInstanceFallback {
             ? comparison
             : left.account.accountId.compareTo(right.account.accountId);
       });
-    return ranked.firstOrNull?.account;
+    final origins = <String>{};
+    return [
+      for (final entry in ranked)
+        if (origins.add(eligibleOrigin(entry.account)!)) entry.account,
+    ];
   }
 
   /// Revalidate the route that was actually chosen, even if scores have moved.

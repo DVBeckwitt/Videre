@@ -17,6 +17,7 @@ import 'package:clipious/recommendations/recommendation_service.dart';
 import 'package:clipious/search/models/db/search_history_item.dart';
 import 'package:clipious/service.dart';
 import 'package:clipious/settings/models/db/server.dart';
+import 'package:clipious/settings/models/db/settings.dart';
 import 'package:clipious/settings/models/db/video_filter.dart';
 import 'package:clipious/settings/models/errors/invidious_service_error.dart';
 import 'package:clipious/settings/states/settings.dart';
@@ -30,6 +31,7 @@ import 'package:clipious/videos/models/video.dart';
 import 'package:clipious/videos/models/video_chapter.dart';
 import 'package:clipious/videos/services/watch_history.dart';
 import 'package:clipious/videos/states/video_in_list.dart';
+import 'package:clipious/videos/views/components/community_browse.dart';
 import 'package:clipious/videos/views/components/video_in_list.dart';
 import 'package:clipious/videos/views/tv/components/video_item.dart';
 import 'package:flutter/material.dart';
@@ -54,6 +56,8 @@ class _FeedService extends Service {
   FutureOr<DeArrow?> Function(String)? branding;
   final brandedIds = <String>[];
   List<Subscription> follows = [];
+  bool retainFollows = true;
+  int followReads = 0;
   Future<List<Subscription>>? pendingFollows;
 
   @override
@@ -74,7 +78,9 @@ class _FeedService extends Service {
     required Future<void> Function() beforeRequest,
   }) async {
     await beforeRequest();
+    followReads++;
     final rows = await pendingFollows ?? follows;
+    onCachePolicy?.call(() => retainFollows, null);
     return (follows: rows, rawCount: rows.length);
   }
 
@@ -812,6 +818,58 @@ void main() {
     expect(calls, hasLength(ranked));
     expect(find.text('Local video'), findsNothing);
     expect(find.text('Configured feed'), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('refreshing a topic changes only that topic and favors new cards',
+      (tester) async {
+    await tester.runAsync(connect);
+    await tester.runAsync(() => remember('local000001', 'Main feed', 0));
+    interestChips = [
+      for (final id in ['science', 'nature', 'empty'])
+        {
+          'id': id,
+          'label': id,
+          'queries': ['$id query']
+        },
+    ];
+    var reload = false;
+    api.discoveryResults = (query) => switch (query) {
+          'science query' => [
+              if (reload) const Video(videoId: 'science0002', title: 'New'),
+              const Video(videoId: 'science0001', title: 'Existing')
+            ],
+          'nature query' => const [
+              Video(videoId: 'nature00001', title: 'Nature card')
+            ],
+          _ => const <Video>[],
+        };
+    await show(tester);
+    Future<void> select(String key) async {
+      final chip = find.byKey(ValueKey(key));
+      await tester.ensureVisible(chip);
+      await tester.tap(chip);
+      await tester.pumpAndSettle();
+    }
+
+    await select('flow-interest-science');
+    expect(find.text('Existing'), findsOneWidget);
+    expect(api.requests, 3);
+    reload = true;
+    await tester.tap(find.byKey(const ValueKey('video-home-refresh-shelf')));
+    await tester.pumpAndSettle();
+    expect(api.queries.last, 'science query');
+    final cards = tester
+        .widget<CommunityBrowse<Video>>(find.byType(CommunityBrowse<Video>))
+        .items;
+    expect(cards.map((video) => video.title), ['New', 'Existing']);
+    await select('flow-interest-nature');
+    expect(find.text('Nature card'), findsOneWidget);
+    await select('video-home-for-you');
+    expect(find.text('Main feed'), findsOneWidget);
+    await select('flow-interest-science');
+    expect(find.text('New'), findsOneWidget);
+    expect(api.requests, 4);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
@@ -1830,6 +1888,56 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  testWidgets(
+      'restored cards keep their order, regain explanations and count after dwell',
+      (tester) async {
+    _OfflinePlatform(online: true);
+    await tester.runAsync(connect);
+    final lifecycle = tester.binding.lifecycleState;
+    addTearDown(() => tester.binding.handleAppLifecycleStateChanged(
+        lifecycle ?? AppLifecycleState.detached));
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    discoveryQueries = ['example'];
+    api.discoveryResults = (_) => [
+          for (var i = 10; i < 25; i++)
+            Video(videoId: 'example00$i', title: 'Result $i', isListed: true),
+        ];
+    await show(tester);
+    List<String> visibleIds() => tester
+        .widget<CommunityBrowse<Video>>(find.byType(CommunityBrowse<Video>))
+        .items
+        .map((v) => v.videoId)
+        .toList();
+    final original = visibleIds();
+    await tester.pumpWidget(const SizedBox.shrink());
+    RecommendationService.forgetProfile(db, db.profileId);
+    calls.clear();
+    await show(tester);
+    expect(visibleIds(), original);
+    final first = original.first;
+    final ranked = (calls.last.arguments as Map)['candidates'] as List;
+    expect((calls.last.arguments as Map)['homePrefixIds'], isNull);
+    expect(ranked.whereType<Map>().map((item) => item['id']), original);
+    expect(api.pages, [1]);
+    VisibilityDetectorController.instance.notifyNow();
+    await tester.pump(const Duration(milliseconds: 1100));
+    final sightings = calls
+        .expand((call) =>
+            ((call.arguments as Map)['events'] as List).whereType<Map>())
+        .where((event) => event['type'] == 'impression')
+        .map((event) => (event['candidate'] as Map)['id']);
+    expect(sightings, contains(first));
+    expect(sightings.length, lessThan(15));
+    final card = find.byKey(ValueKey('flow-video-$first'));
+    await tester
+        .tap(find.descendant(of: card, matching: find.byIcon(Icons.more_vert)));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Why this?'));
+    await tester.pumpAndSettle();
+    expect(find.text('Matches your local video interests.'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('only cards with active viewport dwell count as impressions',
       (tester) async {
     await tester.runAsync(() async {
@@ -2295,6 +2403,257 @@ void main() {
         ['found000001', 'local000001']);
     expect(find.descendant(of: newCard, matching: find.text('Why this?')),
         findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets(
+      'For You restores public previews on cold start and resumes paging',
+      (tester) async {
+    _OfflinePlatform(online: true);
+    await tester.runAsync(connect);
+    final lifecycle = tester.binding.lifecycleState;
+    addTearDown(() => tester.binding.handleAppLifecycleStateChanged(
+        lifecycle ?? AppLifecycleState.detached));
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    var now = DateTime.utc(2026);
+    discoveryQueries = ['private query'];
+    const channelId = 'UCaaaaaaaaaaaaaaaaaaaaaa';
+    api.discoveryResults = (_) => [
+          for (var i = 0; i < 8; i++)
+            Video(
+                videoId: 'found000${api.requests}0$i',
+                title: 'Result $i',
+                authorId: i == 0 ? channelId : null,
+                isListed: i != 1),
+        ];
+    Future<void> visit() => show(tester,
+        content: ForYouWarmHost(child: FlowVideoHome(clock: () => now)));
+    Future<void> close() async {
+      await tester.pumpWidget(const SizedBox.shrink());
+      RecommendationService.forgetProfile(db, db.profileId);
+    }
+
+    List<String> ids() => tester
+        .widget<CommunityBrowse<Video>>(find.byType(CommunityBrowse<Video>))
+        .items
+        .map((video) => video.videoId)
+        .toList();
+    await visit();
+    final original = ids();
+    expect(original, hasLength(8));
+    expect(api.pages, [1]);
+    final stored = db.getSettings(videoForYouCacheSettingName)?.value;
+    expect(stored, isNotNull);
+    expect(stored, isNot(contains('private query')));
+    expect(stored, isNot(contains('found000101')));
+    await close();
+    await tester.runAsync(() async {
+      await db.addOfflineSubscription(const OfflineSubscription(
+          channelId: channelId, channelName: 'After startup'));
+      await db.saveFilter(VideoFilter(value: 'Result 2'));
+      await db.saveProgress(Progress(1, 'found000103'));
+    });
+    now = now.add(const Duration(hours: 5));
+    await visit();
+    final fresh = ids();
+    expect(fresh, original.where((id) => int.parse(id[10]) >= 4));
+    expect(api.pages, [1]);
+    await close();
+    now = now.add(const Duration(hours: 1));
+    await visit();
+    expect(api.pages, [1, 2]);
+    expect(ids().where(fresh.contains), hasLength(3));
+    await close();
+    await visit();
+    expect(api.pages, [1, 2]);
+    await tester.tap(find.byKey(const ValueKey('video-home-refresh-shelf')));
+    await tester.pumpAndSettle();
+    expect(api.pages, [1, 2, 3]);
+    expect(ids().where(original.contains), isEmpty);
+    await close();
+  });
+
+  testWidgets(
+      'For You keeps the published page on remount and rotates only '
+      'part of it on a later visit', (tester) async {
+    _OfflinePlatform(online: true);
+    await tester.runAsync(connect);
+    final lifecycle = tester.binding.lifecycleState;
+    addTearDown(() => tester.binding.handleAppLifecycleStateChanged(
+        lifecycle ?? AppLifecycleState.detached));
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    var now = DateTime.utc(2026);
+    discoveryQueries = ['space', 'science'];
+    api.discoveryResults = (_) => [
+          for (var i = 0; i < 4; i++)
+            Video(videoId: 'found000${api.requests}0$i', title: 'Result $i'),
+        ];
+    Future<void> visit(int mount, {bool active = true}) => show(tester,
+        content: ForYouWarmHost(
+            child: FlowVideoHome(
+                key: ValueKey(mount), active: active, clock: () => now)));
+    List<String> ids() => tester
+        .widget<CommunityBrowse<Video>>(find.byType(CommunityBrowse<Video>))
+        .items
+        .map((video) => video.videoId)
+        .toList();
+    await visit(1);
+    final original = ids();
+    expect(original, hasLength(8));
+    expect(api.queries, ['space', 'science']);
+    now = now.add(const Duration(hours: 5));
+    await visit(2);
+    expect(ids(), original);
+    expect(api.requests, 2);
+    await visit(2, active: false);
+    now = now.add(const Duration(hours: 1));
+    await tester.pump();
+    expect(api.requests, 2);
+    await visit(2);
+    final updated = ids();
+    expect(api.queries, ['space', 'science', 'space']);
+    expect(updated.toSet(), hasLength(8));
+    expect(updated.take(6), original.take(6));
+    expect(updated.where(original.contains), hasLength(6));
+    await visit(3);
+    expect(ids(), updated);
+    expect(api.requests, 3);
+    await refreshHome(tester);
+    expect(api.queries, ['space', 'science', 'space', 'space', 'science']);
+    expect(ids().where(updated.contains), isEmpty);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets(
+      'For You rechecks filters, manual paging and the instance '
+      'when restoring the same session', (tester) async {
+    _OfflinePlatform(online: true);
+    await tester.runAsync(connect);
+    final lifecycle = tester.binding.lifecycleState;
+    addTearDown(() => tester.binding.handleAppLifecycleStateChanged(
+        lifecycle ?? AppLifecycleState.detached));
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    discoveryQueries = ['space'];
+    api.discoveryResults = (_) => [
+          const Video(videoId: 'hidden00001', title: 'Filtered result'),
+          Video(
+              videoId: 'found00000${api.requests}',
+              title: 'Result ${api.requests}'),
+        ];
+    Future<void> visit(int mount) => show(tester,
+        content: ForYouWarmHost(child: FlowVideoHome(key: ValueKey(mount))));
+    await visit(1);
+    expect(find.text('Result 1'), findsOneWidget);
+    expect(find.text('Filtered result'), findsOneWidget);
+    await tester
+        .runAsync(() => db.saveFilter(VideoFilter(value: 'Filtered result')));
+    await visit(2);
+    expect(find.text('Filtered result'), findsNothing);
+    expect(find.text('Result 1'), findsOneWidget);
+    expect(api.pages, [1]);
+    await refreshHome(tester);
+    expect(api.pages, [1, 2]);
+    expect(find.text('Result 2'), findsOneWidget);
+    await show(tester, content: const ForYouWarmHost(child: SizedBox.shrink()));
+    await tester.runAsync(() async {
+      const replacement = Server(url: 'https://second-instance.example');
+      await db.upsertServer(replacement);
+      await db.useServer(replacement);
+      app.setServer(replacement);
+    });
+    await visit(3);
+    expect(find.text('Result 2'), findsNothing);
+    expect(find.text('Result 3'), findsOneWidget);
+    expect(api.pages, [1, 2, 1]);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('a delayed For You refresh cannot advance a newly selected topic',
+      (tester) async {
+    const account =
+        Server(url: 'https://invidious.example', authToken: 'test-only');
+    await tester.runAsync(() async {
+      await db.upsertServer(account);
+      await db.useServer(account);
+      await remember('local000001', 'Main feed', 0);
+    });
+    app.setServer(account);
+    api.retainFollows = false;
+    discoveryQueries = ['for you'];
+    interestChips = [
+      {
+        'id': 'science',
+        'label': 'Science',
+        'queries': ['science']
+      }
+    ];
+    api.discoveryResults = (_) => [
+          Video(
+              videoId: 'found00000${api.requests}',
+              title: 'Topic page ${api.requests}')
+        ];
+    await show(tester);
+    expect(api.queries, ['science']);
+    final gate = Completer<List<Subscription>>();
+    api.pendingFollows = gate.future;
+    final reads = api.followReads;
+    final pending = tester
+        .widget<RefreshIndicator>(find.byType(RefreshIndicator))
+        .onRefresh();
+    await tester.pumpAndSettle();
+    expect(api.followReads, reads + 1);
+    final chip = find.byKey(const ValueKey('flow-interest-science'));
+    await tester.ensureVisible(chip);
+    await tester.tap(chip);
+    await tester.pumpAndSettle();
+    expect(find.text('Topic page 1'), findsOneWidget);
+    gate.complete([]);
+    await tester.pumpAndSettle();
+    await pending;
+    expect(api.queries, ['science']);
+    expect(find.text('Topic page 1'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets(
+      'For You hides pending channels while a roster expires '
+      'and keeps eligible cards in order afterward', (tester) async {
+    _OfflinePlatform(online: true);
+    const account =
+        Server(url: 'https://invidious.example', authToken: 'test-only');
+    const followed = 'UCaaaaaaaaaaaaaaaaaaaaaa';
+    const other = 'UCbbbbbbbbbbbbbbbbbbbbbb';
+    await tester.runAsync(() async {
+      await db.upsertServer(account);
+      await db.useServer(account);
+    });
+    app.setServer(account);
+    discoveryQueries = ['space'];
+    api.retainFollows = false;
+    api.discoveryResults = (_) => const [
+          Video(videoId: 'found000001', title: 'First', authorId: other),
+          Video(
+              videoId: 'found000002', title: 'New follow', authorId: followed),
+          Video(videoId: 'found000003', title: 'Third', authorId: other),
+        ];
+    List<String> ids() => tester
+        .widget<CommunityBrowse<Video>>(find.byType(CommunityBrowse<Video>))
+        .items
+        .map((video) => video.videoId)
+        .toList();
+    await show(tester);
+    final before = ids();
+    expect(before, hasLength(3));
+    await show(tester, active: false);
+    final gate = Completer<List<Subscription>>();
+    api.pendingFollows = gate.future;
+    await show(tester, settle: false);
+    await tester.pump();
+    expect(ids(), isEmpty);
+    gate.complete([Subscription('New follow', followed)]);
+    await tester.pumpAndSettle();
+    expect(ids(), before.where((id) => id != 'found000002'));
+    expect(api.requests, 1);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:auto_route/auto_route.dart';
 import 'package:clipious/app/states/app.dart';
@@ -32,11 +33,13 @@ import 'package:clipious/music/views/components/music_discovery_snooze.dart';
 import 'package:clipious/music/views/components/music_dismissal_notice.dart';
 import 'package:clipious/music/views/components/music_discovery_offline.dart';
 import 'package:clipious/music/views/components/music_discovery_song_selection.dart';
+import 'package:clipious/music/views/components/music_home_warm_host.dart';
 import 'package:clipious/music/views/components/music_library_actions.dart';
 import 'package:clipious/music/views/components/music_song_selection_bar.dart';
 import 'package:clipious/music/views/components/music_offline_recovery.dart';
 import 'package:clipious/music/views/components/music_ranked_chart.dart';
 import 'package:clipious/music/views/components/music_genre_collection.dart';
+import 'package:clipious/music/views/components/music_recommendation_impression.dart';
 import 'package:clipious/music/views/components/music_recommendation_shelves.dart';
 import 'package:clipious/music/views/components/music_starter_artists.dart';
 import 'package:clipious/music/views/components/music_tab_header.dart';
@@ -52,6 +55,7 @@ import 'package:clipious/network/network_proxy.dart';
 import 'package:clipious/network/socks_proxy.dart';
 import 'package:clipious/player/states/player.dart' show PlayerCubit;
 import 'package:clipious/podcasts/views/routed_podcast_episodes.dart';
+import 'package:clipious/recommendations/recommendation_refresh.dart';
 import 'package:clipious/recommendations/recommendation_service.dart';
 import 'package:clipious/recommendations/views/recommendation_interests_editor.dart';
 import 'package:clipious/recommendations/views/recommendation_settings.dart';
@@ -626,6 +630,7 @@ class _DiscoverySession {
 
 typedef _DiscoveryBatch = ({
   List<MusicTrack> songs,
+  bool hasCooldown,
   Map<String, String> reasons
 });
 
@@ -663,8 +668,10 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
   static const _songShelfLimit = 6;
   final _freshSelection = GlobalKey<_FreshSelectionState>();
   _DiscoverySession? _session;
+  MusicHomeSeed? _seed;
   MusicRecommendationPlayability? _observedPlayability;
   final _batches = <String?, _DiscoveryBatch>{};
+  final _updatedAt = <String?, DateTime>{};
   final _failures = <String?, Object>{};
   final _requestedExclusions = <String?, Set<String>>{};
   final _refreshForLayout = <String?>{};
@@ -686,9 +693,17 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
   late bool _foreground;
   bool _showCommunityHidden = false;
   (int, int)? _interestScope;
+  MusicDiscoveryVariety? _variety;
+  final _rerankForVariety = <String?>{};
   List<String> _interestQueries = const [];
   int _nextInterest = 0;
   final _interestPages = <String, _InterestPageCursor>{};
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _seed = MusicHomeWarmHost.maybeOf(context);
+  }
 
   @override
   void initState() {
@@ -759,6 +774,7 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
     _generation++;
     _artist = null;
     _batches.clear();
+    _updatedAt.clear();
     _failures.clear();
     _requestedExclusions.clear();
     _refreshForLayout.clear();
@@ -769,6 +785,8 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
     _loading = false;
     _showCommunityHidden = false;
     _interestScope = null;
+    _variety = null;
+    _rerankForVariety.clear();
     _interestQueries = const [];
     _nextInterest = 0;
     _interestPages.clear();
@@ -883,6 +901,25 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
         scope == _scopeFor(recommendations);
     final interestQueries = _interestQueries;
     final exclusions = widget.displayedIds;
+    final previous = _batches[artist];
+    final recentIds = <String>{
+      if (refresh && previous != null)
+        for (final song in _playableSongs(session, artist, previous.songs))
+          song.videoId,
+    };
+    final restored =
+        previous != null && !_requestedExclusions.containsKey(artist);
+    final updatedAt = _updatedAt[artist];
+    final passive = !refresh &&
+        !_refreshForLayout.contains(artist) &&
+        !_failures.containsKey(artist);
+    final due = recommendationsDue(updatedAt, DateTime.now());
+    final rotate = passive && due && updatedAt != null;
+    final rotation = !rotate
+        ? 0
+        : artist == null && interestQueries.isNotEmpty
+            ? _nextInterest
+            : session.cache?.songRotation(artist) ?? 0;
     setState(() {
       _loadingArtist = artist;
       _loading = true;
@@ -928,7 +965,8 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
           if (ready.isEmpty || listEquals(ready, published)) return;
           published = ready;
           setState(() {
-            _batches[artist] = (songs: ready, reasons: const {});
+            _batches[artist] =
+                (songs: ready, hasCooldown: false, reasons: const {});
             _refreshExisting.add(artist);
           });
           if (persist) {
@@ -961,6 +999,82 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
         }
       }
 
+      if (previous != null &&
+          (interestQueries.isEmpty ||
+              artist != null ||
+              passive && updatedAt != null)) {
+        // A short-lived proof protects playback. Recheck it on this route
+        // without replacing the longer-lived recommendation list.
+        final candidates = recommendations.eligibleMusic(
+            previous.songs.where((track) => !_hasPlayedCopy(session, track)),
+            includeCommunityHidden: true);
+        await session.playability.filter(candidates,
+            toVideo: (track) => track.toVideo(),
+            onProgress: (_) {
+              if (current()) setState(() {});
+            },
+            isCurrent: current);
+        if (!current()) return;
+        if (passive && !due) {
+          if (_playableSongs(session, artist, candidates).isNotEmpty) {
+            // Restore local recommendation reasons without disturbing the
+            // saved order or making another catalog request.
+            final reorder = _rerankForVariety.contains(artist);
+            if (restored || reorder) {
+              final ranked = await recommendations.rankMusic(candidates,
+                  surface: 'discover');
+              if (current() &&
+                  identical(_batches[artist], previous) &&
+                  ranked.available) {
+                _batches[artist] = (
+                  songs: reorder
+                      ? _rankedSelection(recommendations, candidates, ranked)
+                      : previous.songs,
+                  hasCooldown: musicHasArtistCooldown(ranked),
+                  reasons: {
+                    for (final entry in ranked.items)
+                      entry.item.videoId: entry.reason,
+                  }
+                );
+              }
+            }
+            return;
+          }
+          if (candidates.isNotEmpty &&
+              session.playability.waitingForSelectedPlayback) {
+            _deferredProof.add(artist);
+            return;
+          }
+        }
+      }
+
+      _DiscoveryBatch selection(_DiscoveryBatch batch) {
+        if (!rotate || previous == null || batch.songs.isEmpty) return batch;
+        final kept = _playableSongs(session, artist, previous.songs);
+        final incoming = _playableSongs(session, artist, batch.songs);
+        final visible = stableRecommendations(
+            previous: kept,
+            incoming: incoming,
+            id: (track) => track.videoId,
+            limit: math.max(kept.length, incoming.length),
+            rotation: rotation,
+            rotate: true);
+        final shown = visible.map((track) => track.videoId).toSet();
+        return (
+          songs: [
+            ...visible,
+            for (final track in batch.songs)
+              if (!shown.contains(track.videoId)) track,
+          ],
+          hasCooldown: batch.hasCooldown,
+          reasons: {
+            for (final id in shown)
+              if (previous.reasons[id] case final reason?) id: reason,
+            ...batch.reasons,
+          },
+        );
+      }
+
       if (artist == null && interestQueries.isNotEmpty) {
         // Try at most one more distinct term when the first has no playable
         // results. Refresh continues at the next term.
@@ -991,7 +1105,8 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
                   isCurrent: current,
                   onInstanceFailure: onInstanceFailure));
           if (!current()) return;
-          final batch = await _rank(session, recommendations, songs, current);
+          final batch = await _rank(session, recommendations, songs, current,
+              recentIds: recentIds);
           if (!current()) return;
           deferProof(songs, batch);
           final playable =
@@ -1001,8 +1116,9 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
               previous == null ||
               (batch.songs.isNotEmpty &&
                   _playableSongs(session, artist, previous.songs).isEmpty);
-          if (admitted) _batches[artist] = batch;
+          if (admitted) _batches[artist] = selection(batch);
           if (_paused || _deferredProof.contains(artist)) return;
+          if (playable) _updatedAt[artist] = DateTime.now();
           // A completed first page starts a new cycle after the catalog wraps.
           if (page == 1 && cursor.next == 1) cursor.admittedIdsByPage.clear();
           if (admitted && batch.songs.isNotEmpty) {
@@ -1017,40 +1133,62 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
         return;
       }
 
-      final cached = _batches[artist];
-      if (cached != null) {
-        // Persisted Music metadata may be portable across connections. Admit
-        // it only with evidence for this session before displaying any rows.
-        await session.playability.filter(
-            cached.songs.where((track) => !_hasPlayedCopy(session, track)),
-            toVideo: (track) => track.toVideo(),
-            onProgress: (_) {
-              if (current()) setState(() {});
-            },
-            isCurrent: current);
-        if (!current()) return;
-      }
-      final songs = await loadWithPreviews(
-          (progress) => musicCatalogService.getDiscoverySongs(
-              artist: artist,
-              excludeVideoIds: exclusions,
-              includePlaybackWindow: true,
-              isCurrent: current,
-              onPartialResults: progress,
-              onInstanceFailure: onInstanceFailure),
-          persist: true);
+      final songs = await loadWithPreviews((progress) async {
+        if (artist == null && passive) {
+          List<MusicTrack> unseen(List<MusicTrack> rows) => rows
+              .where((track) => !exclusions.contains(track.videoId))
+              .toList();
+          final warming = _seed?.takeDiscovery(
+              onPartialResults: progress == null
+                  ? null
+                  : (snapshot) => progress(unseen(snapshot)));
+          final warm = warming == null ? null : await warming;
+          if (!current()) return const <MusicTrack>[];
+          if (warm != null) {
+            final ready = unseen(warm);
+            if (ready.isNotEmpty) {
+              if (previous == null) {
+                final preview = _playableSongs(session, artist, ready);
+                if (preview.isNotEmpty) {
+                  setState(() {
+                    _batches[artist] =
+                        (songs: preview, hasCooldown: false, reasons: const {});
+                    _refreshExisting.add(artist);
+                  });
+                }
+              }
+              return ready;
+            }
+          }
+        }
+        return musicCatalogService.getDiscoverySongs(
+            artist: artist,
+            excludeVideoIds: exclusions,
+            includePlaybackWindow: true,
+            isCurrent: current,
+            onPartialResults: progress,
+            onInstanceFailure: onInstanceFailure);
+      }, persist: true);
       if (!current()) return;
-      final batch = await _rank(session, recommendations, songs, current);
+      final ranked = await _rank(session, recommendations, songs, current,
+          recentIds: recentIds);
       if (!current()) return;
-      deferProof(songs, batch);
+      deferProof(songs, ranked);
+      final batch = selection(ranked);
       if (batch.songs.isNotEmpty ||
           _batches[artist]?.songs.isNotEmpty != true) {
         _batches[artist] = batch;
       }
       final cache = session.cache;
-      if (cache != null && songs.isNotEmpty) {
-        unawaited(cache.writeSongs(artist, batch.songs,
-            publicCandidates: songs, isCurrent: current));
+      if (batch.songs.isNotEmpty &&
+          !_paused &&
+          !_deferredProof.contains(artist)) {
+        final now = _updatedAt[artist] = DateTime.now();
+        unawaited(cache?.writeSongs(artist, batch.songs,
+            updatedAt: now,
+            rotation: rotate ? rotation + 1 : 0,
+            publicCandidates: songs,
+            isCurrent: current));
       }
     } catch (error) {
       if (current()) {
@@ -1067,6 +1205,7 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
             _reset();
           } else if (current()) {
             _refreshExisting.remove(artist);
+            _rerankForVariety.remove(artist);
           }
         });
       }
@@ -1116,15 +1255,21 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
       _DiscoverySession session,
       RecommendationService recommendations,
       List<MusicTrack> songs,
-      bool Function() current) async {
-    final ranked = await recommendations.rankMusic(songs, surface: 'discover');
+      bool Function() current,
+      {Set<String> recentIds = const {}}) async {
+    final ranked = await recommendations.rankMusic(songs,
+        surface: 'discover', recentIds: recentIds);
+    final admitted = _rankedSelection(recommendations, songs, ranked)
+        .where((track) => !_hasPlayedCopy(session, track));
     final playable = await session.playability.filter(
-        _rankedSelection(recommendations, songs, ranked)
-            .where((track) => !_hasPlayedCopy(session, track)),
+        recentIds.isEmpty
+            ? admitted
+            : refreshedMusicRow(admitted, recentIds, ranked),
         toVideo: (track) => track.toVideo(),
         isCurrent: current);
     return (
       songs: playable,
+      hasCooldown: musicHasArtistCooldown(ranked),
       reasons: {
         if (ranked.available)
           for (final entry in ranked.items) entry.item.videoId: entry.reason,
@@ -1219,7 +1364,13 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
     }
     final visible = _pageVisible;
     if (_visible && !visible) _cancelLoading();
-    if (visible && !_visible && session.eligible) _refreshUnverified(session);
+    if (visible && !_visible && session.eligible) {
+      _refreshUnverified(session);
+      final now = DateTime.now();
+      _refreshExisting.addAll(_updatedAt.entries
+          .where((entry) => recommendationsDue(entry.value, now))
+          .map((entry) => entry.key));
+    }
     _visible = visible;
     final library = session.eligible
         ? MusicLibraryService.forProfile(
@@ -1290,8 +1441,10 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
       RecommendationService recommendations,
       MusicVisibility visibility,
       List<MusicStarterArtistPick> starterArtists) {
+    if (_visible) _seed?.visit();
     final scope = _scopeFor(recommendations);
     if (_interestScope != scope) {
+      final variety = recommendations.musicDiscoveryVariety;
       final personal =
           recommendations.explicitInterests(RecommendationDomain.music);
       final imported =
@@ -1303,25 +1456,41 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
             if (i < imported.length) imported[i],
           ],
       ];
-      if (_interestScope != null &&
+      final seen = <String>{};
+      final distinct = queries.where((q) => seen.add(q.toLowerCase())).toList();
+      if (_variety != null &&
+          variety != _variety &&
+          listEquals(distinct, _interestQueries)) {
+        // Reapply the user's choice locally, even on a fresh general shelf.
+        _cancelLoading();
+        _rerankForVariety.addAll(_batches.keys);
+        _refreshExisting.addAll(_batches.keys);
+      } else if (_interestScope != null &&
           (_interestQueries.isNotEmpty || queries.isNotEmpty)) {
         _cancelLoading();
         _artist = null;
         _batches.remove(null);
+        _updatedAt.remove(null);
         _failures.remove(null);
         _checkedCache.remove(null);
         _refreshExisting.remove(null);
       }
       _interestScope = scope;
-      final seen = <String>{};
-      _interestQueries =
-          queries.where((q) => seen.add(q.toLowerCase())).toList();
+      _variety = variety;
+      _interestQueries = distinct;
       _nextInterest = 0;
       _interestPages.clear();
     }
     final seeds = <String?>[null, ..._savedArtistNames(library)];
     Iterable<MusicTrack> ordered(String? seed, Iterable<MusicTrack> tracks) {
-      if (seed != null || starterArtists.isEmpty) return tracks;
+      // Keep an explicit variety choice in the ranker's order. Otherwise a
+      // starter artist could displace every new artist after ranking.
+      if (seed != null ||
+          starterArtists.isEmpty ||
+          _batches[seed]?.hasCooldown == true ||
+          _variety != MusicDiscoveryVariety.balanced) {
+        return tracks;
+      }
       final matching = <MusicTrack>[];
       final remaining = <MusicTrack>[];
       for (final track in tracks) {
@@ -1339,18 +1508,24 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
         if (entry.kind == MusicLibraryKind.song) entry.id,
     };
     _batches.removeWhere((seed, _) => !seeds.contains(seed));
+    _updatedAt.removeWhere((seed, _) => !seeds.contains(seed));
     _failures.removeWhere((seed, _) => !seeds.contains(seed));
     _requestedExclusions.removeWhere((seed, _) => !seeds.contains(seed));
     _refreshForLayout.retainAll(seeds);
     _checkedCache.retainAll(seeds);
     _refreshExisting.retainAll(seeds);
+    _rerankForVariety.retainAll(seeds);
     _deferredProof.retainAll(seeds);
     if (_visible) {
       final cache = session.cache;
       for (final seed in seeds.where(_checkedCache.add)) {
         if (seed == null && _interestQueries.isNotEmpty) continue;
         if (cache?.readSongs(seed) case final songs? when songs.isNotEmpty) {
-          _batches.putIfAbsent(seed, () => (songs: songs, reasons: const {}));
+          _batches.putIfAbsent(seed,
+              () => (songs: songs, hasCooldown: false, reasons: const {}));
+          if (cache?.songsUpdatedAt(seed) case final updated?) {
+            _updatedAt[seed] = updated;
+          }
           _refreshExisting.add(seed);
         }
       }
@@ -1466,7 +1641,8 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
                       !_paused))
                 IconButton(
                   key: const ValueKey('music-discovery-refresh'),
-                  tooltip: locals.refresh,
+                  tooltip: locals.recommendationsRefreshShelf(
+                      artist ?? locals.musicDiscoverAllMusic),
                   onPressed: _loading || _paused
                       ? null
                       : () => _load(session, artist, refresh: true),
@@ -1559,11 +1735,12 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
                     final reason = batch.reasons[song.videoId];
                     // Opening a menu can cancel a pending refresh. Its actions still
                     // belong to this displayed list until the selection changes.
-                    bool currentSong() =>
+                    bool currentCard() =>
                         _artist == artist &&
                         identical(_batches[artist]?.songs, batch.songs) &&
-                        _current(session, artist) &&
-                        playable(artist, [song]).isNotEmpty;
+                        _current(session, artist);
+                    bool currentSong() =>
+                        currentCard() && playable(artist, [song]).isNotEmpty;
                     Future<void> open() async {
                       if (context.mounted && currentSong()) {
                         await _openSong(
@@ -1619,7 +1796,10 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
                         index: index,
                         occurrence: musicCardOccurrence(cardOrigin, song.title),
                         isCurrent: () => selected == null && currentSong(),
-                        child: card);
+                        child: MusicRecommendationImpression(
+                            track: song,
+                            isCurrent: () => selected == null && currentCard(),
+                            child: card));
                   },
                 ),
               )

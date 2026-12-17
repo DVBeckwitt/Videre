@@ -170,6 +170,11 @@ class _RecordingPlayer extends TestPlayerCubit {
   final backendProgress = <Duration>[];
   String? preparedOpening;
   MusicStartupBudget? startupBudget;
+  MusicPlaybackTrace? startupTrace;
+
+  @override
+  MusicPlaybackTrace? get musicTraceForCurrentSource =>
+      startupTrace ?? super.musicTraceForCurrentSource;
 
   @override
   MusicStartupBudget? musicStartupBudgetFor(IdedVideo? entry) =>
@@ -1817,6 +1822,9 @@ void main() {
   test(
       'Music backup waits for native readiness after same-instance alternatives',
       () async {
+    expect(MusicStartupMeasurements.start(), isTrue);
+    addTearDown(MusicStartupMeasurements.stop);
+    player.startupTrace = MusicPlaybackTrace();
     final source = _video('song', preferred).copyWith(
         isListed: true,
         playbackSourceId: Object(),
@@ -1874,9 +1882,12 @@ void main() {
     native.progressSamples.addAll([_progress(2, 25), _progress(4, 27)]);
     await audio.checkForStalledPlayback();
     expect(PlaybackReliability.account(db, target).attempts, 0);
+    expect(MusicStartupMeasurements.summary!.recoveredBy, isEmpty);
     await audio.checkForStalledPlayback();
     await recorded.future.timeout(const Duration(seconds: 5));
     expect(PlaybackReliability.account(db, target).successes, 1);
+    expect(
+        MusicStartupMeasurements.summary!.recoveredBy.values.single.count, 1);
     expect(PlaybackReliability.account(db, preferred).failures, 3);
     for (final index in [0, 1, 2]) {
       expect(PlaybackReliability.backend(db, preferred, index).failures, 1);
@@ -1893,6 +1904,128 @@ void main() {
         (await db.getCurrentlySelectedServer()).accountId, preferred.accountId);
     expect(native.nativePlaying, isTrue);
   });
+
+  for (final scenario in [
+    'primary media refusal',
+    'refusal after stream refresh',
+    'backup media refusal',
+    'missing backup metadata',
+    'missing backup metadata (500)',
+    'backup sign-in required',
+    'unclassified 403',
+    'gateway',
+    'cooldown',
+    'blocked origin',
+    'unlisted',
+  ]) {
+    test('Music traverses saved instances after $scenario', () async {
+      const first = Server(id: 'first', url: 'https://first.example');
+      const second = Server(id: 'second', url: 'https://second.example');
+      final primary = preferred.copyWith(gatewayEnabled: scenario == 'gateway');
+      await db.upsertServer(primary);
+      await db.useServer(primary);
+      await db.upsertServer(first);
+      await db.upsertServer(second);
+      await InstanceActivityPreferences.save(
+          db,
+          InstanceActivity.music,
+          InstanceActivityPreference(
+              primaryChoice: InstanceActivityPreferences.choiceId(primary),
+              backups: [first, second]
+                  .map(InstanceActivityPreferences.choiceId)
+                  .toList()));
+      final route = await ActivityInstanceRoute.resolve(
+          db, InstanceActivity.music,
+          publicContent: true);
+      const id = 'playsong001';
+      final source = _video(id, primary).copyWith(
+          isListed: scenario != 'unlisted',
+          backendPlayback: null,
+          playbackConnection: BackendPlayback(primary, activityRoute: route),
+          playbackSourceId: Object(),
+          queueEntryId: 'same-occurrence',
+          musicMetadata: const MusicMetadata(title: 'Song', artist: 'Artist'));
+      final requests = <String>[];
+      final client = MockClient((request) async {
+        final origin = request.url.origin;
+        requests.add(origin);
+        expect(request.url.path, '/api/v1/videos/$id');
+        const headers = {'content-type': 'application/json'};
+        if (origin == first.url && scenario == 'backup sign-in required') {
+          return http.Response('{"error":"Sign in required"}', 403,
+              headers: headers, request: request);
+        }
+        if (origin == first.url &&
+            scenario == 'missing backup metadata (500)') {
+          return http.Response('{"error":"This video is unavailable"}', 500,
+              headers: headers, request: request);
+        }
+        if (origin == first.url && scenario == 'missing backup metadata') {
+          return http.Response('{"error":"Video unavailable"}', 404,
+              headers: headers, request: request);
+        }
+        return http.Response(
+            jsonEncode(Video(videoId: id, isListed: true, adaptiveFormats: [
+              _adaptive('$origin/videoplayback'),
+            ], formatStreams: const []).toJson()),
+            200,
+            headers: headers,
+            request: request);
+      });
+      addTearDown(client.close);
+      service = Service(httpClient: client, wait: (_) async {});
+      player.emit(player.state.copyWith(isHidden: false));
+      final native = _NativeAudio();
+      final backupRefused = scenario == 'backup media refusal';
+      final reconnect = scenario == 'refusal after stream refresh';
+      final missing = scenario.startsWith('missing backup metadata');
+      final signIn = scenario == 'backup sign-in required';
+      final audio = create(native, video: source);
+      const position = Duration(seconds: 21);
+      if (reconnect) {
+        await audio.playVideo(false);
+        player.refreshedVideo = source.copyWith(playbackSourceId: Object());
+        native.progressSamples.add(_progress(2, position.inSeconds));
+      }
+      if (backupRefused || missing || signIn) native.errors.add(_retryable());
+      if (!missing && !signIn) {
+        native.errors.add(PlayerException(2004, 'Response code: 403', 0,
+            mediaAccessRefused: scenario != 'unclassified 403',
+            mediaOriginBlocked: scenario == 'blocked origin',
+            retryAfter:
+                scenario == 'cooldown' ? const Duration(seconds: 30) : null));
+      }
+      if (reconnect) {
+        final settled = audio.stream.firstWhere((state) => !state.loading);
+        audio.onPlaybackError(_retryable());
+        await settled.timeout(const Duration(seconds: 5));
+        expect(player.refreshCalls, 1);
+      } else {
+        await audio.playVideo(false, startAt: position);
+      }
+
+      final next = backupRefused || missing;
+      final recovered =
+          next || reconnect || scenario == 'primary media refusal';
+      expect(
+          requests, [if (recovered || signIn) first.url, if (next) second.url]);
+      expect(native.sources.cast<UriAudioSource>().map((s) => s.uri.origin), [
+        primary.url,
+        if (reconnect) primary.url,
+        if (recovered && !missing) first.url,
+        if (next) second.url
+      ]);
+      expect(native.nativePlaying, recovered);
+      if (recovered) {
+        expect(native.sourcePositions.last, position);
+        expect(audio.state.video?.queueEntryId, source.queueEntryId);
+        expect(audio.state.video?.musicMetadata, source.musicMetadata);
+      }
+      expect(
+          (await db.getCurrentlySelectedServer()).accountId, primary.accountId);
+      expect(player.unavailableOccurrences, isEmpty);
+    });
+  }
 
   test('a refused backup stream identifies the instance that served it',
       () async {
@@ -4414,7 +4547,10 @@ void main() {
   test(
       'a playlist song offering no renditions uses the selected failure policy',
       () async {
+    expect(MusicStartupMeasurements.start(), isTrue);
+    addTearDown(MusicStartupMeasurements.stop);
     player
+      ..startupTrace = MusicPlaybackTrace()
       ..playlistTraversal = true
       ..skipAlternate = true;
     final source = _video('no-streams', preferred).copyWith(
@@ -4425,6 +4561,8 @@ void main() {
     await create(native, video: source).playVideo(false);
     expect(native.sources, isEmpty);
     expect(player.unavailableOccurrences.single.occurrenceId, 'no-renditions');
+    expect(MusicStartupMeasurements.summary!.failures,
+        {MusicPlaybackFault.noRendition: 1});
   });
 
   test('a rejected alternate decoder offers a remaining ambiguous recording',

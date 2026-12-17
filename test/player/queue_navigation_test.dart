@@ -46,6 +46,8 @@ import 'package:clipious/player/models/playback_session.dart';
 import 'package:clipious/player/models/playback_instance_fallback.dart';
 import 'package:clipious/player/models/sleep_timer.dart';
 import 'package:clipious/player/states/player.dart';
+import 'package:clipious/player/views/components/music_skip_notice.dart';
+import 'package:clipious/l10n/generated/app_localizations.dart';
 import 'package:clipious/playlists/models/playlist.dart';
 import 'package:clipious/playlists/models/playlist_reference.dart';
 import 'package:clipious/playlists/services/playlist_load_session.dart';
@@ -72,7 +74,15 @@ import 'package:clipious/videos/models/watch_video_selection.dart';
 import 'package:easy_debounce/easy_throttle.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
+import 'package:flutter/material.dart'
+    show
+        AppLifecycleState,
+        GestureDetector,
+        HitTestBehavior,
+        MaterialApp,
+        Stack;
 import 'package:flutter/services.dart';
+import 'package:flutter_bloc/flutter_bloc.dart' show BlocProvider;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -3157,6 +3167,19 @@ void main() {
     expect(player.state.playQueue, isEmpty);
   });
 
+  void foregroundForSkipNotice() {
+    final binding = TestWidgetsFlutterBinding.instance;
+    final previous = binding.lifecycleState;
+    binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    addTearDown(() {
+      if (previous == null) {
+        binding.resetInternalState();
+      } else {
+        binding.handleAppLifecycleStateChanged(previous);
+      }
+    });
+  }
+
   group('skip unavailable songs during autoplay', () {
     late _AdjacentService catalog;
     final unavailable = InvidiousServiceError('Video unavailable',
@@ -3166,6 +3189,7 @@ void main() {
       final original = service;
       service = catalog = _AdjacentService();
       addTearDown(() => service = original);
+      foregroundForSkipNotice();
     });
 
     Future<void> open(List<String> ids,
@@ -3199,6 +3223,45 @@ void main() {
         generation: player.backendPlaybackGeneration,
         occurrenceId: player.state.currentQueueId!);
 
+    testWidgets(
+        'a stall notice lets taps through and disappears after three seconds',
+        (tester) async {
+      await tester.runAsync(() => open(['a', 'b'], startIndex: 0));
+      var taps = 0;
+      await tester.pumpWidget(BlocProvider<PlayerCubit>.value(
+          value: player,
+          child: MaterialApp(
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Stack(children: [
+              GestureDetector(
+                  behavior: HitTestBehavior.opaque, onTap: () => taps++),
+              const MusicSkipNotice(),
+            ]),
+          )));
+      final notice = find.text('Skipped a song because playback stalled.');
+      expect(notice, findsNothing);
+      expect(failStalledSong(), isTrue);
+      await tester.pump();
+      expect(notice, findsOneWidget);
+      await tester.tapAt(tester.getCenter(notice));
+      expect(taps, 1);
+      await tester.pump(const Duration(seconds: 3));
+      expect(notice, findsNothing);
+      // No native decoder in this fixture reports the successor's first audio.
+      await tester.pump(const Duration(seconds: 20));
+    });
+
+    test('a deliberate skip and a failed final song need no skip notice',
+        () async {
+      await open(['a', 'b']);
+      player.playNext();
+      await waitFor((s) => s.currentQueueId == 'b');
+      expect(player.musicSkipNotice.value, isNull);
+      expect(failCurrent(), isFalse);
+      expect(player.musicSkipNotice.value, isNull);
+    });
+
     test('a verified stall advances an explicitly started and resumed queue',
         () async {
       await open(['a', 'b'], startIndex: 0);
@@ -3231,6 +3294,7 @@ void main() {
       await open(['a', 'b', 'c'], needsMetadata: {'b'});
       player.setEvent(const MediaEvent(state: MediaState.completed));
       await waitFor((s) => s.currentQueueId == 'c');
+      expect(player.musicSkipNotice.value, MusicSkipReason.unplayable);
       expect(catalog.requests, ['b']);
       expect(player.state.playedVideos, ['a', 'b']);
       expect(player.isMusicQueueOccurrenceUnavailable('b'), isTrue);
@@ -3291,7 +3355,19 @@ void main() {
       });
     }
 
-    for (final reason in ['cooldown', 'instance outage']) {
+    test('background skips never reappear on resume', () async {
+      await open(['a', 'b', 'c']);
+      player.playNext(userInitiated: false);
+      await waitFor((s) => s.currentQueueId == 'b');
+      final binding = TestWidgetsFlutterBinding.instance;
+      binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      expect(failCurrent(), isTrue);
+      await waitFor((s) => s.currentQueueId == 'c');
+      binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      expect(player.musicSkipNotice.value, isNull);
+    });
+
+    for (final reason in ['cooldown', 'instance outage', 'sign-in']) {
       test('$reason leaves the failed occurrence selected with Retry',
           () async {
         catalog.failures['b'] = switch (reason) {
@@ -3301,6 +3377,8 @@ void main() {
               retryAfter: const Duration(minutes: 5)),
           'instance outage' =>
             InvidiousServiceError('Service unavailable', statusCode: 503),
+          'sign-in' => InvidiousServiceError('Sign in required',
+              statusCode: 403, errorCode: 'Sign in required'),
           _ => unavailable,
         };
         await open(['a', 'b', 'c'], needsMetadata: {'b', 'c'});
@@ -3308,6 +3386,7 @@ void main() {
         await waitFor((s) =>
             s.currentQueueId == 'b' && s.mediaEvent.state == MediaState.error);
         expect(catalog.requests, ['b']);
+        expect(player.musicSkipNotice.value, isNull);
         expect(player.state.playQueue, ['c']);
       });
     }
@@ -3384,6 +3463,7 @@ void main() {
 
       await open(['a', 'b']);
       expect(player.isMusicQueueOccurrenceUnavailable('b'), isFalse);
+      expect(player.musicSkipNotice.value, isNull);
       player.setEvent(const MediaEvent(state: MediaState.completed));
       await waitFor((s) => s.currentQueueId == 'b');
     });
@@ -3414,6 +3494,9 @@ void main() {
         () async {
       final ids = List.generate(12, (i) => 'song-$i');
       await open(ids);
+      final notices = <MusicSkipReason?>[];
+      player.musicSkipNotice
+          .addListener(() => notices.add(player.musicSkipNotice.value));
       player.playNext(userInitiated: false);
       await waitFor((s) => s.currentQueueId == ids[1]);
       var index = 1;
@@ -3424,6 +3507,7 @@ void main() {
       expect(index, ids.length - 1);
       expect(failCurrent(), isFalse);
       expect(player.state.playQueue, isEmpty);
+      expect(notices, [MusicSkipReason.unplayable]);
     });
   });
 
@@ -3551,6 +3635,7 @@ void main() {
     ]) {
       test('automatic Music handoff with preparation status $status', () async {
         await configurePreparation(status);
+        foregroundForSkipNotice();
         await open(['a', 'b', 'c']);
         player.setMusicOpeningPlaybackReady(true);
         await until(
@@ -3564,6 +3649,8 @@ void main() {
         await until(() => player.state.currentQueueId != 'a');
         final successor = status.canRetry ? 'c' : 'b';
         expect(player.state.currentQueueId, successor);
+        expect(player.musicSkipNotice.value,
+            status.canRetry ? MusicSkipReason.unplayable : null);
         expect(catalog.requests.first, successor);
         expect(player.state.playedVideos, status.canRetry ? ['a', 'b'] : ['a']);
       });
@@ -4795,6 +4882,7 @@ void main() {
 
       for (final scenario in [
         'verified',
+        'unavailable 500',
         'expired',
         'revoked',
         'bare',
@@ -4885,6 +4973,11 @@ void main() {
             if (searched &&
                 (origin == primary.url || scenario == 'mixed') &&
                 (scenario != 'backend' || choice != '1')) {
+              if (scenario == 'unavailable 500') {
+                return http.Response(
+                    '{"error":"This video is unavailable"}', 500,
+                    headers: headers, request: request);
+              }
               return http.Response(
                   scenario == 'bare' ? '{}' : '{"error":"Video unavailable"}',
                   404,
@@ -4927,7 +5020,8 @@ void main() {
             'found.example -',
             'primary.example 0',
             if (scenario == 'mixed') 'primary.example 1',
-            if (['verified', 'mixed', 'denied', 'cooldown'].contains(scenario))
+            if (['verified', 'unavailable 500', 'mixed', 'denied', 'cooldown']
+                .contains(scenario))
               'found.example -',
             if (scenario == 'mixed') 'other.example -',
             if (scenario == 'expired' ||
@@ -4943,7 +5037,7 @@ void main() {
             expect(result.playbackSourceId, isNot(isA<MusicAlternateUpload>()));
             expect(
                 result.playbackConnection?.server.url,
-                scenario == 'verified'
+                scenario == 'verified' || scenario == 'unavailable 500'
                     ? backup.url
                     : scenario == 'backend'
                         ? primary.url

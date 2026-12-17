@@ -6,7 +6,10 @@ import 'package:logging/logging.dart';
 
 import '../../globals.dart';
 import '../../music/models/music_alternate_upload.dart';
+import '../../network/media_companion.dart';
+import '../../settings/models/db/server.dart';
 import '../../settings/models/errors/invidious_service_error.dart';
+import '../../settings/models/instance_activity_preferences.dart';
 import '../../videos/models/db/progress.dart';
 import '../../videos/models/ided_video.dart';
 import '../../videos/models/video.dart';
@@ -125,6 +128,7 @@ MusicPlaybackFault musicPlaybackFault(Object error) {
   if (error is PlayerException) {
     if (error.hasInstanceCooldown) return MusicPlaybackFault.cooldown;
     if (error.mediaOriginBlocked) return MusicPlaybackFault.blockedOrigin;
+    if (error.mediaAccessRefused) return MusicPlaybackFault.access;
     if (error.renditionUnplayable) return MusicPlaybackFault.noRendition;
     if (error.backendRetryable) return MusicPlaybackFault.unavailableRoute;
     if (error.uploadUnavailable) return MusicPlaybackFault.missingRecording;
@@ -173,6 +177,7 @@ class MusicPlaybackTrace {
   bool _closed = false;
   bool _muted = false;
   MusicPlaybackFault? _lastFault;
+  bool _encounteredCooldown = false;
   MusicStartupDecoder _nativeInit = MusicStartupDecoder.unknown;
   bool _readyFromStandby = false;
   int? _firstReadyMs;
@@ -304,6 +309,10 @@ class MusicPlaybackTrace {
       int? status,
       MusicPlaybackOutcome? outcome}) {
     if (_closed || _muted) return;
+    if (fault == MusicPlaybackFault.cooldown ||
+        stage == MusicPlaybackStage.httpResponse && status == 429) {
+      _encounteredCooldown = true;
+    }
     if (_measurements != null && fault == null) {
       if (stage == MusicPlaybackStage.nativeInitReused) {
         _nativeInit = MusicStartupDecoder.prewarmed;
@@ -364,7 +373,8 @@ class MusicPlaybackTrace {
   int get _elapsedMs =>
       (_clock.elapsedMilliseconds.clamp(0, 180000) ~/ 10) * 10;
 
-  void finish(MusicPlaybackOutcome outcome, {Object? error, int? candidate}) {
+  void finish(MusicPlaybackOutcome outcome,
+      {Object? error, int? candidate, BackendPlayback? confirmedRoute}) {
     if (_closed) return;
     _clock.stop();
     _emit(
@@ -376,7 +386,10 @@ class MusicPlaybackTrace {
         outcome: outcome);
     if (!_muted) {
       _measurements?._record(outcome, _elapsedMs, _firstReadyMs,
-          _readyFromStandby ? MusicStartupDecoder.standby : _nativeInit);
+          _readyFromStandby ? MusicStartupDecoder.standby : _nativeInit,
+          failure: _lastFault,
+          encounteredCooldown: _encounteredCooldown,
+          confirmedRoute: confirmedRoute);
     }
     _closed = true;
   }

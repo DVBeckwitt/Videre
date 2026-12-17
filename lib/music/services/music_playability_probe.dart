@@ -34,6 +34,7 @@ Future<bool?> probeMusicRenditions(
   required bool Function() isCurrent,
   http.Client Function()? openClient,
   void Function()? onRouteFailure,
+  void Function(int status, String? header)? onInstanceRetryAfter,
   void Function(String url)? onDecodedRendition,
 }) async {
   final requireDecodedAudio = onDecodedRendition != null;
@@ -87,6 +88,7 @@ Future<bool?> probeMusicRenditions(
               isCurrent: () => !request.isCancelled && isCurrent(),
               openClient: openClient ?? _openClient,
               requireDecodedAudio: requireDecodedAudio,
+              onInstanceRetryAfter: onInstanceRetryAfter,
               onRouteFailure: stopRoute))
           .timeout(Duration(milliseconds: milliseconds), onTimeout: () {
         request.cancel();
@@ -158,6 +160,7 @@ Future<bool?> _probe(
   required bool Function() isCurrent,
   required http.Client Function() openClient,
   required void Function() onRouteFailure,
+  required void Function(int status, String? header)? onInstanceRetryAfter,
   required bool requireDecodedAudio,
 }) async {
   if (!_admittedTarget(uri, server)) return null;
@@ -182,6 +185,16 @@ Future<bool?> _probe(
       try {
         if (!isCurrent()) return null;
         final status = response.statusCode;
+        final retryAfter = response.headers['retry-after'];
+        if ((status == 429 || retryAfter != null) &&
+            onInstanceRetryAfter != null) {
+          // A companion's delay does not apply to the selected instance.
+          if (sameMediaOrigin(uri, Uri.parse(server.url))) {
+            onInstanceRetryAfter(status, retryAfter);
+          }
+          onRouteFailure();
+          return null;
+        }
         if (const {301, 302, 303, 307, 308}.contains(status)) {
           final location = response.headers['location'];
           if (location == null || location.length > 8192 || hop == 2) {

@@ -179,6 +179,7 @@ class UserBackup {
                                 state: portable,
                                 musicReplay: snapshot.musicReplay
                                     ?.withoutSearchEvidence(),
+                                musicImpressions: const {},
                                 pendingPlayback: const [],
                                 learningEpoch: 0)
                             .encode())

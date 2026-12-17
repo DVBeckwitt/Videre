@@ -13,16 +13,8 @@ import 'local_music_playback.dart';
 import 'media_event.dart';
 import 'music_startup_budget.dart';
 
-/// Invidious also returns 404 for missing endpoints. Only its structured
-/// recording-specific response establishes that this upload is unavailable.
 bool isUnavailableMusicVideo(Object error) =>
-    error is InvidiousServiceError &&
-    (error.statusCode == 404 || error.statusCode == 410) &&
-    error.errorCode == 'Video unavailable' &&
-    !error.responseWasHtml &&
-    !error.isGatewayAccessFailure &&
-    !error.retryAfterIsInvalid &&
-    error.retryAfter == null;
+    error is InvidiousServiceError && error.isUnavailableMusicRecording;
 
 bool isPrivateRecordingPlaceholder(Object? error) =>
     error is PrivateRecordingPlaceholder;
@@ -201,7 +193,7 @@ String recordingFailureDetails(
       l10n.playbackFailurePrivatePlaceholder
     else if (error is InvidiousServiceError && error.responseWasHtml)
       l10n.playbackFailureHtmlResponse
-    else if (error != null && isUnavailableMusicVideo(error))
+    else if (error is InvidiousServiceError && error.isUnavailableRecording)
       l10n.playbackFailureUnavailableResponse,
   ].join('\n');
 }

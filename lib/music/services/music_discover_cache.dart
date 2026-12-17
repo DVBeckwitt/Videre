@@ -151,27 +151,55 @@ class MusicDiscoverCache {
           ? _readTracks(_publicRows('songs', null), _maximumSongs)
           : null);
 
+  /// Only a complete snapshot from this connection can defer a lookup.
+  /// Portable previews and partial or older snapshots still need a refresh.
+  DateTime? songsUpdatedAt(String? artist) {
+    final rows = _store.read(_key('songs', artist));
+    if (rows?.firstOrNull case {'updatedAt': final int milliseconds}
+        when milliseconds > 0 && milliseconds <= 8640000000000000) {
+      if (_readTracks(rows, _maximumSongs,
+              allowBound: artist == null && !discoveryChartDenied) !=
+          null) {
+        return DateTime.fromMillisecondsSinceEpoch(milliseconds);
+      }
+    }
+    return null;
+  }
+
+  int songRotation(String? artist) {
+    final rows = _store.read(_key('songs', artist));
+    if (rows?.firstOrNull case {'rotation': final int value} when value > 0) {
+      return value;
+    }
+    return 0;
+  }
+
   Future<void> writeSongs(String? artist, List<MusicTrack> songs,
           {required bool Function() isCurrent,
+          DateTime? updatedAt,
+          int rotation = 0,
           List<MusicTrack> publicCandidates = const []}) =>
-      _saveSongs(artist, songs, publicCandidates, isCurrent);
+      _saveSongs(artist, songs, publicCandidates, isCurrent,
+          updatedAt: updatedAt ?? DateTime.now(), rotation: rotation);
 
   Future<void> writePartialSongs(String? artist, List<MusicTrack> verified,
           {required bool Function() isCurrent}) =>
-      _saveSongs(artist, verified, verified, isCurrent, partial: true);
+      _saveSongs(artist, verified, verified, isCurrent);
 
   Future<void> _saveSongs(String? artist, List<MusicTrack> songs,
       List<MusicTrack> publicCandidates, bool Function() isCurrent,
-      {bool partial = false}) async {
+      {DateTime? updatedAt, int rotation = 0}) async {
     if (!isCurrent()) return;
+    final partial = updatedAt == null;
+    final rows = _trackRows(songs, _maximumSongs, allowBound: artist == null);
+    if (updatedAt != null && rows.isNotEmpty) {
+      rows.first['updatedAt'] = updatedAt.millisecondsSinceEpoch;
+      if (rotation > 0) rows.first['rotation'] = rotation;
+    }
     // The verified rows already belong to this captured profile and connection,
     // even if the view changes while the write is queued.
     await Future.wait([
-      _store.write(
-          _key('songs', artist),
-          _trackRows(songs, _maximumSongs, allowBound: artist == null),
-          () => true,
-          partial: partial),
+      _store.write(_key('songs', artist), rows, () => true, partial: partial),
       if (artist == null)
         _writePublic('songs', null,
             _trackRows(publicCandidates, _maximumSongs, portable: true),

@@ -34,15 +34,25 @@ class RecordingPlaybackFailure {
       return false;
     }
     final cause = error;
-    return !recordingRequiresSignIn(cause, stage) &&
-        !isPrivateRecordingPlaceholder(cause) &&
-        cause is! NerdVpnAccessRequired &&
+    if (recordingRequiresSignIn(cause, stage) ||
+        isPrivateRecordingPlaceholder(cause)) {
+      return false;
+    }
+    // Watch also uses this advice. Music-only upload failures are already
+    // identified by the playback reason above.
+    if (cause is InvidiousServiceError) {
+      return !cause.isGatewayAccessFailure &&
+          cause.statusCode != 401 &&
+          !cause.isRateLimited &&
+          !cause.retryAfterIsInvalid &&
+          cause.retryAfter == null &&
+          !cause.isUnavailableRecording;
+    }
+    return cause is! NerdVpnAccessRequired &&
         cause is! GatewayTransportUnavailable &&
         (cause == null ||
             classifyMusicAlternateFailure(cause) ==
-                MusicAlternateUploadStatus.instanceUnavailable) &&
-        (cause is! InvidiousServiceError ||
-            !(cause.isGatewayAccessFailure || cause.statusCode == 401));
+                MusicAlternateUploadStatus.instanceUnavailable);
   }
 
   bool get offersNadekoInstanceChoice =>

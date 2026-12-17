@@ -112,10 +112,7 @@ MusicAlternateUploadStatus classifyMusicAlternateFailure(Object failure) {
         failure.retryAfter != null) {
       return MusicAlternateUploadStatus.rateLimited;
     }
-    if (!failure.responseWasHtml &&
-        !failure.isGatewayAccessFailure &&
-        const {404, 410}.contains(failure.statusCode) &&
-        failure.errorCode == 'Video unavailable') {
+    if (failure.isUnavailableMusicRecording) {
       return MusicAlternateUploadStatus.exhausted;
     }
   }
