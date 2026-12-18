@@ -1139,7 +1139,8 @@ sealed class SettingsState with _$SettingsState {
 
   bool get hasDashPreference => _get(useDashSettingName) != null;
 
-  bool get autoplayVideoOnLoad => _get(playerAutoplayOnLoad)?.value == 'true';
+  bool get autoplayVideoOnLoad =>
+      (_get(playerAutoplayOnLoad)?.value ?? 'true') == 'true';
 
   bool get autoplayQueue => _get(playerAutoplayQueue)?.value != 'false';
 

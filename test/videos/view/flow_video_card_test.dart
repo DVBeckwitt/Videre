@@ -468,12 +468,13 @@ void main() {
 
   testWidgets('a card tap marks an explicit watch when autoplay is enabled',
       (tester) async {
-    for (final autoplay in [false, true]) {
+    for (final autoplay in [null, false, true]) {
       final router = _CardRouter();
       final cardSettings = TestSettingsCubit(
           SettingsState.init().copyWith(settings: {
-            playerAutoplayOnLoad:
-                SettingsValue(playerAutoplayOnLoad, '$autoplay'),
+            if (autoplay != null)
+              playerAutoplayOnLoad:
+                  SettingsValue(playerAutoplayOnLoad, '$autoplay'),
           }),
           app);
       addTearDown(router.dispose);
@@ -490,7 +491,7 @@ void main() {
       await tester.tap(find.text(video.title!));
       final route = router.pushed as VideoRoute;
       expect(route.args?.videoId, video.videoId);
-      expect(route.args?.playNow, autoplay ? true : null);
+      expect(route.args?.playNow, autoplay != false ? true : null);
       await tester.pumpWidget(const SizedBox.shrink());
     }
   });

@@ -2190,6 +2190,18 @@ Future<void> main() async {
     expect(layout.startup, PhoneNavigationItem.music);
   });
 
+  test('video autoplay defaults on and explicit choices persist', () async {
+    expect(db.getSettings(playerAutoplayOnLoad), isNull);
+    expect(settingsCubit.state.autoplayVideoOnLoad, isTrue);
+    expect(SettingsState.init().autoplayVideoOnLoad, isTrue);
+    await settingsCubit.setAutoplayVideoOnLoad(false);
+    expect(settingsCubit.state.autoplayVideoOnLoad, isFalse);
+    expect(SettingsState.init().autoplayVideoOnLoad, isFalse);
+    expect(SettingsState.init().autoplayQueue, isTrue);
+    await settingsCubit.setAutoplayVideoOnLoad(true);
+    expect(SettingsState.init().autoplayVideoOnLoad, isTrue);
+  });
+
   test('queue autoplay defaults on and its opt-out persists independently',
       () async {
     expect(settingsCubit.state.autoplayQueue, isTrue);

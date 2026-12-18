@@ -240,6 +240,7 @@ class _TvVideoItemState extends State<TvVideoItem> {
     } else if (widget.video.isUpcoming != true) {
       AutoRouter.of(context).push(TvVideoRoute(
           videoId: video.videoId,
+          playNow: true,
           selection: WatchVideoSelection.fromVideo(_watchRecording(video),
               originatingAccount: context.read<AppCubit?>()?.state.server)));
     }

@@ -59,8 +59,8 @@ Future<void> openHistoryEntry(
     final router = AutoRouter.of(context);
     final selection = WatchVideoSelection.fromVideo(video);
     if (television) {
-      await router
-          .push(TvVideoRoute(videoId: video.videoId, selection: selection));
+      await router.push(TvVideoRoute(
+          videoId: video.videoId, selection: selection, playNow: true));
     } else {
       await router
           .push(VideoRoute(videoId: video.videoId, selection: selection));

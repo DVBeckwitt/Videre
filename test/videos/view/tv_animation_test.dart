@@ -36,6 +36,7 @@ import 'package:clipious/videos/models/dislike.dart';
 import 'package:clipious/videos/models/video.dart';
 import 'package:clipious/videos/states/tv_video.dart';
 import 'package:clipious/videos/views/components/recommended_videos.dart';
+import 'package:clipious/videos/views/tv/components/video_item.dart';
 import 'package:clipious/videos/views/tv/screens/video.dart';
 import 'package:file/local.dart';
 import 'package:flutter/material.dart';
@@ -127,11 +128,25 @@ class _Service extends Service {
 class _Router extends AppRouter {
   _Router() : super(hasServer: true);
 
+  TvVideoRouteArgs? watch;
   TvPlayerRouteArgs? playback;
+  int replacements = 0;
 
   @override
   Future<T?> push<T extends Object?>(PageRouteInfo route,
       {OnNavigationFailure? onFailure}) async {
+    if (route is TvVideoRoute) {
+      watch = route.args;
+    } else {
+      playback = route.args as TvPlayerRouteArgs;
+    }
+    return null;
+  }
+
+  @override
+  Future<T?> replace<T extends Object?>(PageRouteInfo route,
+      {OnNavigationFailure? onFailure}) async {
+    replacements++;
     playback = route.args as TvPlayerRouteArgs;
     return null;
   }
@@ -165,11 +180,12 @@ class _Downloads extends Cubit<DownloadManagerState>
 class _Settings extends Fake implements SettingsCubit {
   final bool autoplay;
   final bool distractionFree;
+  final bool? playOnLoad;
   @override
   final AppCubit appCubit;
 
   _Settings(this.appCubit,
-      {this.autoplay = false, this.distractionFree = false});
+      {this.autoplay = false, this.distractionFree = false, this.playOnLoad});
   @override
   Stream<SettingsState> get stream => const Stream.empty();
 
@@ -182,6 +198,9 @@ class _Settings extends Fake implements SettingsCubit {
           SettingsValue(playRecommendedNextSettingName, '$autoplay'),
       distractionFreeModeSettingName:
           SettingsValue(distractionFreeModeSettingName, '$distractionFree'),
+      if (playOnLoad != null)
+        playerAutoplayOnLoad:
+            SettingsValue(playerAutoplayOnLoad, '$playOnLoad'),
     });
   }
 }
@@ -291,6 +310,67 @@ void main() {
     expect(tester.takeException(), isNull);
   }
 
+  for (final preference in <bool?>[null, false, true]) {
+    testWidgets('TV card Select respects autoplay preference $preference',
+        (tester) async {
+      const recording =
+          Video(videoId: 'video', title: 'Public video', isListed: true);
+      final router = _Router();
+      addTearDown(router.dispose);
+      final settings = _Settings(app, playOnLoad: preference);
+      const size = Size(1280, 900);
+      await mount(
+        tester,
+        StackRouterScope(
+          controller: router,
+          stateHash: 0,
+          child: const Scaffold(
+            body: Center(
+              child: SizedBox(
+                width: 300,
+                height: 270,
+                child: TvVideoItem(video: recording, autoFocus: true),
+              ),
+            ),
+          ),
+        ),
+        size,
+        settings: settings,
+      );
+      await tester.sendKeyEvent(LogicalKeyboardKey.select);
+      await tester.pumpAndSettle();
+      final watch = router.watch!;
+      expect(watch.videoId, recording.videoId);
+      expect(watch.playNow, isTrue);
+      expect(watch.selection?.publicContent, isTrue);
+
+      // Mount the actual Watch page using the route emitted by the card.
+      await mount(
+        tester,
+        StackRouterScope(
+          controller: router,
+          stateHash: 0,
+          child: TvVideoScreen(
+              videoId: watch.videoId,
+              selection: watch.selection,
+              playNow: watch.playNow),
+        ),
+        size,
+        settings: settings,
+      );
+      if (preference == false) {
+        expect(router.replacements, 0);
+        expect(router.playback, isNull);
+        expect(find.byIcon(Icons.play_arrow).hitTestable(), findsOneWidget);
+      } else {
+        expect(router.replacements, 1);
+        expect(router.playback?.videos.single.videoId, recording.videoId);
+      }
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
   for (final (autoplay, distractionFree) in [
     (false, false),
     (true, false),
@@ -321,6 +401,9 @@ void main() {
       final play = find.byIcon(Icons.play_arrow);
       expect(play.hitTestable(), findsOneWidget);
       expect(find.text('A video').hitTestable(), findsOneWidget);
+      expect(router.playback, isNull,
+          reason: 'An explicit Details route does not auto-start.');
+      expect(router.replacements, 0);
       Focus.of(tester.element(play)).requestFocus();
       await tester.pump();
       await tester.sendKeyEvent(LogicalKeyboardKey.select);

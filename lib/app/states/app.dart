@@ -544,7 +544,10 @@ class AppCubit extends Cubit<AppState> with WidgetsBindingObserver {
         link.isShort ? const WatchVideoSelection.fromShortLink() : null;
     if (isTv) {
       return TvVideoRoute(
-          videoId: link.id, startAt: link.startAt, selection: selection);
+          videoId: link.id,
+          startAt: link.startAt,
+          selection: selection,
+          playNow: true);
     }
     return VideoRoute(
         videoId: link.id, startAt: link.startAt, selection: selection);

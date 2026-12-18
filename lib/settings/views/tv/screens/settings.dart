@@ -433,6 +433,14 @@ class TVSettingsScreen extends StatelessWidget {
                       value: state.rememberPlayBackSpeed),
                 ),
                 SettingsTile(
+                  title: locals.autoplayVideoOnLoad,
+                  description: locals.autoplayVideoOnLoadDescription,
+                  onSelected: (context) =>
+                      cubit.toggleAutoplayOnLoad(!state.autoplayVideoOnLoad),
+                  trailing: Switch(
+                      onChanged: (value) {}, value: state.autoplayVideoOnLoad),
+                ),
+                SettingsTile(
                   title: locals.autoplayQueue,
                   description: locals.autoplayQueueDescription,
                   onSelected: (context) =>

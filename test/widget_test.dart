@@ -614,7 +614,7 @@ Future<void> _pumpVideo(WidgetTester tester, Size size,
   addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
   await _pumpHomepage(tester, size,
       playerState: playerState, settingsState: settingsState);
-  unawaited(appRouter.push(VideoRoute(videoId: 'video-0')));
+  unawaited(appRouter.push(VideoRoute(videoId: 'video-0', playNow: false)));
   await tester.pumpAndSettle();
 }
 
@@ -4414,9 +4414,14 @@ void main() {
     final original = service.videos[0].copyWith(recommendedVideos: [related]);
     service.videos[0] = original;
     late _WatchSelectionPlayer player;
+    final settings = SettingsState.init();
     await _pumpHomepage(
       tester,
       const Size(390, 844),
+      settingsState: settings.copyWith(settings: {
+        ...settings.settings,
+        playerAutoplayOnLoad: SettingsValue(playerAutoplayOnLoad, 'false'),
+      }),
       createPlayer: (settings) => player = _WatchSelectionPlayer(
         PlayerState.init([original]).copyWith(
           currentlyPlaying: original,

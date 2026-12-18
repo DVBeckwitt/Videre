@@ -306,6 +306,7 @@ class _RecommendedVideosState extends State<RecommendedVideos> {
                                   if (video.isUpcoming == true) return;
                                   AutoRouter.of(context).push(TvVideoRoute(
                                     videoId: video.videoId,
+                                    playNow: true,
                                     selection: WatchVideoSelection.fromVideo(
                                         video,
                                         originatingAccount: widget

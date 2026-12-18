@@ -2134,6 +2134,7 @@ class TvVideoRoute extends PageRouteInfo<TvVideoRouteArgs> {
     required String videoId,
     Duration? startAt,
     WatchVideoSelection? selection,
+    bool playNow = false,
     List<PageRouteInfo>? children,
   }) : super(
           TvVideoRoute.name,
@@ -2142,6 +2143,7 @@ class TvVideoRoute extends PageRouteInfo<TvVideoRouteArgs> {
             videoId: videoId,
             startAt: startAt,
             selection: selection,
+            playNow: playNow,
           ),
           initialChildren: children,
           argsEquality: false,
@@ -2158,6 +2160,7 @@ class TvVideoRoute extends PageRouteInfo<TvVideoRouteArgs> {
         videoId: args.videoId,
         startAt: args.startAt,
         selection: args.selection,
+        playNow: args.playNow,
       );
     },
   );
@@ -2169,6 +2172,7 @@ class TvVideoRouteArgs {
     required this.videoId,
     this.startAt,
     this.selection,
+    this.playNow = false,
   });
 
   final Key? key;
@@ -2179,9 +2183,11 @@ class TvVideoRouteArgs {
 
   final WatchVideoSelection? selection;
 
+  final bool playNow;
+
   @override
   String toString() {
-    return 'TvVideoRouteArgs{key: $key, videoId: $videoId, startAt: $startAt, selection: $selection}';
+    return 'TvVideoRouteArgs{key: $key, videoId: $videoId, startAt: $startAt, selection: $selection, playNow: $playNow}';
   }
 }
 

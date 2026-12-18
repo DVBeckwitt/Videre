@@ -147,10 +147,11 @@ class _Downloads extends Cubit<DownloadManagerState>
 }
 
 class _Settings extends Fake implements SettingsCubit {
-  _Settings(bool autoplay, this.appCubit, {bool distractionFree = true})
+  _Settings(bool? autoplay, this.appCubit, {bool distractionFree = true})
       : state = SettingsState.init().copyWith(settings: {
-          playerAutoplayOnLoad:
-              SettingsValue(playerAutoplayOnLoad, '$autoplay'),
+          if (autoplay != null)
+            playerAutoplayOnLoad:
+                SettingsValue(playerAutoplayOnLoad, '$autoplay'),
           useReturnYoutubeDislikeSettingName:
               SettingsValue(useReturnYoutubeDislikeSettingName, 'false'),
           distractionFreeModeSettingName:
@@ -699,6 +700,18 @@ void main() {
       autoplay: false,
       plays: false,
       name: 'details override off'
+    ),
+    (
+      intent: null,
+      autoplay: null,
+      plays: true,
+      name: 'default without preference'
+    ),
+    (
+      intent: false,
+      autoplay: null,
+      plays: false,
+      name: 'details without preference'
     ),
     (intent: null, autoplay: true, plays: true, name: 'default autoplay on'),
     (intent: null, autoplay: false, plays: false, name: 'default autoplay off'),

@@ -33,18 +33,49 @@ import '../../components/watch_recording_failure.dart';
 import '../../components/watch_status_button.dart';
 
 @RoutePage()
-class TvVideoScreen extends StatelessWidget {
+class TvVideoScreen extends StatefulWidget {
   final String videoId;
   final Duration? startAt;
   final WatchVideoSelection? selection;
+  final bool playNow;
 
   const TvVideoScreen(
-      {super.key, required this.videoId, this.startAt, this.selection});
+      {super.key,
+      required this.videoId,
+      this.startAt,
+      this.selection,
+      this.playNow = false});
+
+  @override
+  State<TvVideoScreen> createState() => _TvVideoScreenState();
+}
+
+class _TvVideoScreenState extends State<TvVideoScreen> {
+  bool _autoplayStarted = false;
 
   void playVideo(BuildContext context, Video video) {
     final videos = context.read<VideoCubit>().playbackQueue(video);
     AutoRouter.of(context)
-        .push(TvPlayerRoute(videos: videos, startAt: startAt));
+        .push(TvPlayerRoute(videos: videos, startAt: widget.startAt));
+  }
+
+  void _autoplay(BuildContext context, VideoCubit cubit) {
+    final state = cubit.state;
+    if (_autoplayStarted ||
+        !widget.playNow ||
+        state.loadingVideo ||
+        state.error.isNotEmpty ||
+        state.video == null) {
+      return;
+    }
+    _autoplayStarted = true;
+    if (!cubit.settings.state.autoplayVideoOnLoad ||
+        ModalRoute.of(context)?.isCurrent == false) {
+      return;
+    }
+    final videos = cubit.playbackQueue(state.video!);
+    AutoRouter.of(context)
+        .replace(TvPlayerRoute(videos: videos, startAt: widget.startAt));
   }
 
   void showChannel(BuildContext context, String channelId) {
@@ -63,9 +94,13 @@ class TvVideoScreen extends StatelessWidget {
     return MultiBlocProvider(
       providers: [
         BlocProvider(
-            create: (context) => VideoCubit(VideoState.init(videoId: videoId),
-                downloadManager, player, settings,
-                startAt: startAt, selection: selection)),
+            create: (context) => VideoCubit(
+                VideoState.init(videoId: widget.videoId),
+                downloadManager,
+                player,
+                settings,
+                startAt: widget.startAt,
+                selection: widget.selection)),
         BlocProvider(
           create: (context) => TvVideoCubit(const TvVideoState()),
         )
@@ -74,6 +109,17 @@ class TvVideoScreen extends StatelessWidget {
         var tvState = context.watch<TvVideoCubit>().state;
         var videoState = context.watch<VideoCubit>().state;
         final videoCubit = context.read<VideoCubit>();
+        if (widget.playNow &&
+            !_autoplayStarted &&
+            !videoState.loadingVideo &&
+            videoState.error.isEmpty &&
+            videoState.video != null) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted && context.mounted && !videoCubit.isClosed) {
+              _autoplay(context, videoCubit);
+            }
+          });
+        }
         final showDislikes = context.select(
             (SettingsCubit cubit) => cubit.state.useReturnYoutubeDislike);
         var tvCubit = context.read<TvVideoCubit>();
