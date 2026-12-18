@@ -6,10 +6,12 @@ import androidx.media3.common.C;
 import androidx.media3.common.Format;
 import androidx.media3.common.Label;
 import androidx.media3.common.MediaItem;
+import androidx.media3.common.MimeTypes;
 import androidx.media3.common.PlaybackException;
 import androidx.media3.common.Timeline;
 import androidx.media3.common.TrackGroup;
 import androidx.media3.common.TrackSelectionParameters;
+import androidx.media3.common.Tracks;
 import androidx.media3.common.util.Util;
 import androidx.media3.exoplayer.ExoPlaybackException;
 import androidx.media3.exoplayer.RendererCapabilities;
@@ -88,7 +90,13 @@ final class WatchAudioTrackSelector extends TrackSelector {
         final Object tag = item.localConfiguration == null ? null : item.localConfiguration.tag;
         final Preference preference = tag instanceof Preference ? (Preference) tag : null;
         final TrackGroupArray eligible = preference == null ? groups : eligibleGroups(groups, preference);
-        final TrackSelectorResult result = delegate.selectTracks(rendererCapabilities, eligible, mediaPeriodId, timeline);
+        TrackSelectorResult result = delegate.selectTracks(rendererCapabilities, eligible, mediaPeriodId, timeline);
+        if (preference != null && MimeTypes.APPLICATION_M3U8.equals(item.localConfiguration.mimeType)) {
+            final TrackGroupArray hlsGroups = withoutUnusedHlsVariantTracks(eligible, result.tracks);
+            if (hlsGroups != eligible) {
+                result = delegate.selectTracks(rendererCapabilities, hlsGroups, mediaPeriodId, timeline);
+            }
+        }
         if (preference != null && !result.tracks.isTypeSelected(C.TRACK_TYPE_AUDIO)) {
             throw unavailableTrack();
         }
@@ -134,6 +142,42 @@ final class WatchAudioTrackSelector extends TrackSelector {
             if (group.type != C.TRACK_TYPE_AUDIO || matches.contains(group)) filtered.add(group);
         }
         return new TrackGroupArray(filtered.toArray(new TrackGroup[0]));
+    }
+
+    /** Media3 1.5.1 identifies its HLS variant wrapper as "main" and URI-backed
+     * alternate audio wrappers as "audio:" plus their rendition name. Its
+     * optional ID3/caption groups can keep the main video wrapper loading even
+     * when video rendering is disabled. Suppress only those embedded groups
+     * when the actual audio selection belongs to a different wrapper. */
+    static TrackGroupArray withoutUnusedHlsVariantTracks(TrackGroupArray groups, Tracks tracks) {
+        boolean separateAudioSelected = false;
+        boolean mainVideo = false;
+        boolean mainEmbeddedTrackSelected = false;
+        for (Tracks.Group selected : tracks.getGroups()) {
+            final TrackGroup group = selected.getMediaTrackGroup();
+            final boolean main = isHlsMainGroup(group);
+            mainVideo |= main && group.type == C.TRACK_TYPE_VIDEO;
+            if (!selected.isSelected()) continue;
+            if (group.type == C.TRACK_TYPE_AUDIO) {
+                if (!group.id.startsWith("audio:")) return groups;
+                separateAudioSelected = true;
+            } else if (main && group.type != C.TRACK_TYPE_VIDEO) {
+                mainEmbeddedTrackSelected = true;
+            }
+        }
+        if (!separateAudioSelected || !mainVideo || !mainEmbeddedTrackSelected) return groups;
+        final List<TrackGroup> filtered = new ArrayList<>();
+        for (int i = 0; i < groups.length; i++) {
+            final TrackGroup group = groups.get(i);
+            if (!isHlsMainGroup(group) || group.type == C.TRACK_TYPE_AUDIO || group.type == C.TRACK_TYPE_VIDEO) {
+                filtered.add(group);
+            }
+        }
+        return new TrackGroupArray(filtered.toArray(new TrackGroup[0]));
+    }
+
+    private static boolean isHlsMainGroup(TrackGroup group) {
+        return group.id.equals("main") || group.id.startsWith("main:");
     }
 
     private static String normalizeLanguage(String language) {

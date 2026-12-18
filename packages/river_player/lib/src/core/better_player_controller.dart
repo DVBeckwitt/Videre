@@ -448,13 +448,16 @@ class BetterPlayerController {
       {Duration? initialPosition,
       int? initialDashHeight,
       bool fastDashStartupFallback = false,
-      bool Function()? canStartPlayback}) {
+      bool Function()? canStartPlayback,
+      BetterPlayerAsmsAudioTrack? Function(List<BetterPlayerAsmsAudioTrack>)?
+          initialAudioTrackSelector}) {
     _discardPausedSource();
     return _setupActiveDataSource(betterPlayerDataSource,
         initialPosition: initialPosition,
         initialDashHeight: initialDashHeight,
         fastDashStartupFallback: fastDashStartupFallback,
-        canStartPlayback: canStartPlayback);
+        canStartPlayback: canStartPlayback,
+        initialAudioTrackSelector: initialAudioTrackSelector);
   }
 
   Future<void> _setupActiveDataSource(
@@ -463,7 +466,9 @@ class BetterPlayerController {
       int? initialDashHeight,
       bool fastDashStartupFallback = false,
       bool Function()? canStartPlayback,
-      bool adoptedPausedSource = false}) async {
+      bool adoptedPausedSource = false,
+      BetterPlayerAsmsAudioTrack? Function(List<BetterPlayerAsmsAudioTrack>)?
+          initialAudioTrackSelector}) async {
     final sourceGeneration = ++_sourceGeneration;
     final dashHeight = _isAndroidNetworkVod(betterPlayerDataSource) &&
             betterPlayerDataSource.videoFormat == BetterPlayerVideoFormat.dash
@@ -534,16 +539,27 @@ class BetterPlayerController {
         betterPlayerDataSource.inlineDashManifest != null &&
         betterPlayerDataSource.useAsmsAudioTracks == false &&
         betterPlayerDataSource.useAsmsSubtitles == false;
+    Future<void>? audioTrackDiscovery;
     if (isAdaptive && !deferTrackMenu) {
       final generation = _subtitleLoadGeneration;
-      unawaited(_setupAsmsDataSource(betterPlayerDataSource).then<void>((_) {
+      final discovery = _setupAsmsDataSource(betterPlayerDataSource,
+              initialAudioTrackSelector: initialAudioTrackSelector)
+          .then<void>((_) {
         if (waitForEmbeddedSubtitles &&
             !_disposed &&
             identical(_betterPlayerDataSource, betterPlayerDataSource)) {
           // Keep a track chosen while the manifest was loading.
           _setupSubtitles(selectDefault: generation == _subtitleLoadGeneration);
         }
-      }));
+      });
+      if (initialAudioTrackSelector != null &&
+          betterPlayerDataSource.useAsmsAudioTracks == true) {
+        // Explicit audio restoration is the only reason to briefly hold
+        // playback for discovery. Native setup continues concurrently.
+        audioTrackDiscovery = discovery.catchError((Object _) {});
+      } else {
+        unawaited(discovery);
+      }
     }
     if (!waitForEmbeddedSubtitles) {
       _setupSubtitles();
@@ -569,6 +585,12 @@ class BetterPlayerController {
           initialDashHeight: dashHeight,
           fastDashStartupFallback: fastDashStartupFallback,
           canStartPlayback: canStartPlayback);
+    }
+    if (audioTrackDiscovery != null) {
+      // A missing or slow track menu cannot prevent video playback. If its
+      // admitted discovery completes later it still applies the same choice.
+      await audioTrackDiscovery.timeout(const Duration(seconds: 2),
+          onTimeout: () {});
     }
     // Android already selected the starting track. A default sent here would
     // discard the cap and any track chosen while the source was preparing.
@@ -604,7 +626,9 @@ class BetterPlayerController {
   ///Configure HLS / DASH data source based on provided data source and configuration.
   ///This method configures tracks, subtitles and audio tracks from given
   ///master playlist.
-  Future _setupAsmsDataSource(BetterPlayerDataSource source) async {
+  Future _setupAsmsDataSource(BetterPlayerDataSource source,
+      {BetterPlayerAsmsAudioTrack? Function(List<BetterPlayerAsmsAudioTrack>)?
+          initialAudioTrackSelector}) async {
     final sourceGeneration = _sourceGeneration;
     final manifest = source.inlineDashManifest;
     final companionPolicy = source.mediaCompanions;
@@ -663,7 +687,9 @@ class BetterPlayerController {
         _betterPlayerAsmsAudioTracks = response.audios ?? [];
         if (_betterPlayerAsmsAudioTracks?.isNotEmpty == true &&
             _betterPlayerAsmsAudioTrack == null) {
-          setAudioTrack(_betterPlayerAsmsAudioTracks!.first);
+          final tracks = _betterPlayerAsmsAudioTracks!;
+          final preferred = initialAudioTrackSelector?.call(tracks);
+          setAudioTrack(preferred ?? tracks.first);
         }
       }
     }

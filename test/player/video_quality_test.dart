@@ -115,6 +115,7 @@ void main() {
   late List<Map<dynamic, dynamic>> nativeSources;
   late List<int?> initialDashHeights;
   late List<int> trackHeights;
+  late List<String?> nativeAudioSelections;
   late List<int>? nativeDashHeights;
   late List<({String key, int height})> nativeDashSelections;
   late Completer<List<int>>? pendingDashHeights;
@@ -145,6 +146,7 @@ void main() {
     nativeSources = [];
     initialDashHeights = [];
     trackHeights = [];
+    nativeAudioSelections = [];
     nativeDashHeights = null;
     nativeDashSelections = [];
     pendingDashHeights = null;
@@ -163,6 +165,9 @@ void main() {
       if (call.method == 'position') return 12000;
       if (call.method == 'setTrackParameters') {
         trackHeights.add(call.arguments['height'] as int);
+      }
+      if (call.method == 'setAudioTrack') {
+        nativeAudioSelections.add(call.arguments['name'] as String?);
       }
       if (call.method == 'getDashVideoHeights') {
         expect(call.arguments['key'], nativeSources.last['key']);
@@ -854,6 +859,15 @@ void main() {
     expect(mounted?.dash, isFalse);
     expect(mounted?.language, 'fr');
     expect(mounted?.label, 'French');
+    expect(player.savedWatchAudioTrackId, 'fr');
+    player.rememberWatchAudioTrack(video.state.video!, 'fr');
+    player.switchAudio(false);
+    nativeAudioSelections.clear();
+    await video.playVideo(false, startAt: player.state.startAt);
+    await _flush();
+    expect(video.selectedAudioTrack(), 1);
+    expect(nativeAudioSelections, isNotEmpty);
+    expect(nativeAudioSelections, everyElement('French'));
   });
 
   test('signed companion handoff clears frontend headers before native setup',
@@ -1351,6 +1365,7 @@ void main() {
       String manifest = mpd,
       List<AudioTrack> audioTracks = const [],
       List<AdaptiveFormat>? formats,
+      bool advertiseHls = true,
     }) async {
       service.httpClient.close();
       service = Service(httpClient: MockClient((request) async {
@@ -1362,7 +1377,7 @@ void main() {
       final video = _video('watchtest01', heights: [360]);
       final entry = video.copyWith(
         dashUrl: dash,
-        hlsUrl: hls,
+        hlsUrl: advertiseHls ? hls : null,
         adaptiveFormats: formats,
         playbackConnection:
             BackendPlayback(await db.getCurrentlySelectedServer()),
@@ -1495,6 +1510,65 @@ void main() {
       await tv.changeChangeAudioTrack('it');
       player.switchAudio(true);
       expect(player.watchAudioPreferenceFor(video.state.video!)?.trackId, 'it');
+    });
+
+    test(
+        'manifest-only DASH restores explicit Spanish when returning from Listen',
+        () async {
+      final video = await open(
+          advertiseHls: false,
+          manifest: '<MPD type="static"><Period>'
+              '<AdaptationSet contentType="audio" lang="en" label="English"/>'
+              '<AdaptationSet contentType="audio" lang="es" label="Spanish"/>'
+              '</Period></MPD>');
+      expect(video.selectedAudioTrack(), 0);
+      await video.selectAudioTrack(1);
+      expect(player.savedWatchAudioTrackId, 'es');
+      expect(player.savedWatchAudioLabel, 'Spanish');
+      player.switchAudio(true);
+      expect(player.watchAudioPreferenceFor(video.state.video!)?.trackId, 'es');
+      player.rememberWatchAudioTrack(video.state.video!, 'es');
+      player.switchAudio(false);
+      nativeAudioSelections.clear();
+      await video.playVideo(false, startAt: player.state.startAt);
+      await _flush();
+      expect(video.selectedAudioTrack(), 1);
+      expect(nativeAudioSelections, isNotEmpty);
+      expect(nativeAudioSelections, everyElement('Spanish'));
+    });
+
+    test(
+        'unmapped explicit manifest variant wins over older saved choice on return',
+        () async {
+      final video = await open(
+          advertiseHls: false,
+          manifest: '<MPD type="static"><Period>'
+              '<AdaptationSet contentType="audio" lang="en" label="English"/>'
+              '<AdaptationSet contentType="audio" lang="fr" label="French"/>'
+              '<AdaptationSet contentType="audio" lang="fr" label="Commentary"/>'
+              '</Period></MPD>',
+          audioTracks: const [
+            AudioTrack(
+                id: 'en.1', displayName: 'English', audioIsDefault: true),
+            AudioTrack(id: 'fr.1', displayName: 'French'),
+          ]);
+      await video.selectAudioTrack(1);
+      expect(player.savedWatchAudioTrackId, 'fr.1');
+      await video.selectAudioTrack(2);
+      expect(player.savedWatchAudioTrackId, 'fr.1');
+      player.switchAudio(true);
+      expect(
+          player.watchAudioPreferenceFor(video.state.video!)?.trackId, isNull);
+      expect(player.watchManifestFor(video.state.video!)?.label, 'Commentary');
+      player.rememberWatchAudioTrack(video.state.video!, null);
+      player.switchAudio(false);
+      nativeAudioSelections.clear();
+      await video.playVideo(false, startAt: player.state.startAt);
+      await _flush();
+      expect(video.selectedAudioTrack(), 2);
+      expect(nativeAudioSelections, isNotEmpty);
+      expect(nativeAudioSelections, everyElement('Commentary'));
+      expect(player.savedWatchAudioTrackId, 'fr.1');
     });
 
     test('a missing DASH manifest falls through to HLS then progressive',

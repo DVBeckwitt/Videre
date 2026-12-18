@@ -307,7 +307,9 @@ class RecordingPlayerController extends BetterPlayerController {
       {Duration? initialPosition,
       int? initialDashHeight,
       bool fastDashStartupFallback = false,
-      bool Function()? canStartPlayback}) async {
+      bool Function()? canStartPlayback,
+      BetterPlayerAsmsAudioTrack? Function(List<BetterPlayerAsmsAudioTrack>)?
+          initialAudioTrackSelector}) async {
     if (disposed) throw StateError('Cannot set up a disposed controller');
     sources.add(source);
     for (final waiter in sourceWaiters.remove(source.url) ?? const []) {

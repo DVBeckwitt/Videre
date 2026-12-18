@@ -665,6 +665,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
   String? _effectiveWatchAudioTrack;
   String? _watchProgressiveUrl;
   ({Video video, WatchManifestSource source})? _watchManifest;
+  bool _watchUnidentifiedChoice = false;
   final _learningTime = Stopwatch()..start();
   final int Function()? _learningTimeMicroseconds;
   _RecommendationPlayback? _learningPlayback;
@@ -4319,11 +4320,14 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
     if (!_currentWatchAudioSource(video)) return null;
     final sameOccurrence = _watchAudioGeneration == _videoSwitchGeneration;
     return (
-      trackId: state.isAudio
-          ? savedWatchAudioTrackId
-          : sameOccurrence
-              ? _requestedWatchAudioTrack ?? _effectiveWatchAudioTrack
-              : null,
+      trackId: sameOccurrence && _watchUnidentifiedChoice
+          ? null
+          : state.isAudio
+              ? (sameOccurrence ? _requestedWatchAudioTrack : null) ??
+                  savedWatchAudioTrackId
+              : sameOccurrence
+                  ? _requestedWatchAudioTrack ?? _effectiveWatchAudioTrack
+                  : null,
       progressiveUrl: sameOccurrence ? _watchProgressiveUrl : null,
     );
   }
@@ -4343,7 +4347,11 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
     final id = trackId?.trim();
     if (id != null && id.isEmpty) return;
     _ownWatchAudioGeneration();
+    _watchUnidentifiedChoice = false;
     _requestedWatchAudioTrack = id;
+    if (state.isAudio && (id == null || _watchManifest?.source.trackId != id)) {
+      _watchManifest = null;
+    }
     await _profileDatabase.saveSettings([
       SettingsValue(watchAudioTrackSetting, id ?? ''),
       SettingsValue(
@@ -4358,6 +4366,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
     _effectiveWatchAudioTrack = null;
     _watchProgressiveUrl = null;
     _watchManifest = null;
+    _watchUnidentifiedChoice = false;
   }
 
   /// Retain the mounted track for returning to Video on this occurrence.
@@ -4375,9 +4384,11 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
     _effectiveWatchAudioTrack = trackId;
     _watchProgressiveUrl = url;
     _watchManifest = null;
+    _watchUnidentifiedChoice = false;
   }
 
-  void rememberWatchManifestAudio(Video video, WatchManifestSource source) {
+  void rememberWatchManifestAudio(Video video, WatchManifestSource source,
+      {bool selectedByUser = false}) {
     if (state.isAudio || !_currentPlaybackSource(video)) return;
     if (!_isMusicHistoryEntry(video)) {
       _watchSelectionGeneration = _videoSwitchGeneration;
@@ -4387,6 +4398,10 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
     _watchProgressiveUrl = null;
     _watchManifest = (video: video, source: source);
     _effectiveWatchAudioTrack = source.trackId;
+    if (selectedByUser) {
+      _watchUnidentifiedChoice = source.trackId == null;
+      if (_watchUnidentifiedChoice) _requestedWatchAudioTrack = null;
+    }
   }
 
   WatchManifestSource? watchManifestFor(Video video) {

@@ -2025,6 +2025,41 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
     }
     _mountedLocalSubtitlePlayback = localPlayback;
     final controller = videoController;
+    final watchVideo = state.video;
+    final preferenceOwner = _pendingInstanceFallback?.previous ?? watchVideo;
+    final watchPreference = preferenceOwner == null
+        ? null
+        : player.watchAudioPreferenceFor(preferenceOwner);
+    final previousManifest = preferenceOwner == null
+        ? null
+        : player.watchManifestFor(preferenceOwner);
+    final restoreAudioTrack = source.useAsmsAudioTracks != false &&
+        (watchPreference?.trackId != null ||
+            previousManifest?.language != null);
+    BetterPlayerAsmsAudioTrack? selectInitialAudioTrack(
+        List<BetterPlayerAsmsAudioTrack> tracks) {
+      if (!_isCurrentAttempt(generation, sourceIndex) ||
+          watchVideo == null ||
+          tracks.isEmpty) {
+        return null;
+      }
+      final selected = _preferredManifestAudioTrack(
+              _qualityMetadata ?? watchVideo,
+              tracks,
+              watchPreference?.trackId,
+              previousManifest) ??
+          tracks.first;
+      // Discovery may finish after the native decoder returns ready. Record
+      // the actual selected track once the controller has applied the choice.
+      scheduleMicrotask(() {
+        if (_isCurrentAttempt(generation, sourceIndex) &&
+            identical(controller?.betterPlayerAsmsAudioTrack, selected)) {
+          _rememberManifestAudio(watchVideo, source);
+        }
+      });
+      return selected;
+    }
+
     AppLifecycleListener? startupLifecycle;
     StreamSubscription<Object?>? startupOwner;
     final earlyStartEligible = nativeStart != null &&
@@ -2075,6 +2110,8 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
                   initialPosition: nativeStart,
                   initialDashHeight: initialDashHeight,
                   fastDashStartupFallback: fastDashStartupFallback,
+                  initialAudioTrackSelector:
+                      restoreAudioTrack ? selectInitialAudioTrack : null,
                   canStartPlayback:
                       earlyStartEligible ? canStartPlayback : null) ??
               Future<void>.value();
@@ -3421,7 +3458,8 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
     return controller.betterPlayerSubtitlesSourceList.indexOf(selected);
   }
 
-  void _rememberManifestAudio(Video video, BetterPlayerDataSource source) {
+  void _rememberManifestAudio(Video video, BetterPlayerDataSource source,
+      {bool selectedByUser = false}) {
     final format = source.videoFormat;
     if (format != BetterPlayerVideoFormat.dash &&
         format != BetterPlayerVideoFormat.hls) {
@@ -3434,16 +3472,19 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
         ? null
         : _watchChoiceForManifestTrack(
             _qualityMetadata ?? video, track, tracks);
-    player.rememberWatchManifestAudio(video, (
-      url: source.url,
-      dash: format == BetterPlayerVideoFormat.dash,
-      inlineDashManifest: source.inlineDashManifest,
-      generated: source.inlineDashManifest != null &&
-          source.useAsmsAudioTracks == false,
-      language: track?.language,
-      label: track?.label,
-      trackId: choice,
-    ));
+    player.rememberWatchManifestAudio(
+        video,
+        (
+          url: source.url,
+          dash: format == BetterPlayerVideoFormat.dash,
+          inlineDashManifest: source.inlineDashManifest,
+          generated: source.inlineDashManifest != null &&
+              source.useAsmsAudioTracks == false,
+          language: track?.language,
+          label: track?.label,
+          trackId: choice,
+        ),
+        selectedByUser: selectedByUser);
   }
 
   @override
@@ -3473,11 +3514,53 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
     if (_isCurrentAttempt(_playbackGeneration, _playbackSourceIndex) &&
         _playbackSourceIndex >= 0 &&
         _playbackSourceIndex < _playbackSources.length) {
-      _rememberManifestAudio(video, _playbackSources[_playbackSourceIndex]);
+      _rememberManifestAudio(video, _playbackSources[_playbackSourceIndex],
+          selectedByUser: true);
     }
     if (choice != null) {
       await player.saveWatchAudioChoice(video, choice, label: selected.label);
     }
+  }
+
+  BetterPlayerAsmsAudioTrack? _preferredManifestAudioTrack(
+      Video metadata,
+      List<BetterPlayerAsmsAudioTrack> tracks,
+      String? preference,
+      WatchManifestSource? previous) {
+    if (preference != null) {
+      final exact = tracks.where((track) =>
+          _watchChoiceForManifestTrack(metadata, track, tracks) == preference);
+      if (exact.length == 1) return exact.single;
+    }
+
+    final samePrevious = previous != null &&
+        (preference == null || previous.trackId == preference);
+    final language = watchAudioLanguage(preference) ??
+        (samePrevious ? watchAudioLanguage(previous.language) : null);
+    if (language == null) return null;
+    final candidates =
+        tracks.where((track) => watchAudioLanguage(track.language) == language);
+    final savedLabel =
+        preference != null && preference == player.savedWatchAudioTrackId
+            ? player.savedWatchAudioLabel
+            : null;
+    final label = (savedLabel?.isNotEmpty == true
+            ? savedLabel
+            : samePrevious
+                ? previous.label
+                : null)
+        ?.trim()
+        .toLowerCase();
+    if (label != null && label.isNotEmpty) {
+      final matching = candidates
+          .where((track) => track.label?.trim().toLowerCase() == label);
+      if (matching.length == 1) return matching.single;
+      // A labeled, unidentifiable track belongs to the exact former manifest.
+      // Do not substitute another variant of that language.
+      if (preference == null) return null;
+    }
+    if (preference?.contains('.') != true) return candidates.singleOrNull;
+    return null;
   }
 
   String? _watchChoiceForManifestTrack(
@@ -3512,15 +3595,14 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
     // Manifest track indexes are local to this source. Map a named variant
     // exactly, or keep the language if the manifest only identifies a language.
     if (labeled.isNotEmpty) return labeled.singleOrNull;
-    if (siblings.length != 1 ||
-        (label != null && label.isNotEmpty && label != language)) {
-      return null;
-    }
+    if (siblings.length != 1) return null;
     final ids = {
       for (final track in advertised)
         if (watchAudioLanguage(track.id) == language) track.id.trim()
     };
-    return ids.isEmpty ? language : ids.singleOrNull;
+    if (ids.isEmpty) return language;
+    if (label != null && label.isNotEmpty && label != language) return null;
+    return ids.singleOrNull;
   }
 
   @override
