@@ -35,10 +35,14 @@ class HttpRequestCancellation {
   void cancel() {
     if (_cancelled) return;
     _cancelled = true;
-    final callbacks = _abort.toList();
-    _abort.clear();
-    for (final abort in callbacks) {
-      abort();
+    try {
+      for (final abort in _abort.toList()) {
+        // An earlier abort can synchronously finish another request and
+        // detach that request's callback from the same cancellation scope.
+        if (_abort.remove(abort)) abort();
+      }
+    } finally {
+      _abort.clear();
     }
   }
 }

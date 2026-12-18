@@ -11,6 +11,8 @@ import 'package:clipious/player/models/media_event.dart';
 import 'package:clipious/settings/states/settings.dart';
 import 'package:logging/logging.dart';
 import 'package:river_player/river_player.dart';
+import 'package:videre_proxy/videre_proxy.dart' show PlaybackCache;
+import 'package:xml/xml.dart';
 
 import '../../globals.dart';
 import '../../downloads/services/download_playback_source.dart';
@@ -20,6 +22,7 @@ import '../../network/media_companion.dart';
 import '../../network/nerdvpn_access.dart';
 import '../../network/network_proxy.dart';
 import '../../network/tor_browser.dart';
+import '../../service.dart' show watchPreviewMetadataLifetime;
 import '../../settings/models/db/server.dart';
 import '../../settings/models/db/settings.dart';
 import '../../settings/models/errors/invidious_service_error.dart';
@@ -27,6 +30,7 @@ import '../../utils/interfaces/db.dart';
 import '../../utils/pretty_bytes.dart';
 import '../../videos/models/adaptive_format.dart';
 import '../../videos/models/video.dart';
+import '../../videos/models/watch_video_selection.dart';
 import '../adaptive_dash_manifest.dart';
 import '../media_source.dart';
 import '../models/backend_playback.dart';
@@ -38,11 +42,13 @@ import '../models/playback_recovery.dart';
 import '../models/recording_playback_failure.dart';
 import '../models/video_quality.dart';
 import '../models/watch_audio_track.dart';
+import '../services/paused_media_decoder_slot.dart';
 import '../services/watch_local_subtitles.dart';
 import '../views/components/player_controls.dart';
 import '../views/components/subtitle_failure_notice.dart';
 import '../views/tv/components/player_controls.dart';
 import 'interfaces/media_player.dart';
+import 'player.dart' show PlayerCubit;
 
 part 'video_player.freezed.dart';
 
@@ -109,15 +115,23 @@ PlaybackCacheCompanionPolicy _watchCompanionCachePolicy(
 
 String? _buildWatchDashManifest(Video video, Server server, Uri manifestUri,
         {bool allowCompanionTracks = false,
+        bool instanceIndexesOnly = false,
         VoidCallback? onBlockedMediaOrigin}) =>
     buildAdaptiveDashManifest(
       formats: video.adaptiveFormats ?? const [],
       duration: Duration(seconds: video.lengthSeconds ?? 0),
+      requireConsecutiveRanges: instanceIndexesOnly,
+      requireAllVideoFormats: instanceIndexesOnly,
       resolveMediaUrl: (value) {
         final url = resolveMediaReference(value, server);
         if (url == null) return null;
         final track = Uri.parse(url);
         if (isMediaCompanionAccountRoute(track)) return null;
+        if (instanceIndexesOnly &&
+            (!sameMediaOrigin(track, manifestUri) ||
+                track.path != '/videoplayback')) {
+          return null;
+        }
         if (allowCompanionTracks && allowsMediaCompanion(server, track)) {
           return url;
         }
@@ -135,6 +149,7 @@ List<BetterPlayerDataSource> _buildPlaybackDataSources(
   required bool preferDash,
   required bool preferProgressiveStartup,
   int? preferredQuality,
+  String? playbackCacheSession,
   String? preferredAudioTrack,
   String? lastSubtitle,
   void Function()? onBlockedMediaOrigin,
@@ -147,8 +162,11 @@ List<BetterPlayerDataSource> _buildPlaybackDataSources(
       !kIsWeb && defaultTargetPlatform == TargetPlatform.android
           ? mediaCompanionContext(server)
           : null;
-  final cacheSession =
+  final cacheSession = playbackCacheSession ??
       '${DateTime.now().microsecondsSinceEpoch}:${identityHashCode(video)}';
+  // Fallback URLs share one immutable metadata snapshot. Build its resource
+  // index once, keeping the selected resource and grants local to each URL.
+  final cacheBatch = PlaybackCacheBatch();
   final seen = <String>{};
   late final subtitles = video.captions.map((caption) {
     return BetterPlayerSubtitlesSource(
@@ -193,6 +211,7 @@ List<BetterPlayerDataSource> _buildPlaybackDataSources(
               video: video,
               server: server,
               sourceUrl: url,
+              batch: cacheBatch,
               mediaCompanions: mediaCompanions != null,
               companionPolicy: _watchCompanionCachePolicy(route),
               sessionId: cacheSession)
@@ -299,6 +318,28 @@ List<BetterPlayerDataSource> _buildPlaybackDataSources(
     add(hls, BetterPlayerVideoFormat.hls);
   }
 
+  // An ordinary Invidious response can already contain everything needed to
+  // start DASH. Only use its own signed streams on this path. Keep the server
+  // MPD for labeled audio, special routing, missing indexes and decoder retry.
+  final instanceManifest = preferDashBeforeHls &&
+          manifestUri != null &&
+          manifestUri.path == '/api/manifest/dash/id/${video.videoId}' &&
+          validatedMediaUrl(dash, server) != null &&
+          route != null &&
+          route.server == server &&
+          !route.isInstanceFallback &&
+          !route.requiresFreshMedia &&
+          !isChocolateMooInstance(server) &&
+          !isNadekoPlaybackOrigin(server) &&
+          server.backendSelector == null &&
+          preferredAudioTrack == null &&
+          video.musicMetadata == null &&
+          video.adaptiveFormats?.any((f) => f.audioTrack != null) == false &&
+          video.formatStreams?.any((f) => f.audioTrack != null) != true
+      ? _buildWatchDashManifest(video, server, manifestUri,
+          instanceIndexesOnly: true)
+      : null;
+
   void addDash() {
     if (dash == null ||
         (indexedManifest == null && avoidPublishedChocolateMooDash)) {
@@ -306,9 +347,10 @@ List<BetterPlayerDataSource> _buildPlaybackDataSources(
     }
     final index = sources.length;
     add(dash, BetterPlayerVideoFormat.dash);
-    if (sources.length == index || indexedManifest == null) return;
-    final indexed = sources[index].copyWith(
-        inlineDashManifest: indexedManifest, useAsmsAudioTracks: false);
+    final manifest = indexedManifest ?? instanceManifest;
+    if (sources.length == index || manifest == null) return;
+    final indexed = sources[index]
+        .copyWith(inlineDashManifest: manifest, useAsmsAudioTracks: false);
     if (avoidPublishedChocolateMooDash) {
       sources[index] = indexed;
     } else if (sources.length < _maxPlaybackSources) {
@@ -387,7 +429,8 @@ List<BetterPlayerDataSource> _buildPlaybackDataSources(
   if (hls != null && preferDashBeforeHls) add(hls, BetterPlayerVideoFormat.hls);
   addProgressive();
   if (!preferDash) addDash();
-  if (sources.firstOrNull?.inlineDashManifest != null) {
+  if (indexedManifest != null &&
+      sources.firstOrNull?.inlineDashManifest != null) {
     // The generic DASH and HLS routes can pick another companion. Try a
     // combined stream from the selected metadata before those fallbacks.
     final index = sources.indexWhere((source) =>
@@ -415,6 +458,420 @@ class _WatchLocalSubtitleSource extends BetterPlayerSubtitlesSource {
           selectedByDefault: selectedByDefault,
         );
 }
+
+/// Only bounded, source-independent phase names are logged. Signed media URLs,
+/// grants, profile IDs and recording IDs never enter diagnostics.
+void watchPausedStage(String stage, String reason) =>
+    log.fine('WATCH_PAUSED_DECODER stage=$stage reason=$reason');
+
+final _confirmedWatchSelections = Expando<WatchPreparedSelection>();
+final _selectedWatchSources = Expando<WatchPreparedSelection>();
+
+/// A successful anonymous Watch preview supplies one admitted metadata snapshot.
+/// Its optional detached decoder has a separate, shorter native lease. A slow
+/// or declined decoder does not make us fetch the same fresh metadata again.
+final class WatchPreparedSelection {
+  final Video video;
+  final BackendPlayback route;
+  final bool Function() _consent;
+  final Duration Function()? _reusableFor;
+  WatchPausedDecoder? _decoder;
+  WatchVideoSelection? _selection;
+  Object? _sourceId;
+  bool _metadataUsed = false;
+  bool _committed = false;
+  bool _closed = false;
+  final _age = Stopwatch()..start();
+  Stopwatch? _confirmedAge;
+
+  static const lifetime = watchPreviewMetadataLifetime;
+  static const handoffLifetime = Duration(seconds: 4);
+
+  WatchPreparedSelection(this.video, this.route, this._consent,
+      {Duration Function()? reusableFor})
+      : _reusableFor = reusableFor;
+
+  Duration get remainingLifetime {
+    var left = lifetime - _age.elapsed;
+    final reusable = _reusableFor?.call();
+    if (reusable != null && reusable < left) left = reusable;
+    final confirmedAge = _confirmedAge;
+    if (confirmedAge != null) {
+      final handoff = handoffLifetime - confirmedAge.elapsed;
+      if (handoff < left) left = handoff;
+    }
+    return left.isNegative ? Duration.zero : left;
+  }
+
+  bool get isCurrent =>
+      !_closed &&
+      remainingLifetime > Duration.zero &&
+      _consent() &&
+      video.canRoutePublicly &&
+      video.playbackConnection?.server == route.server &&
+      route.isAdmitted(db);
+
+  bool get decoderReady => _decoder?.isReady == true;
+
+  void attachDecoder(WatchPausedDecoder decoder) {
+    if (!isCurrent || _decoder != null) {
+      unawaited(decoder.close());
+      return;
+    }
+    _decoder = decoder;
+  }
+
+  bool confirm(WatchVideoSelection selection) {
+    if (!isCurrent || !selection.publicContent || _selection != null) {
+      watchPausedStage('confirm', 'metadataDeclined');
+      return false;
+    }
+    _selection = selection;
+    _confirmedAge = Stopwatch()..start();
+    _confirmedWatchSelections[selection] = this;
+    watchPausedStage('confirm', decoderReady ? 'decoderReady' : 'metadataOnly');
+    return true;
+  }
+
+  static Video? metadataFor(
+      WatchVideoSelection? selection, String videoId, BackendPlayback request) {
+    final preview =
+        selection == null ? null : _confirmedWatchSelections[selection];
+    if (preview == null) return null;
+    final previousRoute = preview.route.activityRoute;
+    final selectedRoute = request.activityRoute;
+    if (!preview.isCurrent ||
+        preview._metadataUsed ||
+        preview.video.videoId != videoId ||
+        preview.route.server != request.server ||
+        (previousRoute == null) != (selectedRoute == null) ||
+        (previousRoute != null &&
+            selectedRoute != null &&
+            !previousRoute.sameDestinations(selectedRoute)) ||
+        request.isInstanceFallback ||
+        request.manualSelection ||
+        !request.isAdmitted(db)) {
+      watchPausedStage('metadataTake', 'routeOrOfferChanged');
+      preview.close();
+      return null;
+    }
+    preview._metadataUsed = true;
+    watchPausedStage('metadataTake', 'accepted');
+    return preview.video;
+  }
+
+  static void bindSelection(WatchVideoSelection? selection, Video video) {
+    final preview =
+        selection == null ? null : _confirmedWatchSelections[selection];
+    if (preview == null) return;
+    final id = video.playbackSourceId;
+    if (!preview.isCurrent ||
+        !preview._metadataUsed ||
+        video.videoId != preview.video.videoId ||
+        !video.canRoutePublicly ||
+        id == null ||
+        video.playbackConnection?.server != preview.route.server) {
+      watchPausedStage('bind', 'routeOrOfferChanged');
+      preview.close();
+      return;
+    }
+    preview._sourceId = id;
+    _selectedWatchSources[id] = preview;
+    watchPausedStage('bind', 'accepted');
+  }
+
+  static WatchPausedDecoder? _decoderForVideo(Video video) {
+    final sourceId = video.playbackSourceId;
+    final preview = sourceId == null ? null : _selectedWatchSources[sourceId];
+    if (preview == null) return null;
+    final decoder = preview._decoder;
+    if (!preview.isCurrent || decoder?.isCurrent != true) return null;
+    return decoder;
+  }
+
+  static void finishSelection(WatchVideoSelection? selection,
+      {required bool committed}) {
+    final preview =
+        selection == null ? null : _confirmedWatchSelections[selection];
+    if (preview == null) return;
+    if (committed) {
+      preview._committed = true;
+    } else if (!preview._committed) {
+      preview.close();
+    }
+  }
+
+  void retireDecoder() {
+    final decoder = _decoder;
+    _decoder = null;
+    if (decoder != null) unawaited(decoder.close());
+  }
+
+  void close() {
+    if (_closed) return;
+    _closed = true;
+    if (_selection case final selection?) {
+      _confirmedWatchSelections[selection] = null;
+    }
+    if (_sourceId case final source?) _selectedWatchSources[source] = null;
+    retireDecoder();
+  }
+}
+
+/// Owns one sandboxed, unmounted Watch decoder until a matching tap claims it.
+final class WatchPausedDecoder {
+  final Video video;
+  final BackendPlayback route;
+  final BetterPlayerDataSource _source;
+  final int? _quality;
+  final bool Function() _consent;
+  final BetterPlayerController _controller;
+  final String _grant;
+  final PausedMediaDecoderSlot _slot;
+  Widget? _overlay;
+  bool _closed = false;
+  bool _ready = false;
+
+  WatchPausedDecoder._(this.video, this.route, this._source, this._quality,
+      this._consent, this._controller, this._grant, this._slot);
+
+  String? get _cacheSession => _source.playbackCache?['sessionId'] as String?;
+  bool get isCurrent => !_closed && _consent() && route.isAdmitted(db);
+  bool get isReady => _ready && isCurrent;
+
+  static Future<WatchPausedDecoder?> prepare(
+      Video video, PlayerCubit player, SettingsCubit settings,
+      {required bool Function() isCurrent,
+      required bool Function() consent,
+      required void Function(WatchPausedDecoder) onAllocated}) async {
+    final route = video.playbackConnection;
+    if (route == null || !isCurrent()) {
+      watchPausedStage('source', 'routeChanged');
+      return null;
+    }
+    final prefs = settings.state;
+    final quality = prefs.rememberVideoQuality ? prefs.lastVideoQuality : null;
+    final source = _buildPlaybackDataSources(video, route.server,
+            preferDash: prefs.useDash,
+            preferProgressiveStartup: false,
+            preferredQuality: quality,
+            preferredAudioTrack: player.watchAudioPreferenceFor(video)?.trackId,
+            lastSubtitle: prefs.rememberSubtitles ? prefs.lastSubtitles : null)
+        .firstOrNull;
+    final cache = source?.playbackCache;
+    if (source == null || cache == null) {
+      watchPausedStage(
+          'source', source == null ? 'noSource' : 'noCacheIdentity');
+      return null;
+    }
+    final admission = watchPausedSourceAdmission(video, source, route.server);
+    watchPausedStage('source', admission.reason);
+    if (admission.uris.isEmpty) return null;
+    final mediaUris = admission.uris;
+    final slot = PausedMediaDecoderSlot.tryAcquire();
+    if (slot == null) {
+      watchPausedStage('grant', 'decoderSlotBusy');
+      return null;
+    }
+    String? grant;
+    WatchPausedDecoder? preview;
+    var ready = false;
+    try {
+      watchPausedStage('grant', 'requested');
+      grant = await PlaybackCache.beginPausedPlayback(
+          uri: source.url,
+          playbackCache: cache,
+          music: false,
+          mediaCompanions: source.mediaCompanions,
+          mediaUris: mediaUris);
+      if (grant == null || !isCurrent()) {
+        watchPausedStage('grant', grant == null ? 'declined' : 'routeChanged');
+        return null;
+      }
+      watchPausedStage('grant', 'accepted');
+      WatchPausedDecoder? binding;
+      final controller = BetterPlayerController(_watchControllerConfiguration(
+          settings,
+          Builder(
+              builder: (_) => binding?._overlay ?? const SizedBox.shrink())));
+      preview = binding = WatchPausedDecoder._(
+          video, route, source, quality, consent, controller, grant, slot);
+      onAllocated(preview);
+      if (!preview.isCurrent || !isCurrent()) return null;
+      watchPausedStage('prepare', 'dispatched');
+      final initialized = await controller.preparePausedSource(source,
+          grant: grant,
+          initialDashHeight: _watchPreviewDashHeight(source, quality),
+          onStage: watchPausedStage);
+      ready = initialized && isCurrent() && preview.isCurrent;
+      if (!ready) {
+        watchPausedStage('prepare', initialized ? 'routeChanged' : 'notReady');
+        return null;
+      }
+      preview._ready = true;
+      log.info('WATCH_PAUSED_DECODER ready');
+      return preview;
+    } catch (_) {
+      watchPausedStage('prepare', 'failed');
+      return null;
+    } finally {
+      if (!ready) {
+        if (preview != null) {
+          await preview.close();
+        } else {
+          try {
+            if (grant != null) await PlaybackCache.cancelPausedPlayback(grant);
+          } finally {
+            slot.release();
+          }
+        }
+      }
+    }
+  }
+
+  Future<BetterPlayerController?> _adopt(BetterPlayerDataSource source,
+      {required int? quality,
+      required bool Function() canAdopt,
+      required Widget overlay}) async {
+    bool current() => isCurrent && canAdopt();
+    try {
+      if (!isReady) {
+        watchPausedStage('adopt', 'notReadyAtSelection');
+        return null;
+      }
+      if (!current() ||
+          _quality != quality ||
+          _source.type != source.type ||
+          _source.url != source.url ||
+          _source.videoFormat != source.videoFormat ||
+          _source.inlineDashManifest != source.inlineDashManifest ||
+          _cacheSession != source.playbackCache?['sessionId'] ||
+          !mapEquals(_source.headers, source.headers)) {
+        watchPausedStage('adopt', 'sourceOrIntentChanged');
+        return null;
+      }
+      if (!await _controller.adoptPausedSource(source,
+              grant: _grant,
+              initialDashHeight: _watchPreviewDashHeight(source, quality),
+              canAdopt: current,
+              onStage: watchPausedStage) ||
+          !current()) {
+        watchPausedStage('adopt', 'nativeOrRouteDeclined');
+        return null;
+      }
+      _overlay = overlay;
+      _closed = true;
+      _slot.release();
+      log.info('WATCH_PAUSED_DECODER adopted');
+      return _controller;
+    } catch (_) {
+      watchPausedStage('adopt', 'failed');
+      return null;
+    } finally {
+      await close();
+    }
+  }
+
+  Future<void> close() async {
+    if (_closed) return;
+    _closed = true;
+    try {
+      await PlaybackCache.cancelPausedPlayback(_grant);
+    } catch (_) {
+      // The native grant also retires on expiry and proxy changes.
+    } finally {
+      _controller.dispose(forceDispose: true);
+      _slot.release();
+    }
+  }
+}
+
+int? _watchPreviewDashHeight(BetterPlayerDataSource source, int? quality) =>
+    source.videoFormat == BetterPlayerVideoFormat.dash ? quality ?? 0 : null;
+
+/// Inspect the normal first Watch source. A speculative player only follows
+/// exact instance-proxied media resources declared by this source. An external
+/// companion, unresolved adaptive manifest or malformed resource stays on the
+/// ordinary selected playback path; native admission remains authoritative.
+@visibleForTesting
+({Set<String> uris, String reason}) watchPausedSourceAdmission(
+    Video video, BetterPlayerDataSource source, Server server) {
+  bool sameInstance(String value) =>
+      validatedMediaUrl(value, server) != null &&
+      Uri.parse(value).scheme == 'https' &&
+      !Uri.parse(value).hasFragment;
+  if (!sameInstance(source.url)) return (uris: {}, reason: 'foreignSource');
+  final Set<String> uris;
+  final String reason;
+  if (source.inlineDashManifest case final manifest?) {
+    try {
+      uris = XmlDocument.parse(manifest)
+          .findAllElements('BaseURL')
+          .map((element) => element.innerText)
+          .toSet();
+    } on XmlException {
+      return (uris: {}, reason: 'invalidIndexedManifest');
+    }
+    if (uris.isEmpty || uris.length > 64) {
+      return (uris: {}, reason: 'invalidResourceCount');
+    }
+    reason = 'indexedDash';
+  } else if (source.videoFormat == BetterPlayerVideoFormat.other &&
+      (video.formatStreams ?? const []).any((format) =>
+          format.type.toLowerCase().startsWith('video/mp4') &&
+          proxiedPlaybackMediaUrl(format.url, server) == source.url)) {
+    uris = {source.url};
+    reason = 'progressiveMp4';
+  } else {
+    return (uris: {}, reason: 'unsupportedFirstSource');
+  }
+  if (!uris.every(sameInstance)) {
+    return (uris: {}, reason: 'foreignMediaResource');
+  }
+  final cacheResources = source.playbackCache?['resources'];
+  if (cacheResources is! List) return (uris: {}, reason: 'noCacheResources');
+  final known = <String>{
+    for (final value in cacheResources)
+      if (value case {'url': final String url, 'manifest': false}) url,
+  };
+  if (!known.containsAll(uris)) {
+    return (uris: {}, reason: 'unknownMediaResource');
+  }
+  return (uris: uris, reason: reason);
+}
+
+BetterPlayerConfiguration _watchControllerConfiguration(
+        SettingsCubit settings, Widget overlay, {Duration? startAt}) =>
+    BetterPlayerConfiguration(
+        overlay: overlay,
+        deviceOrientationsOnFullScreen: const [
+          DeviceOrientation.landscapeLeft,
+          DeviceOrientation.landscapeRight,
+          DeviceOrientation.portraitDown,
+          DeviceOrientation.portraitUp,
+        ],
+        deviceOrientationsAfterFullScreen: const [
+          DeviceOrientation.landscapeLeft,
+          DeviceOrientation.landscapeRight,
+          DeviceOrientation.portraitDown,
+          DeviceOrientation.portraitUp,
+        ],
+        handleLifecycle: false,
+        expandToFill: false,
+        startAt: startAt,
+        autoPlay: false,
+        allowedScreenSleep: false,
+        fit: BoxFit.contain,
+        subtitlesConfiguration: BetterPlayerSubtitlesConfiguration(
+            backgroundColor: settings.state.subtitlesBackground
+                ? Colors.black.withValues(alpha: 0.8)
+                : Colors.transparent,
+            fontSize: settings.state.subtitleSize,
+            outlineEnabled: true,
+            outlineColor: Colors.black,
+            outlineSize: 1),
+        controlsConfiguration:
+            const BetterPlayerControlsConfiguration(showControls: false));
 
 class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
   BetterPlayerController? videoController;
@@ -523,6 +980,13 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
     onInit();
   }
 
+  Widget _watchOverlay() => isTv
+      ? SubtitleFailureOverlay(
+          player: this,
+          autofocus: true,
+          child: TvPlayerControls(videoPlayer: this))
+      : PlayerControls(mediaPlayerCubit: this);
+
   void onInit() {
     log.fine("Ready, playing video");
     playVideo(state.offlineVideo != null, startAt: state.startAt);
@@ -533,6 +997,7 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
     // Retire native callbacks before awaiting teardown. A new Watch decoder
     // can mount for the same queue occurrence after a quick mode round trip.
     _playbackGeneration++;
+    videoController?.videoPlayerController?.cancelPendingStartupPlay();
     PlaybackInstanceFallback.revision.removeListener(_revalidateBackupConsent);
     await _subtitleSizeSubscription.cancel();
     await stopForProxyChange();
@@ -590,6 +1055,7 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
 
   @override
   void disposeControllers() {
+    videoController?.videoPlayerController?.cancelPendingStartupPlay();
     _cancelRewindHold?.call();
     _mountedLocalSubtitlePlayback = null;
     unawaited(_nativePositionSubscription?.cancel());
@@ -849,9 +1315,6 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
       _sourceBackendRetryable = false;
       _sourceMediaOriginBlocked = false;
       _indexedMediaOriginBlocked = false;
-      // Loading a source resets river_player's Dart value to 1 without resetting
-      // the native rate. Apply our rate for every source, including resolution
-      // changes, while keeping it unchanged for the current video.
       final controller = videoController;
       final decoder = controller?.videoPlayerController;
       if (controller != null && decoder != null) {
@@ -859,9 +1322,26 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
         if ((decoder.value.duration ?? Duration.zero) <= Duration.zero) {
           _waitingForInitialSeek = false;
         }
-        // Restore the decoder without emitting a user speed/pitch selection.
-        _initialSpeedApplication = _restorePlaybackSpeed(controller);
-        if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+        // Media3 starts at unit speed and pitch. On reuse Dart resets speed
+        // independently of the native player, so always restore both then.
+        final android =
+            !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+        final freshVod = android &&
+            !_playbackOffline &&
+            decoder.isFirstSource &&
+            controller.betterPlayerDataSource?.type ==
+                BetterPlayerDataSourceType.network &&
+            state.video?.liveNow != true;
+        if (!freshVod ||
+            _pendingPlaybackSpeed != null ||
+            _playbackSpeed != 1 ||
+            decoder.value.speed != 1) {
+          _initialSpeedApplication = _restorePlaybackSpeed(controller);
+        }
+        if (android &&
+            (!freshVod ||
+                _playbackPitchSemitones != 0 ||
+                decoder.value.pitch != 1)) {
           decoder.setPitch(pitchFactorForSemitones(_playbackPitchSemitones));
         }
       }
@@ -1145,6 +1625,7 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
   }
 
   void _cancelSetup() {
+    videoController?.videoPlayerController?.cancelPendingStartupPlay();
     if (!_setupCancellation.isCompleted) {
       _setupCancellation.complete();
     }
@@ -1158,6 +1639,16 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
     }
     _sourceFailurePending = false;
     final source = _playbackSources[sourceIndex];
+    // A decoder or parse failure may fall back to the instance's MPD.
+    // A native refusal (including a cooldown) must stop the extra request.
+    if (_instanceFallbackDisqualified &&
+        source.inlineDashManifest != null &&
+        _playbackSources.elementAtOrNull(sourceIndex + 1)?.url == source.url &&
+        _playbackServer != null &&
+        !isChocolateMooInstance(_playbackServer!)) {
+      _emitTerminalPlaybackError();
+      return;
+    }
     final savedSource = source.playbackCache?['download'] is Map;
     if (_sourceMediaOriginBlocked) {
       // Keep trying admitted representations on this instance. A later
@@ -1354,7 +1845,8 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
     }
   }
 
-  Future<void> _setupPlaybackSource({bool seekAfterSetup = true}) async {
+  Future<void> _setupPlaybackSource(
+      {bool seekAfterSetup = true, bool adoptedPausedSource = false}) async {
     unawaited(_nativePositionSubscription?.cancel());
     _nativePositionSubscription = null;
     if (!_isCurrentAttempt(_playbackGeneration, _playbackSourceIndex)) return;
@@ -1570,17 +2062,72 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
       );
     }
     _mountedLocalSubtitlePlayback = localPlayback;
+    final controller = videoController;
+    AppLifecycleListener? startupLifecycle;
+    StreamSubscription<Object?>? startupOwner;
+    final earlyStartEligible = nativeStart != null &&
+        sourceIndex == 0 &&
+        !seekAfterSetup &&
+        !_recoveringInitializedPlayback &&
+        _pendingInstanceFallback == null &&
+        state.video?.isUpcoming != true &&
+        source.drmConfiguration == null &&
+        source.playbackCache?['download'] == null &&
+        source.playbackCache?['cachedMusic'] == null &&
+        (source.videoFormat == BetterPlayerVideoFormat.other ||
+            (source.inlineDashManifest != null &&
+                source.useAsmsAudioTracks == false));
+
+    bool canStartPlayback() {
+      final lifecycle = WidgetsBinding.instance.lifecycleState;
+      if ((lifecycle != null && lifecycle != AppLifecycleState.resumed) ||
+          !_isCurrentAttempt(generation, sourceIndex) ||
+          !_shouldPlay ||
+          _terminalErrorSent ||
+          _backendRecoveryPending ||
+          startSeekRevision != _seekRevision ||
+          _pendingPlaybackSpeed != null ||
+          _playbackSpeed != 1 ||
+          _playbackPitchSemitones != 0) {
+        return false;
+      }
+      startupLifecycle = AppLifecycleListener(onStateChange: (state) {
+        if (state != AppLifecycleState.resumed &&
+            identical(videoController, controller)) {
+          controller?.videoPlayerController?.cancelPendingStartupPlay();
+        }
+      });
+      startupOwner = player.stream.listen((_) {
+        if (identical(videoController, controller) &&
+            (!_isCurrentAttempt(generation, sourceIndex) || !_shouldPlay)) {
+          controller?.videoPlayerController?.cancelPendingStartupPlay();
+        }
+      });
+      return true;
+    }
+
     try {
-      setup = videoController?.setupDataSource(source,
-              initialPosition: nativeStart,
-              initialDashHeight: initialDashHeight,
-              fastDashStartupFallback: fastDashStartupFallback) ??
-          Future<void>.value();
+      setup = adoptedPausedSource
+          ? Future<void>.value()
+          : controller?.setupDataSource(source,
+                  initialPosition: nativeStart,
+                  initialDashHeight: initialDashHeight,
+                  fastDashStartupFallback: fastDashStartupFallback,
+                  canStartPlayback:
+                      earlyStartEligible ? canStartPlayback : null) ??
+              Future<void>.value();
       // The source has cleared the previous video's cues synchronously.
       _restoreSubtitleTiming(generation);
       _controllerSetup = setup;
       _controllerSetupAttempt =
           (generation: generation, sourceIndex: sourceIndex);
+      if (adoptedPausedSource) {
+        // Promotion may have lifted the network limits before this listener
+        // was attached. Replay the actual outcome through ordinary startup
+        // recovery, including refusals.
+        final outcome = controller?.currentSourceInitializationEvent;
+        if (outcome != null) _videoListener?.call(outcome);
+      }
       await Future.any([setup, cancelled]);
     } catch (error) {
       setupFailed = true;
@@ -1622,6 +2169,14 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
         }
       }
     } finally {
+      startupLifecycle?.dispose();
+      unawaited(startupOwner?.cancel());
+      if (identical(videoController, controller) &&
+          (setupFailed ||
+              !_isCurrentAttempt(generation, sourceIndex) ||
+              !_shouldPlay)) {
+        controller?.videoPlayerController?.cancelPendingStartupPlay();
+      }
       if (identical(_controllerSetup, setup)) {
         _controllerSetup = null;
         _controllerSetupAttempt = null;
@@ -1664,6 +2219,8 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
           native?.value.hasError == false) {
         _recordDecoderOutcome(generation, sourceIndex, success: true);
       }
+      var openingPosition = native?.value.position;
+      final openingSeekRevision = _seekRevision;
       _nativePositionSubscription =
           native?.nativePositionStream.listen((position) {
         if (!_isCurrentAttempt(generation, sourceIndex) ||
@@ -1681,15 +2238,29 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
         }
         if (_pendingSeek != null) return;
         final value = native.value;
+        final clockState = value.isBuffering
+            ? MediaState.buffering
+            : value.isPlaying && !value.hasError
+                ? MediaState.playing
+                : MediaState.pause;
         player.setEvent(MediaEvent<Duration>(
           type: MediaEventType.playbackSample,
           value: position,
-          state: value.isBuffering
-              ? MediaState.buffering
-              : value.isPlaying && !value.hasError
-                  ? MediaState.playing
-                  : MediaState.pause,
+          state: clockState,
         ));
+        // The controller and UI each throttle steady progress. The first
+        // advancing sample from this source should reach the UI immediately.
+        if (openingPosition case final start?
+            when _isCurrentAttempt(generation, sourceIndex) &&
+                openingSeekRevision == _seekRevision &&
+                clockState == MediaState.playing &&
+                position > start) {
+          openingPosition = null;
+          player.setEvent(MediaEvent<Duration>(
+              type: MediaEventType.progress,
+              state: MediaState.playing,
+              value: position));
+        }
       });
       if (initialDashHeight == null &&
           !_playbackOffline &&
@@ -1927,6 +2498,7 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
         }
       }
 
+      WatchPausedDecoder? preparedWatch;
       _playbackStartAt = startAt ?? Duration.zero;
       _waitingForInitialSeek = _playbackStartAt > Duration.zero;
       if (offline) {
@@ -2003,11 +2575,14 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
             .watchAudioPreferenceFor(
                 instanceFallback?.previous ?? newState.video!)
             ?.trackId;
+        preparedWatch =
+            WatchPreparedSelection._decoderForVideo(newState.video!);
         final sources = _buildPlaybackDataSources(
           newState.video!,
           server,
           preferDash: settings.state.useDash,
           preferProgressiveStartup: _canStartNerdVpnProgressive,
+          playbackCacheSession: preparedWatch?._cacheSession,
           preferredQuality: _videoQuality,
           preferredAudioTrack: preferredAudioTrack,
           onBlockedMediaOrigin: () => blockedMediaOrigin = true,
@@ -2120,50 +2695,63 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
       unawaited(setPlaybackScreenAwake(true));
 
       final reusedController = videoController != null;
+      final first = _playbackSources.first;
+      var adoptedPausedSource = false;
+      if (preparedWatch != null) {
+        final preview = preparedWatch;
+        bool canAdopt() =>
+            !reusedController &&
+            isWatch &&
+            _isCurrentAttempt(generation, 0) &&
+            _playbackStartAt == Duration.zero &&
+            _pendingSeek == null &&
+            _playbackSpeed == 1 &&
+            _playbackPitchSemitones == 0 &&
+            _pendingPlaybackSpeed == null &&
+            _localSubtitleSource == null &&
+            _playbackOwner?.route.server == preview.route.server;
+        if (canAdopt()) {
+          final adopted = await preview._adopt(first,
+              quality: _videoQuality,
+              canAdopt: canAdopt,
+              overlay: _watchOverlay());
+          if (!_isCurrentAttempt(generation, 0)) {
+            adopted?.dispose(forceDispose: true);
+            return;
+          }
+          videoController = adopted;
+          adoptedPausedSource = adopted != null;
+        } else {
+          watchPausedStage('adopt', 'activeIntentDeclined');
+          unawaited(preview.close());
+        }
+      }
+      if (!_isCurrentAttempt(generation, 0)) return;
+      videoController ??= BetterPlayerController(_watchControllerConfiguration(
+          settings, _watchOverlay(),
+          startAt: startAt));
       if (!reusedController) {
-        videoController = BetterPlayerController(BetterPlayerConfiguration(
-            overlay: isTv
-                ? SubtitleFailureOverlay(
-                    player: this,
-                    autofocus: true,
-                    child: TvPlayerControls(videoPlayer: this),
-                  )
-                : PlayerControls(mediaPlayerCubit: this),
-            deviceOrientationsOnFullScreen: [
-              DeviceOrientation.landscapeLeft,
-              DeviceOrientation.landscapeRight,
-              DeviceOrientation.portraitDown,
-              DeviceOrientation.portraitUp
-            ],
-            deviceOrientationsAfterFullScreen: [
-              DeviceOrientation.landscapeLeft,
-              DeviceOrientation.landscapeRight,
-              DeviceOrientation.portraitDown,
-              DeviceOrientation.portraitUp
-            ],
-            handleLifecycle: false,
-            // The app bounds the viewport; keep controls across letterboxing.
-            expandToFill: false,
-            startAt: startAt,
-            // The cubit restores play/pause intent after each source is ready.
-            autoPlay: false,
-            allowedScreenSleep: false,
-            fit: BoxFit.contain,
-            subtitlesConfiguration: BetterPlayerSubtitlesConfiguration(
-                backgroundColor: settings.state.subtitlesBackground
-                    ? Colors.black.withValues(alpha: 0.8)
-                    : Colors.transparent,
-                fontSize: settings.state.subtitleSize,
-                outlineEnabled: true,
-                outlineColor: Colors.black,
-                outlineSize: 1),
-            controlsConfiguration:
-                const BetterPlayerControlsConfiguration(showControls: false)));
         videoController!.setBetterPlayerGlobalKey(newState.key);
       }
       if (!_isCurrentAttempt(generation, 0)) return;
       emit(newState);
-      await _setupPlaybackSource(seekAfterSetup: reusedController);
+      final release = !reusedController &&
+              !adoptedPausedSource &&
+              !offline &&
+              isWatch &&
+              _playbackOwner?.queueId != null &&
+              newState.video?.isUpcoming != true &&
+              first.videoFormat == BetterPlayerVideoFormat.dash &&
+              first.inlineDashManifest == null
+          ? videoController?.prepareAndroidPlayer(first)
+          : null;
+      try {
+        await _setupPlaybackSource(
+            seekAfterSetup: reusedController,
+            adoptedPausedSource: adoptedPausedSource);
+      } finally {
+        release?.call();
+      }
     }
 
     if (_isCurrentAttempt(generation, _playbackSourceIndex) &&
@@ -2268,6 +2856,9 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
     final generation = _playbackGeneration;
     final revision = ++_seekRevision;
     _pendingSeek = position;
+    if (_controllerSetupAttempt != null) {
+      controller?.videoPlayerController?.cancelPendingStartupPlay();
+    }
     if (_backendRecoveryPending ||
         !_playbackInitialized ||
         _controllerSetupAttempt != null ||
@@ -2881,6 +3472,9 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
       return;
     }
     final selected = tracks[index];
+    if (_controllerSetupAttempt != null) {
+      controller.videoPlayerController?.cancelPendingStartupPlay();
+    }
     controller.setAudioTrack(selected);
     final video = state.video;
     if (video == null ||
@@ -3194,6 +3788,9 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
       return;
     }
     _pendingPlaybackSpeed = d;
+    if (_controllerSetupAttempt != null) {
+      videoController?.videoPlayerController?.cancelPendingStartupPlay();
+    }
     final revision = ++_speedSelectionRevision;
     final controller = videoController;
     if (controller == null ||
@@ -3265,6 +3862,9 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
   @override
   void setPitchSemitones(int semitones) {
     if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return;
+    if (_controllerSetupAttempt != null) {
+      videoController?.videoPlayerController?.cancelPendingStartupPlay();
+    }
     _playbackPitchSemitones = clampPitchSemitones(semitones);
     player.rememberPlaybackTuning(state.video ?? state.offlineVideo,
         pitch: _playbackPitchSemitones);

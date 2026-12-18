@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' show max, min;
 
 import 'package:clipious/channels/models/channel.dart';
 import 'package:clipious/content_filter/community_filter.dart';
@@ -22,6 +23,8 @@ import 'package:clipious/music/services/cached_music.dart';
 import 'package:clipious/music/services/music_availability_history.dart';
 import 'package:clipious/music/services/music_catalog_service.dart';
 import 'package:clipious/music/services/music_discover_cache.dart';
+import 'package:clipious/music/services/music_discovery_pacing.dart';
+import 'package:clipious/music/services/music_discovery_sources.dart';
 import 'package:clipious/music/services/music_library_service.dart';
 import 'package:clipious/music/services/music_video_match.dart';
 import 'package:clipious/music/services/music_recording_matcher.dart';
@@ -62,6 +65,7 @@ import 'package:clipious/videos/models/watch_video_selection.dart';
 import 'package:crypto/crypto.dart';
 
 part 'saved_music_playlist_cache.dart';
+part 'discovery_grid_loading.dart';
 part 'alternate_upload_preparation.dart';
 part 'manual_music_versions.dart';
 part 'similar_radio_songs.dart';
@@ -89,6 +93,23 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
   static final _channelId = RegExp(r'^UC[a-zA-Z0-9_-]{22}$');
   static final _playlistId = RegExp(r'^(PL|OLAK5uy_|RD)[a-zA-Z0-9_-]+$');
 
+  final _gridPacing =
+      Expando<({(String, int, int) route, MusicDiscoveryPacing policy})>();
+
+  MusicDiscoveryPacing _pacingFor(Service api, Server server) {
+    final route = (
+      BackendHealth.connectionFingerprint(server),
+      api.sessionRevision,
+      NetworkProxy.instance.revision
+    );
+    final previous = _gridPacing[db];
+    if (previous != null && previous.route == route) return previous.policy;
+    final policy = MusicDiscoveryPacing(now: _now);
+    _gridPacing[db] = (route: route, policy: policy);
+    return policy;
+  }
+
+  static const _gridCandidateLimit = 20;
   static const _discoveryCandidateLimit = 8;
   static const _additionalDiscoveryCandidates = 4;
   static const _emptyDiscoveryCandidates = 4;
@@ -230,6 +251,7 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
       String? albumPlaylistId,
       String? albumTitle,
       bool verifiedRecordingPublisher = false,
+      bool discoveryPreview = false,
       bool playlistEntry = false,
       bool knownPublic = false,
       bool sourceBound = false,
@@ -286,6 +308,7 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
           instanceUrl: server.url),
       isArtTrack: video.isStockArtTrack,
       verifiedRecordingPublisher: verifiedRecordingPublisher,
+      discoveryPreview: discoveryPreview,
       isListed: isListed,
       isUpcoming: video.isUpcoming,
       premiereTimestamp: video.premiereTimestamp,
@@ -1041,51 +1064,65 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
 
   @override
   Future<List<MusicTrack>> getDiscoverySongs(
-      {String? artist,
-      Set<String> excludeVideoIds = const {},
-      bool includePlaybackWindow = false,
-      bool Function()? isCurrent,
-      void Function(InvidiousServiceError)? onInstanceFailure,
-      void Function(List<MusicTrack>)? onPartialResults}) {
-    final artistName =
-        String.fromCharCodes((artist ?? '').trim().runes.take(120));
-    return _verifiedSongSearch(
-        artistName.isEmpty
-            ? 'official music video'
-            : '$artistName official music video',
-        candidateLimit: _discoveryCandidateLimit,
-        resultLimit: includePlaybackWindow
-            ? _discoveryCandidateLimit
-            : _discoverySongLimit,
-        artist: artistName,
-        additionalCandidatesWhenEmpty: _emptyDiscoveryCandidates,
-        allowChartFallback: artistName.isEmpty,
-        excludeVideoIds: excludeVideoIds,
-        skipSavedSongs: artistName.isNotEmpty,
-        onInstanceFailure: onInstanceFailure,
-        onPartialResults: onPartialResults,
-        isCurrent: isCurrent);
-  }
-
-  @override
-  Future<List<MusicTrack>> getInterestSongs(String interest,
-          {int page = 1,
-          void Function(int)? onNextPage,
+          {String? artist,
+          int Function(List<MusicTrack>)? gridSlotsNeeded,
           Set<String> excludeVideoIds = const {},
           bool includePlaybackWindow = false,
           bool Function()? isCurrent,
           void Function(InvidiousServiceError)? onInstanceFailure,
           void Function(List<MusicTrack>)? onPartialResults}) =>
-      _verifiedSongSearch('$interest music',
+      _verifiedSongSearch(
+          artist: artist,
+          allowChartFallback: true,
+          gridSlotsNeeded: gridSlotsNeeded,
+          excludeVideoIds: excludeVideoIds,
+          includePlaybackWindow: includePlaybackWindow,
+          onInstanceFailure: onInstanceFailure,
+          onPartialResults: onPartialResults,
+          isCurrent: isCurrent);
+
+  @override
+  Future<List<MusicTrack>> getMoreDiscoverySongs(
+          {String? artist,
+          String? interest,
+          required int page,
+          int Function(List<MusicTrack>)? gridSlotsNeeded,
+          required Set<String> excludeVideoIds,
+          required bool Function() isCurrent,
+          required void Function(int) onNextPage,
+          required void Function(InvidiousServiceError) onInstanceFailure,
+          required void Function(List<MusicTrack>) onPartialResults}) =>
+      _verifiedSongSearch(
+          artist: artist,
+          interest: interest,
           searchPage: page,
           onNextPage: onNextPage,
-          candidateLimit: _discoveryCandidateLimit,
-          resultLimit: includePlaybackWindow
-              ? _discoveryCandidateLimit
-              : _discoverySongLimit,
+          gridSlotsNeeded: gridSlotsNeeded,
           excludeVideoIds: excludeVideoIds,
-          onPartialResults: onPartialResults,
+          includePlaybackWindow: true,
           onInstanceFailure: onInstanceFailure,
+          onPartialResults: onPartialResults,
+          isCurrent: isCurrent);
+
+  @override
+  Future<List<MusicTrack>> getInterestSongs(String interest,
+          {int page = 1,
+          void Function(int)? onNextPage,
+          int Function(List<MusicTrack>)? gridSlotsNeeded,
+          Set<String> excludeVideoIds = const {},
+          bool includePlaybackWindow = false,
+          bool Function()? isCurrent,
+          void Function(InvidiousServiceError)? onInstanceFailure,
+          void Function(List<MusicTrack>)? onPartialResults}) =>
+      _verifiedSongSearch(
+          interest: interest,
+          searchPage: page,
+          onNextPage: onNextPage,
+          gridSlotsNeeded: gridSlotsNeeded,
+          excludeVideoIds: excludeVideoIds,
+          includePlaybackWindow: includePlaybackWindow,
+          onInstanceFailure: onInstanceFailure,
+          onPartialResults: onPartialResults,
           isCurrent: isCurrent);
 
   @override
@@ -1093,8 +1130,7 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
       {bool Function()? isCurrent,
       void Function(InvidiousServiceError)? onInstanceFailure}) async {
     if (!musicExploreGenres.contains(genre)) return const [];
-    return _verifiedSongSearch(musicExploreGenreQuery(genre),
-        candidateLimit: 4,
+    return _verifiedSongSearch(
         genre: genre,
         onInstanceFailure: onInstanceFailure ?? (failure) => throw failure,
         isCurrent: isCurrent);
@@ -1199,12 +1235,16 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
     });
   }
 
-  ({List<String> ids, bool Function(Video, bool)? musicEvidence})
-      _discoveryCandidates(List<Object?> rows, Server server,
-          {required int maximumCandidates,
-          required Set<String> seen,
-          String artist = '',
-          String? genre}) {
+  ({
+    List<String> ids,
+    List<Video> listings,
+    bool Function(Video, bool)? musicEvidence
+  }) _discoveryCandidates(List<Object?> rows, Server server,
+      {required int maximumCandidates,
+      required Set<String> seen,
+      Map<String, String>? discoveryPublishers,
+      String artist = '',
+      String? genre}) {
     final choco = isChocolateMooInstance(server);
     final candidates = <Video>[];
     final verifiedRows = <Video>[];
@@ -1245,6 +1285,11 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
       }
       seen.add(id);
       final author = video.authorId;
+      if (row['authorVerified'] == true &&
+          author != null &&
+          _channelId.hasMatch(author)) {
+        discoveryPublishers?[id] = author;
+      }
       if (choco &&
           row['authorVerified'] == true &&
           author != null &&
@@ -1259,14 +1304,20 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
       }
     }
     final history = MusicAvailabilityHistory.forConnection(db, server);
-    final ids = [
+    final ranked = [
       for (final lane in [verifiedRows, candidates])
-        for (final video in rankAutomaticMusicVideos(lane,
-            artist: artist, recentlyPlayed: history.recentlyPlayed))
-          video.videoId,
-    ].take(maximumCandidates).toList();
+        ...rankAutomaticMusicVideos(lane,
+            artist: artist, recentlyPlayed: history.recentlyPlayed),
+    ];
+    final ordered = discoveryPublishers == null
+        ? ranked
+        : rankDiscoverySources(ranked,
+            artist: artist,
+            verifiedPublishers: discoveryPublishers.keys.toSet());
+    final ids = ordered.take(maximumCandidates).map((v) => v.videoId).toList();
     return (
       ids: ids,
+      listings: ordered.take(maximumCandidates).toList(),
       musicEvidence: choco
           ? (video, authorVerified) {
               // Search can credit an artist while the recording names
@@ -1282,58 +1333,100 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
     );
   }
 
-  Future<List<MusicTrack>> _verifiedSongSearch(String query,
-      {required int candidateLimit,
-      int searchPage = 1,
-      void Function(int)? onNextPage,
-      int resultLimit = _discoverySongLimit,
-      String artist = '',
+  Future<List<MusicTrack>> _verifiedSongSearch(
+      {String? artist,
+      String? interest,
       String? genre,
+      int searchPage = 1,
+      int Function(List<MusicTrack>)? gridSlotsNeeded,
+      void Function(int)? onNextPage,
+      bool includePlaybackWindow = false,
       bool allowChartFallback = false,
-      int additionalCandidatesWhenEmpty = 0,
       Set<String> excludeVideoIds = const {},
-      bool skipSavedSongs = false,
       void Function(InvidiousServiceError)? onInstanceFailure,
       void Function(List<MusicTrack>)? onPartialResults,
       bool Function()? isCurrent}) async {
     _requireCurrentDiscovery(isCurrent);
+    final artistName =
+        String.fromCharCodes((artist ?? '').trim().runes.take(120));
+    final query = switch (genre) {
+      final name? => musicExploreGenreQuery(name),
+      _ when artistName.isNotEmpty => '$artistName official audio',
+      _ => interest == null ? 'official audio' : '$interest music',
+    };
+    final candidateLimit = genre == null ? _discoveryCandidateLimit : 4;
+    final resultLimit =
+        includePlaybackWindow ? _discoveryCandidateLimit : _discoverySongLimit;
     return _inSession((api, server, checkSession) async {
       Future<void> check() => _checkDiscovery(checkSession, isCurrent);
+      final grid = gridSlotsNeeded == null ? null : _pacingFor(api, server);
+      final pause = grid?.retryAfter ?? Duration.zero;
+      if (pause > Duration.zero) {
+        final error = MusicDiscoveryBackoff(pause);
+        onInstanceFailure?.call(error);
+        throw error;
+      }
       final choco = isChocolateMooInstance(server);
-      final useChartFallback = choco && allowChartFallback;
+      final useChartFallback =
+          choco && allowChartFallback && artistName.isEmpty;
 
-      Future<List<MusicTrack>> search() async {
+      Future<List<MusicTrack>> search(String terms) async {
         await check();
         final rows = await MusicStartupPriority.runBackground(
             checkCurrent: check,
-            read: () => api.searchMusicPage(query, SearchType.video, searchPage,
+            read: () => api.searchMusicPage(terms, SearchType.video, searchPage,
                 server: server, beforeRequest: check));
         await check();
         final sparseLimit = candidateLimit + _additionalDiscoveryCandidates;
-        final maximumCandidates = sparseLimit + additionalCandidatesWhenEmpty;
+        final maximumCandidates = grid != null
+            ? _gridCandidateLimit
+            : genre == null && (interest == null || includePlaybackWindow)
+                ? sparseLimit + _emptyDiscoveryCandidates
+                : sparseLimit;
         final seen = <String>{
           ...excludeVideoIds,
-          if (skipSavedSongs)
+          if (artistName.isNotEmpty)
             for (final entry
                 in MusicLibraryService.forProfile(db, server.profileId).entries)
               if (entry.kind == MusicLibraryKind.song) entry.id,
         };
+        final publishers = genre == null ? <String, String>{} : null;
         final page = _discoveryCandidates(rows, server,
             maximumCandidates: maximumCandidates,
+            discoveryPublishers: publishers,
             seen: seen,
-            artist: artist,
+            artist: artistName,
             genre: genre);
         final songs = await _inspectDiscoverySongs(
             api, server, page.ids, check, isCurrent,
+            grid: grid,
+            discoveryPublishers: publishers,
+            discoveryListings:
+                interest == null && terms == query ? page.listings : const [],
+            gridSlotsNeeded: gridSlotsNeeded,
             onInstanceFailure: onInstanceFailure,
             initialCandidateLimit: candidateLimit,
             sparseCandidateLimit: sparseLimit,
+            includePlaybackWindow: includePlaybackWindow,
             resultLimit: resultLimit,
             knownPublic: true,
             allowIsolatedFailures: choco,
             hasMusicEvidence: page.musicEvidence,
             publishEachRecording: true,
             onPartialResults: onPartialResults);
+        // An empty audio page can still have a music-video counterpart.
+        // Keep the same artist, page, policy and account. Never search again
+        // on a transport failure, cooldown, or successful audio page.
+        if (songs.isEmpty &&
+            grid != null &&
+            interest == null &&
+            terms == query &&
+            (!choco || artistName.isNotEmpty) &&
+            grid.retryAfter == Duration.zero) {
+          return search(artistName.isEmpty
+              ? 'official music video'
+              : '$artistName official music video');
+        }
         if (onNextPage != null) {
           await check();
           onNextPage(rows.isEmpty ? 1 : searchPage + 1);
@@ -1367,7 +1460,7 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
 
       final List<MusicTrack> songs;
       try {
-        songs = await search();
+        songs = await search(query);
       } catch (error) {
         final temporarilyUnavailable = error is MusicCatalogException ||
             isMusicBrowseConnectionFailure(error) ||
@@ -1776,8 +1869,13 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
       List<String> candidates,
       Future<void> Function() check,
       bool Function()? isCurrent,
-      {int? initialCandidateLimit,
+      {MusicDiscoveryPacing? grid,
+      Map<String, String>? discoveryPublishers,
+      List<Video> discoveryListings = const [],
+      int Function(List<MusicTrack>)? gridSlotsNeeded,
+      int? initialCandidateLimit,
       int? sparseCandidateLimit,
+      bool includePlaybackWindow = false,
       int resultLimit = _discoverySongLimit,
       int seedFailures = 0,
       void Function(InvidiousServiceError)? onInstanceFailure,
@@ -1792,19 +1890,15 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
       void Function()? onProgress}) async {
     final covers = _savedCovers(server);
     final availability = MusicAvailabilityHistory.forConnection(db, server);
+    final verifiedPublishers = <String>{};
     candidates =
         candidates.where((id) => !availability.recentlyMissing(id)).toList();
-    Future<
-        ({
-          (MusicTrack, Video)? verified,
-          bool failed,
-          bool connectionFailed,
-          Object? rejection,
-        })> inspect(String id) async {
+    Future<_DiscoveryInspection> inspect(String id) async {
       await check();
       (MusicTrack, Video)? verified;
       var failed = false;
       var connectionFailed = false;
+      var timedOut = false;
       Object? rejection;
       final observation = availability.beginCheck();
       try {
@@ -1813,15 +1907,23 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
         // discovery neither rotates backends nor adds retries.
         var authorVerified = false;
         final video = await _discoveryVideo(api, server, id, isCurrent, check,
-            onAuthorVerified: hasMusicEvidence == null
-                ? null
-                : (verified) => authorVerified = verified);
+            onAuthorVerified:
+                hasMusicEvidence == null && discoveryPublishers == null
+                    ? null
+                    : (verified) => authorVerified = verified);
         if (accept?.call(video) != false &&
             (_hasMusicGenre(video) ||
                 (video.genre?.trim().isNotEmpty != true &&
                     hasMusicEvidence?.call(video, authorVerified) == true)) &&
             automaticMusicCandidate(video) &&
             !db.getAllFilters().any((filter) => filter.filterVideo(video))) {
+          // Search and detail can disagree on the channel. Never transfer
+          // search verification to a different publisher of the same ID.
+          if (discoveryPublishers != null &&
+              _channelId.hasMatch(video.authorId ?? '') &&
+              (authorVerified || discoveryPublishers[id] == video.authorId)) {
+            verifiedPublishers.add(id);
+          }
           verified =
               (_track(video, covers, server, knownPublic: knownPublic), video);
         }
@@ -1833,7 +1935,11 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
         failed = error is! InvidiousServiceError ||
             !error.isUnavailableMusicRecording;
         connectionFailed = isMusicBrowseConnectionFailure(error);
-        if (_discoveryCooldown(error) ||
+        timedOut = error is TimeoutException;
+        if (grid != null &&
+                (musicDiscoveryMustStop(error) ||
+                    isMusicGatewayAccessFailure(error)) ||
+            _discoveryCooldown(error) ||
             onInstanceFailure != null && musicDiscoveryMustStop(error) ||
             onAccessRejection != null &&
                 (musicDiscoveryMustStop(error) ||
@@ -1846,11 +1952,36 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
         verified: verified,
         failed: failed,
         connectionFailed: connectionFailed,
+        timedOut: timedOut,
         rejection: rejection,
       );
     }
 
     final concurrency = _verificationConcurrency(server);
+    if (grid != null && gridSlotsNeeded != null) {
+      // Publish trusted rows directly from search. Retain the source and
+      // publisher evidence so later details can replace an equivalent upload.
+      final previews =
+          discoveryPublishers != null && discoveryListings.isNotEmpty
+              ? _discoveryListings(
+                  discoveryListings, discoveryPublishers, server, covers)
+              : const <String, (MusicTrack, Video)>{};
+      if (discoveryPublishers != null) {
+        verifiedPublishers
+            .addAll(previews.keys.where(discoveryPublishers.containsKey));
+      }
+      return _loadDiscoveryGrid(
+          candidates: candidates,
+          previews: previews,
+          verifiedPublishers: verifiedPublishers,
+          inspect: inspect,
+          check: check,
+          serial: concurrency == 1,
+          pacing: grid,
+          slotsNeeded: gridSlotsNeeded,
+          onPartialResults: onPartialResults,
+          onInstanceFailure: onInstanceFailure);
+    }
     final initialLimit = initialCandidateLimit ?? candidates.length;
     final sparseLimit = sparseCandidateLimit ?? candidates.length;
     final songs = <MusicTrack>[];
@@ -1863,73 +1994,93 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
       // Search order can put several nonmusic videos ahead of songs. Only
       // verify later rows after a sparse batch that reached the instance.
       final additional = offset >= initialLimit;
-      final failedBatch = failures > 0 &&
+      bool failedBatch() =>
+          failures > 0 &&
           (!allowIsolatedFailures || connectionFailed || failures >= offset);
-      if (additional &&
-          (failedBatch || (offset == initialLimit && songs.length >= 2))) {
-        break;
+      if (additional && failedBatch()) break;
+      if (includePlaybackWindow) {
+        if (additional && songs.length >= _discoverySongLimit) break;
+      } else {
+        if (offset == initialLimit && songs.length >= 2) break;
+        if (offset == sparseLimit && songs.isNotEmpty) break;
       }
-      // Only a still-empty result needs the final window on the same page.
-      if (offset == sparseLimit && songs.isNotEmpty) break;
       await check();
       final batchEnd = !additional
           ? initialLimit
-          : offset < sparseLimit
+          : !includePlaybackWindow && offset < sparseLimit
               ? sparseLimit
               : candidates.length;
-      final remaining = batchEnd - offset;
       final streaming = publishEachRecording && onPartialResults != null;
-      final batch = candidates
-          .skip(offset)
-          .take(remaining)
-          .take(concurrency)
-          .take(streaming ? resultLimit - songs.length : concurrency)
-          .toList();
-      final ready =
-          streaming ? List<MusicTrack?>.filled(batch.length, null) : null;
-      final inspected = await Future.wait(batch.indexed.map((row) async {
-        final (index, id) = row;
-        final item = await inspect(id);
-        if (item.verified case (final track, _) when ready != null) {
-          ready[index] = track;
-          onPartialResults!(List<MusicTrack>.unmodifiable(
-              [...songs, ...ready.nonNulls].take(resultLimit)));
-        }
-        return item;
-      }));
-      await check();
-      offset += batch.length;
-      final previouslyVerified = songs.length;
+      final remaining = min(batchEnd, candidates.length) - offset;
+      final width = includePlaybackWindow
+          ? remaining
+          : min(
+              remaining,
+              streaming
+                  ? min(resultLimit - songs.length, concurrency)
+                  : concurrency);
+      final ready = List<(MusicTrack, Video)?>.filled(width, null);
+      // Only a playback window can move to the next ID while a peer is slow.
+      // Reserve each in-flight slot so a nearly full window never over-fetches.
+      var slots = includePlaybackWindow
+          ? (additional ? _discoverySongLimit : resultLimit) - songs.length
+          : width;
+      var next = 0;
+      var progressed = false;
       Object? rejection;
-      for (final item in inspected) {
-        if (item.failed) failures++;
-        connectionFailed = connectionFailed || item.connectionFailed;
-        if (item.verified case (final track, final video)
-            when songs.length < resultLimit) {
-          songs.add(track);
-          onVerified?.call(video);
-        }
-        if (item.rejection case final error?) {
-          if (rejection == null || backoff(error) > backoff(rejection)) {
-            rejection = error;
+      Future<void> verify() async {
+        while (next < width &&
+            slots > 0 &&
+            rejection == null &&
+            (!additional || !failedBatch())) {
+          final index = next++;
+          slots--;
+          final item = await inspect(candidates[offset + index]);
+          if (item.failed) failures++;
+          progressed = progressed || !item.failed;
+          connectionFailed = connectionFailed || item.connectionFailed;
+          if (item.rejection case final error?) {
+            if (rejection == null || backoff(error) > backoff(rejection)) {
+              rejection = error;
+            }
+          }
+          if (item.verified == null) {
+            slots++;
+          } else {
+            ready[index] = item.verified;
+            if (streaming) {
+              onPartialResults(List<MusicTrack>.unmodifiable(
+                  [...songs, for (final pair in ready.nonNulls) pair.$1]));
+            }
           }
         }
       }
-      if (ready == null && songs.length > previouslyVerified) {
+
+      await Future.wait(
+          [for (var i = 0; i < min(width, concurrency); i++) verify()]);
+      await check();
+      offset += next;
+      final previouslyVerified = songs.length;
+      for (final (track, video) in ready.nonNulls) {
+        if (songs.length >= resultLimit) break;
+        songs.add(track);
+        onVerified?.call(video);
+      }
+      if (!streaming && songs.length > previouslyVerified) {
         onPartialResults?.call(List<MusicTrack>.unmodifiable(songs));
       }
-      if (rejection != null) {
-        if (rejection is InvidiousServiceError) {
-          onInstanceFailure?.call(rejection);
+      if (rejection case final error?) {
+        if (error is InvidiousServiceError) {
+          onInstanceFailure?.call(error);
         }
         onAccessRejection?.call();
         if (songs.isEmpty &&
             (onInstanceFailure != null || onAccessRejection != null)) {
-          throw rejection;
+          throw error;
         }
         break;
       }
-      if (inspected.any((item) => !item.failed)) onProgress?.call();
+      if (progressed) onProgress?.call();
       if (songs.length >= resultLimit) break;
     }
     if (songs.isEmpty && failures > 0) {
@@ -1946,6 +2097,12 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
   Future<MusicAlternateUploadResult> prepareAlternateUpload(Video original,
           {required bool Function() isCurrent, Server? expectedServer}) =>
       _prepareAlternate(original, expectedServer, isCurrent);
+
+  @override
+  Future<MusicAlternateUploadResult> prepareSavedSong(Video original,
+          {required Server expectedServer,
+          required bool Function() isCurrent}) =>
+      _prepareAlternate(original, expectedServer, isCurrent, savedSong: true);
 
   @override
   Future<MusicAlternateUploadResult> findAlternateUploads(Video original,

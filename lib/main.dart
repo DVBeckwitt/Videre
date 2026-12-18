@@ -40,6 +40,7 @@ import 'package:clipious/podcasts/services/podcast_downloads.dart';
 import 'package:clipious/podcasts/services/podcast_background_refresh.dart';
 import 'package:clipious/router.dart';
 import 'package:clipious/settings/states/settings.dart';
+import 'package:clipious/settings/views/components/app_updates.dart';
 import 'package:clipious/utils.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
 import 'package:clipious/workmanager.dart';
@@ -363,6 +364,8 @@ class _MyAppState extends State<MyApp> {
               .select((SettingsCubit value) => value.state.motionPreference);
           final musicScreenPrivacy = context
               .select((SettingsCubit value) => value.state.musicScreenPrivacy);
+          final checkUpdates = context
+              .select((SettingsCubit value) => value.state.appUpdateChecks);
           ThemeMode themeMode =
               context.select((SettingsCubit value) => value.state.themeMode);
 
@@ -436,6 +439,12 @@ class _MyAppState extends State<MyApp> {
                                     child: HomeFeedWarmHost(child: child!))))),
                     if (!state.globalLoading && !state.sessionRecoveryRequired)
                       const MusicSkipNotice(),
+                    if (checkUpdates &&
+                        !state.globalLoading &&
+                        !state.sessionRecoveryRequired)
+                      IdleAppUpdateCheck(
+                          key: ValueKey(
+                              (state.profileId, state.sessionRevision))),
                     if (state.sessionRecoveryRequired)
                       Positioned.fill(
                         child: Material(

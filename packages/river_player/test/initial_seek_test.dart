@@ -6,10 +6,14 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:river_player/river_player.dart';
 import 'package:river_player/src/video_player/method_channel_video_player.dart';
+import 'package:river_player/src/video_player/video_player.dart'
+    show VideoPlayerController;
 
 class _DelayedSeekPlatform extends VideoPlayerPlatform {
   final streams = <int, StreamController<VideoEvent>>{};
   final commands = <String>[];
+  final defaults = <String>[];
+  final disposedTextures = <int?>[];
   final sources = <({int textureId, DataSource source})>[];
   final trackChanges = <({int? textureId, int? height, int sourceCount})>[];
   Completer<void>? creationReleased;
@@ -17,12 +21,16 @@ class _DelayedSeekPlatform extends VideoPlayerPlatform {
   Completer<void> seekReleased = Completer<void>();
   bool playing = false;
   bool holdInitialization = false;
+  bool rejectPausedAdoption = false;
+  Completer<void>? pausedAdoptionReleased;
   Duration? reportedInitialPosition;
   int nextId = 0;
   Duration duration = const Duration(minutes: 3);
 
   void reset() {
     commands.clear();
+    defaults.clear();
+    disposedTextures.clear();
     sources.clear();
     trackChanges.clear();
     creationReleased = null;
@@ -30,6 +38,8 @@ class _DelayedSeekPlatform extends VideoPlayerPlatform {
     seekReleased = Completer<void>();
     playing = false;
     holdInitialization = false;
+    rejectPausedAdoption = false;
+    pausedAdoptionReleased = null;
     reportedInitialPosition = null;
     duration = const Duration(minutes: 3);
   }
@@ -54,6 +64,14 @@ class _DelayedSeekPlatform extends VideoPlayerPlatform {
   @override
   Future<void> setDataSource(int? textureId, DataSource source) async {
     sources.add((textureId: textureId!, source: source));
+    if (source.adoptPaused) {
+      if (rejectPausedAdoption) {
+        throw PlatformException(code: 'PausedSourceUnavailable');
+      }
+      await pausedAdoptionReleased?.future;
+      return;
+    }
+    if (source.startPlaying) playing = true;
     if (!holdInitialization) initialize(sources.last);
   }
 
@@ -65,21 +83,30 @@ class _DelayedSeekPlatform extends VideoPlayerPlatform {
           eventType: VideoEventType.initialized,
           duration: duration,
           position: reportedInitialPosition ?? load.source.initialPosition,
+          startedEarly: load.source.startPlaying && playing,
         ));
   }
 
   @override
-  Future<void> dispose(int? textureId) async =>
-      streams.remove(textureId)?.close();
+  Future<void> dispose(int? textureId) async {
+    disposedTextures.add(textureId);
+    await streams.remove(textureId)?.close();
+  }
 
   Future<void> disposeRemainingTextures() async {
     await Future.wait(streams.keys.toList().map(dispose));
   }
 
   @override
-  Future<void> setLooping(int? textureId, bool looping) async {}
+  Future<void> setLooping(int? textureId, bool looping) async {
+    defaults.add('loop:$looping');
+  }
+
   @override
-  Future<void> setVolume(int? textureId, double volume) async {}
+  Future<void> setVolume(int? textureId, double volume) async {
+    defaults.add('volume:$volume');
+  }
+
   @override
   Future<void> setTrackParameters(
       int? textureId, int? width, int? height, int? bitrate) async {
@@ -429,6 +456,492 @@ void main() {
           'https://example.com/video.mp4',
           videoFormat: BetterPlayerVideoFormat.other,
         );
+
+    test('a ready paused source is adopted on its original texture and load',
+        () async {
+      final events = <BetterPlayerEventType>[];
+      final stages = <String>[];
+      void stage(String phase, String reason) => stages.add('$phase:$reason');
+      final controller = controllerWithResume()
+        ..addEventsListener((event) => events.add(event.betterPlayerEventType));
+      final source = video();
+      const position = Duration(seconds: 20);
+      platform.holdInitialization = true;
+      try {
+        final preparing = controller.preparePausedSource(source,
+            grant: 'test-lease', initialPosition: position, onStage: stage);
+        await Future<void>.delayed(Duration.zero);
+        final prepared = platform.sources.single;
+        expect(controller.videoPlayerController, isNull);
+        expect(events, isEmpty);
+        expect(stages, ['riverPrepare:allocating', 'riverPrepare:sourceSent']);
+        expect(platform.commands, isEmpty);
+        expect(
+            await controller.adoptPausedSource(source,
+                grant: 'test-lease', initialPosition: position, onStage: stage),
+            isFalse);
+        expect(stages.last, 'riverAdopt:ineligible');
+
+        platform.initialize(prepared);
+        expect(await preparing, isTrue);
+        expect(stages.last, 'riverPrepare:initialized');
+        expect(events, isEmpty);
+        expect(
+            await controller.adoptPausedSource(source,
+                grant: 'test-lease', initialPosition: position, onStage: stage),
+            isTrue);
+        expect(stages.sublist(stages.length - 2),
+            ['riverAdopt:dispatched', 'riverAdopt:adopted']);
+        final adopted = platform.sources.last;
+        expect(adopted.textureId, prepared.textureId);
+        expect(adopted.source.key, prepared.source.key);
+        expect(adopted.source.adoptPaused, isTrue);
+        expect(prepared.source.adoptPaused, isFalse);
+        expect(prepared.source.pausedPlaybackToken, 'test-lease');
+        expect(adopted.source.pausedPlaybackToken, 'test-lease');
+        expect(controller.videoPlayerController?.value.position, position);
+        expect(events, contains(BetterPlayerEventType.initialized));
+        expect(platform.commands, isEmpty);
+
+        await controller.play();
+        expect(platform.commands, ['play']);
+      } finally {
+        controller.dispose();
+        await Future<void>.delayed(Duration.zero);
+      }
+    });
+
+    test('native refusal leaves a prepared texture hidden and releases it',
+        () async {
+      final controller = controllerWithResume();
+      final source = video();
+      try {
+        expect(
+            await controller.preparePausedSource(source, grant: 'test-lease'),
+            isTrue);
+        final texture = platform.sources.single.textureId;
+        platform.rejectPausedAdoption = true;
+        expect(await controller.adoptPausedSource(source, grant: 'test-lease'),
+            isFalse);
+        expect(controller.videoPlayerController, isNull);
+        expect(platform.commands, isEmpty);
+        controller.dispose();
+        await Future<void>.delayed(Duration.zero);
+        expect(platform.disposedTextures, [texture]);
+      } finally {
+        controller.dispose();
+        await Future<void>.delayed(Duration.zero);
+      }
+    });
+
+    test('an expired preview is declined before dispatching adoption',
+        () async {
+      final controller = controllerWithResume();
+      final source = video();
+      final events = <BetterPlayerEventType>[];
+      final stages = <String>[];
+      controller.addEventsListener(
+          (event) => events.add(event.betterPlayerEventType));
+      try {
+        expect(
+            await controller.preparePausedSource(source, grant: 'test-lease'),
+            isTrue);
+        final prepared = platform.sources.single;
+        platform.streams[prepared.textureId]!.addError(PlatformException(
+          code: 'PausedSourceUnavailable',
+          message: 'The paused video expired.',
+          details: {'key': prepared.source.key},
+        ));
+        await Future<void>.delayed(Duration.zero);
+
+        expect(
+            await controller.adoptPausedSource(source,
+                grant: 'test-lease',
+                onStage: (phase, reason) => stages.add('$phase:$reason')),
+            isFalse);
+        expect(stages, ['riverAdopt:ineligible']);
+        expect(platform.sources, hasLength(1));
+        expect(controller.videoPlayerController, isNull);
+        expect(events, isEmpty);
+      } finally {
+        controller.dispose();
+        await Future<void>.delayed(Duration.zero);
+      }
+    });
+
+    test('a failure during native adoption retains the selected source error',
+        () async {
+      final controller = controllerWithResume();
+      final source = video();
+      final events = <BetterPlayerEventType>[];
+      controller.addEventsListener(
+          (event) => events.add(event.betterPlayerEventType));
+      final released = platform.pausedAdoptionReleased = Completer<void>();
+      try {
+        expect(
+            await controller.preparePausedSource(source, grant: 'test-lease'),
+            isTrue);
+        final prepared = platform.sources.single;
+        final adoption =
+            controller.adoptPausedSource(source, grant: 'test-lease');
+        await Future<void>.delayed(Duration.zero);
+        expect(platform.sources.last.source.adoptPaused, isTrue);
+        platform.streams[prepared.textureId]!.addError(PlatformException(
+          code: 'VideoError',
+          message: 'Selected playback was refused.',
+          details: {
+            'key': prepared.source.key,
+            'instanceRetryDisallowed': true,
+            'nerdVpnRateLimited': true,
+          },
+        ));
+        await Future<void>.delayed(Duration.zero);
+        released.complete();
+
+        expect(await adoption, isTrue);
+        expect(controller.videoPlayerController?.textureId, prepared.textureId);
+        expect(controller.videoPlayerController?.value.hasError, isTrue);
+        expect(events, contains(BetterPlayerEventType.exception));
+        expect(events, isNot(contains(BetterPlayerEventType.initialized)));
+        final outcome = controller.currentSourceInitializationEvent;
+        expect(outcome?.betterPlayerEventType, BetterPlayerEventType.exception);
+        expect(outcome?.parameters?['instanceRetryDisallowed'], isTrue);
+        expect(outcome?.parameters?['nerdVpnRateLimited'], isTrue);
+        expect(outcome?.parameters?['backendRetryable'], isFalse);
+        expect(platform.sources, hasLength(2));
+        expect(platform.commands, isEmpty);
+      } finally {
+        if (!released.isCompleted) released.complete();
+        controller.dispose();
+        await Future<void>.delayed(Duration.zero);
+      }
+      expect(platform.disposedTextures, hasLength(1));
+    });
+
+    test('a late refusal supersedes an adopted source initialization',
+        () async {
+      final controller = controllerWithResume();
+      final source = video();
+      try {
+        expect(
+            await controller.preparePausedSource(source, grant: 'test-lease'),
+            isTrue);
+        final prepared = platform.sources.single;
+        expect(await controller.adoptPausedSource(source, grant: 'test-lease'),
+            isTrue);
+        expect(
+            controller.currentSourceInitializationEvent?.betterPlayerEventType,
+            BetterPlayerEventType.initialized);
+
+        platform.streams[prepared.textureId]!.addError(PlatformException(
+          code: 'VideoError',
+          message: 'Selected playback was refused.',
+          details: {
+            'key': prepared.source.key,
+            'mediaOriginBlocked': true,
+            'nadekoMediaRefused': true,
+            'instanceRetryDisallowed': true,
+          },
+        ));
+        await Future<void>.delayed(Duration.zero);
+        final outcome = controller.currentSourceInitializationEvent;
+        expect(outcome?.betterPlayerEventType, BetterPlayerEventType.exception);
+        expect(outcome?.parameters?['mediaOriginBlocked'], isTrue);
+        expect(outcome?.parameters?['nadekoMediaRefused'], isTrue);
+        expect(outcome?.parameters?['instanceRetryDisallowed'], isTrue);
+        expect(platform.sources, hasLength(2));
+        expect(platform.commands, isEmpty);
+      } finally {
+        controller.dispose();
+        await Future<void>.delayed(Duration.zero);
+      }
+    });
+
+    test('fresh Android VOD avoids defaults and reuse still resets playback',
+        () async {
+      final controller = controllerWithResume();
+      try {
+        await controller.setupDataSource(video(),
+            initialPosition: Duration.zero);
+        expect(platform.commands, isEmpty);
+        expect(platform.defaults, isEmpty);
+        await controller.play();
+        expect(platform.playing, isTrue);
+        await controller.setupDataSource(video(),
+            initialPosition: Duration.zero);
+        expect(platform.commands, ['play', 'pause']);
+        expect(platform.playing, isFalse);
+        expect(platform.defaults, ['loop:false']);
+      } finally {
+        controller.dispose();
+        await Future<void>.delayed(Duration.zero);
+      }
+    });
+
+    test('adopts native startup after Ready without another Play command',
+        () async {
+      final controller = controllerWithResume();
+      platform.holdInitialization = true;
+      try {
+        final setup = controller.setupDataSource(video(),
+            initialPosition: Duration.zero, canStartPlayback: () => true);
+        await Future<void>.delayed(Duration.zero);
+        final load = platform.sources.single;
+        expect(load.source.startPlaying, isTrue);
+        expect(platform.playing, isTrue);
+        final native = controller.videoPlayerController!;
+        expect(native.value.isPlaying, isFalse);
+        platform.initialize(load);
+        await setup;
+        expect(native.value.isPlaying, isTrue);
+        await controller.play();
+        expect(platform.commands, isEmpty);
+        expect(controller.hasCurrentDataSourceStarted, isTrue);
+      } finally {
+        controller.dispose();
+        await Future<void>.delayed(Duration.zero);
+      }
+    });
+
+    test('armed Watch samples decoder progress before steady polling',
+        () async {
+      final controller = controllerWithResume();
+      await controller.setupDataSource(video(),
+          initialPosition: Duration.zero, canStartPlayback: () => true);
+      final native = controller.videoPlayerController!;
+      try {
+        // A regular poll is scheduled at 300 ms. The armed source must
+        // report an actual native position before that first regular poll.
+        expect(
+            await native.nativePositionStream.first
+                .timeout(const Duration(milliseconds: 290)),
+            const Duration(seconds: 40));
+      } finally {
+        await native.pause();
+        controller.dispose();
+        await Future<void>.delayed(Duration.zero);
+      }
+    });
+
+    test('buffering pause rejects a delayed early playback acknowledgment',
+        () async {
+      final controller = controllerWithResume();
+      platform.holdInitialization = true;
+      try {
+        final setup = controller.setupDataSource(video(),
+            initialPosition: Duration.zero, canStartPlayback: () => true);
+        await Future<void>.delayed(Duration.zero);
+        final load = platform.sources.single;
+        expect(load.source.startPlaying, isTrue);
+        await controller.pause();
+        expect(platform.playing, isFalse);
+        platform.emit(
+            load.textureId,
+            VideoEvent(
+              key: load.source.key,
+              eventType: VideoEventType.initialized,
+              duration: platform.duration,
+              startedEarly: true,
+            ));
+        await setup;
+        expect(controller.isPlaying(), isFalse);
+        expect(platform.commands, isNot(contains('play')));
+      } finally {
+        controller.dispose();
+        await Future<void>.delayed(Duration.zero);
+      }
+    });
+
+    test('cancellation is checked after texture creation and before dispatch',
+        () async {
+      final release = platform.creationReleased = Completer<void>();
+      final controller = controllerWithResume();
+      var current = true;
+      try {
+        final setup = controller.setupDataSource(video(),
+            initialPosition: Duration.zero, canStartPlayback: () => current);
+        current = false;
+        release.complete();
+        await setup;
+        expect(platform.sources.single.source.startPlaying, isFalse);
+        expect(platform.commands, isEmpty);
+        expect(controller.isPlaying(), isFalse);
+      } finally {
+        if (!release.isCompleted) release.complete();
+        controller.dispose();
+        await Future<void>.delayed(Duration.zero);
+      }
+    });
+
+    test('replacing a buffering source cancels its armed native Play',
+        () async {
+      final controller = controllerWithResume();
+      platform.holdInitialization = true;
+      try {
+        final first = controller.setupDataSource(video(),
+            initialPosition: Duration.zero, canStartPlayback: () => true);
+        await Future<void>.delayed(Duration.zero);
+        expect(platform.playing, isTrue);
+        final second = controller.setupDataSource(video(),
+            initialPosition: Duration.zero, canStartPlayback: () => true);
+        await Future<void>.delayed(Duration.zero);
+        await first;
+        expect(platform.sources, hasLength(2));
+        expect(platform.sources.last.source.startPlaying, isFalse);
+        expect(platform.playing, isFalse);
+        final stale = platform.sources.first;
+        platform.emit(
+            stale.textureId,
+            VideoEvent(
+              key: stale.source.key,
+              eventType: VideoEventType.initialized,
+              duration: platform.duration,
+              startedEarly: true,
+            ));
+        platform.initialize(platform.sources.last);
+        await second;
+        expect(controller.isPlaying(), isFalse);
+        expect(platform.commands, isNot(contains('play')));
+      } finally {
+        controller.dispose();
+        await Future<void>.delayed(Duration.zero);
+      }
+    });
+
+    test('Android applies volume and looping selected during texture creation',
+        () async {
+      final release = platform.creationReleased = Completer<void>();
+      final native = VideoPlayerController();
+      try {
+        await native.setVolume(0.4);
+        await native.setLooping(true);
+        final setup = native.setNetworkDataSource(video().url);
+        expect(platform.defaults, isEmpty);
+        release.complete();
+        await setup;
+        expect(platform.defaults, ['loop:true', 'volume:0.4']);
+      } finally {
+        if (!release.isCompleted) release.complete();
+        await native.dispose();
+      }
+    });
+
+    test('indexed quality discovery runs after Android receives the source',
+        () async {
+      final release = platform.creationReleased = Completer<void>();
+      final controller = controllerWithResume();
+      platform.holdInitialization = true;
+      final source = BetterPlayerDataSource(
+          BetterPlayerDataSourceType.network, 'https://example.com/video.mpd',
+          videoFormat: BetterPlayerVideoFormat.dash,
+          useAsmsAudioTracks: false,
+          useAsmsSubtitles: false,
+          inlineDashManifest:
+              '''<MPD><Period><AdaptationSet mimeType="video/mp4">
+          <Representation id="one" width="640" height="360" bandwidth="500000" />
+          </AdaptationSet></Period></MPD>''');
+      try {
+        final setup = controller.setupDataSource(source,
+            initialPosition: Duration.zero, initialDashHeight: 360);
+        await Future<void>.delayed(Duration.zero);
+        expect(platform.sources, isEmpty);
+        expect(controller.betterPlayerAsmsTracks, isEmpty);
+        release.complete();
+        await Future<void>.delayed(Duration.zero);
+        final load = platform.sources.single;
+        expect(load.source.initialDashHeight, 360);
+        expect(controller.betterPlayerAsmsTracks.single.height, 360);
+        platform.initialize(load);
+        await setup;
+        expect(controller.betterPlayerAsmsTrack?.height, 360);
+      } finally {
+        if (!release.isCompleted) release.complete();
+        controller.dispose();
+        await Future<void>.delayed(Duration.zero);
+      }
+    });
+
+    test('an empty Android player remains private until source setup',
+        () async {
+      final controller = controllerWithResume();
+      final source = video();
+      final release = controller.prepareAndroidPlayer(source)!;
+      try {
+        await Future<void>.delayed(Duration.zero);
+        final texture = platform.streams.keys.single;
+        expect(controller.videoPlayerController, isNull);
+        expect(controller.betterPlayerDataSource, isNull);
+        expect(platform.sources, isEmpty);
+        expect(platform.commands, isEmpty);
+        expect(controller.prepareAndroidPlayer(source), isNull);
+
+        await controller.setupDataSource(source,
+            initialPosition: const Duration(seconds: 5));
+        release();
+        expect(platform.sources.single.textureId, texture);
+        expect(platform.sources.single.source.initialPosition,
+            const Duration(seconds: 5));
+        expect(controller.videoPlayerController!.value.initialized, isTrue);
+        expect(controller.prepareAndroidPlayer(source), isNull);
+        expect(platform.disposedTextures, isEmpty);
+      } finally {
+        controller.dispose();
+        await Future<void>.delayed(Duration.zero);
+      }
+    });
+
+    for (final phase in ['abandoned', 'disposed', 'attaching']) {
+      test('a late texture is released once when $phase', () async {
+        final controller = controllerWithResume();
+        final source = video();
+        final create = platform.creationReleased = Completer<void>();
+        final release = controller.prepareAndroidPlayer(source)!;
+        final setup = phase == 'attaching'
+            ? controller.setupDataSource(source, initialPosition: Duration.zero)
+            : null;
+        if (phase == 'abandoned') release();
+        controller.dispose();
+        release();
+        create.complete();
+        await setup;
+        await Future<void>.delayed(Duration.zero);
+        expect(platform.disposedTextures, [platform.nextId]);
+        expect(platform.streams, isEmpty);
+        expect(platform.sources, isEmpty);
+        expect(platform.commands, isEmpty);
+      });
+    }
+
+    test('failed preparation falls back to normal creation', () async {
+      final controller = controllerWithResume();
+      final source = video();
+      final create = platform.creationReleased = Completer<void>();
+      final release = controller.prepareAndroidPlayer(source)!;
+      try {
+        create.completeError(PlatformException(code: 'CreateFailed'));
+        platform.creationReleased = null;
+        await Future<void>.delayed(Duration.zero);
+        await controller.setupDataSource(source,
+            initialPosition: Duration.zero);
+        expect(platform.sources.single.textureId, platform.streams.keys.single);
+        expect(platform.disposedTextures, isEmpty);
+      } finally {
+        release();
+        controller.dispose();
+        await Future<void>.delayed(Duration.zero);
+      }
+    });
+
+    test('failed creation unblocks source setup and disposal', () async {
+      final create = platform.creationReleased = Completer<void>();
+      final controller = VideoPlayerController();
+      final setup = controller.setNetworkDataSource(video().url);
+      create.completeError(PlatformException(code: 'CreateFailed'));
+      await expectLater(setup, throwsA(isA<PlatformException>()));
+      await controller.dispose();
+      expect(platform.disposedTextures, isEmpty);
+      expect(platform.sources, isEmpty);
+    });
 
     test('prepares at the requested position and keeps native position',
         () async {

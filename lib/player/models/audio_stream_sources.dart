@@ -1,7 +1,51 @@
 import '../../extensions.dart';
 import '../../videos/models/adaptive_format.dart';
 import '../../videos/models/video.dart';
+import 'music_audio_quality.dart';
 import 'watch_audio_track.dart';
+
+typedef MusicOpeningAdvice = ({MusicAudioQuality? verified, bool slow});
+
+/// Reorder admitted audio only. No signed URL or stream from a prior request
+/// can be introduced here. Both the probe and the player use this order.
+Set<String> musicAudioOrder(
+  Map<String, AdaptiveFormat> audio, {
+  required MusicStreamingQuality quality,
+  MusicAudioQuality? selected,
+  MusicOpeningAdvice? advice,
+}) {
+  final auto = quality == MusicStreamingQuality.auto ? advice : null;
+  if (selected == null &&
+      auto?.verified == null &&
+      auto?.slow != true &&
+      quality != MusicStreamingQuality.dataSaver) {
+    return audio.keys.toSet();
+  }
+  final known = {
+    for (final entry in audio.entries)
+      if (musicAudioQualityOf(entry.value) case final value?) entry.key: value,
+  };
+  // When the route struggles to return even a short sample, start with
+  // a smaller representation. Keep all fallbacks, including untagged audio.
+  final smaller = auto?.slow == true && known.isNotEmpty
+      ? known.entries
+              .where((entry) => entry.value.bitrate <= 96000)
+              .firstOrNull ??
+          known.entries.last
+      : null;
+  return {
+    if (selected != null)
+      for (final entry in known.entries)
+        if (entry.value == selected) entry.key,
+    if (auto?.verified case final hint?)
+      for (final entry in known.entries)
+        if (entry.value == hint) entry.key,
+    if (smaller != null) smaller.key,
+    if (quality == MusicStreamingQuality.dataSaver)
+      ...known.keys.toList().reversed,
+    ...audio.keys,
+  };
+}
 
 /// Gives the player and saved-source preparation the same Music track choices.
 ({

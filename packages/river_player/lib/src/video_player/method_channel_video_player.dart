@@ -81,6 +81,9 @@ class MethodChannelVideoPlayer extends VideoPlayerPlatform {
           'uri': dataSource.uri,
           'formatHint': dataSource.rawFormalHint,
           if (dataSource.podcast) 'podcast': true,
+          if (dataSource.startPlaying) 'startPlaying': true,
+          if (dataSource.pausedPlaybackToken != null)
+            'pausedPlaybackToken': dataSource.pausedPlaybackToken,
           if (dataSource.inlineDashManifest != null)
             'inlineDashManifest': dataSource.inlineDashManifest,
           if (dataSource.initialPosition != null)
@@ -141,7 +144,7 @@ class MethodChannelVideoPlayer extends VideoPlayerPlatform {
         break;
     }
     await _channel.invokeMethod<void>(
-      'setDataSource',
+      dataSource.adoptPaused ? 'adoptPausedSource' : 'setDataSource',
       <String, dynamic>{
         'textureId': textureId,
         'dataSource': dataSourceDescription,
@@ -438,6 +441,7 @@ class MethodChannelVideoPlayer extends VideoPlayerPlatform {
                 : Duration.zero,
             size: size,
             isLiveStream: map['isLiveStream'] as bool,
+            startedEarly: map['startedEarly'] == true,
             position: map['position'] is int
                 ? Duration(milliseconds: map['position'] as int)
                 : null,

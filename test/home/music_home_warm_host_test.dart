@@ -11,7 +11,9 @@ import 'package:clipious/music/services/music_recommendation_playability.dart';
 import 'package:clipious/music/views/components/music_home_warm_host.dart';
 import 'package:clipious/network/http_request_cancellation.dart';
 import 'package:clipious/network/network_proxy.dart';
+import 'package:clipious/player/models/media_event.dart';
 import 'package:clipious/player/models/music_startup_priority.dart';
+import 'package:clipious/player/states/player.dart';
 import 'package:clipious/recommendations/candidate_sources.dart';
 import 'package:clipious/recommendations/recommendation_service.dart';
 import 'package:clipious/service.dart';
@@ -21,6 +23,7 @@ import 'package:clipious/settings/states/settings.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
 import 'package:clipious/videos/models/db/history_video_cache.dart';
 import 'package:clipious/videos/models/music_metadata.dart';
+import 'package:clipious/videos/models/watch_video_selection.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
@@ -37,21 +40,52 @@ const _song = MusicTrack(
     isListed: true,
     durationSeconds: 150);
 
+class _Player extends Cubit<PlayerState> implements PlayerCubit {
+  _Player() : super(PlayerState.init(null));
+
+  int prepared = 0;
+  int released = 0;
+
+  void openWatch() => emit(state.copyWith(
+      isHidden: false,
+      isMini: false,
+      mediaEvent: const MediaEvent(state: MediaState.loading)));
+
+  @override
+  MusicPrefetchNetworkPolicy get musicPrefetchNetworkPolicy =>
+      MusicPrefetchNetworkPolicy.instance;
+
+  @override
+  bool get isMusicPlaybackLoading => false;
+
+  @override
+  VoidCallback prepareDiscoveryPlayer() {
+    prepared++;
+    return () => released++;
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => throw UnimplementedError();
+}
+
 class _Catalog extends MusicCatalogService {
   final requests = <Completer<List<MusicTrack>>>[];
   final guards = <bool Function()>[];
   void Function(List<MusicTrack>)? publish;
+  int Function(List<MusicTrack>)? slots;
 
   @override
   Future<List<MusicTrack>> getDiscoverySongs({
     String? artist,
     Set<String> excludeVideoIds = const {},
     bool includePlaybackWindow = false,
+    int Function(List<MusicTrack>)? gridSlotsNeeded,
     bool Function()? isCurrent,
     void Function(InvidiousServiceError)? onInstanceFailure,
     void Function(List<MusicTrack>)? onPartialResults,
   }) {
     expect(artist, isNull);
+    slots = gridSlotsNeeded;
     publish = Zone.current.bindUnaryCallback(onPartialResults!);
     guards.add(isCurrent!);
     final pending = Completer<List<MusicTrack>>();
@@ -67,6 +101,7 @@ void main() {
   late TestAppCubit app;
   late TestSettingsCubit settings;
   late MusicHomeSeed? seed;
+  late VoidCallback navigate;
   late List<String> verified;
   const bridge = MethodChannel('videre/recommendations');
   var rankings = 0;
@@ -119,22 +154,117 @@ void main() {
   });
 
   Future<void> mount(WidgetTester tester,
-          {bool foreground = true, bool enabled = true}) =>
+          {bool foreground = true, bool enabled = true, _Player? player}) =>
       tester.pumpWidget(MultiBlocProvider(
           providers: [
             BlocProvider<AppCubit>.value(value: app),
             BlocProvider<SettingsCubit>.value(value: settings),
+            if (player != null) BlocProvider<PlayerCubit>.value(value: player),
           ],
           child: MusicHomeWarmHost(
               enabled: enabled,
               foreground: foreground,
               child: Builder(builder: (context) {
                 seed = MusicHomeWarmHost.maybeOf(context);
+                navigate =
+                    () => MusicHomeWarmHost.prepareForNavigation(context);
                 return const SizedBox.shrink();
               }))));
 
   Future<void> wait(WidgetTester tester) =>
       tester.pump(const Duration(seconds: 3));
+
+  testWidgets('an idle shelf prepares no player until Music navigation',
+      (tester) async {
+    final player = _Player();
+    addTearDown(player.close);
+    await mount(tester, player: player);
+    await wait(tester);
+    expect(player.prepared, 0);
+    navigate();
+    navigate();
+    expect(player.prepared, 1);
+    final release = seed!.takeDiscoveryPlayer(player);
+    expect(release, isNotNull);
+    expect(seed!.takeDiscoveryPlayer(player), isNull);
+    catalog.requests.single.complete([]);
+    await wait(tester);
+    await tester.pumpWidget(const SizedBox.shrink());
+    expect(player.released, 0);
+    release!();
+    expect(player.released, 1);
+  });
+
+  testWidgets('abandoned Music navigation releases the unclaimed player',
+      (tester) async {
+    final player = _Player();
+    addTearDown(player.close);
+    await mount(tester, player: player);
+    network.suspend();
+    navigate();
+    expect(player.prepared, 0);
+    network.update((online: true, wifi: true), wifiOnly: true);
+    navigate();
+    expect(player.prepared, 1);
+    await tester.pump(const Duration(seconds: 1));
+    expect(player.released, 1);
+    expect(seed!.takeDiscoveryPlayer(player), isNull);
+    navigate();
+    expect(player.prepared, 2);
+    await mount(tester, player: player, foreground: false);
+    expect(player.released, 2);
+    expect(seed!.takeDiscoveryPlayer(player), isNull);
+    for (final request in catalog.requests) {
+      request.complete([]);
+    }
+    await tester.pump();
+  });
+
+  testWidgets('Music navigation starts one search before the next frame',
+      (tester) async {
+    await mount(tester);
+    expect(catalog.requests, isEmpty);
+    navigate();
+    expect(catalog.requests, hasLength(1));
+    navigate();
+    await wait(tester);
+    expect(catalog.requests, hasLength(1));
+    final snapshots = <List<MusicTrack>>[];
+    final songs = seed!.takeDiscovery(onPartialResults: snapshots.add);
+    catalog.publish!([_song]);
+    expect(snapshots.single, [_song]);
+    catalog.requests.single.complete([_song]);
+    await tester.pump();
+    expect(await songs, [_song]);
+    expect(verified, isEmpty);
+    navigate();
+    await wait(tester);
+    expect(catalog.requests, hasLength(1));
+  });
+
+  testWidgets('navigation rechecks permission before the host rebuilds',
+      (tester) async {
+    await mount(tester);
+    network.update((online: true, wifi: false), wifiOnly: true);
+    navigate();
+    expect(catalog.requests, isEmpty);
+    network.update((online: true, wifi: true), wifiOnly: true);
+    final owner = Object();
+    final request = Object();
+    MusicStartupPriority.begin(owner, request);
+    try {
+      navigate();
+      expect(catalog.requests, isEmpty);
+    } finally {
+      MusicStartupPriority.end(owner, request);
+    }
+    await tester.pump();
+    await tester.runAsync(() => db.setMusicHistoryRecordingPaused(true));
+    navigate();
+    expect(catalog.requests, isEmpty);
+    await tester.pump();
+    expect(seed, isNull);
+  });
 
   testWidgets('opening Music joins one warm request and reuses its proof',
       (tester) async {
@@ -142,6 +272,8 @@ void main() {
     await tester.pump(const Duration(milliseconds: 500));
     expect(catalog.requests, isEmpty);
     await wait(tester);
+    expect(catalog.requests, hasLength(1));
+    navigate();
     expect(catalog.requests, hasLength(1));
     seed!.visit();
     final songs = seed!.takeDiscovery();
@@ -182,6 +314,304 @@ void main() {
     expect(snapshots, hasLength(2));
   });
 
+  List<MusicTrack> publicSongs(int count) => [
+        _song,
+        for (var i = 2; i <= count; i++)
+          MusicTrack(
+              videoId: 'warmsong${i.toString().padLeft(3, '0')}',
+              title: 'Song $i',
+              isListed: true),
+      ];
+
+  testWidgets('Wi-Fi warms one grid of eligible public songs as details arrive',
+      (tester) async {
+    await mount(tester);
+    await wait(tester);
+    final songs = publicSongs(12);
+    final rows = [
+      const MusicTrack(
+          videoId: 'unlisted001', title: 'Hidden', isListed: false),
+      MusicTrack(
+          videoId: 'boundrow001',
+          title: 'Bound',
+          isListed: true,
+          watchSource: WatchVideoAccount.fromServer(_server)),
+      ...songs,
+    ];
+    catalog.publish!(rows.take(3).toList());
+    await tester.pump();
+    expect(verified, [_song.videoId]);
+    expect(catalog.requests.single.isCompleted, isFalse);
+    catalog.publish!(rows.take(5).toList());
+    catalog.publish!(rows);
+    await tester.pump();
+    expect(verified, songs.take(9).map((song) => song.videoId));
+    expect(catalog.slots!(songs.take(9).toList()), 0);
+    catalog.requests.single.complete(rows);
+    await tester.pump();
+    expect(await seed!.takeDiscovery(), rows);
+    expect(verified, hasLength(9));
+  });
+
+  testWidgets('a fresh cached shelf warms exactly its first nine on Wi-Fi',
+      (tester) async {
+    final rows = publicSongs(15);
+    await tester.runAsync(() async {
+      await MusicDiscoverCache.forProfile(db, db.profileId,
+              source: _server,
+              country: 'US',
+              filters: MusicDiscoverCache.filterFingerprint(db),
+              proxy: NetworkProxy.instance.config)
+          .writeSongs(null, rows, isCurrent: () => true);
+    });
+    await mount(tester);
+    await wait(tester);
+    expect(catalog.requests, isEmpty);
+    expect(verified, rows.take(9).map((song) => song.videoId));
+    expect(await seed!.takeDiscovery(), isNull);
+  });
+
+  testWidgets('mobile prewarm retains the two-song limit when permitted',
+      (tester) async {
+    network.update((online: true, wifi: false), wifiOnly: false);
+    await mount(tester);
+    await wait(tester);
+    final songs = publicSongs(9);
+    catalog.requests.single.complete(songs);
+    await tester.pump();
+    expect(await seed!.takeDiscovery(), songs);
+    expect(verified, songs.take(2).map((song) => song.videoId));
+  });
+
+  for (final reason in ['mobile data', 'paused history', 'selected playback']) {
+    testWidgets('$reason cancels running and queued extra audio checks',
+        (tester) async {
+      final cancelled = <String>[];
+      MusicRecommendationPlayability.installForTesting(db, primary: _server,
+          preflight: (video, server, current) async {
+        verified.add(video.videoId);
+        if (verified.length <= 2) return true;
+        final held = Completer<bool>();
+        HttpRequestCancellation.current!.onCancel(() {
+          cancelled.add(video.videoId);
+          held.complete(false);
+        });
+        return held.future;
+      });
+      await mount(tester);
+      await wait(tester);
+      final songs = publicSongs(9);
+      catalog.publish!(songs);
+      await tester.pump();
+      expect(verified, songs.take(4).map((song) => song.videoId));
+      final owner = Object();
+      final request = Object();
+      try {
+        switch (reason) {
+          case 'mobile data':
+            network.update((online: true, wifi: false), wifiOnly: false);
+          case 'paused history':
+            await tester
+                .runAsync(() => db.setMusicHistoryRecordingPaused(true));
+          case 'selected playback':
+            MusicStartupPriority.begin(owner, request);
+        }
+        await tester.pump();
+        expect(cancelled, unorderedEquals(verified.skip(2)));
+        expect(verified, hasLength(4));
+        catalog.requests.single.complete(songs);
+        await tester.pump();
+        if (reason == 'mobile data') {
+          expect(await seed!.takeDiscovery(), songs);
+        } else {
+          expect(catalog.guards.single(), isFalse);
+          expect(seed?.takeDiscovery(), isNull);
+        }
+      } finally {
+        MusicStartupPriority.end(owner, request);
+      }
+    });
+  }
+
+  testWidgets(
+      'handoff stops queued warm checks and shares the two running ones',
+      (tester) async {
+    final held = Completer<bool>();
+    MusicRecommendationPlayability.installForTesting(db, primary: _server,
+        preflight: (video, server, current) {
+      verified.add(video.videoId);
+      return held.future;
+    });
+    await mount(tester);
+    await wait(tester);
+    final songs = publicSongs(9);
+    catalog.publish!(songs);
+    await tester.pump();
+    expect(verified, songs.take(2).map((song) => song.videoId));
+    final snapshots = <List<MusicTrack>>[];
+    final pending = seed!.takeDiscovery(onPartialResults: snapshots.add);
+    expect(snapshots.single, songs);
+    expect(catalog.slots!(songs), 0);
+    catalog.requests.single.complete(songs);
+    await tester.pump();
+    expect(await pending, songs);
+    held.complete(true);
+    await tester.pump();
+    expect(verified, hasLength(2));
+  });
+
+  testWidgets('a partial opening can be joined without a duplicate check',
+      (tester) async {
+    final held = Completer<bool>();
+    final proof = MusicRecommendationPlayability.installForTesting(db,
+        primary: _server, preflight: (video, server, current) {
+      verified.add(video.videoId);
+      return held.future;
+    });
+    await mount(tester);
+    await wait(tester);
+    catalog.publish!([_song]);
+    await tester.pump();
+    expect(verified, [_song.videoId]);
+    final checks = <Future<List<MusicTrack>>>[];
+    final pending = seed!.takeDiscovery(onPartialResults: (rows) {
+      expect(HttpRequestCancellation.current, isNull);
+      checks.add(proof.filter(rows, toVideo: (song) => song.toVideo()));
+    });
+    expect(catalog.slots!([_song]), 8,
+        reason: 'a pending song is already visible');
+    await tester.pump();
+    expect(checks, hasLength(1));
+    held.complete(true);
+    await tester.pump();
+    expect(await checks.single, [_song]);
+    expect(verified, [_song.videoId]);
+    expect(catalog.slots!([_song]), 8);
+    catalog.requests.single.complete([_song]);
+    await tester.pump();
+    expect(await pending, [_song]);
+  });
+
+  testWidgets('losing Wi-Fi cancels each active speculative opening',
+      (tester) async {
+    final held = Completer<bool>();
+    final proof = MusicRecommendationPlayability.installForTesting(db,
+        primary: _server, preflight: (video, server, current) {
+      verified.add(video.videoId);
+      HttpRequestCancellation.current!.onCancel(() => held.complete(false));
+      return held.future;
+    });
+    await mount(tester);
+    await wait(tester);
+    catalog.publish!([_song]);
+    await tester.pump();
+    expect(verified, [_song.videoId]);
+    network.update((online: true, wifi: false), wifiOnly: true);
+    await tester.pump();
+    expect(held.isCompleted, isTrue);
+    expect(proof.isKnownUnplayable(_song.toVideo()), isFalse);
+    catalog.requests.single.complete([_song]);
+    await tester.pump();
+    expect(seed!.takeDiscovery(), isNull);
+  });
+
+  testWidgets('opening Watch cancels an idle Music read during rebuild',
+      (tester) async {
+    final player = _Player();
+    addTearDown(player.close);
+    final stopped = <String>[];
+    MusicRecommendationPlayability.installForTesting(db, primary: _server,
+        preflight: (video, server, current) async {
+      verified.add(video.videoId);
+      final request = HttpRequestCancellation.current!;
+      final source = StreamController<bool>(sync: true);
+      request.onCancel(() => unawaited(source.close()));
+      final result = StreamController<bool>();
+      final release = request.onCancel(() {
+        result.addError(const HttpRequestCancelled());
+        unawaited(result.close());
+      });
+      source.stream.listen(result.add, onDone: () {
+        release();
+        stopped.add(video.videoId);
+        unawaited(result.close());
+      });
+      await result.stream.drain<void>();
+      return null;
+    });
+    await mount(tester, player: player);
+    await wait(tester);
+    catalog.publish!(publicSongs(4));
+    await tester.pump();
+    expect(verified, isNotEmpty);
+    expect(stopped, isEmpty);
+
+    player.openWatch();
+    // Deliver the player's Cubit stream event, then build the updated host.
+    await tester.pump();
+    await tester.pump();
+
+    expect(tester.takeException(), isNull);
+    expect(stopped, unorderedEquals(verified));
+    expect(catalog.guards.single(), isFalse);
+    expect(seed!.takeDiscovery(), isNull);
+    catalog.requests.single.complete([]);
+    await tester.pump();
+  });
+
+  testWidgets('idle restarts share the allowance for one grid', (tester) async {
+    await mount(tester);
+    await wait(tester);
+    final songs = publicSongs(12);
+    catalog.publish!(songs.take(2).toList());
+    await tester.pump();
+    expect(verified, [_song.videoId, 'warmsong002']);
+    network.update((online: true, wifi: false), wifiOnly: true);
+    await tester.pump();
+    catalog.requests.single.complete([]);
+    network.update((online: true, wifi: true), wifiOnly: true);
+    await tester.pump();
+    await wait(tester);
+    expect(catalog.requests, hasLength(2));
+    catalog.publish!(songs.reversed.toList());
+    catalog.requests.last.complete(songs);
+    await tester.pump();
+    expect(await seed!.takeDiscovery(), songs);
+    expect(verified.toSet(), hasLength(9));
+    expect(verified, hasLength(9));
+  });
+
+  testWidgets('a progressing grid can finish past the first deadline',
+      (tester) async {
+    await mount(tester);
+    await wait(tester);
+    final songs = publicSongs(9);
+    catalog.publish!(songs.take(4).toList());
+    await tester.pump(const Duration(seconds: 15));
+    expect(catalog.guards.single(), isTrue);
+    catalog.requests.single.complete(songs);
+    await tester.pump();
+    expect(verified, songs.map((song) => song.videoId));
+    expect(await seed!.takeDiscovery(), songs);
+  });
+
+  testWidgets('an incomplete idle search expires without publishing a catalog',
+      (tester) async {
+    await mount(tester);
+    await wait(tester);
+    catalog.publish!([_song]);
+    await tester.pump();
+    expect(verified, [_song.videoId]);
+    await tester.pump(const Duration(seconds: 15));
+    expect(catalog.guards.single(), isFalse);
+    final snapshots = <List<MusicTrack>>[];
+    expect(await seed!.takeDiscovery(onPartialResults: snapshots.add), isNull);
+    catalog.publish!([_song]);
+    catalog.requests.single.complete([_song]);
+    await tester.pump();
+    expect(snapshots, isEmpty);
+  });
+
   testWidgets('joining during proof gets the entire catalog immediately',
       (tester) async {
     final held = Completer<bool>();
@@ -194,10 +624,55 @@ void main() {
     final snapshots = <List<MusicTrack>>[];
     final pending = seed!.takeDiscovery(onPartialResults: snapshots.add);
     expect(snapshots.single, [_song]);
+    List<MusicTrack>? delivered;
+    unawaited(pending!.then((songs) => delivered = songs));
+    await tester.pump();
+    expect(delivered, [_song], reason: 'a slow opening cannot block handoff');
     held.complete(true);
     await tester.pump();
     expect(await pending, [_song]);
   });
+
+  testWidgets('a visible reader can finish the search past the idle deadline',
+      (tester) async {
+    await mount(tester);
+    await wait(tester);
+    final snapshots = <List<MusicTrack>>[];
+    final pending = seed!
+        .takeDiscovery(isCurrent: () => true, onPartialResults: snapshots.add);
+    await tester.pump(const Duration(seconds: 15));
+    expect(catalog.guards.single(), isTrue);
+    catalog.publish!([_song]);
+    expect(snapshots.single, [_song]);
+    catalog.requests.single.complete([_song]);
+    await tester.pump();
+    expect(await pending, [_song]);
+    expect(catalog.requests, hasLength(1));
+    expect(verified, isEmpty, reason: 'the visible page owns verification');
+  });
+
+  for (final current in [false, true]) {
+    testWidgets('a joined search is bounded when current is $current',
+        (tester) async {
+      await mount(tester);
+      await wait(tester);
+      var active = true;
+      final snapshots = <List<MusicTrack>>[];
+      final pending = seed!.takeDiscovery(
+          isCurrent: () => active, onPartialResults: snapshots.add);
+      active = current;
+      await tester.pump(const Duration(seconds: 15));
+      expect(catalog.guards.single(), current);
+      if (current) await tester.pump(const Duration(seconds: 15));
+      expect(catalog.guards.single(), isFalse);
+      catalog.publish!([_song]);
+      catalog.requests.single.complete([_song]);
+      await tester.pump();
+      expect(await pending, isNull);
+      expect(snapshots, isEmpty);
+      expect(verified, isEmpty);
+    });
+  }
 
   testWidgets(
       'only starts when the tab, foreground, network and player permit it',
@@ -257,6 +732,21 @@ void main() {
     expect(verified, [_song.videoId]);
   });
 
+  testWidgets('a joined local timeout retains its recovery and remaining delay',
+      (tester) async {
+    await mount(tester);
+    await wait(tester);
+    catalog.requests.single
+        .completeError(MusicDiscoveryBackoff(const Duration(seconds: 10)));
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 3));
+    await expectLater(
+        seed!.takeDiscovery(),
+        throwsA(isA<MusicDiscoveryBackoff>().having((error) => error.retryAfter,
+            'remaining pause', const Duration(seconds: 7))));
+    expect(catalog.requests, hasLength(1));
+  });
+
   for (final seconds in [20, 80]) {
     testWidgets(
         'a warm refusal ages for $seconds seconds before the first visit',
@@ -286,6 +776,7 @@ void main() {
       (tester) async {
     service.rememberMusicMediaCooldown(_server, const Duration(minutes: 1));
     await mount(tester);
+    navigate();
     await wait(tester);
     expect(catalog.requests, isEmpty);
   });
@@ -309,6 +800,7 @@ void main() {
     await tester.runAsync(() => engine.setInterests(RecommendationDomain.music,
         explicitInterests: ['Artist']));
     await mount(tester);
+    navigate();
     await wait(tester);
     expect(catalog.requests, isEmpty);
     await tester.runAsync(() async {

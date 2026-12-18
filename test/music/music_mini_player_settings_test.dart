@@ -115,14 +115,17 @@ void main() {
     await showSettings(tester);
     final tile =
         find.byKey(const ValueKey('music-browse-openings-preload-setting'));
+    final openingHelp =
+        find.descendant(of: tile, matching: find.textContaining('256 KiB'));
     expect(tester.widget<SwitchListTile>(tile).value, isFalse);
     expect(settings.state.canPreloadMusicOpeningsWhileBrowsing, isFalse);
-    expect(find.textContaining('256 KiB'), findsOneWidget);
-    expect(find.textContaining('On unmetered Wi-Fi'), findsOneWidget);
+    expect(openingHelp, findsOneWidget);
+    expect(
+        tester.widget<Text>(openingHelp).data, contains('On unmetered Wi-Fi'));
     expect(find.textContaining('Paused until both required settings are on'),
         findsOneWidget);
     await tester.ensureVisible(tile);
-    final help = tester.getRect(find.textContaining('256 KiB'));
+    final help = tester.getRect(openingHelp);
     expect(tester.getRect(tile).contains(help.bottomRight - const Offset(1, 1)),
         isTrue);
     await tester.tap(tile);
@@ -147,16 +150,72 @@ void main() {
     expect(settings.state.preloadMusicOpeningsWhileBrowsing, isFalse);
   });
 
-  test('browse openings consent is profile-local and excluded from backup',
+  testWidgets('approved media host preload has its own consent and pauses',
+      (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(320, 640);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await tester.runAsync(() async {
+      await settings.setPreloadMusicWhileBrowsing(true);
+      await settings.setPreloadMusicOpeningsWhileBrowsing(true);
+    });
+    await showSettings(tester);
+    final tile = find.byKey(
+        const ValueKey('music-browse-companion-openings-preload-setting'));
+    final help = find.descendant(
+        of: tile, matching: find.textContaining('connection’s IP address'));
+    final paused = find.descendant(
+        of: tile, matching: find.textContaining('Paused until Preload song'));
+    expect(tester.widget<SwitchListTile>(tile).value, isFalse);
+    expect(
+        settings.state.canPreloadMusicCompanionOpeningsWhileBrowsing, isFalse);
+    expect(help, findsOneWidget);
+    expect(find.textContaining('only in memory'), findsOneWidget);
+    expect(paused, findsNothing);
+    await tester.ensureVisible(tile);
+    expect(
+        tester
+            .getRect(tile)
+            .contains(tester.getRect(help).bottomRight - const Offset(1, 1)),
+        isTrue);
+    await tester.tap(tile);
+    await tester.pumpAndSettle();
+    expect(
+        settings.state.canPreloadMusicCompanionOpeningsWhileBrowsing, isTrue);
+
+    await tester
+        .runAsync(() => settings.setPreloadMusicOpeningsWhileBrowsing(false));
+    await tester.pumpAndSettle();
+    expect(
+        settings.state.canPreloadMusicCompanionOpeningsWhileBrowsing, isFalse);
+    expect(tester.widget<SwitchListTile>(tile).value, isTrue);
+    expect(paused, findsOneWidget);
+    await tester.ensureVisible(tile);
+    await tester.tap(tile);
+    await tester.pumpAndSettle();
+    expect(settings.state.preloadMusicCompanionOpeningsWhileBrowsing, isFalse);
+  });
+
+  test('browse openings and companion consent stay local to the profile',
       () async {
     final second = await db.createProfile('Another listener');
     final secondDb = db.forProfile(second.id);
-    const key = preloadMusicOpeningsWhileBrowsingSettingName;
-    expect(SettingsState.init().preloadMusicOpeningsWhileBrowsing, isFalse);
+    final initial = SettingsState.init();
+    expect(initial.preloadMusicOpeningsWhileBrowsing, isFalse);
+    expect(initial.preloadMusicCompanionOpeningsWhileBrowsing, isFalse);
     await settings.setPreloadMusicOpeningsWhileBrowsing(true);
-    expect(db.getSettings(key)?.value, 'true');
-    expect(secondDb.getSettings(key), isNull);
-    expect(UserBackup.validSetting(SettingsValue(key, 'true')), isFalse);
+    await settings.setPreloadMusicCompanionOpeningsWhileBrowsing(true);
+    expect(SettingsState.init().preloadMusicCompanionOpeningsWhileBrowsing,
+        isTrue);
+    for (final key in [
+      preloadMusicOpeningsWhileBrowsingSettingName,
+      preloadMusicCompanionOpeningsWhileBrowsingSettingName,
+    ]) {
+      expect(db.getSettings(key)?.value, 'true');
+      expect(secondDb.getSettings(key), isNull);
+      expect(UserBackup.validSetting(SettingsValue(key, 'true')), isFalse);
+    }
   });
 
   testWidgets('selects the mini-player layout and shortcut independently',

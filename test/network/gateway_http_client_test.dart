@@ -1104,6 +1104,39 @@ void main() {
     expect(raw.requests.last.aborted, isTrue);
   });
 
+  test('cancellation skips a response retired by an earlier abort', () async {
+    final cancellation = HttpRequestCancellation();
+    final reading = Completer<void>();
+    final source =
+        StreamController<List<int>>(sync: true, onListen: reading.complete);
+    final client =
+        GatewayHttpClient(_Client([_Response(200, stream: source.stream)]));
+    cancellation.onCancel(() => unawaited(source.close()));
+    final result = cancellation.run(() async {
+      final response = await (await client.getUrl(origin)).close();
+      return response.transform(utf8.decoder).join();
+    });
+    await reading.future;
+    source.add(utf8.encode('finished'));
+    expect(cancellation.cancel, returnsNormally);
+    expect(await result, 'finished');
+  });
+
+  test('cancellation during response listen closes the only subscription',
+      () async {
+    final cancellation = HttpRequestCancellation();
+    var closed = 0;
+    final source = StreamController<List<int>>(
+        sync: true, onListen: cancellation.cancel, onCancel: () => closed++);
+    final client =
+        GatewayHttpClient(_Client([_Response(200, stream: source.stream)]));
+    await expectLater(cancellation.run(() async {
+      final response = await (await client.getUrl(origin)).close();
+      await response.drain<void>();
+    }), throwsA(isA<HttpRequestCancelled>()));
+    expect(closed, 1);
+  });
+
   for (final beforeHeaders in [true, false]) {
     test(
         'cancelling an active GET closes only its socket '

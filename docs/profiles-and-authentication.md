@@ -79,6 +79,13 @@ and retry-eligible failures for saved instances and their configured backends.
 Videre keeps the counts in the active profile and uses them to rank eligible
 choices for both automatic backup modes.
 
+Automatic Video and Music backup rotation applies to eligible temporary
+playback failures on public recordings, for example a connection failure or
+HTTP 502, 503 or 504 without a positive Retry-After delay. A rate limit
+(HTTP 429) stops automatic backup rotation for that selection, including when
+the server supplies no Retry-After header. A reported wait can delay a retry
+on the original instance. Requests stay subject to access and cooldown rules.
+
 In **Settings → Profiles**, **Subscription account** sets which saved sign-in
 provides channel follows and the subscription feed. **Use the selected
 instance** follows the profile's current account. Background subscription

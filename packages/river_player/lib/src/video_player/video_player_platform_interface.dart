@@ -240,6 +240,9 @@ class DataSource {
     this.initialDashHeight,
     this.retryDashTrackFromLoadId,
     this.fastDashStartupFallback = false,
+    this.pausedPlaybackToken,
+    this.adoptPaused = false,
+    bool Function()? canStartPlayback,
     this.podcast = false,
     this.videoOnly = false,
     this.liveStream = false,
@@ -265,7 +268,8 @@ class DataSource {
     this.activityName,
     this.clearKey,
     this.videoExtension,
-  }) : assert(uri == null || asset == null);
+  })  : _canStartPlayback = canStartPlayback,
+        assert(uri == null || asset == null);
 
   /// Describes the type of data source this [VideoPlayerController]
   /// is constructed with.
@@ -279,6 +283,11 @@ class DataSource {
   /// Suppress native audio tracks and media-session ownership for a visual
   /// accompaniment whose transport and audio are owned by another player.
   final bool videoOnly;
+
+  final bool Function()? _canStartPlayback;
+
+  /// Evaluated when dispatching a guarded Android Watch startup.
+  late final bool startPlaying = _canStartPlayback?.call() ?? false;
   final bool liveStream;
 
   /// The URI to the video file.
@@ -305,6 +314,10 @@ class DataSource {
 
   /// Shorten eligible Android DASH startup retries when a fallback is available.
   final bool fastDashStartupFallback;
+
+  /// Android admission lease for preparing or adopting a hidden paused VOD.
+  final String? pausedPlaybackToken;
+  final bool adoptPaused;
 
   /// Use the podcast audio policy and isolate publisher requests from accounts.
   final bool podcast;
@@ -450,6 +463,7 @@ class VideoEvent {
     this.buffered,
     this.position,
     this.isLiveStream,
+    this.startedEarly = false,
   });
 
   /// The type of the event.
@@ -483,6 +497,9 @@ class VideoEvent {
   /// Only used if [eventType] is [VideoEventType.initialized].
   final bool? isLiveStream;
 
+  /// Whether this source accepted the guarded Android startup command.
+  final bool startedEarly;
+
   @override
   bool operator ==(Object other) {
     return identical(this, other) ||
@@ -492,6 +509,7 @@ class VideoEvent {
             eventType == other.eventType &&
             duration == other.duration &&
             size == other.size &&
+            startedEarly == other.startedEarly &&
             listEquals(buffered, other.buffered);
   }
 
@@ -500,6 +518,7 @@ class VideoEvent {
       eventType.hashCode ^
       duration.hashCode ^
       size.hashCode ^
+      startedEarly.hashCode ^
       buffered.hashCode;
 }
 

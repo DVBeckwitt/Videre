@@ -210,6 +210,16 @@ List<SettingsSearchEntry> musicSettingsSearchEntries(
     setting(queue, 'music-browse-openings-preload-setting',
         locals.musicBrowseOpeningsPreloadSetting,
         description: locals.musicBrowseOpeningsPreloadHelp),
+    if (android)
+      setting(queue, 'music-browse-companion-openings-preload-setting',
+          locals.musicBrowseCompanionOpeningsPreloadSetting,
+          description: locals.musicBrowseCompanionOpeningsPreloadHelp,
+          keywords: [locals.mediaCompanionHosts]),
+    if (android)
+      setting(queue, 'music-paused-preload-setting',
+          locals.preloadPausedMusicSetting,
+          description: locals.preloadPausedMusicHelp,
+          keywords: [locals.preloadPausedMusicPrerequisites]),
     setting(queue, 'music-remember-queue-after-restart-setting',
         locals.musicRememberQueueAfterRestartSetting,
         description: locals.musicRememberQueueAfterRestartHelp,

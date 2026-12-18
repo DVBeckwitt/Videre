@@ -1,4 +1,5 @@
 import 'package:auto_route/auto_route.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:clipious/l10n/generated/app_localizations.dart';
@@ -8,6 +9,7 @@ import 'package:clipious/settings/views/screens/settings.dart';
 import 'package:clipious/utils.dart';
 import 'package:settings_ui/settings_ui.dart';
 import '../components/playback_cache_settings.dart';
+import '../components/video_preload_setting.dart';
 import 'video_left_hold.dart';
 
 @RoutePage()
@@ -56,6 +58,8 @@ class VideoPlayerSettingsScreen extends StatelessWidget {
                 title: Text(locals.autoplayVideoOnLoad),
                 description: Text(locals.autoplayVideoOnLoadDescription),
               ),
+              if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android)
+                const CustomSettingsTile(child: VideoPreloadSetting()),
               SettingsTile.switchTile(
                 leading: const Icon(Icons.playlist_play),
                 initialValue: state.autoplayQueue,

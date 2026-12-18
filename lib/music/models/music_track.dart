@@ -36,6 +36,9 @@ class MusicTrack {
 
   /// Chart-only evidence from a verified publisher and live details.
   final bool verifiedRecordingPublisher;
+
+  /// A public Discover listing, without independent recording details.
+  final bool discoveryPreview;
   final bool? isListed;
   final bool? isUpcoming;
   final int? premiereTimestamp;
@@ -90,6 +93,7 @@ class MusicTrack {
     this.videoThumbnails = const [],
     this.isArtTrack = false,
     this.verifiedRecordingPublisher = false,
+    this.discoveryPreview = false,
     this.isListed,
     this.isUpcoming,
     this.premiereTimestamp,

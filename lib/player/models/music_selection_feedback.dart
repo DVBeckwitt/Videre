@@ -33,6 +33,9 @@ class MusicSelectionStatus {
   final MusicSelectionOccurrence occurrence;
   final bool failed;
   final bool showOpeningPlayer;
+  // Keep the first song's controls off the path to native source submission.
+  // An existing player's controls and queue must stay mounted on a switch.
+  final bool deferPlayerSurface;
   final Route<dynamic>? openingRoute;
   final RecordingPlaybackFailure? failure;
   final Server? backup;
@@ -40,6 +43,7 @@ class MusicSelectionStatus {
   const MusicSelectionStatus(this.occurrence,
       {this.failed = false,
       this.showOpeningPlayer = false,
+      this.deferPlayerSurface = false,
       this.openingRoute,
       this.failure,
       this.backup});

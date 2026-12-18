@@ -48,6 +48,60 @@ Map<String, Object?> _resource(Map<String, Object?> payload, String url) =>
         .singleWhere((resource) => resource['url'] == url);
 
 void main() {
+  test('one rendition batch preserves isolated admission and selected keys',
+      () {
+    const second = 'https://inv.example/videoplayback?itag=251&sig=b';
+    const extra = 'https://inv.example/videoplayback?itag=999&sig=c';
+    final batch = PlaybackCacheBatch();
+    final audio = _audio();
+    final opus = _audio(url: second, itag: '251', type: 'audio/webm');
+    final video = Video(
+        videoId: 'song',
+        lengthSeconds: 180,
+        musicMetadata: const MusicMetadata(title: 'Song', artist: 'Artist'),
+        // A duplicate URL with different metadata must stay session-scoped.
+        adaptiveFormats: [audio, opus, _audio(clen: '987')]);
+    Map<String, Object?>? identity(String source,
+            {PlaybackCacheBatch? reuse,
+            String session = 'first',
+            Server server = _server,
+            Video? row,
+            bool alternate = false,
+            bool companions = false}) =>
+        playbackCacheIdentity(
+            batch: reuse,
+            video: row ?? video,
+            server: server,
+            sourceUrl: source,
+            sessionId: session,
+            alternateMusicUpload: alternate,
+            mediaCompanions: companions,
+            progressiveMusicAudio: source == second ? opus : audio);
+
+    for (final source in [_url, extra, second, _url]) {
+      final plan = identity(source, reuse: batch)!;
+      expect(plan, identity(source));
+      expect((plan['resources'] as List).first['url'], source);
+      expect(_resource(plan, _url)['persistent'], isFalse);
+    }
+    expect(identity(second, reuse: batch)!['musicSong'], isNotNull);
+    expect(
+        identity(second, reuse: batch, companions: true)!['musicSong'], isNull);
+    expect(identity(second, reuse: batch, alternate: true),
+        identity(second, alternate: true));
+    expect(identity(extra, reuse: batch, alternate: true), isNull);
+    expect(identity(_url, reuse: batch, session: 'next'),
+        identity(_url, session: 'next'));
+    expect(
+        identity(_url,
+            reuse: batch,
+            server: _server.copyWith(url: 'https://different.example')),
+        isNull);
+    final fresh = video.copyWith(adaptiveFormats: [audio]);
+    expect(
+        identity(_url, reuse: batch, row: fresh), identity(_url, row: fresh));
+  });
+
   test('relative instance media keeps signed query and immutable proof rules',
       () {
     const raw = '/videoplayback?itag=140&sig=a%2fb%2Bc&part=1&part=2';

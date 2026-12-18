@@ -50,6 +50,46 @@ class RewindResumeLoadControlTest {
         assertTrue(loadControl.shouldStartPlayback(buffer(6_000, rebuffering = true)))
     }
 
+    @Test
+    fun pausedPreviewCanReachTheConfiguredStartupThresholdWithHeadroom() {
+        loadControl.beginPausedPreview()
+        val approachingStartup = buffer(2_999, playing = false)
+        val enoughForStartup = buffer(3_000, playing = false)
+        assertTrue(loadControl.shouldContinueLoading(approachingStartup))
+        assertFalse(loadControl.shouldStartPlayback(approachingStartup))
+        assertTrue(loadControl.shouldContinueLoading(enoughForStartup))
+        assertTrue(loadControl.shouldStartPlayback(enoughForStartup))
+        assertTrue(loadControl.shouldContinueLoading(buffer(3_749, playing = false)))
+        assertFalse(loadControl.shouldContinueLoading(buffer(3_750, playing = false)))
+    }
+
+    @Test
+    fun pausedPreviewHonorsOtherConfiguredStartupAndMaximumBuffers() {
+        val custom = RewindResumeLoadControl(
+            CustomDefaultLoadControl(5_000, 5_250, 5_000, 5_000)
+        ).apply { onPrepared(PlayerId.UNSET) }
+        custom.beginPausedPreview()
+        assertTrue(custom.shouldContinueLoading(buffer(5_000, playing = false)))
+        assertTrue(custom.shouldStartPlayback(buffer(5_000, playing = false)))
+        assertTrue(custom.shouldContinueLoading(buffer(5_249, playing = false)))
+        assertFalse(custom.shouldContinueLoading(buffer(5_250, playing = false)))
+    }
+
+    @Test
+    fun pausedPreviewStopsLoadingOnReadinessOrExpiryAndRestoresNormalBufferingOnAdoption() {
+        loadControl.beginPausedPreview()
+        // Both first-frame readiness and expiry hold the speculative load.
+        loadControl.holdPausedPreview()
+        assertFalse(loadControl.shouldContinueLoading(buffer(0, playing = false)))
+        loadControl.finishPausedPreview()
+        assertTrue(loadControl.shouldContinueLoading(buffer(3_750, playing = false)))
+
+        loadControl.beginPausedPreview()
+        assertTrue(loadControl.shouldContinueLoading(buffer(0, playing = false)))
+        loadControl.holdPausedPreview()
+        assertFalse(loadControl.shouldContinueLoading(buffer(300, playing = false)))
+    }
+
     private fun buffer(
         milliseconds: Long,
         speed: Float = 1f,

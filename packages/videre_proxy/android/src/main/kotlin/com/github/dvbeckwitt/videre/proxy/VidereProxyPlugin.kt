@@ -83,7 +83,17 @@ object ProxyDataSource {
     internal fun setMediaCompanionOrigins(values: Map<*, *>) {
         val accounts = MediaCompanionGrants.update(values)
         calls.cancelRevokedCompanionCalls(accounts)
+        CompanionMusicOpenings.revokeCompanions(accounts)
+        PausedPlayback.revokeCompanions(accounts)
         PlaybackMediaCache.closeRevokedCompanions(accounts)
+    }
+
+    internal fun companionMusicOpeningCall(uri: String, grant: MediaCompanions, opening: MusicOpeningRequest): Call {
+        // The player can take over this same response. Request the whole byte
+        // extent, but the opening worker reads only its bounded prefix.
+        val request = Request.Builder().url(uri).header("Accept-Encoding", "identity")
+            .header("Range", "bytes=0-").build()
+        return opening.track(calls.forSource(uri, emptySet(), grant.gateway, grant)).newCall(request)
     }
 
     /** PKCE requests use the same persisted proxy policy and never follow a redirect. */
@@ -111,6 +121,45 @@ object ProxyDataSource {
     fun factory(userAgent: String?, headers: Map<String, String>?, sourceUri: String?,
                 mediaCompanions: Map<*, *>? = null): HttpDataSource.Factory =
         httpFactory(userAgent, headers, sourceUri, mediaCompanions, null)
+
+    @JvmStatic
+    fun playbackFactory(userAgent: String?, headers: Map<String, String>?, sourceUri: String?,
+                        mediaCompanions: Map<*, *>?, token: String?): DataSource.Factory {
+        val active = factory(userAgent, headers, sourceUri, mediaCompanions)
+        if (token == null) return active
+        val lease = PausedPlayback.requirePending(token)
+        val context = headers?.entries?.firstOrNull { it.key.equals(GATEWAY_CONTEXT_HEADER, true) }
+            ?.value?.let(GatewayContext::parse)
+        val grant = mediaCompanions?.let { MediaCompanions.parse(it, sourceUri) }
+        require(sourceUri == lease.uri && (grant?.gateway ?: context)?.key == lease.accountKey) {
+            pausedProxyLog(lease.music, "source", "source_mismatch")
+            "Paused playback transport changed."
+        }
+        return DataSource.Factory {
+            PausedPlaybackDataSource(lease, active) { request ->
+                httpFactory(userAgent, headers, sourceUri, mediaCompanions, request)
+            }
+        }
+    }
+
+    @JvmStatic
+    fun playbackFactory(context: Context, userAgent: String?, headers: Map<String, String>?, sourceUri: String?,
+                        mediaCompanions: Map<*, *>?, token: String?): DataSource.Factory =
+        withLocalSources(context, playbackFactory(userAgent, headers, sourceUri, mediaCompanions, token))
+
+    /** River reports READY only after its off-screen texture has rendered a frame. */
+    @JvmStatic
+    fun pausedPlaybackReady(token: String): () -> Boolean {
+        val lease = PausedPlayback.requirePending(token)
+        return { PausedPlayback.markReady(lease) }
+    }
+
+    /** River invokes this only after matching the selected source and its prepared first frame. */
+    @JvmStatic
+    fun pausedPlaybackPromotion(token: String): () -> Boolean {
+        val lease = PausedPlayback.requirePending(token)
+        return { PausedPlayback.promote(lease) }
+    }
 
     internal fun httpFactory(userAgent: String?, headers: Map<String, String>?, sourceUri: String?,
                              mediaCompanions: Map<*, *>?, opening: MusicOpeningRequest?): HttpDataSource.Factory {
@@ -274,6 +323,7 @@ class VidereProxyPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
         staleCalls.forEach(Call::cancel)
         connectivity = null
         musicOpenings.cancel()
+        PausedPlayback.cancel(this, reason = "engine_detached")
         channel?.setMethodCallHandler(null)
         gatewayChannel?.setMethodCallHandler(null)
         accessChannel?.setMethodCallHandler(null)
@@ -297,6 +347,43 @@ class VidereProxyPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
                     ProxyDataSource.setMediaCompanionOrigins(call.arguments as? Map<*, *> ?: throw IllegalArgumentException())
                     result.success(null)
                 }
+                "pausedPlaybackNetworkAllowed" -> result.success(MusicOpeningWifi.admit(connectivity) != null)
+                "beginPausedPlayback" -> {
+                    val wifi = MusicOpeningWifi.admit(connectivity)
+                    val values = call.argument<Map<*, *>>("playbackCache")
+                    val uri = call.argument<String>("uri")
+                    val music = call.argument<Boolean>("music") == true
+                    val token = when {
+                        wifi == null -> {
+                            pausedProxyLog(music, "begin", "no_wifi")
+                            null
+                        }
+                        values == null || uri == null -> {
+                            pausedProxyLog(music, "begin", "unsupported_source")
+                            null
+                        }
+                        else -> try {
+                            PlaybackMediaCache.beginPausedPlayback(this, wifi, uri, values, music,
+                                call.argument("mediaCompanions"), call.argument<List<String>>("mediaUris")?.toSet())
+                        } catch (_: Exception) {
+                            pausedProxyLog(music, "begin", "admission_failed")
+                            null
+                        }
+                    }
+                    // Engine teardown can race this method channel background queue.
+                    if (token != null && !synchronized(pendingLock) { attached }) {
+                        PausedPlayback.cancel(this, token, "engine_detached")
+                        result.success(null)
+                    } else result.success(token)
+                }
+                "markPausedPlaybackReady" -> result.success(PausedPlayback.markReady(this,
+                    call.argument<String>("token") ?: throw IllegalArgumentException()))
+                "promotePausedPlayback" -> result.success(PausedPlayback.promote(this,
+                    call.argument<String>("token") ?: throw IllegalArgumentException()))
+                "cancelPausedPlayback" -> {
+                    PausedPlayback.cancel(this, call.argument<String>("token") ?: throw IllegalArgumentException())
+                    result.success(null)
+                }
                 "playbackCacheStatus" -> result.success(PlaybackMediaCache.status())
                 "musicOpening" -> {
                     val values = call.arguments as? Map<*, *> ?: throw IllegalArgumentException()
@@ -306,7 +393,8 @@ class VidereProxyPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
                         musicOpeningError(error, values, result)
                     }
                 }
-                "warmMusicOpening" -> musicOpenings.start(call, result, connectivity)
+                "warmMusicOpening", "probeMusicOpening", "probeCompanionMusicOpening" ->
+                    musicOpenings.start(call, result, connectivity)
                 "cancelMusicOpening" -> {
                     musicOpenings.cancel(call.argument<Number>("requestId")!!.toLong())
                     result.success(null)

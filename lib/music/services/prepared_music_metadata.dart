@@ -14,9 +14,15 @@ typedef _MusicDetailScope = (IDbClient, int, int, int, Server);
 class _MusicDetail {
   static const lifetime = Duration(seconds: 30);
   static const joinWindow = Duration(milliseconds: 200);
+  // A selected Discover lookup is already on the wire. Give it a bounded
+  // head start while Android initializes the decoder, then race a stalled
+  // response against the normal foreground request.
+  static const selectedProbeWindow = Duration(milliseconds: 1200);
   static const limit = 16;
   final _MusicDetailScope scope;
   final DateTime started;
+  final int privacyRevision = musicHistoryPrivacyRevision.value;
+  final bool fromDiscovery;
   DateTime? until;
   Video? video;
   Object? source;
@@ -24,12 +30,15 @@ class _MusicDetail {
   _MusicBrowseLookup? browse;
   MusicPreloadMeasurement? measurement;
   PreparedMusicSource? handoffSource;
+  VoidCallback? onOpeningReady;
   bool claimed = false;
+  bool usedForOpening = false;
 
-  _MusicDetail(this.scope, this.started);
+  _MusicDetail(this.scope, this.started, {required this.fromDiscovery});
 
   bool isFresh(DateTime now, _MusicDetailScope? current) =>
       current == scope &&
+      privacyRevision == musicHistoryPrivacyRevision.value &&
       !now.isBefore(started) &&
       now.isBefore(until ?? started.add(lifetime));
 }
@@ -41,12 +50,17 @@ class _MusicBrowseLookup {
   final bool Function() canHandoff;
   final bool Function()? onDispatch;
   final _MusicDetail detail;
+  // A Discover tap may take over a request that has already been sent.
+  // This does not permit another dispatch or redirect after the row retires.
+  bool Function()? selected;
+  final bool recommendation;
   VoidCallback? abandonRequest;
   final done = Completer<void>();
   bool sent = false;
 
   _MusicBrowseLookup(
-      this.isCurrent, this.canHandoff, this.onDispatch, this.detail);
+      this.isCurrent, this.canHandoff, this.onDispatch, this.detail,
+      {this.recommendation = false});
 
   bool get canAcceptResponse => sent && !done.isCompleted && canHandoff();
 
@@ -55,7 +69,7 @@ class _MusicBrowseLookup {
       throw StateError('The Music preload was cancelled.');
     }
     sent = true;
-    detail.measurement = MusicPlaybackTrace.startPreload();
+    if (!recommendation) detail.measurement = MusicPlaybackTrace.startPreload();
   }
 
   void finish() {
@@ -91,6 +105,7 @@ extension _PreparedMusicMetadata on Service {
 
   void _removeMusicDetail(String id) {
     final entry = _preparedMusic.remove(id);
+    entry?.onOpeningReady = null;
     entry?.expiry?.cancel();
     entry?.browse?.retire();
     entry?.measurement?.unused();
@@ -103,7 +118,8 @@ extension _PreparedMusicMetadata on Service {
     });
   }
 
-  _MusicDetail? _beginMusicDetail(String id, Server server) {
+  _MusicDetail? _beginMusicDetail(String id, Server server,
+      {bool fromDiscovery = false}) {
     if (Service._recordingId.stringMatch(id) != id) return null;
     final scope = _musicDetailScope(server);
     if (scope == null) return null;
@@ -112,9 +128,71 @@ extension _PreparedMusicMetadata on Service {
       _removeMusicDetail(_preparedMusic.keys.first);
     }
     // Suppress redundant focus requests even if a server prohibits reuse.
-    final detail = _preparedMusic[id] = _MusicDetail(scope, _now());
+    final detail = _preparedMusic[id] =
+        _MusicDetail(scope, _now(), fromDiscovery: fromDiscovery);
     _expireMusicDetail(id, detail, _MusicDetail.lifetime);
     return detail;
+  }
+
+  // Discovery or an opted-in visible row already admitted the response.
+  // The first probe can inspect it without consuming the tap handoff. If a
+  // later check needs to retry, fetch fresh streams from this same account.
+  Video? _discoveryDetailForProbe(String id, Server server) {
+    final detail = _preparedMusic[id];
+    if (detail == null ||
+        (!detail.fromDiscovery && detail.handoffSource == null) ||
+        detail.claimed ||
+        detail.usedForOpening ||
+        !detail.isFresh(_now(), _musicDetailScope(server))) {
+      return null;
+    }
+    final video = detail.video;
+    if (video == null || !musicVideoAllowed(video)) return null;
+    detail.usedForOpening = true;
+    return video;
+  }
+
+  Future<Video> _readRecommendationForHandoff(
+      String id,
+      Server server,
+      _MusicDetail detail,
+      bool Function() current,
+      Future<void> Function() check) async {
+    final transport = HttpRequestCancellation();
+    final parent = HttpRequestCancellation.current;
+    bool admitted() =>
+        identical(_preparedMusic[id], detail) &&
+        detail.isFresh(_now(), _musicDetailScope(server));
+    late final _MusicBrowseLookup lookup;
+    lookup = _MusicBrowseLookup(
+        () => current() && admitted(),
+        () => admitted() && (lookup.selected?.call() == true || current()),
+        null,
+        detail,
+        recommendation: true);
+    detail.browse = lookup;
+    lookup.abandonRequest = transport.cancel;
+    final detach = parent?.onCancel(() {
+      if (!lookup.sent || lookup.selected?.call() != true) transport.cancel();
+    });
+    try {
+      final video = await transport.run(() => _getVideoMetadata(id, server,
+          preparingMusic: detail,
+          beforeRequest: check,
+          rejectPrivatePlaceholder: true,
+          metadataRetry: _MetadataRetry.none));
+      transport.throwIfCancelled();
+      if (!lookup.canAcceptResponse) throw const HttpRequestCancelled();
+      detail.usedForOpening = true;
+      _offerMusicDetail(detail, video);
+      return video;
+    } finally {
+      detach?.call();
+      transport.cancel();
+      lookup.abandonRequest = null;
+      detail.browse = null;
+      lookup.finish();
+    }
   }
 
   Future<_VideoMetadata> _withMusicDetail(
@@ -149,9 +227,11 @@ extension _PreparedMusicMetadata on Service {
         detail.claimed = true;
         detail.measurement?.joined();
         final done = lookup.done.future;
-        final completed = await done
-            .then((_) => true)
-            .timeout(_MusicDetail.joinWindow, onTimeout: () => false);
+        final wait = lookup.selected != null
+            ? _MusicDetail.selectedProbeWindow
+            : _MusicDetail.joinWindow;
+        final completed =
+            await done.then((_) => true).timeout(wait, onTimeout: () => false);
         await recheck();
         if (!completed && stillMapped()) {
           final ready = done.then((_) async {
@@ -237,6 +317,9 @@ extension _PreparedMusicMetadata on Service {
     detail.source = source;
     // Release the URLs even if no further Music requests arrive.
     _expireMusicDetail(id, detail, until.difference(_now()));
+    final notify = detail.onOpeningReady;
+    detail.onOpeningReady = null;
+    notify?.call();
   }
 
   Future<void> _preloadMusicDetail(
@@ -273,15 +356,16 @@ extension _PreparedMusicMetadata on Service {
           isCurrent() &&
           db.profileId == profile &&
           _musicDetailScope(primary) == scope;
-      bool needed() =>
+      bool eligible() =>
           current() &&
-          _preparedMusic[id]?.isFresh(_now(), scope) != true &&
           !_hasRecentMusicDetail(id, scope) &&
           musicSpeculationCooldown(primary) == null &&
           !_backendHealth.hasRecentInstanceStartupFailure(primary) &&
           !MusicAvailabilityHistory.forConnection(db, primary)
               .recentlyMissing(id);
-      if (!needed()) return;
+      bool needed() =>
+          eligible() && _preparedMusic[id]?.isFresh(_now(), scope) != true;
+      if (!eligible() || (onPrepared == null && !needed())) return;
       final owner = musicCacheOwnerDescriptor(primary);
       if (owner == null) return;
       final cached = onPrepared == null
@@ -291,15 +375,52 @@ extension _PreparedMusicMetadata on Service {
           : await reuseCachedMusicAudio(entry, primary,
                   MusicStreamingQuality.forDatabase(database)) !=
               null;
-      if (cached || !needed()) return;
+      if (cached || !eligible()) return;
       // Bind this read to just the admitted account. Use the same metadata
       // policy, timeout and redirect guards as playback, with retries off.
       final route = await ActivityInstanceRoute.resolve(
           database, InstanceActivity.music,
           publicContent: false, originatingAccount: primary);
-      if (route.primary != primary || !needed()) return;
+      if (route.primary != primary || !eligible()) return;
+      final connection = BackendPlayback(primary, activityRoute: route);
+      void offer(_MusicDetail detail) {
+        final video = detail.video;
+        if (onPrepared == null ||
+            video == null ||
+            detail.claimed ||
+            !identical(_preparedMusic[id], detail) ||
+            !detail.isFresh(_now(), scope) ||
+            !eligible() ||
+            !connection.isAdmitted(database) ||
+            !musicVideoAllowed(video) ||
+            database.getDownloadByVideoId(id) != null) {
+          return;
+        }
+        onPrepared(
+            video.preservingMusicMetadataFrom(entry).copyWith(
+                playbackConnection: connection,
+                playbackSourceId: detail.handoffSource ??=
+                    PreparedMusicSource()),
+            primary);
+      }
+
+      // A recommendation lookup can beat the visible row's dwell timer.
+      // Join that exact response without consuming the foreground handoff or
+      // issuing a second metadata request. Only a cacheable answer is offered.
+      if (!needed()) {
+        final existing = _preparedMusic[id];
+        if (existing != null && !existing.claimed && onPrepared != null) {
+          if (existing.video != null) {
+            offer(existing);
+          } else if (existing.browse?.recommendation == true) {
+            existing.onOpeningReady = () => offer(existing);
+          }
+        }
+        return;
+      }
       final detail = _beginMusicDetail(id, primary);
       if (detail == null) return;
+      if (onPrepared != null) detail.handoffSource = PreparedMusicSource();
       bool admitted() =>
           identical(_preparedMusic[id], detail) &&
           db.profileId == profile &&
@@ -311,7 +432,6 @@ extension _PreparedMusicMetadata on Service {
           onDispatch,
           detail);
       try {
-        final connection = BackendPlayback(primary, activityRoute: route);
         final video = await _getVideoMetadata(id, primary,
             backendRequest: connection,
             loadObserver: VideoLoadObserver(
@@ -321,20 +441,8 @@ extension _PreparedMusicMetadata on Service {
             preparingMusic: detail,
             metadataRetry: _MetadataRetry.none);
         if (lookup.canAcceptResponse) _offerMusicDetail(detail, video);
-        if (detail.video != null &&
-            !detail.claimed &&
-            active() &&
-            connection.isAdmitted(database) &&
-            musicSpeculationCooldown(primary) == null &&
-            onPrepared != null) {
-          onPrepared(
-              video.preservingMusicMetadataFrom(entry).copyWith(
-                  playbackConnection: connection,
-                  playbackSourceId: detail.handoffSource ??=
-                      PreparedMusicSource()),
-              primary);
-        }
-      } on _MusicMetadataCancelled {
+        offer(detail);
+      } on _MetadataCancelled {
         if (identical(_preparedMusic[id], detail)) _removeMusicDetail(id);
       } on HttpRequestCancelled {
         if (identical(_preparedMusic[id], detail)) _removeMusicDetail(id);

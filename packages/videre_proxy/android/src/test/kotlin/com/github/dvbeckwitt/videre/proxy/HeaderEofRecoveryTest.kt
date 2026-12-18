@@ -23,6 +23,56 @@ import org.junit.Test
 
 class HeaderEofRecoveryTest {
     @Test
+    fun `metadata and independent audio and video sources reuse one socket without sharing headers`() {
+        for (socks in listOf(false, true)) {
+            Fixture(socks).use { fixture ->
+                // Accept exactly one connection. A separate pool for either media
+                // factory cannot complete its request on this socket.
+                val served = fixture.serve {
+                    fixture.accept().use { socket ->
+                        val metadata = headers(socket)
+                        respond(socket, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}")
+                        val media = List(2) {
+                            val request = headers(socket)
+                            respond(socket, "HTTP/1.1 206 Partial Content\r\nContent-Length: 1\r\n" +
+                                "Content-Range: bytes 0-0/2\r\n\r\nx")
+                            request
+                        }
+                        listOf(metadata) + media
+                    }
+                }
+                val factory = fixture.factory()
+                try {
+                    val origin = fixture.url.substringBeforeLast('/')
+                    val metadata = Request.Builder().url("$origin/api/v1/videos/song")
+                        .header("X-Fixture", "metadata").build()
+                    factory.newApiCall(metadata, ApiRedirectOptions(followRedirects = false)).execute().use {
+                        assertEquals("{}", String(readApiResponse(it)["body"] as ByteArray, Charsets.UTF_8))
+                    }
+                    for (track in listOf("audio", "video")) {
+                        val url = "$origin/$track"
+                        val source = factory.forSource(url, emptySet())
+                        val request = Request.Builder().url(url).header("Range", "bytes=0-0").build()
+                        val call = source.newCall(request)
+                        call.timeout().timeout(5, TimeUnit.SECONDS)
+                        call.execute().use { assertEquals("x", it.body!!.string()) }
+                    }
+                    val requests = served.get(5, TimeUnit.SECONDS)
+                    assertTrue(requests.first().contains("X-Fixture: metadata\r\n"))
+                    assertEquals(listOf("/api/v1/videos/song", "/audio", "/video"),
+                        requests.map { it.split(' ')[1] })
+                    assertTrue(requests.drop(1).all {
+                        it.contains("Range: bytes=0-0\r\n") && !it.contains("X-Fixture:", ignoreCase = true)
+                    })
+                    if (socks) assertEquals(listOf("retry-origin.invalid"), fixture.destinations)
+                } finally {
+                    factory.block()
+                }
+            }
+        }
+    }
+
+    @Test
     fun `implicit close recovers one ranged GET through the same direct or SOCKS policy`() {
         for (socks in listOf(false, true)) {
             Fixture(socks).use { fixture ->

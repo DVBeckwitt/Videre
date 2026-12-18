@@ -24,6 +24,8 @@ import 'package:clipious/music/models/music_alternate_upload.dart';
 import 'package:clipious/music/models/music_mix.dart';
 import 'package:clipious/music/models/music_track.dart';
 import 'package:clipious/music/models/music_card_origin.dart';
+import 'package:clipious/music/views/components/music_card_playback.dart'
+    show musicCardOccurrence;
 import 'package:clipious/music/models/song_transition.dart';
 import 'package:clipious/music/services/music_library_service.dart';
 import 'package:clipious/music/services/music_catalog_service.dart';
@@ -110,6 +112,11 @@ class _ArtworkFailurePlayer extends TestPlayerCubit {
 class _SessionPlayer extends PlayerCubit {
   _SessionPlayer(super.initialState, super.settings,
       {super.musicPrefetchNetworkPolicy});
+
+  bool engineOwned = false;
+
+  @override
+  bool get ownsAudioDecoder => engineOwned || super.ownsAudioDecoder;
 
   @override
   Future<void> onReady() async {}
@@ -322,7 +329,18 @@ class _MatchedUploadCatalog extends MusicCatalogService {
   bool available = true;
   Completer<void>? pending;
   final requests = <(Video, Server?)>[];
+  final savedRequests = <(Video, Server)>[];
   _MatchedUploadCatalog(this.upload);
+
+  @override
+  Future<MusicAlternateUploadResult> prepareSavedSong(Video original,
+      {required Server expectedServer,
+      required bool Function() isCurrent}) async {
+    expect(isCurrent(), isTrue);
+    savedRequests.add((original, expectedServer));
+    return MusicAlternateUploadResult(MusicAlternateUploadStatus.ready,
+        automatic: upload);
+  }
 
   @override
   Future<MusicAlternateUploadResult> prepareAlternateUpload(Video original,
@@ -4147,6 +4165,82 @@ void main() {
       expect(catalog.requests, isEmpty);
     });
 
+    test('prefetch opens a better equivalent for a playable liked song once',
+        () async {
+      await configurePreparation(MusicPreparationStatus.buffered);
+      const occurrence = 'liked-copy';
+      const liked = Video(
+          videoId: 'original001',
+          title: 'Same song',
+          isListed: true,
+          lengthSeconds: 180,
+          musicMetadata: MusicMetadata(title: 'Same song', artist: 'Artist'));
+      await MusicLibraryService.forProfile(db, db.profileId)
+          .setSongLiked(MusicLibraryEntry.song(liked), liked: true);
+      final server = await db.getCurrentlySelectedServer();
+      Video upload(String id) => liked.copyWith(
+              videoId: id,
+              playbackConnection: BackendPlayback(server,
+                  backendRetries: PlaybackInstanceFallback.backendRetries(db)),
+              formatStreams: const [],
+              adaptiveFormats: [
+                AdaptiveFormat.fromJson({
+                  'url': '${server.url}/videoplayback?id=$id&itag=140',
+                  'itag': '140',
+                  'type': 'audio/mp4',
+                  'bitrate': '128000',
+                  'clen': '3000000',
+                  'lmt': '1',
+                  'projectionType': 'RECTANGULAR',
+                }),
+              ]);
+      service = catalog = _RefreshOpeningService(upload);
+      final preferred = upload('alternate01');
+      final matcher = _MatchedUploadCatalog(preferred);
+      final previous = musicCatalogService;
+      musicCatalogService = matcher;
+      final openings = <Video>[];
+      player.awaitMusicStandby = (entry) async {
+        openings.add(entry as Video);
+        return true;
+      };
+      try {
+        await player.playVideo([
+          upload('playing'),
+          liked.copyWith(queueEntryId: occurrence),
+        ], audio: true);
+        reportFirstAudio();
+        player.setMusicOpeningPlaybackReady(true);
+        final statuses = player.musicQueuePreparationStatuses;
+        await until(() =>
+            statuses.value[occurrence] == MusicPreparationStatus.buffered);
+        expect(catalog.requests, [liked.videoId]);
+        final (original, route) = matcher.savedRequests.single;
+        expect(route, server);
+        expect(original.videoId, liked.videoId);
+        expect(original.adaptiveFormats, hasLength(1));
+        expect(matcher.requests, isEmpty);
+        expect(playbackQueueId(openings.single), occurrence);
+        expect(musicTimelineId(openings.single), preferred.videoId);
+        expect(player.state.playQueue, [occurrence]);
+        expect(player.state.videos.last.videoId, liked.videoId);
+
+        player.setEvent(const MediaEvent(state: MediaState.completed));
+        await until(() => player.state.currentQueueId == occurrence);
+        final playing = player.state.currentlyPlaying!;
+        expect(playing.videoId, liked.videoId);
+        expect(
+            playing.playbackSourceId, same(openings.single.playbackSourceId));
+        expect(catalog.requests, [liked.videoId]);
+        expect(matcher.savedRequests, hasLength(1));
+        expect(matcher.requests, isEmpty);
+      } finally {
+        player.setMusicOpeningPlaybackReady(false);
+        player.awaitMusicStandby = null;
+        musicCatalogService = previous;
+      }
+    });
+
     Future<void> prepareAlternate({
       bool retryFirst = false,
       bool changePolicy = false,
@@ -4641,6 +4735,139 @@ void main() {
       await Future<void>.value();
       expect(MusicStartupPriority.active.value, isFalse);
     });
+
+    test('only the mounted cold Music source can admit controls before ready',
+        () async {
+      (player as _SessionPlayer).engineOwned = true;
+      const target = Video(
+          videoId: 'cold',
+          musicMetadata: MusicMetadata(title: 'Cold song', artist: 'Band'));
+      final occurrence = player.musicQueueSelectionOccurrence(target);
+      final metadata = catalog.blocked['cold'] = Completer<void>();
+      final selecting = player.selectMusicOccurrence(
+          occurrence,
+          (current) => player
+              .playVideo([target], audio: true, fromMusic: true, songTap: true),
+          showOpeningPlayer: true);
+      await until(() => catalog.requests.contains('cold'));
+      final pending = player.musicSelectionFeedback.value!;
+      expect(pending.deferPlayerSurface, isTrue);
+      player.musicDecoderLoading();
+      expect(player.musicSelectionFeedback.value, same(pending));
+      metadata.complete();
+      await selecting;
+      player.musicDecoderLoading();
+      final loading = player.musicSelectionFeedback.value!;
+      expect(loading.occurrence, occurrence);
+      expect(loading.deferPlayerSurface, isFalse);
+      expect(loading.showOpeningPlayer, isTrue);
+      player.musicDecoderLoading();
+      expect(player.musicSelectionFeedback.value, same(loading));
+      player.setEvent(const MediaEvent(state: MediaState.ready));
+      expect(player.musicSelectionFeedback.value, isNull);
+      reportFirstAudio();
+    });
+
+    test('Discover tap preempts both audio checks before opening the song',
+        () async {
+      const origin = (
+        surface: MusicCardSurface.discovery,
+        collectionId: null,
+        entryId: 'disco000001',
+      );
+      final songs = [
+        for (var i = 1; i <= 3; i++)
+          MusicTrack(
+                  videoId: 'disco00000$i',
+                  title: 'Song $i',
+                  artists: ['Artist $i'],
+                  isListed: true)
+              .toVideo()
+      ];
+      final started = <String>[];
+      final cancelled = <String>[];
+      final gate = Completer<bool>();
+      final policy = MusicRecommendationPlayability.installForTesting(db,
+          primary: await db.getCurrentlySelectedServer(),
+          preflight: (song, _, current) {
+        started.add(song.videoId);
+        HttpRequestCancellation.current!
+            .onCancel(() => cancelled.add(song.videoId));
+        return gate.future;
+      });
+      var visible = true;
+      final verification = policy.filter(songs,
+          toVideo: (song) => song, isCurrent: () => visible);
+      addTearDown(() {
+        visible = false;
+        if (!gate.isCompleted) gate.complete(false);
+      });
+      await until(() => started.length == 2);
+      final selected = songs.first;
+      final tap = player.selectMusicOccurrence(
+          musicCardOccurrence(origin, selected.title!), (current) {
+        return player.playMusicResultSong(selected,
+            cardOrigin: origin, isCurrent: current);
+      });
+      expect(cancelled, unorderedEquals(songs.take(2).map((s) => s.videoId)));
+      await until(() => catalog.requests.contains(selected.videoId));
+      await tap;
+      expect(player.state.currentQueueId, selected.videoId);
+      expect(gate.isCompleted, isFalse);
+      expect(MusicStartupPriority.active.value, isTrue);
+      gate.complete(false);
+      visible = false;
+      reportFirstAudio();
+      await verification;
+      expect(started, hasLength(2));
+      expect(policy.isKnownUnplayable(selected), isFalse);
+    });
+
+    for (final onFeedback in [true, false]) {
+      final stage = onFeedback ? 'feedback' : 'preemption';
+      test('Discover tap superseded during $stage cannot reclaim priority',
+          () async {
+        const firstId = 'disco000001';
+        const secondId = 'disco000002';
+        Future<void> tap(String id, Future<void> Function() open) =>
+            player.selectMusicOccurrence(
+                musicCardOccurrence((
+                  surface: MusicCardSurface.discovery,
+                  collectionId: null,
+                  entryId: id,
+                ), id),
+                (_) => open());
+
+        final opened = <String>[];
+        final hold = Completer<void>();
+        final gate = onFeedback
+            ? player.musicSelectionFeedback
+            : MusicStartupPriority.active;
+        late Future<void> replacement;
+        late MusicStartupBudget newBudget;
+        void replace() {
+          gate.removeListener(replace);
+          replacement = tap(secondId, () {
+            opened.add(secondId);
+            newBudget = MusicStartupBudget.current!;
+            return hold.future;
+          });
+        }
+
+        gate.addListener(replace);
+        try {
+          await tap(firstId, () async {
+            opened.add(firstId);
+          });
+          expect(opened, [secondId]);
+          expect(MusicStartupPriority.ownsWindow(player, newBudget), isTrue);
+        } finally {
+          gate.removeListener(replace);
+          hold.complete();
+          await replacement;
+        }
+      });
+    }
 
     test('background verification yields continuously across rapid taps',
         () async {

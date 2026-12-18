@@ -60,7 +60,6 @@ import androidx.media3.exoplayer.trackselection.TrackSelectionArray;
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy.LoadErrorInfo;
 import androidx.media3.datasource.DataSource;
 import androidx.media3.datasource.DataSpec;
-import androidx.media3.datasource.HttpDataSource;
 import androidx.media3.datasource.TransferListener;
 import com.github.dvbeckwitt.videre.proxy.MediaOriginFailure;
 import com.github.dvbeckwitt.videre.proxy.NadekoMediaRefusal;
@@ -110,6 +109,7 @@ public class AudioPlayer implements MethodCallHandler, Player.Listener, Metadata
     private long updateTime;
     private long bufferedPosition;
     private volatile long sourceRevision;
+    private Long videreLoadRevision;
     private int automaticTransitionIndex = -1;
     private static final ThreadPoolExecutor albumSnapshotWorker = new ThreadPoolExecutor(
             0, 1, 15, TimeUnit.SECONDS, new SynchronousQueue<>(),
@@ -335,23 +335,29 @@ public class AudioPlayer implements MethodCallHandler, Player.Listener, Metadata
     private static final class MusicCacheTag {
         final String sourceId;
         final Runnable confirmation;
+        final boolean pausedPreload;
 
-        MusicCacheTag(String sourceId, Runnable confirmation) {
+        MusicCacheTag(String sourceId, Runnable confirmation, boolean pausedPreload) {
             this.sourceId = sourceId;
             this.confirmation = confirmation;
+            this.pausedPreload = pausedPreload;
         }
     }
 
     @Override
     public void onEvents(Player player, Player.Events events) {
-        if (!(events.contains(Player.EVENT_PLAYBACK_STATE_CHANGED) || events.contains(Player.EVENT_TRACKS_CHANGED))
+        if (!(events.contains(Player.EVENT_PLAYBACK_STATE_CHANGED)
+                || events.contains(Player.EVENT_TRACKS_CHANGED)
+                || events.contains(Player.EVENT_PLAY_WHEN_READY_CHANGED))
                 || player.getPlaybackState() != Player.STATE_READY) return;
         final MediaItem item = player.getCurrentMediaItem();
         final MediaItem.LocalConfiguration local = item == null ? null : item.localConfiguration;
         if (local == null || !(local.tag instanceof MusicCacheTag)) return;
+        final MusicCacheTag music = (MusicCacheTag) local.tag;
+        if (music.pausedPreload && !player.getPlayWhenReady()) return;
         final Tracks tracks = player.getCurrentTracks();
         if (tracks.isTypeSelected(C.TRACK_TYPE_AUDIO) && !tracks.isTypeSelected(C.TRACK_TYPE_VIDEO)) {
-            ((MusicCacheTag) local.tag).confirmation.run();
+            music.confirmation.run();
         }
     }
 
@@ -673,12 +679,33 @@ public class AudioPlayer implements MethodCallHandler, Player.Listener, Metadata
                         : Collections.singletonList(progressiveSource((Map<?, ?>)sourceMaps.get(0))
                                 .create(pendingOpening));
                 ShuffleOrder shuffleOrder = decodeShuffleOrder(mapGet(audioSourceMap, "shuffleOrder"));
+                videreLoadRevision = getLong(call.argument("videreLoadRevision"));
                 load(children, shuffleOrder, pendingOpening,
                         initialPosition == null ? C.TIME_UNSET : initialPosition / 1000,
                         initialIndex, result);
                 break;
             case "play":
                 play(result);
+                break;
+            case "playReady":
+                final Long requestedRevision = getLong(call.argument("videreLoadRevision"));
+                final boolean canPlay = requestedRevision != null
+                        && requestedRevision.equals(videreLoadRevision)
+                        && (processingState == ProcessingState.ready
+                            || processingState == ProcessingState.buffering)
+                        && player.getPlayerError() == null && seekResult == null;
+                if (canPlay) {
+                    if (Boolean.TRUE.equals(call.argument("preferMusicOffload"))) {
+                        try {
+                            preferMusicOffload();
+                        } catch (RuntimeException ignored) {
+                            // Unsupported offload preferences leave normal playback available.
+                        }
+                    }
+                    player.setPlayWhenReady(true);
+                    updatePosition();
+                }
+                result.success(canPlay);
                 break;
             case "pause":
                 pause();
@@ -1010,8 +1037,10 @@ public class AudioPlayer implements MethodCallHandler, Player.Listener, Metadata
             userAgent = Util.getUserAgent(context, "just_audio");
         }
         final Map<?, ?> companions = mapGet(source, "mediaCompanions");
-        HttpDataSource.Factory http = ProxyDataSource.factory(userAgent, stringHeaders, sourceUri, companions);
-        return PlaybackMediaCache.factory(context, ProxyDataSource.withLocalSources(context, http),
+        final String pausedToken = playbackCache == null ? null : (String) playbackCache.get("pausedPlaybackToken");
+        final DataSource.Factory upstream = ProxyDataSource.playbackFactory(
+                context, userAgent, stringHeaders, sourceUri, companions, pausedToken);
+        return PlaybackMediaCache.factory(context, upstream,
                 sourceUri, playbackCache, request, companions);
     }
 
@@ -1040,9 +1069,11 @@ public class AudioPlayer implements MethodCallHandler, Player.Listener, Metadata
             dataSource = factory;
             options = mapGet(source, "options");
             final Runnable confirmation = PlaybackMediaCache.musicConfirmation(dataSource);
+            final Map<?, ?> cache = mapGet(source, "playbackCache");
+            final boolean pausedPreload = cache != null && cache.get("pausedPlaybackToken") instanceof String;
             item = new MediaItem.Builder()
                     .setUri(Uri.parse((String)source.get("uri")))
-                    .setTag(confirmation == null ? id : new MusicCacheTag(id, confirmation))
+                    .setTag(confirmation == null ? id : new MusicCacheTag(id, confirmation, pausedPreload))
                     .build();
         }
 
@@ -1181,7 +1212,39 @@ public class AudioPlayer implements MethodCallHandler, Player.Listener, Metadata
         player.prepare();
     }
 
+    // This only creates and configures the empty player. The source and system
+    // audio focus still belong to the actual playback request.
+    void initializeMusicPlayer(Map<?, ?> options) {
+        AudioAttributes attributes = null;
+        if (options.get("usage") != null) {
+            attributes = new AudioAttributes.Builder()
+                    .setContentType((Integer)options.get("contentType"))
+                    .setFlags((Integer)options.get("flags"))
+                    .setUsage((Integer)options.get("usage"))
+                    .build();
+        }
+        ensurePlayerInitialized(attributes);
+        setVolume(((Number)options.get("volume")).floatValue());
+        final float speed = ((Number)options.get("speed")).floatValue();
+        final float pitch = ((Number)options.get("pitch")).floatValue();
+        if (speed != 1 || pitch != 1) {
+            player.setPlaybackParameters(new PlaybackParameters(speed, pitch));
+        }
+        if (Boolean.TRUE.equals(options.get("skipSilence"))) {
+            player.setSkipSilenceEnabled(true);
+        }
+        final int loopMode = (Integer)options.get("loopMode");
+        if (loopMode != Player.REPEAT_MODE_OFF) player.setRepeatMode(loopMode);
+        if (Boolean.TRUE.equals(options.get("shuffleModeEnabled"))) {
+            player.setShuffleModeEnabled(true);
+        }
+    }
+
     private void ensurePlayerInitialized() {
+        ensurePlayerInitialized(null);
+    }
+
+    private void ensurePlayerInitialized(AudioAttributes initialAttributes) {
         if (player == null) {
             DefaultRenderersFactory baseRenderersFactory = musicGainProcessor == null
                 ? new DefaultRenderersFactory(context)
@@ -1208,6 +1271,7 @@ public class AudioPlayer implements MethodCallHandler, Player.Listener, Metadata
             };
             ExoPlayer.Builder builder = new ExoPlayer.Builder(context, renderersFactory);
             builder.setUseLazyPreparation(useLazyPreparation);
+            if (initialAttributes != null) builder.setAudioAttributes(initialAttributes, false);
             if (loadControl != null) {
                 builder.setLoadControl(loadControl);
             }

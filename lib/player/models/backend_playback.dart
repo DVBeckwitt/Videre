@@ -11,6 +11,7 @@ import '../../network/network_proxy.dart';
 import '../../settings/models/db/server.dart';
 import '../../settings/models/errors/invidious_service_error.dart';
 import '../../utils/interfaces/db.dart';
+import '../../videos/models/db/progress.dart' show musicHistoryPrivacyRevision;
 import 'playback_instance_fallback.dart';
 import 'playback_reliability.dart';
 
@@ -63,23 +64,26 @@ typedef _BackendObservation = ({
   int attempt
 });
 
+typedef _MetadataRoute = (InstanceActivity activity, String scope, int option);
+
 /// Passive observations from this service session. A route with no recent
 /// evidence keeps its advertised order. Only explicit Companion outages
 /// quarantine a backend; an item, account or network failure says nothing
 /// about whether that backend can serve the next video.
 class BackendHealth {
   static const _maximumEntries = 256;
-  static const _musicLatencyLifetime = Duration(minutes: 5);
-  static const _musicLatencyMinimumSamples = 3;
-  static const _musicLatencyMaximumSamples = 7;
-  static const _musicOutageWindow = Duration(seconds: 90);
-  static const _automaticMusicOption = -2;
+  static const _latencyLifetime = Duration(minutes: 5);
+  static const _latencyMinimumSamples = 3;
+  static const _latencyMaximumSamples = 7;
+  static const _outageWindow = Duration(seconds: 90);
+  static const _automaticOption = -2;
 
   final DateTime Function() _now;
   Expando<Map<(String, int), _BackendObservation>>? _byProxy = Expando();
-  final _musicLatencies = <(String, int), List<(DateTime, int)>>{};
-  final _musicOutages = <(String, int), List<DateTime>>{};
-  int _musicLatencyProxyRevision = -1;
+  final _metadataLatencies = <_MetadataRoute, List<(DateTime, int)>>{};
+  final _metadataOutages = <_MetadataRoute, List<DateTime>>{};
+  int _metadataProxyRevision = -1;
+  int _musicPrivacyRevision = -1;
   int _attempt = 0;
 
   BackendHealth({DateTime Function()? now}) : _now = now ?? DateTime.now;
@@ -88,8 +92,8 @@ class BackendHealth {
   /// them. Those snapshots can no longer read or publish health observations.
   void retire() {
     _byProxy = null;
-    _musicLatencies.clear();
-    _musicOutages.clear();
+    _metadataLatencies.clear();
+    _metadataOutages.clear();
   }
 
   // Store a fingerprint and an advertised option index. The table never
@@ -139,7 +143,7 @@ class BackendHealth {
 
   void _record(Object proxy, String scope, int option, int attempt,
       _BackendResult result,
-      {Duration? musicMetadataLatency}) {
+      {InstanceActivity? metadataActivity, Duration? metadataLatency}) {
     final entries = _recent(proxy);
     if (entries == null) return;
     final key = (scope, option);
@@ -158,80 +162,95 @@ class BackendHealth {
     final now = _now();
     entries[key] = (result: result, time: now, attempt: attempt);
     if (entries.length > _maximumEntries) entries.remove(entries.keys.first);
-    if (musicMetadataLatency != null &&
-        musicMetadataLatency.inMilliseconds > 0 &&
-        musicMetadataLatency <= const Duration(seconds: 15)) {
-      _checkMusicLatencyProxy();
-      final samples = _musicLatencies.remove(key) ?? [];
-      if (samples.length == _musicLatencyMaximumSamples) samples.removeAt(0);
-      samples.add((now, musicMetadataLatency.inMilliseconds));
-      _musicLatencies[key] = samples;
-      if (_musicLatencies.length > _maximumEntries) {
-        _musicLatencies.remove(_musicLatencies.keys.first);
+    if (metadataActivity != null &&
+        metadataLatency != null &&
+        metadataLatency.inMilliseconds > 0 &&
+        metadataLatency <= const Duration(seconds: 15)) {
+      _checkMetadataScope();
+      final route = (metadataActivity, scope, option);
+      final samples = _metadataLatencies.remove(route) ?? [];
+      if (samples.length == _latencyMaximumSamples) samples.removeAt(0);
+      samples.add((now, metadataLatency.inMilliseconds));
+      _metadataLatencies[route] = samples;
+      if (_metadataLatencies.length > _maximumEntries) {
+        _metadataLatencies.remove(_metadataLatencies.keys.first);
       }
     }
   }
 
-  void _checkMusicLatencyProxy() {
+  void _checkMetadataScope() {
     final revision = NetworkProxy.instance.revision;
-    if (_musicLatencyProxyRevision == revision) return;
-    _musicLatencyProxyRevision = revision;
-    _musicLatencies.clear();
-    _musicOutages.clear();
+    if (_metadataProxyRevision != revision) {
+      _metadataProxyRevision = revision;
+      _metadataLatencies.clear();
+      _metadataOutages.clear();
+    }
+    final privacy = musicHistoryPrivacyRevision.value;
+    if (_musicPrivacyRevision != privacy) {
+      _musicPrivacyRevision = privacy;
+      _metadataLatencies
+          .removeWhere((route, _) => route.$1 == InstanceActivity.music);
+      _metadataOutages
+          .removeWhere((route, _) => route.$1 == InstanceActivity.music);
+    }
   }
 
-  void _recordMusicOutage(String scope, int option) {
+  void _recordMetadataOutage(_MetadataRoute route) {
     if (_byProxy == null) return;
-    _checkMusicLatencyProxy();
-    final key = (scope, option);
-    final times = _musicOutages.remove(key) ?? [];
+    _checkMetadataScope();
+    final times = _metadataOutages.remove(route) ?? [];
     if (times.length == 2) times.removeAt(0);
     times.add(_now());
-    _musicOutages[key] = times;
-    if (_musicOutages.length > _maximumEntries) {
-      _musicOutages.remove(_musicOutages.keys.first);
+    _metadataOutages[route] = times;
+    if (_metadataOutages.length > _maximumEntries) {
+      _metadataOutages.remove(_metadataOutages.keys.first);
     }
   }
 
-  Duration? _musicSoftDeadline(String scope, int option) {
+  Duration? _metadataSoftDeadline(_MetadataRoute route) {
     if (_byProxy == null) return null;
-    final band = _musicLatencyBand(scope, option);
+    final music = route.$1 == InstanceActivity.music;
+    final band = _metadataLatencyBand(route);
     if (band != null) {
-      // Leave ample headroom over recent healthy responses. Slow but stable
-      // routes retain the ordinary deadline.
-      final ms = band.upper * 3 + 500;
-      return ms > 10000 ? null : Duration(milliseconds: ms.clamp(3000, 10000));
+      // Wait at least twice the recent upper band plus dispatch and parse
+      // headroom. When the primary is consistently slow, retain its original
+      // request budget instead of treating its normal latency as an outage.
+      final deadline = band.upper * 2 + (music ? 250 : 350);
+      if (deadline > (music ? 3000 : 4500)) return null;
+      return Duration(milliseconds: deadline.clamp(music ? 750 : 1100, 4500));
     }
-    final recentOutages = _musicOutages[(scope, option)];
+    final recentOutages = _metadataOutages[route];
     final now = _now();
     if (recentOutages?.length == 2 &&
         recentOutages!.every((time) {
           final age = now.difference(time);
-          return !age.isNegative && age < _musicOutageWindow;
+          return !age.isNegative && age < _outageWindow;
         })) {
-      return const Duration(seconds: 6);
+      return Duration(milliseconds: music ? 1500 : 2200);
     }
     return null;
   }
 
-  ({int lower, int upper})? _musicLatencyBand(String scope, int option) {
-    _checkMusicLatencyProxy();
+  ({int lower, int upper})? _metadataLatencyBand(_MetadataRoute route) {
+    _checkMetadataScope();
     final now = _now();
-    final samples = _musicLatencies[(scope, option)];
+    final samples = _metadataLatencies[route];
     if (samples == null) return null;
     samples.removeWhere((sample) {
       final age = now.difference(sample.$1);
-      return age.isNegative || age >= _musicLatencyLifetime;
+      return age.isNegative || age >= _latencyLifetime;
     });
-    if (samples.length < _musicLatencyMinimumSamples) return null;
+    if (samples.length < _latencyMinimumSamples) return null;
     final sorted = samples.map((sample) => sample.$2).toList()..sort();
     final upper = sorted.length * 3 ~/ 4;
     return (lower: sorted[sorted.length - 1 - upper], upper: sorted[upper]);
   }
 
   bool _musicBackendIsFaster(String scope, int option, int incumbent) {
-    final contender = _musicLatencyBand(scope, option);
-    final current = _musicLatencyBand(scope, incumbent);
+    final contender =
+        _metadataLatencyBand((InstanceActivity.music, scope, option));
+    final current =
+        _metadataLatencyBand((InstanceActivity.music, scope, incumbent));
     // Require separation between the two recent timing bands by both a
     // meaningful absolute margin and a relative margin.
     return contender != null &&
@@ -246,8 +265,9 @@ class _BackendRetryBudget {
   final String? healthScope;
   final int limit;
   final IDbClient? reliabilityOwner;
-  final bool musicMetadataFallback;
+  final InstanceActivity? metadataActivity;
   final int proxyRevision = NetworkProxy.instance.revision;
+  final int musicPrivacyRevision = musicHistoryPrivacyRevision.value;
   final attempted = <String>{};
   int retries = 0;
   bool busy = false;
@@ -257,10 +277,10 @@ class _BackendRetryBudget {
   _BackendRetryBudget(Server server, this.health,
       {int retries = PlaybackInstanceFallback.defaultBackendRetries,
       this.reliabilityOwner,
-      this.musicMetadataFallback = false})
+      this.metadataActivity})
       : limit = retries.clamp(0, PlaybackInstanceFallback.maxBackendRetries),
         healthScope = health == null ||
-                server.backendSelector == null && !musicMetadataFallback
+                server.backendSelector == null && metadataActivity == null
             ? null
             : BackendHealth.connectionFingerprint(server);
 }
@@ -289,11 +309,11 @@ class BackendPlayback {
       int backendRetries = PlaybackInstanceFallback.defaultBackendRetries,
       IDbClient? reliabilityOwner,
       ActivityInstanceRoute? activityRoute,
-      bool musicMetadataFallback = false}) {
+      InstanceActivity? metadataActivity}) {
     final budget = _BackendRetryBudget(server, health,
         retries: backendRetries,
         reliabilityOwner: reliabilityOwner,
-        musicMetadataFallback: musicMetadataFallback);
+        metadataActivity: metadataActivity);
     final selected = server.backendSelector?.selectedValue(server);
     if (selected != null) budget.attempted.add(selected);
     return BackendPlayback._(
@@ -380,42 +400,46 @@ class BackendPlayback {
     return permitted;
   }
 
-  bool get observesMusicMetadataLatency {
-    final activity = activityRoute;
+  bool get observesMetadataLatency {
+    final plan = activityRoute;
+    final activity = _budget.metadataActivity;
     final owner = _budget.reliabilityOwner;
-    return _budget.musicMetadataFallback &&
+    return (activity == InstanceActivity.music ||
+            activity == InstanceActivity.video) &&
         !manualSelection &&
         !isInstanceFallback &&
-        (activity == null ||
-            activity.activity == InstanceActivity.music &&
-                !activity.isPlaybackChoice) &&
+        (plan == null || plan.activity == activity && !plan.isPlaybackChoice) &&
         _budget.healthScope != null &&
         !NetworkProxy.instance.isChanging &&
         _budget.proxyRevision == NetworkProxy.instance.revision &&
         owner != null &&
         owner.profileId == preferredServer.profileId &&
-        !owner.musicHistoryRecordingPaused;
+        (activity != InstanceActivity.music ||
+            !owner.musicHistoryRecordingPaused &&
+                _budget.musicPrivacyRevision ==
+                    musicHistoryPrivacyRevision.value);
   }
 
-  int get _musicOption {
+  int get _metadataOption {
     final selector = server.backendSelector;
     final value = selector?.selectedValue(server);
     final index =
         selector?.options.indexWhere((option) => option.value == value);
-    return index != null && index >= 0
-        ? index
-        : BackendHealth._automaticMusicOption;
+    return index != null && index >= 0 ? index : BackendHealth._automaticOption;
   }
+
+  _MetadataRoute get _metadataRoute =>
+      (_budget.metadataActivity!, _budget.healthScope!, _metadataOption);
 
   /// A route-local budget signal for foreground metadata. Callers still have
   /// to establish and revalidate the destination that would follow a timeout.
-  Duration? get musicMetadataSoftDeadline => observesMusicMetadataLatency
-      ? _budget.health!._musicSoftDeadline(_budget.healthScope!, _musicOption)
+  Duration? get metadataSoftDeadline => observesMetadataLatency
+      ? _budget.health!._metadataSoftDeadline(_metadataRoute)
       : null;
 
-  void recordMusicMetadataOutage() {
-    if (observesMusicMetadataLatency) {
-      _budget.health!._recordMusicOutage(_budget.healthScope!, _musicOption);
+  void recordMetadataOutage() {
+    if (observesMetadataLatency) {
+      _budget.health!._recordMetadataOutage(_metadataRoute);
     }
   }
 
@@ -432,7 +456,9 @@ class BackendPlayback {
     }
     final recent = _budget.health?._recent(_proxyConfiguration);
     final owner = _budget.reliabilityOwner;
-    final compareLatency = recent != null && observesMusicMetadataLatency;
+    final compareLatency = recent != null &&
+        _budget.metadataActivity == InstanceActivity.music &&
+        observesMetadataLatency;
     String? best;
     var bestIndex = -1;
     var bestTier = -1;
@@ -483,12 +509,11 @@ class BackendPlayback {
     return attempt;
   }
 
-  void recordSuccess({Duration? musicMetadataLatency}) => _record(
+  void recordSuccess({Duration? metadataLatency}) => _record(
         _BackendResult.success,
-        musicMetadataLatency:
-            musicMetadataLatency != null && observesMusicMetadataLatency
-                ? musicMetadataLatency
-                : null,
+        metadataLatency: metadataLatency != null && observesMetadataLatency
+            ? metadataLatency
+            : null,
       );
 
   /// Decoder evidence is separate from metadata health, which remains advisory.
@@ -542,7 +567,7 @@ class BackendPlayback {
     }
   }
 
-  void _record(_BackendResult result, {Duration? musicMetadataLatency}) {
+  void _record(_BackendResult result, {Duration? metadataLatency}) {
     final health = _budget.health;
     final scope = _budget.healthScope;
     if (health == null ||
@@ -551,13 +576,14 @@ class BackendPlayback {
         !identical(NetworkProxy.instance.config, _proxyConfiguration)) {
       return;
     }
-    final index = _musicOption;
+    final index = _metadataOption;
     // The instance can automatically choose a backend without identifying it.
     // Such a read can inform the instance deadline, but cannot rank a named
     // backend.
-    if (index >= 0 || musicMetadataLatency != null) {
+    if (index >= 0 || metadataLatency != null) {
       health._record(_proxyConfiguration, scope, index, _healthAttempt, result,
-          musicMetadataLatency: musicMetadataLatency);
+          metadataActivity: _budget.metadataActivity,
+          metadataLatency: metadataLatency);
     }
   }
 

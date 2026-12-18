@@ -1,6 +1,7 @@
 import '../../utils/interfaces/db.dart';
 import '../../videos/models/video.dart';
 import '../models/music_track.dart';
+import '../models/music_version_origin.dart';
 import 'music_catalog_service.dart';
 import 'music_recommendation_playability.dart';
 import 'music_recording_matcher.dart';
@@ -118,9 +119,14 @@ class PlaylistImportMatcher {
             : PlaylistMatchStatus.unavailable);
   }
 
-  Future<Video?> choose(MusicTrack candidate) =>
-      _playability.pickPreferred([candidate.toVideo()],
-          toVideo: (video) => video,
-          isCurrent: isCurrent,
-          retryFailedProbes: true);
+  Future<Video?> choose(MusicTrack candidate) async {
+    final selected = await _playability.pickPreferred([candidate.toVideo()],
+        toVideo: (video) => video,
+        isCurrent: isCurrent,
+        retryFailedProbes: true);
+    if (selected == null) return null;
+    return selected.copyWith(
+        musicMetadata: selected.musicMetadata!
+            .withVersionOrigin(const MusicVersionOrigin.manual()));
+  }
 }

@@ -92,8 +92,12 @@ class FlowWatchSidePane extends StatelessWidget {
             if (!distractionFree && video.recommendedVideos.isNotEmpty) ...[
               Text(locals.recommended, style: theme.textTheme.titleMedium),
               const SizedBox(height: 8),
-              RecommendedVideos(
-                  video: video, watchStyle: true, activeWatch: true),
+              WatchPlaybackExtras(
+                key: ValueKey(video.videoId),
+                videoId: video.videoId,
+                child: RecommendedVideos(
+                    video: video, watchStyle: true, activeWatch: true),
+              ),
             ],
           ],
         ),

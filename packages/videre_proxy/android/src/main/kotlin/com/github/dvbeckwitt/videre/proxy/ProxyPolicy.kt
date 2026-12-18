@@ -110,7 +110,7 @@ private class OnionGuardSelector(private val delegate: ProxySelector?) : ProxySe
 
 /** Media3 creates independent calls for manifest children, so their credential
  * origin must be anchored to the original media source rather than each call. */
-private data class SourceHeaderScope(val origin: HttpUrl?, val names: Set<String>)
+internal data class SourceHeaderScope(val origin: HttpUrl?, val names: Set<String>)
 
 internal fun sameOrigin(left: HttpUrl, right: HttpUrl): Boolean =
     left.scheme == right.scheme && left.host == right.host && left.port == right.port
@@ -159,9 +159,10 @@ internal class PolicyCallFactory : Call.Factory {
             .addInterceptor(ReadHeaderEofRecovery())
             .addInterceptor(NerdVpnRecoveryInterceptor())
             .addInterceptor(NadekoMediaRefusal.interceptor)
+            .addInterceptor(CompanionMusicOpeningRedirect())
             .addNetworkInterceptor { chain ->
                 val request = chain.request()
-                request.tag(MusicOpeningRequest::class.java)?.beginExchange()
+                request.tag(MusicOpeningRequest::class.java)?.beginExchange(request.url)
                 chain.proceed(request)
             }
             .addNetworkInterceptor(YoutubeRedirectGuard())
@@ -193,9 +194,15 @@ internal class PolicyCallFactory : Call.Factory {
                 // read, while those handlers may inspect a returned body.
                 attempt?.started = true
                 attempt?.responseReceived = false
-                val response = chain.proceed(chain.request())
+                val request = chain.request()
+                val range = request.tag(MusicOpeningRequest::class.java)?.pausedRange
+                if (range != null && request.headers.values("Range") != listOf("bytes=${range.first}-${range.last}")) {
+                    pausedProxyLog(false, "range", "request_invalid")
+                    throw IOException("Invalid paused media range request.")
+                }
+                val response = chain.proceed(request)
                 attempt?.responseReceived = true
-                response
+                if (range == null) response else validatePausedRangeResponse(response, range, chain.call()::cancel)
             }
         if (policy.enabled) {
             builder.proxySelector(SocksOnlySelector(policy))

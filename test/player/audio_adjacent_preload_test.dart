@@ -11,8 +11,11 @@ import 'package:clipious/media_handler.dart';
 import 'package:clipious/music/models/local_music_track.dart';
 import 'package:clipious/music/models/replay_gain.dart';
 import 'package:clipious/music/models/song_transition.dart';
+import 'package:clipious/music/services/browse_music_opening.dart';
 import 'package:clipious/music/services/cached_music.dart';
 import 'package:clipious/music/services/local_music_library.dart';
+import 'package:clipious/network/activity_instance_route.dart';
+import 'package:clipious/player/audio_playback_sources.dart';
 import 'package:clipious/player/models/backend_playback.dart';
 import 'package:clipious/player/models/local_music_playback.dart';
 import 'package:clipious/player/models/manual_music_preparation.dart';
@@ -24,6 +27,7 @@ import 'package:clipious/player/models/playback_queue.dart';
 import 'package:clipious/player/models/sleep_timer.dart';
 import 'package:clipious/player/states/audio_player.dart';
 import 'package:clipious/player/states/player.dart';
+import 'package:clipious/player/states/runtime_audio_player.dart';
 import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/settings/models/db/settings.dart';
 import 'package:clipious/settings/models/instance_activity_preferences.dart';
@@ -37,7 +41,11 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:just_audio/just_audio.dart'
-    show AndroidMediaFailure, PlayerException, ProcessingState;
+    show
+        AndroidMediaFailure,
+        PlayerException,
+        ProcessingState,
+        ProgressiveAudioSource;
 import 'package:just_audio_platform_interface/just_audio_platform_interface.dart';
 
 import '../test_app_cubit.dart';
@@ -92,8 +100,14 @@ class _Queue extends TestPlayerCubit {
           : isCommittingMusicSelection && identical(command, committedCommand);
   String? automaticTarget;
   VoidCallback? onNaturalCompletion;
+  VoidCallback? onPublishedReady;
   Video? refreshedCurrent;
   _Queue(super.initialState, super.settings);
+  RuntimeAudioPlayer? browseRuntime;
+
+  @override
+  PausedBrowseMusicAudio? takeBrowseMusicAudio(Video video) =>
+      browseRuntime?.takeBrowseMusicAudio(video);
 
   @override
   Future<Video?> refreshCurrentPlayback(Video video,
@@ -139,6 +153,7 @@ class _Queue extends TestPlayerCubit {
     }
     events.add(event);
     emit(state.copyWith(mediaEvent: event));
+    if (event.state == MediaState.ready) onPublishedReady?.call();
     if (event.state == MediaState.completed) onNaturalCompletion?.call();
   }
 }
@@ -160,6 +175,7 @@ class _Decoder {
   final String id;
   final Map<Object?, Object?>? androidLoadControl;
   final loads = <String>[];
+  final loadedUris = <String>[];
   final playedTracks = <String>[];
   final playVolumes = <double>[];
   final playMusicGains = <double>[];
@@ -277,7 +293,9 @@ void main() {
             final playlist = method.arguments['audioSource'] as Map;
             final child = (playlist['children'] as List).single as Map;
             decoder.sourceId = child['id'] as String;
-            final id = Uri.parse(child['uri'] as String).pathSegments.last;
+            final uri = child['uri'] as String;
+            decoder.loadedUris.add(uri);
+            final id = Uri.parse(uri).pathSegments.last;
             decoder.loads.add(id);
             final start = Duration(
                 microseconds: method.arguments['initialPosition'] as int? ?? 0);
@@ -451,6 +469,241 @@ void main() {
     expect(original.seeks, isEmpty);
     expect(audio.state.video?.queueEntryId, current.queueEntryId);
     expect(player.state.currentQueueId, current.queueEntryId);
+  }
+
+  for (final scenario in [
+    'cold handoff',
+    'companion handoff',
+    'manual handoff',
+    'cold buffering',
+    'manual buffering',
+    'cancelled buffering',
+    'expired buffering',
+    'failed load',
+    'leaving viewport',
+  ]) {
+    test('paused browse decoder handles $scenario', () async {
+      final failPreload = scenario == 'failed load';
+      final leaveViewport = scenario == 'leaving viewport';
+      final companion = scenario == 'companion handoff';
+      final buffering = scenario.endsWith('buffering');
+      final manual = scenario.startsWith('manual');
+      final cancelled = scenario == 'cancelled buffering';
+      final expired = scenario == 'expired buffering';
+      final promotionBuffered = Completer<void>();
+      _Decoder? pausedDecoder;
+      const proxy = MethodChannel('videre/proxy');
+      final calls = <String>[];
+      messenger.setMockMethodCallHandler(proxy, (call) async {
+        calls.add(call.method);
+        if (call.method == 'promotePausedPlayback' && buffering) {
+          await pausedDecoder!
+              .report(ProcessingStateMessage.buffering, Duration.zero);
+          // Deliver the resumed reader's event before acknowledging promotion.
+          await Future<void>.delayed(Duration.zero);
+          promotionBuffered.complete();
+        }
+        return switch (call.method) {
+          'beginPausedPlayback' => 'reserved',
+          'markPausedPlaybackReady' => true,
+          'promotePausedPlayback' => true,
+          'probeCompanionMusicOpening' => Uint8List(64),
+          _ => null,
+        };
+      });
+      final owner = _Queue(
+          PlayerState.init([next]).copyWith(isAudio: true, isHidden: false),
+          settings);
+      final runtime = owner.browseRuntime = RuntimeAudioPlayer(owner);
+      try {
+        final id = companion ? 'fixture1234' : next.videoId;
+        final signedUrl = '${_server.url}/$id?sig=a%2fb&part=1&part=2';
+        var target = next.copyWith(
+            videoId: id,
+            isListed: true,
+            playbackSourceId: PreparedMusicSource(),
+            adaptiveFormats: [
+              AdaptiveFormat(
+                  null,
+                  '128000',
+                  null,
+                  signedUrl,
+                  '140',
+                  'audio/mp4',
+                  '100',
+                  '1',
+                  'RECTANGULAR',
+                  'mp4',
+                  'mp4a',
+                  null,
+                  null),
+            ]);
+        late final BrowseMusicDecoderOffer offer;
+        BrowseMusicOpeningRequest? opening;
+        if (companion) {
+          var server = await db.getCurrentlySelectedServer();
+          server = await db.setMediaCompanionOrigin(
+              server, 'https://media.example',
+              enabled: true);
+          final route = await ActivityInstanceRoute.resolve(
+              db, InstanceActivity.music,
+              publicContent: false, originatingAccount: server);
+          target = target.copyWith(
+              playbackConnection:
+                  BackendPlayback(server, activityRoute: route));
+          final browse = BrowseMusicOpening.forTesting(() => Duration.zero);
+          opening = browse.start(target,
+              isCurrent: () => true,
+              companionConsent: () => true,
+              onBuffered: (ready) => offer = ready)!;
+          addTearDown(opening.cancel);
+          await opening.done;
+        } else {
+          final plan = (await resolveAudioPlaybackSources(
+              video: target,
+              offlineVideo: null,
+              sessionId: 'browse',
+              isCurrent: () => true))!;
+          offer = BrowseMusicDecoderOffer(target, plan,
+              plan.sources.first as ProgressiveAudioSource, (_) => true);
+        }
+        if (failPreload) failingTrack = target.videoId;
+        if (leaveViewport) {
+          heldTrack = target.videoId;
+          loadGate = Completer<void>();
+        }
+        var visible = true;
+        final leave = runtime.prepareBrowseMusicAudio(offer,
+            visible: () => visible, consent: () => true);
+        expect(leave, isNotNull);
+        await _until(() => loaded(target.videoId).isNotEmpty,
+            'The source is handed to the native decoder before selection');
+        final paused = loaded(target.videoId).single;
+        pausedDecoder = paused;
+        expect(paused.playedTracks, isEmpty);
+        expect(paused.loadPositions, [Duration.zero]);
+        expect(paused.loadedUris, [signedUrl]);
+        if (leaveViewport) {
+          visible = false;
+          leave?.call();
+          loadGate!.complete();
+        }
+        if (failPreload || leaveViewport) {
+          await _until(
+              () => paused.disposed, 'Unused speculative decoder retired');
+          expect(
+              runtime.retainBrowseMusicAudio(
+                  target.playbackSourceId, () => true),
+              isNull);
+          expect(
+              calls,
+              containsAllInOrder(
+                  ['beginPausedPlayback', 'cancelPausedPlayback']));
+          expect(calls, isNot(contains('promotePausedPlayback')));
+          return;
+        }
+        await _until(() => paused.nativeState == ProcessingStateMessage.ready,
+            'The admitted native source reached ready while paused');
+        await _until(() => calls.contains('markPausedPlaybackReady'),
+            'The native lease acknowledges this Ready source');
+        await Future<void>.delayed(Duration.zero);
+        if (opening != null) {
+          opening.cancel();
+          await opening.released;
+        }
+        var tapCurrent = true;
+        if (!manual && !cancelled) {
+          // The real parent completes its selection when Ready is published.
+          // A pre-admitted decoder stream must not retire the tap while its
+          // exact source and native lease are still being revalidated.
+          owner.onPublishedReady = () {
+            expect(calls, contains('promotePausedPlayback'));
+            expect(paused.nativeState, ProcessingStateMessage.ready);
+            tapCurrent = false;
+          };
+        }
+        final release = runtime.retainBrowseMusicAudio(
+            target.playbackSourceId, () => tapCurrent);
+        expect(release, isNotNull);
+        visible = false;
+        if (cancelled) {
+          final handoff = runtime.takeBrowseMusicAudio(target)!;
+          try {
+            var settled = false;
+            final result = handoff
+                .promote(target, offer.plan, () => tapCurrent)
+                .then((reused) {
+              settled = true;
+              return reused;
+            });
+            await promotionBuffered.future.timeout(const Duration(seconds: 2));
+            await Future<void>.delayed(Duration.zero);
+            expect(handoff.decoder.processingState, ProcessingState.buffering);
+            expect(settled, isFalse);
+            expect(paused.loads, [target.videoId]);
+            tapCurrent = false;
+            await handoff.revoke();
+            expect(await result.timeout(const Duration(seconds: 1)), isFalse);
+            expect(paused.playedTracks, isEmpty);
+          } finally {
+            await handoff.revoke();
+            await handoff.decoder.dispose();
+          }
+          return;
+        }
+        if (manual) {
+          player.browseRuntime = runtime;
+          final selection =
+              audio.prepareMusicSelection(target, Duration.zero, () => true);
+          if (buffering) {
+            await promotionBuffered.future.timeout(const Duration(seconds: 2));
+            await Future<void>.delayed(Duration.zero);
+            expectOriginalPlaying(loaded(current.videoId).single);
+            expect(paused.loads, [target.videoId]);
+            expect(paused.playedTracks, isEmpty);
+            await paused.report(ProcessingStateMessage.ready, Duration.zero);
+          }
+          expect(await selection, isTrue);
+          expect(paused.playedTracks, isEmpty);
+          expect(loaded(current.videoId).single.playing, isTrue);
+          final command = MediaCommand(MediaCommandType.switchVideo,
+              value: SwitchVideoValue(video: target, startAt: Duration.zero));
+          player.committedCommand = command;
+          player.isCommittingMusicSelection = true;
+          try {
+            player.select(target);
+            audio.handleCommand(command);
+          } finally {
+            player.isCommittingMusicSelection = false;
+            player.committedCommand = null;
+          }
+        } else {
+          owner.select(target);
+          if (buffering) {
+            await promotionBuffered.future.timeout(const Duration(seconds: 2));
+            await Future<void>.delayed(Duration.zero);
+            expect(paused.playedTracks, isEmpty);
+            expect(owner.events.any((event) => event.state == MediaState.ready),
+                isFalse);
+            if (!expired) {
+              await paused.report(ProcessingStateMessage.ready, Duration.zero);
+            }
+          }
+        }
+        await _until(() => paused.playedTracks.isNotEmpty,
+            'Foreground playback uses the prepared native decoder');
+        expect(paused.loads, [target.videoId, if (expired) target.videoId]);
+        expect(paused.loadedUris, [signedUrl, if (expired) signedUrl]);
+        expect(loaded(target.videoId), [paused]);
+        expect(calls.where((method) => method.endsWith('PausedPlayback')),
+            ['beginPausedPlayback', 'promotePausedPlayback']);
+        release?.call();
+      } finally {
+        await runtime.close();
+        await owner.close();
+        messenger.setMockMethodCallHandler(proxy, null);
+      }
+    });
   }
 
   test('sleep fade cancellation restores gain and a new timer can stop',
@@ -1640,6 +1893,13 @@ void main() {
         'Both decoders are loaded');
     final currentDecoder = loaded('Intro.mp3').single;
     final standby = loaded('Finale.mp3').single;
+    // The current decoder stays mounted when moving from online to device
+    // music. A newly allocated device standby uses the normal buffer.
+    expect(currentDecoder, same(loaded('current').single));
+    expect(
+        standby.androidLoadControl,
+        containsPair('bufferForPlaybackDuration',
+            const Duration(milliseconds: 2500).inMicroseconds));
     final introTrackGain = closeTo(0.794328, 0.000001);
     expect(currentDecoder.playMusicGains.last, introTrackGain);
     expect(standby.musicGain, 1 / 0.75);
@@ -2953,6 +3213,33 @@ void main() {
       expect(decoder.playedTracks, isEmpty);
     }
     expect(player.state.currentQueueId, current.queueEntryId);
+  });
+
+  test('online songs shorten only the initial Android playback buffer',
+      () async {
+    player.publish([previous, next]);
+    await _until(
+        () => loaded('previous').isNotEmpty && loaded('next').isNotEmpty,
+        'The streaming neighbors open alongside the selected track');
+    for (final song in [current, previous, next]) {
+      final control = loaded(song.videoId).single.androidLoadControl;
+      expect(
+          control,
+          containsPair('bufferForPlaybackDuration',
+              const Duration(seconds: 1).inMicroseconds));
+      expect(
+          control,
+          containsPair('bufferForPlaybackAfterRebufferDuration',
+              const Duration(seconds: 5).inMicroseconds));
+    }
+    expect(
+        AudioPlayerCubit.usesOnlineMusicBuffer(
+            current.copyWith(musicMetadata: null)),
+        isFalse);
+    expect(
+        AudioPlayerCubit.usesOnlineMusicBuffer(
+            current.copyWith(downloadPlaybackOnly: true)),
+        isFalse);
   });
 
   for (final direction in ['previous', 'next']) {

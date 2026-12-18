@@ -22,6 +22,32 @@ internal class RewindResumeLoadControl(config: CustomDefaultLoadControl) : Defau
     DefaultLoadControl.DEFAULT_RETAIN_BACK_BUFFER_FROM_KEYFRAME
 ) {
     private val rewindResumePending = AtomicBoolean(false)
+    // Allow Media3 to reach its configured startup threshold and decode the
+    // first frame before pausing loading. The speculative transport has its
+    // own hard byte, exchange and time limits.
+    private val pausedPreviewBufferUs = maxOf(
+        2_750_000L,
+        config.bufferForPlaybackMs * 1_000L + 750_000L,
+    ).coerceAtMost(config.maxBufferMs * 1_000L)
+    @Volatile private var pausedPreview = false
+    @Volatile private var pausedFrameReady = false
+
+    fun beginPausedPreview() {
+        pausedFrameReady = false
+        pausedPreview = true
+    }
+
+    fun finishPausedPreview() {
+        pausedPreview = false
+    }
+
+    fun holdPausedPreview() {
+        pausedFrameReady = true
+    }
+
+    override fun shouldContinueLoading(parameters: LoadControl.Parameters): Boolean =
+        if (pausedPreview) !pausedFrameReady && parameters.bufferedDurationUs < pausedPreviewBufferUs
+        else super.shouldContinueLoading(parameters)
 
     fun setRewindResumePending(pending: Boolean) = rewindResumePending.set(pending)
 

@@ -12,6 +12,7 @@ import 'package:clipious/globals.dart';
 import 'package:clipious/home/models/db/home_layout.dart';
 import 'package:clipious/router.dart';
 import 'package:clipious/settings/states/settings.dart';
+import 'package:clipious/settings/views/components/app_updates.dart';
 import 'package:clipious/settings/views/components/profile_picker.dart';
 import 'package:clipious/utils.dart';
 import 'package:clipious/utils/views/components/app_icon.dart';
@@ -20,6 +21,7 @@ import 'package:logging/logging.dart';
 import '../../../notifications/notifications.dart';
 import '../../../player/views/components/mini_player_aware.dart';
 import '../../models/phone_navigation.dart';
+import '../../../music/views/components/music_home_warm_host.dart';
 import '../../../music/views/screens/music_mode.dart';
 import '../components/active_tab_refresh.dart';
 
@@ -74,6 +76,7 @@ class _MainScreenState extends State<MainContentScreen> {
       case PhoneNavigationItem.queue:
         router.push(const VideoQueueRoute());
       case PhoneNavigationItem.music:
+        MusicHomeWarmHost.prepareForNavigation(context);
         Navigator.of(context).push(MaterialPageRoute<void>(
           builder: (context) => const MusicModeScreen(showSearchShortcut: true),
         ));
@@ -380,12 +383,17 @@ class _MainScreenState extends State<MainContentScreen> {
           if (index < 0) {
             _openItem(context, item);
           } else if (tabs != null) {
+            if (item == PhoneNavigationItem.music &&
+                index != tabs.activeIndex) {
+              MusicHomeWarmHost.prepareForNavigation(context);
+            }
             selectTab(tabs, index, wasVisible: true);
           }
           return;
         }
         if (item == PhoneNavigationItem.music) {
           if (!musicTabSelected) {
+            MusicHomeWarmHost.prepareForNavigation(context);
             setState(() => _musicSelected = true);
           } else if (settings.refreshOnActiveTabTap) {
             _musicTabRefresh.refreshActiveDestination();
@@ -427,7 +435,7 @@ class _MainScreenState extends State<MainContentScreen> {
                       IconButton(
                         tooltip: locals.settings,
                         onPressed: () => openSettings(context),
-                        icon: const Icon(Icons.settings),
+                        icon: const SettingsUpdateIcon(),
                       ),
                     ],
                   ),
@@ -438,7 +446,7 @@ class _MainScreenState extends State<MainContentScreen> {
                       const Center(child: AppIcon(width: 150, height: 150)),
                       FilledButton.tonalIcon(
                           onPressed: () => openSettings(context),
-                          icon: const Icon(Icons.settings),
+                          icon: const SettingsUpdateIcon(),
                           label: Text(locals.settings))
                     ],
                   ),
@@ -527,7 +535,7 @@ class _MainScreenState extends State<MainContentScreen> {
                                 IconButton(
                                   tooltip: locals.settings,
                                   onPressed: () => openSettings(context),
-                                  icon: const Icon(Icons.settings),
+                                  icon: const SettingsUpdateIcon(),
                                 ),
                               ],
                             ),

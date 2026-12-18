@@ -14,27 +14,40 @@ import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import okhttp3.Call
+import okhttp3.HttpUrl
 import okhttp3.Request
 
 /** A queue mutation interrupts only this worker's socket, including after
  * headers arrive. The player and downloads keep their own call lifecycles. */
-internal class MusicOpeningRequest(val id: Long, private val routeCurrent: (() -> Boolean)? = null) {
+internal class MusicOpeningRequest(
+    val id: Long,
+    val companionRedirect: Boolean = false,
+    val pausedRange: LongRange? = null,
+    private val routeCurrent: (() -> Boolean)? = null,
+) {
     val wifiOnly: Boolean get() = routeCurrent != null
     @Volatile var cancelled = false
         private set
     private var activeCall: Call? = null
-    private var exchanged = false
+    private var exchanges = 0
+    private var companionTarget: HttpUrl? = null
 
     @Synchronized fun checkCurrent() {
         if (!cancelled && routeCurrent?.invoke() == false) cancel()
         if (cancelled) throw IOException("Music preparation cancelled.")
     }
 
-    @Synchronized fun beginExchange() {
-        // Even OkHttp follow-ups must stay within the speculative range budget.
-        if (exchanged) cancel()
+    @Synchronized fun admitCompanionRedirect(target: HttpUrl) {
+        if (!companionRedirect || exchanges != 1 || companionTarget != null) cancel()
         checkCurrent()
-        exchanged = true
+        companionTarget = target
+    }
+
+    @Synchronized fun beginExchange(target: HttpUrl? = null) {
+        // Even OkHttp follow-ups must stay within the speculative range budget.
+        if (exchanges != 0 && (exchanges != 1 || companionTarget == null || companionTarget != target)) cancel()
+        checkCurrent()
+        exchanges++
     }
 
     fun track(factory: Call.Factory): Call.Factory = object : Call.Factory {
@@ -55,8 +68,13 @@ internal class MusicOpeningRequest(val id: Long, private val routeCurrent: (() -
     }
 }
 
-private class MusicOpeningWifi(private val connectivity: ConnectivityManager, private val network: Network) {
+internal class MusicOpeningWifi(private val connectivity: ConnectivityManager, private val network: Network) {
     fun isCurrent(): Boolean = connectivity.unmeteredWifi() == network
+
+    companion object {
+        fun admit(connectivity: ConnectivityManager?): MusicOpeningWifi? =
+            connectivity?.unmeteredWifi()?.let { MusicOpeningWifi(connectivity, it) }
+    }
 
     fun watch(cancel: () -> Unit): AutoCloseable {
         val callback = object : ConnectivityManager.NetworkCallback() {
@@ -94,6 +112,25 @@ private fun ConnectivityManager.unmeteredWifi(): Network? = try {
     activeNetwork?.takeIf { getNetworkCapabilities(it)?.isUnmeteredWifi() == true }
 } catch (_: RuntimeException) { null }
 
+/** Keep only a small signature sample. A cancelled worker replies "missing"
+ * even if it read all bytes before its cancellation was observed. */
+internal class MusicOpeningSample {
+    companion object { const val LIMIT = 64 * 1024 }
+    private val prefix = ByteArray(LIMIT)
+    private var size = 0
+
+    fun capture(buffer: ByteArray, count: Int) {
+        val copy = minOf(count, prefix.size - size)
+        if (copy > 0) {
+            buffer.copyInto(prefix, size, 0, copy)
+            size += copy
+        }
+    }
+
+    fun result(state: String): ByteArray? =
+        if ((state == "buffered" || state == "complete") && size > 0) prefix.copyOf(size) else null
+}
+
 /** All engines share the same one-at-a-time budget. The proxy method channel
  * stays available for cancellation and for the playing song's requests. */
 internal class MusicOpeningWorker {
@@ -101,17 +138,22 @@ internal class MusicOpeningWorker {
     // accounts for any cancelled request still releasing its cache writer.
     private var current: MusicOpeningRequest? = null
 
-    fun cancel(id: Long? = null) = synchronized(lock) {
-        val request = current ?: return@synchronized
-        if (id == null || request.id == id) request.cancel()
+    fun cancel(id: Long? = null) {
+        synchronized(lock) {
+            val request = current
+            if (request != null && (id == null || request.id == id)) request.cancel()
+        }
+        CompanionMusicOpenings.discard(this, id)
     }
 
     fun start(call: MethodCall, result: MethodChannel.Result, connectivity: ConnectivityManager?) {
         val uri = call.argument<String>("uri") ?: throw IllegalArgumentException()
         val values = call.argument<Map<*, *>>("playbackCache") ?: throw IllegalArgumentException()
         val headers = call.argument<Map<String, String>>("headers")
-        val cacheOnly = call.argument<Boolean>("cacheOnly") == true
-        val wifiOnlyIfIdle = call.argument<Boolean>("wifiOnlyIfIdle") == true
+        val companionProbe = call.method == "probeCompanionMusicOpening"
+        val probe = call.method == "probeMusicOpening" || companionProbe
+        val cacheOnly = !probe && call.argument<Boolean>("cacheOnly") == true
+        val wifiOnlyIfIdle = probe || call.argument<Boolean>("wifiOnlyIfIdle") == true
         val id = call.argument<Number>("requestId")?.toLong() ?: throw IllegalArgumentException()
         if (cacheOnly) {
             try {
@@ -125,12 +167,19 @@ internal class MusicOpeningWorker {
         val wifi = if (wifiOnlyIfIdle) {
             val network = connectivity?.unmeteredWifi()
             if (connectivity == null || network == null) {
-                result.success("missing")
+                result.success(if (probe) null else "missing")
                 return
             }
             MusicOpeningWifi(connectivity, network)
         } else null
-        val request = MusicOpeningRequest(id, wifi?.let { it::isCurrent })
+        val request = MusicOpeningRequest(id, companionRedirect = companionProbe, routeCurrent = wifi?.let { it::isCurrent })
+        if (companionProbe) {
+            val companions = call.argument<Map<*, *>>("mediaCompanions") ?: throw IllegalArgumentException()
+            require(headers.isNullOrEmpty())
+            startCompanion(request, uri, values, companions, checkNotNull(wifi), result)
+            return
+        }
+        val sample = if (probe) MusicOpeningSample() else null
         enqueue(request, run = {
             wifi?.watch(request::cancel).use {
                 request.checkCurrent()
@@ -138,16 +187,34 @@ internal class MusicOpeningWorker {
                 require(gateway == values["gatewayContext"])
                 val upstream = ProxyDataSource.httpFactory(null, headers, uri, null, request)
                 PlaybackMediaCache.warmMusicOpening(uri, values, upstream, allowKeyRefresh = !request.wifiOnly,
-                    checkCurrent = request::checkCurrent)
+                    sample = sample, checkCurrent = request::checkCurrent)
             }
         }) { outcome ->
-            outcome.fold(result::success) { error ->
+            outcome.fold({ state ->
+                result.success(if (sample == null) state else sample.result(state))
+            }) { error ->
                 musicOpeningError(error as Exception, values, result, uri)
             }
         }
     }
 
+    private fun startCompanion(request: MusicOpeningRequest, uri: String, values: Map<*, *>,
+                               companions: Map<*, *>, wifi: MusicOpeningWifi, result: MethodChannel.Result) {
+        var prefix: ByteArray? = null
+        enqueue(request, run = {
+            prefix = PlaybackMediaCache.probeCompanionMusicOpening(this, request, uri, values, companions) { revoked ->
+                wifi.watch(revoked)
+            }
+            if (prefix == null) "missing" else "buffered"
+        }) { outcome ->
+            outcome.fold({ state -> result.success(prefix.takeIf { state == "buffered" }) }) { error ->
+                musicOpeningError(error as Exception, values, result)
+            }
+        }
+    }
+
     internal fun enqueue(request: MusicOpeningRequest, run: () -> String, reply: (Result<String>) -> Unit) {
+        if (!request.wifiOnly) CompanionMusicOpenings.discardCurrent()
         val accepted = synchronized(lock) {
             if (request.wifiOnly && inFlight != 0) return@synchronized false
             if (!request.wifiOnly) wifiRequest?.cancel()

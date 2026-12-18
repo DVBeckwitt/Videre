@@ -4,19 +4,25 @@ import 'package:clipious/app/states/app.dart';
 import 'package:clipious/globals.dart';
 import 'package:clipious/home/models/db/home_layout.dart';
 import 'package:clipious/main.dart' show isTv;
+import 'package:clipious/music/services/browse_music_opening.dart';
 import 'package:clipious/music/services/music_prefetch_network_policy.dart';
 import 'package:clipious/music/services/music_queue_preparation.dart';
 import 'package:clipious/music/views/components/music_browse_preload.dart';
+import 'package:clipious/network/activity_instance_route.dart';
+import 'package:clipious/player/models/backend_playback.dart';
 import 'package:clipious/player/models/music_selection_feedback.dart';
+import 'package:clipious/player/models/music_startup_budget.dart';
 import 'package:clipious/player/states/player.dart';
 import 'package:clipious/service.dart';
 import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/settings/states/settings.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
+import 'package:clipious/videos/models/adaptive_format.dart';
 import 'package:clipious/videos/models/music_metadata.dart';
 import 'package:clipious/videos/models/video.dart';
 import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:visibility_detector/visibility_detector.dart';
@@ -32,6 +38,7 @@ class _Service extends Service {
   final openingsAdmitted = <String>[];
   Completer<void>? hold;
   bool Function()? handoff;
+  Video? openingResponse;
 
   @override
   Future<void> preloadMusicMetadata(Video entry,
@@ -43,7 +50,12 @@ class _Service extends Service {
     assert(isCurrent());
     if (skipped.contains(entry.videoId) || onDispatch?.call() == false) return;
     requested.add(entry.videoId);
-    if (onPrepared != null) openingsAdmitted.add(entry.videoId);
+    if (onPrepared != null) {
+      openingsAdmitted.add(entry.videoId);
+      if (openingResponse case final response?) {
+        onPrepared(response, response.playbackConnection!.server);
+      }
+    }
     handoff = canHandoff;
     await hold?.future;
     if (isCurrent()) completed.add(entry.videoId);
@@ -263,6 +275,154 @@ void main() {
     await tester.pump(dwell);
     expect(api.openingsAdmitted, [_song(4).videoId]);
   });
+
+  for (final search in [false, true]) {
+    final surface =
+        search ? 'The leading search result' : 'The first shelf song';
+    testWidgets('$surface can prepare Wi-Fi audio at fast dwell',
+        (tester) async {
+      final player = _Player();
+      addTearDown(player.close);
+      await tester.runAsync(() async {
+        await settings.setPreloadMusicWhileBrowsing(true);
+        await settings.setPreloadMusicOpeningsWhileBrowsing(true);
+      });
+      network.update((online: true, wifi: true), wifiOnly: false);
+      // Use the production visibility batching interval.
+      visibility.updateInterval = const Duration(milliseconds: 500);
+      await show(
+          tester,
+          Column(children: [
+            _row(_song(1), likelySearchResult: search),
+            _row(_song(2), index: search ? 1 : 0),
+          ]),
+          player: player);
+      await tester.pump(const Duration(milliseconds: 99));
+      expect(api.requested, isEmpty);
+      await tester.pump(const Duration(milliseconds: 1));
+      expect(api.openingsAdmitted, [_song(1).videoId]);
+      await tester.pump(const Duration(milliseconds: 600));
+      expect(api.requested, [_song(1).videoId]);
+    });
+  }
+
+  testWidgets(
+      'an inactive app releases a retained unclaimed companion response',
+      (tester) async {
+    final player = _Player();
+    addTearDown(player.close);
+    final calls = <MethodCall>[];
+    const channel = MethodChannel('videre/proxy');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      calls.add(call);
+      return call.method == 'probeCompanionMusicOpening' ? Uint8List(64) : null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
+    final song = _song(1);
+    final token = PreparedMusicSource();
+    await tester.runAsync(() async {
+      const fixture = Server(url: 'https://songs.example', id: 'fixture');
+      await db.upsertServer(fixture);
+      await db.useServer(fixture);
+      final account = await db.setMediaCompanionOrigin(
+          await db.getCurrentlySelectedServer(), 'https://edge.example',
+          enabled: true);
+      final route = await ActivityInstanceRoute.resolve(
+          db, InstanceActivity.music,
+          publicContent: false, originatingAccount: account);
+      api.openingResponse = song.copyWith(
+          playbackSourceId: token,
+          playbackConnection: BackendPlayback(account, activityRoute: route),
+          lengthSeconds: 60,
+          adaptiveFormats: [
+            AdaptiveFormat(
+                null,
+                '128000',
+                null,
+                'https://songs.example/videoplayback?itag=140',
+                '140',
+                'audio/mp4',
+                '550310',
+                null,
+                'RECTANGULAR',
+                'm4a',
+                'aac',
+                null,
+                null),
+          ]);
+      await settings.setPreloadMusicWhileBrowsing(true);
+      await settings.setPreloadMusicOpeningsWhileBrowsing(true);
+      await settings.setPreloadMusicCompanionOpeningsWhileBrowsing(true);
+    });
+    network.update((online: true, wifi: true), wifiOnly: false);
+    await show(tester, _row(song), player: player);
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.pump();
+    final probe = calls
+        .singleWhere((call) => call.method == 'probeCompanionMusicOpening');
+    final release =
+        BrowseMusicOpening.instance.retain(token, isCurrent: () => true);
+    expect(release, isNotNull);
+    addTearDown(() => release?.call());
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    await tester.pump();
+    expect(
+        calls
+            .singleWhere((call) => call.method == 'cancelMusicOpening')
+            .arguments,
+        {'requestId': (probe.arguments as Map)['requestId']});
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('the early opening yields when the player needs the queue',
+      (tester) async {
+    final player = _Player();
+    addTearDown(player.close);
+    await tester.runAsync(() async {
+      await settings.setPreloadMusicWhileBrowsing(true);
+      await settings.setPreloadMusicOpeningsWhileBrowsing(true);
+    });
+    network.update((online: true, wifi: true), wifiOnly: false);
+    await show(tester, _row(_song(1), likelySearchResult: true),
+        player: player);
+    player.musicQueuePreparationStatuses.value = {
+      'queue': MusicPreparationStatus.preparing,
+    };
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(api.requested, isEmpty);
+    await tester.pump(dwell);
+    expect(api.requested, [_song(1).videoId]);
+    expect(api.openingsAdmitted, isEmpty);
+  });
+
+  for (final (queueSize, count) in [(1, 1), (3, 2)]) {
+    testWidgets('only the first $count visible openings get the Wi-Fi budget',
+        (tester) async {
+      final player = _Player();
+      addTearDown(player.close);
+      await tester.runAsync(() async {
+        await settings.setMusicQueuePrefetchCount(queueSize);
+        await settings.setPreloadMusicWhileBrowsing(true);
+        await settings.setPreloadMusicOpeningsWhileBrowsing(true);
+      });
+      network.update((online: true, wifi: true), wifiOnly: false);
+      await show(
+          tester,
+          Column(children: [
+            for (var i = 0; i < 4; i++)
+              _row(_song(i), index: i, likelySearchResult: i == 0),
+          ]),
+          player: player);
+      await tester.pump(const Duration(milliseconds: 320));
+      expect(api.openingsAdmitted, [_song(0).videoId]);
+      await tester.pump(dwell);
+      expect(api.openingsAdmitted,
+          [for (var i = 0; i < count; i++) _song(i).videoId]);
+    });
+  }
 
   testWidgets('a settled viewport can prepare deeper visible rows',
       (tester) async {

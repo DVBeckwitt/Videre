@@ -3843,6 +3843,13 @@ void main() {
       () => contract.searchPlaylists('playlist'),
       contract.getTrendingSongs,
       contract.getDiscoverySongs,
+      () => contract.getMoreDiscoverySongs(
+          page: 2,
+          excludeVideoIds: const {},
+          isCurrent: () => true,
+          onNextPage: (_) {},
+          onInstanceFailure: (_) {},
+          onPartialResults: (_) {}),
       () => contract.getGenreSongs('pop'),
       () => contract.getSong(_songId),
       () => contract.getArtist(_channelId),
@@ -3930,7 +3937,7 @@ void main() {
     ];
     respond = (request) async {
       if (request.url.path == '/api/v1/search') {
-        expect(request.url.queryParameters['q'], 'official music video');
+        expect(request.url.queryParameters['q'], 'official audio');
         expect(request.url.queryParameters['type'], 'video');
         return _json(
             [for (var index = 0; index < 8; index++) _discoveryVideo(index)],
@@ -3997,7 +4004,7 @@ void main() {
         expect(request.url.origin, origin);
         if (request.url.path == '/api/v1/search') {
           expect(request.url.queryParameters['q'],
-              genre == null ? 'official music video' : '$genre music');
+              genre == null ? 'official audio' : '$genre music');
           return _json(searchRows, request);
         }
         final index = int.parse(request.url.pathSegments.last.substring(10));
@@ -4106,7 +4113,7 @@ void main() {
         respond = (request) async {
           expect(request.url.origin, instance.url);
           if (request.url.path == '/api/v1/search') {
-            expect(request.url.queryParameters['q'], 'official music video');
+            expect(request.url.queryParameters['q'], 'official audio');
             return status == 200
                 ? _json([], request)
                 : http.Response('{"error":"Search unavailable"}', status,
@@ -4167,11 +4174,8 @@ void main() {
       expect(await catalog.getDiscoverySongs(artist: 'Test artist'), isEmpty);
       expect(await catalog.getGenreSongs('jazz'), isEmpty);
       expect(await catalog.getInterestSongs('prog metal'), isEmpty);
-      expect(requests.map((request) => request.url.queryParameters['q']), [
-        'Test artist official music video',
-        'jazz music',
-        'prog metal music'
-      ]);
+      expect(requests.map((request) => request.url.queryParameters['q']),
+          ['Test artist official audio', 'jazz music', 'prog metal music']);
     });
 
     for (final status in [401, 429]) {
@@ -4715,7 +4719,7 @@ void main() {
     respond = (request) async {
       expect(request.url.origin, 'https://invidious.example');
       if (request.url.path == '/api/v1/search') {
-        expect(request.url.queryParameters['q'], 'A & B official music video');
+        expect(request.url.queryParameters['q'], 'A & B official audio');
         return _json([
           _discoveryVideo(0),
           _discoveryVideo(1),
@@ -4779,6 +4783,580 @@ void main() {
             request);
     expect(await catalog.getDiscoverySongs(), hasLength(6));
     expect(requests, hasLength(7));
+  });
+
+  group('Discover grid scheduling', () {
+    Map<String, Object?> preview(int i) => {
+          ..._song(id: _discoveryId(i)),
+          'title': 'Test artist - Song $i (Official Audio)',
+          'authorVerified': true,
+        };
+
+    test('a full grid of official audio previews uses just Invidious search',
+        () async {
+      respond = (request) async {
+        expect(request.url.path, '/api/v1/search');
+        expect(request.url.queryParameters['q'], 'official audio');
+        return _json([
+          for (var i = 0; i < 9; i++) preview(i),
+          {...preview(9), 'genre': 'Gaming'},
+          {...preview(10), 'authorVerified': false},
+          {...preview(11), 'liveNow': true},
+          {...preview(12), 'isListed': false},
+          {...preview(13), 'authorId': 'invalid'},
+          {...preview(14), 'lengthSeconds': 0},
+          {...preview(15), 'title': 'Other upload'},
+          preview(16),
+          preview(0),
+        ], request);
+      };
+      final tracks = await catalog.getDiscoverySongs(
+          excludeVideoIds: {_discoveryId(16)},
+          gridSlotsNeeded: (songs) => 18 - songs.length);
+      expect(requests, hasLength(1));
+      expect(tracks.map((song) => song.videoId),
+          unorderedEquals(List.generate(9, _discoveryId)));
+      for (final track in tracks) {
+        expect(track.discoveryPreview, isTrue);
+        expect(track.verifiedRecordingPublisher, isFalse);
+        expect(track.playbackVideo, isNull);
+        expect(track.toVideo().adaptiveFormats, isNull);
+      }
+    });
+
+    test('eight previews appear before the one missing detail is requested',
+        () async {
+      final snapshots = <List<MusicTrack>>[];
+      final pages = <int>[];
+      respond = (request) async {
+        if (request.url.path == '/api/v1/search') {
+          return _json([
+            for (var i = 0; i < 8; i++) preview(i),
+            for (var i = 8; i < 20; i++) _discoveryVideo(i),
+          ], request);
+        }
+        expect(snapshots.single, hasLength(8));
+        expect(request.url.pathSegments.last, _discoveryId(8));
+        return _json(_discoveryVideo(8), request);
+      };
+      final tracks = await catalog.getMoreDiscoverySongs(
+          page: 2,
+          excludeVideoIds: const {},
+          isCurrent: () => true,
+          gridSlotsNeeded: (rows) => 18 - rows.length,
+          onInstanceFailure: (error) => fail('$error'),
+          onNextPage: pages.add,
+          onPartialResults: snapshots.add);
+      expect(requests, hasLength(2));
+      expect(pages, [3]);
+      expect(snapshots, hasLength(2));
+      expect(() => snapshots.first.clear(), throwsUnsupportedError);
+      expect(snapshots.first.every((song) => song.discoveryPreview), isTrue);
+      expect(snapshots.last, tracks);
+      expect(
+          tracks.map((song) => song.videoId), List.generate(9, _discoveryId));
+      expect(tracks.last.discoveryPreview, isFalse);
+    });
+
+    test('a hidden preview does not count towards a smaller visible target',
+        () async {
+      respond = (request) async => request.url.path == '/api/v1/search'
+          ? _json(
+              [preview(0), preview(1), _discoveryVideo(2), _discoveryVideo(3)],
+              request)
+          : _json(_discoveryVideo(2), request);
+      final tracks = await catalog.getDiscoverySongs(
+          gridSlotsNeeded: (rows) =>
+              2 - rows.where((song) => song.videoId != _discoveryId(0)).length);
+      expect(requests, hasLength(2));
+      expect(requests.last.url.pathSegments.last, _discoveryId(2));
+      expect(
+          tracks.map((song) => song.videoId), List.generate(3, _discoveryId));
+    });
+
+    test('cancellation from the preview stops all detail work', () async {
+      var current = true;
+      respond =
+          (request) async => _json([preview(0), _discoveryVideo(1)], request);
+      await expectLater(
+          catalog.getDiscoverySongs(
+              isCurrent: () => current,
+              gridSlotsNeeded: (rows) => 9 - rows.length,
+              onPartialResults: (_) => current = false),
+          throwsA(isA<MusicCatalogException>()));
+      expect(requests, hasLength(1));
+    });
+
+    test('a detail cooldown keeps the preview and prevents another search',
+        () async {
+      final failures = <InvidiousServiceError>[];
+      respond = (request) async => request.url.path == '/api/v1/search'
+          ? _json([preview(0), _discoveryVideo(1)], request)
+          : http.Response('Rate limited', 429,
+              request: request, headers: {'retry-after': '120'});
+      final tracks = await catalog.getDiscoverySongs(
+          gridSlotsNeeded: (rows) => 9 - rows.length,
+          onInstanceFailure: failures.add);
+      expect(tracks.single.videoId, _discoveryId(0));
+      expect(failures.single.statusCode, 429);
+      expect(failures.single.retryAfter, const Duration(minutes: 2));
+      expect(requests, hasLength(2));
+    });
+
+    for (final previews in [true, false]) {
+      test(
+          'prefers verified audio and retains a different edition (previews: $previews)',
+          () async {
+        Map<String, Object?> row(int i) => {
+              ..._discoveryVideo(i),
+              'title': switch (i) {
+                0 => 'Test artist - Sunrise (Official Music Video)',
+                1 => 'Test artist - Sunrise (Official Audio)',
+                _ => 'Test artist - Sunrise (Live) (Official Audio)',
+              },
+              'authorVerified': true,
+              'lengthSeconds': i == 0 ? 218 : 212,
+            };
+        final audio = Completer<void>();
+        respond = (request) async {
+          if (request.url.path == '/api/v1/search') {
+            expect(request.url.queryParameters['q'], 'official audio');
+            return _json([
+              for (var i = 0; i < 3; i++)
+                {...row(i), if (!previews) 'lengthSeconds': null},
+            ], request);
+          }
+          final id = request.url.pathSegments.last;
+          if (id == _discoveryId(1)) await audio.future;
+          return _json(row(int.parse(id.substring(10))), request);
+        };
+        final tracks = await catalog.getDiscoverySongs(
+            gridSlotsNeeded: (songs) => 9 - songs.length,
+            onPartialResults: (_) {
+              if (!audio.isCompleted) audio.complete();
+            });
+        expect(
+            requests[1].url.pathSegments.last, _discoveryId(previews ? 0 : 1));
+        expect(tracks.map((song) => song.videoId),
+            [_discoveryId(1), _discoveryId(2)]);
+        expect(requests, hasLength(previews ? 2 : 4));
+      });
+    }
+
+    test('empty audio discovery can still find a same-artist music video',
+        () async {
+      respond = (request) async {
+        if (request.url.path == '/api/v1/search') {
+          return _json(
+              request.url.queryParameters['q'] == 'Test artist official audio'
+                  ? []
+                  : [_discoveryVideo(0)],
+              request);
+        }
+        return _json(_discoveryVideo(0), request);
+      };
+      final tracks = await catalog.getDiscoverySongs(
+          artist: 'Test artist', gridSlotsNeeded: (rows) => 9 - rows.length);
+      expect(tracks.single.videoId, _discoveryId(0));
+      expect(
+          requests
+              .where((r) => r.url.path == '/api/v1/search')
+              .map((r) => r.url.queryParameters['q']),
+          [
+            'Test artist official audio',
+            'Test artist official music video',
+          ]);
+    });
+
+    test('an audio search cooldown prevents a video fallback', () async {
+      respond = (request) async => http.Response('{"error":"Wait"}', 429,
+          headers: {'content-type': 'application/json', 'retry-after': '180'},
+          request: request);
+      await expectLater(
+          catalog.getDiscoverySongs(
+              gridSlotsNeeded: (songs) => 9 - songs.length),
+          throwsA(isA<InvidiousServiceError>()));
+      expect(requests.single.url.queryParameters['q'], 'official audio');
+    });
+
+    int indexOf(http.Request request) =>
+        int.parse(request.url.pathSegments.last.replaceAll('v', ''));
+
+    test('checks all 20 rows if playback proofs are sparse', () async {
+      final snapshots = <List<MusicTrack>>[];
+      respond = (request) async {
+        if (request.url.path == '/api/v1/search') {
+          return _json(
+              [for (var i = 0; i < 24; i++) _discoveryVideo(i)], request);
+        }
+        final i = indexOf(request);
+        return _json(
+            _discoveryVideo(i, genre: i < 6 ? 'Sports' : 'Music'), request);
+      };
+      // The first five music candidates fail the caller's audio checks.
+      final tracks = await catalog.getDiscoverySongs(
+          includePlaybackWindow: true,
+          gridSlotsNeeded: (rows) => 9 - rows.skip(5).length,
+          onPartialResults: snapshots.add);
+      expect(requests, hasLength(21));
+      expect(tracks.map((s) => s.videoId),
+          [for (var i = 6; i < 20; i++) _discoveryId(i)]);
+      expect(snapshots.last, tracks);
+      expect(snapshots.first, hasLength(1));
+      expect(() => snapshots.first.clear(), throwsUnsupportedError);
+    });
+
+    test('fills nine from one search and grows to three healthy workers',
+        () async {
+      var active = 0;
+      var peak = 0;
+      respond = (request) async {
+        if (request.url.path == '/api/v1/search') {
+          return _json(
+              [for (var i = 0; i < 20; i++) _discoveryVideo(i)], request);
+        }
+        active++;
+        if (active > peak) peak = active;
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        active--;
+        return _json(_discoveryVideo(indexOf(request)), request);
+      };
+      final tracks = await catalog.getDiscoverySongs(
+          includePlaybackWindow: true,
+          gridSlotsNeeded: (rows) => 9 - rows.length);
+      expect(peak, 3);
+      expect(requests, hasLength(10));
+      expect(tracks, hasLength(9));
+    });
+
+    test(
+        'pauses after two timeouts and resumes with one request only on that connection',
+        () async {
+      var now = DateTime.utc(2026);
+      catalog = InvidiousMusicCatalogService(
+          api: Service(httpClient: client), now: () => now);
+      final failures = <InvidiousServiceError>[];
+      var attempts = 0;
+      respond = (request) async {
+        if (request.url.path == '/api/v1/search') {
+          return _json(
+              [for (var i = 0; i < 20; i++) _discoveryVideo(i)], request);
+        }
+        attempts++;
+        if (attempts <= 2) throw TimeoutException('metadata stalled');
+        return _json(_discoveryVideo(indexOf(request)), request);
+      };
+      Future<List<MusicTrack>> load() => catalog.getDiscoverySongs(
+          includePlaybackWindow: true,
+          onInstanceFailure: failures.add,
+          gridSlotsNeeded: (rows) => 9 - rows.length);
+      await expectLater(load(), throwsA(isA<MusicDiscoveryBackoff>()));
+      expect(failures.single.retryAfter, const Duration(seconds: 10));
+      expect(attempts, 2);
+      final before = requests.length;
+      await expectLater(load(), throwsA(isA<MusicDiscoveryBackoff>()));
+      expect(requests, hasLength(before));
+      now = now.add(const Duration(seconds: 10));
+      expect(await load(), hasLength(9));
+      expect(attempts, 11);
+    });
+
+    test('slow metadata can finish while a spare worker verifies the next song',
+        () async {
+      final firstPair = Completer<void>();
+      final spare = Completer<void>();
+      var started = 0;
+      respond = (request) async {
+        if (request.url.path == '/api/v1/search') {
+          return _json(
+              [for (var i = 0; i < 3; i++) _discoveryVideo(i)], request);
+        }
+        started++;
+        if (indexOf(request) < 2) {
+          await firstPair.future;
+        }
+        return _json(_discoveryVideo(indexOf(request)), request);
+      };
+      final load = catalog.getDiscoverySongs(
+          includePlaybackWindow: true,
+          gridSlotsNeeded: (rows) => 9 - rows.length,
+          onPartialResults: (rows) {
+            if (!spare.isCompleted && rows.first.videoId == _discoveryId(2)) {
+              spare.complete();
+            }
+          });
+      try {
+        await spare.future.timeout(const Duration(seconds: 9));
+        expect(started, 3);
+      } finally {
+        firstPair.complete();
+      }
+      final songs = await load;
+      expect(songs.map((s) => s.videoId), List.generate(3, _discoveryId));
+      expect(requests, hasLength(4));
+    });
+
+    test(
+        'partial progress survives a local backoff and other accounts stay independent',
+        () async {
+      final firstPublished = Completer<void>();
+      var attempts = 0;
+      final failures = <InvidiousServiceError>[];
+      respond = (request) async {
+        if (request.url.path == '/api/v1/search') {
+          return _json(
+              [for (var i = 0; i < 20; i++) _discoveryVideo(i)], request);
+        }
+        if (request.url.origin == 'https://invidious.example' &&
+            ++attempts > 1) {
+          await firstPublished.future;
+          throw TimeoutException('stalled');
+        }
+        return _json(_discoveryVideo(indexOf(request)), request);
+      };
+      Future<List<MusicTrack>> load() => catalog.getDiscoverySongs(
+          includePlaybackWindow: true,
+          gridSlotsNeeded: (tracks) => 9 - tracks.length,
+          onPartialResults: (_) {
+            if (!firstPublished.isCompleted) firstPublished.complete();
+          },
+          onInstanceFailure: failures.add);
+      expect((await load()).single.videoId, _discoveryId(0));
+      expect(failures.single, isA<MusicDiscoveryBackoff>());
+      expect(attempts, 3);
+      await setMusicSource();
+      expect(await load(), hasLength(9));
+      expect(failures, hasLength(1));
+    });
+
+    test('keeps the ready prefix, applies cooldown and stays serial on SOCKS',
+        () async {
+      await NetworkProxy.instance.initialize(
+          saved: '{"enabled":true,"host":"127.0.0.1","port":19050}',
+          configureNative: false);
+      final failures = <InvidiousServiceError>[];
+      final pages = <int>[];
+      var active = 0;
+      var peak = 0;
+      respond = (request) async {
+        if (request.url.path == '/api/v1/search') {
+          return _json(
+              [for (var i = 0; i < 20; i++) _discoveryVideo(i)], request);
+        }
+        active++;
+        if (active > peak) peak = active;
+        await Future<void>.delayed(Duration.zero);
+        active--;
+        if (indexOf(request) == 6) {
+          return http.Response('Rate limited', 429,
+              request: request, headers: {'retry-after': '120'});
+        }
+        return _json(_discoveryVideo(indexOf(request)), request);
+      };
+      final result = await catalog.getMoreDiscoverySongs(
+          page: 2,
+          excludeVideoIds: const {},
+          isCurrent: () => true,
+          onNextPage: pages.add,
+          gridSlotsNeeded: (rows) => 9 - rows.length,
+          onInstanceFailure: failures.add,
+          onPartialResults: (_) {});
+      expect(result, hasLength(6));
+      expect(peak, 1);
+      expect(failures.single.statusCode, 429);
+      expect(failures.single.retryAfter, const Duration(minutes: 2));
+      expect(requests, hasLength(8));
+    });
+
+    test('cancelling a visible grid stops later requests and publications',
+        () async {
+      var current = true;
+      final snapshots = <List<MusicTrack>>[];
+      respond = (request) async => request.url.path == '/api/v1/search'
+          ? _json([for (var i = 0; i < 20; i++) _discoveryVideo(i)], request)
+          : _json(_discoveryVideo(indexOf(request)), request);
+      await expectLater(
+          catalog.getInterestSongs('piano',
+              includePlaybackWindow: true,
+              gridSlotsNeeded: (rows) => 9 - rows.length,
+              isCurrent: () => current,
+              onPartialResults: (rows) {
+                snapshots.add(rows);
+                current = false;
+              }),
+          throwsA(isA<MusicCatalogException>()));
+      expect(requests.length, lessThanOrEqualTo(3));
+      expect(snapshots, hasLength(1));
+    });
+  });
+
+  group('Discover continuation', () {
+    late List<int> pages;
+    late List<List<MusicTrack>> snapshots;
+    late List<InvidiousServiceError> failures;
+    setUp(() {
+      pages = [];
+      snapshots = [];
+      failures = [];
+    });
+
+    Future<List<MusicTrack>> load(
+            {String? artist,
+            String? interest,
+            int page = 2,
+            bool Function()? isCurrent}) =>
+        catalog.getMoreDiscoverySongs(
+            artist: artist,
+            interest: interest,
+            page: page,
+            excludeVideoIds: {_discoveryId(0)},
+            isCurrent: isCurrent ?? () => true,
+            onNextPage: pages.add,
+            onInstanceFailure: failures.add,
+            onPartialResults: snapshots.add);
+
+    for (final (artist, interest, query) in [
+      (null, null, 'official audio'),
+      ('  A & B ', null, 'A & B official audio'),
+      (null, 'marimba', 'marimba music'),
+    ]) {
+      test('continues $query without rechecking earlier songs', () async {
+        respond = (request) async {
+          if (request.url.path == '/api/v1/search') {
+            expect(request.url.queryParameters['q'], query);
+            expect(request.url.queryParameters['page'], '3');
+            return _json([
+              _discoveryVideo(0),
+              for (var i = 0; i < 20; i++) _discoveryVideo(i),
+            ], request);
+          }
+          final index =
+              int.parse(request.url.pathSegments.last.replaceAll('v', ''));
+          return _json(_discoveryVideo(index), request);
+        };
+        final songs = await load(artist: artist, interest: interest, page: 3);
+        expect(songs.map((song) => song.videoId),
+            [for (var i = 1; i <= 8; i++) _discoveryId(i)]);
+        expect(snapshots, hasLength(8));
+        expect(snapshots.last, songs);
+        expect(() => snapshots.first.clear(), throwsUnsupportedError);
+        expect(pages, [4]);
+        expect(failures, isEmpty);
+        expect(requests, hasLength(9));
+      });
+    }
+
+    test('advances through excluded rows and ends without chart fallback',
+        () async {
+      const instance = Server(url: 'https://yt.chocolatemoo53.com');
+      await db.upsertServer(instance);
+      await db.useServer(instance);
+      respond = (request) async {
+        expect(request.url.origin, instance.url);
+        expect(request.url.path, '/api/v1/search');
+        return _json(
+            request.url.queryParameters['page'] == '2'
+                ? [_discoveryVideo(0)]
+                : [],
+            request);
+      };
+      expect(await load(), isEmpty);
+      expect(await load(page: pages.single), isEmpty);
+      expect(pages, [3, 1]);
+      expect(snapshots, isEmpty);
+      expect(requests, hasLength(2));
+    });
+
+    test('stops serial playback checks on cooldown and keeps prior songs',
+        () async {
+      await NetworkProxy.instance.initialize(
+          saved: '{"enabled":true,"host":"127.0.0.1","port":19050}',
+          configureNative: false);
+      respond = (request) async {
+        if (request.url.path == '/api/v1/search') {
+          return _json(
+              [for (var i = 0; i < 20; i++) _discoveryVideo(i)], request);
+        }
+        if (request.url.pathSegments.last == _discoveryId(1)) {
+          return _json(_discoveryVideo(1), request);
+        }
+        return http.Response('Rate limited', 429,
+            request: request, headers: {'retry-after': '120'});
+      };
+      final songs = await load();
+      expect(songs.single.videoId, _discoveryId(1));
+      expect(snapshots.single, songs);
+      expect(failures.single.retryAfter, const Duration(minutes: 2));
+      expect(requests, hasLength(3));
+    });
+
+    test('a cancelled search neither advances nor publishes', () async {
+      var current = true;
+      respond = (request) async {
+        current = false;
+        return _json([_discoveryVideo(1)], request);
+      };
+      await expectLater(load(isCurrent: () => current),
+          throwsA(isA<MusicCatalogException>()));
+      expect(pages, isEmpty);
+      expect(snapshots, isEmpty);
+      expect(requests, hasLength(1));
+    });
+  });
+
+  test('For You keeps checking while one detail is slow', () async {
+    final release = Completer<void>();
+    final thirdReady = Completer<void>();
+    final snapshots = <List<String>>[];
+    var active = 0;
+    respond = (request) async {
+      if (request.url.path == '/api/v1/search') {
+        return _json([for (var i = 0; i < 8; i++) _discoveryVideo(i)], request);
+      }
+      final index =
+          int.parse(request.url.pathSegments.last.replaceAll('v', ''));
+      expect(++active, lessThanOrEqualTo(2));
+      if (index == 1) await release.future;
+      active--;
+      return _json(_discoveryVideo(index), request);
+    };
+    final loading = catalog.getDiscoverySongs(
+        includePlaybackWindow: true,
+        onPartialResults: (songs) {
+          snapshots.add(songs.map((song) => song.videoId).toList());
+          if (songs.length == 2 && !thirdReady.isCompleted) {
+            thirdReady.complete();
+          }
+        });
+    try {
+      await thirdReady.future.timeout(const Duration(seconds: 3));
+      expect(snapshots[1], [_discoveryId(0), _discoveryId(2)]);
+    } finally {
+      release.complete();
+      await loading;
+    }
+    expect(snapshots.last, [for (var i = 0; i < 8; i++) _discoveryId(i)]);
+    expect(requests, hasLength(9));
+  });
+
+  test('For You fills a sparse playback window from the same page', () async {
+    respond = (request) async {
+      if (request.url.path == '/api/v1/search') {
+        return _json(
+            [for (var i = 0; i < 20; i++) _discoveryVideo(i)], request);
+      }
+      final index =
+          int.parse(request.url.pathSegments.last.replaceAll('v', ''));
+      return _json(
+          _discoveryVideo(index,
+              genre: index < 2 || index >= 12 ? 'Music' : 'Sports'),
+          request);
+    };
+    final songs = await catalog.getDiscoverySongs(includePlaybackWindow: true);
+    expect(songs.map((song) => song.videoId), [
+      for (final i in [0, 1, 12, 13, 14, 15]) _discoveryId(i),
+    ]);
+    expect(requests, hasLength(17));
   });
 
   test('For You can check the first eight candidates for playable media',

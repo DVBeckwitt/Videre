@@ -188,7 +188,8 @@ Future<void> main() async {
     await tester.pumpAndSettle();
 
     final setting = find.byKey(const ValueKey('video-left-hold-settings'));
-    await tester.ensureVisible(setting);
+    await tester.scrollUntilVisible(setting, 350,
+        scrollable: find.byType(Scrollable).first);
     await tester.pumpAndSettle();
     expect(find.descendant(of: setting, matching: find.text('Rewind 2×')),
         findsOneWidget);

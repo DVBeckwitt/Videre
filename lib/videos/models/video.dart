@@ -167,6 +167,17 @@ sealed class Video with _$Video implements ShareLinks, IdedVideo {
 
   const Video._();
 
+  Video withDeferredWatchDetails(Video details) => copyWith(
+        title: details.title ?? title,
+        authorThumbnails: details.authorThumbnails,
+        description: details.description ?? description,
+        descriptionHtml: details.descriptionHtml ?? descriptionHtml,
+        keywords: details.keywords,
+        deArrowed: details.deArrowed,
+        deArrowThumbnailUrl: details.deArrowThumbnailUrl,
+        recommendedVideos: details.recommendedVideos,
+      );
+
   static const privatePlaceholderTitle = '[Private video]';
 
   bool get hasRestrictedDownloadVisibility =>

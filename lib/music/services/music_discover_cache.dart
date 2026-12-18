@@ -23,7 +23,9 @@ import 'music_video_match.dart';
 class MusicDiscoverCache {
   static final _stores = Expando<Map<String, _DiscoverStore>>();
   static final _publicStores = Expando<_DiscoverStore>();
-  static const _maximumSongs = 20;
+  static const _maximumGridSongs = 45;
+  static const _maximumPreviewSongs = 20;
+  static const maximumSearchPages = 15;
   static const _maximumChartTracks = 100;
   static const _maximumReleases = 20;
 
@@ -104,6 +106,12 @@ class MusicDiscoverCache {
   String _key(String shelf, String? selection) =>
       _digest([_scope, shelf, selection]);
 
+  // Retain existing keys for general and saved-artist shelves. Interest
+  // queries are private to this profile and never enter the public store.
+  String _songKey(String? artist, String? interest) => interest == null
+      ? _key('songs', artist)
+      : _digest([_scope, 'interest-songs', artist, interest]);
+
   String _publicKey(String shelf, String? selection) =>
       _digest([_publicScope, shelf, selection]);
 
@@ -145,21 +153,28 @@ class MusicDiscoverCache {
   }
 
   List<MusicTrack>? readSongs(String? artist) =>
-      _readTracks(_store.read(_key('songs', artist)), _maximumSongs,
-          allowBound: artist == null && !discoveryChartDenied) ??
+      readOwnSongs(artist) ??
       (artist == null
-          ? _readTracks(_publicRows('songs', null), _maximumSongs)
+          ? _readTracks(_publicRows('songs', null), _maximumPreviewSongs)
           : null);
+
+  /// Display metadata in this profile's order, without another connection's
+  /// portable preview. The caller must check current visibility and playback.
+  List<MusicTrack>? readOwnSongs(String? artist, {String? interest}) =>
+      _readTracks(_store.read(_songKey(artist, interest)), _maximumGridSongs,
+          allowBound:
+              artist == null && interest == null && !discoveryChartDenied);
 
   /// Only a complete snapshot from this connection can defer a lookup.
   /// Portable previews and partial or older snapshots still need a refresh.
-  DateTime? songsUpdatedAt(String? artist) {
-    final rows = _store.read(_key('songs', artist));
+  DateTime? songsUpdatedAt(String? artist, {String? interest}) {
+    final rows = _store.read(_songKey(artist, interest));
     if (rows?.firstOrNull case {'updatedAt': final int milliseconds}
         when milliseconds > 0 && milliseconds <= 8640000000000000) {
-      if (_readTracks(rows, _maximumSongs,
-              allowBound: artist == null && !discoveryChartDenied) !=
-          null) {
+      if (_tracks(rows, _maximumGridSongs,
+              allowBound:
+                  artist == null && interest == null && !discoveryChartDenied)
+          .isNotEmpty) {
         return DateTime.fromMillisecondsSinceEpoch(milliseconds);
       }
     }
@@ -174,42 +189,72 @@ class MusicDiscoverCache {
     return 0;
   }
 
+  // The first response may have contributed only a couple of playable
+  // recordings. Resume after the last page used to fill this profile's grid.
+  int songsNextPage(String? artist, {String? interest}) {
+    final rows = _store.read(_songKey(artist, interest));
+    if (rows?.firstOrNull case {'nextPage': final int page}
+        when page >= 1 && page <= maximumSearchPages + 1) {
+      return page;
+    }
+    return 2;
+  }
+
   Future<void> writeSongs(String? artist, List<MusicTrack> songs,
           {required bool Function() isCurrent,
+          String? interest,
           DateTime? updatedAt,
           int rotation = 0,
+          int? nextPage,
           List<MusicTrack> publicCandidates = const []}) =>
       _saveSongs(artist, songs, publicCandidates, isCurrent,
-          updatedAt: updatedAt ?? DateTime.now(), rotation: rotation);
+          interest: interest,
+          updatedAt: updatedAt ?? DateTime.now(),
+          rotation: rotation,
+          nextPage: nextPage);
 
   Future<void> writePartialSongs(String? artist, List<MusicTrack> verified,
-          {required bool Function() isCurrent}) =>
-      _saveSongs(artist, verified, verified, isCurrent);
+          {List<MusicTrack>? publicCandidates,
+          required bool Function() isCurrent}) =>
+      _saveSongs(artist, verified, publicCandidates ?? verified, isCurrent);
 
   Future<void> _saveSongs(String? artist, List<MusicTrack> songs,
       List<MusicTrack> publicCandidates, bool Function() isCurrent,
-      {DateTime? updatedAt, int rotation = 0}) async {
+      {String? interest,
+      DateTime? updatedAt,
+      int rotation = 0,
+      int? nextPage}) async {
     if (!isCurrent()) return;
     final partial = updatedAt == null;
-    final rows = _trackRows(songs, _maximumSongs, allowBound: artist == null);
+    final general = artist == null && interest == null;
+    final rows = _trackRows(songs, _maximumGridSongs, allowBound: general);
     if (updatedAt != null && rows.isNotEmpty) {
       rows.first['updatedAt'] = updatedAt.millisecondsSinceEpoch;
       if (rotation > 0) rows.first['rotation'] = rotation;
+      if (nextPage != null) {
+        // A response can span the cache boundary. Resume on that page,
+        // excluding the IDs we kept, so the remaining songs are not lost.
+        rows.first['nextPage'] =
+            songs.length > _maximumGridSongs && nextPage > 2
+                ? nextPage - 1
+                : nextPage;
+      }
     }
-    // The verified rows already belong to this captured profile and connection,
+    // The metadata already belongs to this captured profile and connection,
     // even if the view changes while the write is queued.
     await Future.wait([
-      _store.write(_key('songs', artist), rows, () => true, partial: partial),
-      if (artist == null)
+      _store.write(_songKey(artist, interest), rows, () => true,
+          partial: partial),
+      if (general)
         _writePublic('songs', null,
-            _trackRows(publicCandidates, _maximumSongs, portable: true),
+            _trackRows(publicCandidates, _maximumPreviewSongs, portable: true),
             isCurrent: () => true, partial: partial),
     ]);
   }
 
   List<MusicTrack>? readGenre(String genre) =>
       readOwnGenre(genre) ??
-      _readTracks(_publicRows('genre', genre), _maximumSongs);
+      _readTracks(_publicRows('genre', genre), _maximumPreviewSongs);
 
   List<MusicTrack>? readOwnGenre(String genre) {
     final key = _key('genre', genre);
@@ -217,7 +262,7 @@ class MusicDiscoverCache {
     if (_store.snapshotInvalidated(key) || rows?.isEmpty == true) {
       return const [];
     }
-    return _readTracks(rows, _maximumSongs);
+    return _readTracks(rows, _maximumPreviewSongs);
   }
 
   Future<void> clearGenre(String genre, {required bool Function() isCurrent}) {
@@ -229,10 +274,10 @@ class MusicDiscoverCache {
       {required bool Function() isCurrent}) async {
     if (!isCurrent()) return;
     await Future.wait([
-      _store.write(
-          _key('genre', genre), _trackRows(songs, _maximumSongs), () => true),
-      _writePublic(
-          'genre', genre, _trackRows(songs, _maximumSongs, portable: true),
+      _store.write(_key('genre', genre),
+          _trackRows(songs, _maximumPreviewSongs), () => true),
+      _writePublic('genre', genre,
+          _trackRows(songs, _maximumPreviewSongs, portable: true),
           isCurrent: () => true),
     ]);
   }
@@ -349,12 +394,19 @@ class MusicDiscoverCache {
 
   List<MusicTrack>? _readTracks(List<dynamic>? rows, int maximum,
           {bool allowBound = false}) =>
-      _nonEmpty([
-        for (final row in (rows ?? const []).take(maximum))
-          if (_decodeTrack(row, allowBound: allowBound) case final track?
-              when !availability.recentlyMissing(track.videoId))
-            track,
-      ]);
+      _nonEmpty(_tracks(rows, maximum, allowBound: allowBound).toList());
+
+  // A timestamp check needs only the first restorable track, not a second
+  // decode of all five pages on the foreground path.
+  Iterable<MusicTrack> _tracks(List<dynamic>? rows, int maximum,
+      {required bool allowBound}) sync* {
+    for (final row in (rows ?? const []).take(maximum)) {
+      if (_decodeTrack(row, allowBound: allowBound) case final track?
+          when !availability.recentlyMissing(track.videoId)) {
+        yield track;
+      }
+    }
+  }
 
   List<Map<String, Object?>> _trackRows(List<MusicTrack> songs, int maximum,
       {bool allowBound = false, bool portable = false}) {
@@ -362,6 +414,7 @@ class MusicDiscoverCache {
     return [
       for (final song in songs.take(maximum))
         if (song.playbackVideo == null &&
+            (!portable || !song.discoveryPreview) &&
             automaticMusicCandidate(song.toVideo()) &&
             _canCacheTrack(song.isListed, song.watchSource,
                 allowBound: allowBound) &&
@@ -369,6 +422,7 @@ class MusicDiscoverCache {
           if (_encodeSong(song, portable: portable) case final entry?)
             {
               'song': entry.toJson(),
+              if (song.discoveryPreview) 'preview': true,
               if (normalizeChannelId(song.uploaderChannelId) case final id?)
                 'authorId': id,
               if (channelHandleFromAuthorUrl(song.uploaderChannelUrl)
@@ -424,6 +478,7 @@ class MusicDiscoverCache {
       thumbnails: entry.coverThumbnails,
       videoThumbnails: video.videoThumbnails,
       isArtTrack: entry.isArtTrack,
+      discoveryPreview: row['preview'] == true,
       isListed: entry.isListed,
       watchSource: entry.watchSource,
     );

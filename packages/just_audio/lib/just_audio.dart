@@ -16,6 +16,23 @@ import 'package:synchronized/synchronized.dart';
 import 'package:uuid/uuid.dart';
 
 const _uuid = Uuid();
+final _androidFocusLock = Lock();
+
+/// Serializes Android playback focus requests and releases. The Android
+/// audio_session implementation retains its request even on denial. Clear
+/// that request before another decoder can mistake it for held focus.
+Future<bool> setPlaybackAudioSessionActive(AudioSession session, bool active,
+    {bool Function()? canRequest}) async {
+  if (!_isAndroid()) {
+    return canRequest?.call() != false && await session.setActive(active);
+  }
+  return _androidFocusLock.synchronized(() async {
+    if (canRequest?.call() == false) return false;
+    final granted = await session.setActive(active);
+    if (active && !granted) await session.setActive(false);
+    return granted;
+  });
+}
 
 class _VidereInitRequest extends InitRequest {
   _VidereInitRequest({
@@ -27,14 +44,38 @@ class _VidereInitRequest extends InitRequest {
     super.androidAudioOffloadPreferences,
     super.useLazyPreparation,
     this.androidMusicGain,
+    this.warmMusicDecoders = false,
+    this.androidMusicPlayerOptions,
   });
 
   final double? androidMusicGain;
+  final bool warmMusicDecoders;
+  final Map<String, Object>? androidMusicPlayerOptions;
 
   @override
   Map<dynamic, dynamic> toMap() => {
         ...super.toMap(),
         if (androidMusicGain != null) 'androidMusicGain': androidMusicGain,
+        if (warmMusicDecoders) 'warmMusicDecoders': true,
+        if (androidMusicPlayerOptions != null)
+          'androidMusicPlayerOptions': androidMusicPlayerOptions,
+      };
+}
+
+class _VidereLoadRequest extends LoadRequest {
+  _VidereLoadRequest({
+    required super.audioSourceMessage,
+    super.initialPosition,
+    super.initialIndex,
+    required this.loadRevision,
+  });
+
+  final int loadRevision;
+
+  @override
+  Map<dynamic, dynamic> toMap() => {
+        ...super.toMap(),
+        'videreLoadRevision': loadRevision,
       };
 }
 
@@ -147,6 +188,12 @@ class AudioPlayer {
   // Source requests invalidate optional effects in flight; ordinary playback
   // events and successful load completion must not look like a new source.
   int _sourceLoadRevision = 0;
+  final bool androidMusicStartup;
+
+  bool get _useAndroidMusicStartup =>
+      androidMusicStartup &&
+      !kIsWeb &&
+      defaultTargetPlatform == TargetPlatform.android;
   final AudioPipeline _audioPipeline;
 
   Future<Duration?>? _loadFuture;
@@ -276,6 +323,7 @@ class AudioPlayer {
     AudioPipeline? audioPipeline,
     AndroidAudioOffloadPreferences? androidAudioOffloadPreferences,
     this.androidMusicGainEnabled = false,
+    this.androidMusicStartup = false,
     @Deprecated('Use androidAudioOffloadPreferences instead')
     bool androidOffloadSchedulingEnabled = false,
     bool useProxyForRequestHeaders = true,
@@ -448,7 +496,7 @@ class AudioPlayer {
                 break;
               case AudioInterruptionType.pause:
               case AudioInterruptionType.unknown:
-                if (playing) {
+                if (playing || _pendingPreparedPlay != null) {
                   pause();
                   // Although pause is async and sets _playInterrupted = false,
                   // this is done in the sync portion.
@@ -524,6 +572,9 @@ class AudioPlayer {
 
   /// The first [AudioSource] in the playlist, if any.
   AudioSource? get audioSource => _playlist.children.firstOrNull;
+
+  /// Monotonic generation of the source mounted in this player.
+  int get sourceLoadRevision => _sourceLoadRevision;
 
   /// The latest [PlayerEvent].
   PlayerEvent get playerEvent => _playerEventSubject.nvalue!;
@@ -1254,6 +1305,7 @@ class AudioPlayer {
   }) async {
     _pluginLoadRequest?.interrupted = true;
     if (_disposed) return null;
+    final cancelPreparedPlay = _pendingPreparedPlay != null ? pause() : null;
     _sourceLoadRevision++;
     final loadRequest = _pluginLoadRequest = _PluginLoadRequest(
       audioSources: audioSources,
@@ -1262,6 +1314,8 @@ class AudioPlayer {
       initialPosition: initialPosition,
       shuffleOrder: shuffleOrder ?? DefaultShuffleOrder(),
     );
+    if (cancelPreparedPlay != null) await cancelPreparedPlay;
+    loadRequest.checkInterruption();
     await _playlist._init(audioSources, loadRequest.shuffleOrder);
     loadRequest.checkInterruption();
     Duration? duration;
@@ -1491,7 +1545,8 @@ class AudioPlayer {
       await _broadcastSequence();
       checkInterruption();
       _loadFuture = platform
-          .load(LoadRequest(
+          .load(_VidereLoadRequest(
+            loadRevision: _sourceLoadRevision,
             audioSourceMessage: source._toMessage(),
             initialPosition: initialSeekValues?.position,
             initialIndex: initialSeekValues?.index,
@@ -1564,20 +1619,12 @@ class AudioPlayer {
   Future<void> play() async {
     if (_disposed) return;
     if (playing) return;
-    _playInterrupted = false;
     // Broadcast to clients immediately, but revert to false if we fail to
     // activate the audio session. This allows setAudioSource to be aware of a
     // prior play request.
-    _playerEventSubject.add(PlayerEvent(
-      playing: true,
-      playbackEvent: playbackEvent.copyWith(
-        updatePosition: position,
-        updateTime: DateTime.now(),
-      ),
-    ));
+    _announcePlaying();
     final playCompleter = Completer<dynamic>();
-    final audioSession = await AudioSession.instance;
-    if (!_handleAudioSessionActivation || await audioSession.setActive(true)) {
+    if (await _activateAudioSession()) {
       if (!playing) return;
       // TODO: rewrite this to more cleanly handle simultaneous load/play
       // requests which each may result in platform play requests.
@@ -1603,12 +1650,113 @@ class AudioPlayer {
     await playCompleter.future;
   }
 
+  int _playIntent = 0;
+  int? _pendingPreparedPlay;
+
+  Future<bool> _activateAudioSession([bool Function()? canRequest]) async {
+    if (!_handleAudioSessionActivation) return canRequest?.call() != false;
+    final session = await AudioSession.instance;
+    return setPlaybackAudioSessionActive(session, true, canRequest: canRequest);
+  }
+
+  void _announcePlaying() {
+    _playIntent++;
+    _playInterrupted = false;
+    _playerEventSubject.add(PlayerEvent(
+      playing: true,
+      playbackEvent: playbackEvent.copyWith(
+        updatePosition: position,
+        updateTime: DateTime.now(),
+      ),
+    ));
+  }
+
+  /// For an already prepared source, return once native Play is dispatched.
+  /// Recheck admission after audio focus without carrying Play into another
+  /// load. Android Music dispatch errors reach [onError]. Errors from later
+  /// decoding still appear on [errorStream].
+  Future<bool> playReady({
+    required bool Function() canPlay,
+    required void Function(Object) onError,
+    bool preferAndroidMusicOffload = false,
+  }) async {
+    final platform = _platformValue;
+    final revision = _sourceLoadRevision;
+    if (_disposed ||
+        !_active ||
+        playing ||
+        platform == null ||
+        _playlist.children.isEmpty ||
+        !canPlay()) {
+      return false;
+    }
+    if (_pendingPreparedPlay != null) await pause();
+    final intent = ++_playIntent;
+    bool current() =>
+        !_disposed &&
+        _active &&
+        intent == _playIntent &&
+        revision == _sourceLoadRevision &&
+        identical(platform, _platformValue);
+    bool canDispatch() =>
+        current() &&
+        processingState != ProcessingState.idle &&
+        processingState != ProcessingState.completed &&
+        canPlay();
+    if (!canDispatch() ||
+        !await _activateAudioSession(canDispatch) ||
+        !canDispatch()) {
+      return false;
+    }
+    if (_useAndroidMusicStartup) {
+      // Dispatch against the exact load before notifying Dart state observers.
+      // The native command can apply offload and Play in one main-loop turn.
+      _pendingPreparedPlay = intent;
+      try {
+        final accepted =
+            await MethodChannel('com.ryanheise.just_audio.methods.$_id')
+                .invokeMethod<bool>('playReady', {
+          'videreLoadRevision': revision,
+          'preferMusicOffload': preferAndroidMusicOffload,
+        });
+        if (accepted != true || !current()) return false;
+        if (!canPlay()) {
+          await pause();
+          return false;
+        }
+        _announcePlaying();
+        return true;
+      } catch (error) {
+        if (current()) {
+          onError(error is PlatformException && int.tryParse(error.code) != null
+              ? _convertException(error)
+              : error);
+        }
+        return false;
+      } finally {
+        if (_pendingPreparedPlay == intent) _pendingPreparedPlay = null;
+      }
+    }
+    _announcePlaying();
+    final completion = Completer<void>();
+    unawaited(completion.future.catchError(onError));
+    _sendPlayRequest(platform, completion);
+    return true;
+  }
+
   /// Pauses the currently playing media. This method does nothing if
   /// ![playing].
   Future<void> pause() async {
     if (_disposed) return;
+    _playIntent++;
     _playInterrupted = false;
-    if (!playing) return;
+    if (!playing) {
+      if (_pendingPreparedPlay != null) {
+        _pendingPreparedPlay = null;
+        await (await _platform).pause(PauseRequest());
+      }
+      return;
+    }
     final stopwatch = Stopwatch();
     stopwatch.start();
     // Update local state immediately so that queries aren't surprised.
@@ -1652,6 +1800,8 @@ class AudioPlayer {
   /// decoders alive so that the app can quickly resume audio playback.
   Future<void> stop() async {
     if (_disposed) return;
+    _playIntent++;
+    _pendingPreparedPlay = null;
     final future =
         _setPlatformActive(false)?.catchError((dynamic e) async => null);
 
@@ -2129,6 +2279,8 @@ class AudioPlayer {
         return platform;
       }
 
+      Map<String, Object>? musicOptions;
+      AndroidAudioAttributes? initialMusicAttributes;
       final platform = await _lock.synchronized(() async {
         final oldPlatform = _platformValue;
         // Strangely, this throws "Cannot complete a future with itself" when
@@ -2146,6 +2298,28 @@ class AudioPlayer {
           if (oldPlatform != null && oldPlatform is! _IdleAudioPlayer) {
             await _disposePlatform(oldPlatform);
           }
+        }
+        if (active && !_disposed && _useAndroidMusicStartup) {
+          if (_androidApplyAudioAttributes) {
+            final session = await AudioSession.instance;
+            _androidAudioAttributes ??=
+                session.configuration?.androidAudioAttributes;
+          }
+          checkInterruption();
+          final attributes = initialMusicAttributes = _androidAudioAttributes;
+          musicOptions = {
+            'volume': volume,
+            'speed': speed,
+            'pitch': pitch,
+            'skipSilence': skipSilenceEnabled,
+            'loopMode': loopMode.index,
+            'shuffleModeEnabled': shuffleModeEnabled,
+            if (attributes != null) ...{
+              'contentType': attributes.contentType.index,
+              'flags': attributes.flags.value,
+              'usage': attributes.usage.value,
+            },
+          };
         }
         // During initialisation, we must only use this platform reference in case
         // _platform is updated again during initialisation.
@@ -2168,6 +2342,8 @@ class AudioPlayer {
                 androidAudioOffloadPreferences:
                     _androidAudioOffloadPreferences?._toMessage(),
                 useLazyPreparation: _playlist.useLazyPreparation,
+                warmMusicDecoders: initializeOnly || _useAndroidMusicStartup,
+                androidMusicPlayerOptions: musicOptions,
                 androidMusicGain: androidMusicGainEnabled &&
                         !kIsWeb &&
                         defaultTargetPlatform == TargetPlatform.android
@@ -2202,13 +2378,15 @@ class AudioPlayer {
         // To avoid a glitch in ExoPlayer, ensure that any requested audio
         // attributes are set before loading the audio source.
         if (_isAndroid() || _isUnitTest()) {
-          if (_androidApplyAudioAttributes) {
+          if (musicOptions == null && _androidApplyAudioAttributes) {
             final audioSession = await AudioSession.instance;
             if (checkInterruption()) return inactiveResult(platform);
             _androidAudioAttributes ??=
                 audioSession.configuration?.androidAudioAttributes;
           }
-          if (_androidAudioAttributes != null) {
+          if (_androidAudioAttributes != null &&
+              (musicOptions == null ||
+                  _androidAudioAttributes != initialMusicAttributes)) {
             await _internalSetAndroidAudioAttributes(
                 platform, _androidAudioAttributes!);
             if (checkInterruption()) return inactiveResult(platform);
@@ -2221,31 +2399,58 @@ class AudioPlayer {
                   enabled: automaticallyWaitsToMinimizeStalling));
           if (checkInterruption()) return inactiveResult(platform);
         }
-        await platform.setVolume(SetVolumeRequest(volume: volume));
-        if (checkInterruption()) return inactiveResult(platform);
-        await platform.setSpeed(SetSpeedRequest(speed: speed));
-        if (checkInterruption()) return inactiveResult(platform);
-        try {
-          await platform.setPitch(SetPitchRequest(pitch: pitch));
-        } catch (e) {
-          // setPitch not supported on this platform.
+        final bundledMusicOptions = musicOptions;
+        if (bundledMusicOptions == null ||
+            bundledMusicOptions['volume'] != volume) {
+          await platform.setVolume(SetVolumeRequest(volume: volume));
+          if (checkInterruption()) return inactiveResult(platform);
         }
-        if (checkInterruption()) return inactiveResult(platform);
-        try {
-          await platform.setSkipSilence(
-              SetSkipSilenceRequest(enabled: skipSilenceEnabled));
-        } catch (e) {
-          // setSkipSilence not supported on this platform.
+        // Initializing an empty Android player creates a fresh ExoPlayer.
+        // Volume above ensures it is constructed even without attributes.
+        // Avoid five channel round trips for settings it already has.
+        if (bundledMusicOptions == null
+            ? !initializeOnly || speed != 1.0
+            : bundledMusicOptions['speed'] != speed) {
+          await platform.setSpeed(SetSpeedRequest(speed: speed));
+          if (checkInterruption()) return inactiveResult(platform);
         }
-        if (checkInterruption()) return inactiveResult(platform);
-        await platform.setLoopMode(SetLoopModeRequest(
-            loopMode: LoopModeMessage.values[loopMode.index]));
-        if (checkInterruption()) return inactiveResult(platform);
-        await platform.setShuffleMode(SetShuffleModeRequest(
-            shuffleMode: shuffleModeEnabled
-                ? ShuffleModeMessage.all
-                : ShuffleModeMessage.none));
-        if (checkInterruption()) return inactiveResult(platform);
+        if (bundledMusicOptions == null
+            ? !initializeOnly || pitch != 1.0
+            : bundledMusicOptions['pitch'] != pitch) {
+          try {
+            await platform.setPitch(SetPitchRequest(pitch: pitch));
+          } catch (e) {
+            // setPitch not supported on this platform.
+          }
+          if (checkInterruption()) return inactiveResult(platform);
+        }
+        if (bundledMusicOptions == null
+            ? !initializeOnly || skipSilenceEnabled
+            : bundledMusicOptions['skipSilence'] != skipSilenceEnabled) {
+          try {
+            await platform.setSkipSilence(
+                SetSkipSilenceRequest(enabled: skipSilenceEnabled));
+          } catch (e) {
+            // setSkipSilence not supported on this platform.
+          }
+          if (checkInterruption()) return inactiveResult(platform);
+        }
+        if (bundledMusicOptions == null
+            ? !initializeOnly || loopMode != LoopMode.off
+            : bundledMusicOptions['loopMode'] != loopMode.index) {
+          await platform.setLoopMode(SetLoopModeRequest(
+              loopMode: LoopModeMessage.values[loopMode.index]));
+          if (checkInterruption()) return inactiveResult(platform);
+        }
+        if (bundledMusicOptions == null
+            ? !initializeOnly || shuffleModeEnabled
+            : bundledMusicOptions['shuffleModeEnabled'] != shuffleModeEnabled) {
+          await platform.setShuffleMode(SetShuffleModeRequest(
+              shuffleMode: shuffleModeEnabled
+                  ? ShuffleModeMessage.all
+                  : ShuffleModeMessage.none));
+          if (checkInterruption()) return inactiveResult(platform);
+        }
         if (kIsWeb) {
           if (_webCrossOrigin != null) {
             await platform.setWebCrossOrigin(SetWebCrossOriginRequest(

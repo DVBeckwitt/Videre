@@ -257,6 +257,8 @@ void main() {
   late List<int> seeks;
   late List<double> speeds;
   late List<double> pitches;
+  late int createCalls;
+  late int disposeCalls;
   late int playCalls;
   late bool rejectPlay;
   late bool nativePlaying;
@@ -321,6 +323,8 @@ void main() {
     seeks = [];
     speeds = [];
     pitches = [];
+    createCalls = 0;
+    disposeCalls = 0;
     playCalls = 0;
     rejectPlay = false;
     nativePlaying = false;
@@ -333,7 +337,10 @@ void main() {
     messenger.setMockMethodCallHandler(channel, (call) async {
       switch (call.method) {
         case 'create':
+          createCalls++;
           return {'textureId': 1};
+        case 'dispose':
+          disposeCalls++;
         case 'position':
           return nativePosition;
         case 'seekTo':
@@ -2554,6 +2561,7 @@ void main() {
         '/companion/api/manifest/dash/id/dash-video',
       ]);
       expect(sources, hasLength(1));
+      expect(createCalls, 1);
       expect(sources.single['uri'], signed);
       expect(sources.single['inlineDashManifest'], _staticDashManifest);
       expect(sources.single['fastDashStartupFallback'], isNull);
@@ -2662,6 +2670,12 @@ void main() {
                 formatStreams: [],
                 dashUrl: 'https://instance.example/old.mpd'));
         final request = await started.future;
+        await _flush();
+        expect(createCalls, 1);
+        expect(video.videoController!.videoPlayerController, isNull);
+        expect(video.videoController!.betterPlayerDataSource, isNull);
+        expect(sources, isEmpty);
+        expect(playCalls, 0);
         if (cancel == 'stop') {
           await video.stopForProxyChange();
         } else {
@@ -2673,6 +2687,7 @@ void main() {
         await _flush();
         if (cancel == 'stop') {
           expect(sources, isEmpty);
+          expect(disposeCalls, 1);
           expect(video.videoController, isNull);
         } else {
           expect(sources.map((source) => source['uri']),

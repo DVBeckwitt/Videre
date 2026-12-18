@@ -75,6 +75,14 @@ class _CommentAvatarCache extends Fake implements BaseCacheManager {
 class _CommentsPlayer extends TestPlayerCubit {
   _CommentsPlayer(super.initialState, super.settings);
 
+  void opening(Video video) {
+    emit(state.copyWith(
+        currentlyPlaying: video,
+        isHidden: false,
+        isMini: false,
+        mediaEvent: const MediaEvent(state: MediaState.loading)));
+  }
+
   void showVideo(Video video, Duration position) {
     emit(state.copyWith(
       currentlyPlaying: video,
@@ -109,12 +117,15 @@ Future<_CommentsPlayer> _pumpComments(
   Widget child, {
   bool scrollable = true,
   Video? playingVideo,
+  bool opening = false,
 }) async {
   final app = TestAppCubit(AppState(0, null, HomeLayout()));
   app.intentDataStreamSubscription = const Stream<void>.empty().listen((_) {});
   final settings = TestSettingsCubit(SettingsState.init(), app);
   final player = _CommentsPlayer(PlayerState.init(null), settings);
-  if (playingVideo != null) {
+  if (playingVideo != null && opening) {
+    await tester.runAsync(() async => player.opening(playingVideo));
+  } else if (playingVideo != null) {
     await tester.runAsync(
       () async => player.showVideo(playingVideo, const Duration(seconds: 6)),
     );
@@ -310,6 +321,47 @@ void main() {
   }
 
   final openComments = find.byKey(const ValueKey('watch-open-comments'));
+  testWidgets('Watch waits for playback before requesting optional comments',
+      (tester) async {
+    final player = await _pumpComments(
+      tester,
+      const FlowWatchBody(video: _video, inPlayer: true, showRelated: false),
+      playingVideo: _video,
+      opening: true,
+    );
+    expect(fakeService.requests, isEmpty);
+    expect(openComments, findsNothing);
+    await tester.runAsync(
+        () async => player.advancePlayback(const Duration(milliseconds: 300)));
+    await tester.pump();
+    await tester.pump();
+    expect(openComments, findsOneWidget);
+    expect(fakeService.requests, hasLength(1));
+    fakeService.responses.single
+        .complete(VideoComments(0, _video.videoId, null, []));
+    await tester.runAsync(() async => player.opening(_video));
+    await tester.pump();
+    expect(openComments, findsOneWidget);
+    expect(fakeService.requests, hasLength(1));
+  });
+
+  testWidgets('Watch comments remain available if startup stalls',
+      (tester) async {
+    await _pumpComments(
+      tester,
+      const FlowWatchBody(video: _video, inPlayer: true, showRelated: false),
+      playingVideo: _video,
+      opening: true,
+    );
+    expect(fakeService.requests, isEmpty);
+    await tester.pump(const Duration(seconds: 8));
+    expect(openComments, findsOneWidget);
+    expect(fakeService.requests, hasLength(1));
+    fakeService.responses.single
+        .complete(VideoComments(0, _video.videoId, null, []));
+    await tester.pump();
+  });
+
   final commentsPanel = find.byType(CommentsContainer);
   final commentsList = find
       .descendant(

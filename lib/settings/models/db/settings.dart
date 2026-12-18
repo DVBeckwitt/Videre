@@ -18,6 +18,8 @@ const playRecommendedNextSettingName = 'play-recommended-next';
 // Retained so backups from versions with a direct playback setting import.
 const useProxySettingName = 'use-proxy';
 const networkSocksProxySettingName = 'network-socks-proxy';
+const appUpdateChecksSettingName = 'app-update-checks';
+const appUpdateStatusSettingName = 'app-update-status';
 const useReturnYoutubeDislikeSettingName = 'use-return-youtube-dislike';
 const returnYoutubeDislikeUrlSettingName = 'custom-return-youtube-dislike-url';
 const blackBackgroundSettingName = 'black-background';
@@ -86,6 +88,10 @@ const musicSimilarRadioSettingName = 'music-similar-radio-enabled';
 const preloadMusicWhileBrowsingSettingName = 'preload-music-while-browsing';
 const preloadMusicOpeningsWhileBrowsingSettingName =
     'preload-music-openings-while-browsing';
+const preloadMusicCompanionOpeningsWhileBrowsingSettingName =
+    'preload-music-companion-openings-while-browsing';
+const preloadPausedMusicSettingName = 'preload-paused-music';
+const preloadPausedVideoSettingName = 'preload-paused-video';
 const musicQueuePrefetchCounts = [0, 1, 3, 5];
 const defaultMusicQueuePrefetchCount = 3;
 

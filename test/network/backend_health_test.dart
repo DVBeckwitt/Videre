@@ -16,6 +16,7 @@ import 'package:clipious/settings/models/errors/invidious_service_error.dart';
 import 'package:clipious/settings/models/instance_activity_preferences.dart';
 import 'package:clipious/utils/request_cookies.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
+import 'package:clipious/videos/models/video.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -292,8 +293,10 @@ void main() {
     await db.setMusicHistoryRecordingPaused(true);
     expect((await load(failSlowRoute: true)).routes, ['a', 'b', 'c']);
     await db.setMusicHistoryRecordingPaused(false);
-    expect((await load()).routes, ['a', 'b']);
-    expect((await load(failSlowRoute: true)).routes, ['a', 'b', 'c']);
+    for (var i = 0; i < 3; i++) {
+      expect((await load()).routes, ['a', 'b']);
+      expect((await load(failSlowRoute: true)).routes, ['a', 'b', 'c']);
+    }
 
     final ranked = await load();
     final originalOrder = await load(watch: true);
@@ -322,13 +325,15 @@ void main() {
     await db.upsertServer(preferred);
     final saved = await db.getCurrentlySelectedServer();
     BackendPlayback start({bool measure = true}) => BackendPlayback(saved,
-        health: health, reliabilityOwner: db, musicMetadataFallback: measure);
+        health: health,
+        reliabilityOwner: db,
+        metadataActivity: measure ? InstanceActivity.music : null);
     void record(String label, int ms, {bool measure = true}) {
       final first = start(measure: measure);
       final attempt = first.next()!;
       final backend = attempt.label == label ? attempt : attempt.next()!;
       expect(backend.label, label);
-      backend.recordSuccess(musicMetadataLatency: Duration(milliseconds: ms));
+      backend.recordSuccess(metadataLatency: Duration(milliseconds: ms));
     }
 
     for (var i = 0; i < 3; i++) {
@@ -341,8 +346,7 @@ void main() {
       record('C', sample);
       expect(start().next()!.label, 'B');
     }
-    older.recordSuccess(
-        musicMetadataLatency: const Duration(milliseconds: 300));
+    older.recordSuccess(metadataLatency: const Duration(milliseconds: 300));
     expect(start().next()!.label, 'B');
   });
 
@@ -609,6 +613,125 @@ void main() {
     expect(loaded.backendPlayback?.label, 'B');
   });
 
+  for (final (scenario, listed, useBackup, receivingBody) in [
+    ('public with a backup', true, true, false),
+    ('unverified visibility', false, true, false),
+    ('only primary saved', true, false, false),
+    ('successful headers received', true, true, true),
+  ]) {
+    test('Watch adaptive metadata with $scenario', () async {
+      final db = globals.db = await SembastSqfDb.createInMemory();
+      addTearDown(db.close);
+      const videoId = 'ABCDEFGHIJK';
+      const primary = Server(id: 'primary', url: 'https://watch.example');
+      const backup = Server(id: 'backup', url: 'https://watch-backup.example');
+      await db.upsertServer(primary);
+      if (useBackup) await db.upsertServer(backup);
+      await InstanceActivityPreferences.save(
+          db,
+          InstanceActivity.video,
+          InstanceActivityPreference(
+              primaryChoice: InstanceActivityPreferences.choiceId(primary),
+              backups: [
+                if (useBackup) InstanceActivityPreferences.choiceId(backup)
+              ]));
+      final route = await ActivityInstanceRoute.resolve(
+          db, InstanceActivity.video,
+          publicContent: listed, captureUnboundWatchRoute: true);
+      final started = Completer<http.Request>();
+      final releaseHeaders = Completer<void>();
+      final bodyStarted = Completer<void>();
+      final body = receivingBody
+          ? StreamController<List<int>>(onListen: bodyStarted.complete)
+          : null;
+      final hosts = <String>[];
+      final hitDeadline = listed && useBackup && !receivingBody;
+      var aborted = false;
+      final client = MockClient.streaming((incoming, _) async {
+        final request = incoming as http.Request;
+        hosts.add(request.url.host);
+        final response = recording(request);
+        if (request.url.host == 'watch-backup.example') {
+          expect(aborted, isTrue);
+        } else {
+          started.complete(request);
+          HttpRequestCancellation.current?.onCancel(() {
+            aborted = true;
+            if (!releaseHeaders.isCompleted) releaseHeaders.complete();
+          });
+          if (!receivingBody) await releaseHeaders.future;
+        }
+        return http.StreamedResponse(
+            body?.stream ?? Stream.value(response.bodyBytes), 200,
+            request: request, headers: response.headers);
+      });
+      addTearDown(client.close);
+      final api = Service(httpClient: client, now: () => now);
+      for (var i = 0; i < 3; i++) {
+        BackendPlayback(route.primary,
+                reliabilityOwner: db,
+                health: api.backendHealth,
+                metadataActivity: InstanceActivity.video)
+            .recordSuccess(metadataLatency: const Duration(milliseconds: 350));
+      }
+      BackendPlayback? foreground;
+      const softDeadline = Duration(milliseconds: 1100);
+      const bodyGrace = Duration(milliseconds: 400);
+      final timers = <Duration, void Function()>{};
+      final graceScheduled = Completer<void>();
+      final load = runZoned(
+          () => api.getActivityVideo(videoId, route,
+              onBackendRequest: (request) => foreground = request,
+              loadObserver: VideoLoadObserver(
+                  isCurrent: _current,
+                  onRetry: _noRetry,
+                  onWatchDetails: (_) {})), zoneSpecification:
+              ZoneSpecification(
+                  createTimer: (self, parent, zone, duration, callback) {
+        if (duration != softDeadline && duration != bodyGrace) {
+          return parent.createTimer(zone, duration, callback);
+        }
+        final timer =
+            parent.createTimer(zone, const Duration(minutes: 1), callback);
+        timers[duration] = () {
+          timer.cancel();
+          zone.run(callback);
+        };
+        if (duration == bodyGrace) graceScheduled.complete();
+        return timer;
+      }));
+      final timeout = hitDeadline
+          ? expectLater(load, throwsA(isA<TimeoutException>()))
+          : Future<void>.value();
+      final request = await started.future;
+      expect(timers.containsKey(softDeadline), listed && useBackup);
+      if (receivingBody) await bodyStarted.future;
+      timers[softDeadline]?.call();
+      if (hitDeadline) {
+        await timeout;
+        expect(aborted, isTrue);
+        final alternate = await api.fetchPlaybackInstanceFallback(
+            Video(
+                videoId: videoId,
+                isListed: true,
+                playbackConnection: foreground),
+            isCurrent: _current);
+        expect(alternate?.playbackConnection?.isInstanceFallback, isTrue);
+      } else {
+        if (receivingBody) {
+          await graceScheduled.future;
+          body!.add(recording(request).bodyBytes);
+          await body.close();
+        } else {
+          releaseHeaders.complete();
+        }
+        expect((await load).playbackConnection?.isInstanceFallback, isFalse);
+        expect(aborted, isFalse);
+      }
+      expect(hosts, ['watch.example', if (hitDeadline) 'watch-backup.example']);
+    });
+  }
+
   test('deadline needs recent evidence and is isolated by proxy revision',
       () async {
     final db = await SembastSqfDb.createInMemory();
@@ -617,25 +740,73 @@ void main() {
     await db.upsertServer(server);
     final saved = await db.getCurrentlySelectedServer();
     BackendPlayback start() => BackendPlayback(saved,
-        health: health, reliabilityOwner: db, musicMetadataFallback: true);
-    expect(start().musicMetadataSoftDeadline, isNull);
-    start().recordMusicMetadataOutage();
-    expect(start().musicMetadataSoftDeadline, isNull);
-    start().recordMusicMetadataOutage();
-    expect(start().musicMetadataSoftDeadline, const Duration(seconds: 6));
+        health: health,
+        reliabilityOwner: db,
+        metadataActivity: InstanceActivity.music);
+    expect(start().metadataSoftDeadline, isNull);
+    start().recordMetadataOutage();
+    expect(start().metadataSoftDeadline, isNull);
+    start().recordMetadataOutage();
+    expect(start().metadataSoftDeadline, const Duration(milliseconds: 1500));
     now = now.add(const Duration(seconds: 90));
-    expect(start().musicMetadataSoftDeadline, isNull);
+    expect(start().metadataSoftDeadline, isNull);
     for (final ms in [540, 880, 1060]) {
-      start().recordSuccess(musicMetadataLatency: Duration(milliseconds: ms));
+      start().recordSuccess(metadataLatency: Duration(milliseconds: ms));
     }
-    expect(
-        start().musicMetadataSoftDeadline, const Duration(milliseconds: 3680));
+    expect(start().metadataSoftDeadline, const Duration(milliseconds: 2370));
     final old = start();
     final savedProxy = jsonEncode(NetworkProxy.instance.config.toJson());
     await NetworkProxy.instance
         .initialize(saved: savedProxy, configureNative: false);
-    expect(old.musicMetadataSoftDeadline, isNull);
-    expect(start().musicMetadataSoftDeadline, isNull);
+    expect(old.metadataSoftDeadline, isNull);
+    expect(start().metadataSoftDeadline, isNull);
+  });
+
+  test('Watch and Music train independently and pause retires Music timings',
+      () async {
+    final db = await SembastSqfDb.createInMemory();
+    addTearDown(db.close);
+    await db.upsertServer(preferred);
+    final saved = await db.getCurrentlySelectedServer();
+    BackendPlayback start(InstanceActivity activity, {Server? server}) =>
+        BackendPlayback(server ?? saved,
+            health: health, reliabilityOwner: db, metadataActivity: activity);
+
+    for (var i = 0; i < 3; i++) {
+      start(InstanceActivity.music)
+          .recordSuccess(metadataLatency: const Duration(milliseconds: 300));
+    }
+    expect(start(InstanceActivity.music).metadataSoftDeadline,
+        const Duration(milliseconds: 850));
+    expect(start(InstanceActivity.video).metadataSoftDeadline, isNull);
+    for (var i = 0; i < 3; i++) {
+      start(InstanceActivity.video)
+          .recordSuccess(metadataLatency: const Duration(milliseconds: 500));
+    }
+    final watch = start(InstanceActivity.video);
+    expect(watch.metadataSoftDeadline, const Duration(milliseconds: 1350));
+    expect(watch.next()!.metadataSoftDeadline, isNull);
+    expect(
+        start(InstanceActivity.video,
+                server: saved.copyWith(customHeaders: {'X-Test': 'changed'}))
+            .metadataSoftDeadline,
+        isNull);
+
+    final pendingMusic = start(InstanceActivity.music);
+    await db.setMusicHistoryRecordingPaused(true);
+    expect(pendingMusic.metadataSoftDeadline, isNull);
+    await db.setMusicHistoryRecordingPaused(false);
+    pendingMusic.recordSuccess(
+        metadataLatency: const Duration(milliseconds: 300));
+    expect(start(InstanceActivity.music).metadataSoftDeadline, isNull);
+    expect(start(InstanceActivity.video).metadataSoftDeadline,
+        const Duration(milliseconds: 1350));
+
+    for (var i = 0; i < 3; i++) {
+      start(InstanceActivity.video)
+          .recordSuccess(metadataLatency: const Duration(milliseconds: 2400));
+    }
+    expect(start(InstanceActivity.video).metadataSoftDeadline, isNull);
   });
 
   test(

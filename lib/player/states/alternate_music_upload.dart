@@ -26,6 +26,143 @@ PlaybackFailureReason? musicUploadFailureReasonFor(
     };
 
 extension _MusicUploadRecovery on PlayerCubit {
+  // A saved row identifies the requested song. A stream chosen for one play
+  // must never become the identity used by the next tap or queue occurrence.
+  bool _dynamicMusicRow(Video song) {
+    final music = song.musicMetadata;
+    if (music == null ||
+        music.versionOrigin?.manual == true ||
+        song.hasRestrictedWatchVisibility ||
+        song.watchSource != null ||
+        song.liveNow == true ||
+        song.isUpcoming == true ||
+        skipAlternateMusicUpload ||
+        !PlayerCubit.supportsPlaybackBackup(song) ||
+        !musicVideoAllowed(song) ||
+        _playlistKeepsPlaybackOnOrigin(playbackQueueId(song))) {
+      return false;
+    }
+    // The first entry is prepared before the incoming playlist is installed.
+    return song.queueEntryId?.startsWith('playlist:') == true ||
+        _playlistEntries.containsKey(playbackQueueId(song)) ||
+        MusicLibraryService.forProfile(db, _profileDatabase.profileId)
+            .isLiked(song.videoId);
+  }
+
+  Future<MusicAlternateUploadResult?>? _findSavedSong(
+      Video song, BackendPlayback route, bool Function() active,
+      {bool unavailable = false}) {
+    if (!_dynamicMusicRow(song) ||
+        route.isInstanceFallback ||
+        route.manualSelection ||
+        route.activityRoute?.isPlaybackChoice == true ||
+        !route.isAdmitted(db) ||
+        !active()) {
+      return null;
+    }
+    final history = MusicAvailabilityHistory.forConnection(db, route.server);
+    final preference =
+        MusicRecommendationPlayability.forProfile(db, db.profileId)
+            .preferenceFor(song, route);
+    if (!unavailable &&
+        preference != MusicPlayabilityPreference.rejected &&
+        !history.recentlyMissing(song.videoId) &&
+        (song.musicMetadata!.isArtTrack ||
+            song.isStockArtTrack ||
+            history.recentlyPlayed(song.videoId) ||
+            preference == MusicPlayabilityPreference.played ||
+            preference == MusicPlayabilityPreference.verifiedOpening)) {
+      return null;
+    }
+    final owner = _profileDatabase;
+    bool current() =>
+        active() &&
+        !_switchingProfile &&
+        !isClosed &&
+        identical(owner, _profileDatabase) &&
+        owner.profileId == db.profileId &&
+        route.isAdmitted(db) &&
+        !skipAlternateMusicUpload;
+    Future<MusicAlternateUploadResult?> lookup() async {
+      try {
+        final result = await musicCatalogService.prepareSavedSong(
+            song.copyWith(playbackConnection: route, backendPlayback: null),
+            expectedServer: route.server,
+            isCurrent: current);
+        return current() ? result : null;
+      } catch (error) {
+        // An optional lookup cannot make a working original unplayable.
+        log.fine('Saved song lookup unavailable (${error.runtimeType})');
+        return null;
+      }
+    }
+
+    return lookup();
+  }
+
+  Future<Video?> _useSavedSongMatch(
+      Video song,
+      Video? original,
+      Future<MusicAlternateUploadResult?> lookup,
+      bool Function() current) async {
+    final initial = original?.playbackConnection ?? original?.backendPlayback;
+    if (original != null &&
+        (initial == null ||
+            initial.isInstanceFallback ||
+            !initial.isAdmitted(db) ||
+            original.hasRestrictedWatchVisibility ||
+            original.watchSource != null ||
+            original.isStockArtTrack ||
+            original.musicMetadata?.isArtTrack == true)) {
+      return original;
+    }
+    // Give search and verification the duration of the ordinary metadata
+    // request. Only a missing recording needs to wait for the full lookup.
+    final result = original == null
+        ? await lookup
+        : await lookup.timeout(const Duration(milliseconds: 600),
+            onTimeout: () => null);
+    final upload = result?.automatic;
+    final route = upload?.playbackConnection ?? upload?.backendPlayback;
+    // An import may have no duration or a stale duration. Recheck against
+    // what the selected instance just supplied before using the other upload.
+    final seconds = original?.lengthSeconds;
+    if (!current() ||
+        result == null ||
+        result.status != MusicAlternateUploadStatus.ready ||
+        !result.sameRecording ||
+        upload == null ||
+        !isKnownPublicRecording(upload) ||
+        !musicVideoAllowed(upload) ||
+        route == null ||
+        !route.isAdmitted(db) ||
+        (initial != null && !initial.matchesConnection(route.server)) ||
+        (seconds != null &&
+            seconds > 0 &&
+            ((upload.lengthSeconds ?? 0) - seconds).abs() > 5)) {
+      return original;
+    }
+
+    // A matching detail can still fail in Media3. Keep the already resolved
+    // original ahead of the rest of this one bounded page for decoder retry.
+    final rest = result.remainingCandidates;
+    final fallback = original == null
+        ? rest
+        : MusicAlternateUploadCursor((active) async {
+            if (!active() ||
+                !initial!.isAdmitted(db) ||
+                !musicVideoAllowed(original)) {
+              return const MusicAlternateUploadResult(
+                  MusicAlternateUploadStatus.cancelled);
+            }
+            return MusicAlternateUploadResult(MusicAlternateUploadStatus.ready,
+                automatic: original, remainingCandidates: rest);
+          });
+    return MusicAlternateUpload(upload,
+            confident: true, remainingCandidates: fallback)
+        .playbackFor(original ?? song);
+  }
+
   bool _sameReleaseRecording(Video original, Video choice) =>
       MusicLearningRecording.of(original)
           .matches(MusicLearningRecording.of(choice));
@@ -308,6 +445,7 @@ extension _MusicUploadRecovery on PlayerCubit {
     required bool Function() active,
     bool stagedChoice = false,
     Server? expectedServer,
+    MusicAlternateUploadCursor? recoveryPage,
   }) async {
     final prior = original.playbackSourceId;
     final matched = prior is MusicAlternateUpload ? prior : null;
@@ -361,11 +499,13 @@ extension _MusicUploadRecovery on PlayerCubit {
       final restored = await _recoverOriginalMusicVersion(
           original, error, expectedServer ?? route?.preferredServer, current);
       if (restored != null || !current()) return restored;
-      result = await musicCatalogService.prepareAlternateUpload(requested,
-          expectedServer: temporary
-              ? failedRoute!.server
-              : expectedServer ?? route?.preferredServer,
-          isCurrent: current);
+      result = recoveryPage != null
+          ? await recoveryPage.next(current)
+          : await musicCatalogService.prepareAlternateUpload(requested,
+              expectedServer: temporary
+                  ? failedRoute!.server
+                  : expectedServer ?? route?.preferredServer,
+              isCurrent: current);
     }
     if (!inScope()) return null;
     if (skipAlternateMusicUpload) throw error;
@@ -489,6 +629,7 @@ extension _MusicUploadRecovery on PlayerCubit {
       required bool Function() active,
       bool retainOnFailure = false,
       bool stagedChoice = false,
+      bool fromWatchDetails = false,
       bool queueTraversal = false,
       bool Function()? canFindAlternate,
       BackendPlayback? backendRequest,
@@ -501,6 +642,7 @@ extension _MusicUploadRecovery on PlayerCubit {
         active: active,
         retainOnFailure: retainOnFailure,
         stagedChoice: stagedChoice,
+        fromWatchDetails: fromWatchDetails,
         queueTraversal: queueTraversal,
         canFindAlternate: canFindAlternate,
         backendRequest: backendRequest,
@@ -518,6 +660,7 @@ extension _MusicUploadRecovery on PlayerCubit {
       required bool Function() active,
       bool retainOnFailure = false,
       bool stagedChoice = false,
+      bool fromWatchDetails = false,
       bool queueTraversal = false,
       bool Function()? canFindAlternate,
       BackendPlayback? backendRequest,
@@ -598,8 +741,18 @@ extension _MusicUploadRecovery on PlayerCubit {
       }
     }
     BackendPlayback? attempt;
+    Future<MusicAlternateUploadResult?>? preferred;
+    var selecting = true;
+    bool selectingSong() =>
+        selecting && active() && (canFindAlternate?.call() ?? true);
+    final dynamicSong = audio &&
+        !retainOnFailure &&
+        backendRequest == null &&
+        video.musicMetadata != null &&
+        tap?.retry != true;
     try {
-      final resolved = await _resolveOriginalPlaybackVideo(video,
+      var resolved = await _resolveOriginalPlaybackVideo(video,
+          fromWatchDetails: fromWatchDetails,
           audio: audio,
           active: active,
           retainOnFailure: retainOnFailure,
@@ -608,12 +761,31 @@ extension _MusicUploadRecovery on PlayerCubit {
           onPrepared: onPrepared,
           onRetry: onRetry, onBackendRequest: (request) {
         attempt = request;
+        // This callback follows the local file, cached opening and prepared
+        // handoff checks. Never search the catalogue for those fast paths.
+        if (dynamicSong && video.canRoutePublicly) {
+          preferred ??= _findSavedSong(video, request, selectingSong);
+        }
         if (tap?.current == true && active()) {
           tap!.trackNadekoAttempt(
               video, request.server, RecordingFailureStage.metadata);
         }
         onBackendRequest?.call(request);
       });
+      if (dynamicSong &&
+          resolved != null &&
+          attempt != null &&
+          resolved.canRoutePublicly &&
+          !video.canRoutePublicly) {
+        // A thin import may have no visibility or artist information until
+        // its selected instance supplies the original recording details.
+        preferred = _findSavedSong(resolved, attempt!, selectingSong);
+      }
+      if (preferred != null && resolved != null && selectingSong()) {
+        resolved = await _useSavedSongMatch(
+            video, resolved, preferred!, selectingSong);
+        if (!active()) return null;
+      }
       if (resolved != null && tap?.current == true && active()) {
         final route = resolved.playbackConnection ?? resolved.backendPlayback;
         tap!.trackNadekoAttempt(
@@ -665,11 +837,31 @@ extension _MusicUploadRecovery on PlayerCubit {
                   !playbackInterrupted &&
                   !skipAlternateMusicUpload));
       if (!maySearch()) rethrow;
+      MusicAlternateUploadCursor? recoveryPage;
+      if (dynamicSong && attempt != null && isUnavailableMusicVideo(error)) {
+        preferred ??=
+            _findSavedSong(video, attempt!, selectingSong, unavailable: true);
+        if (preferred != null) {
+          final match = await preferred;
+          if (!maySearch() || !attempt!.isAdmitted(db)) return null;
+          if (match != null &&
+              match.status != MusicAlternateUploadStatus.ready &&
+              match.status != MusicAlternateUploadStatus.exhausted) {
+            throw match;
+          }
+          recoveryPage = match?.remainingCandidates;
+          final alternate =
+              await _useSavedSongMatch(video, null, preferred!, selectingSong);
+          if (!maySearch()) return null;
+          if (alternate != null) return alternate;
+        }
+      }
       final Video? alternate;
       try {
         alternate = await _alternateAfterFailure(video, error,
             active: maySearch,
             stagedChoice: stagedChoice,
+            recoveryPage: recoveryPage,
             expectedServer: attempt?.preferredServer);
       } on MusicAlternateUploadResult catch (result) {
         final route = attempt;
@@ -686,6 +878,8 @@ extension _MusicUploadRecovery on PlayerCubit {
       }
       if (alternate == null && active()) rethrow;
       return alternate;
+    } finally {
+      selecting = false;
     }
   }
 }

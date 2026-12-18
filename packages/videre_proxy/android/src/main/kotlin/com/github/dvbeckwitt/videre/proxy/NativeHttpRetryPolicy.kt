@@ -15,12 +15,9 @@ object NativeHttpRetryPolicy {
     fun retryAfterMillis(error: Throwable): Long? {
         for (cause in generateSequence(error) { it.cause }.take(16)) {
             if (cause is NerdVpnAccessRequired && cause.state == "rateLimited") return 30_000L
+            if (cause is CompanionMusicOpeningCooldown) return cause.millis
             if (cause !is InvalidResponseCodeException) continue
-            val header = cause.headerFields.entries.firstOrNull { it.key.equals("Retry-After", true) }
-            if (hasCooldown(cause.responseCode, cause.headerFields)) {
-                val seconds = header?.value?.singleOrNull()?.let(::nerdVpnRetryAfterSeconds)
-                return (seconds ?: 30L).coerceAtMost(Int.MAX_VALUE.toLong()) * 1000L
-            }
+            retryAfterMillis(cause.responseCode, cause.headerFields)?.let { return it }
         }
         return null
     }
@@ -28,6 +25,13 @@ object NativeHttpRetryPolicy {
     @JvmStatic
     fun hasCooldown(status: Int, headers: Map<out String?, List<String>>): Boolean =
         status == 429 || headers.keys.any { it.equals("Retry-After", ignoreCase = true) }
+
+    internal fun retryAfterMillis(status: Int, headers: Map<out String?, List<String>>): Long? {
+        if (!hasCooldown(status, headers)) return null
+        val header = headers.entries.firstOrNull { it.key.equals("Retry-After", true) }
+        val seconds = header?.value?.singleOrNull()?.let(::nerdVpnRetryAfterSeconds)
+        return (seconds ?: 30L).coerceAtMost(Int.MAX_VALUE.toLong()) * 1000L
+    }
 
     @JvmStatic
     fun isMissingUploadResponse(status: Int, headers: Map<out String?, List<String>>, body: ByteArray): Boolean {

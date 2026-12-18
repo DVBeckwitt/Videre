@@ -34,6 +34,7 @@ import '../../music/models/music_song_row_swipe_action.dart';
 import '../../music/models/music_song_tap_queue_scope.dart';
 import '../../music/models/song_transition.dart';
 import '../../music/services/music_library_service.dart';
+import '../../network/network_proxy.dart';
 import '../../network/gateway_session_bridge.dart';
 import '../../player/models/music_audio_quality.dart';
 import '../../player/models/playback_pitch.dart';
@@ -51,6 +52,7 @@ import '../models/db/settings.dart';
 import '../models/music_unavailable_song_action.dart';
 import '../models/theme_palette.dart';
 import '../models/video_left_hold.dart';
+import '../services/app_updates.dart';
 import '../views/components/full_backup_dialogs.dart';
 
 part 'settings.freezed.dart';
@@ -74,6 +76,7 @@ class SettingsCubit extends Cubit<SettingsState> {
   final AppCubit appCubit;
   bool _backupBusy = false;
   final _pendingSettingWrites = <String, Future<void>>{};
+  ({Object scope, Future<bool> result})? _checkingUpdate;
 
   SettingsCubit(super.initialState, this.appCubit) {
     onReady();
@@ -146,6 +149,65 @@ class SettingsCubit extends Cubit<SettingsState> {
 
   getPackageInfo() async {
     emit(state.copyWith(packageInfo: packageInfo!));
+  }
+
+  Future<void> setAppUpdateChecks(bool enabled) =>
+      _saveSettingInOrder(appUpdateChecksSettingName, enabled.toString);
+
+  @protected
+  Future<String?> fetchAppUpdate(String installed) =>
+      latestAppUpdate(installed);
+
+  Future<bool> checkForAppUpdate({bool automatic = false}) {
+    final owner = db;
+    final profile = owner.profileId;
+    final session = appCubit.state.sessionRevision;
+    final version = state.packageInfo.version;
+    final proxy = NetworkProxy.instance;
+    final revision = proxy.revision;
+    final scope = (owner, profile, session, version, revision);
+    bool current() =>
+        identical(owner, db) &&
+        _isInteractiveSession(profile, session) &&
+        !proxy.isChanging &&
+        proxy.revision == revision &&
+        version == state.packageInfo.version &&
+        (!automatic || state.appUpdateChecks);
+    if (!current() || version.isEmpty) return Future.value(false);
+    final pending = _checkingUpdate;
+    if (pending != null && pending.scope == scope) return pending.result;
+    final previous = state.appUpdateStatus;
+    if (automatic && previous?.due(DateTime.now()) == false) {
+      return Future.value(true);
+    }
+
+    Future<bool> check() async {
+      String? available;
+      var failed = false;
+      try {
+        available = await fetchAppUpdate(version);
+      } on Object {
+        // An offline check cannot retract an already announced release.
+        available = previous?.available;
+        failed = true;
+      }
+      if (!current()) return false;
+      final status = AppUpdateStatus(version, DateTime.now(),
+          available: available, failed: failed);
+      try {
+        await saveSetting(
+            SettingsValue(appUpdateStatusSettingName, status.encode()));
+        return !failed;
+      } on Object {
+        return false;
+      }
+    }
+
+    final result = check().whenComplete(() {
+      if (_checkingUpdate?.scope == scope) _checkingUpdate = null;
+    });
+    _checkingUpdate = (scope: scope, result: result);
+    return result;
   }
 
   toggleBlackBackground(bool value) async {
@@ -718,6 +780,16 @@ class SettingsCubit extends Cubit<SettingsState> {
       _saveSettingInOrder(
           preloadMusicOpeningsWhileBrowsingSettingName, enabled.toString);
 
+  Future<void> setPreloadMusicCompanionOpeningsWhileBrowsing(bool enabled) =>
+      _saveSettingInOrder(preloadMusicCompanionOpeningsWhileBrowsingSettingName,
+          enabled.toString);
+
+  Future<void> setPreloadPausedMusic(bool enabled) =>
+      _saveSettingInOrder(preloadPausedMusicSettingName, enabled.toString);
+
+  Future<void> setPreloadPausedVideo(bool enabled) =>
+      _saveSettingInOrder(preloadPausedVideoSettingName, enabled.toString);
+
   Future<void> setMusicStreamingQuality(MusicStreamingQuality quality) =>
       _saveSettingInOrder(musicStreamingQualitySettingName, () => quality.name);
 
@@ -983,6 +1055,11 @@ sealed class SettingsState with _$SettingsState {
 
   int get onOpen => parseStartupIndex(_get(onOpenSettingName)?.value);
 
+  bool get appUpdateChecks => _get(appUpdateChecksSettingName)?.value == 'true';
+
+  AppUpdateStatus? get appUpdateStatus => AppUpdateStatus.read(
+      _get(appUpdateStatusSettingName)?.value, this.packageInfo.version);
+
   bool get blackBackground => _get(blackBackgroundSettingName)?.value == 'true';
 
   bool get rememberSubtitles => _get(rememberLastSubtitle)?.value == 'true';
@@ -1177,6 +1254,20 @@ sealed class SettingsState with _$SettingsState {
       preloadMusicOpeningsWhileBrowsing &&
       preloadMusicWhileBrowsing &&
       musicQueuePrefetchCount > 0;
+
+  bool get preloadMusicCompanionOpeningsWhileBrowsing =>
+      _get(preloadMusicCompanionOpeningsWhileBrowsingSettingName)?.value ==
+      'true';
+
+  bool get canPreloadMusicCompanionOpeningsWhileBrowsing =>
+      canPreloadMusicOpeningsWhileBrowsing &&
+      preloadMusicCompanionOpeningsWhileBrowsing;
+
+  bool get preloadPausedMusic =>
+      _get(preloadPausedMusicSettingName)?.value == 'true';
+
+  bool get preloadPausedVideo =>
+      _get(preloadPausedVideoSettingName)?.value == 'true';
 
   int get musicQueuePrefetchCount =>
       parseMusicQueuePrefetchCount(

@@ -307,6 +307,10 @@ class _NativeAudio implements AudioPlayer {
   Duration nativePosition = Duration.zero;
   Duration? nativeDuration;
   int playCalls = 0;
+  Completer<void>? focusGate;
+  final focusRequested = Completer<void>();
+  bool grantFocus = true;
+  void Function()? atDispatch;
   int pauseCalls = 0;
   int stopCalls = 0;
   bool disposed = false;
@@ -363,6 +367,9 @@ class _NativeAudio implements AudioPlayer {
   double get speed => nativeSpeed;
 
   @override
+  double get pitch => nativePitch;
+
+  @override
   bool get playing => nativePlaying;
 
   @override
@@ -402,7 +409,22 @@ class _NativeAudio implements AudioPlayer {
   Future<void> setPitch(double value) async => nativePitch = value;
 
   @override
+  Future<bool> playReady({
+    required bool Function() canPlay,
+    required void Function(Object) onError,
+    bool preferAndroidMusicOffload = false,
+  }) async {
+    if (!canPlay()) return false;
+    if (!focusRequested.isCompleted) focusRequested.complete();
+    await focusGate?.future;
+    if (!grantFocus || !canPlay()) return false;
+    await play();
+    return true;
+  }
+
+  @override
   Future<void> play() async {
+    atDispatch?.call();
     playCalls++;
     nativePlaying = true;
   }
@@ -3814,6 +3836,109 @@ void main() {
     });
   }
 
+  for (final outcome in [
+    'granted',
+    'denied',
+    'paused',
+    'interrupted',
+    'seek',
+    'pause then play',
+    'error',
+    'retired'
+  ]) {
+    test(
+        'Android Music checks focus before Play and publishes quality afterward ($outcome)',
+        () async {
+      final platform = debugDefaultTargetPlatformOverride;
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      addTearDown(() => debugDefaultTargetPlatformOverride = platform);
+      final native = _NativeAudio()..focusGate = Completer<void>();
+      final song = _video('song', preferred).copyWith(
+          musicMetadata: const MusicMetadata(title: 'Song', artist: 'Artist'),
+          adaptiveFormats: [
+            _adaptive('https://r1.googlevideo.com/low', bitrate: '64000'),
+            _adaptive('https://r1.googlevideo.com/high'),
+          ]);
+      final audio = create(native, video: song);
+      bool? menuAtPlay;
+      int? eventCountAtPlay;
+      native.atDispatch = () {
+        menuAtPlay = player.musicAudioQuality != null;
+        eventCountAtPlay = player.events.length;
+      };
+      final opening = audio.playVideo(false);
+      await native.focusRequested.future.timeout(const Duration(seconds: 3));
+      audio.onStateStreamChange(
+          native_audio.PlayerState(false, ProcessingState.ready));
+      expect(native.playCalls, 0);
+      expect(player.musicAudioQuality, isNull);
+      expect(
+          player.events.where((event) =>
+              event.state == MediaState.ready ||
+              event.type == MediaEventType.speedChanged ||
+              event.type == MediaEventType.pitchChanged),
+          isEmpty);
+      if (outcome == 'paused') audio.pause();
+      if (outcome == 'pause then play') {
+        player.pause();
+        audio.pause();
+        player.play();
+        audio.play();
+      }
+      if (outcome == 'denied') native.grantFocus = false;
+      if (outcome == 'seek') audio.seek(const Duration(seconds: 19));
+      if (outcome == 'error') audio.onPlaybackError(StateError('failed'));
+      if (outcome == 'retired') {
+        player.emit(player.state.copyWith(isAudio: false));
+      }
+      if (outcome == 'interrupted') {
+        audio.handleAudioInterruption(
+            AudioInterruptionEvent(true, AudioInterruptionType.pause));
+      }
+      native.focusGate!.complete();
+      await opening;
+      if (outcome == 'error' || outcome == 'retired') {
+        await _flush();
+        expect(native.playCalls, 0);
+        expect(player.musicAudioQuality, isNull);
+        if (outcome == 'error') expect(audio.state.error, isNotNull);
+        return;
+      }
+      expect(audio.state.error, isNull);
+      final dispatched = outcome == 'granted' ||
+          outcome == 'seek' ||
+          outcome == 'pause then play';
+      expect(native.playCalls, dispatched ? 1 : 0);
+      expect(
+          player.events
+              .where((event) => event.state == MediaState.ready)
+              .first
+              .type,
+          MediaEventType.progress);
+      if (dispatched) {
+        expect(menuAtPlay, isFalse);
+        final notifications = player.events.skip(eventCountAtPlay!).take(4);
+        expect(notifications.map((event) => event.type), [
+          MediaEventType.progress,
+          MediaEventType.speedChanged,
+          MediaEventType.pitchChanged,
+          MediaEventType.play,
+        ]);
+        expect(notifications.first.value, native.nativePosition);
+      }
+      if (outcome == 'seek') {
+        expect(native.nativePosition, const Duration(seconds: 19));
+      }
+      expect(player.musicAudioQuality!.choices, hasLength(2));
+      if (outcome == 'interrupted') {
+        audio.handleAudioInterruption(
+            AudioInterruptionEvent(false, AudioInterruptionType.pause));
+        await _flush();
+        expect(native.playCalls, 1);
+      }
+    });
+  }
+
   test('Music quality changes the proxied rendition at the paused playhead',
       () async {
     final native = _NativeAudio();
@@ -4518,7 +4643,11 @@ void main() {
   test(
       'a terminal Music error between native ready and source setup is handled once',
       () async {
-    final native = _NativeAudio()..speedGate = Completer<void>();
+    // Keep a real rate change pending at admission. An already matching
+    // initial rate no longer requires a round trip to Android.
+    final native = _NativeAudio()
+      ..nativeSpeed = 1.25
+      ..speedGate = Completer<void>();
     player
       ..playlistTraversal = true
       ..skipAlternate = true;
@@ -4531,6 +4660,7 @@ void main() {
     await _flush();
     expect(native.sources, hasLength(1));
     expect(native.playCalls, 0);
+    expect(native.nativeSpeed, 1);
     final error =
         PlayerException(1, 'Renderer error', 0, renditionUnplayable: true);
     audio.onPlaybackError(error);
@@ -4595,40 +4725,43 @@ void main() {
     expect(player.events.last.value, PlaybackFailureReason.chooseMusicUpload);
   });
 
-  test(
-      'matched membership waits for advancing native playback after readiness and seek',
-      () async {
-    player.emit(player.state.copyWith(isHidden: false));
-    final original = _video('original001', preferred).copyWith(
-        musicMetadata: const MusicMetadata(title: 'Song', artist: 'Artist'));
-    final upload = _video('another0001', preferred).copyWith(
-        playbackConnection: BackendPlayback(preferred),
-        adaptiveFormats: [_adaptive('${preferred.url}/audio')]);
-    final playback =
-        MusicAlternateUpload(upload, confident: true).playbackFor(original);
-    final library = MusicLibraryService.forProfile(db, db.profileId);
-    await library.save(MusicLibraryEntry.song(original));
-    final native = _NativeAudio();
-    final audio = create(native, video: playback);
-    await audio.playVideo(false);
-    audio.onStateStreamChange(
-        native_audio.PlayerState(true, ProcessingState.ready));
-    Future<void> sample(int seconds, int position) async {
-      native.progressSamples.add(_progress(seconds, position));
-      await audio.checkForStalledPlayback();
-      await _flush();
-    }
+  for (final manual in [true, false]) {
+    test(
+        'only explicit choices change membership after advancing playback (manual=$manual)',
+        () async {
+      player.emit(player.state.copyWith(isHidden: false));
+      final original = _video('original001', preferred).copyWith(
+          musicMetadata: const MusicMetadata(title: 'Song', artist: 'Artist'));
+      final upload = _video('another0001', preferred).copyWith(
+          playbackConnection: BackendPlayback(preferred),
+          adaptiveFormats: [_adaptive('${preferred.url}/audio')]);
+      final playback =
+          MusicAlternateUpload(upload, confident: true, userSelected: manual)
+              .playbackFor(original);
+      final library = MusicLibraryService.forProfile(db, db.profileId);
+      await library.save(MusicLibraryEntry.song(original));
+      final native = _NativeAudio();
+      final audio = create(native, video: playback);
+      await audio.playVideo(false);
+      audio.onStateStreamChange(
+          native_audio.PlayerState(true, ProcessingState.ready));
+      Future<void> sample(int seconds, int position) async {
+        native.progressSamples.add(_progress(seconds, position));
+        await audio.checkForStalledPlayback();
+        await _flush();
+      }
 
-    await sample(0, 5);
-    await sample(2, 5);
-    expect(library.savedSong(original.videoId), isNotNull);
-    audio.seek(const Duration(seconds: 20));
-    await sample(4, 20);
-    expect(library.savedSong(original.videoId), isNotNull);
-    await sample(6, 22);
-    expect(library.savedSong(upload.videoId), isNotNull);
-    expect(library.savedSong(original.videoId), isNull);
-  });
+      await sample(0, 5);
+      await sample(2, 5);
+      expect(library.savedSong(original.videoId), isNotNull);
+      audio.seek(const Duration(seconds: 20));
+      await sample(4, 20);
+      expect(library.savedSong(original.videoId), isNotNull);
+      await sample(6, 22);
+      expect(library.savedSong(upload.videoId), manual ? isNotNull : isNull);
+      expect(library.savedSong(original.videoId), manual ? isNull : isNotNull);
+    });
+  }
 
   test('a muxed-only performance becomes ready on its actual media source',
       () async {

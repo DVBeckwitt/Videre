@@ -10,6 +10,7 @@ import '../../network/http_request_cancellation.dart';
 import '../../network/media_companion.dart';
 import '../../network/network_proxy.dart';
 import '../../player/media_source.dart';
+import '../../player/models/audio_stream_sources.dart';
 import '../../player/models/backend_playback.dart';
 import '../../player/models/music_audio_quality.dart';
 import '../../player/models/music_startup_budget.dart';
@@ -22,6 +23,7 @@ import '../../utils/interfaces/db.dart';
 import '../../videos/models/db/progress.dart';
 import '../../videos/models/video.dart';
 import '../models/music_similar_radio_preferences.dart';
+import 'browse_music_opening.dart';
 import 'music_catalog_service.dart'
     show
         musicDiscoveryMustStop,
@@ -48,7 +50,13 @@ typedef _Scope = ({
   MusicStreamingQuality quality,
 });
 typedef _Recording = (_Scope, String);
-typedef _Observation = ({bool? playable, DateTime until, int? historyRevision});
+typedef _Observation = ({
+  bool? playable,
+  bool excludedFromDiscovery,
+  DateTime until,
+  int? historyRevision,
+  ({MusicAudioQuality quality, DateTime at})? opening,
+});
 
 /// Ephemeral evidence for recommendation admission. Playback always resolves
 /// and authorizes its own request. No stream URLs, credentials, or media are
@@ -66,14 +74,16 @@ final class MusicRecommendationPlayability {
       })>();
   static final _id = RegExp(r'^[A-Za-z0-9_-]{11}$');
   static const _maximumEvidence = 256;
-  static const _maximumBatchProbes = 8;
-  static const _maximumConcurrent = 2;
+  static const maximumBatchProbes = 8;
+  static const maximumConcurrent = 2;
   static const _deadline = Duration(seconds: 5);
   static const _verifiedLifetime = Duration(minutes: 8);
   static const _playedLifetime = Duration(hours: 6);
   static const _failedLifetime = Duration(minutes: 15);
   static const _retryLifetime = Duration(minutes: 2);
-  static const _unknownLifetime = Duration(seconds: 15);
+  static const unknownLifetime = Duration(seconds: 15);
+  static const _slowLifetime = Duration(seconds: 30);
+  static const _openingLifetime = Duration(minutes: 2);
 
   factory MusicRecommendationPlayability.forProfile(
     IDbClient database,
@@ -140,6 +150,8 @@ final class MusicRecommendationPlayability {
   final _decodedOpenings =
       Expando<({_Scope scope, int consent, DateTime until})>();
   final _inFlight = <_Recording, _PendingProbe>{};
+  final _probeClients = MusicProbeClients();
+  ({_Scope scope, DateTime at})? _slowOpening;
   late final _revision = _PlayabilityChanges(_scheduleExpiry);
   Timer? _expiryTimer;
   Server? _primary;
@@ -255,7 +267,58 @@ final class MusicRecommendationPlayability {
           _owner.getAccount(primary.accountId)?.inUse == true ||
           primary == _testPrimary);
 
+  /// Metadata may appear in Discover before a media opening is confirmed.
+  /// This does not grant playback evidence to queues or other surfaces.
+  bool canPreviewDiscovery(Video candidate, Server server) {
+    if (!_active || !_admitted(candidate, server)) return false;
+    if (_testPrimary == null && !_routeIsCurrent(server)) return false;
+    // A tap can already have failed before the first background lookup
+    // establishes _primary. Honor the actual route's decoder evidence too.
+    final observation = _recent((_scope(server), candidate.videoId));
+    return observation?.excludedFromDiscovery != true &&
+        (_primary == null
+            ? observation?.playable != false
+            : !isKnownUnplayable(candidate));
+  }
+
+  bool excludedFromDiscovery(Video song) {
+    final server = _primary;
+    return server != null &&
+        _recent((_scope(server), song.videoId))?.excludedFromDiscovery == true;
+  }
+
   bool isKnownPlayable(Video candidate) => _known(candidate) == true;
+
+  /// Never create evidence during playback. A hint can only promote a
+  /// rendition advertised again on this exact admitted Music connection.
+  static MusicOpeningAdvice? openingAdviceForPlayback(
+      IDbClient database, Video video, Server server) {
+    final profile = _profiles[database]?[database.profileId];
+    if (profile == null ||
+        profile._primary == null ||
+        !profile._routeIsCurrent(server) ||
+        !profile._admitted(video, server)) {
+      return null;
+    }
+    return profile._openingAdvice(server, video.videoId);
+  }
+
+  MusicOpeningAdvice? _openingAdvice(Server server, String videoId) {
+    final scope = _scope(server);
+    if (scope.quality != MusicStreamingQuality.auto) return null;
+    final now = _clock();
+    bool fresh(DateTime at, Duration lifetime) =>
+        !now.isBefore(at) && now.difference(at) < lifetime;
+    final opening = _recent((scope, videoId))?.opening;
+    final slow = _slowOpening;
+    return (
+      verified: opening != null && fresh(opening.at, _openingLifetime)
+          ? opening.quality
+          : null,
+      slow:
+          slow != null && slow.scope == scope && fresh(slow.at, _slowLifetime),
+    );
+  }
 
   bool isKnownUnplayable(Video candidate) => _known(candidate) == false;
 
@@ -423,7 +486,7 @@ final class MusicRecommendationPlayability {
       final pending = _inFlight[key];
       if (pending != null) {
         await pending.done;
-      } else if (_inFlight.length < _maximumConcurrent) {
+      } else if (_inFlight.length < maximumConcurrent) {
         bool? verified;
         await _start(video, server, key, admitted,
             preparedProbe: (upload, destination, current) async {
@@ -504,7 +567,9 @@ final class MusicRecommendationPlayability {
   }
 
   void _store(_Recording key, bool? playable, Duration lifetime,
-      {bool fromDecoder = false}) {
+      {bool fromDecoder = false,
+      MusicAudioQuality? opening,
+      bool excludedFromDiscovery = false}) {
     final wasPlayable = _recent(key)?.playable == true;
     final now = _clock();
     final observations = fromDecoder ? _decoderEvidence : _evidence;
@@ -516,14 +581,17 @@ final class MusicRecommendationPlayability {
       ..removeWhere((_, row) => !now.isBefore(row.until));
     observations[key] = (
       playable: playable,
+      excludedFromDiscovery: excludedFromDiscovery,
       until: now.add(lifetime),
       historyRevision: fromDecoder ? musicHistoryPrivacyRevision.value : null,
+      opening: playable == true && opening != null
+          ? (quality: opening, at: now)
+          : null,
     );
     if (observations.length > _maximumEvidence) {
       observations.remove(observations.keys.first);
     }
-    if ((playable != true && wasPlayable) ||
-        (fromDecoder && playable == true)) {
+    if ((playable != true && wasPlayable) || fromDecoder) {
       _revision.changed();
     }
     _scheduleExpiry();
@@ -568,6 +636,7 @@ final class MusicRecommendationPlayability {
   Future<List<T>> filter<T>(
     Iterable<T> candidates, {
     required Video Function(T) toVideo,
+    bool discovery = false,
     bool Function()? isCurrent,
     bool preferEquivalentVersions = false,
     void Function(String)? onProbeConsidered,
@@ -632,17 +701,18 @@ final class MusicRecommendationPlayability {
       }
       var needsSlot = false;
       for (final value in values) {
-        if (attempted.length >= _maximumBatchProbes) break;
+        if (attempted.length >= maximumBatchProbes) break;
         final video = toVideo(value);
         final key = (scope, video.videoId);
         if (!needsProbe(video)) continue;
         if (_inFlight.containsKey(key)) {
           attempted.add(video.videoId);
           onProbeConsidered?.call(video.videoId);
-        } else if (_inFlight.length < _maximumConcurrent) {
+        } else if (_inFlight.length < maximumConcurrent) {
           attempted.add(video.videoId);
           _start(video, connection, key,
-              () => elapsed.elapsed < _deadline && current());
+              () => elapsed.elapsed < _deadline && current(),
+              discovery: discovery);
           onProbeConsidered?.call(video.videoId);
         } else {
           needsSlot = true;
@@ -761,6 +831,7 @@ final class MusicRecommendationPlayability {
     _Recording key,
     bool Function() current, {
     MusicRecommendationPreflight? preparedProbe,
+    bool discovery = false,
   }) {
     final request = _PendingProbe();
     final releaseParent =
@@ -785,13 +856,22 @@ final class MusicRecommendationPlayability {
     for (final gate in gates) {
       gate.addListener(recheck);
     }
-    final probe = preparedProbe ?? _testPreflight ?? _preflight;
+    MusicAudioQuality? opening;
+    var excluded = false;
+    final probe = preparedProbe ?? _testPreflight;
     request.done = () async {
       try {
         final result = await request.cancel
             .run(
           () => MusicStartupBudget.speculate(
-            () => probe(video, primary, admitted),
+            () => probe != null
+                ? probe(video, primary, admitted)
+                : _preflight(
+                    video,
+                    primary,
+                    admitted,
+                    (quality) => opening = quality,
+                    discovery ? () => excluded = true : null),
           ),
         )
             .timeout(
@@ -809,12 +889,14 @@ final class MusicRecommendationPlayability {
                 ? _verifiedLifetime
                 : result == false
                     ? _retryLifetime
-                    : _unknownLifetime,
+                    : unknownLifetime,
+            opening: opening,
+            excludedFromDiscovery: excluded,
           );
         }
       } on Exception {
         if (admitted() && preparedProbe == null) {
-          _store(key, null, _unknownLifetime);
+          _store(key, null, unknownLifetime);
         }
       } on StateError {
         // The route or candidate was revoked while resolving this request.
@@ -833,6 +915,8 @@ final class MusicRecommendationPlayability {
     Video candidate,
     Server server,
     bool Function() isCurrent,
+    void Function(MusicAudioQuality) onAudioOpening,
+    void Function()? excludeFromDiscovery,
   ) async {
     final api = globals.service;
     if (!isCurrent()) return null;
@@ -872,18 +956,59 @@ final class MusicRecommendationPlayability {
         !automaticMusicCandidate(detail)) {
       return false;
     }
-    return _probePrepared(detail, server, isCurrent);
+    // Search may omit the category or shorten the description. A conflict
+    // removes the card without reporting an audio or decoder failure.
+    if (excludeFromDiscovery != null) {
+      final genre = detail.genre?.trim().toLowerCase();
+      if ((genre != null && genre.isNotEmpty && genre != 'music') ||
+          _owner.getAllFilters().any((filter) => filter.filterVideo(detail))) {
+        excludeFromDiscovery();
+        return null;
+      }
+    }
+    return _probePrepared(detail, server, isCurrent,
+        onAudioOpening: onAudioOpening,
+        clients: _probeClients.forScope(_scope(server)));
   }
 
   Future<bool?> _probePrepared(
           Video detail, Server server, bool Function() isCurrent,
-          {void Function(String url)? onDecodedRendition}) =>
+          {void Function(String url)? onDecodedRendition,
+          void Function(MusicAudioQuality)? onAudioOpening,
+          MusicProbeRoute? clients}) =>
       probeMusicRenditions(
         detail,
         server,
         quality: MusicStreamingQuality.forDatabase(_owner),
         isCurrent: isCurrent,
         onDecodedRendition: onDecodedRendition,
+        sharedOpening: clients == null
+            ? null
+            : (url) => BrowseMusicOpening.instance.verification(
+                globals.service
+                    .musicOpeningSource(detail.videoId, response: detail),
+                url),
+        advice: clients == null ? null : _openingAdvice(server, detail.videoId),
+        onAudioOpening: onAudioOpening,
+        onSlowOpening: clients == null
+            ? null
+            : () {
+                if (isCurrent()) {
+                  _slowOpening = (scope: _scope(server), at: _clock());
+                }
+              },
+        clients: clients,
+        onInstanceRetryAfter: (status, header) {
+          // Keep the instance's delay across Discover refreshes. A companion
+          // response cannot reach this callback.
+          if (!isCurrent()) return;
+          final api = globals.service;
+          final delay = api.retryAfterDelay(header) ??
+              (status == 429 ? const Duration(seconds: 30) : null);
+          if (delay != null && delay > Duration.zero) {
+            api.rememberMusicMediaCooldown(server, delay);
+          }
+        },
         onRouteFailure: () {
           if (isCurrent()) _routeFailureRevision++;
         },

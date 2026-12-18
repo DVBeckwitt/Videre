@@ -73,6 +73,21 @@ void main() {
         isNull);
   });
 
+  test('search previews are never shared with another connection', () async {
+    const preview = MusicTrack(
+      videoId: 'discover001',
+      title: 'Artist - Song (Official Audio)',
+      uploaderChannelId: 'UC1234567890123456789012',
+      uploaderName: 'Artist',
+      isListed: true,
+      discoveryPreview: true,
+    );
+    await cache().writeSongs(null, [preview],
+        publicCandidates: [preview], isCurrent: () => true);
+    expect(cache().readSongs(null)!.single.discoveryPreview, isTrue);
+    expect(cache(server: source.copyWith(id: 'other')).readSongs(null), isNull);
+  });
+
   test('only a full discovery snapshot is dated for the matching connection',
       () async {
     final shelf = cache();
@@ -95,6 +110,94 @@ void main() {
     expect(second.readSongs(null), isNotEmpty);
     expect(second.songsUpdatedAt(null), isNull);
     expect(second.songRotation(null), 0);
+  });
+
+  List<MusicTrack> grid(int count) => [
+        for (var i = 0; i < count; i++)
+          MusicTrack(
+              videoId: 'cache${i.toString().padLeft(6, '0')}',
+              title: 'Song $i',
+              isListed: true),
+      ];
+
+  test('the private grid retains all 45 in order without expanding previews',
+      () async {
+    final candidates = grid(45);
+    final displayed = candidates.reversed.toList();
+    final savedAt = DateTime(2026, 12, 17);
+    await cache().writeSongs(null, displayed,
+        updatedAt: savedAt,
+        nextPage: 7,
+        publicCandidates: candidates,
+        isCurrent: () => true);
+    await cache().writeGenre('Folk', candidates, isCurrent: () => true);
+    final reopened = cache(owner: database.forProfile(profile));
+    expect(reopened.readOwnSongs(null)!.map((t) => t.videoId),
+        displayed.map((t) => t.videoId));
+    expect(reopened.readSongs(null), hasLength(45));
+    expect(reopened.songsUpdatedAt(null), savedAt);
+    expect(reopened.songsNextPage(null), 7);
+    expect(reopened.readGenre('Folk'), hasLength(20));
+    final other = await database.createProfile('Other listener');
+    final destination = cache(
+        server: source.copyWith(
+            profileId: other.id, url: 'https://destination.example'));
+    expect(destination.readOwnSongs(null), isNull);
+    expect(destination.readSongs(null)!.map((t) => t.videoId),
+        candidates.take(20).map((t) => t.videoId));
+    expect(destination.songsUpdatedAt(null), isNull);
+    expect(destination.songsNextPage(null), 2);
+  });
+
+  test('interests are connection-private and distinct from artist grids',
+      () async {
+    const query = 'personal discovery query';
+    final tracks = grid(45);
+    final savedAt = DateTime(2026, 12, 17);
+    await cache().writeSongs(query, [song], isCurrent: () => true);
+    await cache().writeSongs(null, tracks,
+        interest: query,
+        updatedAt: savedAt,
+        nextPage: 6,
+        publicCandidates: tracks,
+        isCurrent: () => true);
+    final reopened = cache(owner: database.forProfile(profile));
+    final rows = reopened.readOwnSongs(null, interest: query)!;
+    expect(rows.map((t) => t.videoId), tracks.map((t) => t.videoId));
+    expect(rows.every((t) => t.playbackVideo == null), isTrue);
+    expect(reopened.songsUpdatedAt(null, interest: query), savedAt);
+    expect(reopened.songsNextPage(null, interest: query), 6);
+    expect(reopened.readOwnSongs(null, interest: 'other'), isNull);
+    expect(reopened.readOwnSongs(query)!.single.videoId, song.videoId);
+    expect(reopened.readSongs(null), isNull);
+    expect(reopened.songsUpdatedAt(null), isNull);
+    expect(reopened.songsNextPage(null), 2);
+    final other = await database.createProfile('Other listener');
+    for (final destination in [
+      cache(server: source.copyWith(profileId: other.id)),
+      cache(server: source.copyWith(id: 'other')),
+      cache(server: source.copyWith(authToken: 'different')),
+      cache(filters: 'changed'),
+      cache(proxy: SocksProxyConfig(enabled: true)),
+    ]) {
+      expect(destination.readOwnSongs(null, interest: query), isNull);
+      expect(destination.readSongs(null), isNull);
+      expect(destination.songsUpdatedAt(null, interest: query), isNull);
+      expect(destination.songsNextPage(null, interest: query), 2);
+    }
+    final saved = database.getSettings(musicDiscoverCacheSettingName)!.value;
+    expect(saved, isNot(contains(query)));
+    expect(database.getSettings(musicPublicDiscoverCacheSettingName), isNull);
+  });
+
+  test('a truncated Discover cache resumes on the partially saved page',
+      () async {
+    final tracks = grid(48);
+    await cache().writeSongs(null, tracks, nextPage: 4, isCurrent: () => true);
+    final reopened = cache(owner: database.forProfile(profile));
+    expect(reopened.readOwnSongs(null)!.map((t) => t.videoId),
+        tracks.take(45).map((t) => t.videoId));
+    expect(reopened.songsNextPage(null), 3);
   });
 
   test('Discover hides definitive misses only within their route and lifetime',
@@ -267,12 +370,15 @@ void main() {
     ];
     await origin.writeSongs(null, [song],
         publicCandidates: candidates, isCurrent: () => true);
+    await origin.writeSongs(null, [song], nextPage: 4, isCurrent: () => true);
+    expect(cache(owner: database.forProfile(profile)).songsNextPage(null), 4);
     await origin.writeSongs('Saved artist', [song],
         publicCandidates: candidates, isCurrent: () => true);
 
     final destination =
         cache(owner: database.forProfile(other.id), server: target);
     final restored = destination.readSongs(null)!.single;
+    expect(destination.songsNextPage(null), 2);
     expect(origin.readSongs(null)!.single.videoId, song.videoId);
     expect(restored.videoId, portable.videoId);
     expect(restored.watchSource, isNull);
@@ -443,6 +549,23 @@ void main() {
     await discover.invalidateChart(musicCharts.first.playlistId,
         isCurrent: () => true);
     expect(discover.readSongs(null)!.single.videoId, song.videoId);
+  });
+
+  test('partial grids keep the displayed order private to their profile',
+      () async {
+    final other = await database.createProfile('Other listener');
+    final destination = cache(
+        server: source.copyWith(
+            profileId: other.id, url: 'https://destination.example'));
+    const second = MusicTrack(
+        videoId: 'discover007', title: 'Another song', isListed: true);
+    final origin = cache();
+    await origin.writePartialSongs(null, [second, song],
+        publicCandidates: [song, second], isCurrent: () => true);
+    expect(origin.readSongs(null)!.map((row) => row.videoId),
+        [second.videoId, song.videoId]);
+    expect(destination.readSongs(null)!.map((row) => row.videoId),
+        [song.videoId, second.videoId]);
   });
 
   test('partial For You snapshots survive a switch and keep a complete batch',

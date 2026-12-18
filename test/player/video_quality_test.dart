@@ -74,6 +74,25 @@ Video _video(String id,
             '1920x$height'),
     ]);
 
+AdaptiveFormat adaptive(String url, String itag, {int? height}) =>
+    AdaptiveFormat(
+        '500-999',
+        '100000',
+        '0-499',
+        url,
+        itag,
+        height == null
+            ? 'audio/mp4; codecs="mp4a.40.2"'
+            : 'video/mp4; codecs="avc1.640028"',
+        '1000000',
+        '',
+        'RECTANGULAR',
+        'mp4',
+        null,
+        null,
+        null,
+        size: height == null ? null : '1280x$height');
+
 Future<void> _flush() async {
   for (var i = 0; i < 15; i++) {
     await Future<void>.delayed(Duration.zero);
@@ -1162,6 +1181,12 @@ void main() {
         'https://instance.example/first-480.mp4',
         'https://instance.example/first-360.mp4',
       ]);
+      final first = nativeSources.first['playbackCache'] as Map;
+      final fallback = nativeSources[1]['playbackCache'] as Map;
+      expect(fallback['sessionId'], first['sessionId']);
+      expect(first['resources'].first['url'], sources.first);
+      expect(fallback['resources'].first['url'], sources[1]);
+      expect(fallback['resources'], unorderedEquals(first['resources']));
       expect(settings.state.lastVideoQuality, 480);
     } finally {
       await video.close();
@@ -1282,6 +1307,7 @@ void main() {
       int manifestStatus = 200,
       String manifest = mpd,
       List<AudioTrack> audioTracks = const [],
+      List<AdaptiveFormat>? formats,
     }) async {
       service.httpClient.close();
       service = Service(httpClient: MockClient((request) async {
@@ -1294,6 +1320,9 @@ void main() {
       final entry = video.copyWith(
         dashUrl: dash,
         hlsUrl: hls,
+        adaptiveFormats: formats,
+        playbackConnection:
+            BackendPlayback(await db.getCurrentlySelectedServer()),
         formatStreams: [
           ...video.formatStreams!,
           for (final track in audioTracks)
@@ -1310,6 +1339,83 @@ void main() {
       await _flush();
       return cubit;
     }
+
+    const audio = '$origin/videoplayback?itag=140&sig=a%2Fb&part=1&part=2';
+    const picture = '$origin/videoplayback?itag=134';
+    List<AdaptiveFormat> tracks() => [
+          adaptive(picture, '134', height: 360),
+          adaptive(audio, '140'),
+        ];
+
+    test('same-instance VOD uses supplied indexes before requesting an MPD',
+        () async {
+      await settings.setLastVideoQuality(360);
+      final cubit = await open(formats: tracks());
+      expect(requests, isEmpty);
+      expect(sources, ['$dash?local=true']);
+      expect(initialDashHeights, [360]);
+      final source = cubit.videoController!.betterPlayerDataSource!;
+      expect(source.inlineDashManifest, contains(picture));
+      expect(
+          source.inlineDashManifest, contains(audio.replaceAll('&', '&amp;')));
+      expect(source.inlineDashManifest, contains('indexRange="500-999"'));
+      expect(source.useAsmsAudioTracks, isFalse);
+    });
+
+    for (final kind in [
+      'unusable range',
+      'partial video ladder',
+      'external audio',
+      'account path',
+      'labeled track',
+      'labeled combined'
+    ]) {
+      test('retains instance MPD for $kind', () async {
+        final formats = tracks();
+        const track = AudioTrack(id: 'fr.1', displayName: 'French');
+        switch (kind) {
+          case 'unusable range':
+            formats.last.index = '800-999';
+          case 'partial video ladder':
+            formats.add(
+                adaptive('$origin/videoplayback?itag=137', '137', height: 1080)
+                  ..index = null);
+          case 'external audio':
+            formats.last.url = 'https://other.example/videoplayback';
+          case 'account path':
+            formats.last.url = '$origin/api/v1/auth/preferences';
+          case 'labeled track':
+            formats.last.audioTrack = track;
+        }
+        final cubit = await open(
+            formats: formats,
+            audioTracks: kind == 'labeled combined' ? [track] : []);
+        expect(requests, [Uri.parse('$dash?local=true')]);
+        expect(sources, ['$dash?local=true']);
+        expect(
+            cubit.videoController!.betterPlayerDataSource!.inlineDashManifest,
+            mpd);
+      });
+    }
+
+    test('a native refusal suppresses requests for another source', () async {
+      deniedSources.add('$dash?local=true');
+      await open(formats: tracks());
+      expect(nativeSources.single['inlineDashManifest'], contains(picture));
+      expect(sources, ['$dash?local=true']);
+      expect(requests, isEmpty);
+    });
+
+    test('an unusable indexed source retains the ordinary MPD fallback',
+        () async {
+      failedSources.add('$dash?local=true');
+      await open(formats: tracks());
+      expect(requests, [Uri.parse('$dash?local=true')]);
+      expect(
+          sources, ['$dash?local=true', '$dash?local=true', '$hls?local=true']);
+      expect(nativeSources.first['inlineDashManifest'], contains(picture));
+      expect(nativeSources[1]['inlineDashManifest'], mpd);
+    });
 
     test('tries the instance MPD and preserves its advertised audio', () async {
       final cubit = await open();
@@ -1363,6 +1469,7 @@ void main() {
           live: kind == 'live',
           upcoming: kind == 'upcoming',
           listed: kind != 'unlisted',
+          formats: tracks(),
         );
         expect(sources, ['$hls?local=true']);
         expect(requests, isEmpty);
@@ -1463,25 +1570,6 @@ void main() {
               liveNow: liveNow,
               adaptiveFormats: adaptiveFormats));
     }
-
-    AdaptiveFormat adaptive(String url, String itag, {int? height}) =>
-        AdaptiveFormat(
-            '500-999',
-            '100000',
-            '0-499',
-            url,
-            itag,
-            height == null
-                ? 'audio/mp4; codecs="mp4a.40.2"'
-                : 'video/mp4; codecs="avc1.640028"',
-            '1000000',
-            '',
-            'RECTANGULAR',
-            'mp4',
-            null,
-            null,
-            null,
-            size: height == null ? null : '1280x$height');
 
     List<AdaptiveFormat> adaptiveFormats({bool foreignAudio = false}) => [
           adaptive('$nerdVpn/videoplayback?itag=134', '134', height: 360),

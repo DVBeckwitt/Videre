@@ -465,6 +465,7 @@ class RecommendationService extends ChangeNotifier {
   List<T> _eligible<T>(RecommendationDomain domain, Iterable<T> values,
       RecommendationCandidate Function(T) metadata, Video Function(T) toVideo,
       {bool includeCommunityHidden = false,
+      Iterable<String> hiddenArtists = const [],
       bool includeMasked = false,
       int limit = recommendationMaximumCandidates}) {
     if (!_current || limit <= 0) return const [];
@@ -475,6 +476,7 @@ class RecommendationService extends ChangeNotifier {
     final blockedCreators = {
       ...snapshot.blockedCreators,
       ..._nativeCreatorBlocks(domain, snapshot),
+      ...hiddenArtists,
     };
     final ids = <String>{};
     final result = <T>[];
@@ -511,9 +513,11 @@ class RecommendationService extends ChangeNotifier {
           limit: limit);
 
   List<MusicTrack> eligibleMusic(Iterable<MusicTrack> tracks,
-          {bool includeCommunityHidden = false}) =>
+          {bool includeCommunityHidden = false,
+          Iterable<String> hiddenArtists = const []}) =>
       _eligible(RecommendationDomain.music, tracks,
           RecommendationCandidate.music, (track) => track.toVideo(),
+          hiddenArtists: hiddenArtists,
           includeCommunityHidden: includeCommunityHidden);
 
   List<Video> eligibleMusicVideos(Iterable<Video> videos) => _eligible(

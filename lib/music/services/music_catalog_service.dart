@@ -88,6 +88,14 @@ class MusicCatalogConnectionFailure extends MusicCatalogException {
   const MusicCatalogConnectionFailure(super.message);
 }
 
+/// Local Discover backoff after repeated metadata timeouts. It never
+/// authorizes a retry of an instance refusal or a user-initiated playback.
+final class MusicDiscoveryBackoff extends InvidiousServiceError {
+  MusicDiscoveryBackoff(Duration delay)
+      : super('Music discovery is waiting for the connection to recover.',
+            retryAfter: delay);
+}
+
 class MusicCatalogUnsupported extends MusicCatalogException {
   const MusicCatalogUnsupported()
       : super('This catalog feature is not available through Invidious.');
@@ -257,23 +265,41 @@ abstract class MusicCatalogService {
       searchChartRecordingCandidates(query, isCurrent,
           isPlausible: isPlausible);
 
-  /// Bounded discovery verified against full Invidious video metadata. An
+  /// Bounded discovery using verified-publisher listings, credited releases
+  /// or a full Invidious category lookup for ambiguous results. An
   /// artist seed narrows the search and excludes the profile's saved songs.
   /// Already displayed [excludeVideoIds] do not consume verification slots.
   /// Callers can revoke the request when its screen or session is replaced.
   /// [onInstanceFailure] stops further batches while this one can still
   /// return recordings verified before the instance rejected a request.
-  /// [onPartialResults] receives immutable snapshots of verified recordings
-  /// as verification batches finish.
-  /// [includePlaybackWindow] lets a caller check the whole initial candidate
-  /// window for playable media before limiting what it displays.
+  /// [onPartialResults] supplies immutable snapshots without granting playback.
+  /// [includePlaybackWindow] supplies a larger initial candidate window
+  /// so the caller has replacements when recordings are unavailable.
+  /// For a paged grid, [gridSlotsNeeded] counts outstanding visible and
+  /// look-ahead slots after applying the caller's current audio and visibility
+  /// checks. Non-grid callers keep their smaller, fixed verification budget.
   Future<List<MusicTrack>> getDiscoverySongs(
           {String? artist,
+          int Function(List<MusicTrack>)? gridSlotsNeeded,
           Set<String> excludeVideoIds = const {},
           bool includePlaybackWindow = false,
           bool Function()? isCurrent,
           void Function(InvidiousServiceError)? onInstanceFailure,
           void Function(List<MusicTrack>)? onPartialResults}) async =>
+      throw const MusicCatalogUnsupported();
+
+  /// Continue the same general, artist or interest search without switching
+  /// feeds. [onNextPage] receives one at the end of the search.
+  Future<List<MusicTrack>> getMoreDiscoverySongs(
+          {String? artist,
+          String? interest,
+          required int page,
+          int Function(List<MusicTrack>)? gridSlotsNeeded,
+          required Set<String> excludeVideoIds,
+          required bool Function() isCurrent,
+          required void Function(int) onNextPage,
+          required void Function(InvidiousServiceError) onInstanceFailure,
+          required void Function(List<MusicTrack>) onPartialResults}) async =>
       throw const MusicCatalogUnsupported();
 
   /// Finds verified recordings on one page of a user-selected interest.
@@ -282,6 +308,7 @@ abstract class MusicCatalogService {
   Future<List<MusicTrack>> getInterestSongs(String interest,
           {int page = 1,
           void Function(int)? onNextPage,
+          int Function(List<MusicTrack>)? gridSlotsNeeded,
           Set<String> excludeVideoIds = const {},
           bool includePlaybackWindow = false,
           bool Function()? isCurrent,
@@ -394,6 +421,13 @@ abstract class MusicCatalogService {
   /// a decoder, advance the queue, or modify the stored recording.
   Future<MusicAlternateUploadResult> prepareAlternateUpload(Video original,
           {required bool Function() isCurrent, Server? expectedServer}) async =>
+      const MusicAlternateUploadResult(MusicAlternateUploadStatus.exhausted);
+
+  /// A fresh, same-recording transport for a saved Music row. Keep the
+  /// row's identity and any explicit recording choice in local storage.
+  Future<MusicAlternateUploadResult> prepareSavedSong(Video original,
+          {required Server expectedServer,
+          required bool Function() isCurrent}) async =>
       const MusicAlternateUploadResult(MusicAlternateUploadStatus.exhausted);
 
   /// Explicit request from a skipped playlist row. A user may compare possible

@@ -546,15 +546,22 @@ void main() {
       final source = await db.getCurrentlySelectedServer();
       const firstId = 'recording01';
       const nextId = 'recording02';
-      final requests = <(String, String, bool)>[];
+      const visibilityFields = 'videoId,isListed,title,paid,premium';
+      const musicPlaybackFields =
+          'videoId,title,isListed,paid,premium,isUpcoming,premiereTimestamp,'
+          'liveNow,lengthSeconds,dashUrl,hlsUrl,formatStreams,adaptiveFormats,'
+          'captions,storyboards,author,authorId,authorUrl,videoThumbnails,'
+          'isShort,chapters,musicMetadata,authorVerified,genre,viewCount,'
+          'published,description,authorThumbnails';
+      final requests = <(String, String, String?)>[];
       final client = MockClient((request) async {
         const headers = {'content-type': 'application/json'};
         if (!request.url.path.startsWith('/api/v1/videos/')) {
           return http.Response('[]', 200, headers: headers);
         }
         final id = request.url.pathSegments.last;
-        final proof = request.url.queryParameters.containsKey('fields');
-        requests.add((id, request.url.origin, proof));
+        final fields = request.url.queryParameters['fields'];
+        requests.add((id, request.url.origin, fields));
         if (id == nextId && request.url.origin == primary.url) {
           return http.Response('{"error":"Unavailable"}', 503,
               headers: headers, request: request);
@@ -587,8 +594,8 @@ void main() {
       await player.playPlaylist(rows,
           reference: reference, audio: audio, fromMusic: audio);
       expect(requests, [
-        (firstId, source.url, true),
-        (firstId, primary.url, false),
+        (firstId, source.url, visibilityFields),
+        (firstId, primary.url, audio ? musicPlaybackFields : null),
       ]);
       expect(player.state.currentlyPlaying?.musicMetadata?.artist, 'Artist');
 
@@ -600,9 +607,9 @@ void main() {
       final state = await next;
       expect(state.currentlyPlaying?.videoId, nextId);
       expect(requests.where((entry) => entry.$1 == nextId).toSet().toList(), [
-        (nextId, source.url, true),
-        (nextId, primary.url, false),
-        (nextId, backup.url, false),
+        (nextId, source.url, visibilityFields),
+        (nextId, primary.url, audio ? musicPlaybackFields : null),
+        (nextId, backup.url, audio ? musicPlaybackFields : null),
       ]);
       expect(player.playlistReference, reference);
       expect(

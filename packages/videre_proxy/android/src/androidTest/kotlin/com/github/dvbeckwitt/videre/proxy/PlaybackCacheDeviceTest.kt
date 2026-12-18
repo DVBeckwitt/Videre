@@ -544,6 +544,38 @@ class PlaybackCacheDeviceTest {
     }
 
     @Test(timeout = 15000)
+    fun probeSharesOneFullOpeningWithPlaybackAndReadsAHitOffline() {
+        val window = 256 * 1024
+        val audio = ByteArray(2 * window) { (it % 251).toByte() }
+        val upstream = CountingFactory(mapOf("/videoplayback" to audio))
+        val values = songDescriptor(size = audio.size.toLong())
+        val first = MusicOpeningSample()
+        val warmed = PlaybackMediaCache.warmMusicOpening(media, values, upstream, sample = first)
+        assertEquals("buffered", warmed)
+        assertArrayEquals(audio.copyOf(64 * 1024), first.result(warmed))
+        assertEquals(window.toLong(), upstream.bytes.get())
+        assertEquals(1, upstream.opens.get())
+        val cached = MusicOpeningSample()
+        val offline = DataSource.Factory { error("A cache hit attempted a network open") }
+        val hit = PlaybackMediaCache.warmMusicOpening(media, values, offline, sample = cached)
+        assertArrayEquals(audio.copyOf(64 * 1024), cached.result(hit))
+        assertArrayEquals(audio.copyOf(window), read(factory(upstream, values), length = window.toLong()).bytes)
+        assertEquals(1, upstream.opens.get())
+        assertTrue(PlaybackMediaCache.cachedMusicSongs(values).isEmpty())
+    }
+
+    @Test(timeout = 15000)
+    fun probeRejectsATruncatedOpeningEvenAfterReceivingTheSignatureWindow() {
+        val upstream = CountingFactory(mapOf("/videoplayback" to payload))
+        val values = songDescriptor(size = 512 * 1024L)
+        assertThrows(IOException::class.java) {
+            PlaybackMediaCache.warmMusicOpening(media, values, upstream, sample = MusicOpeningSample())
+        }
+        assertEquals("missing", PlaybackMediaCache.musicOpening(values, "fixture"))
+        assertTrue(PlaybackMediaCache.cachedMusicSongs(values).isEmpty())
+    }
+
+    @Test(timeout = 15000)
     fun musicPreparationFillsOnlyMissingOpeningBytesAndPlaybackReusesThem() {
         val window = 256 * 1024
         val audio = ByteArray(2 * window) { (it % 251).toByte() }

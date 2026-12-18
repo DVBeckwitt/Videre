@@ -306,7 +306,8 @@ class RecordingPlayerController extends BetterPlayerController {
   Future<void> setupDataSource(BetterPlayerDataSource source,
       {Duration? initialPosition,
       int? initialDashHeight,
-      bool fastDashStartupFallback = false}) async {
+      bool fastDashStartupFallback = false,
+      bool Function()? canStartPlayback}) async {
     if (disposed) throw StateError('Cannot set up a disposed controller');
     sources.add(source);
     for (final waiter in sourceWaiters.remove(source.url) ?? const []) {
@@ -1810,6 +1811,94 @@ void main() {
         expect(video.state.estimatedLikes, 123);
       });
     });
+
+    test('Watch returns a retryable handoff failure before queue admission',
+        () async {
+      final app = TestAppCubit(AppState(0, null, HomeLayout()));
+      app.intentDataStreamSubscription =
+          const Stream<void>.empty().listen((_) {});
+      final settings = TestSettingsCubit(SettingsState.init(), app);
+      const previous = Video(videoId: 'previous');
+      final player = TestPlayerCubit(
+          PlayerState.init([previous]).copyWith(currentlyPlaying: previous),
+          settings);
+      addTearDown(app.close);
+      addTearDown(settings.close);
+      addTearDown(player.close);
+      player.captureManualMusicReadiness =
+          () => throw StateError('fixture pre-command failure');
+
+      expect(
+          await player.playWatchFromDetails([_videoWithFallback('candidate')],
+              selectedByUser: true, isCurrent: () => true),
+          isFalse);
+      expect(player.state.currentlyPlaying, previous);
+      expect(player.state.mediaCommand, isNull);
+    });
+
+    for (final queueEdited in [false, true]) {
+      test(
+          'Watch dispatch precedes details and keeps queue ownership (edited = $queueEdited)',
+          () async {
+        service = FakeService();
+        final app = TestAppCubit(AppState(0, null, HomeLayout()));
+        app.intentDataStreamSubscription =
+            const Stream<void>.empty().listen((_) {});
+        final settings = TestSettingsCubit(
+            SettingsState.init().copyWith(settings: {
+              playRecommendedNextSettingName:
+                  SettingsValue(playRecommendedNextSettingName, 'true'),
+            }),
+            app);
+        final player = TestPlayerCubit(PlayerState.init(null), settings);
+        player.audioSession = await AudioSession.instance;
+        addTearDown(app.close);
+        addTearDown(settings.close);
+        addTearDown(player.close);
+        final source = Object();
+        final candidate = _videoWithFallback('candidate').copyWith(
+            isListed: true,
+            adaptiveFormats: [],
+            author: 'Recording author',
+            playbackSourceId: source);
+        final detailsRequested = Completer<void>();
+        final response = Completer<Video>();
+        const recommended = Video(videoId: 'recommended');
+        const manuallyQueued = Video(videoId: 'manual');
+
+        expect(
+            await player.playWatchFromDetails([candidate],
+                selectedByUser: true,
+                isCurrent: () => true,
+                loadDetails: ({required isCurrent}) async {
+                  expect(isCurrent(), isTrue);
+                  detailsRequested.complete();
+                  return response.future;
+                }),
+            isTrue);
+        final command = player.state.mediaCommand;
+        expect(command, isNotNull);
+        expect(detailsRequested.isCompleted, isFalse);
+        player.setEvent(const MediaEvent(
+            state: MediaState.playing,
+            type: MediaEventType.playbackSample,
+            value: Duration(milliseconds: 50)));
+        await detailsRequested.future;
+        if (queueEdited) player.queueVideos([manuallyQueued]);
+        final enriched = player.stream.firstWhere(
+            (state) => state.currentlyPlaying?.title == 'Display title');
+        response.complete(Video(
+            videoId: candidate.videoId,
+            title: 'Display title',
+            recommendedVideos: const [recommended]));
+        await enriched;
+        expect(player.state.currentlyPlaying?.author, 'Recording author');
+        expect(player.state.currentlyPlaying?.playbackSourceId, same(source));
+        expect(player.state.mediaCommand, same(command));
+        expect(player.state.playQueue,
+            [queueEdited ? manuallyQueued.videoId : recommended.videoId]);
+      });
+    }
 
     test('retry clears a failed instance response and loads the video',
         () async {

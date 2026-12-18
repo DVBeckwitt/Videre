@@ -18,6 +18,42 @@ class _RecentMusicDetail {
   bool isFresh(DateTime now) => !now.isBefore(staged) && now.isBefore(until);
 }
 
+final _playbackPathExpiry =
+    RegExp(r'/expires?[=/]([^/]*)', caseSensitive: false);
+
+/// Bound reuse by the original signed URLs, leaving time for a foreground open.
+DateTime? _playbackStreamExpiry(
+    Iterable<String> urls, DateTime until, DateTime now) {
+  for (final url in urls) {
+    final uri = Uri.tryParse(url);
+    if (uri == null) return null;
+    final Map<String, List<String>> query;
+    try {
+      query = uri.queryParametersAll;
+    } on FormatException {
+      return null;
+    }
+    final expiries = [
+      for (final field in query.entries)
+        if (const {'expire', 'expires'}.contains(field.key.toLowerCase()))
+          ...field.value,
+      for (final match in _playbackPathExpiry.allMatches(uri.path)) match[1]!,
+    ];
+    for (final expiry in expiries) {
+      final seconds = int.tryParse(expiry);
+      if (seconds == null ||
+          seconds <= now.millisecondsSinceEpoch ~/ 1000 + 5) {
+        return null;
+      }
+      if (seconds <= until.millisecondsSinceEpoch ~/ 1000 + 5) {
+        until = DateTime.fromMillisecondsSinceEpoch((seconds - 5) * 1000,
+            isUtc: true);
+      }
+    }
+  }
+  return until;
+}
+
 extension _RecentMusicMetadata on Service {
   DateTime? _recentMusicResponseExpiry(Response response) {
     if (response.headers['cache-control']?.toLowerCase().contains('private') ==
@@ -75,43 +111,14 @@ extension _RecentMusicMetadata on Service {
     }
   }
 
-  static final _pathExpiry =
-      RegExp(r'/expires?[=/]([^/]*)', caseSensitive: false);
-
   DateTime? _recentMusicStreamExpiry(
       Video video, Server server, DateTime until, DateTime now) {
     final streams = collectAudioStreamSources(
         video, (url) => proxiedPlaybackMediaUrl(url, server),
         music: true);
     if (streams.adaptive.isEmpty && streams.combined.isEmpty) return null;
-    for (final url in streams.adaptive.keys.followedBy(streams.combined)) {
-      final uri = Uri.tryParse(url);
-      if (uri == null) return null;
-      final Map<String, List<String>> query;
-      try {
-        query = uri.queryParametersAll;
-      } on FormatException {
-        return null;
-      }
-      final expiries = [
-        for (final field in query.entries)
-          if (const {'expire', 'expires'}.contains(field.key.toLowerCase()))
-            ...field.value,
-        for (final match in _pathExpiry.allMatches(uri.path)) match[1]!,
-      ];
-      for (final expiry in expiries) {
-        final seconds = int.tryParse(expiry);
-        if (seconds == null ||
-            seconds <= now.millisecondsSinceEpoch ~/ 1000 + 5) {
-          return null;
-        }
-        if (seconds <= until.millisecondsSinceEpoch ~/ 1000 + 5) {
-          until = DateTime.fromMillisecondsSinceEpoch((seconds - 5) * 1000,
-              isUtc: true);
-        }
-      }
-    }
-    return until;
+    return _playbackStreamExpiry(
+        streams.adaptive.keys.followedBy(streams.combined), until, now);
   }
 
   void _stageRecentMusicDetail(

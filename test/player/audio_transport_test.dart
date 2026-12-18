@@ -41,6 +41,7 @@ import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/settings/models/db/settings.dart';
 import 'package:clipious/settings/models/errors/invidious_service_error.dart';
 import 'package:clipious/settings/states/settings.dart';
+import 'package:clipious/utils/models/image_object.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
 import 'package:clipious/videos/models/adaptive_format.dart';
 import 'package:clipious/videos/models/format_stream.dart';
@@ -189,6 +190,7 @@ class _PendingSongDetails extends Service {
 class _TransportPlatform extends JustAudioPlatform {
   final players = <String, _TransportPlayer>{};
   final loadGates = <String, Future<void>>{};
+  Future<void>? initializationGate;
   VoidCallback? onInitialize;
   _TransportPlayer? get player => players.values.lastOrNull;
 
@@ -201,6 +203,9 @@ class _TransportPlatform extends JustAudioPlatform {
   @override
   Future<AudioPlayerPlatform> init(InitRequest request) async {
     onInitialize?.call();
+    final gate = initializationGate;
+    initializationGate = null;
+    if (gate != null) await gate;
     return players[request.id] = _TransportPlayer(request.id, loadGates);
   }
 
@@ -224,6 +229,8 @@ class _TransportPlayer extends AudioPlayerPlatform {
   final startedTracks = <String>{};
   final seeks = <Duration?>[];
   final skipSilenceAtPlay = <bool>[];
+  final speeds = <double>[];
+  final pitches = <double>[];
   bool skipSilenceEnabled = false;
   bool rejectSkipSilence = false;
   int skipSilenceRejections = 0;
@@ -352,11 +359,17 @@ class _TransportPlayer extends AudioPlayerPlatform {
   Future<SetVolumeResponse> setVolume(SetVolumeRequest request) async =>
       SetVolumeResponse();
   @override
-  Future<SetSpeedResponse> setSpeed(SetSpeedRequest request) async =>
-      SetSpeedResponse();
+  Future<SetSpeedResponse> setSpeed(SetSpeedRequest request) async {
+    speeds.add(request.speed);
+    return SetSpeedResponse();
+  }
+
   @override
-  Future<SetPitchResponse> setPitch(SetPitchRequest request) async =>
-      SetPitchResponse();
+  Future<SetPitchResponse> setPitch(SetPitchRequest request) async {
+    pitches.add(request.pitch);
+    return SetPitchResponse();
+  }
+
   @override
   Future<SetSkipSilenceResponse> setSkipSilence(
       SetSkipSilenceRequest request) async {
@@ -486,6 +499,12 @@ void main() {
     'joined details',
     'short browse race',
     'long browse race',
+    'initialization races details',
+    'failed initialization races details',
+    'visible Discover',
+    'deferred artwork',
+    'tuning during Discover',
+    'leave Discover',
   ]) {
     testWidgets('cold Music decoder while metadata is pending ($scenario)',
         (tester) async {
@@ -512,16 +531,51 @@ void main() {
             handler.playbackState.add(PlaybackState(
                 processingState: AudioProcessingState.ready, playing: true));
           }
-          final admitted = _playableVideo('selected001', server, music: true);
+          final artwork = scenario == 'deferred artwork';
+          final admitted = _playableVideo('selected001', server, music: true)
+              .copyWith(videoThumbnails: [
+            if (artwork)
+              ImageObject('high', '/vi/selected001/hqdefault.jpg', 480, 360),
+          ]);
           final immediate = scenario == 'immediate details';
           final joined = api.joined = scenario == 'joined details';
           final shortRace = scenario == 'short browse race';
           final racing =
               api.racing = shortRace || scenario == 'long browse race';
           final earlyCancellation = scenario == 'cancelled during grace';
+          final changeTuning = scenario == 'tuning during Discover';
+          final loading = Completer<void>();
+          if (changeTuning) {
+            platform.loadGates['selected001'] = loading.future;
+          }
           final admittedAtInitialization = <bool>[];
           platform.onInitialize =
               () => admittedAtInitialization.add(player.state.hasVideo);
+          final discover = scenario.endsWith('Discover');
+          final release = discover || activeService
+              ? player.prepareDiscoveryPlayer()
+              : null;
+          if (activeService) expect(release, isNull);
+          if (discover) {
+            expect(release, isNotNull);
+            expect(player.prepareDiscoveryPlayer(), isNull);
+            await _waitForRadio(() => platform.player != null,
+                'visible Discover initializes a silent, empty player');
+            final empty = platform.player!;
+            expect(empty.loads, isEmpty);
+            expect(empty.plays, 0);
+            expect(player.state.hasVideo, isFalse);
+            expect(handler.playbackState.value.processingState,
+                AudioProcessingState.idle);
+            if (scenario == 'leave Discover') {
+              release!();
+              await _waitForRadio(() => empty.events.isClosed,
+                  'leaving Discover releases the unused player');
+              expect(empty.loads, isEmpty);
+              expect(empty.plays, 0);
+              return;
+            }
+          }
           if (immediate) api.immediate = admitted;
           if (earlyCancellation) {
             api.onRequested =
@@ -533,12 +587,16 @@ void main() {
               formatStreams: null,
               adaptiveFormats: null);
           final selecting = player.selectMusicOccurrence(
-              const MusicSelectionOccurrence(
-                  source: 'test', id: 'selected001', title: 'Selected song'),
+              MusicSelectionOccurrence(
+                  source: 'test',
+                  id: 'selected001',
+                  title: 'Selected song',
+                  entry: discover ? unresolved : null),
               (current) =>
                   player.playMusicResultSong(unresolved, isCurrent: current));
           await _waitForRadio(() => api.requested.isCompleted,
               'an incomplete recording requests song metadata');
+          release?.call(); // Leaving the grid cannot cancel a claimed player.
           if (immediate) {
             await _waitForRadio(() => platform.player?.plays == 1,
                 'fast details reach ordinary playback');
@@ -566,6 +624,34 @@ void main() {
             await selecting;
             return;
           }
+          if (scenario.endsWith('initialization races details')) {
+            final initialization = Completer<void>();
+            platform.initializationGate = initialization.future;
+            final fails = scenario.startsWith('failed');
+            try {
+              await _waitForRadio(() => admittedAtInitialization.isNotEmpty,
+                  'metadata is still pending when decoder setup begins');
+              api.response.complete(admitted);
+              await _waitForRadio(() => player.runtimeAudioDecoder != null,
+                  'the selected song has claimed the in-flight decoder');
+              expect(admittedAtInitialization, [false]);
+              expect(platform.players, isEmpty);
+              if (fails) {
+                initialization.completeError(StateError('test initialization'));
+              } else {
+                initialization.complete();
+              }
+              await selecting;
+              await _waitForRadio(() => platform.player?.plays == 1,
+                  'the admitted song starts after decoder initialization');
+              expect(admittedAtInitialization, [false, if (fails) true]);
+              expect(platform.players, hasLength(1));
+              expect(platform.player!.loads, hasLength(1));
+            } finally {
+              if (!initialization.isCompleted) initialization.complete();
+            }
+            return;
+          }
           await _waitForRadio(() => platform.player != null,
               'native player initializes during the metadata request');
           final warmed = platform.player!;
@@ -575,6 +661,18 @@ void main() {
               AudioProcessingState.idle);
           if (scenario == 'cancelled') player.cancelPendingMusicSelection();
           api.response.complete(admitted);
+
+          if (changeTuning) {
+            try {
+              await _waitForRadio(() => warmed.loads.isNotEmpty,
+                  'the selected recording is still opening');
+              player.runtimeAudioDecoder!
+                ..setSpeed(1.25)
+                ..setPitchSemitones(2);
+            } finally {
+              loading.complete();
+            }
+          }
 
           if (scenario == 'cancelled') {
             await selecting;
@@ -588,6 +686,27 @@ void main() {
                 'the original native player starts the admitted song');
             expect(platform.players.values, [warmed]);
             expect(warmed.loads, hasLength(1));
+            if (artwork) {
+              await selecting;
+              final expected =
+                  Uri.parse('${server.url}/vi/selected001/hqdefault.jpg');
+              expect((await player.getMediaItem(0))?.artUri, expected);
+              expect(handler.mediaItem.value?.id, admitted.videoId);
+              expect(handler.mediaItem.value?.artUri, isNull);
+              await warmed.advanceNativePlayback(player.runtimeAudioDecoder!);
+              await _waitForRadio(
+                  () => handler.mediaItem.value?.artUri == expected,
+                  'the notification receives artwork after native progress');
+            }
+            if (discover) {
+              // Empty Media3 players already use unit speed and pitch.
+              expect(warmed.speeds, [if (changeTuning) 1.25]);
+              expect(warmed.pitches, [if (changeTuning) greaterThan(1.0)]);
+              expect(player.runtimeAudioDecoder!.audioPlayer!.speed,
+                  changeTuning ? 1.25 : 1.0);
+              expect(player.runtimeAudioDecoder!.audioPlayer!.pitch,
+                  changeTuning ? greaterThan(1.0) : 1.0);
+            }
           }
         });
       } finally {
@@ -656,6 +775,40 @@ void main() {
     final revoked = await resolve();
     expect((revoked.sources.single as UriAudioSource).mediaCompanions, isNull);
     expect(samePreparedAudioSource(prepared, revoked), isFalse);
+  });
+
+  test('progressive audio sends only its own cache entry, DASH keeps children',
+      () async {
+    db = await SembastSqfDb.createInMemory();
+    addTearDown(db.close);
+    const instance = Server(url: 'https://instance.example');
+    await db.upsertServer(instance);
+    await db.useServer(instance);
+    final server = await db.getCurrentlySelectedServer();
+    final video = _playableVideo('song0000001', server, music: true);
+    final first = video.adaptiveFormats!.single;
+    final formats = [
+      first,
+      for (final path in ['second.webm', 'audio.mpd'])
+        AdaptiveFormat.fromJson(
+            {...first.toJson(), 'url': '${server.url}/$path'}),
+    ];
+    final plan = (await resolveAudioPlaybackSources(
+        video: video.copyWith(adaptiveFormats: formats),
+        offlineVideo: null,
+        sessionId: 'plan',
+        isCurrent: () => true,
+        skipDownload: true))!;
+    final progressive = plan.sources.whereType<ProgressiveAudioSource>();
+    expect(progressive, hasLength(2));
+    final dash = plan.sources.whereType<DashAudioSource>().single;
+    final children = dash.playbackCache!['resources'] as List;
+    expect(children, hasLength(3));
+    for (final source in progressive) {
+      final entries = source.playbackCache!['resources'] as List;
+      expect(entries.single,
+          children.singleWhere((entry) => entry['url'] == source.sourceUrl));
+    }
   });
 
   test('alternate uploads open only progressive selected-instance audio',

@@ -25,6 +25,7 @@ import 'package:clipious/videos/models/watch_video_selection.dart';
 import 'package:clipious/videos/states/video.dart';
 import 'package:clipious/videos/views/components/compact_video.dart';
 import 'package:clipious/videos/views/components/offline_video_thumbnail.dart';
+import 'package:clipious/videos/views/components/recommended_videos.dart';
 import 'package:clipious/videos/views/components/video_in_list.dart';
 import 'package:clipious/videos/views/components/video_metrics.dart';
 import 'package:flutter/material.dart';
@@ -267,6 +268,135 @@ void main() {
       client.close();
     });
   }
+
+  testWidgets('portrait Watch verifies visible related rows before DeArrow',
+      (tester) async {
+    const origin = Server(url: 'https://watch.example');
+    const selected = Server(url: 'https://current.example');
+    const target = 'related0001';
+    const restricted = 'related0002';
+    const unlisted = 'related0003';
+    final controller = VisibilityDetectorController.instance;
+    final interval = controller.updateInterval;
+    controller.updateInterval = Duration.zero;
+    addTearDown(() => controller.updateInterval = interval);
+    final visibility = Completer<bool>();
+    final probes = <http.Request>[];
+    final branding = <String?>[];
+    useHttp(MockClient((request) async {
+      final id = request.url.pathSegments.last;
+      if (request.url.host == 'sponsor.ajay.app') {
+        branding.add(request.url.queryParameters['videoID']);
+        return http.Response(
+            '{"titles":[{"title":"Community title"}],"thumbnails":[]}', 200);
+      }
+      if (id == 'watchitem01') {
+        return http.Response(
+            jsonEncode({
+              'videoId': id,
+              'isListed': true,
+              'recommendedVideos': [
+                {'videoId': target, 'title': 'Original title'},
+                {'videoId': restricted, 'title': 'Unknown visibility'},
+                {'videoId': unlisted, 'title': 'Unlisted', 'isListed': false},
+              ],
+            }),
+            200);
+      }
+      probes.add(request);
+      return http.Response(
+          jsonEncode({
+            'videoId': id,
+            'isListed': id == target && await visibility.future,
+          }),
+          200,
+          request: request);
+    }));
+    final watch = (await tester.runAsync(() async {
+      await db.upsertServer(origin);
+      await db.useServer(origin);
+      final result = await service.getVideo('watchitem01');
+      await db.upsertServer(selected);
+      await db.useServer(selected);
+      return result;
+    }))!;
+    final item = watch.recommendedVideos.first;
+    expect(item.watchSource?.resolve(db)?.accountId, origin.accountId);
+    final related =
+        RecommendedVideos(video: watch, watchStyle: true, activeWatch: true);
+    await show(tester, related, width: 390);
+    expect(find.text('Original title'), findsOneWidget);
+    expect(probes, isEmpty);
+    await tester.runAsync(() => settings.setDearrow(true));
+    await tester.pumpAndSettle();
+    expect(probes.map((r) => r.url.pathSegments.last),
+        unorderedEquals([target, restricted]));
+    for (final request in probes) {
+      expect(request.url.origin, origin.url);
+      expect(request.url.queryParameters['fields'],
+          'videoId,isListed,title,paid,premium');
+      expect(request.followRedirects, isFalse);
+    }
+    expect(branding, isEmpty);
+    visibility.complete(true);
+    await tester.pumpAndSettle();
+    expect(branding, [target]);
+    final replacement = find.text('Community title');
+    expect(replacement, findsOneWidget);
+    final card = tester.widget<CompactVideo>(
+        find.ancestor(of: replacement, matching: find.byType(CompactVideo)));
+    expect(card.video?.watchSource, item.watchSource);
+    expect(card.video?.canRoutePublicly, isFalse);
+    expect(item.title, 'Original title');
+    expect(find.text('Unknown visibility'), findsOneWidget);
+    expect(find.text('Unlisted'), findsOneWidget);
+    await tester.runAsync(() => settings.setDearrow(false));
+    await tester.pumpAndSettle();
+    expect(find.text('Original title'), findsOneWidget);
+    expect(replacement, findsNothing);
+  });
+
+  testWidgets('a related card must stay visible to send its ID to DeArrow',
+      (tester) async {
+    const origin = Server(url: 'https://watch.example');
+    const id = 'related0001';
+    final row = WatchVideoSelection.bind(
+        const Video(videoId: id, title: 'Original title'), origin);
+    final controller = VisibilityDetectorController.instance;
+    final interval = controller.updateInterval;
+    controller.updateInterval = Duration.zero;
+    addTearDown(() => controller.updateInterval = interval);
+    await tester.runAsync(() async {
+      await db.upsertServer(origin);
+      await settings.setDearrow(true);
+    });
+    final visibility = Completer<void>();
+    final requests = <Uri>[];
+    useHttp(MockClient((request) async {
+      requests.add(request.url);
+      await visibility.future;
+      return http.Response('{"videoId":"$id","isListed":true}', 200,
+          request: request);
+    }));
+    final recommendations = RecommendedVideos(
+        video: Video(videoId: 'watchitem01', recommendedVideos: [row]),
+        watchStyle: true,
+        activeWatch: true);
+    Widget cards({required bool hidden}) => Column(children: [
+          // The same unknown row in another list must remain source-bound.
+          FeedVideoBranding(video: row, builder: (item) => Text(item.title!)),
+          Offstage(offstage: hidden, child: recommendations),
+        ]);
+    await show(tester, cards(hidden: true));
+    expect(requests, isEmpty);
+    await show(tester, cards(hidden: false));
+    expect(requests.single.origin, origin.url);
+    await show(tester, cards(hidden: true));
+    visibility.complete();
+    await tester.pumpAndSettle();
+    expect(requests, hasLength(1));
+    expect(find.text('Original title'), findsOneWidget);
+  });
 
   testWidgets('card overflow is an accessible separate action', (tester) async {
     var opened = 0;

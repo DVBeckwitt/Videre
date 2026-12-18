@@ -1,8 +1,12 @@
+import 'package:flutter/foundation.dart';
+
 import 'package:clipious/content_filter/community_filter.dart';
 import 'package:clipious/l10n/generated/app_localizations.dart';
 import 'package:clipious/settings/models/search_history_control.dart';
 import 'package:clipious/settings/models/settings_search_entry.dart';
+import 'package:clipious/settings/views/screens/app_updates.dart';
 import 'package:clipious/settings/views/components/community_filter_choice.dart';
+import 'package:clipious/settings/views/components/video_preload_setting.dart';
 import 'package:clipious/settings/views/screens/browsing.dart';
 import 'package:clipious/settings/views/screens/community_filter_settings.dart';
 import 'package:clipious/settings/views/screens/instances.dart';
@@ -20,6 +24,19 @@ List<SettingsSearchEntry> generalSettingsSearchEntries(
   required bool television,
 }) {
   return [
+    SettingsSearchEntry(
+      id: 'app-updates',
+      title: locals.appUpdates,
+      category: locals.settings,
+      description: locals.appUpdatesSummary,
+      keywords: [
+        locals.appUpdatesAutomatic,
+        locals.version,
+        locals.releaseNotes
+      ],
+      destination: (_, focusNode) =>
+          AppUpdatesScreen(television: television, focusNode: focusNode),
+    ),
     if (!television)
       SettingsSearchEntry(
         id: 'refresh-on-active-tab-tap',
@@ -42,6 +59,18 @@ List<SettingsSearchEntry> generalSettingsSearchEntries(
         ],
         destination: (_, focusNode) =>
             BrowsingSettingsScreen.subscriptionGroups(focusNode),
+      ),
+    if (!television &&
+        !kIsWeb &&
+        defaultTargetPlatform == TargetPlatform.android)
+      SettingsSearchEntry(
+        id: 'video-paused-preload-setting',
+        title: locals.preloadPausedVideoSetting,
+        category: locals.videoPlayer,
+        description: locals.preloadPausedVideoHelp,
+        keywords: [locals.preloadPausedVideoPrerequisites],
+        destination: (_, focusNode) =>
+            VideoPreloadSetting.searchPage(focusNode),
       ),
     if (!television)
       SettingsSearchEntry(

@@ -34,10 +34,12 @@ import 'package:clipious/music/services/music_catalog_service.dart';
 import 'package:clipious/music/services/music_chart_providers.dart';
 import 'package:clipious/music/services/music_discover_cache.dart';
 import 'package:clipious/music/services/music_library_service.dart';
+import 'package:clipious/music/services/music_prefetch_network_policy.dart';
 import 'package:clipious/music/services/music_recommendation_playability.dart';
 import 'package:clipious/music/services/music_starter_artists.dart';
 import 'package:clipious/music/services/music_visibility.dart';
 import 'package:clipious/music/views/components/music_catalog_cards.dart';
+import 'package:clipious/music/views/components/music_home_warm_host.dart';
 import 'package:clipious/music/views/screens/music_library.dart';
 import 'package:clipious/music/views/components/music_song_selection_bar.dart';
 import 'package:clipious/music/views/components/music_top_chart.dart';
@@ -232,6 +234,14 @@ class _Catalog extends MusicCatalogService {
   int trendingCalls = 0;
   int searchCalls = 0;
   int discoveryCalls = 0;
+  final morePages = <int>[];
+  int Function(List<MusicTrack>)? discoverySlots;
+  int Function(List<MusicTrack>)? moreSlots;
+  final moreInterests = <String?>[];
+  final moreExclusions = <Set<String>>[];
+  final moreGuards = <bool Function()>[];
+  Future<List<MusicTrack>> Function(
+      int page, void Function(List<MusicTrack>) publish)? more;
   bool holdDiscovery = false;
   final discoveries = <Completer<List<MusicTrack>>>[];
   final discoveryFailures = <void Function(InvidiousServiceError)?>[];
@@ -358,14 +368,40 @@ class _Catalog extends MusicCatalogService {
   bool discoveryIncludedPlaybackWindow = false;
 
   @override
+  Future<List<MusicTrack>> getMoreDiscoverySongs({
+    String? artist,
+    String? interest,
+    required int page,
+    int Function(List<MusicTrack>)? gridSlotsNeeded,
+    required Set<String> excludeVideoIds,
+    required bool Function() isCurrent,
+    required void Function(int) onNextPage,
+    required void Function(InvidiousServiceError) onInstanceFailure,
+    required void Function(List<MusicTrack>) onPartialResults,
+  }) async {
+    final fetch = more;
+    if (fetch == null) throw const MusicCatalogUnsupported();
+    morePages.add(page);
+    moreSlots = gridSlotsNeeded;
+    moreGuards.add(isCurrent);
+    moreInterests.add(interest);
+    moreExclusions.add(excludeVideoIds);
+    final songs = await fetch(page, onPartialResults);
+    if (isCurrent()) onNextPage(songs.isEmpty ? 1 : page + 1);
+    return songs;
+  }
+
+  @override
   Future<List<MusicTrack>> getDiscoverySongs(
       {String? artist,
       Set<String> excludeVideoIds = const {},
       bool includePlaybackWindow = false,
+      int Function(List<MusicTrack>)? gridSlotsNeeded,
       bool Function()? isCurrent,
       void Function(InvidiousServiceError)? onInstanceFailure,
       void Function(List<MusicTrack>)? onPartialResults}) {
     discoveryCalls++;
+    discoverySlots = gridSlotsNeeded;
     discoveryIncludedPlaybackWindow = includePlaybackWindow;
     discoveryFailures.add(onInstanceFailure);
     discoveryGuards.add(isCurrent);
@@ -384,6 +420,7 @@ class _Catalog extends MusicCatalogService {
       void Function(int)? onNextPage,
       Set<String> excludeVideoIds = const {},
       bool includePlaybackWindow = false,
+      int Function(List<MusicTrack>)? gridSlotsNeeded,
       bool Function()? isCurrent,
       void Function(InvidiousServiceError)? onInstanceFailure,
       void Function(List<MusicTrack>)? onPartialResults}) {
@@ -457,6 +494,22 @@ class _Player extends Cubit<PlayerState>
     with TestMusicRowSelection
     implements PlayerCubit {
   _Player() : super(PlayerState.init(null));
+
+  int discoveryPlayers = 0;
+  int releasedPlayers = 0;
+
+  @override
+  MusicPrefetchNetworkPolicy get musicPrefetchNetworkPolicy =>
+      MusicPrefetchNetworkPolicy.instance;
+
+  @override
+  bool get isMusicPlaybackLoading => false;
+
+  @override
+  VoidCallback? prepareDiscoveryPlayer() {
+    discoveryPlayers++;
+    return () => releasedPlayers++;
+  }
 
   @override
   final podcasts = _HomePodcastPlayer();
@@ -820,12 +873,12 @@ void main() {
   }
 
   Future<void> waitForMusicState(WidgetTester tester, bool Function() ready,
-      {bool settle = true}) async {
+      {bool settle = true, Duration? step}) async {
     // Verification links the widget scheduler to asynchronous profile reads.
     // Pump both while waiting, then let the verified rows finish rendering.
     final deadline = Stopwatch()..start();
     while (!ready() && deadline.elapsed < const Duration(seconds: 3)) {
-      await tester.pump();
+      await tester.pump(step);
       await tester.runAsync(
           () => Future<void>.delayed(const Duration(milliseconds: 10)));
     }
@@ -2833,7 +2886,8 @@ void main() {
     expectSongQueue([played.id], 0);
   });
 
-  testWidgets('Discover withholds partial and final songs until media proof',
+  testWidgets(
+      'Discover shows pending songs immediately and removes unavailable ones',
       (tester) async {
     const unavailable = MusicTrack(
         videoId: 'unavail0001', title: 'Unavailable recording', isListed: true);
@@ -2845,9 +2899,15 @@ void main() {
     await show(tester, settle: false);
     await tester.pumpAndSettle();
     catalog.discoveryPartials.single!([unavailable, _discovered]);
-    await tester.pump();
+    await tester.pumpAndSettle();
     expect(find.text(unavailable.title), findsNothing);
-    expect(find.text(_discovered.title), findsNothing);
+    expect(find.text(_discovered.title), findsOneWidget);
+    expect(proof.isCompleted, isFalse);
+    await tester.ensureVisible(find.text(_discovered.title));
+    await tester.tap(find.text(_discovered.title));
+    await tester.pump();
+    expectSongQueue([_discovered.videoId], 0);
+    expect(proof.isCompleted, isFalse);
     proof.complete(true);
     await tester.pumpAndSettle();
     expect(find.text(unavailable.title), findsNothing);
@@ -2896,23 +2956,35 @@ void main() {
       publish(songs.take(2).toList());
       await waitForMusicState(tester, () => card(1).evaluate().isNotEmpty);
       expect(checked, contains(songs.first.videoId));
-      expect(card(0), findsNothing);
+      expect(card(0), findsOneWidget);
+      final firstSlot = tester.getTopLeft(card(0));
+      final secondSlot = tester.getTopLeft(card(1));
       publish(songs);
       await waitForMusicState(tester, () => card(2).evaluate().isNotEmpty);
-      expect(card(1), findsOneWidget);
-      expect(card(0), findsNothing);
       expect(response.isCompleted, isFalse);
+      expect(slow.isCompleted, isFalse);
+      void expectStableSlots() {
+        expect(tester.getTopLeft(card(0)), firstSlot);
+        expect(tester.getTopLeft(card(1)), secondSlot);
+        expect(firstSlot.dx, lessThan(secondSlot.dx));
+        expect(secondSlot.dx, lessThan(tester.getTopLeft(card(2)).dx));
+      }
+
+      expectStableSlots();
       slow.complete(true);
-      await waitForMusicState(tester, () => card(0).evaluate().isNotEmpty);
-      expect(tester.getTopLeft(card(0)).dx,
-          lessThan(tester.getTopLeft(card(1)).dx));
-      expect(tester.getTopLeft(card(1)).dx,
-          lessThan(tester.getTopLeft(card(2)).dx));
+      await tester.pumpAndSettle();
+      expectStableSlots();
       response.complete(songs);
       await tester.pumpAndSettle();
+      expectStableSlots();
       for (var i = 0; i < songs.length; i++) {
         expect(card(i), findsOneWidget);
       }
+      await tester.ensureVisible(card(1));
+      await tester.pumpAndSettle();
+      await tester.tap(card(1));
+      await tester.pump();
+      expectSongQueue([songs[1].videoId], 0);
     });
   }
 
@@ -4570,6 +4642,592 @@ void main() {
     return cache;
   }
 
+  List<MusicTrack> gridSongs(int start, int count) => [
+        for (var i = start; i < start + count; i++)
+          MusicTrack(
+              videoId: 'grid${i.toString().padLeft(7, '0')}',
+              title: 'Grid song $i',
+              artists: ['Artist $i'],
+              isListed: true),
+      ];
+
+  testWidgets('Discover gives queued openings a fresh check after a long wait',
+      (tester) async {
+    final tracks = gridSongs(0, 4);
+    final stalled = Completer<bool>();
+    final checked = <String>[];
+    usePlayableMusicFixtures(db, verify: (song) async {
+      checked.add(song.videoId);
+      if (tracks.take(2).any((t) => t.videoId == song.videoId)) {
+        return stalled.future;
+      }
+      return true;
+    });
+    catalog.holdDiscovery = true;
+    await show(tester, settle: false);
+    final publish = catalog.discoveryPartials.single!;
+    for (var i = 1; i <= 4; i++) {
+      publish(tracks.take(i).toList());
+      await tester.pump();
+    }
+    await tester.pumpAndSettle();
+    expect(checked, tracks.take(2).map((song) => song.videoId));
+    // The filter measures elapsed time with a real Stopwatch. Hold both
+    // workers past its deadline while keeping the fake network gates closed.
+    await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 5200)));
+    stalled.complete(true);
+    await tester.pumpAndSettle();
+    expect(checked, tracks.map((song) => song.videoId));
+    expect(find.text(tracks.last.title), findsOneWidget);
+    await finishDiscovery(tester, tracks);
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets(
+      'Discover publishes the ninth verified song before a later check finishes',
+      (tester) async {
+    final tracks = gridSongs(0, 10);
+    final last = Completer<bool>();
+    final checked = <String>[];
+    usePlayableMusicFixtures(db, verify: (song) async {
+      checked.add(song.videoId);
+      return song.videoId == tracks.last.videoId ? await last.future : true;
+    });
+    catalog.holdDiscovery = true;
+    await show(tester, settle: false);
+    catalog.discoveryPartials.single!(tracks.take(8).toList());
+    await tester.pumpAndSettle();
+    expect(find.text(tracks[7].title), findsOneWidget);
+    catalog.discoveries.single.complete(tracks);
+    await tester.pumpAndSettle();
+    expect(checked, contains(tracks.last.videoId));
+    expect(find.text(tracks[8].title), findsOneWidget);
+    expect(last.isCompleted, isFalse);
+    last.complete(true);
+    await tester.pumpAndSettle();
+    expect(find.text(tracks[8].title), findsOneWidget);
+  });
+
+  testWidgets('Discover takes the player started by Music navigation',
+      (tester) async {
+    final settings = TestSettingsCubit(SettingsState.init(), app);
+    addTearDown(settings.close);
+    final network = MusicPrefetchNetworkPolicy.instance;
+    network.update((online: true, wifi: true), wifiOnly: true);
+    addTearDown(network.suspend);
+    final binding = tester.binding;
+    final previous = binding.lifecycleState;
+    binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    addTearDown(() => binding
+        .handleAppLifecycleStateChanged(previous ?? AppLifecycleState.resumed));
+    await show(tester,
+        settings: settings,
+        settle: false,
+        screen: MusicHomeWarmHost(
+            enabled: true,
+            foreground: true,
+            child: Builder(builder: (context) {
+              MusicHomeWarmHost.prepareForNavigation(context);
+              expect(player.discoveryPlayers, 1);
+              return MusicHomePage(onSearch: () {}, onLibrary: () {});
+            })));
+    await tester.pump(const Duration(seconds: 2));
+    expect(player.discoveryPlayers, 1);
+    expect(player.releasedPlayers, 0);
+    await tester.pumpWidget(const SizedBox.shrink());
+    expect(player.releasedPlayers, 1);
+  });
+
+  testWidgets('Discover offers one empty player per visible visit',
+      (tester) async {
+    catalog.holdDiscovery = true;
+    await show(tester, settle: false);
+    expect(player.discoveryPlayers, 1);
+    catalog.discoveryPartials.single!(gridSongs(0, 9));
+    await tester.pumpAndSettle();
+    expect(player.discoveryPlayers, 1);
+    expect(player.releasedPlayers, 0);
+    await tester.pumpWidget(const SizedBox.shrink());
+    expect(player.releasedPlayers, 1);
+  });
+
+  testWidgets(
+      'Discover yields checks without rebuilding the grid on playback startup',
+      (tester) async {
+    final tracks = gridSongs(0, 9);
+    final aborted = Completer<bool?>();
+    var attempts = 0;
+    MusicRecommendationPlayability.installForTesting(db,
+        preflight: (candidate, _, current) async {
+      if (candidate.videoId != tracks.last.videoId || ++attempts > 1) {
+        return true;
+      }
+      final detach = HttpRequestCancellation.current!
+          .onCancel(() => aborted.complete(null));
+      try {
+        return await aborted.future;
+      } finally {
+        detach();
+      }
+    });
+    catalog.holdDiscovery = true;
+    await show(tester, settle: false);
+    catalog.discoveryPartials.single!(tracks);
+    await tester.pumpAndSettle();
+    expect(attempts, 1);
+    final selection = find.byKey(const ValueKey('music-discovery-selection'));
+    final before = tester.widget(selection);
+
+    final owner = Object();
+    final startup = Object();
+    MusicStartupPriority.begin(owner, startup);
+    addTearDown(() => MusicStartupPriority.end(owner, startup));
+    expect(aborted.isCompleted, isTrue);
+    await tester.pumpAndSettle();
+    expect(tester.widget(selection), same(before));
+
+    // A concurrent catalog update must not use the freed probe slots to
+    // start optional shelves while the selected song is opening.
+    await finishDiscovery(tester, tracks);
+    await tester.pumpAndSettle();
+    expect(attempts, 1);
+    expect(catalog.chartRequests, isEmpty);
+    expect(catalog.genres, isEmpty);
+    MusicStartupPriority.end(owner, startup);
+    await tester.pumpAndSettle();
+    expect(attempts, 2);
+    expect(catalog.chartRequests, hasLength(1));
+    expect(catalog.genres, _genres);
+  });
+
+  testWidgets(
+      'Discover defers background shelves until nine songs are playable',
+      (tester) async {
+    final tracks = gridSongs(0, 9);
+    final ninth = Completer<bool>();
+    usePlayableMusicFixtures(db,
+        verify: (song) async =>
+            song.videoId == tracks.last.videoId ? await ninth.future : true);
+    await tester.runAsync(() => library.save(const MusicLibraryEntry(
+        kind: MusicLibraryKind.artist,
+        id: 'UC1234567890123456789012',
+        title: 'Saved artist')));
+    catalog.holdDiscovery = true;
+    await show(tester, settle: false);
+    catalog.discoveryPartials.single!(tracks);
+    await tester.pumpAndSettle();
+    expect(find.text(tracks.first.title), findsOneWidget);
+    expect(find.text(tracks.last.title), findsOneWidget);
+    expect(catalog.chartRequests, isEmpty);
+    expect(catalog.genres, isEmpty);
+    expect(catalog.artistReleaseRequests, isEmpty);
+    expect(catalog.discoveryArtists, [null]);
+    ninth.complete(true);
+    await tester.pumpAndSettle();
+    expect(find.text(tracks.last.title), findsOneWidget);
+    expect(catalog.chartRequests, hasLength(1));
+    expect(catalog.genres, _genres);
+    expect(catalog.artistReleaseRequests, hasLength(1));
+    await finishDiscovery(tester, tracks);
+    await tester.pumpAndSettle();
+    expect(catalog.discoveryArtists, [null, 'Saved artist']);
+    await finishDiscovery(tester, []);
+  });
+
+  testWidgets('Discover uses the current search when swiping mid-load',
+      (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(390, 1100);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    catalog.holdDiscovery = true;
+    final later = Completer<List<MusicTrack>>();
+    final incoming = gridSongs(20, 1);
+    catalog.more = (page, publish) async {
+      publish(incoming);
+      return later.future;
+    };
+    await show(tester, settle: false);
+    final first = gridSongs(0, 10);
+    catalog.discoveryPartials.single!(first);
+    await tester.pumpAndSettle();
+    final grid = find.byKey(const ValueKey('music-discovery-songs'));
+    await tester.ensureVisible(grid);
+    await tester.pumpAndSettle();
+    expect(catalog.discoverySlots!(first), 8);
+    await tester.drag(grid, const Offset(-300, 0));
+    await tester.pumpAndSettle();
+    expect(catalog.discoverySlots!(first), 17);
+    await finishDiscovery(tester, gridSongs(0, 20));
+    await tester.pumpAndSettle();
+    expect(catalog.morePages, [2]);
+    expect(catalog.moreSlots!(incoming), 6);
+    await tester.drag(grid, const Offset(-300, 0));
+    await tester.pumpAndSettle();
+    expect(catalog.moreSlots!(incoming), 15);
+    later.complete(gridSongs(20, 16));
+    await tester.pumpAndSettle();
+    expect(find.text('Grid song 26'), findsOneWidget);
+    expect(catalog.morePages, [2]);
+  });
+
+  testWidgets(
+      'Discover preserves partial positions through ranking and page failure',
+      (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(390, 1100);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    catalog.holdDiscovery = true;
+    final later = Completer<List<MusicTrack>>();
+    final first = gridSongs(0, 10);
+    catalog.more = (page, publish) async {
+      publish(gridSongs(10, 1));
+      return later.future;
+    };
+    await show(tester, settle: false);
+    final publish = catalog.discoveryPartials.single!;
+    publish([first[1]]);
+    await tester.pumpAndSettle();
+    publish(first.take(8).toList());
+    await tester.pumpAndSettle();
+    publish(first);
+    await tester.pumpAndSettle();
+    final grid = find.byKey(const ValueKey('music-discovery-songs'));
+    await tester.ensureVisible(grid);
+    await tester.pumpAndSettle();
+    expect(tester.getTopLeft(find.text('Grid song 1')).dx,
+        lessThan(tester.getTopLeft(find.text('Grid song 0')).dx));
+    await tester.drag(grid, const Offset(-300, 0));
+    await tester.pumpAndSettle();
+    expect(find.text('Grid song 9'), findsOneWidget);
+    await finishDiscovery(tester, first.reversed.toList());
+    await tester.pumpAndSettle();
+    expect(find.text('Grid song 9'), findsOneWidget);
+    expect(find.text('Grid song 10'), findsOneWidget);
+    later.completeError(TimeoutException('offline'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('music-discovery-retry')), findsOneWidget);
+    expect(find.text('Grid song 9'), findsOneWidget);
+    expect(find.text('Grid song 10'), findsOneWidget);
+    await tester.drag(grid, const Offset(300, 0));
+    await tester.pumpAndSettle();
+    for (var index = 0; index < 9; index++) {
+      expect(find.text('Grid song $index'), findsOneWidget);
+    }
+  });
+
+  testWidgets('Discover retries a stalled page once and keeps the grid',
+      (tester) async {
+    const delay = Duration(seconds: 8);
+    catalog.holdDiscovery = true;
+    catalog.more = (page, publish) async => throw MusicDiscoveryBackoff(delay);
+    await show(tester, settle: false);
+    await finishDiscovery(tester, gridSongs(0, 9));
+    await tester.pumpAndSettle();
+    expect(catalog.morePages, [2]);
+    final retry = find.byKey(const ValueKey('music-discovery-retry'));
+    expect(tester.widget<FilledButton>(retry).onPressed, isNull);
+    await tester.pump(delay);
+    await tester.pumpAndSettle();
+    expect(catalog.morePages, [2, 2]);
+    expect(find.text('Grid song 8'), findsOneWidget);
+    await tester.pump(delay);
+    await tester.pumpAndSettle();
+    expect(catalog.morePages, [2, 2]);
+    expect(tester.widget<FilledButton>(retry).onPressed, isNotNull);
+  });
+
+  testWidgets('Discover resumes after partial timeout on the next source page',
+      (tester) async {
+    const delay = Duration(seconds: 8);
+    catalog.holdDiscovery = true;
+    catalog.more = (page, publish) async => gridSongs(7, 11);
+    await show(tester, settle: false);
+    catalog.discoveryFailures.single!(MusicDiscoveryBackoff(delay));
+    await finishDiscovery(tester, gridSongs(0, 7));
+    await tester.pumpAndSettle();
+    expect(catalog.morePages, isEmpty);
+    expect(find.text('Grid song 6'), findsOneWidget);
+    await tester.pump(delay);
+    await tester.pumpAndSettle();
+    expect(catalog.morePages, [2]);
+    expect(find.text('Grid song 8'), findsOneWidget);
+    expect(find.byKey(const ValueKey('music-discovery-retry')), findsNothing);
+  });
+
+  testWidgets(
+      'Discover pages and restores all 45 while audio checks are pending',
+      (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(390, 1100);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    final release = Completer<bool>();
+    final started = <String>[];
+    usePlayableMusicFixtures(db, verify: (song) async {
+      started.add(song.videoId);
+      return release.future;
+    });
+    final cache = MusicDiscoverCache.forProfile(db, db.profileId,
+        source: app.state.server!,
+        country: 'US',
+        filters: MusicDiscoverCache.filterFingerprint(db),
+        proxy: NetworkProxy.instance.config);
+    catalog.holdDiscovery = true;
+    catalog.more = (page, publish) async {
+      final incoming = gridSongs(page * 9, 9);
+      publish(incoming);
+      return incoming;
+    };
+    await show(tester, settle: false);
+    await finishDiscovery(tester, gridSongs(0, 18));
+    await tester.pumpAndSettle();
+    final grid = find.byKey(const ValueKey('music-discovery-songs'));
+    await tester.ensureVisible(grid);
+    await tester.pumpAndSettle();
+    try {
+      expect(started, hasLength(2));
+      expect(catalog.morePages, isEmpty);
+      for (var page = 0; page < 5; page++) {
+        if (page != 0) {
+          await tester.drag(grid, const Offset(-300, 0));
+          await tester.pumpAndSettle();
+        }
+        for (var index = 0; index < 9; index++) {
+          expect(find.text('Grid song ${page * 9 + index}'), findsOneWidget);
+        }
+        expect(catalog.morePages.length, page.clamp(0, 3));
+      }
+      expect(release.isCompleted, isFalse);
+      expect(started, hasLength(2));
+      await waitForMusicState(
+          tester, () => cache.readOwnSongs(null)?.length == 45);
+      expect(cache.readOwnSongs(null)!.map((row) => row.videoId),
+          gridSongs(0, 45).map((row) => row.videoId));
+      await tester.pumpWidget(const SizedBox.shrink());
+      await show(tester);
+      expect(find.text('Grid song 0'), findsOneWidget);
+      expect(find.text('Grid song 8'), findsOneWidget);
+      expect(catalog.discoveryCalls, 1);
+      expect(catalog.morePages, [2, 3, 4]);
+      expect(release.isCompleted, isFalse);
+    } finally {
+      release.complete(true);
+      await tester.pumpAndSettle();
+    }
+  });
+
+  testWidgets('Discover keeps pending checks when swiping back to page one',
+      (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(390, 1100);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    final release = Completer<bool>();
+    final started = <String>[];
+    usePlayableMusicFixtures(db, verify: (song) async {
+      started.add(song.videoId);
+      return release.future;
+    });
+    catalog.holdDiscovery = true;
+    catalog.more = (page, publish) async => gridSongs(page * 9, 9);
+    await show(tester, settle: false);
+    await finishDiscovery(tester, gridSongs(0, 18));
+    await tester.pumpAndSettle();
+    final grid = find.byKey(const ValueKey('music-discovery-songs'));
+    await tester.ensureVisible(grid);
+    await tester.pumpAndSettle();
+    try {
+      for (final distance in [-300.0, -300.0, 300.0, 300.0]) {
+        await tester.drag(grid, Offset(distance, 0));
+        await tester.pumpAndSettle();
+      }
+      expect(find.text('Grid song 0'), findsOneWidget);
+      expect(started, hasLength(2));
+      expect(catalog.morePages, [2, 3]);
+    } finally {
+      release.complete(true);
+      await tester.pumpAndSettle();
+    }
+    // Visible songs regain priority. The third page and its lookahead
+    // still get checked once, with no additional catalog search.
+    expect(started, gridSongs(0, 36).map((song) => song.videoId));
+    expect(catalog.morePages, [2, 3]);
+  });
+
+  testWidgets('Discover replaces a rejected pending card in its own slot',
+      (tester) async {
+    final first = gridSongs(0, 18);
+    final opening = Completer<bool>();
+    usePlayableMusicFixtures(db, verify: (song) async {
+      if (song.videoId == first[1].videoId) return opening.future;
+      return true;
+    });
+    catalog.holdDiscovery = true;
+    catalog.more = (page, publish) async => gridSongs(18, 1);
+    await show(tester, settle: false);
+    await finishDiscovery(tester, first);
+    await tester.pumpAndSettle();
+    final slot = tester.getTopLeft(find.text('Grid song 1'));
+    final neighbor = tester.getTopLeft(find.text('Grid song 2'));
+    expect(catalog.morePages, isEmpty);
+    opening.complete(false);
+    await tester.pumpAndSettle();
+    expect(find.text('Grid song 1'), findsNothing);
+    expect(tester.getTopLeft(find.text('Grid song 9')), slot);
+    expect(tester.getTopLeft(find.text('Grid song 2')), neighbor);
+    expect(catalog.morePages, [2]);
+  });
+
+  testWidgets('Discover fills one grid ahead and stops at 45 verified songs',
+      (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(390, 1100);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    final first = gridSongs(0, 5);
+    catalog.holdDiscovery = true;
+    catalog.more = (page, publish) async {
+      final incoming = gridSongs(5 + (page - 2) * 8, 8);
+      publish(incoming);
+      return incoming;
+    };
+    await show(tester, settle: false);
+    await finishDiscovery(tester, first);
+    await tester.pumpAndSettle();
+    expect(catalog.morePages, [2, 3]);
+    expect(catalog.moreExclusions.last,
+        containsAll(gridSongs(0, 13).map((song) => song.videoId)));
+    final grid = find.byKey(const ValueKey('music-discovery-songs'));
+    await tester.ensureVisible(grid);
+    await tester.pumpAndSettle();
+    for (var page = 0; page < 5; page++) {
+      if (page > 0) {
+        await tester.drag(grid, const Offset(-300, 0));
+        await tester.pumpAndSettle();
+      }
+      for (var i = 0; i < 9; i++) {
+        expect(find.text('Grid song ${page * 9 + i}'), findsOneWidget);
+      }
+    }
+    expect(catalog.morePages, [2, 3, 4, 5, 6]);
+    await tester.tap(find.text('Grid song 44'));
+    await tester.pump();
+    expectSongQueue(['grid0000044'], 0);
+  });
+
+  testWidgets(
+      'Discover retains verified cards when a continuation is interrupted',
+      (tester) async {
+    final response = Completer<List<MusicTrack>>();
+    catalog.holdDiscovery = true;
+    catalog.more = (page, publish) async {
+      publish(gridSongs(1, 1));
+      return response.future;
+    };
+    await show(tester, settle: false);
+    await finishDiscovery(tester, gridSongs(0, 1));
+    await tester.pumpAndSettle();
+    expect(find.text('Grid song 1'), findsOneWidget);
+    await selectFilter(tester, 'genres');
+    expect(catalog.moreGuards.single(), isFalse);
+    response.complete(gridSongs(2, 1));
+    catalog.more = (page, publish) async => [];
+    await selectFilter(tester, 'forYou');
+    expect(find.text('Grid song 1'), findsOneWidget);
+    expect(find.text('Grid song 2'), findsNothing);
+    expect(catalog.morePages, [2, 2]);
+    expect(catalog.moreExclusions.last, contains('grid0000001'));
+  });
+
+  testWidgets(
+      'Discover resumes a failed page of the same interest without duplicates',
+      (tester) async {
+    final engine = RecommendationService.forProfile(db, db.profileId);
+    await tester.runAsync(() => engine
+        .setInterests(RecommendationDomain.music, explicitInterests: ['Jazz']));
+    catalog.more = (page, publish) async => throw TimeoutException('offline');
+    await show(tester, settle: false);
+    catalog.interestResponses.single.complete(gridSongs(0, 1));
+    await tester.pumpAndSettle();
+    expect(find.text('Grid song 0'), findsOneWidget);
+    expect(catalog.morePages, [2]);
+    catalog.more = (page, publish) async => page == 2 ? gridSongs(0, 3) : [];
+    final retry = find.byKey(const ValueKey('music-discovery-retry'));
+    await tester.ensureVisible(retry);
+    await tester.tap(retry);
+    await tester.pumpAndSettle();
+    expect(catalog.morePages, [2, 2, 3]);
+    expect(catalog.moreInterests, ['Jazz', 'Jazz', 'Jazz']);
+    expect(find.text('Grid song 0'), findsOneWidget);
+    expect(find.text('Grid song 2'), findsOneWidget);
+    expect(retry, findsNothing);
+  });
+
+  testWidgets('repeated search pages cannot make Discover loop',
+      (tester) async {
+    catalog.holdDiscovery = true;
+    catalog.more = (page, publish) async => gridSongs(0, 1);
+    await show(tester, settle: false);
+    await finishDiscovery(tester, gridSongs(0, 1));
+    await tester.pumpAndSettle();
+    expect(catalog.morePages, [2, 3]);
+    expect(find.text('Grid song 0'), findsOneWidget);
+  });
+
+  testWidgets('Discover rechecks every cached song beyond the first eight',
+      (tester) async {
+    final songs = gridSongs(0, 18);
+    final cache = MusicDiscoverCache.forProfile(db, db.profileId,
+        source: app.state.server!,
+        country: 'US',
+        filters: MusicDiscoverCache.filterFingerprint(db),
+        proxy: NetworkProxy.instance.config);
+    await tester
+        .runAsync(() => cache.writeSongs(null, songs, isCurrent: () => true));
+    final checked = <String>[];
+    usePlayableMusicFixtures(db, verify: (song) async {
+      checked.add(song.videoId);
+      return true;
+    });
+    await show(tester);
+    expect(checked, containsAll(songs.map((song) => song.videoId)));
+    expect(catalog.discoveryCalls, 0);
+    expect(catalog.morePages, isEmpty);
+  });
+
+  testWidgets(
+      'inconclusive audio keeps metadata visible and rechecks on return',
+      (tester) async {
+    var now = DateTime.utc(2026, 12, 14);
+    var recovered = false;
+    usePlayableMusicFixtures(db,
+        clock: () => now,
+        verify: (song) async =>
+            recovered || song.videoId == cachedDiscovery.videoId ? true : null);
+    catalog.holdDiscovery = true;
+    await show(tester, settle: false);
+    await finishDiscovery(tester, [cachedDiscovery, updatedDiscovery]);
+    await tester.pumpAndSettle();
+    expect(find.text(cachedDiscovery.title), findsOneWidget);
+    expect(find.text(updatedDiscovery.title), findsOneWidget);
+    expect(catalog.discoveryCalls, 1);
+    final proof = MusicRecommendationPlayability.forProfile(db, db.profileId);
+    expect(proof.isKnownPlayable(updatedDiscovery.toVideo()), isFalse);
+    await tester.pumpWidget(const SizedBox.shrink());
+    now = now.add(const Duration(minutes: 1));
+    recovered = true;
+    await show(tester);
+    await tester.pumpAndSettle();
+    expect(find.text(cachedDiscovery.title), findsOneWidget);
+    expect(find.text(updatedDiscovery.title), findsOneWidget);
+    expect(proof.isKnownPlayable(updatedDiscovery.toVideo()), isTrue);
+    expect(catalog.discoveryCalls, 1);
+  });
+
   testWidgets('aged Discover rotates one of six songs and keeps the new order',
       (tester) async {
     tester.view.devicePixelRatio = 1;
@@ -4707,6 +5365,51 @@ void main() {
     expect(find.text(updatedDiscovery.title), findsOneWidget);
   });
 
+  testWidgets('an interrupted lookup never saves an unconfirmed portable row',
+      (tester) async {
+    final server = app.state.server!;
+    MusicDiscoverCache cacheFor(Server source) =>
+        MusicDiscoverCache.forProfile(db, db.profileId,
+            source: source,
+            country: 'US',
+            filters: MusicDiscoverCache.filterFingerprint(db),
+            proxy: NetworkProxy.instance.config);
+    final other = cacheFor(server.copyWith(url: 'https://source.example'));
+    await tester.runAsync(() => other.writeSongs(null, [cachedDiscovery],
+        publicCandidates: [cachedDiscovery], isCurrent: () => true));
+    final own = cacheFor(server);
+    expect(own.readOwnSongs(null), isNull);
+    expect(own.readSongs(null)!.single.videoId, cachedDiscovery.videoId);
+    final pending = Completer<bool>();
+    usePlayableMusicFixtures(db,
+        verify: (song) async => song.videoId == cachedDiscovery.videoId
+            ? await pending.future
+            : true);
+    catalog.holdDiscovery = true;
+    try {
+      await show(tester);
+      expect(find.text(cachedDiscovery.title), findsNothing);
+      catalog.discoveryPartials.single!([updatedDiscovery]);
+      await tester.pumpAndSettle();
+      expect(find.text(updatedDiscovery.title), findsOneWidget);
+      expect(find.text(cachedDiscovery.title), findsNothing);
+      // Let the profile store's scheduled write run in the widget clock too.
+      await waitForMusicState(tester, () => own.readOwnSongs(null) != null,
+          step: const Duration(milliseconds: 100));
+      expect(own.readOwnSongs(null)!.single.videoId, updatedDiscovery.videoId);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await show(tester);
+      expect(find.text(updatedDiscovery.title), findsOneWidget);
+      expect(find.text(cachedDiscovery.title), findsNothing);
+    } finally {
+      pending.complete(true);
+      for (final response in catalog.discoveries) {
+        if (!response.isCompleted) response.complete([updatedDiscovery]);
+      }
+      await tester.pumpAndSettle();
+    }
+  });
+
   testWidgets('Discover shows fresh partials when a profile snoozed its cache',
       (tester) async {
     final next = (await tester.runAsync(() async {
@@ -4786,6 +5489,11 @@ void main() {
     interrupted.complete([updatedDiscovery]);
     await tester.pumpAndSettle();
     expect(find.text(updatedDiscovery.title), findsNothing);
+    catalog.discoveryPartials.last?.call([updatedDiscovery]);
+    await tester.pumpAndSettle();
+    expect(catalog.discoveries.last.isCompleted, isFalse);
+    expect(find.text(cachedDiscovery.title), findsOneWidget);
+    expect(find.text(updatedDiscovery.title), findsOneWidget);
     await finishDiscovery(tester, [cachedDiscovery, updatedDiscovery]);
     await tester.pumpAndSettle();
     expect(find.text(updatedDiscovery.title), findsOneWidget);
@@ -5813,10 +6521,10 @@ void main() {
     testWidgets('$connection discovery starts on entering Home',
         (tester) async {
       if (connection == 'onion') {
-        await app.change(
-            tester,
-            app.state.copyWith(
-                server: const Server(url: 'http://musicexample.onion')));
+        const onion = Server(url: 'http://musicexample.onion');
+        await app.change(tester, app.state.copyWith(server: onion));
+        // Unlisted legacy metadata requires the actual selected account.
+        await tester.runAsync(() => db.useServer(onion));
       } else if (connection == 'SOCKS') {
         await NetworkProxy.instance.initialize(
             saved: '{"enabled":true,"host":"127.0.0.1","port":9050}',

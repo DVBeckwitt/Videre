@@ -11,6 +11,8 @@ class _AudioPlatform extends JustAudioPlatform {
   PlatformException? initializationError;
   _Player? player;
   int initializations = 0;
+  bool warmMusicDecoders = false;
+  Map<dynamic, dynamic>? musicOptions;
   final disposed = <String>[];
   final initializing = Completer<_Player>();
   Completer<void>? holdInitialization;
@@ -19,6 +21,8 @@ class _AudioPlatform extends JustAudioPlatform {
   @override
   Future<AudioPlayerPlatform> init(InitRequest request) async {
     initializations++;
+    warmMusicDecoders = request.toMap()['warmMusicDecoders'] == true;
+    musicOptions = request.toMap()['androidMusicPlayerOptions'] as Map?;
     initialEffects = request.androidAudioEffects;
     if (initializationError case final error?) throw error;
     final native = player = _Player(request.id, loadError);
@@ -43,6 +47,11 @@ class _AudioPlatform extends JustAudioPlatform {
 
 class _Player extends AudioPlayerPlatform {
   final PlatformException? loadError;
+  final completion = Completer<PlayResponse>();
+  int plays = 0;
+  int pauses = 0;
+  int? loadRevision;
+  final settings = <Object>[];
   PlatformException? seekError;
   Map<dynamic, dynamic>? loadPayload;
   final events = StreamController<PlaybackEventMessage>.broadcast();
@@ -75,9 +84,22 @@ class _Player extends AudioPlayerPlatform {
   @override
   Future<LoadResponse> load(LoadRequest request) async {
     loadPayload = request.audioSourceMessage.toMap();
+    loadRevision = request.toMap()['videreLoadRevision'] as int?;
     if (loadError != null) throw loadError!;
     events.add(event());
     return LoadResponse(duration: const Duration(seconds: 30));
+  }
+
+  @override
+  Future<PlayResponse> play(PlayRequest request) {
+    plays++;
+    return completion.future;
+  }
+
+  @override
+  Future<PauseResponse> pause(PauseRequest request) async {
+    pauses++;
+    return PauseResponse();
   }
 
   @override
@@ -87,18 +109,43 @@ class _Player extends AudioPlayerPlatform {
   }
 
   @override
-  Future<SetVolumeResponse> setVolume(SetVolumeRequest request) async =>
-      SetVolumeResponse();
+  Future<SetVolumeResponse> setVolume(SetVolumeRequest request) async {
+    settings.add(('volume', request.volume));
+    return SetVolumeResponse();
+  }
+
   @override
-  Future<SetSpeedResponse> setSpeed(SetSpeedRequest request) async =>
-      SetSpeedResponse();
+  Future<SetSpeedResponse> setSpeed(SetSpeedRequest request) async {
+    settings.add(('speed', request.speed));
+    return SetSpeedResponse();
+  }
+
   @override
-  Future<SetLoopModeResponse> setLoopMode(SetLoopModeRequest request) async =>
-      SetLoopModeResponse();
+  Future<SetPitchResponse> setPitch(SetPitchRequest request) async {
+    settings.add(('pitch', request.pitch));
+    return SetPitchResponse();
+  }
+
+  @override
+  Future<SetSkipSilenceResponse> setSkipSilence(
+      SetSkipSilenceRequest request) async {
+    settings.add(('skipSilence', request.enabled));
+    return SetSkipSilenceResponse();
+  }
+
+  @override
+  Future<SetLoopModeResponse> setLoopMode(SetLoopModeRequest request) async {
+    settings.add(('loop', request.loopMode));
+    return SetLoopModeResponse();
+  }
+
   @override
   Future<SetShuffleModeResponse> setShuffleMode(
-          SetShuffleModeRequest request) async =>
-      SetShuffleModeResponse();
+      SetShuffleModeRequest request) async {
+    settings.add(('shuffle', request.shuffleMode));
+    return SetShuffleModeResponse();
+  }
+
   @override
   Future<SetShuffleOrderResponse> setShuffleOrder(
           SetShuffleOrderRequest request) async =>
@@ -131,6 +178,115 @@ void main() {
     debugDefaultTargetPlatformOverride = originalTargetPlatform;
   });
 
+  Future<void> enableAndroidMusicStartup() async {
+    await player.dispose();
+    player = AudioPlayer(
+      androidMusicStartup: true,
+      handleInterruptions: false,
+      androidApplyAudioAttributes: false,
+      handleAudioSessionActivation: false,
+    );
+  }
+
+  test('bundled Music initialization applies settings and a newer volume',
+      () async {
+    await enableAndroidMusicStartup();
+    await player.setVolume(.8);
+    await player.setSpeed(1.25);
+    await player.setPitch(.9);
+    await player.setSkipSilenceEnabled(true);
+    await player.setLoopMode(LoopMode.one);
+    await player.setShuffleModeEnabled(true);
+    final gate = platform.holdInitialization = Completer<void>();
+    final initialization = player.initializeAndroidPlayer();
+    final native = await platform.initializing.future;
+    expect(platform.musicOptions, {
+      'volume': .8,
+      'speed': 1.25,
+      'pitch': .9,
+      'skipSilence': true,
+      'loopMode': LoopMode.one.index,
+      'shuffleModeEnabled': true,
+    });
+    final mute = player.setVolume(0);
+    gate.complete();
+    expect(await initialization, isTrue);
+    await mute;
+    expect(native.settings, everyElement(('volume', 0.0)));
+    expect(native.settings, isNotEmpty);
+    expect(native.plays, 0);
+    expect(native.loadPayload, isNull);
+
+    await player.setUrl('https://instance.example/selected.webm');
+    expect(platform.initializations, 1);
+    expect(platform.player, same(native));
+    expect(native.loadPayload, isNotNull);
+  });
+
+  for (final action in [
+    'refuse',
+    'error',
+    'pause',
+    'reload',
+    'accept',
+    'lateError'
+  ]) {
+    test('guarded Android Music Play honors the native outcome ($action)',
+        () async {
+      await enableAndroidMusicStartup();
+      await player.setUrl('https://instance.example/selected.webm');
+      final native = platform.player!;
+      final channel =
+          MethodChannel('com.ryanheise.just_audio.methods.${native.id}');
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      final dispatched = Completer<void>();
+      final response = Completer<bool>();
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        expect(call.method, 'playReady');
+        expect(call.arguments, {
+          'videreLoadRevision': native.loadRevision,
+          'preferMusicOffload': true,
+        });
+        dispatched.complete();
+        return response.future;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      final failures = <Object>[];
+      final start = player.playReady(
+          canPlay: () => true,
+          onError: failures.add,
+          preferAndroidMusicOffload: true);
+      await dispatched.future;
+      expect(player.playing, isFalse);
+      if (action == 'pause') await player.pause();
+      if (action == 'reload') {
+        await player.setUrl('https://instance.example/replacement.webm');
+      }
+      if (action == 'error') {
+        response.completeError(PlatformException(code: '2004'));
+      } else {
+        response.complete(action != 'refuse');
+      }
+      final accepted = action == 'accept' || action == 'lateError';
+      expect(await start, accepted);
+      expect(player.playing, accepted);
+      expect(native.plays, 0);
+      expect(native.pauses, action == 'pause' || action == 'reload' ? 1 : 0);
+      if (action == 'lateError') {
+        final error = player.errorStream.first;
+        native.events
+            .add(native.event(errorCode: 2004, errorMessage: 'Decode failed'));
+        expect(await error, isA<PlayerException>());
+      }
+      if (action == 'error') {
+        expect(failures.single, isA<PlayerException>());
+      } else {
+        expect(failures, isEmpty);
+      }
+    });
+  }
+
   test('existing exception constructor defaults to an unclassified error', () {
     final error = PlayerException(0, 'Source error', 0);
     expect(error.backendRetryable, isFalse);
@@ -144,7 +300,9 @@ void main() {
   test('preparing an Android player loads no media and reuses the player',
       () async {
     expect(await player.initializeAndroidPlayer(), isTrue);
+    expect(platform.warmMusicDecoders, isTrue);
     final native = platform.player!;
+    expect(native.settings, [('volume', 1.0)]);
     expect(platform.initializations, 1);
     expect(native.loadPayload, isNull);
     expect(player.processingState, ProcessingState.idle);
@@ -154,6 +312,76 @@ void main() {
     expect(platform.initializations, 1);
     expect(platform.player, same(native));
     expect(native.loadPayload, isNotNull);
+  });
+
+  test('empty Android setup applies every non-default playback setting',
+      () async {
+    await player.setVolume(0.7);
+    await player.setSpeed(1.25);
+    await player.setPitch(0.85);
+    await player.setSkipSilenceEnabled(true);
+    await player.setLoopMode(LoopMode.one);
+    await player.setShuffleModeEnabled(true);
+    expect(await player.initializeAndroidPlayer(), isTrue);
+    expect(platform.player!.settings, [
+      ('volume', 0.7),
+      ('speed', 1.25),
+      ('pitch', 0.85),
+      ('skipSilence', true),
+      ('loop', LoopModeMessage.one),
+      ('shuffle', ShuffleModeMessage.all),
+    ]);
+    expect(platform.player!.plays, 0);
+    expect(platform.player!.loadPayload, isNull);
+  });
+
+  test(
+      'ready Play dispatches before completion and forwards late native errors',
+      () async {
+    await player.setUrl('https://instance.example/audio.webm');
+    final native = platform.player!;
+    final failure = Completer<Object>();
+    expect(
+        await player.playReady(canPlay: () => true, onError: failure.complete),
+        isTrue);
+    expect(native.plays, 1);
+    expect(player.playing, isTrue);
+    expect(native.completion.isCompleted, isFalse);
+    native.completion.completeError(PlatformException(code: '2004'));
+    expect(await failure.future, isA<PlayerException>());
+  });
+
+  for (final action in ['pause', 'supersede', 'reload']) {
+    test('ready Play rechecks admission after focus ($action)', () async {
+      await player.setUrl('https://instance.example/audio.webm');
+      final native = platform.player!;
+      var admitted = true;
+      final errors = <Object>[];
+      final request =
+          player.playReady(canPlay: () => admitted, onError: errors.add);
+      if (action == 'pause') await player.pause();
+      if (action == 'supersede') admitted = false;
+      if (action == 'reload') {
+        await player.setUrl('https://instance.example/next.webm');
+      }
+      expect(await request, isFalse);
+      expect(native.plays, 0);
+      expect(player.playing, isFalse);
+      expect(errors, isEmpty);
+    });
+  }
+
+  test('ordinary Android loads do not request Music codec discovery', () async {
+    await player.setUrl('https://instance.example/audio.webm');
+    expect(platform.warmMusicDecoders, isFalse);
+    expect(platform.player!.settings, [
+      ('volume', 1.0),
+      ('speed', 1.0),
+      ('pitch', 1.0),
+      ('skipSilence', false),
+      ('loop', LoopModeMessage.off),
+      ('shuffle', ShuffleModeMessage.none),
+    ]);
   });
 
   test('publishes an album playlist edit only after native acceptance',

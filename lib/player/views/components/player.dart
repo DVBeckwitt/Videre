@@ -982,7 +982,12 @@ class _PlayerState extends State<Player> {
                               onPointerCancel: canDragMusic
                                   ? (_) => cubit.videoDragCancelled()
                                   : null,
-                              child: Stack(children: [surface]),
+                              child: Stack(children: [
+                                if (!showSelection ||
+                                    !selection!.deferPlayerSurface ||
+                                    !isMusic)
+                                  surface,
+                              ]),
                             ),
                           ))),
                   if (showOpeningSong)

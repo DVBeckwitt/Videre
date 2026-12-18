@@ -11,10 +11,13 @@ import '../downloads/services/explicit_music_download.dart';
 import '../globals.dart';
 import '../music/models/device_playlist_track.dart';
 import '../music/models/music_alternate_upload.dart';
+import '../music/services/browse_music_opening.dart';
 import '../music/services/cached_music.dart';
+import '../music/services/music_recommendation_playability.dart';
 import '../music/models/replay_gain.dart';
 import '../music/models/local_music_track.dart';
 import '../network/media_companion.dart';
+import '../network/nerdvpn_origin.dart';
 import '../network/network_proxy.dart';
 import '../videos/models/adaptive_format.dart';
 import '../videos/models/ided_video.dart';
@@ -137,6 +140,9 @@ Future<AudioPlaybackSources?> resolveAudioPlaybackSources({
   bool skipDownload = false,
   bool selectedOriginOnly = false,
   String? preparedOpening,
+  BrowseMusicDecoderOffer? pausedBrowseOffer,
+  bool prepareCompanionOpening = false,
+  bool adoptCompanionOpening = false,
   bool verifyPinnedCompletion = true,
   void Function()? onBlockedMediaOrigin,
 }) async {
@@ -396,14 +402,34 @@ Future<AudioPlaybackSources?> resolveAudioPlaybackSources({
             ? _watchSources(watchAudio ?? (trackId: null, progressiveUrl: null),
                 audioByUrl.keys, combined, watchMetadata, preferredWatchLabel)
             : null;
+    final useAdvice = music &&
+        streamingQuality == MusicStreamingQuality.auto &&
+        qualityPreference == null &&
+        !isAlternate &&
+        !instanceFallback &&
+        playback?.manualSelection != true &&
+        playback?.activityRoute?.isPlaybackChoice != true;
     final candidates = watchPlan?.urls ??
         {
-          if (qualityPreference != null)
-            for (final entry in qualityByUrl.entries)
-              if (entry.value == qualityPreference) entry.key,
-          if (streamingQuality == MusicStreamingQuality.dataSaver)
-            ...qualityByUrl.keys.toList().reversed,
-          ...audioByUrl.keys,
+          // A prepared native source on the same route takes precedence
+          // over newer automatic probe advice. Companion grants are handled
+          // separately below so a handoff never changes redirect policy.
+          if (useAdvice &&
+              companions == null &&
+              preparedOpening != null &&
+              audioByUrl.containsKey(preparedOpening) &&
+              validatedMediaUrl(preparedOpening, mediaServer) != null)
+            preparedOpening,
+          if (music)
+            ...musicAudioOrder(audioByUrl,
+                quality: streamingQuality,
+                selected: qualityPreference,
+                advice: useAdvice
+                    ? MusicRecommendationPlayability.openingAdviceForPlayback(
+                        db, video, mediaServer)
+                    : null)
+          else
+            ...audioByUrl.keys,
           ...combined,
         };
     if (watchAudio != null && watchPlan != null) watchTracks = watchPlan.tracks;
@@ -425,10 +451,15 @@ Future<AudioPlaybackSources?> resolveAudioPlaybackSources({
         }
       }
     }
-    void addRemote(String url, Map<String, Object?>? companionGrant) {
+    // Adaptive details can describe dozens of audio and video renditions.
+    // Verify that table once for siblings from the same metadata session.
+    final cacheBatch = PlaybackCacheBatch();
+    bool addRemote(String url, Map<String, Object?>? companionGrant,
+        {bool adoptLease = false, bool verifyPausedDecoder = false}) {
       final cache = crossProfile
           ? null
           : playbackCacheIdentity(
+              batch: cacheBatch,
               video: media,
               server: server,
               sourceUrl: url,
@@ -459,17 +490,90 @@ Future<AudioPlaybackSources?> resolveAudioPlaybackSources({
           mediaCompanions: companionGrant,
           playbackCache: cache,
           progressiveOnly: isAlternate);
+      // A progressive decoder never requests child manifests or segments.
+      // Preserve the selected key after all conflicting aliases were checked,
+      // without sending the video's entire ladder over the platform channel.
+      if (source is ProgressiveAudioSource && cache != null) {
+        final resources = cache['resources'] as List<Map<String, Object?>>;
+        if (resources.length > 1) cache['resources'] = [resources.first];
+      }
+      if (prepareCompanionOpening || adoptLease || verifyPausedDecoder) {
+        final audio = audioByUrl[url];
+        final byteLength = int.tryParse(audio?.clen ?? '');
+        if (music &&
+            !isAlternate &&
+            companionGrant != null &&
+            source is ProgressiveAudioSource &&
+            hasAnonymousCompanionHeaders(source) &&
+            !server.gatewayEnabled &&
+            !isNerdVpnUrl(server.url) &&
+            server.authToken == null &&
+            server.sidCookie == null &&
+            cache != null &&
+            cache['networkOnly'] != true &&
+            validatedMediaUrl(url, server) != null &&
+            byteLength != null &&
+            byteLength > 0) {
+          cache['companionMusicOpening'] = {'byteLength': byteLength};
+          if (adoptLease) {
+            final lease =
+                BrowseMusicOpening.instance.companionLeaseFor(video, source);
+            if (lease == null) return false;
+            cache['companionOpeningRequestId'] = lease;
+          }
+          if (verifyPausedDecoder &&
+              pausedBrowseOffer?.matchesSource(source) != true) {
+            return false;
+          }
+        } else if (adoptLease || verifyPausedDecoder) {
+          return false;
+        }
+      }
       sources.add(source);
       if (audioByUrl.containsKey(url)) audioOnlySources.add(source);
       final quality = qualityByUrl[url];
       if (quality != null) sourceQualities[source] = quality;
       if (watchPlan?.trackIds[url] case final id?) watchTrackIds[source] = id;
+      return true;
     }
+
+    // A leased companion response only goes to the retained tap's decoder
+    // with its current grant. A native miss still opens this same source.
+    String? companionPrepared;
+    if (adoptCompanionOpening &&
+        music &&
+        !instanceFallback &&
+        companions != null &&
+        qualityPreference == null &&
+        sources.isEmpty) {
+      // The detached decoder has already claimed its native companion body.
+      // Rebuild and compare its byte identity using current foreground metadata
+      // and consent, without requiring the old browse request to remain alive.
+      final offer = pausedBrowseOffer;
+      if (offer != null &&
+          offer.source.mediaCompanions != null &&
+          offer.ownsEntry(video, streamingQuality) &&
+          candidates.contains(offer.source.sourceUrl) &&
+          addRemote(offer.source.sourceUrl, companions,
+              verifyPausedDecoder: true)) {
+        companionPrepared = offer.source.sourceUrl;
+      } else {
+        final offered =
+            BrowseMusicOpening.instance.selectedCompanionSource(video);
+        if (offered != null &&
+            candidates.contains(offered) &&
+            addRemote(offered, companions, adoptLease: true)) {
+          companionPrepared = offered;
+        }
+      }
+    }
+    final companionAdopted = companionPrepared != null;
 
     // On promotion keep the prepared source's redirect restrictions and byte
     // cache key. A foreground open still has the account's normal fallbacks.
     final prepared = preparedOpening;
-    if (music &&
+    if (!companionAdopted &&
+        music &&
         !instanceFallback &&
         companions != null &&
         prepared != null &&
@@ -482,6 +586,7 @@ Future<AudioPlaybackSources?> resolveAudioPlaybackSources({
     const sourceLimit = 10;
     final combinedFallback = music ? combined.firstOrNull : null;
     for (final url in candidates) {
+      if (companionAdopted && url == companionPrepared) continue;
       // Keep one combined fallback even when the selected track advertises
       // enough audio-only renditions to fill the bounded retry list.
       if (sources.length == sourceLimit - 1 &&

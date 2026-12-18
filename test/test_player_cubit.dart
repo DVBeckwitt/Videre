@@ -36,6 +36,7 @@ class TestPlayerCubit extends PlayerCubit {
 mixin TestMusicRowSelection on Cubit<PlayerState> {
   // These recording fixtures use widget-owned decoders.
   bool get ownsAudioDecoder => false;
+  VoidCallback? prepareDiscoveryPlayer() => null;
   int musicSelectionPresentationRevision = 0;
   final _selectionZone = Object();
   bool get ownsOriginatingMusicSelection {

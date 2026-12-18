@@ -8,6 +8,7 @@ import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.ByteArrayDataSource
 import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.PlaceholderDataSource
 import androidx.media3.datasource.TransferListener
 import androidx.media3.datasource.cache.Cache
 import androidx.media3.datasource.cache.CacheDataSource
@@ -106,15 +107,29 @@ object PlaybackMediaCache {
         val rendition = downloaded?.let { DownloadedRendition(context.applicationContext, checkNotNull(identity), it) }
         val admittedRequest = admittedRequest(request, values?.get("adaptiveVod"), values?.get("networkOnly") == true)
         val gateway = companions?.gateway ?: identity?.gateway
-        val admission = ReaderAdmission(identity?.profileKey, gateway, networkSource = downloaded == null)
+        val token = values?.get(PausedPlayback.TOKEN)
+        val paused = token?.let {
+            PausedPlayback.requirePending(it).also { lease ->
+                require(downloaded == null && lease.admitsSource(sourceUri, checkNotNull(values), companions)) {
+                    pausedProxyLog(lease.music, "source", "source_mismatch")
+                    "Paused playback source changed."
+                }
+            }
+        }
+        val admission = ReaderAdmission(identity?.profileKey, gateway, networkSource = downloaded == null && paused == null)
         val metadata = values?.get("musicSong")
         val proof = if (identity != null && downloaded == null && companions == null &&
             admittedRequest == PlaybackCacheRequest.PROGRESSIVE && metadata != null) {
-            CachedMusicSong.fromSource(metadata, identity, sourceUri)?.let { MusicProof(it, admission) }
+            CachedMusicSong.fromSource(metadata, identity, sourceUri)?.let { MusicProof(it, admission, paused) }
+        } else null
+        val openingId = values?.get("companionOpeningRequestId") as? Number
+        val warmCompanion = if (openingId != null && values != null && companions != null && identity != null &&
+            admittedRequest == PlaybackCacheRequest.PROGRESSIVE) {
+            companionOpeningIdentity(values, identity, sourceUri)?.let { openingId.toLong() to it }
         } else null
         val sources = DataSource.Factory {
             GuardedSource(upstream, identity, admission, sourceUri, admittedRequest, rendition, companions,
-                musicProof = proof)
+                musicProof = proof, warmCompanion = warmCompanion, paused = paused)
         }
         return if (proof == null) sources else MusicAudioFactory(sources, proof)
     }
@@ -260,10 +275,104 @@ object PlaybackMediaCache {
         }
     }
 
+    private class OpeningBusy : IOException("Playback cache is unavailable for preparation.")
+
     /** Read one bounded progressive audio range through the exact playback key
      * and LRU cache. No decoder is allocated or offline proof issued here. */
+    private fun companionOpeningIdentity(values: Map<*, *>, identity: PlaybackCacheIdentity,
+                                         uri: String): CompanionMusicOpeningIdentity? {
+        if (values["networkOnly"] == true || values["download"] != null) return null
+        val details = values["companionMusicOpening"] as? Map<*, *> ?: return null
+        val size = details["byteLength"] as? Number ?: return null
+        val byteLength = size.toLong()
+        if (byteLength <= 0 || size.toDouble() != byteLength.toDouble()) return null
+        return identity.companionMusicOpening(uri, byteLength)
+    }
+
+    internal fun beginPausedPlayback(owner: Any, wifi: MusicOpeningWifi, uri: String, values: Map<*, *>,
+                                     music: Boolean, companionValues: Map<*, *>?, mediaUris: Set<String>?): String? {
+        fun decline(reason: String): String? {
+            pausedProxyLog(music, "begin", reason)
+            return null
+        }
+        if (values[PausedPlayback.TOKEN] != null || values["download"] != null || values["cachedMusic"] != null ||
+            values["networkOnly"] == true) return decline("unsupported_source")
+        val companions = companionValues?.let { MediaCompanions.parse(it, uri) }
+        val identity = PlaybackCacheIdentity.parse(values, uri, companions)
+        val allowed = mediaUris ?: setOf(uri)
+        if (allowed.isEmpty() || allowed.size > 64 || (music && allowed != setOf(uri)))
+            return decline("media_not_admitted")
+        if (allowed.any { child ->
+            val url = child.toHttpUrlOrNull()
+            url == null || !identity.knownMediaResource(child) || !wholeOpeningMedia(url) ||
+                !sameOrigin(url, identity.owner.origin) || identity.key(child) == null
+        }) return decline("media_not_admitted")
+        val admission = ReaderAdmission(identity.profileKey, identity.gateway)
+        fun admit() {
+            admission.requireCurrent()
+            companions?.let(MediaCompanionGrants::requireCurrent)
+        }
+        admit()
+        if (music) {
+            if (companions == null) {
+                val key = identity.key(uri) ?: return decline("media_not_admitted")
+                val cached = synchronized(lock) {
+                    admission.requireEpochLocked()
+                    enabled && CachedMusicSong.hasOpening(cacheLocked(), key, identity.owner)
+                }
+                if (!cached) return decline("missing_opening")
+            } else if (values["companionOpeningRequestId"] !is Number ||
+                companionOpeningIdentity(values, identity, uri) == null) return decline("missing_opening")
+        }
+        return PausedPlayback.begin(owner, wifi, uri, values, companions, allowed,
+            identity.profileKey, admission.accountKey, music, ::admit)
+    }
+
+    internal fun probeCompanionMusicOpening(owner: MusicOpeningWorker, request: MusicOpeningRequest,
+                                            uri: String, values: Map<*, *>,
+                                            companionValues: Map<*, *>, watch: (() -> Unit) -> AutoCloseable): ByteArray? {
+        val companions = MediaCompanions.parse(companionValues, uri)
+        val source = uri.toHttpUrlOrNull() ?: throw SelectedOriginBlocked()
+        if (!sameOrigin(source, companions.origin) || !wholeOpeningMedia(source)) return null
+        if (isNerdVpnOrigin(companions.origin)) return null
+        val identity = PlaybackCacheIdentity.parse(values, uri, companions)
+        val match = companionOpeningIdentity(values, identity, uri) ?: return null
+        val admission = ReaderAdmission(identity.profileKey, companions.gateway)
+        fun admit() {
+            MediaCompanionGrants.requireCurrent(companions)
+            admission.requireCurrent()
+            if (!GatewaySessions.allowsAnonymousMediaOpening(companions.gateway)) throw GatewayAuthenticationRequired()
+        }
+        fun checkOpening() {
+            request.checkCurrent()
+            admit()
+        }
+        val offer = CompanionMusicOpenings.Offer(owner, request, match, companions, ::admit)
+        CompanionMusicOpenings.begin(offer)
+        var response: okhttp3.Response? = null
+        var completed = false
+        try {
+            CompanionMusicOpenings.watch(offer, watch { CompanionMusicOpenings.discard(offer) })
+            checkOpening()
+            val opened = ProxyDataSource.companionMusicOpeningCall(uri, companions, request).execute()
+            response = opened
+            val prefix = readCompanionMusicPrefix(opened, companions, match.byteLength, ::checkOpening) ?: return null
+            if (!CompanionMusicOpenings.complete(offer, opened, prefix)) return null
+            completed = true
+            return prefix.copyOf(minOf(prefix.size, MusicOpeningSample.LIMIT))
+        } catch (_: CompanionMusicEdgeCoolingDown) {
+            return null
+        } finally {
+            if (!completed) {
+                CompanionMusicOpenings.failed(offer)
+                response?.close()
+            }
+        }
+    }
+
     internal fun warmMusicOpening(uri: String, values: Map<*, *>, upstream: DataSource.Factory,
                                   cacheOnly: Boolean = false, allowKeyRefresh: Boolean = true,
+                                  sample: MusicOpeningSample? = null,
                                   checkCurrent: () -> Unit = {}): String {
         checkCurrent()
         if (values["networkOnly"] == true) return "unavailable"
@@ -301,31 +410,46 @@ object PlaybackMediaCache {
             "buffered"
         }
         val existing = inspect(length)
-        if (existing != "missing" || cacheOnly) return existing
+        val cachedProbe = sample != null && (existing == "complete" || existing == "buffered")
+        if (cacheOnly || (existing != "missing" && !cachedProbe)) return existing
         // Playback may already be writing this range. It always has priority.
         if (synchronized(lock) { readers.any { it.cacheKeyInUse == key } }) return "missing"
-        val source = GuardedSource(upstream, identity, admission, uri, PlaybackCacheRequest.PROGRESSIVE,
-            null, null, openingOnly = true, allowKeyRefresh = allowKeyRefresh)
+        // An intact opening only needs a local prefix read. If an eviction
+        // races the read, never turn that cache hit into a network request.
+        val factory = if (cachedProbe) PlaceholderDataSource.FACTORY else upstream
+        val source = GuardedSource(factory, identity, admission, uri, PlaybackCacheRequest.PROGRESSIVE,
+            null, null, openingOnly = true, allowKeyRefresh = allowKeyRefresh && sample == null)
         val buffer = ByteArray(16 * 1024)
         var expected = length
         try {
             checkCurrent()
-            source.open(DataSpec.Builder().setUri(uri).setLength(length).build())
-            var remaining = length
+            val limit = if (cachedProbe) minOf(length, MusicOpeningSample.LIMIT.toLong()) else length
+            source.open(DataSpec.Builder().setUri(uri).setLength(limit).build())
+            var remaining = limit
             while (remaining > 0) {
                 checkCurrent()
                 val count = source.read(buffer, 0, minOf(remaining, buffer.size.toLong()).toInt())
                 if (count == C.RESULT_END_OF_INPUT) {
-                    if (declaredLength == null) expected = length - remaining
+                    if (declaredLength == null && sample == null) expected = length - remaining
                     break
                 }
                 if (count <= 0) break
+                sample?.capture(buffer, count)
                 remaining -= count
             }
+            if (sample != null && remaining != 0L) {
+                if (cachedProbe) return "missing"
+                // A valid-looking prefix from a truncated transfer is not proof.
+                throw IOException("Incomplete Music opening.")
+            }
+        } catch (error: OpeningBusy) {
+            if (sample != null) return "missing"
+            throw error
         } finally {
             source.close()
         }
         checkCurrent()
+        if (sample != null) admission.requireCurrent()
         return inspect(expected)
     }
 
@@ -429,6 +553,8 @@ object PlaybackMediaCache {
             accountGenerations[key] = (accountGenerations[key] ?: 0L) + 1
             readers.filter { it.accountKey == key }
         }
+        PausedPlayback.revokeAccount(key)
+        CompanionMusicOpenings.revokeAccount(key)
         if (active.isNotEmpty()) ProxyDataSource.cancelMediaCalls(key)
         active.forEach { try { it.close() } catch (_: IOException) {} }
     }
@@ -453,6 +579,8 @@ object PlaybackMediaCache {
         // a cache during a write. Cancel sockets first so teardown cannot wait
         // for the ordinary media read timeout.
         try {
+            PausedPlayback.invalidate()
+            CompanionMusicOpenings.discardCurrent()
             if (active.isNotEmpty()) ProxyDataSource.cancelMediaCalls()
             active.forEach { try { it.close() } catch (_: IOException) {} }
             synchronized(lock) { operation() }
@@ -481,16 +609,20 @@ object PlaybackMediaCache {
     }
 
     /** Deleting an inactive profile must not disturb another profile's playback. */
-    internal fun removeProfile(profileId: String) = synchronized(lock) {
-        if (transitioning) throw IOException("Playback cache is changing.")
+    internal fun removeProfile(profileId: String) {
         require(profileId.isNotEmpty() && profileId.length <= 4096)
         val profileKey = PlaybackCacheIdentity.digest(profileId)
-        check(readers.none { it.profileKey == profileKey }) { "Stop this profile's playback before deleting it." }
-        profileGenerations[profileKey] = (profileGenerations[profileKey] ?: 0L) + 1
-        cacheLocked().let { current ->
-            current.keys.filter { it.startsWith("p:$profileKey:") || it.startsWith("s:$profileKey:") }
-                .forEach(current::removeResource)
+        synchronized(lock) {
+            if (transitioning) throw IOException("Playback cache is changing.")
+            check(readers.none { it.profileKey == profileKey }) { "Stop this profile's playback before deleting it." }
+            profileGenerations[profileKey] = (profileGenerations[profileKey] ?: 0L) + 1
+            cacheLocked().let { current ->
+                current.keys.filter { it.startsWith("p:$profileKey:") || it.startsWith("s:$profileKey:") }
+                    .forEach(current::removeResource)
+            }
         }
+        PausedPlayback.revokeProfile(profileKey)
+        CompanionMusicOpenings.revokeProfile(profileKey)
     }
 
     internal fun status(): Map<String, Any> = synchronized(lock) {
@@ -535,7 +667,8 @@ object PlaybackMediaCache {
         val proof: MusicProof,
     ) : DataSource.Factory by delegate
 
-    private class MusicProof(private val song: CachedMusicSong, private val admission: ReaderAdmission) {
+    private class MusicProof(private val song: CachedMusicSong, private val admission: ReaderAdmission,
+                             private val paused: PausedPlaybackLease?) {
         @Volatile private var opened: SimpleCache? = null
         @Volatile var recorded = false
             private set
@@ -551,7 +684,7 @@ object PlaybackMediaCache {
         // The ordinary player is unaffected by optional catalog persistence.
         @Synchronized fun confirm() {
             val usedCache = opened ?: return
-            if (recorded) return
+            if (recorded || (paused != null && !paused.canPromotePlayback())) return
             try {
                 admission.requireCurrent()
                 synchronized(lock) {
@@ -578,6 +711,8 @@ object PlaybackMediaCache {
         private val cachedMusic: CachedMusicSelection? = null,
         private val openingOnly: Boolean = false,
         private val allowKeyRefresh: Boolean = true,
+        private val warmCompanion: Pair<Long, CompanionMusicOpeningIdentity>? = null,
+        private val paused: PausedPlaybackLease? = null,
     ) : DataSource {
         val profileKey: String? get() = admission.profileKey
         val accountKey: String? get() = admission.accountKey
@@ -586,6 +721,8 @@ object PlaybackMediaCache {
             private set
         @Volatile private var delegate: DataSource? = null
         private val listeners = mutableListOf<TransferListener>()
+        private var readPosition = 0L
+        private var cancelClaimed: (() -> Unit)? = null
 
         fun usesRevokedCompanion(accounts: Set<MediaCompanionAccount>): Boolean = companions != null &&
             companions.account in accounts && !MediaCompanionGrants.isCurrent(companions)
@@ -597,8 +734,14 @@ object PlaybackMediaCache {
 
         @Synchronized override fun open(dataSpec: DataSpec): Long {
             admit()
+            val speculative = paused?.readingSpeculatively() == true
+            if (speculative && (request !in setOf(PlaybackCacheRequest.PROGRESSIVE, PlaybackCacheRequest.ADAPTIVE_MEDIA) ||
+                paused?.admitsRead(dataSpec) != true)) {
+                pausedProxyLog(paused?.music, "source", "media_not_admitted")
+                throw IOException("Unadmitted paused media request.")
+            }
             val gateway = admission.gateway
-            if (allowKeyRefresh && upstream != null && downloaded == null && gateway != null && isNerdVpnOrigin(gateway.origin)) {
+            if (!speculative && allowKeyRefresh && upstream != null && downloaded == null && gateway != null && isNerdVpnOrigin(gateway.origin)) {
                 // Opening a network-capable source can refresh a pending key,
                 // even when every requested byte subsequently comes from cache.
                 NerdVpnAccess.resolve(gateway, gateway.origin).error?.let { throw NerdVpnAccessRequired(it) }
@@ -620,11 +763,24 @@ object PlaybackMediaCache {
                 PlaybackCacheRequest.ADAPTIVE_UNTYPED -> if (uri == sourceUri || identity?.knownMediaResource(uri) != true) null else admittedKey
                 PlaybackCacheRequest.PROGRESSIVE, PlaybackCacheRequest.ADAPTIVE_MEDIA -> admittedKey
             }
+            val claimed = if (warmCompanion != null && companions != null && uri == sourceUri &&
+                dataSpec.position == 0L && dataSpec.uriPositionOffset == 0L &&
+                dataSpec.httpMethod == DataSpec.HTTP_METHOD_GET && dataSpec.httpBody == null &&
+                companionOpeningDataSpecHeaders(dataSpec.httpRequestHeaders)) {
+                CompanionMusicOpenings.take(warmCompanion.first, warmCompanion.second, companions)
+            } else null
+            if (speculative && claimed != null && paused != null) {
+                claimed.preview = paused
+                claimed.foregroundTail = checkNotNull(upstream)
+                val cancel = claimed::cancelBody
+                cancelClaimed = cancel
+                paused.track(cancel)
+            }
             var writingCache: SimpleCache? = null
             val selected = try { synchronized(lock) {
                 admission.requireEpochLocked()
                 if (openingOnly && (!enabled || key == null || readers.any { it.cacheKeyInUse == key })) {
-                    throw IOException("Playback cache is unavailable for preparation.")
+                    throw OpeningBusy()
                 }
                 readers.add(this)
                 if (cachedMusic != null) {
@@ -634,6 +790,8 @@ object PlaybackMediaCache {
                     // always a complete progressive source, never cache spans
                     // under an original network representation's key.
                     downloaded.source(::admit)
+                } else if (claimed != null) {
+                    claimed
                 } else if (enabled && key != null && dataSpec.httpMethod == DataSpec.HTTP_METHOD_GET) {
                     // Evictable storage is optional. A disk/index failure may
                     // use only the same guarded upstream, after admission above.
@@ -650,10 +808,13 @@ object PlaybackMediaCache {
                     }
                 } else checkNotNull(upstream).createDataSource()
             } } catch (error: Exception) {
+                runCatching { claimed?.close() }
+                untrackClaimed()
                 releaseReader()
                 throw error
             }
             delegate = selected
+            readPosition = dataSpec.position
             return try {
                 listeners.forEach(selected::addTransferListener)
                 admit()
@@ -682,7 +843,27 @@ object PlaybackMediaCache {
 
         @Synchronized override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
             admit()
-            return (delegate ?: throw IOException("Media source closed.")).read(buffer, offset, length)
+            if (length == 0) return 0
+            val speculative = paused?.readingSpeculatively() == true
+            val limit = if (speculative) paused?.readLimit(readPosition, length) ?: length else length
+            if (limit == 0) {
+                paused?.awaitPromotion()
+                admit()
+            }
+            var count = 0
+            try {
+                count = (delegate ?: throw IOException("Media source closed."))
+                    .read(buffer, offset, if (limit == 0) length else limit)
+                if (count > 0) {
+                    // Cache hits and in-flight upstream reads also recheck
+                    // the pending lease before handing bytes to Media3.
+                    if (speculative) paused?.admit()
+                    readPosition += count
+                }
+                return count
+            } finally {
+                if (speculative && limit > 0) paused?.releaseReadLimit(limit - maxOf(count, 0))
+            }
         }
         override fun getUri(): Uri? = delegate?.uri
         override fun getResponseHeaders(): Map<String, List<String>> = delegate?.responseHeaders ?: emptyMap()
@@ -690,7 +871,15 @@ object PlaybackMediaCache {
         @Synchronized override fun close() {
             val previous = delegate
             delegate = null
-            try { previous?.close() } finally { releaseReader() }
+            try { previous?.close() } finally {
+                untrackClaimed()
+                releaseReader()
+            }
+        }
+
+        private fun untrackClaimed() {
+            cancelClaimed?.let { paused?.untrack(it) }
+            cancelClaimed = null
         }
 
         private fun releaseReader() = synchronized(lock) {

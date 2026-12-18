@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:clipious/utils/motion.dart';
 import 'package:auto_route/auto_route.dart';
 import 'package:flutter/material.dart';
@@ -10,7 +12,8 @@ import 'package:clipious/router.dart';
 import 'package:clipious/settings/states/settings.dart';
 import 'package:clipious/utils/views/components/device_widget.dart';
 import 'package:clipious/utils/views/components/placeholders.dart';
-import 'package:clipious/videos/states/video.dart';
+import 'package:clipious/videos/states/video.dart' hide log;
+import 'package:clipious/videos/states/video.dart' as watch show log;
 import 'package:clipious/videos/views/components/add_to_playlist_button.dart';
 import 'package:clipious/videos/views/components/download_modal_sheet.dart';
 import 'package:clipious/videos/views/components/inner_view.dart';
@@ -53,6 +56,118 @@ class VideoScreen extends StatefulWidget {
 
 class _VideoScreenState extends State<VideoScreen> {
   ({String title, Widget panel})? _notes;
+  bool _autoplayStarted = false;
+  bool _leavingForPlayback = false;
+  late VideoCubit _video;
+
+  @override
+  void initState() {
+    super.initState();
+    _video = _openVideoCubit();
+    _scheduleAutoplay();
+  }
+
+  @override
+  void didUpdateWidget(covariant VideoScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.videoId == widget.videoId &&
+        oldWidget.selection == widget.selection &&
+        oldWidget.startAt == widget.startAt &&
+        oldWidget.playNow == widget.playNow) {
+      return;
+    }
+    unawaited(_video.close());
+    _autoplayStarted = _leavingForPlayback = false;
+    _notes = null;
+    _video = _openVideoCubit();
+    _scheduleAutoplay();
+  }
+
+  VideoCubit _openVideoCubit() {
+    final downloads = context.read<DownloadManagerCubit>();
+    final player = context.read<PlayerCubit>();
+    final settings = context.read<SettingsCubit>();
+    final selection = widget.selection;
+    final prepare = widget.playNow == true &&
+        widget.startAt == null &&
+        selection?.publicContent == true;
+    if (prepare) {
+      final prepared = WatchCardPreparation.take(
+          selection!, widget.videoId, downloads, player, settings);
+      if (prepared != null) return prepared;
+    }
+    return VideoCubit(
+        VideoState.init(videoId: widget.videoId), downloads, player, settings,
+        startAt: widget.startAt,
+        selection: selection,
+        prepareAutoplay: prepare);
+  }
+
+  @override
+  void dispose() {
+    unawaited(_video.close());
+    super.dispose();
+  }
+
+  void _scheduleAutoplay() {
+    final cubit = _video;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && identical(_video, cubit)) unawaited(_autoplay(cubit));
+    });
+  }
+
+  Future<void> _autoplay(VideoCubit cubit) async {
+    if (_autoplayStarted ||
+        cubit.isClosed ||
+        cubit.state.loadingVideo ||
+        cubit.state.video == null ||
+        cubit.state.error.isNotEmpty) {
+      return;
+    }
+    if (!(widget.playNow ?? cubit.settings.state.autoplayVideoOnLoad)) {
+      await cubit.showDeferredDetails();
+      return;
+    }
+    final route = ModalRoute.of(context);
+    bool current() =>
+        mounted && identical(_video, cubit) && route?.isCurrent != false;
+    if (route?.isCurrent == false) {
+      // The user left or opened another page while metadata was in flight.
+      // A later return to this page should still show the manual controls.
+      setState(() => _autoplayStarted = true);
+      await cubit.showDeferredDetails();
+      return;
+    }
+    setState(() {
+      _autoplayStarted = true;
+      _leavingForPlayback = route?.canPop == true;
+    });
+    var committed = false;
+    try {
+      committed = await cubit.startWatchAutoplay(
+          isCurrent: current, selectedByUser: widget.playNow == true);
+    } catch (error) {
+      watch.log
+          .fine('Could not hand off Watch playback (${error.runtimeType})');
+    }
+    if (mounted && current() && committed && _leavingForPlayback) {
+      try {
+        final popped = await AutoRouter.of(context).maybePop();
+        if (popped && !current()) return;
+      } catch (error) {
+        watch.log.fine('Could not close Watch details (${error.runtimeType})');
+      }
+    }
+    if (!mounted || !identical(_video, cubit)) return;
+    if (!committed) {
+      if (current()) {
+        cubit.reportAutoplayFailure();
+      } else {
+        unawaited(cubit.showDeferredDetails());
+      }
+    }
+    if (_leavingForPlayback) setState(() => _leavingForPlayback = false);
+  }
 
   void _openNotes(String title, Widget panel, bool _) =>
       setState(() => _notes = (title: title, panel: panel));
@@ -183,36 +298,54 @@ class _VideoScreenState extends State<VideoScreen> {
 
     final deviceType = getDeviceType();
 
-    var downloadManager = context.read<DownloadManagerCubit>();
-
-    var player = context.read<PlayerCubit>();
     var settings = context.read<SettingsCubit>();
+    final autoplay = widget.playNow ?? settings.state.autoplayVideoOnLoad;
     var distractionFreeMode = settings.state.distractionFreeMode;
     final hideComments = context
         .select((SettingsCubit cubit) => cubit.state.hideCommentsByDefault);
-    return MultiBlocProvider(
-      providers: [
-        BlocProvider(
-            create: (BuildContext context) => VideoCubit(
-                VideoState.init(videoId: widget.videoId),
-                downloadManager,
-                player,
-                settings,
-                startAt: widget.startAt,
-                selection: widget.selection)),
-      ],
+    return BlocProvider<VideoCubit>.value(
+      value: _video,
       child: BlocConsumer<VideoCubit, VideoState>(
+        bloc: _video,
         listenWhen: (previous, current) =>
-            (widget.playNow ?? settings.state.autoplayVideoOnLoad) &&
-            current.video != null &&
-            previous.video == null,
+            (previous.error.isNotEmpty && current.loadingVideo) ||
+            (current.video != null &&
+                !current.loadingVideo &&
+                current.error.isEmpty &&
+                (previous.loadingVideo || previous.video == null)),
         listener: (context, state) {
-          AutoRouter.of(context).maybePop();
-          context
-              .read<VideoCubit>()
-              .playVideo(false, selectedByUser: widget.playNow == true);
+          if (state.loadingVideo) {
+            setState(() => _autoplayStarted = false);
+          } else {
+            _scheduleAutoplay();
+          }
         },
         builder: (context, videoState) {
+          // A transient autoplay route needs only loader and retry feedback.
+          // Mounting tabs, comments and recommendations while it exits would
+          // compete with the first media requests. Root/detail routes stay full.
+          if (_leavingForPlayback ||
+              (autoplay &&
+                  !_autoplayStarted &&
+                  videoState.error.isEmpty &&
+                  ModalRoute.of(context)?.canPop == true)) {
+            return Scaffold(
+              appBar: AppBar(),
+              body: SafeArea(
+                child: Column(children: [
+                  VideoBackendStatus(state: videoState),
+                  Expanded(
+                    child: Center(
+                      child: showVideoMetadataRetry(videoState)
+                          ? const VideoRetryNotice()
+                          : const MotionLoadingIndicator(
+                              child: CircularProgressIndicator()),
+                    ),
+                  )
+                ]),
+              ),
+            );
+          }
           final content = OrientationBuilder(builder: (context, orientation) {
             final video = videoState.video;
             final cubit = context.read<VideoCubit>();

@@ -436,7 +436,11 @@ class MusicScreen extends StatefulWidget {
       final selected = assignPlaybackQueueIds(queue)[startIndex];
       return selectMusicRow(
           context,
-          occurrence,
+          MusicSelectionOccurrence(
+              source: occurrence.source,
+              id: occurrence.id,
+              title: occurrence.title,
+              entry: selected),
           (current) => playResultSong(context, selected,
               queueTitle: queueTitle,
               cardOrigin: cardOrigin,

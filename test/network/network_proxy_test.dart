@@ -340,7 +340,9 @@ void main() {
     });
     addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
     final manager = NetworkProxy.forTesting(useNative: true, channel: channel);
+    expect(manager.nativePolicyReady, isFalse);
     await manager.initialize();
+    expect(manager.nativePolicyReady, isTrue);
     final writer = Completer<void>();
     var stops = 0;
     Future<void> stopWriter() {
@@ -355,6 +357,7 @@ void main() {
     await timeout;
     expect(manager.config.toJson(), active.toJson());
     expect(manager.isChanging, isTrue);
+    expect(manager.nativePolicyReady, isFalse);
     expect(saved, isEmpty);
     await tester.runAsync(() async {
       final server = await localServer();

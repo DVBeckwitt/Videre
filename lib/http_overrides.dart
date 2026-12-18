@@ -12,13 +12,15 @@ class MyHttpOverrides extends HttpOverrides {
   // Release builds omit this define and keep their package-derived identity.
   static const _buildUserAgent = String.fromEnvironment('VIDERE_USER_AGENT');
 
+  static String get userAgent => _buildUserAgent.isNotEmpty
+      ? _buildUserAgent
+      : 'Videre/${packageInfo?.version ?? '0.0.0'} (${packageInfo?.packageName ?? ''})';
+
   @override
   HttpClient createHttpClient(SecurityContext? context) {
     return ReloadableHttpClient(() {
       final client = super.createHttpClient(context)
-        ..userAgent = _buildUserAgent.isNotEmpty
-            ? _buildUserAgent
-            : 'Videre/${packageInfo?.version ?? '0.0.0'} (${packageInfo?.packageName ?? ''})'
+        ..userAgent = userAgent
         ..badCertificateCallback =
             (X509Certificate cert, String host, int port) {
           // Managed credentials require a valid certificate on both public

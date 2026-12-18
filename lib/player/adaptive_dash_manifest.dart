@@ -25,12 +25,18 @@ String? buildAdaptiveDashManifest({
   required Duration duration,
   required String? Function(String) resolveMediaUrl,
   bool requireConsecutiveRanges = false,
+  bool requireAllVideoFormats = false,
 }) {
   if (duration <= Duration.zero) return null;
 
   final groups = <(String mime, String codecFamily), List<String>>{};
   final itags = <int>{};
+  var missingVideos = 0;
   for (final format in formats) {
+    if (requireAllVideoFormats &&
+        format.type.trim().toLowerCase().startsWith('video/')) {
+      missingVideos++;
+    }
     final type = _mediaType.firstMatch(format.type.trim());
     final itag = int.tryParse(format.itag);
     final bitrate = int.tryParse(format.bitrate ?? '');
@@ -86,6 +92,7 @@ String? buildAdaptiveDashManifest({
 
     final url = resolveMediaUrl(format.url);
     if (url == null) continue;
+    if (requireAllVideoFormats && mime.startsWith('video/')) missingVideos--;
     itags.add(itag);
     groups.putIfAbsent((mime, family), () => []).add(
         '<Representation id="$itag" bandwidth="$bitrate" codecs="$codec"$dimensions>'
@@ -95,7 +102,9 @@ String? buildAdaptiveDashManifest({
         '</SegmentBase></Representation>');
   }
 
-  if (!groups.keys.any((group) => group.$1.startsWith('video/')) ||
+  // Do not replace a working instance manifest with a partial quality menu.
+  if (missingVideos != 0 ||
+      !groups.keys.any((group) => group.$1.startsWith('video/')) ||
       !groups.keys.any((group) => group.$1.startsWith('audio/'))) {
     return null;
   }

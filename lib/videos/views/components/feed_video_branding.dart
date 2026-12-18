@@ -14,6 +14,7 @@ import '../../../utils/interfaces/db.dart';
 import '../../../utils/models/paginated_list.dart';
 import '../../models/dearrow.dart';
 import '../../models/video.dart';
+import '../../models/watch_video_selection.dart';
 import 'video_thumbnail.dart';
 
 bool defersFeedBranding(PaginatedList<dynamic> list) =>
@@ -37,6 +38,7 @@ typedef _RequestKey = ({
   int apiRevision,
   Service api,
   bool thumbnails,
+  WatchVideoAccount? relatedSource,
   String videoId
 });
 
@@ -45,9 +47,13 @@ typedef _RequestKey = ({
 class FeedVideoBranding extends StatelessWidget {
   final Video video;
   final Widget Function(Video) builder;
+  final bool watchRecommendation;
 
   const FeedVideoBranding(
-      {super.key, required this.video, required this.builder});
+      {super.key,
+      required this.video,
+      required this.builder,
+      this.watchRecommendation = false});
 
   @override
   Widget build(BuildContext context) {
@@ -62,9 +68,20 @@ class FeedVideoBranding extends StatelessWidget {
         video.filtered ||
         video.filterHide ||
         video.deArrowed ||
-        !video.canRoutePublicly ||
         video.videoId.isEmpty) {
       return builder(video);
+    }
+    WatchVideoAccount? relatedSource;
+    if (!video.canRoutePublicly) {
+      if (!watchRecommendation ||
+          video.isListed != null ||
+          video.hasRestrictedWatchVisibility ||
+          video.watchSource == null ||
+          video.downloadPlaybackOnly ||
+          video.explicitMusicDownload != null) {
+        return builder(video);
+      }
+      relatedSource = video.watchSource;
     }
     final session = context
         .select<AppCubit?, int>((app) => app?.state.sessionRevision ?? 0);
@@ -77,6 +94,7 @@ class FeedVideoBranding extends StatelessWidget {
       apiRevision: service.sessionRevision,
       api: service,
       thumbnails: thumbnails,
+      relatedSource: relatedSource,
       videoId: video.videoId,
     );
     return _VisibleCard(
@@ -120,6 +138,7 @@ class _VisibleCardState extends State<_VisibleCard> {
       key.api.sessionRevision == key.apiRevision &&
       !NetworkProxy.instance.isChanging &&
       NetworkProxy.instance.revision == key.proxyRevision &&
+      (key.relatedSource == null || key.relatedSource!.resolve(db) != null) &&
       db.getSettings(dearrowSettingName)?.value == 'true' &&
       (db.getSettings(dearrowThumbnailsSettingName)?.value == 'true') ==
           key.thumbnails;
@@ -137,7 +156,11 @@ class _VisibleCardState extends State<_VisibleCard> {
   static Future<void> _load(_RequestKey key) async {
     Video? branding;
     try {
-      if (_current(key)) {
+      final source = key.relatedSource;
+      final allowed = source == null ||
+          await key.api.canBrandWatchRecommendation(key.videoId, source,
+              isCurrent: () => _current(key));
+      if (allowed && _current(key)) {
         // Only share provider fields. Different lists can carry different
         // base titles, filters, channel details, or playlist identities.
         final result = await DeArrow.processVideos(

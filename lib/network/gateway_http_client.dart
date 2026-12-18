@@ -1000,21 +1000,41 @@ HttpClientResponse _cancellableResponse(
   if (cancellation == null) return response;
   final body = StreamController<List<int>>();
   StreamSubscription<List<int>>? input;
+  var listening = false;
+  Future<void>? stopInput() {
+    final active = input;
+    input = null;
+    return active?.cancel();
+  }
+
   final release = cancellation.onCancel(() {
-    // abort() stops a request until headers arrive. Once they arrive, stopping
-    // this response's subscription closes the in-progress body instead.
-    final active = input ?? response.listen(null, onError: (Object _) {});
-    unawaited(active.cancel());
+    if (body.isClosed) return;
     body.addError(const HttpRequestCancelled());
     unawaited(body.close());
+    // abort() stops a request until headers arrive. Once they arrive, stopping
+    // this response's subscription closes the in-progress body instead.
+    unawaited(listening
+        ? stopInput()
+        : response.listen(null, onError: (Object _) {}).cancel());
   });
   body
     ..onListen = () {
       if (cancellation.isCancelled) return;
-      input = response.listen(body.add, onError: body.addError, onDone: () {
+      listening = true;
+      final active = response.listen((chunk) {
+        if (!body.isClosed) body.add(chunk);
+      }, onError: (Object error, StackTrace stack) {
+        if (!body.isClosed) body.addError(error, stack);
+      }, onDone: () {
         release();
         unawaited(body.close());
       });
+      // A synchronous onListen can cancel before it returns the subscription.
+      if (body.isClosed) {
+        unawaited(active.cancel());
+      } else {
+        input = active;
+      }
     }
     ..onPause = () {
       input?.pause();
@@ -1024,7 +1044,7 @@ HttpClientResponse _cancellableResponse(
     }
     ..onCancel = () {
       release();
-      return input?.cancel();
+      return stopInput();
     };
   return _GatewayResponse.withBody(response, body.stream);
 }

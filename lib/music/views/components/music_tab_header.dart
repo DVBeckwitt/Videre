@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 
 import '../../../l10n/generated/app_localizations.dart';
 import '../../../router.dart';
+import '../../../settings/views/components/app_updates.dart';
 
 class MusicTabHeader extends StatelessWidget {
   const MusicTabHeader({
@@ -49,7 +50,7 @@ class MusicSettingsButton extends StatelessWidget {
     return IconButton(
       tooltip: AppLocalizations.of(context)!.settings,
       onPressed: () => AutoRouter.of(context).push(const SettingsRoute()),
-      icon: const Icon(Icons.settings),
+      icon: const SettingsUpdateIcon(),
     );
   }
 }

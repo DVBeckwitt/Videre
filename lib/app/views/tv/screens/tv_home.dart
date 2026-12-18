@@ -18,6 +18,7 @@ import 'package:clipious/music/views/screens/music_layout_editor.dart';
 import 'package:clipious/music/views/screens/music_library.dart';
 import 'package:clipious/podcasts/views/podcast_player_controls.dart';
 import 'package:clipious/settings/states/settings.dart';
+import 'package:clipious/settings/views/components/app_updates.dart';
 import 'package:clipious/settings/views/components/profile_picker.dart';
 import 'package:clipious/utils/models/paginated_list.dart';
 import 'package:clipious/utils/views/tv/components/tv_button.dart';
@@ -570,7 +571,7 @@ class _TvHomeContentState extends State<_TvHomeContent> {
                                               const Padding(
                                                 padding:
                                                     EdgeInsets.only(right: 8.0),
-                                                child: Icon(Icons.settings),
+                                                child: SettingsUpdateIcon(),
                                               ),
                                               if (homeState)
                                                 Expanded(

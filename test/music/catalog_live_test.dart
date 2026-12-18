@@ -67,7 +67,8 @@ class _DiscoveryEvidence {
 
   bool _isDiscoverySearch(Uri uri) =>
       uri.path.endsWith('/api/v1/search') &&
-      uri.queryParameters['q'] == 'official music video' &&
+      const {'official audio', 'official music video'}
+          .contains(uri.queryParameters['q']) &&
       uri.queryParameters['type'] == 'video';
 
   bool observes(Uri uri) =>

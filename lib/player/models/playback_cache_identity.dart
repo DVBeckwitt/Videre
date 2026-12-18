@@ -21,6 +21,19 @@ enum PlaybackCacheCompanionPolicy {
   refresh,
 }
 
+/// Shared only while building the fallback sources of one playback plan.
+/// The selected URL, route grants and Music opening still need per-source
+/// checks. Alternate uploads have source-dependent muxed entries.
+final class PlaybackCacheBatch {
+  ({
+    Video video,
+    Server server,
+    int? companion,
+    String sessionId,
+    Map<String, Map<String, Object?>> resources,
+  })? _index;
+}
+
 /// Transient source metadata for the native playback cache, never HTTP headers.
 ///
 /// Only native hashed keys may be persisted. Resource URLs retain their exact
@@ -37,6 +50,7 @@ Map<String, Object?>? playbackCacheIdentity({
   AdaptiveFormat? progressiveMusicAudio,
   String? preferredMusicAudio,
   Video? openingFor,
+  PlaybackCacheBatch? batch,
   PlaybackCacheCompanionPolicy companionPolicy =
       PlaybackCacheCompanionPolicy.unchanged,
 }) {
@@ -85,7 +99,15 @@ Map<String, Object?>? playbackCacheIdentity({
     if (video.dashUrl != null) admit(video.dashUrl, adaptive: true),
     if (video.hlsUrl != null) admit(video.hlsUrl, adaptive: true),
   }..remove(null);
-  final resources = <String, Map<String, Object?>>{};
+  final index = alternateMusicUpload ? null : batch?._index;
+  final cached = index != null &&
+          identical(index.video, video) &&
+          identical(index.server, server) &&
+          index.companion == companion &&
+          index.sessionId == sessionId
+      ? index.resources
+      : null;
+  final resources = cached ?? <String, Map<String, Object?>>{};
 
   Map<String, Object?> sessionResource(String url) => {
         'url': url,
@@ -107,15 +129,16 @@ Map<String, Object?>? playbackCacheIdentity({
         (resources.length >= 511 && !resources.containsKey(url))) {
       return;
     }
-    final fallback = sessionResource(url);
-    final resource = representation == null || fallback['manifest'] == true
-        ? fallback
-        : <String, Object?>{
-            'url': url,
-            'key': representation,
-            'persistent': true,
-            'manifest': false,
-          };
+    late final fallback = sessionResource(url);
+    final resource =
+        representation == null || manifests.contains(url) || _isManifestUrl(url)
+            ? fallback
+            : <String, Object?>{
+                'url': url,
+                'key': representation,
+                'persistent': true,
+                'manifest': false,
+              };
     final previous = resources[url];
     // A URL described as two incompatible representations cannot safely inherit
     // either persistent identity. Exact session URL identity remains usable.
@@ -124,47 +147,59 @@ Map<String, Object?>? playbackCacheIdentity({
         : resource;
   }
 
-  for (final format in video.adaptiveFormats ?? const []) {
-    if (alternateMusicUpload &&
-        !format.type.trim().toLowerCase().startsWith('audio/')) {
-      continue;
+  if (cached == null) {
+    for (final format in video.adaptiveFormats ?? const []) {
+      if (alternateMusicUpload &&
+          !format.type.trim().toLowerCase().startsWith('audio/')) {
+        continue;
+      }
+      final url = admit(format.url);
+      if (url == null) continue;
+      add(
+          url,
+          _representationKey(
+              url: url,
+              itag: format.itag,
+              clen: format.clen,
+              lmt: format.lmt,
+              type: format.type,
+              audioTrack: format.audioTrack?.id,
+              companion: companion));
     }
-    final url = admit(format.url);
-    if (url == null) continue;
-    add(
-        url,
-        _representationKey(
-            url: url,
-            itag: format.itag,
-            clen: format.clen,
-            lmt: format.lmt,
-            type: format.type,
-            audioTrack: format.audioTrack?.id,
-            companion: companion));
-  }
-  for (final format in video.formatStreams ?? const []) {
-    final url = admit(format.url);
-    if (url == null ||
-        alternateMusicUpload &&
-            (url != admittedSource || format.isLegacyHd720)) {
-      continue;
+    for (final format in video.formatStreams ?? const []) {
+      final url = admit(format.url);
+      if (url == null ||
+          alternateMusicUpload &&
+              (url != admittedSource || format.isLegacyHd720)) {
+        continue;
+      }
+      final query = _query(url) ?? const <String, List<String>>{};
+      add(
+          url,
+          _representationKey(
+              url: url,
+              itag: format.itag,
+              clen: _single(query, 'clen'),
+              lmt: _single(query, 'lmt'),
+              type: format.type,
+              audioTrack: format.audioTrack?.id,
+              companion: companion));
     }
-    final query = _query(url) ?? const <String, List<String>>{};
-    add(
-        url,
-        _representationKey(
-            url: url,
-            itag: format.itag,
-            clen: _single(query, 'clen'),
-            lmt: _single(query, 'lmt'),
-            type: format.type,
-            audioTrack: format.audioTrack?.id,
-            companion: companion));
+    if (batch != null && !alternateMusicUpload) {
+      batch._index = (
+        video: video,
+        server: server,
+        companion: companion,
+        sessionId: sessionId,
+        resources: resources
+      );
+    }
   }
   if (alternateMusicUpload && !resources.containsKey(admittedSource)) {
     return null;
   }
-  resources.putIfAbsent(admittedSource, () => sessionResource(admittedSource));
+  // Unknown URLs on one rendition must not enter another rendition's table.
+  final selected = resources[admittedSource] ?? sessionResource(admittedSource);
 
   final music = openingFor?.musicMetadata ?? video.musicMetadata;
   final seconds = video.lengthSeconds;
@@ -180,7 +215,7 @@ Map<String, Object?>? playbackCacheIdentity({
       mime.startsWith('audio/') &&
       !mime.toLowerCase().contains('mpegurl') &&
       admit(progressiveMusicAudio.url) == admittedSource &&
-      resources[admittedSource]?['manifest'] == false;
+      selected['manifest'] == false;
   final musicSong = canPrepareOpening &&
           !alternateMusicUpload &&
           openingFor == null &&
@@ -192,7 +227,7 @@ Map<String, Object?>? playbackCacheIdentity({
           byteLength != null &&
           byteLength > 0 &&
           const {'audio/mp4', 'audio/webm', 'audio/mpeg'}.contains(mime) &&
-          resources[admittedSource]?['persistent'] == true
+          selected['persistent'] == true
       ? {
           'title': music.title,
           'artist': music.artist,
@@ -227,7 +262,7 @@ Map<String, Object?>? playbackCacheIdentity({
         case final context?)
       'gatewayContext': context.encoded,
     'resources': [
-      resources[admittedSource]!,
+      selected,
       ...resources.entries
           .where((entry) => entry.key != admittedSource)
           .take(511)

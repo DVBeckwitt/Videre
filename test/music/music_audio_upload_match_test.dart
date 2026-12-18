@@ -207,6 +207,50 @@ void main() {
         AudioUploadMatch.rejected);
   });
 
+  test('a visual remaster of an official video ranks above a credited cover',
+      () {
+    const title = 'Never Gonna Give You Up';
+    const source = Video(
+        videoId: 'oldrecord01',
+        lengthSeconds: 213,
+        isListed: true,
+        musicMetadata: MusicMetadata(title: title, artist: 'Rick Astley'));
+    final saved = MusicVideoRecording.fromSong(source)!;
+    const official = Video(
+        videoId: 'dQw4w9WgXcQ',
+        title: 'Rick Astley - $title (Official Video) (4K Remaster)',
+        author: 'Rick Astley',
+        genre: 'Music',
+        lengthSeconds: 214);
+    final search = official.copyWith(genre: null);
+    const cover = Video(
+        videoId: '5jm2Ls5QuD8',
+        title: '$title (Rick Astley Cover)',
+        author: 'Another Artist',
+        genre: 'Music',
+        lengthSeconds: 211);
+    expect(saved.matchRecovery(search, fullMetadata: false),
+        MusicRecoveryMatch.exact);
+    expect(saved.matchRecovery(official, fullMetadata: true),
+        MusicRecoveryMatch.exact);
+    expect(
+        saved.rankAudioSearchRows([cover, search],
+            includeRecoveryVersions: true),
+        [search, cover]);
+    for (final other in [
+      official.copyWith(author: 'A fan'),
+      official.copyWith(title: '$title (Live) (Official Video) (4K Remaster)'),
+      official.copyWith(title: '$title (2017 Remaster) (Official Video)'),
+      official.copyWith(title: '$title (Official Audio) (4K Remaster)'),
+      official.copyWith(genre: 'Sports'),
+      official.copyWith(lengthSeconds: 238),
+    ]) {
+      expect(saved.matchRecovery(other, fullMetadata: true),
+          isNot(anyOf(MusicRecoveryMatch.exact, MusicRecoveryMatch.preferred)),
+          reason: other.title);
+    }
+  });
+
   test('recovery resolves a chart artist without duration or source channel',
       () {
     final chart = MusicVideoRecording.fromArtistTitle(

@@ -10,6 +10,7 @@ import '../../../globals.dart' show db;
 import '../../../l10n/generated/app_localizations.dart';
 import '../../../network/network_proxy.dart';
 import '../../../player/models/local_music_playback.dart';
+import '../../../player/models/music_startup_priority.dart';
 import '../../../player/states/player.dart';
 import '../../../player/views/components/minimize_on_swipe_down.dart';
 import '../../../settings/states/settings.dart';
@@ -109,7 +110,18 @@ class _MusicPlayerArtworkState extends State<MusicPlayerArtwork>
     LocalMusicLibrary.instance.addListener(_deviceLibraryChanged);
     LocalMusicVideoPairings.changes.addListener(_localPairingChanged);
     MusicCoverCorners.revision.addListener(_coverCornersChanged);
+    MusicStartupPriority.active.addListener(_startupChanged);
     NetworkProxy.instance.addBeforeApply(_proxyChanging);
+  }
+
+  void _startupChanged() {
+    // A second search for the video toggle can compete with the selected
+    // audio stream. Retire the pending lookup, preserving any ready match.
+    if (MusicStartupPriority.active.value) {
+      _request = null;
+    } else if (mounted && !_checked && widget.active) {
+      setState(() {});
+    }
   }
 
   @override
@@ -164,6 +176,7 @@ class _MusicPlayerArtworkState extends State<MusicPlayerArtwork>
     LocalMusicLibrary.instance.removeListener(_deviceLibraryChanged);
     LocalMusicVideoPairings.changes.removeListener(_localPairingChanged);
     MusicCoverCorners.revision.removeListener(_coverCornersChanged);
+    MusicStartupPriority.active.removeListener(_startupChanged);
     NetworkProxy.instance.removeBeforeApply(_proxyChanging);
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
@@ -438,7 +451,10 @@ class _MusicPlayerArtworkState extends State<MusicPlayerArtwork>
       _needsFilterCheck = true;
     } else {
       if (_needsFilterCheck) _recheckFilters();
-      if (_songAllowed && !_checked && _request == null) {
+      if (_songAllowed &&
+          !_checked &&
+          _request == null &&
+          !MusicStartupPriority.active.value) {
         _prepare(source, widget.video!);
       }
     }

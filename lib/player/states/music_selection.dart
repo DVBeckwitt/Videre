@@ -18,6 +18,8 @@ class _MusicTap {
   final done = Completer<void>();
   final trace = MusicPlaybackTrace();
   final startupBudget = MusicStartupBudget();
+  VoidCallback? releaseRecommendation;
+  VoidCallback? releaseOpening;
   int? openingGeneration;
   bool committed = false;
   bool presentationDismissed = false;
@@ -81,6 +83,8 @@ class _MusicTap {
   }
 
   void finish() {
+    releaseRecommendation?.call();
+    releaseRecommendation = null;
     if (!done.isCompleted) done.complete();
   }
 }
@@ -113,11 +117,17 @@ extension on PlayerCubit {
     try {
       await MusicStartupPriority.runSelected(
           tap.startupBudget,
-          () => tap.trace.run(() => runZoned(() => tap.play(() => tap.current),
-                  zoneValues: {
-                    _MusicTap: tap,
-                    MusicStartupBudget: tap.startupBudget
-                  })));
+          () => tap.trace.run(() => runZoned(() {
+                if ((tap.releaseRecommendation != null ||
+                        _runtimeAudio?.preparingForDiscovery == true) &&
+                    _canInitializeColdMusicDecoder(tap)) {
+                  _runtimeAudio?.initializeColdMusicDecoder(tap.trace);
+                }
+                return tap.play(() => tap.current);
+              }, zoneValues: {
+                _MusicTap: tap,
+                MusicStartupBudget: tap.startupBudget
+              })));
     } catch (error) {
       log.fine('Could not open selected song (${error.runtimeType})');
     } finally {
@@ -137,6 +147,7 @@ extension on PlayerCubit {
   void _retireMusicTap() {
     final tap = _musicTap;
     if (tap == null) return;
+    tap.releaseOpening?.call();
     if (!tap.committed) _releaseMusicStartupPriority(tap.startupBudget);
     if (!tap.committed || !identical(_decoderMusicTrace?.trace, tap.trace)) {
       _runtimeAudio?.cancelColdMusicDecoder(tap.trace);
@@ -154,6 +165,8 @@ extension on PlayerCubit {
       return;
     }
     tap.openingGeneration = null;
+    tap.releaseOpening?.call();
+    tap.releaseOpening = null;
     _releaseMusicStartupPriority(tap.startupBudget);
     _runtimeAudio?.cancelColdMusicDecoder(tap.trace);
     if (_preparingSelectedSong) _abandonMusicSelection();

@@ -580,6 +580,44 @@ void main() {
       }
     });
 
+    test('only anonymous same-origin playback detail can share media sockets',
+        () async {
+      final api = Service();
+      addTearDown(api.httpClient.close);
+      const account = Server(url: 'https://inv.example');
+      Future<ServerRequest> request(Server server) =>
+          api.buildRequest('/api/v1/videos/song', serverOverride: server);
+      final detail = await request(account);
+      expect(detail.canShareMediaConnection, isTrue);
+      for (final server in [
+        account.copyWith(gatewayEnabled: true),
+        account.copyWith(authToken: 'test'),
+        account.copyWith(sidCookie: 'test'),
+        account.copyWith(customHeaders: {'X-Instance': 'test'}),
+        account.copyWith(url: 'http://inv.example'),
+        account.copyWith(url: 'https://example.onion'),
+      ]) {
+        expect((await request(server)).canShareMediaConnection, isFalse);
+      }
+      for (final other in [
+        await api.buildRequest('/api/v1/search', serverOverride: account),
+        ServerRequest(
+            uri: detail.uri,
+            server: account.copyWith(id: 'other'),
+            headers: detail.headers),
+        ServerRequest(
+            uri: detail.uri.replace(host: 'other.example'),
+            headers: detail.headers,
+            server: account),
+        ServerRequest(
+            uri: detail.uri,
+            headers: {...detail.headers, 'Cookie': 'test'},
+            server: account),
+      ]) {
+        expect(other.canShareMediaConnection, isFalse);
+      }
+    });
+
     test('continuations survive every paginated endpoint unchanged', () async {
       const continuation = 'next+page/==&cursor=%2B#fragment';
       final paths = <String>[];
@@ -2203,6 +2241,8 @@ void main() {
             request: request);
     Future<Video> discover([String songId = id]) =>
         api.getDiscoveryVideoMetadata(songId, serverOverride: primary);
+    Future<Video> recommendation() => api.getMusicRecommendationMetadata(id,
+        serverOverride: primary, isCurrent: () => true);
     Future<void> prepare([Video row = song]) =>
         api.preloadMusicMetadata(row, isCurrent: () => true);
     Future<Video> select() => api.getMusicVideo(id, loadObserver: tap);
@@ -2260,6 +2300,80 @@ void main() {
     tearDown(() async {
       api.clearSessionCaches();
       await db.close();
+    });
+
+    test('recommendation preflight shares discovery details with the next tap',
+        () async {
+      await discover();
+      expect((await recommendation()).adaptiveFormats!.single.url, address);
+      expect((await select()).playbackSourceId, isA<PreparedMusicSource>());
+      expect(requests, hasLength(1));
+      await select();
+      expect(requests, hasLength(2));
+    });
+
+    test('a second opening check refreshes the streams for the next tap',
+        () async {
+      await discover();
+      expect((await recommendation()).adaptiveFormats!.single.url, address);
+      expect(requests, hasLength(1));
+      const replacement = 'https://inv.example/videoplayback?itag=251';
+      responder = (request) async => response(request, stream: replacement);
+      expect((await recommendation()).adaptiveFormats!.single.url, replacement);
+      expect((await select()).adaptiveFormats!.single.url, replacement);
+      expect(requests, hasLength(2));
+    });
+
+    test('recommendation preflight rechecks discovery scope and eligibility',
+        () async {
+      await discover();
+      await expectLater(
+          api.getMusicRecommendationMetadata(id,
+              serverOverride: primary, isCurrent: () => false),
+          throwsStateError);
+      expect(requests, hasLength(1));
+      api.clearSessionCaches();
+      await recommendation();
+      expect(requests, hasLength(2));
+      await discover();
+      await db.setMusicHistoryRecordingPaused(true);
+      await recommendation();
+      expect(requests, hasLength(4));
+      await db.setMusicHistoryRecordingPaused(false);
+      await discover();
+      await db.saveFilter(VideoFilter(value: 'Song')..hideFromFeed = true);
+      await recommendation();
+      expect(requests, hasLength(6));
+    });
+
+    test('recommendation preflight respects route changes and original expiry',
+        () async {
+      mockMediaCompanionTransport();
+      await discover();
+      primary = await db.setMediaCompanionOrigin(
+          primary, 'https://companion.example',
+          enabled: true);
+      await recommendation();
+      expect(requests, hasLength(2));
+      await discover();
+      now = now.add(const Duration(seconds: 29));
+      await recommendation();
+      expect(requests, hasLength(3));
+      now = now.add(const Duration(seconds: 1));
+      await select();
+      expect(requests, hasLength(4));
+    });
+
+    test('recommendation preflight cannot bypass an instance cooldown',
+        () async {
+      await discover();
+      responder = (request) async => http.Response('', 429,
+          request: request, headers: {'retry-after': '30'});
+      await expectLater(api.getMusicVideo('topicSong02', loadObserver: tap),
+          throwsA(isA<InvidiousServiceError>()));
+      await expectLater(MusicStartupBudget.speculate(recommendation),
+          throwsA(isA<RecordingRetryCooldown>()));
+      expect(requests, hasLength(2));
     });
 
     test('verified details transfer once to a freshly admitted tap', () async {
@@ -2582,6 +2696,141 @@ void main() {
         reply: response.complete,
       );
     }
+
+    test('a tap keeps its dispatched Discover request and consumes it once',
+        () async {
+      final background = HttpRequestCancellation();
+      final held = holdCancellableRead(1);
+      final probe =
+          background.run(() => MusicStartupBudget.speculate(recommendation));
+      final request = await held.sent;
+      expect(
+          api.retainMusicRecommendation(song.copyWith(videoId: 'topicSong02'),
+              isCurrent: () => true),
+          isNull);
+      final release =
+          api.retainMusicRecommendation(song, isCurrent: () => true)!;
+      background.cancel();
+      expect(held.wasCancelled(), isFalse);
+      final foreground = withTimer(select, const Duration(milliseconds: 1200));
+      await foreground.scheduled;
+      held.reply(response(request));
+      await probe;
+      expect((await foreground.result).playbackSourceId,
+          isA<PreparedMusicSource>());
+      release();
+      expect(requests, hasLength(1));
+      expect(freshReads, isEmpty);
+      await select();
+      expect(requests, hasLength(2));
+    });
+
+    test('a session reset retires the selected Discover response', () async {
+      final background = HttpRequestCancellation();
+      final held = holdCancellableRead(1);
+      final probe =
+          background.run(() => MusicStartupBudget.speculate(recommendation));
+      final cancelled =
+          expectLater(probe, throwsA(isA<HttpRequestCancelled>()));
+      await held.sent;
+      final release =
+          api.retainMusicRecommendation(song, isCurrent: () => true)!;
+      background.cancel();
+      api.clearSessionCaches();
+      await cancelled;
+      expect(held.wasCancelled(), isTrue);
+      release();
+      expect(
+          (await select()).playbackSourceId, isNot(isA<PreparedMusicSource>()));
+      expect(requests, hasLength(2));
+    });
+
+    test('a retained Discover response cannot bypass Retry-After', () async {
+      final background = HttpRequestCancellation();
+      final held = holdCancellableRead(1);
+      final probe =
+          background.run(() => MusicStartupBudget.speculate(recommendation));
+      final deferred =
+          expectLater(probe, throwsA(isA<InvidiousServiceError>()));
+      final request = await held.sent;
+      final release =
+          api.retainMusicRecommendation(song, isCurrent: () => true)!;
+      background.cancel();
+      final foreground = withTimer(select, const Duration(milliseconds: 1200));
+      await foreground.scheduled;
+      final cooldown = expectLater(
+          foreground.result, throwsA(isA<RecordingRetryCooldown>()));
+      held.reply(http.Response('', 429,
+          request: request, headers: {'retry-after': '30'}));
+      await deferred;
+      await cooldown;
+      release();
+      expect(requests, hasLength(1));
+    });
+
+    test('a superseded tap retires its retained Discover transport', () async {
+      final background = HttpRequestCancellation();
+      final held = holdCancellableRead(1);
+      final probe =
+          background.run(() => MusicStartupBudget.speculate(recommendation));
+      final cancelled =
+          expectLater(probe, throwsA(isA<HttpRequestCancelled>()));
+      await held.sent;
+      final release =
+          api.retainMusicRecommendation(song, isCurrent: () => true)!;
+      background.cancel();
+      expect(held.wasCancelled(), isFalse);
+      release();
+      await cancelled;
+      expect(held.wasCancelled(), isTrue);
+      expect(
+          (await select()).playbackSourceId, isNot(isA<PreparedMusicSource>()));
+      expect(requests, hasLength(2));
+    });
+
+    test('Discover hands off only cacheable public details on the same route',
+        () async {
+      final background = HttpRequestCancellation();
+      final held = holdCancellableRead(1);
+      final probe =
+          background.run(() => MusicStartupBudget.speculate(recommendation));
+      final request = await held.sent;
+      final release =
+          api.retainMusicRecommendation(song, isCurrent: () => true)!;
+      background.cancel();
+      final foreground = withTimer(select, const Duration(milliseconds: 1200));
+      await foreground.scheduled;
+      held.reply(response(request, headers: {'cache-control': 'no-store'}));
+      await probe;
+      expect((await foreground.result).playbackSourceId,
+          isNot(isA<PreparedMusicSource>()));
+      release();
+      expect(requests, hasLength(2));
+    });
+
+    test('a stalled promoted Discover request yields to fresh details',
+        () async {
+      final background = HttpRequestCancellation();
+      final held = holdCancellableRead(1);
+      final probe =
+          background.run(() => MusicStartupBudget.speculate(recommendation));
+      final cancelled =
+          expectLater(probe, throwsA(isA<HttpRequestCancelled>()));
+      await held.sent;
+      final release =
+          api.retainMusicRecommendation(song, isCurrent: () => true)!;
+      background.cancel();
+      final foreground = withTimer(select, const Duration(milliseconds: 1200));
+      await foreground.scheduled;
+      foreground.expire();
+      expect((await foreground.result).playbackSourceId,
+          isNot(isA<PreparedMusicSource>()));
+      await cancelled;
+      expect(held.wasCancelled(), isTrue);
+      expect(racingFreshReads, [true]);
+      release();
+      expect(requests, hasLength(2));
+    });
 
     test('a catalog timeout aborts only its individual read', () async {
       responder = (request) async => http.Response('[]', 200, request: request);
@@ -2975,6 +3224,122 @@ void main() {
       expect(requests, hasLength(1));
     });
 
+    for (final pending in [true, false]) {
+      test(
+          'visible opening shares a ${pending ? 'pending' : 'completed'} '
+          'recommendation with the next tap', () async {
+        final held = holdFirstResponse();
+        final probe = MusicStartupBudget.speculate(recommendation);
+        final request = await held.started;
+        if (!pending) {
+          held.complete(response(request));
+          await probe;
+        }
+
+        final warmed = <Video>[];
+        await api.preloadMusicMetadata(song,
+            isCurrent: () => true,
+            onDispatch: () => fail('The recommendation already dispatched'),
+            onPrepared: (video, server) {
+              expect(server, primary);
+              expect(video.playbackConnection?.isAdmitted(db), isTrue);
+              warmed.add(video);
+            });
+        if (pending) {
+          expect(warmed, isEmpty);
+          held.complete(response(request));
+        }
+        final metadata = await probe;
+        final source = warmed.single.playbackSourceId;
+        expect(source, isA<PreparedMusicSource>());
+        expect(api.musicOpeningSource(id, response: metadata), same(source));
+        expect(warmed.single.musicMetadata, song.musicMetadata);
+        expect(warmed.single.adaptiveFormats!.single.url, address);
+
+        final played = await select();
+        expect(played.playbackSourceId, same(source));
+        expect(played.adaptiveFormats!.single.url, address);
+        expect(api.musicOpeningSource(id), isNull);
+        expect(freshReads, isEmpty);
+        expect(requests, hasLength(1));
+      });
+
+      test(
+          'recommendation shares a ${pending ? 'pending' : 'completed'} '
+          'visible opening with the next tap', () async {
+        final held = holdFirstResponse();
+        final warmed = <Video>[];
+        final opening = api.preloadMusicMetadata(song,
+            isCurrent: () => true, onPrepared: (video, _) => warmed.add(video));
+        final request = await held.started;
+        if (!pending) {
+          held.complete(response(request));
+          await opening;
+        }
+        final probe = withTimer(
+            () => MusicStartupBudget.speculate(recommendation),
+            const Duration(milliseconds: 1200));
+        if (pending) {
+          await probe.scheduled;
+          expect(requests, hasLength(1));
+          held.complete(response(request));
+        }
+        final metadata = await probe.result;
+        await opening;
+        final source = warmed.single.playbackSourceId;
+        expect(source, isA<PreparedMusicSource>());
+        expect(api.musicOpeningSource(id, response: metadata, selection: song),
+            same(source));
+        expect((await select()).playbackSourceId, same(source));
+        expect(freshReads, isEmpty);
+        expect(requests, hasLength(1));
+      });
+    }
+
+    test('visible opening drops a joined response when the row leaves view',
+        () async {
+      final held = holdFirstResponse();
+      final probe = MusicStartupBudget.speculate(recommendation);
+      final request = await held.started;
+      var visible = true;
+      final warmed = <Video>[];
+      await api.preloadMusicMetadata(song,
+          isCurrent: () => visible,
+          onPrepared: (video, _) => warmed.add(video));
+      visible = false;
+      held.complete(response(request));
+      await probe;
+      expect(warmed, isEmpty);
+      expect(api.musicOpeningSource(id), isNull);
+      expect((await select()).playbackSourceId, isA<PreparedMusicSource>());
+      expect(requests, hasLength(1));
+    });
+
+    for (final resumed in [true, false]) {
+      test(
+          'visible opening cannot reuse a recommendation after a privacy pause '
+          'with recording ${resumed ? 'resumed' : 'still paused'}', () async {
+        final held = holdFirstResponse();
+        final probe = MusicStartupBudget.speculate(recommendation);
+        final cancelled =
+            expectLater(probe, throwsA(isA<HttpRequestCancelled>()));
+        final request = await held.started;
+        final warmed = <Video>[];
+        await api.preloadMusicMetadata(song,
+            isCurrent: () => true, onPrepared: (video, _) => warmed.add(video));
+        await db.setMusicHistoryRecordingPaused(true);
+        if (resumed) await db.setMusicHistoryRecordingPaused(false);
+        held.complete(response(request));
+        await cancelled;
+        if (!resumed) await db.setMusicHistoryRecordingPaused(false);
+        expect(warmed, isEmpty);
+        expect(api.musicOpeningSource(id), isNull);
+        expect((await select()).playbackSourceId,
+            isNot(isA<PreparedMusicSource>()));
+        expect(requests, hasLength(2));
+      });
+    }
+
     test('browse audio skips only a complete cache usable for this quality',
         () async {
       TestWidgetsFlutterBinding.ensureInitialized();
@@ -3228,9 +3593,9 @@ void main() {
           BackendPlayback(primary,
                   health: api.backendHealth,
                   reliabilityOwner: db,
-                  musicMetadataFallback: true)
+                  metadataActivity: InstanceActivity.music)
               .recordSuccess(
-                  musicMetadataLatency: const Duration(milliseconds: 350));
+                  metadataLatency: const Duration(milliseconds: 350));
         }
         final started = Completer<void>();
         final release = Completer<void>();
@@ -3245,11 +3610,11 @@ void main() {
             () => MusicStartupBudget().run(() => MusicPlaybackTrace(
                     permitted: () => false, write: (_) {})
                 .run(() => api.getActivityVideo(id, plan, loadObserver: tap))),
-            const Duration(seconds: 3));
+            const Duration(milliseconds: 950));
         await started.future;
         await timed.scheduled.timeout(const Duration(seconds: 2));
         api.backendHealth.recordInstanceStartupFailure(target);
-        now = now.add(const Duration(seconds: 3));
+        now = now.add(const Duration(milliseconds: 950));
         timed.expire();
         await Future<void>.delayed(Duration.zero);
         release.complete();
@@ -3259,6 +3624,90 @@ void main() {
             [primary.url, if (!ranked) backup.url]);
       });
     }
+
+    for (final (status, retryAfter, useBackup) in [
+      (503, null, true),
+      (429, null, false),
+      (429, '60', false),
+      (503, '60', false),
+    ]) {
+      test(
+          'selected Music metadata uses named backup only for eligible failure '
+          '($status, Retry-After=$retryAfter)', () async {
+        const backup = Server(id: 'other', url: 'https://backup.example');
+        await db.upsertServer(backup);
+        await InstanceActivityPreferences.save(
+            db,
+            InstanceActivity.music,
+            InstanceActivityPreference(
+                backups: [InstanceActivityPreferences.choiceId(backup)]));
+        final route = await ActivityInstanceRoute.resolve(
+            db, InstanceActivity.music,
+            publicContent: true);
+        expect(route.peekNextBackup()?.accountId, backup.accountId);
+
+        responder = (request) async => request.url.origin == primary.url
+            ? http.Response('{"error":"Unavailable"}', status,
+                request: request,
+                headers: {
+                    if (retryAfter != null) 'retry-after': retryAfter,
+                  })
+            : response(request);
+        final attempts = <BackendPlayback>[];
+        final selected = MusicPlaybackTrace(permitted: () => false).run(() =>
+            MusicStartupBudget().run(() => api.getActivityVideo(id, route,
+                onBackendRequest: attempts.add,
+                loadObserver:
+                    VideoLoadObserver(isCurrent: () => true, onRetry: () {}))));
+        if (useBackup) {
+          final loaded = await selected;
+          expect(loaded.playbackConnection?.isInstanceFallback, isTrue);
+          expect(loaded.playbackConnection?.server.accountId, backup.accountId);
+          expect(loaded.playbackConnection?.activityRoute, same(route));
+          expect(loaded.videoId, id);
+        } else {
+          await expectLater(
+              selected,
+              throwsA(isA<InvidiousServiceError>()
+                  .having((error) => error.statusCode, 'status', status)));
+          expect(route.peekNextBackup()?.accountId, backup.accountId);
+        }
+        expect(requests.map((uri) => uri.origin),
+            [primary.url, if (useBackup) backup.url]);
+        expect(attempts.map((request) => request.server.accountId),
+            [primary.accountId, if (useBackup) backup.accountId]);
+        expect(await db.getCurrentlySelectedServer(), primary);
+        expect(api.recordingRetryCooldown(primary),
+            retryAfter == null ? isNull : const Duration(seconds: 60));
+      });
+    }
+
+    test('a prepared Music tap retains its configured backup plan', () async {
+      const backup = Server(id: 'other', url: 'https://backup.example');
+      await db.upsertServer(backup);
+      await InstanceActivityPreferences.save(
+          db,
+          InstanceActivity.music,
+          InstanceActivityPreference(
+              backups: [InstanceActivityPreferences.choiceId(backup)]));
+      await prepare();
+      final route = await ActivityInstanceRoute.resolve(
+          db, InstanceActivity.music,
+          publicContent: true);
+      final loaded = await MusicPlaybackTrace(permitted: () => false)
+          .run(() => api.getActivityVideo(id, route, loadObserver: tap));
+      expect(loaded.playbackSourceId, isA<PreparedMusicSource>());
+      expect(loaded.playbackConnection?.activityRoute, same(route));
+      expect(route.peekNextBackup()?.accountId, backup.accountId);
+      expect(requests.map((uri) => uri.origin), [primary.url]);
+
+      final recovered = await api.fetchPlaybackInstanceFallback(
+          loaded.preservingMusicMetadataFrom(song),
+          isCurrent: () => true);
+      expect(recovered?.playbackConnection?.isInstanceFallback, isTrue);
+      expect(recovered?.playbackConnection?.server.accountId, backup.accountId);
+      expect(requests.map((uri) => uri.origin), [primary.url, backup.url]);
+    });
 
     test('focused preload observes 429 without retry or backup hunting',
         () async {
@@ -3357,6 +3806,10 @@ void main() {
         now = now.add(const Duration(seconds: 1));
         await select();
         expect(requests, hasLength(2));
+        await discover();
+        now = now.add(const Duration(seconds: 1));
+        await recommendation();
+        expect(requests, hasLength(4));
       }
     });
   });
@@ -3375,6 +3828,336 @@ void main() {
         return http.Response('{"videoId":"video-id"}', 200);
       });
       await Service(httpClient: client).getVideo('video-id');
+    });
+
+    test('projected Watch playback admits source fields before optional work',
+        () async {
+      const id = 'project1111';
+      final calls = <Uri>[];
+      final original = service;
+      final client = MockClient((request) async {
+        calls.add(request.url);
+        if (request.url.host == 'sponsor.ajay.app') {
+          return http.Response(
+              '{"titles":[{"title":"Branded"}],"thumbnails":[]}', 200);
+        }
+        final fields = request.url.queryParameters['fields']!.split(',');
+        if (fields.contains('recommendedVideos')) {
+          expect(fields, isNot(contains('adaptiveFormats')));
+          return http.Response(
+              jsonEncode({
+                'videoId': id,
+                'title': 'Original',
+                'isListed': true,
+                'description': 'Full description',
+                'recommendedVideos': [
+                  {'videoId': 'related', 'title': 'Same instance'},
+                  {
+                    'videoId': 'private',
+                    'title': Video.privatePlaceholderTitle
+                  },
+                ],
+              }),
+              200,
+              request: request);
+        }
+        expect(
+            fields,
+            containsAll([
+              'title',
+              'author',
+              'authorId',
+              'authorUrl',
+              'isListed',
+              'paid',
+              'premium',
+              'liveNow',
+              'isUpcoming',
+              'premiereTimestamp',
+              'isShort',
+              'lengthSeconds',
+              'captions',
+              'storyboards',
+              'adaptiveFormats',
+              'formatStreams',
+              'dashUrl',
+              'hlsUrl',
+              'musicMetadata',
+            ]));
+        return http.Response(
+            jsonEncode({
+              'videoId': id,
+              'title': 'Original',
+              'author': 'Original channel',
+              'authorId': 'channel',
+              'isListed': true,
+              'dashUrl': '/api/manifest/dash/id/$id',
+              'captions': [
+                {'label': 'English', 'url': '/api/v1/captions/$id'},
+              ],
+            }),
+            200,
+            request: request);
+      });
+      final api = service = Service(httpClient: client);
+      addTearDown(() {
+        service = original;
+        client.close();
+      });
+      await db.saveSetting(SettingsValue(dearrowSettingName, 'true'));
+      late WatchDetailsLoader details;
+      final video = await api.getVideo(id,
+          loadObserver: VideoLoadObserver(
+              isCurrent: () => true,
+              onRetry: () {},
+              onWatchDetails: (load) => details = load));
+      expect(calls, hasLength(1));
+      expect(video.title, 'Original');
+      expect(video.authorId, 'channel');
+      expect(video.canRoutePublicly, isTrue);
+      expect(video.captions.single.label, 'English');
+      expect(video.dashUrl, isNotNull);
+      expect(video.playbackSourceId, isNotNull);
+      expect(video.recommendedVideos, isEmpty);
+
+      expect(await details(isCurrent: () => false), isNull);
+      expect(calls, hasLength(1));
+      final display = (await details(isCurrent: () => true))!;
+      expect(display.title, 'Branded');
+      expect(display.description, 'Full description');
+      expect(display.recommendedVideos.single.title, 'Same instance');
+      expect(display.recommendedVideos.single.watchSource, isNotNull);
+      expect(display.dashUrl, isNull);
+      expect(calls.map((uri) => uri.host),
+          ['inv.example', 'inv.example', 'sponsor.ajay.app']);
+    });
+
+    for (final rejectsFields in [true, false]) {
+      test(
+          'projected Watch reuses full details (rejects fields: $rejectsFields)',
+          () async {
+        const id = 'project1111';
+        final queries = <String?>[];
+        final client = MockClient((request) async {
+          final fields = request.url.queryParameters['fields'];
+          queries.add(fields);
+          if (rejectsFields && fields != null) {
+            return http.Response('{"error":"Invalid field selection"}', 400,
+                request: request);
+          }
+          return http.Response(
+              '{"videoId":"$id","title":"Watch","isListed":true,'
+              '"description":"Kept","recommendedVideos":[]}',
+              200,
+              request: request);
+        });
+        addTearDown(client.close);
+        final api = Service(httpClient: client);
+        late WatchDetailsLoader details;
+        final video = await api.getVideo(id,
+            loadObserver: VideoLoadObserver(
+                isCurrent: () => true,
+                onRetry: () {},
+                onWatchDetails: (load) => details = load));
+        expect(video.description, isNull);
+        expect(video.title, 'Watch');
+        expect((await details(isCurrent: () => true))?.description, 'Kept');
+        expect(queries, hasLength(rejectsFields ? 2 : 1));
+        if (rejectsFields) expect(queries.last, isNull);
+      });
+    }
+
+    test('projected Watch preserves an explicit access refusal', () async {
+      var calls = 0;
+      final client = MockClient((request) async {
+        calls++;
+        return http.Response('{"error":"Unsupported fields"}', 403,
+            request: request);
+      });
+      addTearDown(client.close);
+      final api = Service(httpClient: client);
+      await expectLater(
+          api.getVideo('project1111',
+              loadObserver: VideoLoadObserver(
+                  isCurrent: () => true,
+                  onRetry: () => fail('Access refusals cannot be retried'),
+                  onWatchDetails: (_) => fail('No source was admitted'))),
+          throwsA(isA<InvidiousServiceError>()
+              .having((error) => error.statusCode, 'status', 403)));
+      expect(calls, 1);
+    });
+
+    test('projected Watch retires details after a session clears', () async {
+      const id = 'project1111';
+      final ready = Completer<void>();
+      final response = Completer<http.Response>();
+      final client = MockClient((request) async {
+        if (request.url.queryParameters['fields']!
+            .contains('recommendedVideos')) {
+          ready.complete();
+          return response.future;
+        }
+        return http.Response('{"videoId":"$id","title":"Original"}', 200,
+            request: request);
+      });
+      addTearDown(client.close);
+      final api = Service(httpClient: client);
+      late WatchDetailsLoader details;
+      await api.getVideo(id,
+          loadObserver: VideoLoadObserver(
+              isCurrent: () => true,
+              onRetry: () {},
+              onWatchDetails: (load) => details = load));
+      final pending = details(isCurrent: () => true);
+      await ready.future;
+      api.clearSessionCaches();
+      response.complete(http.Response(
+          '{"videoId":"$id","title":"Original","description":"Stale"}', 200));
+      expect(await pending, isNull);
+    });
+
+    test('projected Watch details retain the approved shared backup account',
+        () async {
+      const id = 'project1111';
+      final primary = (await db.getCurrentlySelectedServer())
+          .copyWith(customHeaders: {'X-Instance': 'primary'});
+      await db.upsertServer(primary);
+      final profile = await db.createProfile('Backup owner');
+      final owner = db.forProfile(profile.id);
+      final backup = Server(
+          id: 'shared-watch',
+          profileId: profile.id,
+          url: 'https://backup.example',
+          customHeaders: {'X-Instance': 'backup'});
+      await owner.upsertServer(backup);
+      await PlaybackInstanceFallback.saveSharing(owner, true);
+      await InstanceActivityPreferences.save(
+          db,
+          InstanceActivity.video,
+          InstanceActivityPreference(
+              backups: [PlaybackInstanceFallback.choiceId(db, backup)]));
+      final plan = await ActivityInstanceRoute.resolve(
+          db, InstanceActivity.video,
+          publicContent: true);
+      final source = BackendPlayback(primary, activityRoute: plan);
+      final requests = <Uri>[];
+      final client = MockClient((request) async {
+        requests.add(request.url);
+        expect(request.url.host, 'backup.example');
+        expect(request.headers['X-Instance'], 'backup');
+        final projected = request.url.queryParameters['fields']!
+            .contains('recommendedVideos');
+        return http.Response(
+            jsonEncode({
+              'videoId': id,
+              'title': 'Original',
+              'isListed': true,
+              if (projected) 'description': 'From backup',
+              if (!projected) 'dashUrl': '/api/manifest/dash/id/$id',
+            }),
+            200,
+            request: request);
+      });
+      addTearDown(client.close);
+      final api = Service(httpClient: client);
+      late WatchDetailsLoader details;
+      final video = await api.fetchWatchPlaybackInstanceFallback(
+          Video(videoId: id, isListed: true, playbackConnection: source),
+          isCurrent: () => true,
+          onWatchDetails: (load) => details = load);
+      expect(video?.playbackConnection?.server.profileId, profile.id);
+      expect(video?.dashUrl, isNotNull);
+      expect(requests, hasLength(1));
+      expect(
+          (await details(isCurrent: () => true))?.description, 'From backup');
+      await PlaybackInstanceFallback.saveSharing(owner, false);
+      expect(await details(isCurrent: () => true), isNull);
+      expect(requests, hasLength(2));
+    });
+
+    test('projected Watch details observes an optional read cooldown',
+        () async {
+      const id = 'project1111';
+      final requests = <Uri>[];
+      final client = MockClient((request) async {
+        requests.add(request.url);
+        if (request.url.queryParameters['fields']!
+            .contains('recommendedVideos')) {
+          return http.Response('', 429,
+              headers: {'retry-after': '60'}, request: request);
+        }
+        return http.Response(
+            '{"videoId":"$id","title":"Watch","isListed":true}', 200,
+            request: request);
+      });
+      addTearDown(client.close);
+      final api = Service(httpClient: client, now: () => DateTime.utc(2026));
+      late WatchDetailsLoader details;
+      final video = await api.getVideo(id,
+          loadObserver: VideoLoadObserver(
+              isCurrent: () => true,
+              onRetry: () {},
+              onWatchDetails: (load) => details = load));
+      expect(await details(isCurrent: () => true), isNull);
+      expect(api.recordingRetryCooldown(video.playbackConnection!.server),
+          const Duration(seconds: 60));
+      expect(await details(isCurrent: () => true), isNull);
+      expect(requests, hasLength(2));
+    });
+
+    test(
+        'selected Music projects playback while discovery still returns related',
+        () async {
+      const id = 'project1111';
+      final queries = <String?>[];
+      final client = MockClient((request) async {
+        queries.add(request.url.queryParameters['fields']);
+        return http.Response(
+            jsonEncode({
+              'videoId': id,
+              'title': 'Original',
+              'author': 'Artist - Topic',
+              'authorId': 'channel',
+              'authorUrl': '/channel/channel',
+              'isListed': true,
+              'lengthSeconds': 180,
+              'description': 'Original description',
+              'musicMetadata': {'title': 'Song', 'artist': 'Artist'},
+              'adaptiveFormats': [
+                {
+                  'itag': 140,
+                  'type': 'audio/mp4',
+                  'url': '/videoplayback?id=$id'
+                },
+              ],
+              'recommendedVideos': [
+                {'videoId': 'relatedSong', 'title': 'Related song'},
+              ],
+            }),
+            200,
+            request: request);
+      });
+      addTearDown(client.close);
+      final api = Service(httpClient: client);
+      final trace = MusicPlaybackTrace(permitted: () => false);
+      final video = await trace.run(() => api.getMusicVideo(id,
+          loadObserver:
+              VideoLoadObserver(isCurrent: () => true, onRetry: () {})));
+      expect(
+          queries.single!.split(','),
+          containsAll(
+              ['musicMetadata', 'description', 'authorId', 'captions']));
+      expect(queries.single, isNot(contains('recommendedVideos')));
+      expect(video.musicMetadata?.artist, 'Artist');
+      expect(video.authorId, 'channel');
+      expect(video.description, 'Original description');
+      expect(video.adaptiveFormats?.single.itag, '140');
+      expect(video.recommendedVideos, isEmpty);
+      final catalog = await api.getDiscoveryVideoMetadata(id,
+          serverOverride: await db.getCurrentlySelectedServer());
+      expect(catalog.recommendedVideos.single.videoId, 'relatedSong');
+      expect(queries.last, isNull);
+      api.clearSessionCaches();
     });
 
     test('malformed stream rows retain the recording and report a typed fault',

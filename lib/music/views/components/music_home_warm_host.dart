@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/widgets.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:freezed_annotation/freezed_annotation.dart'
@@ -32,9 +33,10 @@ import '../../services/music_catalog_service.dart';
 import '../../services/music_discover_cache.dart';
 import '../../services/music_prefetch_network_policy.dart';
 import '../../services/music_recommendation_playability.dart';
+import 'music_discovery_grid.dart' show musicDiscoveryPageSize;
 
-/// Prepares only the initial Music shelf. No hidden page, artist or interest
-/// searches, media player, impression tracking or pagination.
+/// Idle work prepares only the initial Music shelf. Explicit Music navigation
+/// can also start the empty Android player before Discover lays out.
 class MusicHomeWarmHost extends StatefulWidget {
   const MusicHomeWarmHost(
       {super.key,
@@ -48,13 +50,20 @@ class MusicHomeWarmHost extends StatefulWidget {
   static MusicHomeSeed? maybeOf(BuildContext context) =>
       context.dependOnInheritedWidgetOfExactType<_MusicHomeScope>()?.seed;
 
+  /// Start the existing first-page lookup before the Music destination lays
+  /// out. This only advances an eligible warm-up, never a refresh.
+  static void prepareForNavigation(BuildContext context) =>
+      context.getInheritedWidgetOfExactType<_MusicHomeScope>()?.prepare?.call();
+
   @override
   State<MusicHomeWarmHost> createState() => _MusicHomeWarmHostState();
 }
 
 class _MusicHomeScope extends InheritedWidget {
-  const _MusicHomeScope({required this.seed, required super.child});
+  const _MusicHomeScope(
+      {required this.seed, this.prepare, required super.child});
   final MusicHomeSeed? seed;
+  final VoidCallback? prepare;
 
   @override
   bool updateShouldNotify(_MusicHomeScope oldWidget) => seed != oldWidget.seed;
@@ -164,24 +173,32 @@ class _MusicHomeWarmHostState extends State<MusicHomeWarmHost> {
             _seed = MusicHomeSeed._(
                 owner, current, discover ? primary : null, country, filters);
           }
-          final seed = _seed;
-          if (seed != null) {
-            bool permitted() =>
-                widget.foreground &&
-                _idle(player) &&
-                WidgetsBinding.instance.lifecycleState ==
-                    AppLifecycleState.resumed &&
-                !MusicStartupPriority.active.value &&
-                network.value == MusicPrefetchAdmission.allowed;
-            if (!widget.foreground ||
-                !idle ||
-                MusicStartupPriority.active.value) {
-              seed._stop();
-            } else {
-              seed._schedule(permitted);
-            }
+          final seed = _seed!;
+          bool permitted() =>
+              mounted &&
+              widget.foreground &&
+              _idle(player) &&
+              WidgetsBinding.instance.lifecycleState ==
+                  AppLifecycleState.resumed &&
+              !MusicStartupPriority.active.value &&
+              network.value == MusicPrefetchAdmission.allowed;
+          if (!widget.foreground ||
+              !idle ||
+              MusicStartupPriority.active.value) {
+            seed._stop();
+          } else {
+            seed._schedule(permitted, network.wifiAvailable);
           }
-          return _MusicHomeScope(seed: seed, child: child!);
+          return _MusicHomeScope(
+              seed: seed,
+              prepare: () {
+                seed._startDiscovery(permitted, network.wifiAvailable,
+                    navigating: true);
+                if (player != null && permitted()) {
+                  seed._preparePlayer(player);
+                }
+              },
+              child: child!);
         },
         child: widget.child);
   }
@@ -201,18 +218,60 @@ class MusicHomeSeed {
   final String _filters;
   final RecommendationService _engine;
   Timer? _timer;
+  ({PlayerCubit owner, VoidCallback release, Timer expiry})? _navigationPlayer;
   bool _visited = false;
   bool _preparedLocal = false;
+  // The pre-visit privacy allowance is shared by partial replies and retries.
+  final _openingIds = <String>{};
+  static const _mobileOpeningLimit = 2;
   HttpRequestCancellation? _request;
   Future<List<MusicTrack>?>? _discovery;
   List<MusicTrack>? _partial;
   void Function(List<MusicTrack>)? _showPartial;
+  bool Function()? _handoffCurrent;
   Stopwatch? _refusalAge;
   DateTime? _started;
   Object? _rankScope;
   DateTime? _rankedAt;
   Future<RecommendationResult<MusicTrack>>? _rank;
   static const _music = RecommendationDomain.music;
+
+  // Only explicit navigation can own the empty player. A cancelled transition
+  // or a different destination may never mount the Discover shelf.
+  void _preparePlayer(PlayerCubit player) {
+    if (_visited ||
+        _server == null ||
+        _navigationPlayer != null ||
+        !_current()) {
+      return;
+    }
+    final release = player.prepareDiscoveryPlayer();
+    if (release == null) return;
+    _navigationPlayer = (
+      owner: player,
+      release: release,
+      expiry: Timer(const Duration(seconds: 1), _releaseUnclaimed)
+    );
+  }
+
+  VoidCallback? takeDiscoveryPlayer(PlayerCubit? player) {
+    final pending = _navigationPlayer;
+    if (pending == null) return null;
+    if (!identical(pending.owner, player) || !_current()) {
+      _releaseUnclaimed();
+      return null;
+    }
+    _navigationPlayer = null;
+    pending.expiry.cancel();
+    return pending.release;
+  }
+
+  void _releaseUnclaimed() {
+    final pending = _navigationPlayer;
+    _navigationPlayer = null;
+    pending?.expiry.cancel();
+    pending?.release();
+  }
 
   void visit() {
     _visited = true;
@@ -221,6 +280,7 @@ class MusicHomeSeed {
   }
 
   void _stop() {
+    _releaseUnclaimed();
     _timer?.cancel();
     _timer = null;
     _interrupt();
@@ -235,11 +295,15 @@ class MusicHomeSeed {
     _discovery = null;
     _partial = null;
     _showPartial = null;
+    _handoffCurrent = null;
     request.cancel();
   }
 
-  void _schedule(bool Function() permitted) {
-    if (!permitted()) _interrupt();
+  void _schedule(bool Function() permitted, ValueListenable<bool> wifi) {
+    if (!permitted()) {
+      _releaseUnclaimed();
+      _interrupt();
+    }
     if (_visited ||
         _timer != null ||
         _discovery != null ||
@@ -255,50 +319,86 @@ class MusicHomeSeed {
         if (local.isNotEmpty) rank(local, const {}).ignore();
       }
       _preparedLocal = true;
-      final server = _server;
-      if (!permitted() ||
-          server == null ||
-          service.musicSpeculationCooldown(server) != null ||
-          _hasInterests) {
-        return;
-      }
-      final cache = MusicDiscoverCache.forProfile(_owner, _owner.profileId,
-          source: server,
-          country: _country,
-          filters: _filters,
-          proxy: NetworkProxy.instance.config);
-      final cached =
-          recommendationsDue(cache.songsUpdatedAt(null), DateTime.now())
-              ? null
-              : cache.readSongs(null);
-      _started = DateTime.now();
-      _refusalAge = null;
-      final cancel = _request = HttpRequestCancellation();
-      final catalog = musicCatalogService;
-      final generation = _engine.generation(_music);
-      final interests = _engine.interestsRevision(_music);
-      bool current() =>
-          !cancel.isCancelled &&
-          _current() &&
-          permitted() &&
-          identical(catalog, musicCatalogService) &&
-          generation == _engine.generation(_music) &&
-          interests == _engine.interestsRevision(_music);
-      final request = _discovery = cancel
-          .run(() => MusicStartupBudget.speculate(
-              () => _prepare(catalog, cached, current)))
-          .timeout(const Duration(seconds: 15), onTimeout: () {
-        cancel.cancel();
-        return null;
-      }).whenComplete(() {
-        if (identical(_request, cancel)) {
-          _request = null;
-          _partial = null;
-          _showPartial = null;
-        }
-      });
-      request.ignore();
+      _startDiscovery(permitted, wifi);
     });
+  }
+
+  void _startDiscovery(bool Function() permitted, ValueListenable<bool> wifi,
+      {bool navigating = false}) {
+    final server = _server;
+    if (_visited ||
+        _discovery != null ||
+        !_current() ||
+        !permitted() ||
+        server == null ||
+        service.musicSpeculationCooldown(server) != null ||
+        _hasInterests) {
+      return;
+    }
+    _timer?.cancel();
+    _timer = null;
+    final cache = MusicDiscoverCache.forProfile(_owner, _owner.profileId,
+        source: server,
+        country: _country,
+        filters: _filters,
+        proxy: NetworkProxy.instance.config);
+    final fresh =
+        !recommendationsDue(cache.songsUpdatedAt(null), DateTime.now());
+    // The visible grid restores its own cache and owns its audio checks.
+    if (navigating && fresh) return;
+    final cached = fresh ? cache.readSongs(null) : null;
+    _started = DateTime.now();
+    _refusalAge = null;
+    final cancel = _request = HttpRequestCancellation();
+    final catalog = musicCatalogService;
+    final generation = _engine.generation(_music);
+    final interests = _engine.interestsRevision(_music);
+    bool current() =>
+        !cancel.isCancelled &&
+        _current() &&
+        _handoffCurrent?.call() != false &&
+        permitted() &&
+        identical(catalog, musicCatalogService) &&
+        generation == _engine.generation(_music) &&
+        interests == _engine.interestsRevision(_music);
+    // A connection can leave Wi-Fi without changing the general network
+    // policy. Cancel only the extra samples in that case. The catalog and
+    // initial pair still follow the user's download network preference.
+    final extra = HttpRequestCancellation();
+    void requireWifi() {
+      if (!wifi.value) extra.cancel();
+    }
+
+    requireWifi();
+    wifi.addListener(requireWifi);
+    cancel.onCancel(() {
+      wifi.removeListener(requireWifi);
+      extra.cancel();
+    });
+    // Handoff can finish as soon as the metadata is complete. Keep the
+    // cancellation scope until any shared audio checks have also settled.
+    final ready = Completer<List<MusicTrack>>();
+    final work = cancel.run(() => MusicStartupBudget.speculate(
+        () => _prepare(catalog, cached, current, ready, extra)));
+    const window = Duration(seconds: 15);
+    final request = work.timeout(window, onTimeout: () {
+      // Allow one more window for a visible reader or a Wi-Fi grid
+      // already making progress. A stalled lookup still expires promptly.
+      final warmingGrid = !extra.isCancelled &&
+          (cached != null || ready.isCompleted || (_partial?.length ?? 0) > 1);
+      if (!current() || (_showPartial == null && !warmingGrid)) return null;
+      return work.timeout(window, onTimeout: () => null);
+    }).whenComplete(() {
+      cancel.cancel();
+      if (identical(_request, cancel)) {
+        _request = null;
+        _partial = null;
+        _showPartial = null;
+        _handoffCurrent = null;
+      }
+    });
+    _discovery = Future.any<List<MusicTrack>?>([ready.future, request])
+      ..ignore();
   }
 
   bool get _hasInterests =>
@@ -306,43 +406,104 @@ class MusicHomeSeed {
       (_engine.explicitInterests(_music).isNotEmpty ||
           _engine.subscriptionInterests(_music).isNotEmpty);
 
-  Future<List<MusicTrack>?> _prepare(MusicCatalogService catalog,
-      List<MusicTrack>? cached, bool Function() current) async {
+  Future<List<MusicTrack>?> _prepare(
+      MusicCatalogService catalog,
+      List<MusicTrack>? cached,
+      bool Function() current,
+      Completer<List<MusicTrack>> ready,
+      HttpRequestCancellation extra) async {
     try {
       InvidiousServiceError? refusal;
+      final proof =
+          MusicRecommendationPlayability.forProfile(_owner, _owner.profileId);
+      final route = proof.routeFailureRevision;
+      final checks = <Future<void>>[];
+      final queue = <MusicTrack>[];
+      final queued = <String>{};
+      var next = 0;
+      var running = 0;
+      bool canStart() =>
+          current() &&
+          refusal == null &&
+          _showPartial == null &&
+          _openingIds.length <
+              (extra.isCancelled
+                  ? _mobileOpeningLimit
+                  : musicDiscoveryPageSize) &&
+          route == proof.routeFailureRevision &&
+          service.musicSpeculationCooldown(_server!) == null;
+
+      // Give each opening its own verification deadline after a slot is
+      // available. A single batch is capped at eight and can time out while
+      // waiting for its first songs to finish.
+      Future<void> drain() async {
+        try {
+          while (next < queue.length && canStart()) {
+            final song = queue[next++];
+            final video = song.toVideo();
+            if (proof.isKnownPlayable(video) ||
+                proof.isKnownUnplayable(video) ||
+                !_openingIds.add(song.videoId)) {
+              continue;
+            }
+            Future<List<MusicTrack>> verify() => proof.filter([song],
+                toVideo: (song) => song.toVideo(),
+                isCurrent: () => current() && refusal == null);
+            if (_openingIds.length <= _mobileOpeningLimit) {
+              await verify();
+            } else {
+              await extra.run(verify);
+            }
+          }
+        } finally {
+          running--;
+        }
+      }
+
+      void prepareOpenings(List<MusicTrack> rows) {
+        if (!canStart()) return;
+        queue.addAll(_engine
+            .eligibleMusic(rows)
+            .where((song) => song.isListed == true && song.watchSource == null)
+            .take(musicDiscoveryPageSize)
+            .where((song) => queued.add(song.videoId)));
+        // A visible-page handoff in this frame gets first choice. Checks
+        // already running can still be joined by the page's filter.
+        while (next < queue.length &&
+            running < MusicRecommendationPlayability.maximumConcurrent) {
+          running++;
+          checks.add(Future<void>.microtask(drain)..ignore());
+        }
+      }
+
       final songs = cached ??
           await catalog.getDiscoverySongs(
               includePlaybackWindow: true,
+              gridSlotsNeeded: (tracks) =>
+                  musicDiscoveryPageSize -
+                  _engine
+                      .eligibleMusic(tracks)
+                      .where((song) => !proof.isKnownUnplayable(song.toVideo()))
+                      .length,
               isCurrent: current,
               onPartialResults: (snapshot) {
                 if (!current() || refusal != null) return;
                 _partial = snapshot;
                 _showPartial?.call(snapshot);
+                prepareOpenings(snapshot);
               },
               onInstanceFailure: (error) => refusal = error);
       if (!current()) return null;
       if (refusal case final error?) throw error;
-      // A visible page has its own verification window. Hand it the metadata
-      // now, even when the optional background checks haven't started yet.
       if (cached == null) {
-        if (_showPartial != null) return songs;
         _partial = songs;
+        ready.complete(songs);
       }
-      // Check a small leading set, leaving the visible page to rank and
-      // verify its full window against current exclusions.
-      final proof =
-          MusicRecommendationPlayability.forProfile(_owner, _owner.profileId);
-      await proof.filter(
-          _engine
-              .eligibleMusic(songs)
-              .where(
-                  (song) => song.isListed == true && song.watchSource == null)
-              .take(2),
-          toVideo: (song) => song.toVideo(),
-          isCurrent: current);
+      prepareOpenings(songs);
+      await Future.wait(checks);
       // The page reads existing cache rows itself and owns their original
       // timestamp. Checking a stream never renews the recommendation list.
-      return cached == null && current() ? songs : null;
+      return null;
     } on Object catch (error) {
       if (current() &&
           (musicDiscoveryMustStop(error) ||
@@ -356,12 +517,14 @@ class MusicHomeSeed {
   }
 
   Future<List<MusicTrack>?>? takeDiscovery(
-      {void Function(List<MusicTrack>)? onPartialResults}) {
+      {bool Function()? isCurrent,
+      void Function(List<MusicTrack>)? onPartialResults}) {
     visit();
     final pending = _discovery;
     _discovery = null;
     if (pending == null ||
         !_current() ||
+        isCurrent?.call() == false ||
         _hasInterests ||
         recommendationsDue(_started, DateTime.now())) {
       return null;
@@ -369,6 +532,8 @@ class MusicHomeSeed {
     if (onPartialResults != null && _request != null) {
       // Keep visible work in the page's zone, outside the speculative
       // cancellation token and budget. Replay any already received rows.
+      _handoffCurrent =
+          isCurrent == null ? null : Zone.current.bindCallback(isCurrent);
       _showPartial = Zone.current.bindUnaryCallback(onPartialResults);
       if (_partial case final rows?) onPartialResults(rows);
     }
@@ -390,6 +555,9 @@ class MusicHomeSeed {
         rethrow;
       }
       if (elapsed >= delay) return null;
+      if (error is MusicDiscoveryBackoff) {
+        throw MusicDiscoveryBackoff(delay - elapsed);
+      }
       if (error is RecordingRetryCooldown) {
         throw RecordingRetryCooldown(delay - elapsed);
       }

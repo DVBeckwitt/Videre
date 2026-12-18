@@ -9,11 +9,15 @@ import 'package:http/io_client.dart';
 
 import '../../network/http_request_cancellation.dart';
 import '../../network/media_companion.dart';
+import '../../network/network_proxy.dart';
 import '../../network/youtube_privacy.dart';
 import '../../player/media_source.dart';
 import '../../player/models/audio_stream_sources.dart';
 import '../../player/models/music_audio_quality.dart';
+import '../../player/models/music_startup_priority.dart';
 import '../../settings/models/db/server.dart';
+import '../../settings/models/instance_activity_preferences.dart';
+import '../../videos/models/db/progress.dart' show musicHistoryPrivacyRevision;
 import '../../videos/models/video.dart';
 
 const _prefixLimit = 64 * 1024;
@@ -21,10 +25,100 @@ const _decoderPrefixLimit = 256 * 1024;
 const _decoderChannel =
     MethodChannel('com.github.dvbeckwitt.videre/music_opening');
 const _renditionDeadline = Duration(milliseconds: 1600);
-const _decodedRenditionBudget = Duration(milliseconds: 4800);
+const _renditionBudget = Duration(milliseconds: 4800);
 final _range = RegExp(r'^bytes 0-([0-9]+)/([0-9]+)$');
 
 enum _Container { mp4, webm }
+
+/// Owned by one recommendation profile. Only probes with the same route,
+/// session and proxy scope can reuse an idle transport.
+final class MusicProbeClients {
+  MusicProbeRoute? _route;
+
+  MusicProbeRoute forScope(Object scope) {
+    final route = _route;
+    if (route != null && !route._closed && route._scope == scope) return route;
+    close();
+    return _route = MusicProbeRoute._(scope);
+  }
+
+  void close() {
+    _route?._close();
+    _route = null;
+  }
+}
+
+/// Every active attempt has exclusive use of one client. Closing a stalled
+/// rendition cannot abort the concurrent opening of another recording.
+final class MusicProbeRoute {
+  MusicProbeRoute._(this._scope);
+
+  /// A cold connection needs time for the first response body. Keep later
+  /// attempts short and share the same overall budget across all renditions.
+  @visibleForTesting
+  static int timeoutMilliseconds(int index, Duration elapsed,
+      {bool slow = false}) {
+    final first = slow ? 4200 : 2600;
+    return (_renditionBudget - elapsed)
+        .inMilliseconds
+        .clamp(0, index == 0 ? first : _renditionDeadline.inMilliseconds);
+  }
+
+  final Object _scope;
+  final _active = <HttpRequestCancellation>{};
+  final _idle = <http.Client, Timer>{};
+  final _changes = Listenable.merge([
+    NetworkProxy.instance.changes,
+    InstanceActivityPreferences.revision,
+    musicHistoryPrivacyRevision,
+    MusicStartupPriority.active,
+  ]);
+  bool _closed = false;
+  bool get _empty => _active.isEmpty && _idle.isEmpty;
+
+  http.Client _take(
+      HttpRequestCancellation request, http.Client Function() open) {
+    if (_closed ||
+        MusicStartupPriority.active.value ||
+        NetworkProxy.instance.isChanging) {
+      throw const HttpRequestCancelled();
+    }
+    final client = _idle.isEmpty ? open() : _idle.keys.first;
+    if (_empty) _changes.addListener(_close);
+    _active.add(request);
+    _idle.remove(client)?.cancel();
+    return client;
+  }
+
+  void _finish(HttpRequestCancellation request, http.Client client,
+      {required bool reusable}) {
+    _active.remove(request);
+    if (!_closed && reusable && _idle.length < 2) {
+      _idle[client] = Timer(const Duration(seconds: 10), () {
+        _idle.remove(client);
+        client.close();
+        if (_empty) _changes.removeListener(_close);
+      });
+    } else {
+      client.close();
+    }
+    if (_empty && !_closed) _changes.removeListener(_close);
+  }
+
+  void _close() {
+    if (_closed) return;
+    _closed = true;
+    if (!_empty) _changes.removeListener(_close);
+    for (final request in _active.toList()) {
+      request.cancel();
+    }
+    for (final entry in _idle.entries) {
+      entry.value.cancel();
+      entry.key.close();
+    }
+    _idle.clear();
+  }
+}
 
 /// Probe a bounded opening using the player's admitted rendition order.
 Future<bool?> probeMusicRenditions(
@@ -32,6 +126,11 @@ Future<bool?> probeMusicRenditions(
   Server server, {
   required MusicStreamingQuality quality,
   required bool Function() isCurrent,
+  MusicOpeningAdvice? advice,
+  void Function(MusicAudioQuality)? onAudioOpening,
+  void Function()? onSlowOpening,
+  MusicProbeRoute? clients,
+  Future<Uint8List?>? Function(String url)? sharedOpening,
   http.Client Function()? openClient,
   void Function()? onRouteFailure,
   void Function(int status, String? header)? onInstanceRetryAfter,
@@ -44,16 +143,14 @@ Future<bool?> probeMusicRenditions(
     music: true,
   );
   final audio = sources.adaptive;
-  final ordered = quality == MusicStreamingQuality.dataSaver
-      ? audio.entries.toList().reversed
-      : audio.entries;
+  final ordered = musicAudioOrder(audio, quality: quality, advice: advice);
   String? combinedType(String url) => video.formatStreams
       ?.where((format) => proxiedPlaybackMediaUrl(format.url, server) == url)
       .firstOrNull
       ?.type;
   final renditions = [
-    for (final entry in ordered)
-      if (_format(entry.value.type) case final format?) (entry.key, format),
+    for (final url in ordered)
+      if (_format(audio[url]!.type) case final format?) (url, format),
   ];
   final combined = sources.combined.firstOrNull;
   final fallback = combined == null ? null : _format(combinedType(combined));
@@ -69,28 +166,42 @@ Future<bool?> probeMusicRenditions(
   }
 
   final elapsed = Stopwatch()..start();
+  final slowRoute = clients != null &&
+      !requireDecodedAudio &&
+      quality == MusicStreamingQuality.auto &&
+      advice?.slow == true;
   for (final (index, (url, format)) in available.indexed) {
     if (!isCurrent() || routeFailed) return null;
     // A stalled higher-quality opening must leave time to try the fallback.
-    final milliseconds = requireDecodedAudio
-        ? ((_decodedRenditionBudget - elapsed.elapsed).inMilliseconds ~/
+    final milliseconds = switch (clients) {
+      _ when requireDecodedAudio =>
+        ((_renditionBudget - elapsed.elapsed).inMilliseconds ~/
                 (available.length - index))
-            .clamp(0, 3000)
-        : _renditionDeadline.inMilliseconds;
+            .clamp(0, 3000),
+      null => _renditionDeadline.inMilliseconds,
+      _ => MusicProbeRoute.timeoutMilliseconds(index, elapsed.elapsed,
+          slow: slowRoute),
+    };
     if (milliseconds == 0) return null;
     final parent = HttpRequestCancellation.current;
     final request = HttpRequestCancellation();
     final release = parent?.onCancel(request.cancel);
     final bool? result;
+    var timedOut = false;
     try {
       result = await request
           .run(() => _probe(Uri.parse(url), format, server,
               isCurrent: () => !request.isCancelled && isCurrent(),
-              openClient: openClient ?? _openClient,
+              sharedOpening: index == 0 && !requireDecodedAudio
+                  ? sharedOpening?.call(url)
+                  : null,
+              clients: clients,
+              openClient: openClient ?? () => _openClient(clients != null),
               requireDecodedAudio: requireDecodedAudio,
               onInstanceRetryAfter: onInstanceRetryAfter,
               onRouteFailure: stopRoute))
           .timeout(Duration(milliseconds: milliseconds), onTimeout: () {
+        timedOut = true;
         request.cancel();
         return null;
       });
@@ -99,7 +210,22 @@ Future<bool?> probeMusicRenditions(
     } finally {
       release?.call();
     }
+    if (index == 0 &&
+        !routeFailed &&
+        audio.containsKey(url) &&
+        (timedOut || elapsed.elapsed >= _renditionDeadline) &&
+        isCurrent()) {
+      onSlowOpening?.call();
+    }
+    // The next request would have less than 600 ms to connect. Save that
+    // attempt for a fresh check instead. Prompt rejections still fall back.
+    if (slowRoute && index == 0 && timedOut) return null;
     if (result == true && isCurrent()) {
+      if (audio[url] case final source?) {
+        if (musicAudioQualityOf(source) case final verified?) {
+          onAudioOpening?.call(verified);
+        }
+      }
       onDecodedRendition?.call(url);
       return true;
     }
@@ -114,7 +240,13 @@ Future<bool?> probeMusicRenditions(
       : null;
 }
 
-http.Client _openClient() => IOClient(HttpClient()..autoUncompress = false);
+http.Client _openClient(bool pooled) {
+  final client = HttpClient()..autoUncompress = false;
+  // dart:io can return a completed response's socket to the idle pool one
+  // microtask later. Wait for it instead of racing it with another handshake.
+  if (pooled) client.maxConnectionsPerHost = 1;
+  return IOClient(client);
+}
 
 _Container? _format(String? type) {
   final mime = type?.split(';').first.trim().toLowerCase();
@@ -158,15 +290,42 @@ Future<bool?> _probe(
   _Container format,
   Server server, {
   required bool Function() isCurrent,
+  required MusicProbeRoute? clients,
   required http.Client Function() openClient,
   required void Function() onRouteFailure,
   required void Function(int status, String? header)? onInstanceRetryAfter,
   required bool requireDecodedAudio,
+  required Future<Uint8List?>? sharedOpening,
 }) async {
   if (!_admittedTarget(uri, server)) return null;
-  final client = openClient();
-  final cancellation = HttpRequestCancellation.current;
-  final release = cancellation?.onCancel(client.close);
+  final cancellation = HttpRequestCancellation.current!;
+  if (sharedOpening != null) {
+    final Uint8List? prefix;
+    try {
+      prefix = await sharedOpening;
+    } on PlatformException catch (error) {
+      if (!isCurrent()) return null;
+      // A missing rendition may still have a working alternate. A route
+      // refusal or transport failure must not trigger another request.
+      if (error.code == 'MUSIC_PREFETCH_UPLOAD_UNAVAILABLE') return false;
+      onRouteFailure();
+      return null;
+    }
+    if (cancellation.isCancelled || !isCurrent()) return null;
+    if (prefix != null) return _recognizeOpening(format, prefix);
+  }
+  final client = clients?._take(cancellation, openClient) ?? openClient();
+  var reusable = false;
+  void finish() {
+    if (clients == null) {
+      client.close();
+    } else {
+      clients._finish(cancellation, client,
+          reusable: reusable && !cancellation.isCancelled && isCurrent());
+    }
+  }
+
+  final release = cancellation.onCancel(finish);
   try {
     // Each redirect is a new request. Arbitrary account headers stay on the
     // instance, and a login/permission response cannot dispatch navigation.
@@ -202,6 +361,9 @@ Future<bool?> _probe(
           }
           final next = uri.resolve(location);
           if (!_admittedTarget(next, server, from: uri)) return null;
+          // A StreamIterator starts listening only on its first moveNext.
+          // Release this response before another hop on the same worker.
+          if (clients != null) await response.stream.listen(null).cancel();
           uri = next;
           continue;
         }
@@ -248,12 +410,21 @@ Future<bool?> _probe(
             prefix.length < count && isCurrent() && await chunks.moveNext()) {
           final chunk = chunks.current;
           final remaining = count - prefix.length;
+          if (clients != null && status == 206 && chunk.length > remaining) {
+            return null;
+          }
           prefix.add(
             chunk.length <= remaining ? chunk : chunk.sublist(0, remaining),
           );
         }
         if (!isCurrent() || (status == 206 && prefix.length != count)) {
           return null;
+        }
+        // Only read to EOF for a validated, bounded range. A server that
+        // ignores Range may stream an entire song and must be cut off.
+        if (clients != null && status == 206 && response.persistentConnection) {
+          if (await chunks.moveNext() || !isCurrent()) return null;
+          reusable = true;
         }
         final body = prefix.takeBytes();
         if (requireDecodedAudio) {
@@ -264,12 +435,7 @@ Future<bool?> _probe(
               await _decoderChannel.invokeMethod<bool>('decode', body);
           return isCurrent() && decoded == true ? true : null;
         }
-        final recognizable = switch (format) {
-          _Container.mp4 => _mp4Opening(body),
-          _Container.webm => _webmOpening(body),
-        };
-        // The initialization/first block may sit past our byte limit.
-        return recognizable ? true : null;
+        return _recognizeOpening(format, body);
       } finally {
         unawaited(chunks.cancel());
       }
@@ -287,8 +453,8 @@ Future<bool?> _probe(
   } on PlatformException {
     return null;
   } finally {
-    release?.call();
-    client.close();
+    release();
+    if (!cancellation.isCancelled) finish();
   }
   return null;
 }
@@ -313,6 +479,15 @@ Iterable<_Box> _mp4Boxes(ByteData bytes, int offset, int limit) sync* {
     yield (id: id, data: data, end: end, complete: complete);
     offset = end;
   }
+}
+
+bool? _recognizeOpening(_Container format, Uint8List body) {
+  // The initialization/first block may sit past our byte limit.
+  final recognizable = switch (format) {
+    _Container.mp4 => _mp4Opening(body),
+    _Container.webm => _webmOpening(body),
+  };
+  return recognizable ? true : null;
 }
 
 bool _mp4Opening(Uint8List body) {

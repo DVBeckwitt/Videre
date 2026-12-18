@@ -14,6 +14,7 @@ import '../../../settings/states/settings.dart';
 import '../../../utils.dart';
 import '../../../utils/motion.dart';
 import '../../models/music_layout.dart';
+import '../components/music_home_warm_host.dart';
 import '../components/music_screen_privacy.dart';
 import '../components/music_tab_header.dart';
 import '../../services/local_music_library.dart';
@@ -229,6 +230,9 @@ class _MusicModeScreenState extends State<MusicModeScreen> {
     _pendingSearchFocus = request;
     final from = _page;
     if (page != from || _pages.position.isScrollingNotifier.value) {
+      if (page == MusicDestination.home) {
+        MusicHomeWarmHost.prepareForNavigation(context);
+      }
       final index = _order.indexOf(page);
       if (AppMotion.allowsMovement(context)) {
         if (request != null) setState(() => _searchTransition = request);
@@ -265,7 +269,13 @@ class _MusicModeScreenState extends State<MusicModeScreen> {
   void didChangeDependencies() {
     super.didChangeDependencies();
     // An offstage page's animation may finish only after returning to Music.
-    if (!TickerMode.of(context)) _pendingSearchFocus = null;
+    if (!TickerMode.of(context)) {
+      _pendingSearchFocus = null;
+    } else if (_page == MusicDestination.home &&
+        ModalRoute.isCurrentOf(context) != false) {
+      // A swipe or startup directly on Music has no destination tap.
+      MusicHomeWarmHost.prepareForNavigation(context);
+    }
   }
 
   @override

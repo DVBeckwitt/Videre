@@ -37,7 +37,11 @@ internal fun prepareGatewayRequest(request: Request, sourceContext: GatewayConte
 internal class GatewayTransportInterceptor : Interceptor {
     override fun intercept(chain: Interceptor.Chain): Response {
         val request = prepareGatewayRequest(chain.request())
-        val readOnly = request.tag(MusicOpeningRequest::class.java) != null
+        val opening = request.tag(MusicOpeningRequest::class.java)
+        // This explicit browsing option only prepares anonymous media. The
+        // request's account tag still scopes revocation in the call factory.
+        if (opening?.companionRedirect == true) return chain.proceed(request)
+        val readOnly = opening != null
         val context = request.tag(GatewayRequestScope::class.java)?.context
         if (context == null || !context.allows(request.url)) return chain.proceed(request)
         val sessions = GatewayCookieAccessRegistry.provider ?: throw GatewaySessionUnavailable()
@@ -59,7 +63,7 @@ internal class GatewayTransportInterceptor : Interceptor {
                 NerdVpnRequestRevision(access.revision, access.apiKey ?: explicitKey, access.intent))
         }.build()
         val response = chain.proceed(outgoing)
-        if (session.enabled) {
+        if (session.enabled && opening?.pausedRange == null) {
             try {
                 val location = response.header("Location")
                 val scope = request.tag(SelectedOriginScope::class.java)

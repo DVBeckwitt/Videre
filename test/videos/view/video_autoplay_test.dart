@@ -31,7 +31,9 @@ import 'package:clipious/videos/models/adaptive_format.dart';
 import 'package:clipious/videos/models/ided_video.dart';
 import 'package:clipious/videos/models/sponsor_segment.dart';
 import 'package:clipious/videos/models/video.dart';
+import 'package:clipious/videos/models/watch_video_selection.dart';
 import 'package:clipious/videos/states/video.dart';
+import 'package:clipious/videos/views/components/video_in_list.dart';
 import 'package:clipious/videos/views/screens/comments_tab.dart';
 import 'package:clipious/videos/views/screens/video.dart';
 import 'package:flutter/material.dart';
@@ -55,6 +57,7 @@ const _details = Video(
 class _Service extends Service {
   final response = Completer<Video>();
   final requestedIds = <String>[];
+  VideoLoadObserver? observer;
   final comments = <Comment>[];
   bool unavailable = false;
 
@@ -64,6 +67,7 @@ class _Service extends Service {
       VideoLoadObserver? loadObserver,
       void Function(BackendPlayback request)? onBackendRequest}) {
     requestedIds.add(videoId);
+    observer = loadObserver;
     if (unavailable) return Future.error(StateError('Metadata unavailable'));
     return response.future;
   }
@@ -178,6 +182,7 @@ class _Player extends Cubit<PlayerState> implements PlayerCubit {
   final selectedWatchIds = <String>[];
   Future<void>? chapterBackfill;
   Duration? sought;
+  bool rejectWatchHandoff = false;
 
   @override
   bool canPlayVideoOnInstance(Video video) => false;
@@ -222,6 +227,19 @@ class _Player extends Cubit<PlayerState> implements PlayerCubit {
           Video metadata, DownloadedVideo expected) =>
       chapterBackfill =
           backfillLegacyDownloadChapters(db, metadata, expected: expected);
+
+  @override
+  Future<bool> playWatchFromDetails(List<Video> videos,
+      {Duration? startAt,
+      required bool selectedByUser,
+      required bool Function() isCurrent,
+      WatchDetailsLoader? loadDetails}) async {
+    if (!isCurrent()) return false;
+    if (rejectWatchHandoff) throw StateError('fixture Watch handoff failure');
+    if (selectedByUser) noteWatchSelection(videos.first.videoId);
+    await playVideo(videos, startAt: startAt, audio: false);
+    return true;
+  }
 
   @override
   Future<void> playVideo(List<Video> videos,
@@ -269,6 +287,150 @@ void main() {
     await db.close();
     service = originalService;
     debugDefaultTargetPlatformOverride = null;
+  });
+
+  Future<void> addAccount() async {
+    const server = Server(url: 'https://inv.example', id: 'account');
+    await db.upsertServer(server);
+    await db.useServer(server);
+  }
+
+  for (final (beforeMount, rejectHandoff) in [
+    (true, false),
+    (false, false),
+    (false, true),
+  ]) {
+    testWidgets(
+        'an autoplay tap loads once, ready before mount = $beforeMount, rejected = $rejectHandoff',
+        (tester) async {
+      await tester.runAsync(addAccount);
+      final router = RootStackRouter.build(routes: [
+        NamedRouteDef(
+            name: 'FeedRoute',
+            path: '/',
+            builder: (_, __) => const Scaffold(
+                body: SizedBox(
+                    width: 320,
+                    child: VideoListItem(
+                        video: _details, publicRecordingSource: true)))),
+        AutoRoute(page: VideoRoute.page, path: '/watch', children: [
+          AutoRoute(page: VideoInfoRoute.page),
+          AutoRoute(page: CommentsRoute.page),
+          AutoRoute(page: RecommendedRoute.page),
+        ]),
+      ]);
+      player.rejectWatchHandoff = rejectHandoff;
+      addTearDown(router.dispose);
+      await tester.pumpWidget(MultiBlocProvider(
+        providers: [
+          BlocProvider<AppCubit>.value(value: app),
+          BlocProvider<SettingsCubit>.value(value: _Settings(true, app)),
+          BlocProvider<PlayerCubit>.value(value: player),
+          BlocProvider<DownloadManagerCubit>.value(value: downloads),
+        ],
+        child: MaterialApp.router(
+          routerConfig: router.config(),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          locale: const Locale('en'),
+        ),
+      ));
+      await tester.pumpAndSettle();
+      expect(metadata.requestedIds, isEmpty);
+      if (beforeMount) metadata.response.complete(_details);
+      await tester.tap(find.text(_details.title!));
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      await tester.idle();
+      expect(find.byType(VideoScreen), findsNothing);
+      expect(metadata.requestedIds, [_details.videoId]);
+      expect(player.playRequests, isEmpty);
+      if (!beforeMount) {
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 100));
+        expect(find.byType(VideoScreen), findsOneWidget);
+        expect(find.byType(CommentsContainer), findsNothing);
+        metadata.response.complete(_details);
+      }
+      for (var i = 0; i < 5; i++) {
+        await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+      await tester.pumpAndSettle();
+      expect(metadata.requestedIds, [_details.videoId]);
+      if (rejectHandoff) {
+        expect(player.playRequests, isEmpty);
+        expect(find.byType(VideoScreen), findsOneWidget);
+        expect(find.text('Retry'), findsOneWidget);
+        player.rejectWatchHandoff = false;
+        await tester.tap(find.text('Retry'));
+        for (var i = 0; i < 5; i++) {
+          await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+          await tester.pump(const Duration(milliseconds: 100));
+        }
+        await tester.pumpAndSettle();
+        expect(metadata.requestedIds, [_details.videoId, _details.videoId]);
+      }
+      expect(player.selectedWatchIds, [_details.videoId]);
+      expect(player.playRequests.single.single.videoId, _details.videoId);
+      expect(find.byType(VideoScreen), findsNothing);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
+  testWidgets('a cancelled or abandoned card load never hands off',
+      (tester) async {
+    await tester.runAsync(addAccount);
+    final settings = _Settings(true, app);
+    final video = _details.copyWith(isListed: true);
+    for (final cancel in [true, false]) {
+      final selection = WatchVideoSelection.fromVideo(video);
+      WatchCardPreparation.start(
+          selection, video.videoId, downloads, player, settings);
+      await tester.idle();
+      expect(metadata.observer!.isCurrent(), isTrue);
+      if (cancel) WatchCardPreparation.cancel(selection);
+      await tester.pump(const Duration(seconds: 4));
+      expect(metadata.observer!.isCurrent(), isFalse);
+      expect(
+          WatchCardPreparation.take(
+              selection, video.videoId, downloads, player, settings),
+          isNull);
+    }
+    metadata.response.complete(_details);
+    await tester.idle();
+    expect(player.playRequests, isEmpty);
+  });
+
+  testWidgets('only a matching public autoplay selection can use an early load',
+      (tester) async {
+    await tester.runAsync(addAccount);
+    final settings = _Settings(true, app);
+    final video = _details.copyWith(isListed: true);
+    final selection = WatchVideoSelection.fromVideo(video);
+    WatchCardPreparation.start(WatchVideoSelection.fromVideo(_details),
+        video.videoId, downloads, player, settings);
+    WatchCardPreparation.start(
+        selection, video.videoId, downloads, player, _Settings(false, app));
+    await tester.idle();
+    expect(metadata.requestedIds, isEmpty);
+    WatchCardPreparation.start(
+        selection, video.videoId, downloads, player, settings);
+    await tester.idle();
+    expect(
+        WatchCardPreparation.take(WatchVideoSelection.fromVideo(video),
+            video.videoId, downloads, player, settings),
+        isNull);
+    expect(metadata.observer!.isCurrent(), isTrue);
+    service = _Service();
+    expect(
+        WatchCardPreparation.take(
+            selection, video.videoId, downloads, player, settings),
+        isNull);
+    await tester.idle();
+    expect(metadata.observer!.isCurrent(), isFalse);
+    metadata.response.complete(_details);
+    await tester.idle();
+    expect(player.playRequests, isEmpty);
   });
 
   testWidgets('tablet Video Details closes Comments to Info with a flick',

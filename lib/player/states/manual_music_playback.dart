@@ -79,7 +79,12 @@ class _ManualMusicDecoder {
             openedAudioTrack: openedAudioTrack,
             sessionId: session,
             isCurrent: active,
+            adoptCompanionOpening: startAt == Duration.zero,
             skipDownload: skipDownload,
+            preparedOpening: startAt == Duration.zero && entry is Video
+                ? owner.player.preparedMusicOpening(entry)
+                : null,
+            pausedBrowseOffer: slot.browse?.offer,
             onBlockedMediaOrigin: () => blockedMediaOrigin = true,
             verifyPinnedCompletion: verifyCompletion);
     try {
@@ -138,6 +143,20 @@ class _ManualMusicDecoder {
         if (!active()) return false;
       }
       final position = providerCanSeek == false ? null : startAt;
+      final browse = slot.browse;
+      final browseReady = browse == null ||
+          (entry is Video &&
+              position == Duration.zero &&
+              await browse.promote(entry, plan, admitted));
+      if (!browseReady) {
+        if (entry is! Video) {
+          browse.recordFailure(PausedMusicHandoffFailure.responseChanged);
+        } else if (position != Duration.zero) {
+          browse.recordFailure(PausedMusicHandoffFailure.requestedSeek);
+        }
+        await browse.revoke();
+      }
+      if (!admitted()) return false;
       BackendPlayback? blockedRoute;
       PlayerException? otherRenditionFailure;
       for (var index = 0; index < plan.sources.length; index++) {
@@ -150,13 +169,26 @@ class _ManualMusicDecoder {
           await owner._setMusicGain(decoder, plan.sources[index]);
           if (!admitted()) return false;
           if (index != 0 ||
+              !browseReady ||
               !decoderReady ||
               !samePreparedAudioSource(adjacent, plan)) {
             // Android completes this call after ExoPlayer reports STATE_READY.
             changedDecoder = true;
             openingSource = true;
             slot.checkOpening(plan.sources, index);
-            await owner._openAudioSource(decoder, plan.sources[index],
+            final source = plan.sources[index];
+            if (index == 0 &&
+                position == Duration.zero &&
+                entry is Video &&
+                source is ProgressiveAudioSource) {
+              final writer =
+                  BrowseMusicOpening.instance.joinSelected(entry, source);
+              if (writer != null) {
+                await writer;
+                if (!admitted()) return false;
+              }
+            }
+            await owner._openAudioSource(decoder, source,
                 entry: entry,
                 position: position,
                 isCurrent: admitted,

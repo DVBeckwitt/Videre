@@ -6,14 +6,46 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class MusicOpeningWorkerTest {
+    @Test fun onlySuccessfulOpeningsExposeTheFirst64KiB() {
+        val expected = ByteArray(256 * 1024) { (it % 251).toByte() }
+        val probe = MusicOpeningSample()
+        assertNull(probe.result("buffered"))
+        val buffer = ByteArray(12913)
+        var pos = 0
+        while (pos < expected.size) {
+            val count = minOf(expected.size - pos, buffer.size)
+            expected.copyInto(buffer, 0, pos, pos + count)
+            probe.capture(buffer, count)
+            pos += count
+        }
+        assertNull(probe.result("missing"))
+        assertNull(probe.result("unavailable"))
+        assertArrayEquals(expected.copyOf(64 * 1024), probe.result("buffered"))
+        assertArrayEquals(expected.copyOf(64 * 1024), probe.result("complete"))
+    }
+
+    @Test fun cancellationDiscardsCapturedBytesEvenAfterTheLastRead() {
+        val worker = MusicOpeningWorker()
+        val request = MusicOpeningRequest(13) { true }
+        val probe = MusicOpeningSample()
+        val result = enqueue(worker, request) {
+            probe.capture(byteArrayOf(1, 2, 3), 3)
+            worker.cancel(request.id)
+            "buffered"
+        }
+        assertNull(probe.result(result.openingState()))
+    }
+
     @Test fun wifiWorkSkipsRollingAndItsCancelledWriterUntilClose() {
         val queue = MusicOpeningWorker()
         val browse = MusicOpeningWorker()

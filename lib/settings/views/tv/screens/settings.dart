@@ -23,6 +23,7 @@ import '../../../../downloads/views/components/download_folder.dart';
 import '../../../states/settings.dart';
 import '../../../models/theme_palette.dart';
 import '../../screens/community_filter_settings.dart';
+import '../../screens/app_updates.dart';
 import '../../screens/instances.dart';
 import '../../screens/music_settings.dart';
 import '../../screens/network_proxy.dart';
@@ -230,6 +231,13 @@ class TVSettingsScreen extends StatelessWidget {
                     trailing: const Icon(Icons.chevron_right),
                     onTap: () => openMusicSettings(context, television: true),
                   ),
+                ),
+                SettingsTile(
+                  leading: const Icon(Icons.system_update_alt_outlined),
+                  title: locals.appUpdates,
+                  description: appUpdatesSummary(locals, state),
+                  onSelected: (context) =>
+                      openAppUpdates(context, television: true),
                 ),
                 SettingsTitle(title: locals.browsing),
                 SettingsTile(

@@ -73,11 +73,15 @@ String _recordingTitle(String label, Set<String> artists,
   while (true) {
     final suffix = _uploadSuffix.firstMatch(title) ??
         (audio ? _audioUploadSuffix.firstMatch(title) : null);
-    if (suffix == null ||
-        (audio && suffix[0]!.toLowerCase().contains('remaster'))) {
-      break;
+    if (suffix == null) break;
+    final preceding = title.substring(0, suffix.start).trimRight();
+    if (audio && suffix[0]!.toLowerCase().contains('remaster')) {
+      // A trailing HD or 4K remaster describes the picture when it directly
+      // follows video branding. Otherwise retain the recording edition.
+      final branding = _uploadSuffix.firstMatch(preceding);
+      if (branding == null || !_videoLabel.hasMatch(branding[0]!)) break;
     }
-    title = title.substring(0, suffix.start).trimRight();
+    title = preceding;
   }
   return title.replaceAll(_whitespace, ' ');
 }

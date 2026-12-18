@@ -16,6 +16,7 @@ import 'package:clipious/settings/models/db/settings.dart';
 import 'package:clipious/settings/models/instance_activity_preferences.dart';
 import 'package:clipious/settings/states/settings.dart';
 import 'package:clipious/settings/views/screens/instances.dart';
+import 'package:clipious/utils/backup.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -865,7 +866,70 @@ void main() {
     expect(tester.widget<SwitchListTile>(restoreSwitch).value, isFalse);
   });
 
+  test('paused player consent defaults off and stays with the active profile',
+      () async {
+    final other = await db.createProfile('Another viewer');
+    expect(settings.state.preloadPausedMusic, isFalse);
+    expect(settings.state.preloadPausedVideo, isFalse);
+    await settings.setPreloadPausedMusic(true);
+    expect(settings.state.preloadPausedVideo, isFalse);
+    await settings.setPreloadPausedVideo(true);
+    final saved = SettingsState.init();
+    expect(saved.preloadPausedMusic, isTrue);
+    expect(saved.preloadPausedVideo, isTrue);
+    for (final name in [
+      preloadPausedMusicSettingName,
+      preloadPausedVideoSettingName
+    ]) {
+      expect(db.forProfile(other.id).getSettings(name), isNull);
+      expect(UserBackup.validSetting(SettingsValue(name, 'true')), isFalse);
+    }
+  });
+
+  testWidgets('phone shows and opens the Watch player preload consent',
+      (tester) async {
+    const id = 'video-paused-preload-setting';
+    final tile = find.byKey(const ValueKey(id));
+    await mountSettings(tester);
+    final locals = AppLocalizations.of(tester.element(entry))!;
+    await tester.tap(entry);
+    await tester.pumpAndSettle();
+    await tester.enterText(input, locals.preloadPausedVideoSetting);
+    await tester.pumpAndSettle();
+    await tester.tap(searchResult(id));
+    await tester.pumpAndSettle();
+    expect(hasPrimaryFocus(tester, tile), isTrue);
+    expect(tester.widget<SwitchListTile>(tile).value, isFalse);
+    expect(
+        find.descendant(
+            of: tile,
+            matching: find.textContaining(locals.preloadPausedVideoHelp)),
+        findsOneWidget);
+    await tester.runAsync(() async {
+      final saved =
+          settings.stream.firstWhere((state) => state.preloadPausedVideo);
+      await tester.tap(tile);
+      await saved.timeout(const Duration(seconds: 5));
+    });
+    await tester.pumpAndSettle();
+    expect(tester.widget<SwitchListTile>(tile).value, isTrue);
+    expect(settings.state.preloadPausedMusic, isFalse);
+
+    await back(tester);
+    await back(tester);
+    final videoPlayer = find.text(locals.videoPlayer);
+    await scrollTo(tester, videoPlayer, delta: -400);
+    await tester.tap(videoPlayer);
+    await tester.pumpAndSettle();
+    expect(tester.widget<SwitchListTile>(tile).value, isTrue);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
   for (final (query, id, optedIn) in [
+    (
+      'preload song playback',
+      'music-paused-preload-setting',
+      (SettingsState state) => state.preloadPausedMusic,
+    ),
     (
       'preload song details',
       'music-browse-preload-setting',
@@ -875,6 +939,11 @@ void main() {
       'preload song openings',
       'music-browse-openings-preload-setting',
       (SettingsState state) => state.preloadMusicOpeningsWhileBrowsing,
+    ),
+    (
+      'preload from approved media hosts',
+      'music-browse-companion-openings-preload-setting',
+      (SettingsState state) => state.preloadMusicCompanionOpeningsWhileBrowsing,
     ),
   ]) {
     testWidgets('TV can find and toggle browse preload for $query',
@@ -898,6 +967,14 @@ void main() {
       expect(tester.widget<SwitchListTile>(tile).value, isTrue);
     }, variant: TargetPlatformVariant.only(TargetPlatform.android));
   }
+
+  testWidgets('TV search omits the phone Watch preload setting',
+      (tester) async {
+    await mountSettings(tester, television: true);
+    await remote(tester, LogicalKeyboardKey.select);
+    await submitTvQuery(tester, 'preload video playback');
+    expect(searchResult('video-paused-preload-setting'), findsNothing);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
 
   testWidgets('TV selects ReplayGain and Back restores result focus',
       (tester) async {
@@ -924,8 +1001,7 @@ void main() {
     expect(hasPrimaryFocus(tester, result), isTrue);
   }, variant: TargetPlatformVariant.only(TargetPlatform.android));
 
-  testWidgets('ReplayGain is excluded on unsupported platforms',
-      (tester) async {
+  testWidgets('Android Music preferences are excluded on iOS', (tester) async {
     await mountSettings(tester);
     await tester.tap(entry);
     await tester.pumpAndSettle();
@@ -933,6 +1009,13 @@ void main() {
     await tester.pumpAndSettle();
     expect(result, findsNothing);
     expect(find.text('No matching settings'), findsOneWidget);
+
+    await tester.enterText(input, 'preload from approved media hosts');
+    await tester.pumpAndSettle();
+    expect(
+        find.byKey(const ValueKey(
+            'settings-search-result-music-browse-companion-openings-preload-setting')),
+        findsNothing);
   }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
 
   testWidgets('a Spanish behavior query matches without its accent',

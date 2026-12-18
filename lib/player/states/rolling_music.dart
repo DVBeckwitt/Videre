@@ -403,8 +403,40 @@ extension _RollingMusic on _AdjacentMusicPreparation {
         }
         if (resolved is! Video || resolved.downloadPlaybackOnly)
           return MusicPreparationStatus.failed;
-        opening = resolved;
-        return await _warmSource(song, resolved, token, activity);
+        var selectedSong = resolved;
+        final route = resolved.playbackConnection ?? resolved.backendPlayback;
+        if (route != null &&
+            resolved.canRoutePublicly &&
+            resolved.playbackSourceId is! MusicAlternateUpload &&
+            song.preparedOpening == null &&
+            _findAlternates) {
+          bool current() =>
+              _mayWarm(token) &&
+              _findAlternates &&
+              player.admitsMusicStandby(entry) &&
+              identical(database, db) &&
+              identical(_songs[playbackQueueId(entry)], song) &&
+              activity.isCurrentPrimary();
+          final lookup = player._findSavedSong(resolved, route, current);
+          if (lookup != null) {
+            final match = await lookup;
+            if (!current()) return _waiting;
+            if (match?.status == MusicAlternateUploadStatus.rateLimited) {
+              final error = match?.failure;
+              throw MusicPreparationCooldown(
+                  error is InvidiousServiceError && error.retryAfter != null
+                      ? error.retryAfter!
+                      : const Duration(seconds: 30));
+            }
+            selectedSong = await player._useSavedSongMatch(
+                    entry, resolved, lookup, current) ??
+                resolved;
+            if (!current()) return _waiting;
+            song.source = selectedSong;
+          }
+        }
+        opening = selectedSong;
+        return await _warmSource(song, selectedSong, token, activity);
       } catch (error) {
         final missing = classifyMusicAlternateFailure(error) ==
             MusicAlternateUploadStatus.exhausted;

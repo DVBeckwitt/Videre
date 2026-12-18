@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:ui' show ImageFilter;
 
 import 'package:auto_route/auto_route.dart';
@@ -8,6 +9,7 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import '../../../comments/views/components/comments_container.dart';
 import '../../../comments/states/comments.dart';
 import '../../../l10n/generated/app_localizations.dart';
+import '../../../player/models/media_event.dart';
 import '../../../player/states/player.dart';
 import '../../../player/views/components/playback_instance_control.dart';
 import '../../../player/views/components/remote_control.dart';
@@ -447,26 +449,93 @@ class FlowWatchBody extends StatelessWidget {
             const SizedBox(height: 12),
             WatchChaptersSection(videoId: video.videoId, chapters: chapters),
           ],
-          if (!distractionFree) ...[
-            const SizedBox(height: 16),
-            _FlowCommentsPreview(
+          if (!distractionFree)
+            WatchPlaybackExtras(
               key: ValueKey(video.videoId),
-              video: video,
-              followPlayingSource: inPlayer,
-              onOpen: _openComments,
-            ),
-            if (showRelated) ...[
-              const SizedBox(height: 14),
-              RecommendedVideos(
-                video: video,
-                watchStyle: true,
-                activeWatch: inPlayer,
-                watchGrid: relatedGrid,
+              videoId: inPlayer ? video.videoId : null,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  const SizedBox(height: 16),
+                  _FlowCommentsPreview(
+                    video: video,
+                    followPlayingSource: inPlayer,
+                    onOpen: _openComments,
+                  ),
+                  if (showRelated) ...[
+                    const SizedBox(height: 14),
+                    RecommendedVideos(
+                      video: video,
+                      watchStyle: true,
+                      activeWatch: inPlayer,
+                      watchGrid: relatedGrid,
+                    ),
+                  ],
+                ],
               ),
-            ],
-          ],
+            ),
         ],
       ),
+    );
+  }
+}
+
+/// Keep initial comments, recommendations and their thumbnail requests off
+/// the decoder's startup path. Once mounted, keep them through rebuffering.
+class WatchPlaybackExtras extends StatefulWidget {
+  final String? videoId;
+  final Widget child;
+
+  const WatchPlaybackExtras(
+      {super.key, required this.videoId, required this.child});
+
+  @override
+  State<WatchPlaybackExtras> createState() => _WatchPlaybackExtrasState();
+}
+
+class _WatchPlaybackExtrasState extends State<WatchPlaybackExtras> {
+  Timer? _deadline;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.videoId == null) return;
+    final state = context.read<PlayerCubit>().state;
+    if (state.currentlyPlaying?.videoId == widget.videoId &&
+        !state.isAudio &&
+        (state.mediaEvent.state == MediaState.loading ||
+            state.mediaEvent.state == MediaState.buffering)) {
+      // A stalled decoder must not indefinitely hide the rest of Watch.
+      _deadline = Timer(const Duration(seconds: 8), _show);
+    }
+  }
+
+  void _show() {
+    _deadline?.cancel();
+    if (_deadline != null) setState(() => _deadline = null);
+  }
+
+  @override
+  void dispose() {
+    _deadline?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_deadline == null) return widget.child;
+    return BlocListener<PlayerCubit, PlayerState>(
+      listenWhen: (_, state) =>
+          state.currentlyPlaying?.videoId == widget.videoId &&
+          (state.mediaEvent.type == MediaEventType.play ||
+              state.mediaEvent.state == MediaState.pause ||
+              state.mediaEvent.state == MediaState.error ||
+              state.mediaEvent.state == MediaState.completed ||
+              (state.mediaEvent.state == MediaState.playing &&
+                  state.isPlaying &&
+                  state.mediaEvent.type != MediaEventType.bufferChanged)),
+      listener: (_, __) => _show(),
+      child: const SizedBox.shrink(),
     );
   }
 }
@@ -479,8 +548,7 @@ class _FlowCommentsPreview extends StatelessWidget {
   final void Function(BuildContext context, Widget comments) onOpen;
 
   const _FlowCommentsPreview(
-      {super.key,
-      required this.video,
+      {required this.video,
       required this.followPlayingSource,
       required this.onOpen});
 

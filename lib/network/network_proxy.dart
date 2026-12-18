@@ -36,10 +36,13 @@ class NetworkProxy {
   bool _changing = false;
   int _revision = 0;
   bool _initialized = false;
+  bool _nativePolicyLoaded = false;
   Object? _blocked;
 
   SocksProxyConfig get config => _config;
   bool get isChanging => _changing || _blocked is DownloadStopPending;
+  bool get nativePolicyReady =>
+      _nativePolicyLoaded && !_changing && _blocked == null;
   ValueListenable<int> get changes => _changes;
 
   /// Advances even when a settings change returns to a previous configuration.
@@ -51,6 +54,7 @@ class NetworkProxy {
       _beforeApply.remove(listener);
 
   Future<void> initialize({String? saved, bool configureNative = true}) async {
+    _nativePolicyLoaded = false;
     _revision++;
     try {
       if (configureNative && _useNative) {
@@ -62,6 +66,7 @@ class NetworkProxy {
           throw StateError('Native proxy configuration is unavailable.');
         }
         _config = SocksProxyConfig.fromJson(native);
+        _nativePolicyLoaded = true;
       } else {
         final value =
             saved ?? db.getSettings(networkSocksProxySettingName)?.value;
@@ -131,6 +136,7 @@ class NetworkProxy {
       phase = 'saving the connection policy';
       if (_useNative) {
         await _channel.invokeMethod<void>('configure', config.toJson());
+        _nativePolicyLoaded = true;
       } else {
         // Android's atomic native preferences are authoritative for playback,
         // workers and startup. A second DB write could fail after native policy

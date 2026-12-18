@@ -69,6 +69,13 @@ internal class PlaybackCacheIdentity private constructor(
 
     fun knownMediaResource(value: String): Boolean = resources[value]?.manifest == false
 
+    fun companionMusicOpening(uri: String, byteLength: Long): CompanionMusicOpeningIdentity? =
+        resources[uri]?.takeUnless { it.manifest }?.let {
+            CompanionMusicOpeningIdentity(profileKey, uri,
+                PlaybackCacheIdentity.digest(listOf(scope, session, it.key)
+                    .joinToString("") { value -> "${value.length}:$value" }), byteLength)
+        }
+
     fun persistentRepresentation(value: String): String? = resources[value]
         ?.takeIf { it.persistent && !it.manifest && key(value)?.startsWith("p:") == true }?.key
 

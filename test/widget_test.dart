@@ -314,6 +314,7 @@ class _TestMusicCatalog extends MusicCatalogService {
   @override
   Future<List<MusicTrack>> getDiscoverySongs(
       {String? artist,
+      int Function(List<MusicTrack>)? gridSlotsNeeded,
       Set<String> excludeVideoIds = const {},
       bool includePlaybackWindow = false,
       bool Function()? isCurrent,

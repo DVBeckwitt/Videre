@@ -131,6 +131,17 @@ class _RetainedAudioPlayer implements AudioPlayer {
   double get pitch => nativePitch;
 
   @override
+  Future<bool> playReady({
+    required bool Function() canPlay,
+    required void Function(Object) onError,
+    bool preferAndroidMusicOffload = false,
+  }) async {
+    if (!canPlay()) return false;
+    await play();
+    return true;
+  }
+
+  @override
   Future<void> play() async {
     nativePlaying = true;
     speedsAtPlay.add(nativeSpeed);
@@ -331,6 +342,30 @@ void main() {
         settings,
       );
 
+  test('fresh Android VOD skips default tuning and a reused decoder resets it',
+      () async {
+    final video = videoCubit();
+    try {
+      await video.playVideo(false);
+      expect(videoSpeedCalls, isEmpty);
+      expect(videoPitchCalls, 0);
+      expect((nativeVideoSpeed, nativeVideoPitch), (1.0, 1.0));
+      expect(nativeVideoPlaying, isTrue);
+
+      await video.setSpeed(1.5);
+      video.setPitchSemitones(12);
+      await _flush();
+      expect((nativeVideoSpeed, nativeVideoPitch), (1.5, 2.0));
+      video.switchVideo(_video('second'));
+      await video.sourceSetup;
+      expect(videoSpeedCalls, [1.5, 1.0]);
+      expect(videoPitchCalls, 2);
+      expect((nativeVideoSpeed, nativeVideoPitch), (1.0, 1.0));
+    } finally {
+      await video.close();
+    }
+  });
+
   test('a rejected choice preserves the last accepted video speed', () async {
     await settings.setRememberPlayBackSpeed(true);
     final video = videoCubit();
@@ -363,12 +398,12 @@ void main() {
       final accepted = video.setSpeed(1.25);
       final rejected = video.setSpeed(2);
       await _flush();
-      expect(videoSpeedCalls, [1]);
+      expect(videoSpeedCalls, isEmpty);
       expect(settings.state.lastSpeed, 1);
       first.complete();
       await Future.wait([accepted, rejected]);
 
-      expect(videoSpeedCalls, [1, 1.25]);
+      expect(videoSpeedCalls, [1.25]);
       expect(video.getSpeed(), 1.25);
       expect(player.state.speed, 1.25);
       expect(settings.state.lastSpeed, 1.25);
@@ -401,7 +436,7 @@ void main() {
       expect(video.getSpeed(), 1.5);
       expect(player.state.speed, 1.5);
       expect(settings.state.lastSpeed, 1.5);
-      expect(videoSpeedCalls, [1, 1.75, 1, 1.5]);
+      expect(videoSpeedCalls, [1.75, 1, 1.5]);
     } finally {
       if (!first.isCompleted) first.complete();
       await video.close();

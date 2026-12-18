@@ -1343,8 +1343,12 @@ class SembastSqfDb extends IDbClient {
   ];
   static const _fullBackupDeviceSettings = {musicLibraryGridViewSettingName};
   static const _nonportableProfileSettings = {
+    appUpdateChecksSettingName,
+    appUpdateStatusSettingName,
     musicDiscoverCacheSettingName,
     videoForYouCacheSettingName,
+    preloadPausedMusicSettingName,
+    preloadPausedVideoSettingName,
     playbackSessionSetting,
     suspendedMusicSessionSetting,
     'podcast-downloads-v1',

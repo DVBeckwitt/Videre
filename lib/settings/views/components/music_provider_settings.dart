@@ -68,11 +68,19 @@ class MusicProviderSettings extends StatelessWidget {
         (SettingsCubit settings) => settings.state.musicStreamingQuality);
     final prefetchCount = context.select(
         (SettingsCubit settings) => settings.state.musicQueuePrefetchCount);
-    final (preloadWhileBrowsing, preloadOpeningsWhileBrowsing) =
-        context.select((SettingsCubit settings) => (
-              settings.state.preloadMusicWhileBrowsing,
-              settings.state.preloadMusicOpeningsWhileBrowsing,
-            ));
+    final (
+      preloadWhileBrowsing,
+      preloadOpeningsWhileBrowsing,
+      preloadCompanionOpeningsWhileBrowsing,
+      canPreloadOpeningsWhileBrowsing,
+      preloadPausedMusic,
+    ) = context.select((SettingsCubit settings) => (
+          settings.state.preloadMusicWhileBrowsing,
+          settings.state.preloadMusicOpeningsWhileBrowsing,
+          settings.state.preloadMusicCompanionOpeningsWhileBrowsing,
+          settings.state.canPreloadMusicOpeningsWhileBrowsing,
+          settings.state.preloadPausedMusic,
+        ));
     final (songTapScope, collectionDetailTapScope, retainShuffle) =
         context.select((SettingsCubit settings) => (
               settings.state.musicSongTapQueueScope,
@@ -572,6 +580,44 @@ class MusicProviderSettings extends StatelessWidget {
                 settings.setPreloadMusicOpeningsWhileBrowsing),
           ),
         ),
+        if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android)
+          Shortcuts(
+            shortcuts: {
+              for (final key in selectKeys)
+                SingleActivator(key): const ActivateIntent()
+            },
+            child: SwitchListTile(
+              key: const ValueKey(
+                  'music-browse-companion-openings-preload-setting'),
+              focusNode:
+                  _focusFor('music-browse-companion-openings-preload-setting'),
+              secondary: const Icon(Icons.cloud_outlined),
+              title: Text(locals.musicBrowseCompanionOpeningsPreloadSetting),
+              subtitle: Text(canPreloadOpeningsWhileBrowsing
+                  ? locals.musicBrowseCompanionOpeningsPreloadHelp
+                  : '${locals.musicBrowseCompanionOpeningsPreloadPaused}\n${locals.musicBrowseCompanionOpeningsPreloadHelp}'),
+              value: preloadCompanionOpeningsWhileBrowsing,
+              onChanged: onPreferenceChanged(
+                  settings.setPreloadMusicCompanionOpeningsWhileBrowsing),
+            ),
+          ),
+        if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android)
+          Shortcuts(
+            shortcuts: {
+              for (final key in selectKeys)
+                SingleActivator(key): const ActivateIntent()
+            },
+            child: SwitchListTile(
+              key: const ValueKey('music-paused-preload-setting'),
+              focusNode: _focusFor('music-paused-preload-setting'),
+              secondary: const Icon(Icons.pause_circle_outline),
+              title: Text(locals.preloadPausedMusicSetting),
+              subtitle: Text(
+                  '${locals.preloadPausedMusicHelp} ${locals.preloadPausedMusicPrerequisites}'),
+              value: preloadPausedMusic,
+              onChanged: onPreferenceChanged(settings.setPreloadPausedMusic),
+            ),
+          ),
         Shortcuts(
           shortcuts: {
             for (final key in selectKeys)

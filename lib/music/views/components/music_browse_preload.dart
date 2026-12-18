@@ -9,11 +9,13 @@ import 'package:visibility_detector/visibility_detector.dart';
 import '../../../app/states/app.dart';
 import '../../../globals.dart';
 import '../../../main.dart' show isTv;
+import '../../../network/network_proxy.dart';
 import '../../../player/models/local_music_playback.dart';
 import '../../../player/models/music_selection_feedback.dart';
 import '../../../player/models/music_startup_priority.dart';
 import '../../../player/states/player.dart';
 import '../../../service.dart';
+import '../../../settings/models/instance_activity_preferences.dart';
 import '../../../settings/states/settings.dart';
 import '../../../videos/models/video.dart';
 import '../../services/browse_music_opening.dart';
@@ -142,13 +144,22 @@ class MusicBrowsePreload extends StatelessWidget {
             settings.state.canPreloadMusicOpeningsWhileBrowsing)) {
       final wifi = network.wifiAvailable;
       final rolling = player.musicQueuePreparationStatuses;
+      bool openingConsent() =>
+          consent() &&
+          wifi.value &&
+          !player.isClosed &&
+          settings.state.canPreloadMusicOpeningsWhileBrowsing;
       opening = (
+        consent: openingConsent,
+        decoderConsent: () =>
+            openingConsent() && settings.state.preloadPausedMusic,
+        prepareDecoder: player.prepareBrowseMusicAudio,
+        companionConsent: () =>
+            openingConsent() &&
+            settings.state.canPreloadMusicCompanionOpeningsWhileBrowsing,
         allowed: () =>
-            consent() &&
+            openingConsent() &&
             !MusicStartupPriority.active.value &&
-            wifi.value &&
-            settings.state.canPreloadMusicOpeningsWhileBrowsing &&
-            !player.isClosed &&
             !player.isMusicPlaybackLoading &&
             !player.state.recoveringPlayback &&
             !player.state.isClosing &&
@@ -194,6 +205,12 @@ final _views = Expando<_BrowseView>();
 final _windows = Expando<_PreloadWindow>();
 
 typedef _OpeningAdmission = ({
+  bool Function() consent,
+  bool Function() decoderConsent,
+  VoidCallback? Function(BrowseMusicDecoderOffer,
+      {required bool Function() visible,
+      required bool Function() consent}) prepareDecoder,
+  bool Function() companionConsent,
   bool Function() allowed,
   List<Listenable> gates,
   List<Stream<Object?>> changes,
@@ -248,6 +265,33 @@ class _BrowseRowState extends State<_BrowseRow> {
   bool get _admitted =>
       mounted && _visible && (!isTv || _focused) && widget.allowed();
   bool get _leadingSearchResult => widget.likelySearchResult && _fraction == 1;
+  bool get _openingAnchor =>
+      !isTv && (widget.likelySearchResult || widget.index == 0);
+
+  bool get _earlyOpening =>
+      (_fastIntent || (_openingAnchor && _fraction == 1)) &&
+      widget.opening?.allowed() == true;
+
+  bool get _earlyCandidate => _fastIntent || _earlyOpening;
+
+  @override
+  void initState() {
+    super.initState();
+    // Deliver the leading card's first visibility report after layout. The
+    // detector can otherwise batch it until after a prompt tap. A hidden
+    // page or a route in motion still cannot spend the viewport allowance.
+    if (_openingAnchor && widget.opening != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted &&
+            !_visible &&
+            widget.allowed() &&
+            widget.opening?.allowed() == true) {
+          VisibilityDetectorController.instance.notifyNow();
+        }
+      });
+    }
+  }
+
   bool get _fastIntent => isTv
       ? _focused
       : _leadingSearchResult ||
@@ -281,7 +325,8 @@ class _BrowseRowState extends State<_BrowseRow> {
       widget.view.viewportChanged();
     } else if (oldWidget.screenAvailable != widget.screenAvailable) {
       widget.view._gateChanged();
-    } else if (oldWidget.likelySearchResult != widget.likelySearchResult) {
+    } else if (oldWidget.likelySearchResult != widget.likelySearchResult ||
+        oldWidget.index != widget.index) {
       widget.view.priorityChanged();
     } else {
       widget.view.schedule();
@@ -316,10 +361,12 @@ class _BrowseRowState extends State<_BrowseRow> {
       key: _visibility,
       onVisibilityChanged: (info) {
         final wasVisible = _visible;
-        final wasFast = _fastIntent;
+        final wasEarly = _earlyCandidate;
         _fraction = info.visibleFraction;
         if (wasVisible == _visible) {
-          if (_visible && wasFast != _fastIntent) widget.view.priorityChanged();
+          if (_visible && wasEarly != _earlyCandidate) {
+            widget.view.priorityChanged();
+          }
           return;
         }
         if (_visible) {
@@ -357,10 +404,12 @@ class _BrowseView with WidgetsBindingObserver {
   Timer? _fastDwell;
   Timer? _normalDwell;
   bool _fastReady = false;
+  bool _fastOpeningOnly = false;
   bool _normalReady = false;
   bool _earlyDispatch = false;
-  bool _openingUsed = false;
-  VoidCallback? _cancelOpening;
+  final _openingIds = <String>{};
+  final _openings = <BrowseMusicOpeningRequest>{};
+  VoidCallback? _releaseDecoder;
   bool _queued = false;
   bool _running = false;
   int _generation = 0;
@@ -414,12 +463,19 @@ class _BrowseView with WidgetsBindingObserver {
   }
 
   @override
-  void didChangeAppLifecycleState(AppLifecycleState state) => _gateChanged();
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state != AppLifecycleState.resumed) {
+      for (final opening in _openings) {
+        if (opening.usesCompanion) opening.cancel();
+      }
+    }
+    _gateChanged();
+  }
 
   void viewportChanged() {
     _spent = 0;
     _earlyDispatch = false;
-    _openingUsed = false;
+    _openingIds.clear();
     _tried.clear();
     _gateChanged();
   }
@@ -437,7 +493,10 @@ class _BrowseView with WidgetsBindingObserver {
   }
 
   void _restartDwell() {
-    _cancelOpening?.call();
+    _releaseDecoder?.call();
+    for (final request in _openings) {
+      request.leaveViewport();
+    }
     _cancelDwell();
     schedule();
   }
@@ -448,6 +507,7 @@ class _BrowseView with WidgetsBindingObserver {
     _normalDwell?.cancel();
     _normalDwell = null;
     _fastReady = false;
+    _fastOpeningOnly = false;
     _normalReady = false;
   }
 
@@ -461,21 +521,78 @@ class _BrowseView with WidgetsBindingObserver {
       (_windows[row.widget.api]?.hasRoom ?? true) && _eligible(row);
 
   bool _dwelled(_BrowseRowState row) =>
-      _normalReady || (_fastReady && !_earlyDispatch && row._fastIntent);
+      _normalReady ||
+      (_fastReady &&
+          !_earlyDispatch &&
+          (_fastOpeningOnly ? row._earlyOpening : row._fastIntent));
+
+  void _startDecoder(BrowseMusicDecoderOffer offer, _OpeningAdmission opening,
+      bool Function() admitted) {
+    bool consent() =>
+        opening.decoderConsent() &&
+        (offer.source.mediaCompanions == null || opening.companionConsent());
+    if (_releaseDecoder != null || !admitted() || !consent()) return;
+    final release =
+        opening.prepareDecoder(offer, visible: admitted, consent: consent);
+    if (release == null) return;
+    final gates = [
+      ...opening.gates,
+      playbackHistoryRevision,
+      NetworkProxy.instance.changes,
+      InstanceActivityPreferences.revision,
+    ];
+    void checkDecoder() {
+      if (!consent() || !admitted() || !offer.isAdmitted(offer.video)) {
+        _releaseDecoder?.call();
+      }
+    }
+
+    for (final gate in gates) {
+      gate.addListener(checkDecoder);
+    }
+    final changes = [
+      for (final stream in opening.changes)
+        stream.listen((_) => checkDecoder()),
+    ];
+    // Native preparation has a separate timeout before the Ready lifetime.
+    // Keep the admission observers through both bounded windows.
+    final expiry =
+        Timer(const Duration(seconds: 10), () => _releaseDecoder?.call());
+    _releaseDecoder = () {
+      _releaseDecoder = null;
+      expiry.cancel();
+      for (final gate in gates) {
+        gate.removeListener(checkDecoder);
+      }
+      for (final subscription in changes) {
+        unawaited(subscription.cancel());
+      }
+      release();
+    };
+  }
 
   void _startOpening(
       Video metadata, _OpeningAdmission opening, bool Function() isCurrent) {
     bool admitted() => isCurrent() && opening.allowed();
-    if (_openingUsed || !admitted()) return;
-    final request =
-        BrowseMusicOpening.instance.start(metadata, isCurrent: admitted);
+    if (!admitted()) return;
+    final request = BrowseMusicOpening.instance.start(metadata,
+        isCurrent: admitted,
+        consent: opening.consent,
+        companionConsent: opening.companionConsent,
+        onBuffered: opening.decoderConsent()
+            ? (offer) => _startDecoder(offer, opening, admitted)
+            : null,
+        shareVerification: true);
     if (request == null) return;
-    _openingUsed = true;
-    final cancel = request.cancel;
-    _cancelOpening = cancel;
+    _openings.add(request);
 
     void checkAdmission() {
-      if (!admitted()) request.cancel();
+      if (!opening.consent() ||
+          (request.usesCompanion && !opening.companionConsent())) {
+        request.cancel();
+      } else if (!admitted()) {
+        request.leaveViewport();
+      }
     }
 
     for (final gate in opening.gates) {
@@ -485,8 +602,8 @@ class _BrowseView with WidgetsBindingObserver {
       for (final change in opening.changes)
         change.listen((_) => checkAdmission()),
     ];
-    unawaited(request.done.whenComplete(() {
-      if (identical(_cancelOpening, cancel)) _cancelOpening = null;
+    unawaited(request.released.whenComplete(() {
+      _openings.remove(request);
       for (final gate in opening.gates) {
         gate.removeListener(checkAdmission);
       }
@@ -511,10 +628,16 @@ class _BrowseView with WidgetsBindingObserver {
     if (!_normalReady &&
         !_fastReady &&
         !_earlyDispatch &&
-        _rows.any((row) => row._fastIntent && _hasDispatchRoom(row))) {
-      _fastDwell ??= Timer(const Duration(milliseconds: 300), () {
+        _rows.any((row) => row._earlyCandidate && _hasDispatchRoom(row))) {
+      // Only an opted-in Wi-Fi opening can use the shorter first slot.
+      // Keep the normal browsing timers and budgets for all other rows.
+      final opening =
+          _rows.any((row) => row._earlyOpening && _hasDispatchRoom(row));
+      _fastDwell ??= Timer(Duration(milliseconds: opening ? 100 : 300), () {
         _fastDwell = null;
-        _fastReady = true;
+        _fastOpeningOnly = opening;
+        _fastReady = !opening ||
+            _rows.any((row) => row._earlyOpening && _hasDispatchRoom(row));
         schedule();
       });
     }
@@ -603,7 +726,10 @@ class _BrowseView with WidgetsBindingObserver {
           await widget.api.preloadMusicMetadata(widget.song,
               isCurrent: current,
               admissionChanges: _metadataAdmission,
-              onPrepared: opening != null && !_openingUsed && opening.allowed()
+              onPrepared: opening != null &&
+                      opening.allowed() &&
+                      _openingIds.length < _allowance &&
+                      _openingIds.add(widget.song.videoId)
                   ? (metadata, _) {
                       if (!rankingCurrent() || !current()) return;
                       _startOpening(metadata, opening,

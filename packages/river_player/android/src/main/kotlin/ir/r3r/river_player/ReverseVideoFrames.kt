@@ -42,6 +42,7 @@ internal class ReverseVideoFrames(
     @Volatile private var reverseGeneration = 0L
     @Volatile private var requestedPositionMs = 0L
     @Volatile private var history: HistoryRange? = null
+    @Volatile var captureEnabled = true
 
     @Volatile var reverseFramePositionMs: Long? = null
         private set
@@ -59,7 +60,7 @@ internal class ReverseVideoFrames(
 
     /** Called by the Media3 playback thread before it queues a codec output buffer. */
     fun onVideoFrame(presentationTimeUs: Long, releaseTimeNs: Long) {
-        if (!closed && !failed && presentationTimeUs >= 0 && releaseTimeNs > 0) {
+        if (captureEnabled && !closed && !failed && presentationTimeUs >= 0 && releaseTimeNs > 0) {
             timestamps.offer(releaseTimeNs, presentationTimeUs)
         }
     }
@@ -249,7 +250,7 @@ internal class ReverseVideoFrames(
             val presentationUs = timestamps.take(texture.timestamp)
             if (reversing) return
             texture.getTransformMatrix(transform)
-            if (presentationUs != null && frameLimit > 0) saveFrame(presentationUs)
+            if (captureEnabled && presentationUs != null && frameLimit > 0) saveFrame(presentationUs)
             GL.glBindFramebuffer(GL.GL_FRAMEBUFFER, 0)
             setOutputViewport()
             checkNotNull(externalProgram).draw(externalTexture, transform)

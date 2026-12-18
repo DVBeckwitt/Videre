@@ -20,6 +20,7 @@ class MusicCatalogCard extends StatefulWidget {
   final VoidCallback? onSelect;
   final bool? selected;
   final bool artist;
+  final bool compact;
   final Widget? badge;
   final bool showPlayIndicator;
   final MusicCardOrigin? cardOrigin;
@@ -35,6 +36,7 @@ class MusicCatalogCard extends StatefulWidget {
     this.selected,
     this.subtitle,
     this.artist = false,
+    this.compact = false,
     this.badge,
     this.showPlayIndicator = false,
     this.cardOrigin,
@@ -42,6 +44,17 @@ class MusicCatalogCard extends StatefulWidget {
 
   @override
   State<MusicCatalogCard> createState() => _MusicCatalogCardState();
+
+  /// Square artwork, two title lines and one artist line, with room for
+  /// text rounding at non-integer accessibility scales.
+  static double compactHeight(BuildContext context, double width) {
+    final text = Theme.of(context).textTheme;
+    final scaler = MediaQuery.textScalerOf(context);
+    return width +
+        12 +
+        scaler.scale(text.bodyMedium!.fontSize!) * 1.3 * 2 +
+        scaler.scale(text.bodySmall!.fontSize!) * 1.3;
+  }
 }
 
 class _MusicCatalogCardState extends State<MusicCatalogCard> {
@@ -51,6 +64,11 @@ class _MusicCatalogCardState extends State<MusicCatalogCard> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
+    final compact = widget.compact;
+    final title =
+        compact ? theme.textTheme.bodyMedium : theme.textTheme.bodyLarge;
+    final subtitle =
+        compact ? theme.textTheme.bodySmall : theme.textTheme.bodyMedium;
     final radius = BorderRadius.circular(widget.artist ? 1000 : 6);
     final origin = widget.cardOrigin;
     final playing = origin == null || widget.selected != null
@@ -81,14 +99,14 @@ class _MusicCatalogCardState extends State<MusicCatalogCard> {
               );
     final playbackIcon = ExcludeSemantics(
       child: CircleAvatar(
-        radius: 18,
+        radius: compact ? 14 : 18,
         backgroundColor:
             playing == null ? Colors.black54 : colors.primaryContainer,
         foregroundColor:
             playing == null ? Colors.white : colors.onPrimaryContainer,
         child: Icon(
             playing == true ? Icons.pause_rounded : Icons.play_arrow_rounded,
-            size: 22),
+            size: compact ? 18 : 22),
       ),
     );
     final content = Semantics(
@@ -107,7 +125,9 @@ class _MusicCatalogCardState extends State<MusicCatalogCard> {
           onLongPress: widget.onLongPress,
           onFocusChange: (focused) {
             setState(() => _focused = focused);
-            if (focused) {
+            // The grid's focus traversal already keeps the active cell in
+            // view. Centering a cell horizontally would unalign its page.
+            if (focused && !compact) {
               Scrollable.ensureVisible(context, alignment: 0.5);
             }
           },
@@ -138,8 +158,9 @@ class _MusicCatalogCardState extends State<MusicCatalogCard> {
                     if (widget.selected == null &&
                         (widget.showPlayIndicator || playing != null))
                       PositionedDirectional(
-                        end: 8,
-                        bottom: 8,
+                        start: compact ? 5 : null,
+                        end: compact ? null : 8,
+                        bottom: compact ? 5 : 8,
                         child: song != null && origin?.entryId != null
                             ? MusicSelectionRowIndicator(
                                 occurrence:
@@ -153,8 +174,8 @@ class _MusicCatalogCardState extends State<MusicCatalogCard> {
                 const SizedBox(height: 6),
                 Text(
                   widget.title,
-                  style: theme.textTheme.bodyLarge
-                      ?.copyWith(height: 1.3, fontWeight: FontWeight.w700),
+                  style:
+                      title?.copyWith(height: 1.3, fontWeight: FontWeight.w700),
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
                 ),
@@ -162,9 +183,9 @@ class _MusicCatalogCardState extends State<MusicCatalogCard> {
                   const SizedBox(height: 2),
                   Text(
                     widget.subtitle!,
-                    style: theme.textTheme.bodyMedium
-                        ?.copyWith(color: colors.onSurfaceVariant, height: 1.3),
-                    maxLines: 2,
+                    style: subtitle?.copyWith(
+                        color: colors.onSurfaceVariant, height: 1.3),
+                    maxLines: compact ? 1 : 2,
                     overflow: TextOverflow.ellipsis,
                   ),
                 ],
@@ -180,14 +201,17 @@ class _MusicCatalogCardState extends State<MusicCatalogCard> {
         children: [
           card,
           PositionedDirectional(
-            top: 8,
-            start: 8,
-            end: 8,
+            top: compact ? 0 : 8,
+            start: compact ? 0 : 8,
+            end: compact ? 0 : 8,
             child: Align(
               alignment: AlignmentDirectional.topEnd,
               child: IconButtonTheme(
                 data: IconButtonThemeData(
                     style: IconButton.styleFrom(
+                        iconSize: compact ? 20 : null,
+                        minimumSize: compact ? const Size.square(32) : null,
+                        padding: compact ? const EdgeInsets.all(6) : null,
                         backgroundColor: colors.surfaceContainerHigh,
                         foregroundColor: colors.onSurface)),
                 child: badge,

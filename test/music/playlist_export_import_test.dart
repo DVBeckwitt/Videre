@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:clipious/globals.dart' as globals;
 import 'package:clipious/music/models/music_track.dart';
 import 'package:clipious/music/services/music_catalog_service.dart';
@@ -155,6 +157,40 @@ void main() {
     expect(result.selected, isNull);
     expect(result.alternates, [_live, _other]);
     expect((await matcher.choose(_live))?.videoId, _live.videoId);
+  });
+
+  test('only the explicitly chosen copy stays pinned after playlist import',
+      () async {
+    final db = globals.db = await SembastSqfDb.createInMemory();
+    addTearDown(db.close);
+    MusicRecommendationPlayability.installForTesting(db,
+        preflight: (video, _, __) async => video.videoId == _studio.videoId);
+    final matcher = PlaylistImportMatcher(
+        catalog: _Catalog([_studio]),
+        database: db,
+        profileId: db.profileId,
+        isCurrent: () => true);
+    final row = PlaylistExport.parse(_spotify).single.tracks.first;
+    final automatic = (await matcher.match(row)).selected!;
+    expect(await matcher.choose(_failed), isNull);
+    final chosen = (await matcher.choose(_studio))!;
+    expect(jsonEncode(chosen), jsonEncode(automatic));
+
+    final service = Service();
+    final id = await service.createLocalPlaylistWithEntries(
+        'Copies', [automatic, chosen],
+        database: db.forProfile(db.profileId));
+    final saved = service
+        .getLocalPlaylists(database: db)
+        .singleWhere((playlist) => playlist.playlistId == id)
+        .videos;
+    expect(saved, hasLength(2));
+    expect(saved.first.indexId, isNot(saved.last.indexId));
+    expect(saved.first.musicMetadata!.versionOrigin, isNull);
+    expect(saved.last.musicMetadata!.versionOrigin?.manual, isTrue);
+    expect(saved.last.videoId, _studio.videoId);
+    expect(saved.last.musicMetadata!.toJson(), _studio.musicMetadata.toJson());
+    expect(saved.last.lengthSeconds, _studio.durationSeconds);
   });
 
   test('retry verifies an upload that failed the first probe', () async {

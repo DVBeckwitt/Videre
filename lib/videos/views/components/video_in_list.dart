@@ -16,14 +16,17 @@ import 'package:clipious/videos/views/components/video_thumbnail.dart';
 import 'package:logging/logging.dart';
 
 import '../../../downloads/models/downloaded_video.dart';
+import '../../../downloads/states/download_manager.dart';
 import '../../../utils.dart';
 import '../../../utils/views/components/channel_avatar.dart';
 import '../../models/watch_video_selection.dart';
+import '../../states/video.dart' show WatchCardPreparation;
 import 'compact_video.dart';
 import 'community_browse.dart';
 import 'video_metrics.dart';
 import 'video_duration_badge.dart';
 import 'video_preview_duration.dart';
+import 'watch_paused_video_card.dart';
 
 final log = Logger('VideoInList');
 
@@ -76,16 +79,32 @@ class VideoListItem extends StatelessWidget {
           if (!(cubit.state.video!.isUpcoming ?? false)) {
             final settings = context.read<SettingsCubit>();
             final autoplay = settings.state.autoplayVideoOnLoad;
-            AutoRouter.of(context).push(VideoRoute(
-                videoId: video!.videoId,
-                playNow: autoplay ? true : null,
-                selection: WatchVideoSelection.fromVideo(
-                    publicRecordingSource
-                        ? WatchVideoSelection.fromPublicListing(
-                            cubit.state.video!)
-                        : cubit.state.video!,
-                    originatingAccount:
-                        context.read<AppCubit?>()?.state.server)));
+            final app = context.read<AppCubit?>()?.state;
+            final entry = cubit.state.video!;
+            final selection = WatchVideoSelection.fromVideo(
+                publicRecordingSource
+                    ? WatchVideoSelection.fromPublicListing(entry)
+                    : entry,
+                originatingAccount: app?.server);
+            final router = AutoRouter.of(context);
+            WatchPausedVideoCard.confirm(context, video, selection);
+            if (autoplay &&
+                selection.publicContent &&
+                entry.liveNow != true &&
+                app?.globalLoading != true &&
+                app?.sessionRecoveryRequired != true) {
+              final downloads = context.read<DownloadManagerCubit?>();
+              if (downloads != null) {
+                WatchCardPreparation.start(selection, entry.videoId, downloads,
+                    context.read<PlayerCubit>(), settings);
+              }
+            }
+            router
+                .push(VideoRoute(
+                    videoId: entry.videoId,
+                    playNow: autoplay ? true : null,
+                    selection: selection))
+                .whenComplete(() => WatchCardPreparation.cancel(selection));
           }
         }
       }
@@ -132,7 +151,7 @@ class VideoListItem extends StatelessWidget {
         ? labelVideoThumbnail(video!, child)
         : child;
 
-    return BlocProvider(
+    final card = BlocProvider(
       create: (context) => VideoInListCubit(
           VideoInListState(video: video, offlineVideo: offlineVideo)),
       child: BlocBuilder<VideoInListCubit, VideoInListState>(
@@ -425,6 +444,12 @@ class VideoListItem extends StatelessWidget {
         ),
       ),
     );
+    return WatchPausedVideoCard(
+        original: openVideoOverride == null ? video : null,
+        entry: publicRecordingSource && video != null
+            ? WatchVideoSelection.fromPublicListing(video!)
+            : video,
+        child: card);
   }
 
   Widget _compactCard(BuildContext context, Video current) {

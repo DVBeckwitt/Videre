@@ -11,8 +11,30 @@ import 'package:river_player/src/configuration/better_player_controller_event.da
 import 'package:river_player/src/core/better_player_utils.dart';
 import 'package:river_player/src/dash/better_player_dash_utils.dart';
 import 'package:river_player/src/subtitles/better_player_subtitle.dart';
-import 'package:river_player/src/subtitles/better_player_subtitles_factory.dart';
 import 'package:river_player/src/video_player/video_player.dart';
+
+class _AndroidPlayerPreparation {
+  final BetterPlayerBufferingConfiguration buffering;
+  final Future<int?> texture;
+
+  _AndroidPlayerPreparation(this.buffering) : texture = _create(buffering);
+
+  static Future<int?> _create(
+      BetterPlayerBufferingConfiguration buffering) async {
+    try {
+      return await initializedVideoPlayerPlatform.create(
+          bufferingConfiguration: buffering);
+    } catch (_) {
+      // Preparation is optional. Let normal source setup try once on demand.
+      return null;
+    }
+  }
+
+  Future<void> dispose() async {
+    final id = await texture;
+    if (id != null) await initializedVideoPlayerPlatform.dispose(id);
+  }
+}
 
 ///Class used to control overall Better Player behavior. Main class to change
 ///state of Better Player.
@@ -44,6 +66,8 @@ class BetterPlayerController {
   ///Instance of video player controller which is adapter used to communicate
   ///between flutter high level code and lower level native code.
   VideoPlayerController? videoPlayerController;
+  _AndroidPlayerPreparation? _preparation;
+  VideoPlayerController? _pausedSourceController;
 
   ///Controls configuration
   late BetterPlayerControlsConfiguration _betterPlayerControlsConfiguration;
@@ -276,6 +300,143 @@ class BetterPlayerController {
     return betterPLayerControllerProvider.controller;
   }
 
+  /// Reserve an empty Android player while the caller resolves a VOD source.
+  /// No media or controller is attached until [setupDataSource]. Call the
+  /// returned callback in a finally block to release an unused reservation.
+  VoidCallback? prepareAndroidPlayer(BetterPlayerDataSource source) {
+    if (_disposed ||
+        videoPlayerController != null ||
+        _pausedSourceController != null ||
+        _preparation != null ||
+        !_isAndroidNetworkVod(source)) {
+      return null;
+    }
+    final pending = _AndroidPlayerPreparation(source.bufferingConfiguration);
+    _preparation = pending;
+    return () {
+      if (!identical(_preparation, pending)) return;
+      _preparation = null;
+      unawaited(pending.dispose());
+    };
+  }
+
+  /// Prepares an admitted Android VOD off-screen. The native call completes
+  /// only after Media3 is ready and has rendered a first frame while paused.
+  Future<bool> preparePausedSource(
+    BetterPlayerDataSource source, {
+    required String grant,
+    Duration initialPosition = Duration.zero,
+    int? initialDashHeight,
+    void Function(String stage, String reason)? onStage,
+  }) async {
+    if (_disposed ||
+        videoPlayerController != null ||
+        _pausedSourceController != null ||
+        _preparation != null ||
+        !_eligiblePausedSource(source, grant)) {
+      onStage?.call('riverPrepare', 'ineligible');
+      return false;
+    }
+    final controller = VideoPlayerController(
+        bufferingConfiguration: source.bufferingConfiguration);
+    _pausedSourceController = controller;
+    onStage?.call('riverPrepare', 'allocating');
+    try {
+      await _setNetworkSource(controller, source,
+          onSourceDispatched: () => onStage?.call('riverPrepare', 'sourceSent'),
+          pausedPlaybackToken: grant,
+          initialPosition: initialPosition,
+          initialDashHeight: initialDashHeight);
+      final ready = identical(_pausedSourceController, controller) &&
+          controller.value.initialized &&
+          !controller.value.hasError;
+      onStage?.call('riverPrepare', ready ? 'initialized' : 'retired');
+      return ready;
+    } catch (_) {
+      onStage?.call('riverPrepare', 'bridgeFailed');
+      if (identical(_pausedSourceController, controller)) {
+        _discardPausedSource();
+      }
+      return false;
+    }
+  }
+
+  /// Transfers an off-screen source to Watch. Native compares the selected
+  /// source to the prepared one before lifting the paused preload limits.
+  /// A successful transfer owns any subsequent playback failure, which can
+  /// be read from [currentSourceInitializationEvent] by the selected player.
+  Future<bool> adoptPausedSource(
+    BetterPlayerDataSource source, {
+    required String grant,
+    Duration initialPosition = Duration.zero,
+    int? initialDashHeight,
+    bool fastDashStartupFallback = false,
+    bool Function()? canAdopt,
+    void Function(String stage, String reason)? onStage,
+  }) async {
+    final controller = _pausedSourceController;
+    if (_disposed ||
+        controller == null ||
+        !controller.value.initialized ||
+        controller.value.hasError ||
+        !_eligiblePausedSource(source, grant) ||
+        controller.bufferingConfiguration != source.bufferingConfiguration ||
+        canAdopt?.call() == false) {
+      onStage?.call('riverAdopt', 'ineligible');
+      return false;
+    }
+    onStage?.call('riverAdopt', 'dispatched');
+    try {
+      await _setNetworkSource(controller, source,
+          initialPosition: initialPosition,
+          initialDashHeight: initialDashHeight,
+          pausedPlaybackToken: grant,
+          adoptPaused: true);
+    } catch (_) {
+      onStage?.call('riverAdopt', 'bridgeDeclined');
+      return false;
+    }
+    if (_disposed ||
+        !identical(_pausedSourceController, controller) ||
+        canAdopt?.call() == false) {
+      onStage?.call('riverAdopt', 'retired');
+      return false;
+    }
+    _pausedSourceController = null;
+    videoPlayerController = controller;
+    controller.addListener(_onVideoPlayerChanged);
+    await _setupActiveDataSource(source,
+        initialPosition: initialPosition,
+        initialDashHeight: initialDashHeight,
+        fastDashStartupFallback: fastDashStartupFallback,
+        adoptedPausedSource: true);
+    if (_disposed ||
+        !identical(videoPlayerController, controller) ||
+        canAdopt?.call() == false) {
+      onStage?.call('riverAdopt', 'retired');
+      return false;
+    }
+    // Even when playback has failed, native already accepted this source.
+    // Preserve its failure classification for the selected player's recovery.
+    onStage?.call('riverAdopt',
+        controller.value.hasError ? 'adoptedWithError' : 'adopted');
+    return true;
+  }
+
+  bool _eligiblePausedSource(BetterPlayerDataSource source, String grant) =>
+      grant.isNotEmpty &&
+      _isAndroidNetworkVod(source) &&
+      source.drmConfiguration == null &&
+      (source.videoFormat == BetterPlayerVideoFormat.other ||
+          (source.videoFormat == BetterPlayerVideoFormat.dash &&
+              source.inlineDashManifest != null));
+
+  void _discardPausedSource() {
+    final controller = _pausedSourceController;
+    _pausedSourceController = null;
+    unawaited(controller?.dispose());
+  }
+
   ///Sets up a new data source. An explicit [initialPosition], including zero,
   ///overrides the configured start position for this load. On Android, network
   ///VOD sources can prepare directly at that position.
@@ -286,7 +447,23 @@ class BetterPlayerController {
   Future<void> setupDataSource(BetterPlayerDataSource betterPlayerDataSource,
       {Duration? initialPosition,
       int? initialDashHeight,
-      bool fastDashStartupFallback = false}) async {
+      bool fastDashStartupFallback = false,
+      bool Function()? canStartPlayback}) {
+    _discardPausedSource();
+    return _setupActiveDataSource(betterPlayerDataSource,
+        initialPosition: initialPosition,
+        initialDashHeight: initialDashHeight,
+        fastDashStartupFallback: fastDashStartupFallback,
+        canStartPlayback: canStartPlayback);
+  }
+
+  Future<void> _setupActiveDataSource(
+      BetterPlayerDataSource betterPlayerDataSource,
+      {Duration? initialPosition,
+      int? initialDashHeight,
+      bool fastDashStartupFallback = false,
+      bool Function()? canStartPlayback,
+      bool adoptedPausedSource = false}) async {
     final sourceGeneration = ++_sourceGeneration;
     final dashHeight = _isAndroidNetworkVod(betterPlayerDataSource) &&
             betterPlayerDataSource.videoFormat == BetterPlayerVideoFormat.dash
@@ -311,9 +488,16 @@ class BetterPlayerController {
 
     ///Build videoPlayerController if null
     if (videoPlayerController == null) {
+      final pending = _preparation;
+      _preparation = null;
+      final buffering = betterPlayerDataSource.bufferingConfiguration;
+      final reuse = pending != null &&
+          pending.buffering == buffering &&
+          _isAndroidNetworkVod(betterPlayerDataSource);
+      if (!reuse) unawaited(pending?.dispose());
       videoPlayerController = VideoPlayerController(
-          bufferingConfiguration:
-              betterPlayerDataSource.bufferingConfiguration);
+          bufferingConfiguration: buffering,
+          preparedTexture: reuse ? pending.texture : null);
       videoPlayerController?.addListener(_onVideoPlayerChanged);
     }
 
@@ -342,7 +526,15 @@ class BetterPlayerController {
     final waitForEmbeddedSubtitles = isAdaptive &&
         betterPlayerDataSource.useAsmsSubtitles == true &&
         betterPlayerDataSource.mediaCompanions == null;
-    if (isAdaptive) {
+    // An indexed MPD is already complete for Media3. Its Dart parser runs
+    // synchronously before its first await. Let native buffering begin first
+    // when only the quality menu (no audio or caption selection) needs it.
+    final deferTrackMenu = isAdaptive &&
+        _isAndroidNetworkVod(betterPlayerDataSource) &&
+        betterPlayerDataSource.inlineDashManifest != null &&
+        betterPlayerDataSource.useAsmsAudioTracks == false &&
+        betterPlayerDataSource.useAsmsSubtitles == false;
+    if (isAdaptive && !deferTrackMenu) {
       final generation = _subtitleLoadGeneration;
       unawaited(_setupAsmsDataSource(betterPlayerDataSource).then<void>((_) {
         if (waitForEmbeddedSubtitles &&
@@ -358,10 +550,26 @@ class BetterPlayerController {
     }
 
     ///Process data source
-    await _setupDataSource(betterPlayerDataSource,
-        initialPosition: initialPosition,
-        initialDashHeight: dashHeight,
-        fastDashStartupFallback: fastDashStartupFallback);
+    void loadTrackMenu() {
+      if (!_disposed && sourceGeneration == _sourceGeneration) {
+        unawaited(_setupAsmsDataSource(betterPlayerDataSource));
+      }
+    }
+
+    if (adoptedPausedSource) {
+      if (deferTrackMenu) loadTrackMenu();
+      _onVideoPlayerChanged();
+      if (videoPlayerController?.value.hasError == true) return;
+      await _initializeVideo();
+      if (videoPlayerController?.value.hasError == true) return;
+    } else {
+      await _setupDataSource(betterPlayerDataSource,
+          onSourceDispatched: deferTrackMenu ? loadTrackMenu : null,
+          initialPosition: initialPosition,
+          initialDashHeight: dashHeight,
+          fastDashStartupFallback: fastDashStartupFallback,
+          canStartPlayback: canStartPlayback);
+    }
     // Android already selected the starting track. A default sent here would
     // discard the cap and any track chosen while the source was preparing.
     if (dashHeight == null &&
@@ -582,12 +790,64 @@ class BetterPlayerController {
       source.type == BetterPlayerDataSourceType.network &&
       source.liveStream != true;
 
+  Future<void> _setNetworkSource(
+    VideoPlayerController controller,
+    BetterPlayerDataSource source, {
+    VoidCallback? onSourceDispatched,
+    bool Function()? canStartPlayback,
+    Duration? initialPosition,
+    int? initialDashHeight,
+    bool retryDashTrack = false,
+    bool fastDashStartupFallback = false,
+    String? pausedPlaybackToken,
+    bool adoptPaused = false,
+  }) {
+    final notification = source.notificationConfiguration;
+    final cache = source.cacheConfiguration;
+    final drm = source.drmConfiguration;
+    return controller.setNetworkDataSource(
+      source.url,
+      onSourceDispatched: onSourceDispatched,
+      canStartPlayback: canStartPlayback,
+      headers: _getHeaders(source),
+      useCache: cache?.useCache ?? false,
+      maxCacheSize: cache?.maxCacheSize ?? 0,
+      maxCacheFileSize: cache?.maxCacheFileSize ?? 0,
+      cacheKey: cache?.key,
+      playbackCache: source.playbackCache,
+      mediaCompanions: source.mediaCompanions,
+      showNotification: notification?.showNotification,
+      title: notification?.title,
+      author: notification?.author,
+      imageUrl: notification?.imageUrl,
+      notificationChannelName: notification?.notificationChannelName,
+      overriddenDuration: source.overriddenDuration,
+      formatHint: _getVideoFormat(source.videoFormat),
+      inlineDashManifest: source.inlineDashManifest,
+      liveStream: source.liveStream == true,
+      initialPosition: initialPosition,
+      initialDashHeight: initialDashHeight,
+      retryDashTrack: retryDashTrack,
+      fastDashStartupFallback: fastDashStartupFallback,
+      pausedPlaybackToken: pausedPlaybackToken,
+      adoptPaused: adoptPaused,
+      licenseUrl: drm?.licenseUrl,
+      certificateUrl: drm?.certificateUrl,
+      drmHeaders: drm?.headers,
+      activityName: notification?.activityName,
+      clearKey: drm?.clearKey,
+      videoExtension: source.videoExtension,
+    );
+  }
+
   ///Internal method which invokes videoPlayerController source setup.
   Future<void> _setupDataSource(BetterPlayerDataSource betterPlayerDataSource,
-      {Duration? initialPosition,
+      {VoidCallback? onSourceDispatched,
+      Duration? initialPosition,
       int? initialDashHeight,
       bool retryDashTrack = false,
-      bool fastDashStartupFallback = false}) async {
+      bool fastDashStartupFallback = false,
+      bool Function()? canStartPlayback}) async {
     final sourceGeneration = _sourceGeneration;
     final androidNetworkVod = _isAndroidNetworkVod(betterPlayerDataSource);
     final nativeInitialPosition = androidNetworkVod ? initialPosition : null;
@@ -597,45 +857,17 @@ class BetterPlayerController {
             ?.setPodcastDataSource(betterPlayerDataSource.url);
         break;
       case BetterPlayerDataSourceType.network:
-        await videoPlayerController?.setNetworkDataSource(
-          betterPlayerDataSource.url,
-          headers: _getHeaders(),
-          useCache:
-              _betterPlayerDataSource!.cacheConfiguration?.useCache ?? false,
-          maxCacheSize:
-              _betterPlayerDataSource!.cacheConfiguration?.maxCacheSize ?? 0,
-          maxCacheFileSize:
-              _betterPlayerDataSource!.cacheConfiguration?.maxCacheFileSize ??
-                  0,
-          cacheKey: _betterPlayerDataSource?.cacheConfiguration?.key,
-          playbackCache: betterPlayerDataSource.playbackCache,
-          mediaCompanions: betterPlayerDataSource.mediaCompanions,
-          showNotification: _betterPlayerDataSource
-              ?.notificationConfiguration?.showNotification,
-          title: _betterPlayerDataSource?.notificationConfiguration?.title,
-          author: _betterPlayerDataSource?.notificationConfiguration?.author,
-          imageUrl:
-              _betterPlayerDataSource?.notificationConfiguration?.imageUrl,
-          notificationChannelName: _betterPlayerDataSource
-              ?.notificationConfiguration?.notificationChannelName,
-          overriddenDuration: _betterPlayerDataSource!.overriddenDuration,
-          formatHint: _getVideoFormat(_betterPlayerDataSource!.videoFormat),
-          inlineDashManifest: betterPlayerDataSource.inlineDashManifest,
-          liveStream: betterPlayerDataSource.liveStream == true,
-          initialPosition: nativeInitialPosition,
-          initialDashHeight: androidNetworkVod ? initialDashHeight : null,
-          retryDashTrack: retryDashTrack,
-          fastDashStartupFallback: androidNetworkVod && fastDashStartupFallback,
-          licenseUrl: _betterPlayerDataSource?.drmConfiguration?.licenseUrl,
-          certificateUrl:
-              _betterPlayerDataSource?.drmConfiguration?.certificateUrl,
-          drmHeaders: _betterPlayerDataSource?.drmConfiguration?.headers,
-          activityName:
-              _betterPlayerDataSource?.notificationConfiguration?.activityName,
-          clearKey: _betterPlayerDataSource?.drmConfiguration?.clearKey,
-          videoExtension: _betterPlayerDataSource!.videoExtension,
-        );
-
+        final controller = videoPlayerController;
+        if (controller != null) {
+          await _setNetworkSource(controller, betterPlayerDataSource,
+              onSourceDispatched: onSourceDispatched,
+              canStartPlayback: canStartPlayback,
+              initialPosition: nativeInitialPosition,
+              initialDashHeight: androidNetworkVod ? initialDashHeight : null,
+              retryDashTrack: retryDashTrack,
+              fastDashStartupFallback:
+                  androidNetworkVod && fastDashStartupFallback);
+        }
         break;
       case BetterPlayerDataSourceType.file:
         final file = File(betterPlayerDataSource.url);
@@ -708,7 +940,13 @@ class BetterPlayerController {
   ///run on player start.
   Future<void> _initializeVideo({Duration? startAt}) async {
     final sourceGeneration = _sourceGeneration;
-    setLooping(betterPlayerConfiguration.looping);
+    final native = videoPlayerController;
+    if (native == null ||
+        !native.isFirstSource ||
+        !_isAndroidNetworkVod(_betterPlayerDataSource!) ||
+        native.value.isLooping != betterPlayerConfiguration.looping) {
+      setLooping(betterPlayerConfiguration.looping);
+    }
     _videoEventStreamSubscription?.cancel();
     _videoEventStreamSubscription = null;
 
@@ -962,6 +1200,38 @@ class BetterPlayerController {
     }
   }
 
+  /// Current startup outcome for a selected source that was prepared before
+  /// its foreground listener was attached.
+  BetterPlayerEvent? get currentSourceInitializationEvent {
+    final value = videoPlayerController?.value;
+    if (value == null) return null;
+    if (value.hasError) return _videoErrorEvent(value);
+    if (value.initialized) return _videoInitializedEvent(value);
+    return null;
+  }
+
+  BetterPlayerEvent _videoErrorEvent(VideoPlayerValue value) =>
+      BetterPlayerEvent(
+        BetterPlayerEventType.exception,
+        parameters: <String, dynamic>{
+          "exception": value.errorDescription,
+          "backendRetryable": value.backendRetryable,
+          "instanceRetryable": value.instanceRetryable,
+          "instanceRetryDisallowed": value.instanceRetryDisallowed,
+          "nerdVpnRateLimited": value.nerdVpnRateLimited,
+          "mediaOriginBlocked": value.mediaOriginBlocked,
+          "nadekoMediaRefused": value.nadekoMediaRefused,
+        },
+      );
+
+  BetterPlayerEvent _videoInitializedEvent(VideoPlayerValue value) =>
+      BetterPlayerEvent(BetterPlayerEventType.initialized, parameters: {
+        "duration": value.duration,
+        "size": value.size,
+        "key": _betterPlayerGlobalKey,
+        "isLiveStream": value.isLiveStream,
+      });
+
   ///Listener used to handle video player changes.
   void _onVideoPlayerChanged() async {
     final VideoPlayerValue currentVideoPlayerValue =
@@ -970,35 +1240,14 @@ class BetterPlayerController {
 
     if (currentVideoPlayerValue.hasError) {
       _videoPlayerValueOnError ??= currentVideoPlayerValue;
-      _postEvent(
-        BetterPlayerEvent(
-          BetterPlayerEventType.exception,
-          parameters: <String, dynamic>{
-            "exception": currentVideoPlayerValue.errorDescription,
-            "backendRetryable": currentVideoPlayerValue.backendRetryable,
-            "instanceRetryable": currentVideoPlayerValue.instanceRetryable,
-            "instanceRetryDisallowed":
-                currentVideoPlayerValue.instanceRetryDisallowed,
-            "nerdVpnRateLimited": currentVideoPlayerValue.nerdVpnRateLimited,
-            "mediaOriginBlocked": currentVideoPlayerValue.mediaOriginBlocked,
-            "nadekoMediaRefused": currentVideoPlayerValue.nadekoMediaRefused,
-          },
-        ),
-      );
-    }
-    if (currentVideoPlayerValue.initialized &&
+      _postEvent(_videoErrorEvent(currentVideoPlayerValue));
+    } else if (currentVideoPlayerValue.initialized &&
         !_hasCurrentDataSourceInitialized) {
       _hasCurrentDataSourceInitialized = true;
       _applyAudioTrack();
       debugPrint(
           "BetterPlayerController: Video initialized ${currentVideoPlayerValue.isLiveStream}");
-      _postEvent(
-          BetterPlayerEvent(BetterPlayerEventType.initialized, parameters: {
-        "duration": currentVideoPlayerValue.duration,
-        "size": currentVideoPlayerValue.size,
-        "key": _betterPlayerGlobalKey,
-        "isLiveStream": currentVideoPlayerValue.isLiveStream,
-      }));
+      _postEvent(_videoInitializedEvent(currentVideoPlayerValue));
     }
     if (currentVideoPlayerValue.isPip) {
       _wasInPipMode = true;
@@ -1463,13 +1712,12 @@ class BetterPlayerController {
 
   ///Build headers map that will be used to setup video player controller. Apply
   ///DRM headers if available.
-  Map<String, String?> _getHeaders() {
-    final headers = betterPlayerDataSource!.headers ?? {};
-    if (betterPlayerDataSource?.drmConfiguration?.drmType ==
-            BetterPlayerDrmType.token &&
-        betterPlayerDataSource?.drmConfiguration?.token != null) {
-      headers[_authorizationHeader] =
-          betterPlayerDataSource!.drmConfiguration!.token!;
+  Map<String, String?> _getHeaders([BetterPlayerDataSource? source]) {
+    source ??= betterPlayerDataSource!;
+    final headers = <String, String?>{...?source.headers};
+    final drm = source.drmConfiguration;
+    if (drm?.drmType == BetterPlayerDrmType.token && drm?.token != null) {
+      headers[_authorizationHeader] = drm!.token!;
     }
     return headers;
   }
@@ -1530,6 +1778,9 @@ class BetterPlayerController {
       return;
     }
     if (!_disposed) {
+      unawaited(_preparation?.dispose());
+      _preparation = null;
+      _discardPausedSource();
       if (videoPlayerController != null) {
         pause();
         videoPlayerController!.removeListener(_onFullScreenStateChanged);

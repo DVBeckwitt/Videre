@@ -224,6 +224,7 @@ class _RecommendedVideosState extends State<RecommendedVideos> {
                     width: cardWidth,
                     child: FeedVideoBranding(
                       key: ValueKey(item.videoId),
+                      watchRecommendation: true,
                       video: item,
                       builder: (display) => VideoListItem(
                         video: display,
@@ -243,6 +244,7 @@ class _RecommendedVideosState extends State<RecommendedVideos> {
                 padding: const EdgeInsets.only(bottom: 16),
                 child: FeedVideoBranding(
                   key: ValueKey(item.videoId),
+                  watchRecommendation: true,
                   video: item,
                   builder: (display) => CompactVideo(
                     video: display,
@@ -291,6 +293,7 @@ class _RecommendedVideosState extends State<RecommendedVideos> {
                 children: [
                   Expanded(
                       child: FeedVideoBranding(
+                          watchRecommendation: true,
                           video: item,
                           builder: (display) => TvVideoItem(
                                 key: ValueKey('video-item-${item.videoId}'),
@@ -365,6 +368,7 @@ class _RecommendedVideosState extends State<RecommendedVideos> {
                 child: Column(children: [
                   FeedVideoBranding(
                     key: ValueKey(item.videoId),
+                    watchRecommendation: true,
                     video: item,
                     builder: (display) => VideoListItem(
                       video: display,

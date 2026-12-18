@@ -53,9 +53,14 @@ On Android, a regular tap on a public song can play its complete audio from
 the playback cache. The cached audio must match the recording, any known
 duration, and the current profile, instance account, backend, and streaming
 quality. An incomplete or missing cache entry uses the normal playback path.
-When you select an online song with no playback active on Android, Videre can
-prepare an empty audio player silently on the device while it fetches song
-details. It opens the selected stream once the song details are available.
+On Android, when nothing is playing, Videre can prepare an empty audio player
+while Discover is visible. This step requests no audio and takes no audio focus.
+Leaving Discover or waiting 30 seconds releases an unused player. Videre can
+also prepare the player while fetching the song you tapped.
+If Discover is already fetching that song's details from your Music instance,
+Videre can reuse the response once it checks the connection, filters and
+stream URLs. After 1.2 seconds it can start a fresh request if needed.
+The player opens the selected stream as soon as it has usable details.
 Optional result verification and audio preparation yield for up to 20 seconds
 while the selected song starts. Requests needed for playback can continue.
 If Android is already checking the exact next song in the queue, playback
@@ -97,19 +102,22 @@ return to the artist page at the same position.
 **Home** shows saved music, listening history, and recommendations. On phones
 and tablets with a Music tab, Videre can prepare local picks before you swipe
 to Music. After two quiet seconds in the foreground, it can also prepare one
-general Discover selection and check up to two public songs through your Music
-instance. This follows **Download on Wi-Fi only**, pauses during playback
-startup, and stays off when Music history recording is paused. Searches for
-saved interests, artists and genres wait until you open Music.
+general Discover selection and check short samples for up to nine public songs
+on Wi-Fi. If **Download on Wi-Fi only** is off, Videre can check up to two
+public songs on mobile data. Opening Music uses the results and checks already
+in progress. Preparation pauses during playback startup and stays off when
+Music history recording is paused. Searches for saved interests, artists and
+genres wait until you open Music.
 
 Returning to Music keeps eligible recommendations in place. After six hours,
 Videre can replace a few songs at a time. If an audio link needs checking
 sooner, Videre can check the same songs without fetching a whole new selection.
 Use the refresh button beside a row to change just that selection. Pull down
-to refresh the page. If you open Music during a background lookup, songs can
-appear as soon as they pass their playback checks. The **Discover music**
-shortcut appears when it can take you to songs. Saved artist choices appear as
-their tracks become available.
+to refresh the page. If you open Music during a background lookup, Discover
+can show songs as soon as their details pass your filters. Audio checks
+continue in the background. The **Discover music** shortcut appears when it
+can take you to songs. Saved artist choices appear as their tracks become
+available.
 
 In Music recommendation settings, **Discovery variety** lets you favor
 **Familiar artists** or **New artists**. **Balanced mix** is the default.
@@ -220,21 +228,56 @@ view or copy the source address.
 
 Under **Explore by saved artist**, choosing an artist switches to songs already
 found for that artist. The artist search skips songs already saved to your
-profile. Discovery checks each candidate's detailed metadata and only shows
-videos categorized as Music.
-Live, upcoming, missing-category, and unrelated results are excluded. This uses
-the instance's upload categories; it cannot independently verify the audio or
-correct an uploader's inaccurate category. Online Songs search applies this
-check when **Music only** is enabled.
+profile. Online Songs search checks the instance's Music category when
+**Music only** is enabled.
 
-General Discover and each of up to three saved-artist selections inspect at
-most eight initial candidates and return up to six tracks. Explore warms small
-previews for up to four visible genres. Selecting a genre starts a paged search
-on your Music instance. Songs appear as their checks finish. A genre can have
-fewer than 50 results when the instance runs out of eligible recordings.
+**Discover music** shows three rows of three songs per page. Swipe left up
+to four times to browse up to 45 songs. You can tap a song as soon as it appears.
+General and saved-artist searches look for official audio first. Among the
+results, Discover favors credited album tracks and verified Topic releases,
+then verified official audio. A music video can still fill a slot. Videre
+compares the artist, title, edition, album and length before grouping uploads.
+A music video can run a few seconds longer than the song.
+
+When the Invidious search page has enough clearly identified releases,
+Videre can display them straight from that page. The instance may omit
+the Music category from search. A credited album track or verified
+publisher's Topic or official audio listing can still appear as a preview.
+Your filters apply first. Live, upcoming and explicitly non-Music listings
+are excluded. For ambiguous results, Videre looks up individual details.
+Background checks remove previews if the full category or your filters
+rule them out. Preview descriptions stay with your profile and connection.
+
+Your selection takes priority over background audio checks. If a check is
+inconclusive while the grid is loading, Videre limits further checks to one
+at a time until the catalog catches up. Unavailable songs make room for
+replacements. If a check is inconclusive, the song
+remains selectable. While Discover stays open, Videre can try once more
+with fresh stream details after at least 15 seconds. These retries run one
+at a time when the initial checks and catalog requests have settled.
+
+Videre saves up to 45 song descriptions per selection for your profile and
+Music connection. When you return, the grid can show these songs straight
+away while current availability is checked. A cached description does not
+authorize playback. Personal interest selections stay in your profile and
+are not restored while Music history recording is paused.
+
+Discover checks up to 20 candidates from each search response and prepares
+one page ahead as you swipe. The visible page takes priority over previews
+of charts, genres and other artists. The grid can be shorter if the instance
+asks Videre to wait, two consecutive pages add no eligible songs, or the
+selection reaches 15 search pages.
+
+Explore warms small previews for up to four visible genres. Selecting a genre
+starts a paged search on your Music instance. Songs appear as their checks
+finish. A genre can have fewer than 50 results when the instance runs out of
+eligible recordings.
 Same-route metadata retries can add requests when the instance fails. On onion
-or SOCKS connections, candidate checks run one at a time. Other connections
-check at most two candidates concurrently.
+or SOCKS connections, candidate checks run one at a time. On other connections,
+the Discover grid starts with two detail requests at a time and can adjust
+between one and three. A slow request can finish while another song is
+checked. After repeated timeouts, Discover pauses for ten seconds. If you
+are still viewing that selection, it can make one automatic recovery attempt.
 An instance cooldown stops further checks and keeps tracks already verified.
 Press **Refresh** for another selection or **Retry** after a connection failure.
 Session changes discard old results. An unavailable instance never causes a
@@ -497,9 +540,10 @@ across the current search, shelves, or collection after scrolling stops. With
 focused song can qualify. A row must be at least two-thirds visible on the
 active browsing screen. Videre usually waits 750 milliseconds after scrolling
 or focus settles. One lookup can start after 300 milliseconds for a focused
-song on TV, a focused or hovered song on desktop, or a fully visible song at
-the top of the current online Music results. The limit is six lookups per
-minute, one at a time, with a 15-second timeout per metadata request.
+song on TV or a focused or hovered song on desktop. The same shorter wait
+applies when the first song on a Discover page or in online Music search
+results is fully visible. The limit is six lookups per minute, one at a time,
+with a 15-second timeout per metadata request.
 
 Videre holds up to 16 sets of prepared details in memory for up to 30 seconds.
 It can reuse a response of 512 KiB or less when the instance's cache rules
@@ -522,14 +566,45 @@ details. An explicit retry requests fresh details.
 
 On Android, **Preload song openings while browsing** is a separate option under
 **Settings → YT Music → Queue & controls**. It starts off and requires both
-**Preload song details while browsing** and **Buffer upcoming songs**. On
-Wi-Fi that Android classifies as unmetered, Videre can cache up to 256 KiB from
-the start of the preferred audio-only format for one eligible visible song.
-It requests that audio from your Music instance through your configured route,
-up to twice per minute and one opening at a time. Queue preparation takes
-priority. Selecting a song or leaving the screen stops any browsing request for
-audio still in progress. A buffered opening can help playback start sooner, and
-playback may need the network to continue.
+**Preload song details while browsing** and **Buffer upcoming songs**. With
+this option on and Wi-Fi available, Videre can start one song-detail lookup
+after 100 milliseconds. On phones and tablets, the leading song in an eligible
+shelf or list must be fully visible. This includes the leading Online Songs
+search result and the first card on the current Discover page. On Android TV,
+the shorter wait applies to a focused song. Other lookups follow the waits
+above.
+
+On Wi-Fi that Android classifies as unmetered, Videre can cache up to 256 KiB
+from the start of the preferred audio-only format for each of up to two
+eligible visible songs. With a one-song buffer or on TV, only one qualifies.
+Videre
+requests audio through your Music instance one opening at a time, at most
+twice per minute. Queue preparation takes priority. Discover can verify the
+same opening while Android buffers it. Selecting that exact stream lets the
+player reuse the pending read, with up to 200 milliseconds of extra wait.
+Other browsing reads stop when you select a song or leave the screen.
+Playback may need the network to continue.
+
+**Preload from approved media hosts**, in the same section on Android, starts
+off for each profile. It requires **Preload song openings while browsing** and
+its prerequisites. If your Music instance directs an opening request to a
+media host you've approved for that instance, Videre can follow it through
+your configured network route. The same unmetered Wi-Fi and browsing limits
+apply, including up to 256 KiB per opening. The host can see the connection's
+IP address and which song was requested before you select it. Videre keeps
+these bytes briefly in memory only.
+
+**Preload song playback while browsing** also starts off for each profile.
+With **Preload song openings while browsing** and its prerequisites enabled,
+Videre can briefly use an Android audio decoder to prepare one eligible
+public song while browsing on unmetered Wi-Fi. It prepares the player in a
+paused state from the buffered audio. Videre can reuse it when you select the
+prepared stream. The Music instance can see the song
+request and the connection's IP address before you make a selection. The
+same applies to a media host that serves the opening if you separately
+enabled **Preload from approved media hosts**. Pausing Music history stops
+this preparation. Enable the option again if you restore the profile from a
+backup.
 
 Under **Settings → YT Music → Queue & controls → When a song can’t play**,
 the default is **Find and play another version**. Videre looks for a matching
@@ -548,10 +623,15 @@ next song during autoplay without searching for another version.
 
 If a verified song's stream returns a web page or invalid audio, Videre can try
 a limited set of verified uploads of the same recording on the same instance.
-It uses the replacement for that play. If an upload is unavailable and a
-confident replacement plays, Videre remembers that version for the saved song
-or playlist in your profile. Read-only playlists keep their server-provided
-order and use the saved version locally.
+For liked songs and Music playlists, an imported upload is a starting point.
+Videre can look for the same recording through your Music instance while it
+loads the original. It checks the artist, title, edition, duration when known,
+and available audio. A verified or recently played opening can start directly.
+If the search is slow, Videre can use the playable original.
+
+Automatic matches last for one play. Your likes, playlist order and duplicate
+entries stay intact. A version you explicitly choose during playlist import
+stays selected. Device files and explicitly chosen downloads play directly.
 
 In **Queue**, choose **Prepare upcoming songs** to check the upcoming window.
 If a song fails, open its row menu and choose **Retry preparation**.
@@ -940,12 +1020,20 @@ that Google does not include cannot be reconstructed by this local importer.
 ## Audio quality, artwork, and lyrics
 
 **Settings → YT Music → Streaming audio quality** sets the active profile's
-preference for new Music streams. **Auto** uses Videre's normal source order.
+preference for new Music streams. **Auto** can reuse a format that passed
+an audio check in the past two minutes if the same Music connection still
+offers it for that song. When audio checks are slow, Auto can favor a lower
+bitrate for 30 seconds. Your manual quality choice takes priority.
 **Data saver** prefers the lowest advertised bitrate in the selected audio
 language, and **Highest available** prefers the highest. In Music Now Playing,
 **Audio quality** lists the renditions available from your selected Invidious
 instance. Choose a rendition for the playing song or select **Use profile
 default**. Downloaded audio has the quality it was saved with.
+
+On Android, a new player for streaming songs can start once it has a
+second of audio buffered. If a song stalls, the player aims to buffer
+five seconds before resuming. When the same player handles a mixed queue
+of online and offline songs, it keeps its initial buffer setting.
 
 **Settings → YT Music → Cover corners** chooses **Rounded** or **Square** for
 the cover in expanded Music Now Playing in the active profile.
@@ -1120,8 +1208,10 @@ recovery.
 YouTube Music artwork uses the Invidious image proxy. Music discovery, playback,
 downloads, and notifications can use the selected instance for these images.
 Community cover lookups have their own consent and use a local cache for Music
-screens. Music notifications use stock or already saved download artwork.
-Optional SponsorBlock playback support retains its separate setting.
+screens. The Android media notification shows song details and controls while
+the stream starts. Remote covers for the notification and home screen widget
+can load afterward. Optional SponsorBlock playback support retains its
+separate setting.
 
 Videre video, audio, and built-in downloads use the selected Invidious media proxy by default.
 When a download needs a separate media host, choose **Allow once** for the current download or **Always allow** for that exact address. Remembered download hosts can be forgotten in **Manage servers**.

@@ -13,6 +13,7 @@ import 'package:settings_ui/settings_ui.dart';
 import '../../../feedback/views/open_feedback.dart';
 import '../../../downloads/views/components/download_folder.dart';
 import '../../states/settings.dart';
+import 'app_updates.dart';
 import 'instances.dart';
 import 'music_settings.dart';
 import 'network_proxy.dart';
@@ -155,6 +156,12 @@ class SettingsScreen extends StatelessWidget {
                     description: Text(locals.musicSettingsSummary),
                     onPressed: (context) =>
                         openMusicSettings(context, television: false),
+                  ),
+                  SettingsTile.navigation(
+                    leading: const Icon(Icons.system_update_alt_outlined),
+                    title: Text(locals.appUpdates),
+                    description: Text(appUpdatesSummary(locals, state)),
+                    onPressed: (context) => openAppUpdates(context),
                   ),
                   SettingsTile.navigation(
                     leading: const Icon(Icons.notifications_outlined),

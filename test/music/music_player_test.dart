@@ -72,6 +72,7 @@ import 'package:clipious/player/models/local_music_playback.dart';
 import 'package:clipious/player/models/media_command.dart';
 import 'package:clipious/player/models/media_event.dart';
 import 'package:clipious/player/models/music_selection_feedback.dart';
+import 'package:clipious/player/models/music_startup_priority.dart';
 import 'package:clipious/player/models/music_audio_quality.dart';
 import 'package:clipious/player/models/playback_queue.dart';
 import 'package:clipious/player/models/playback_instance_fallback.dart';
@@ -352,6 +353,11 @@ class _PerformancesCatalog extends MusicCatalogService {
 }
 
 class _Player extends TestPlayerCubit {
+  bool engineOwned = false;
+
+  @override
+  bool get ownsAudioDecoder => engineOwned || super.ownsAudioDecoder;
+
   final preparation = ValueNotifier<Map<String, MusicPreparationStatus>>({});
   int prepareRequests = 0;
   final preparationRetries = <String>[];
@@ -705,6 +711,26 @@ void main() {
         )));
     await tester.pump();
   }
+
+  testWidgets('the first engine-owned song defers controls until source load',
+      (tester) async {
+    player.engineOwned = true;
+    player.musicSelectionFeedback.value = MusicSelectionStatus(
+        player.musicQueueSelectionOccurrence(song),
+        showOpeningPlayer: true,
+        deferPlayerSurface: true);
+    await pump(tester, child: const Stack(children: [Player(844)]));
+    expect(find.byType(MusicPlayerOpening), findsOneWidget);
+    expect(find.byType(MusicPlayer, skipOffstage: false), findsNothing);
+    player.musicSelectionFeedback.value = MusicSelectionStatus(
+        player.musicQueueSelectionOccurrence(song),
+        showOpeningPlayer: true);
+    await tester.pump();
+    expect(find.byType(MusicPlayerOpening), findsOneWidget);
+    expect(find.byType(MusicPlayer, skipOffstage: false), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(Duration.zero);
+  });
 
   testWidgets('full player shows the selected occurrence and keeps transport',
       (tester) async {
@@ -1804,6 +1830,35 @@ void main() {
     current.result.complete(null);
     await tester.pumpAndSettle();
     expect(videoToggle, findsNothing);
+  });
+
+  testWidgets('optional music video lookup yields to selected audio startup',
+      (tester) async {
+    final catalog = await seedVideoSong(tester);
+    final owner = Object();
+    final startup = Object();
+    MusicStartupPriority.begin(owner, startup);
+    addTearDown(() => MusicStartupPriority.end(owner, startup));
+    await pump(tester);
+    expect(catalog.requests, isEmpty);
+    MusicStartupPriority.end(owner, startup);
+    await tester.pumpAndSettle();
+    final stale = catalog.requests.single;
+
+    MusicStartupPriority.begin(owner, startup);
+    expect(stale.isCurrent(), isFalse);
+    stale.result.complete(clipFor(stale.song));
+    await tester.pumpAndSettle();
+    expect(videoToggle, findsNothing);
+    expect(catalog.requests, hasLength(1));
+
+    MusicStartupPriority.end(owner, startup);
+    await tester.pumpAndSettle();
+    expect(catalog.requests, hasLength(2));
+    final fresh = catalog.requests.last;
+    fresh.result.complete(clipFor(fresh.song));
+    await tester.pumpAndSettle();
+    expect(videoToggle, findsOneWidget);
   });
 
   testWidgets('music video lookup starts when the playing song is hydrated',

@@ -10,6 +10,7 @@ import 'package:clipious/music/models/music_alternate_upload.dart';
 import 'package:clipious/music/models/music_library_entry.dart';
 import 'package:clipious/music/models/music_version_origin.dart';
 import 'package:clipious/music/services/invidious_music_catalog_service.dart';
+import 'package:clipious/music/services/music_availability_history.dart';
 import 'package:clipious/music/services/music_catalog_service.dart';
 import 'package:clipious/music/services/music_library_service.dart';
 import 'package:clipious/music/services/music_playlist_versions.dart';
@@ -32,6 +33,7 @@ import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/settings/models/db/settings.dart';
 import 'package:clipious/settings/models/errors/invidious_service_error.dart';
 import 'package:clipious/settings/models/instance_activity_preferences.dart';
+import 'package:clipious/settings/models/music_unavailable_song_action.dart';
 import 'package:clipious/settings/states/settings.dart';
 import 'package:clipious/videos/models/adaptive_format.dart';
 import 'package:clipious/videos/models/ided_video.dart';
@@ -176,7 +178,21 @@ class _CandidatePreparer extends HeldMusicPreparer {
 
 class _Catalog extends MusicCatalogService {
   final requests = <Video>[];
+  final savedRequests = <(String, Server)>[];
+  FutureOr<Video?> Function()? preferred;
   late MusicAlternateUploadResult result;
+
+  @override
+  Future<MusicAlternateUploadResult> prepareSavedSong(Video original,
+      {required Server expectedServer,
+      required bool Function() isCurrent}) async {
+    savedRequests.add((original.videoId, expectedServer));
+    final upload = await preferred?.call();
+    return upload == null
+        ? const MusicAlternateUploadResult(MusicAlternateUploadStatus.exhausted)
+        : MusicAlternateUploadResult(MusicAlternateUploadStatus.ready,
+            automatic: upload);
+  }
 
   @override
   Future<MusicAlternateUploadResult> prepareAlternateUpload(Video original,
@@ -268,6 +284,197 @@ void main() {
     final next = current.copyWith(videoId: 'upcoming001');
     await player.playMusicCollectionQueue([current, next], queueTitle: 'Queue');
   }
+
+  group('saved song playback', () {
+    final row = _song.copyWith(author: 'Artist', isListed: true);
+    late MusicLibraryService library;
+    late Server server;
+    Video playable(Video song) => song.copyWith(
+            playbackConnection: BackendPlayback(server),
+            playbackSourceId: Object(),
+            formatStreams: [],
+            adaptiveFormats: [
+              AdaptiveFormat.fromJson({
+                ...alternate.adaptiveFormats!.single.toJson(),
+                'url':
+                    '${server.url}/videoplayback?id=${song.videoId}&itag=140',
+              })
+            ]);
+    Video preferred(String id) => playable(alternate.copyWith(
+        videoId: id, isListed: true, musicMetadata: row.musicMetadata));
+    Future<void> like(Video song) =>
+        library.setSongLiked(MusicLibraryEntry.song(song), liked: true);
+    Future<void> playLiked() =>
+        player.playVideo([library.likedSongs.single.toVideo()],
+            fromMusic: true, audio: true, startIndex: 0);
+
+    setUp(() async {
+      library = MusicLibraryService.forProfile(db, db.profileId);
+      server = await db.getCurrentlySelectedServer();
+      api.loadedFor[row.videoId] = playable(row);
+      catalog.preferred = () => preferred(_otherId);
+    });
+
+    test('each play chooses a fresh upload without changing the like',
+        () async {
+      await like(row);
+      for (final id in [_otherId, 'alternate02']) {
+        catalog.preferred = () => preferred(id);
+        await playLiked();
+        final selected = player.state.currentlyPlaying!;
+        expect(selected.videoId, row.videoId);
+        expect(musicTimelineId(selected), id);
+        expect(selected.adaptiveFormats!.single.url, contains('id=$id&'));
+        player.reportMusicUploadProgress(selected);
+        if (id == _otherId) {
+          player.hide();
+          await player.stream
+              .firstWhere((state) => state.isHidden)
+              .timeout(const Duration(seconds: 3));
+        }
+        expect(library.likedSongs.single.id, row.videoId);
+      }
+      expect(catalog.savedRequests,
+          [(row.videoId, server), (row.videoId, server)]);
+      expect(catalog.requests, isEmpty);
+    });
+
+    for (final local in [true, false]) {
+      test('playlist keeps its exact duplicate and original IDs: local=$local',
+          () async {
+        final id = local
+            ? await api.createLocalPlaylistWithEntries('Saved', [row, row])
+            : 'PLsaved';
+        final reference = PlaylistReference(
+            kind: local ? PlaylistSourceKind.local : PlaylistSourceKind.public,
+            playlistId: id!,
+            profileId: db.profileId);
+        List<Video> rows() => local
+            ? api
+                .getLocalPlaylists()
+                .singleWhere((p) => p.playlistId == id)
+                .videos
+            : [row.copyWith(indexId: 'a'), row.copyWith(indexId: 'b')];
+        final ids =
+            assignPlaylistEntryIds(rows()).map(playbackQueueId).toList();
+        await player.playPlaylist(rows(),
+            reference: reference, fromMusic: true, audio: true, startIndex: 1);
+        final selected = player.state.currentlyPlaying!;
+        expect(catalog.savedRequests, [(row.videoId, server)]);
+        expect(musicTimelineId(selected), _otherId);
+        expect(player.state.currentQueueId, ids.last);
+        expect(player.state.videos.map(playbackQueueId), ids);
+        player.reportMusicUploadProgress(selected);
+        await player.saveProgress(22);
+        expect(rows().map((v) => v.videoId), [row.videoId, row.videoId]);
+        expect(
+            MusicPlaylistVersions(db)
+                .forPlayback(reference, rows().last)
+                .videoId,
+            row.videoId);
+      });
+    }
+
+    test('decoder rejection falls back to the already resolved original',
+        () async {
+      await like(row);
+      await playLiked();
+      final selected = player.state.currentlyPlaying!;
+      expect(musicTimelineId(selected), _otherId);
+      expect(
+          await player.recoverMusicUpload(selected, api.failure,
+              isCurrent: () => true),
+          isTrue);
+      expect(musicTimelineId(player.state.currentlyPlaying!), row.videoId);
+      expect(api.metadata, [row.videoId]);
+      expect(catalog.savedRequests, hasLength(1));
+      expect(catalog.requests, isEmpty);
+    });
+
+    test('an imported duration cannot override fresh recording details',
+        () async {
+      await like(row);
+      api.loadedFor[row.videoId] = playable(row.copyWith(lengthSeconds: 260));
+      await playLiked();
+      expect(catalog.savedRequests, hasLength(1));
+      expect(musicTimelineId(player.state.currentlyPlaying!), row.videoId);
+      expect(player.state.currentlyPlaying!.lengthSeconds, 260);
+    });
+
+    test('an empty lookup leaves a healthy original playable', () async {
+      await like(row);
+      catalog.preferred = () => null;
+      await playLiked();
+      expect(catalog.savedRequests, [(row.videoId, server)]);
+      expect(musicTimelineId(player.state.currentlyPlaying!), row.videoId);
+      expect(catalog.requests, isEmpty);
+    });
+
+    test('an ID-only import keeps the song details learned from its instance',
+        () async {
+      await library.setSongLiked(
+          MusicLibraryEntry(
+              kind: MusicLibraryKind.song, id: row.videoId, title: row.videoId),
+          liked: true);
+      await playLiked();
+      expect(catalog.savedRequests, [(row.videoId, server)]);
+      final selected = player.state.currentlyPlaying!;
+      expect(musicTimelineId(selected), _otherId);
+      expect(selected.videoId, row.videoId);
+      expect(selected.musicMetadata?.title, row.title);
+      expect(selected.musicMetadata?.artist, row.author);
+    });
+
+    test('a late lookup cannot replace a more recent selection', () async {
+      await like(row);
+      final started = Completer<void>();
+      final held = Completer<Video>();
+      catalog.preferred = () {
+        started.complete();
+        return held.future;
+      };
+      final opening = playLiked();
+      final newer = row.copyWith(videoId: 'nextSong001');
+      api.loadedFor[newer.videoId] = playable(newer);
+      try {
+        await started.future.timeout(const Duration(seconds: 2));
+        await playTapped(newer);
+      } finally {
+        held.complete(preferred(_otherId));
+        await opening;
+      }
+      expect(musicTimelineId(player.state.currentlyPlaying!), newer.videoId);
+      expect(catalog.savedRequests, [(row.videoId, server)]);
+    });
+
+    for (final guard in ['unsaved', 'unlisted', 'pinned', 'skip', 'device']) {
+      test('$guard rows never dispatch a saved song lookup', () async {
+        final song = switch (guard) {
+          'unlisted' => row.copyWith(
+              isListed: false,
+              watchSource: WatchVideoAccount.fromServer(server)),
+          'pinned' => row.copyWith(
+              musicMetadata: row.musicMetadata!
+                  .withVersionOrigin(const MusicVersionOrigin.manual())),
+          'device' => row.copyWith(videoId: 'device:${'a' * 64}'),
+          _ => row,
+        };
+        if (guard != 'unsaved') await like(song);
+        if (guard == 'skip') {
+          await settings
+              .setMusicUnavailableSongAction(MusicUnavailableSongAction.skip);
+        }
+        api.loadedFor[song.videoId] = playable(song);
+        await player.playVideo([song], audio: true, fromMusic: true);
+        expect(catalog.savedRequests, isEmpty);
+        if (guard == 'device') {
+          expect(api.metadata, isEmpty);
+        } else {
+          expect(musicTimelineId(player.state.currentlyPlaying!), song.videoId);
+        }
+      });
+    }
+  });
 
   test('a public Music tap replaces a confirmed unavailable HTTP 500 upload',
       () async {
@@ -465,9 +672,13 @@ void main() {
 
   for (final local in [false, true]) {
     test(
-        'first matched playback keeps its time on playlist resume: local=$local',
+        'automatic playback keeps the liked song and playlist resume: local=$local',
         () async {
       final row = _song.copyWith(isListed: true);
+      final library = MusicLibraryService.forProfile(db, db.profileId);
+      final savedSong = MusicLibraryEntry.song(row);
+      await library.save(savedSong);
+      await library.setSongLiked(savedSong, liked: true);
       final id = local
           ? await api.createLocalPlaylistWithEntries('Morning', [row, row])
           : null;
@@ -482,45 +693,59 @@ void main() {
               .videos
           : [row.copyWith(indexId: 'first'), row.copyWith(indexId: 'second')];
       final rows = source();
+      final occurrences = assignPlaylistEntryIds(rows).map(playbackQueueId);
+      final cursor = MusicAlternateUploadCursor(
+          (_) => fail('Playback already advanced on the first match'));
+      catalog.result = MusicAlternateUploadResult(
+          MusicAlternateUploadStatus.ready,
+          automatic: alternate,
+          remainingCandidates: cursor);
       await player.playPlaylist(rows,
           reference: reference, fromMusic: true, audio: true, startIndex: 1);
       final selected = player.state.currentlyPlaying!;
       expect(selected.videoId, row.videoId);
       expect((selected.playbackSourceId as MusicAlternateUpload).upload.videoId,
           _otherId);
+      expect(cursor.hasNext, isTrue);
       player.reportMusicUploadProgress(selected);
-      final versions = MusicPlaylistVersions(db);
-      final changes = db.watchSetting(
-          local ? 'local-playlists' : 'music-playlist-versions-v1');
-      bool persisted() => local
-          ? source().last.videoId == _otherId
-          : versions.forPlayback(reference, rows.last).videoId == _otherId;
-      if (!persisted()) {
-        await changes
-            .firstWhere((_) => persisted())
-            .timeout(const Duration(seconds: 3));
-      }
+      expect(cursor.hasNext, isFalse);
+      final availability = MusicAvailabilityHistory.forConnection(
+          db, await db.getCurrentlySelectedServer());
+      expect(availability.recentlyPlayed(_otherId), isTrue);
       await player.saveProgress(37);
+      expect(library.savedSong(row.videoId), isNotNull);
+      expect(library.savedSong(_otherId), isNull);
+      expect(library.likedSongs.map((song) => song.id), [row.videoId]);
+      expect(
+          source().map((entry) => entry.videoId), [row.videoId, row.videoId]);
+      expect(
+          assignPlaylistEntryIds(source()).map(playbackQueueId), occurrences);
+      expect(
+          MusicPlaylistVersions(db).forPlayback(reference, rows.last).videoId,
+          row.videoId);
       final progress = PlaylistProgressService.forProfile(db, db.profileId);
       final saved = progress.get(reference)!;
       final target = saved.resolve(source())!;
       expect(target.index, 1);
       expect(
           progress.resumePosition(saved, target), const Duration(seconds: 37));
-      expect(db.getVideoPlaybackProgress(_otherId).resumePosition(),
+      expect(db.getVideoPlaybackProgress(row.videoId).resumePosition(),
           const Duration(seconds: 37));
     });
   }
 
   for (final local in [true, false]) {
     test(
-        'missing remembered replacement reopens the original after progress: local=$local',
+        'legacy missing replacement reopens the original without rewriting: local=$local',
         () async {
       final row = _song.copyWith(isListed: true);
       final other = row.copyWith(videoId: _otherId);
+      final legacy = other.copyWith(
+          musicMetadata: row.musicMetadata!.withVersionOrigin(
+              MusicVersionOrigin.automatic(row.videoId, publiclyListed: true)));
       final id = local
           ? await api
-              .createLocalPlaylistWithEntries('Return', [row, other, row])
+              .createLocalPlaylistWithEntries('Return', [row, other, legacy])
           : 'PLreturn';
       final reference = PlaylistReference(
           kind: local ? PlaylistSourceKind.local : PlaylistSourceKind.public,
@@ -537,43 +762,31 @@ void main() {
               row.copyWith(index: 2)
             ];
       final versions = MusicPlaylistVersions(db);
-      Future<void> waitFor(bool Function() done) async {
-        final changes = db.watchSetting(
-            local ? 'local-playlists' : 'music-playlist-versions-v1');
-        if (!done()) {
-          await changes
-              .firstWhere((_) => done())
-              .timeout(const Duration(seconds: 3));
-        }
+      if (!local) {
+        await versions.remember(reference, rows().last, legacy,
+            playedId: row.videoId, isCurrent: () => true);
       }
 
       String selected() => versions.forPlayback(reference, rows().last).videoId;
       final queueIds =
           assignPlaylistEntryIds(rows()).map(playbackQueueId).toList();
-      await player.playPlaylist(rows(),
-          reference: reference, startIndex: 2, fromMusic: true);
-      final first = player.state.currentlyPlaying!;
-      expect(musicTimelineId(first), _otherId);
-      player.reportMusicUploadProgress(first);
-      await waitFor(() => selected() == _otherId);
+      expect(selected(), _otherId);
       final admitted = BackendPlayback(await db.getCurrentlySelectedServer());
       api.loadedFor[row.videoId] = row.copyWith(
           playbackConnection: admitted,
           adaptiveFormats: alternate.adaptiveFormats,
           formatStreams: [],
           playbackSourceId: Object());
-      api.metadata.clear();
-      catalog.requests.clear();
       await player.playPlaylist(rows(),
           reference: reference, startIndex: 2, fromMusic: true);
       final recovered = player.state.currentlyPlaying!;
       expect(api.metadata, [_otherId, row.videoId]);
       expect(catalog.requests, isEmpty);
       expect(musicTimelineId(recovered), row.videoId);
-      expect(selected(), _otherId,
-          reason: 'READY alone cannot reverse the saved identity');
+      expect(selected(), _otherId);
       player.reportMusicUploadProgress(recovered);
-      await waitFor(() => selected() == row.videoId);
+      await player.saveProgress(37);
+      expect(selected(), _otherId);
       expect(rows()[1].videoId, _otherId);
       expect(assignPlaylistEntryIds(rows()).map(playbackQueueId), queueIds);
     });
@@ -601,10 +814,12 @@ void main() {
     });
   }
 
-  test('only foreground native play commits a confident version to saved Music',
+  test('only foreground progress commits a confirmed user-selected version',
       () async {
     final library = MusicLibraryService.forProfile(db, db.profileId);
-    await library.save(MusicLibraryEntry.song(_song));
+    final song = MusicLibraryEntry.song(_song);
+    await library.save(song);
+    await library.setSongLiked(song, liked: true);
     final id =
         await api.createLocalPlaylistWithEntries('Morning', [_song, _song]);
     List<Video> rows() => api
@@ -612,9 +827,12 @@ void main() {
         .singleWhere((playlist) => playlist.playlistId == id)
         .videos;
     final ids = rows().map((r) => r.indexId).toList();
-    await player.playVideo([_song], fromMusic: true, audio: true);
+    final chosen =
+        MusicAlternateUpload(alternate, confident: true, userSelected: true)
+            .playbackFor(_song);
+    await player.playVideo([chosen], fromMusic: true, audio: true);
     final selected = player.state.currentlyPlaying!;
-    expect(selected.playbackSourceId, isA<MusicAlternateUpload>());
+    expect(selected.playbackSourceId, same(chosen.playbackSourceId));
     player.reportMusicUploadReady(selected);
     // just_audio can optimistically announce playing before Android grants focus.
     player.setEvent(
@@ -643,6 +861,10 @@ void main() {
     }
     expect(rows().map((r) => r.indexId), ids);
     expect(library.savedSong(_song.videoId), isNull);
+    expect(library.savedSong(_otherId)?.versionOrigin?.manual, isTrue);
+    expect(library.likedSongs.single.versionOrigin?.manual, isTrue);
+    expect(rows().every((r) => r.musicMetadata?.versionOrigin?.manual == true),
+        isTrue);
   });
 
   test('ambiguous recovery switches only when the listener chooses', () async {

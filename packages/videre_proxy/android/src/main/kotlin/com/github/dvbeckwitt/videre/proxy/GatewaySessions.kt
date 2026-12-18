@@ -70,6 +70,9 @@ object GatewaySessions : GatewayCookieAccess {
         return revision(context)
     }
 
+    internal fun allowsAnonymousMediaOpening(context: GatewayContext): Boolean =
+        !enabled(context) && !store().getBoolean("pending_${context.key}", false)
+
     fun status(context: GatewayContext): Map<String, Any> = onMain {
         val available = supported()
         val pending = store().getBoolean("pending_${context.key}", false)
