@@ -1474,7 +1474,7 @@ void main() {
         metadata.responses.single.completeError(
             InvidiousServiceError('Unavailable', statusCode: 503));
         await metadata.backupStarted.future.timeout(const Duration(seconds: 3));
-        expect(video.state.retryingVideo, isTrue);
+        expect(video.state.retryingVideo, isFalse);
         expect(metadata.backupRequests.single.playbackConnection!.server.url,
             'https://inv.example');
         metadata.backupResponse.complete(Video(
@@ -1588,19 +1588,34 @@ void main() {
         });
       }
 
-      test('retry state follows only the current pending metadata load',
+      test('only slow automatic retry on the current load shows a notice',
           () async {
+        void Function()? showRetryNotice;
+        Future<void> reload() =>
+            runZoned(video.onReady, zoneSpecification: ZoneSpecification(
+                createTimer: (self, parent, zone, duration, callback) {
+              if (duration != const Duration(milliseconds: 2500)) {
+                return parent.createTimer(zone, duration, callback);
+              }
+              final timer = parent.createTimer(
+                  zone, const Duration(minutes: 1), callback);
+              showRetryNotice = () {
+                timer.cancel();
+                zone.run(callback);
+              };
+              return timer;
+            }));
+
         final oldObserver = metadata.loadObservers.single!;
         expect(oldObserver.isCurrent(), isTrue);
         expect(video.state.retryingVideo, isFalse);
         oldObserver.onRetry();
-        expect(video.state.retryingVideo, isTrue);
+        expect(video.state.retryingVideo, isFalse);
         expect(video.state.loadingVideo, isTrue);
 
         metadata.observers.single!(initialRequest.next()!);
         expect(video.state.retryingVideo, isFalse);
-        oldObserver.onRetry();
-        final retry = video.onReady();
+        final retry = reload();
         expect(video.state.retryingVideo, isFalse);
         expect(oldObserver.isCurrent(), isFalse);
         oldObserver.onRetry();
@@ -1608,6 +1623,8 @@ void main() {
         metadata.responses.first.complete(Video(videoId: 'old-result'));
         final currentObserver = metadata.loadObservers.last!;
         currentObserver.onRetry();
+        expect(video.state.retryingVideo, isFalse);
+        showRetryNotice!();
         expect(video.state.retryingVideo, isTrue);
         metadata.responses.last.complete(Video(videoId: recording));
         await retry;
@@ -1616,7 +1633,9 @@ void main() {
         currentObserver.onRetry();
         expect(video.state.retryingVideo, isFalse);
 
-        final failure = video.onReady();
+        final failure = reload();
+        showRetryNotice!();
+        expect(video.state.retryingVideo, isFalse); // Slow initial GET only.
         metadata.loadObservers.last!.onRetry();
         expect(video.state.retryingVideo, isTrue);
         metadata.responses.last.completeError(StateError('Unavailable'));
@@ -1624,12 +1643,21 @@ void main() {
         expect(video.state.retryingVideo, isFalse);
         expect(video.state.error, coulnotLoadVideos);
 
-        final pending = video.onReady();
+        final superseded = reload();
+        metadata.loadObservers.last!.onRetry();
+        final retiredTimer = showRetryNotice!;
+        final pending = reload();
+        retiredTimer();
+        expect(video.state.retryingVideo, isFalse);
+        metadata.responses[metadata.responses.length - 2]
+            .complete(Video(videoId: recording));
+        await superseded;
         final finalObserver = metadata.loadObservers.last!;
         final snapshot = video.state;
         final closing = video.close();
         expect(finalObserver.isCurrent(), isFalse);
         finalObserver.onRetry();
+        showRetryNotice!();
         expect(video.state, same(snapshot));
         await closing;
         metadata.responses.last.complete(Video(videoId: recording));

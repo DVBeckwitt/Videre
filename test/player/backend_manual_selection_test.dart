@@ -11,6 +11,7 @@ import 'package:clipious/home/models/db/home_layout.dart';
 import 'package:clipious/main.dart' as app_main;
 import 'package:clipious/media_handler.dart';
 import 'package:clipious/network/activity_instance_route.dart';
+import 'package:clipious/player/audio_playback_sources.dart';
 import 'package:clipious/player/models/backend_playback.dart';
 import 'package:clipious/player/models/backend_recovery.dart';
 import 'package:clipious/player/models/media_command.dart';
@@ -26,7 +27,6 @@ import 'package:clipious/settings/models/errors/invidious_service_error.dart';
 import 'package:clipious/settings/models/instance_activity_preferences.dart';
 import 'package:clipious/settings/states/settings.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
-import 'package:clipious/videos/models/adaptive_format.dart';
 import 'package:clipious/videos/models/format_stream.dart';
 import 'package:clipious/videos/models/music_metadata.dart';
 import 'package:clipious/videos/models/sponsor_segment.dart';
@@ -34,10 +34,12 @@ import 'package:clipious/videos/models/sponsor_segment_types.dart';
 import 'package:clipious/videos/models/video.dart';
 import 'package:clipious/videos/models/watch_video_selection.dart';
 import 'package:easy_debounce/easy_throttle.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:just_audio/just_audio.dart' show DashAudioSource;
 
 import '../test_app_cubit.dart';
 import '../test_player_cubit.dart';
@@ -272,7 +274,48 @@ void main() {
     });
   }
 
-  test('Listen refreshes a Watch manifest on its Video primary', () async {
+  Future<void> expectListenManifestHandoff(
+      Video recording, BackendPlayback route) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    await player.playVideo([recording], audio: true);
+    expect(manualService.metadataCalls, 0);
+    expect(manualService.activityRequests, isEmpty);
+    expect(manualService.playbackOnlyRequests, isEmpty);
+    expect(player.state.isAudio, isTrue);
+    final command = player.state.mediaCommand!.value as SwitchVideoValue;
+    expect(command.video.playbackConnection, same(route));
+    expect(command.video.dashUrl, recording.dashUrl);
+    expect(command.video.title, recording.title);
+    final requests = <Uri>[];
+    const mpd = '<MPD type="static"><Period/></MPD>';
+    final client = MockClient((request) async {
+      requests.add(request.url);
+      return http.Response(mpd, 200, request: request);
+    });
+    addTearDown(client.close);
+    service = Service(httpClient: client);
+    final plan = (await resolveAudioPlaybackSources(
+        video: command.video,
+        offlineVideo: null,
+        sessionId: 'watch-listen-handoff',
+        isCurrent: () => true,
+        watchAudio: player.watchAudioPreferenceFor(command.video),
+        skipDownload: true))!;
+    expect(plan.playbackRoute, same(route));
+    final candidate = plan.sources.single as DashAudioSource;
+    expect(candidate.sourceUrl, '${recording.dashUrl}?local=true');
+    expect(requests, isEmpty);
+    final prepared =
+        await plan.watchManifestPreparations[candidate]!() as DashAudioSource;
+    expect(prepared.inlineDashManifest, mpd);
+    expect(prepared.sourceUrl, candidate.sourceUrl);
+    expect(requests, [Uri.parse(candidate.sourceUrl)]);
+    expect(
+        (await db.getCurrentlySelectedServer()).accountId, preferred.accountId);
+  }
+
+  test('Listen keeps the Watch manifest on its Video primary', () async {
     final route = await watchHandoff();
     final recording = Video(
         videoId: 'recording01',
@@ -281,41 +324,15 @@ void main() {
         playbackConnection: route,
         playbackSourceId: Object(),
         dashUrl: '${watchFirst.url}/manifest.mpd');
-    final audio = AdaptiveFormat(
-        null,
-        '128000',
-        null,
-        '${watchFirst.url}/audio.m4a',
-        '140',
-        'audio/mp4',
-        '',
-        '',
-        '',
-        null,
-        null,
-        null,
-        null);
-    manualService.response =
-        Video(videoId: recording.videoId, adaptiveFormats: [audio]);
-
-    await player.playVideo([recording], audio: true);
-
-    expect(manualService.metadataCalls, 0);
-    final refreshed = manualService.activityRequests.single;
-    expect(refreshed.server.accountId, watchFirst.accountId);
-    expect(manualService.playbackOnlyRequests, [true]);
-    expect(player.state.isAudio, isTrue);
-    final command = player.state.mediaCommand!.value as SwitchVideoValue;
-    expect(command.video.playbackConnection, same(refreshed));
-    expect(command.video.adaptiveFormats!.single.url, audio.url);
+    await expectListenManifestHandoff(recording, route);
   });
 
-  for (final needsNext in [false, true]) {
-    test('Listen refreshes an admitted backup handoff, next backup=$needsNext',
+  for (final hasNext in [false, true]) {
+    test('Listen keeps an admitted backup manifest, next backup=$hasNext',
         () async {
       const backup = Server(id: 'watch-backup', url: 'https://backup.example');
       const next = Server(id: 'watch-next', url: 'https://next.example');
-      final route = await watchHandoff(backups: [backup, if (needsNext) next]);
+      final route = await watchHandoff(backups: [backup, if (hasNext) next]);
       expect(route.server, backup);
       final recording = Video(
           videoId: 'recording01',
@@ -325,58 +342,13 @@ void main() {
           playbackConnection: route,
           playbackSourceId: Object(),
           dashUrl: '${backup.url}/manifest.mpd');
-      final chosen = needsNext ? next : backup;
-      final audio = AdaptiveFormat(
-          null,
-          '128000',
-          null,
-          '${chosen.url}/audio.m4a',
-          '140',
-          'audio/mp4',
-          '',
-          '',
-          '',
-          null,
-          null,
-          null,
-          null);
-      final requested = <String>[];
-      final client = MockClient((request) async {
-        const headers = {'content-type': 'application/json'};
-        if (request.url.path != '/api/v1/videos/${recording.videoId}') {
-          return http.Response('[]', 200, request: request, headers: headers);
-        }
-        requested.add(request.url.origin);
-        if (needsNext && request.url.origin == backup.url) {
-          return http.Response('{"error":"Instance unavailable"}', 503,
-              request: request, headers: headers);
-        }
-        return http.Response(
-            jsonEncode(
-                Video(videoId: recording.videoId, adaptiveFormats: [audio])
-                    .toJson()),
-            200,
-            request: request,
-            headers: headers);
-      });
-      addTearDown(client.close);
-      service = Service(httpClient: client);
-
-      await player.playVideo([recording], audio: true);
-
-      expect(requested, [backup.url, if (needsNext) next.url]);
-      expect(player.state.isAudio, isTrue);
-      final command = player.state.mediaCommand!.value as SwitchVideoValue;
-      expect(command.video.playbackConnection?.server, chosen);
-      expect(command.video.playbackConnection?.activityRoute,
-          same(route.activityRoute));
-      expect(command.video.adaptiveFormats!.single.url, audio.url);
-      expect(command.video.title, recording.title);
+      await expectListenManifestHandoff(recording, route);
+      expect(route.activityRoute!.hasBackups, hasNext);
     });
   }
 
   test(
-      'Listen refreshes a manifest-only one-off Watch handoff on its chosen instance',
+      'Listen keeps a manifest-only one-off Watch handoff on its chosen instance',
       () async {
     const choice = Server(id: 'one-off', url: 'https://one-off.example');
     await db.upsertServer(choice);
@@ -390,44 +362,8 @@ void main() {
         playbackConnection: route,
         playbackSourceId: Object(),
         dashUrl: '${choice.url}/manifest.mpd');
-    final audio = AdaptiveFormat(
-        null,
-        '128000',
-        null,
-        '${choice.url}/audio.m4a',
-        '140',
-        'audio/mp4',
-        '',
-        '',
-        '',
-        null,
-        null,
-        null,
-        null);
-    final requested = <String>[];
-    final client = MockClient((request) async {
-      const headers = {'content-type': 'application/json'};
-      if (request.url.path != '/api/v1/videos/${recording.videoId}') {
-        return http.Response('[]', 200, request: request, headers: headers);
-      }
-      requested.add(request.url.origin);
-      return http.Response(
-          jsonEncode(Video(videoId: recording.videoId, adaptiveFormats: [audio])
-              .toJson()),
-          200,
-          request: request,
-          headers: headers);
-    });
-    addTearDown(client.close);
-    service = Service(httpClient: client);
-
-    await player.playVideo([recording], audio: true);
-
-    expect(requested, [choice.url]);
-    final command = player.state.mediaCommand!.value as SwitchVideoValue;
-    expect(command.video.playbackConnection?.activityRoute, same(plan));
-    expect(command.video.adaptiveFormats!.single.url, audio.url);
-    expect(command.video.title, recording.title);
+    await expectListenManifestHandoff(recording, route);
+    expect(plan.hasBackups, isFalse);
   });
 
   test('a stale Watch handoff refreshes only streams on its Video primary',

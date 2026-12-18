@@ -17,7 +17,9 @@ const setupSampleVideoId = 'dQw4w9WgXcQ';
 // The operator rotates these hosts independently of the sample video.
 // Only show them as candidates. The existing consent flow grants access.
 // https://status.chocolatemoo53.com/
-const _chocolateMooCompanions = {
+// EU destinations were also observed in the recorded frontend responses in
+// docs/verification/chocolatemoo53-eu.md and music-instance-comparison-2026-12-01.md.
+const _chocolateMooUsCompanions = {
   'https://yt-comp1.chocolatemoo53.com',
   'https://yt-comp2.chocolatemoo53.com',
   'https://yt-comp3.chocolatemoo53.com',
@@ -25,16 +27,27 @@ const _chocolateMooCompanions = {
   'https://yt-comp5.chocolatemoo53.com',
   'https://yt-comp6.chocolatemoo53.com',
 };
+const _chocolateMooEuCompanions = {
+  'https://eu.yt-comp1.chocolatemoo53.com',
+  'https://eu.yt-comp2.chocolatemoo53.com',
+  'https://eu.yt-comp3.chocolatemoo53.com',
+  'https://eu.yt-comp4.chocolatemoo53.com',
+  'https://eu.yt-comp5.chocolatemoo53.com',
+  'https://eu.yt-comp6.chocolatemoo53.com',
+};
 
 bool get supportsMediaCompanionDiscovery =>
     !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
 
-Set<String> knownMediaCompanionCandidates(Server server) =>
-    supportsMediaCompanionDiscovery &&
-            mediaCompanionInstanceAddress(server) == chocolateMooInstanceUrl
-        ? _chocolateMooCompanions
-            .difference(trustedMediaCompanionOrigins(server))
-        : const {};
+Set<String> knownMediaCompanionCandidates(Server server) {
+  if (!supportsMediaCompanionDiscovery) return const {};
+  final known = switch (mediaCompanionInstanceAddress(server)) {
+    chocolateMooInstanceUrl => _chocolateMooUsCompanions,
+    chocolateMooEuInstanceUrl => _chocolateMooEuCompanions,
+    _ => const <String>{},
+  };
+  return known.difference(trustedMediaCompanionOrigins(server));
+}
 
 // Check one primary video route and one primary audio route from the sample.
 // Uncertain results leave setup usable. Only an origin is presented for consent.

@@ -17,6 +17,7 @@ import 'package:clipious/settings/models/instance_activity_preferences.dart';
 import 'package:clipious/utils/request_cookies.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
 import 'package:clipious/videos/models/video.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -652,7 +653,7 @@ void main() {
         hosts.add(request.url.host);
         final response = recording(request);
         if (request.url.host == 'watch-backup.example') {
-          expect(aborted, isTrue);
+          expect(aborted, isFalse);
         } else {
           started.complete(request);
           HttpRequestCancellation.current?.onCancel(() {
@@ -674,14 +675,12 @@ void main() {
                 metadataActivity: InstanceActivity.video)
             .recordSuccess(metadataLatency: const Duration(milliseconds: 350));
       }
-      BackendPlayback? foreground;
       const softDeadline = Duration(milliseconds: 1100);
       const bodyGrace = Duration(milliseconds: 400);
       final timers = <Duration, void Function()>{};
       final graceScheduled = Completer<void>();
       final load = runZoned(
           () => api.getActivityVideo(videoId, route,
-              onBackendRequest: (request) => foreground = request,
               loadObserver: VideoLoadObserver(
                   isCurrent: _current,
                   onRetry: _noRetry,
@@ -700,23 +699,13 @@ void main() {
         if (duration == bodyGrace) graceScheduled.complete();
         return timer;
       }));
-      final timeout = hitDeadline
-          ? expectLater(load, throwsA(isA<TimeoutException>()))
-          : Future<void>.value();
       final request = await started.future;
       expect(timers.containsKey(softDeadline), listed && useBackup);
       if (receivingBody) await bodyStarted.future;
       timers[softDeadline]?.call();
       if (hitDeadline) {
-        await timeout;
+        expect((await load).playbackConnection?.isInstanceFallback, isTrue);
         expect(aborted, isTrue);
-        final alternate = await api.fetchPlaybackInstanceFallback(
-            Video(
-                videoId: videoId,
-                isListed: true,
-                playbackConnection: foreground),
-            isCurrent: _current);
-        expect(alternate?.playbackConnection?.isInstanceFallback, isTrue);
       } else {
         if (receivingBody) {
           await graceScheduled.future;
@@ -729,6 +718,611 @@ void main() {
         expect(aborted, isFalse);
       }
       expect(hosts, ['watch.example', if (hitDeadline) 'watch-backup.example']);
+    });
+  }
+
+  test('consecutive public Watch selections keep a usable primary or backup',
+      () async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    final db = globals.db = await SembastSqfDb.createInMemory();
+    addTearDown(db.close);
+    const primary = Server(id: 'primary', url: 'https://watch.example');
+    const backup =
+        Server(id: 'backup', url: 'https://eu.yt.chocolatemoo53.com');
+    await db.upsertServer(primary);
+    await db.upsertServer(backup);
+    await InstanceActivityPreferences.save(
+        db,
+        InstanceActivity.video,
+        InstanceActivityPreference(
+            primaryChoice: InstanceActivityPreferences.choiceId(primary),
+            backups: [InstanceActivityPreferences.choiceId(backup)]));
+    final sent = <String, Completer<http.Request>>{};
+    final replies = <String, Completer<http.Response>>{};
+    final canceled = <String>[];
+    final calls = <String>[];
+    final client = MockClient((request) {
+      final key = '${request.url.pathSegments.last}:${request.url.host}';
+      calls.add(key);
+      if (request.url.queryParameters['fields']?.contains('descriptionHtml') ??
+          false) {
+        return Future.value(http.Response(
+            jsonEncode({
+              'videoId': request.url.pathSegments.last,
+              'title': 'Recording',
+              'isListed': true,
+              'description': request.url.host,
+            }),
+            200,
+            request: request));
+      }
+      if (replies.containsKey(key)) return Future.value(recording(request));
+      sent[key]!.complete(request);
+      final reply = replies[key] = Completer<http.Response>();
+      HttpRequestCancellation.current?.onCancel(() {
+        canceled.add(key);
+        if (!reply.isCompleted) reply.complete(recording(request));
+      });
+      return reply.future;
+    });
+    addTearDown(client.close);
+    final api = Service(httpClient: client, now: () => now);
+    for (var i = 0; i < 3; i++) {
+      BackendPlayback(db.getAccount(primary.accountId)!,
+              reliabilityOwner: db,
+              health: api.backendHealth,
+              metadataActivity: InstanceActivity.video)
+          .recordSuccess(metadataLatency: const Duration(milliseconds: 350));
+    }
+
+    const softDeadline = Duration(milliseconds: 1100);
+    final results = <Video>[];
+    for (final (i, primaryWins, earlyInvalid) in [
+      (0, true, false),
+      (1, false, false),
+      (2, true, true),
+      (3, false, true),
+      (4, null, true),
+    ]) {
+      final videoId = 'ABCDEFGHIJ$i';
+      final a = '$videoId:watch.example';
+      final b = '$videoId:eu.yt.chocolatemoo53.com';
+      sent[a] = Completer<http.Request>();
+      sent[b] = Completer<http.Request>();
+      final plan = await ActivityInstanceRoute.resolve(
+          db, InstanceActivity.video,
+          publicContent: true);
+      void Function()? expireSoft;
+      WatchDetailsLoader? details;
+      final loaded = runZoned(
+          () => api.getActivityVideo(videoId, plan,
+              loadObserver: VideoLoadObserver(
+                  isCurrent: _current,
+                  onRetry: _noRetry,
+                  onWatchDetails: (load) => details = load)), zoneSpecification:
+              ZoneSpecification(
+                  createTimer: (self, parent, zone, duration, callback) {
+        if (duration != softDeadline) {
+          return parent.createTimer(zone, duration, callback);
+        }
+        final timer =
+            parent.createTimer(zone, const Duration(minutes: 1), callback);
+        expireSoft = () {
+          timer.cancel();
+          zone.run(callback);
+        };
+        return timer;
+      }));
+      final requestA = await sent[a]!.future;
+      expireSoft!();
+      final requestB = await sent[b]!.future;
+      expect(canceled.contains(a), isFalse);
+      expect(canceled.contains(b), isFalse);
+      if (primaryWins == null) {
+        final failed = expectLater(
+            loaded,
+            throwsA(isA<InvidiousServiceError>().having(
+                (error) => error.statusCode, 'invalid metadata status', 200)));
+        for (final (key, request) in [(a, requestA), (b, requestB)]) {
+          replies[key]!.complete(http.Response(
+              jsonEncode({
+                'videoId': videoId,
+                'title': 'Incomplete metadata',
+                'isListed': true,
+                'formatStreams': [],
+                'adaptiveFormats': [],
+              }),
+              200,
+              request: request));
+        }
+        await failed;
+        expect(plan.hasBackups, isFalse);
+        continue;
+      }
+      final win = primaryWins ? a : b;
+      final lose = primaryWins ? b : a;
+      final winRequest = primaryWins ? requestA : requestB;
+      final loseRequest = primaryWins ? requestB : requestA;
+      if (earlyInvalid) {
+        replies[lose]!.complete(http.Response(
+            jsonEncode({
+              'videoId': videoId,
+              'title': 'Incomplete metadata',
+              // The public selection retains its listing provenance even
+              // when this ChocolateMoo reply omits isListed. Its plain VOD MPD
+              // requires usable adaptive byte ranges, so it cannot win.
+              if (primaryWins)
+                'dashUrl': '${backup.url}/api/manifest/dash/id/$videoId'
+              else
+                'isListed': true,
+              'formatStreams': [],
+              'adaptiveFormats': [],
+            }),
+            200,
+            request: loseRequest));
+        // An empty but syntactically correct reply cannot decide the race.
+        var settled = false;
+        unawaited(loaded.then((_) => settled = true));
+        await Future<void>.delayed(Duration.zero);
+        expect(settled, isFalse);
+      }
+      replies[win]!.complete(recording(winRequest));
+      final video = await loaded;
+      results.add(video);
+      expect(video.videoId, videoId);
+      expect(video.playbackConnection?.server.url,
+          primaryWins ? primary.url : backup.url);
+      expect(video.playbackConnection?.isInstanceFallback, !primaryWins);
+      expect(video.hlsUrl, '${winRequest.url.origin}/playlist/index.m3u8');
+      final display = await details!(isCurrent: _current);
+      expect(display?.description, winRequest.url.host);
+      if (!earlyInvalid) expect(canceled.contains(lose), isTrue);
+      if (primaryWins && !earlyInvalid) {
+        expect(plan.hasBackups, isTrue);
+        expect(
+            api.backendHealth.hasRecentInstanceStartupFailure(backup), isFalse);
+        // Canceling speculation retains the saved target for a later actual
+        // decoder failure, with the first dispatch still charged to the cap.
+        final fallback =
+            await api.fetchPlaybackInstanceFallback(video, isCurrent: _current);
+        expect(fallback?.playbackConnection?.server.url, backup.url);
+      }
+    }
+    expect(results.map((video) => video.videoId),
+        ['ABCDEFGHIJ0', 'ABCDEFGHIJ1', 'ABCDEFGHIJ2', 'ABCDEFGHIJ3']);
+    expect(calls.where((key) => key.endsWith(':watch.example')).length, 7);
+    expect(
+        (await db.getCurrentlySelectedServer()).accountId, primary.accountId);
+  });
+
+  test('untrained public Watch recovers fast unusable metadata on saved routes',
+      () async {
+    final db = globals.db = await SembastSqfDb.createInMemory();
+    addTearDown(db.close);
+    const primary = Server(id: 'primary', url: 'https://watch.example');
+    const backup = Server(id: 'backup', url: 'https://backup.example');
+    const last = Server(id: 'last', url: 'https://last.example');
+    for (final server in [primary, backup, last]) {
+      await db.upsertServer(server);
+    }
+    await InstanceActivityPreferences.save(
+        db,
+        InstanceActivity.video,
+        InstanceActivityPreference(
+            primaryChoice: InstanceActivityPreferences.choiceId(primary),
+            backups: [
+              InstanceActivityPreferences.choiceId(backup),
+              InstanceActivityPreferences.choiceId(last),
+            ]));
+    var primaryBody = '';
+    var backupBody = '';
+    var lastUsable = true;
+    final hosts = <String>[];
+    final client = MockClient((request) async {
+      hosts.add(request.url.host);
+      if (request.url.host == 'last.example' && lastUsable) {
+        return recording(request);
+      }
+      return http.Response(
+          switch (request.url.host) {
+            'watch.example' => primaryBody,
+            'backup.example' => backupBody,
+            _ => '',
+          },
+          200,
+          request: request,
+          headers: {'content-type': 'application/json'});
+    });
+    addTearDown(client.close);
+    final api = Service(httpClient: client, now: () => now);
+    BackendPlayback untrained() =>
+        BackendPlayback(db.getAccount(primary.accountId)!,
+            reliabilityOwner: db,
+            health: api.backendHealth,
+            metadataActivity: InstanceActivity.video);
+    const videoId = 'ABCDEFGHIJK';
+    final emptyStreams = jsonEncode({
+      'videoId': videoId,
+      'title': 'Incomplete',
+      'isListed': true,
+      'formatStreams': [],
+      'adaptiveFormats': [],
+    });
+    final wrongRecording = jsonEncode({
+      'videoId': 'ABCDEFGHIJ0',
+      'title': 'Another recording',
+      'isListed': true,
+      'hlsUrl': '${primary.url}/playlist/index.m3u8',
+    });
+    for (final (a, b) in [
+      ('', emptyStreams),
+      (emptyStreams, wrongRecording),
+      (wrongRecording, '{'),
+      ('{', ''),
+    ]) {
+      primaryBody = a;
+      backupBody = b;
+      hosts.clear();
+      expect(untrained().metadataSoftDeadline, isNull);
+      final plan = await ActivityInstanceRoute.resolve(
+          db, InstanceActivity.video,
+          publicContent: true);
+      final video = await api.getActivityVideo(videoId, plan,
+          loadObserver: VideoLoadObserver(
+              isCurrent: _current, onRetry: _noRetry, onWatchDetails: (_) {}));
+      expect(video.videoId, videoId);
+      expect(video.playbackConnection?.server.url, last.url);
+      expect(video.playbackConnection?.isInstanceFallback, isTrue);
+      expect(hosts, ['watch.example', 'backup.example', 'last.example']);
+    }
+
+    // Exhausted, unusable replies must reach the metadata error state. An
+    // empty video would defer the same failure until decoder initialization.
+    primaryBody = emptyStreams;
+    backupBody = emptyStreams;
+    lastUsable = false;
+    hosts.clear();
+    final plan = await ActivityInstanceRoute.resolve(db, InstanceActivity.video,
+        publicContent: true);
+    await expectLater(
+        api.getActivityVideo(videoId, plan,
+            loadObserver: VideoLoadObserver(
+                isCurrent: _current,
+                onRetry: _noRetry,
+                onWatchDetails: (_) {})),
+        throwsA(isA<InvidiousServiceError>()
+            .having((error) => error.statusCode, 'status', 200)
+            .having((error) => error.message, 'message',
+                contains('incomplete or invalid video details'))));
+    expect(hosts, ['watch.example', 'backup.example', 'last.example']);
+    expect(plan.hasBackups, isFalse);
+    expect(untrained().metadataSoftDeadline, isNull);
+
+    // A successful HTTP status is not permission to ignore an explicit
+    // access response, a private placeholder, or an unverified direct link.
+    for (final body in [
+      '<html>Sign in</html>',
+      '{"error":"Sign in required"}',
+      jsonEncode({'videoId': videoId, 'title': Video.privatePlaceholderTitle}),
+    ]) {
+      primaryBody = body;
+      hosts.clear();
+      final restricted = await ActivityInstanceRoute.resolve(
+          db, InstanceActivity.video,
+          publicContent: true);
+      await expectLater(
+          api.getActivityVideo(videoId, restricted,
+              loadObserver: VideoLoadObserver(
+                  isCurrent: _current,
+                  onRetry: _noRetry,
+                  onWatchDetails: (_) {})),
+          throwsA(isA<InvidiousServiceError>()));
+      expect(hosts, ['watch.example']);
+      expect(restricted.hasBackups, isTrue);
+    }
+    primaryBody = '';
+    hosts.clear();
+    final unknown = await ActivityInstanceRoute.resolve(
+        db, InstanceActivity.video,
+        publicContent: false, captureUnboundWatchRoute: true);
+    await expectLater(
+        api.getActivityVideo(videoId, unknown,
+            loadObserver: VideoLoadObserver(
+                isCurrent: _current,
+                onRetry: _noRetry,
+                onWatchDetails: (_) {})),
+        throwsA(isA<InvidiousServiceError>()));
+    expect(hosts, ['watch.example']);
+  });
+
+  test('unplayable ChocolateMoo Watch DASH never trains metadata latency',
+      () async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    final db = globals.db = await SembastSqfDb.createInMemory();
+    addTearDown(db.close);
+    const primary =
+        Server(id: 'primary', url: 'https://eu.yt.chocolatemoo53.com');
+    await db.upsertServer(primary);
+    await InstanceActivityPreferences.save(
+        db,
+        InstanceActivity.video,
+        InstanceActivityPreference(
+            primaryChoice: InstanceActivityPreferences.choiceId(primary)));
+    final client = MockClient((request) async => http.Response(
+        jsonEncode({
+          'videoId': request.url.pathSegments.last,
+          'title': 'Recording',
+          'isListed': true,
+          'dashUrl': '${primary.url}/api/manifest/dash/id/ABCDEFGHIJK',
+          'adaptiveFormats': [],
+        }),
+        200,
+        request: request));
+    addTearDown(client.close);
+    final api = Service(httpClient: client, now: () => now);
+    for (var i = 0; i < 3; i++) {
+      final plan = await ActivityInstanceRoute.resolve(
+          db, InstanceActivity.video,
+          publicContent: true);
+      await api.getActivityVideo('ABCDEFGHIJK', plan,
+          loadObserver: VideoLoadObserver(
+              isCurrent: _current, onRetry: _noRetry, onWatchDetails: (_) {}));
+    }
+    expect(
+        BackendPlayback(db.getAccount(primary.accountId)!,
+                reliabilityOwner: db,
+                health: api.backendHealth,
+                metadataActivity: InstanceActivity.video)
+            .metadataSoftDeadline,
+        isNull);
+  });
+
+  test(
+      'ChocolateMoo Auto reuses proven public decoder routes in Watch and Music',
+      () async {
+    final db = globals.db = await SembastSqfDb.createInMemory();
+    addTearDown(db.close);
+    final selector = BackendSelector(
+        'PREFS',
+        const [
+          BackendOption('0', 'Backend 1'),
+          BackendOption('1', 'Backend 2'),
+        ],
+        preferenceField: 'current_companion');
+    final account = Server(
+        id: 'chocolate',
+        url: 'https://eu.yt.chocolatemoo53.com',
+        backendSelector: selector,
+        mediaCompanionOrigins: const [
+          'https://eu.yt-comp1.chocolatemoo53.com'
+        ]);
+    await db.upsertServer(account);
+    await db.useServer(account);
+    final saved = await db.getCurrentlySelectedServer();
+    final companions = <String?>[];
+    var refuse = false;
+    final client = MockClient((request) async {
+      expect(request.url.host, 'eu.yt.chocolatemoo53.com');
+      companions.add(request.url.queryParameters['companion']);
+      if (refuse) {
+        return http.Response('{"error":"Too many requests"}', 429,
+            request: request, headers: {'retry-after': '120'});
+      }
+      return recording(request);
+    });
+    addTearDown(client.close);
+    final api = Service(httpClient: client, now: () => now);
+    const recordingId = 'ABCDEFGHIJK';
+    Future<Video> open(InstanceActivity activity,
+        {bool publicContent = true, bool scoped = true}) async {
+      final plan = await ActivityInstanceRoute.resolve(db, activity,
+          publicContent: publicContent,
+          captureUnboundWatchRoute: activity == InstanceActivity.video);
+      final observer = VideoLoadObserver(
+          isCurrent: _current,
+          onRetry: _noRetry,
+          onWatchDetails:
+              activity == InstanceActivity.video && (scoped || publicContent)
+                  ? (_) {}
+                  : null,
+          usePreparedMusic:
+              activity == InstanceActivity.music && publicContent);
+      Future<Video> get() => scoped
+          ? api.getActivityVideo(recordingId, plan, loadObserver: observer)
+          : activity == InstanceActivity.video
+              ? api.getVideo(recordingId, loadObserver: observer)
+              : api.getMusicVideo(recordingId, loadObserver: observer);
+      return activity == InstanceActivity.music ? selected(get) : get();
+    }
+
+    final first = await open(InstanceActivity.video);
+    expect(companions.last, isNull);
+    final recovered = await api.retryVideoBackend(first, isCurrent: _current);
+    expect(recovered, isNotNull);
+    final proven = recovered!.playbackConnection!;
+    expect(companions.last, '1');
+    await open(InstanceActivity.music);
+    expect(companions.last, isNull); // Named metadata success is insufficient.
+
+    proven.recordDecoderOutcome(db, success: true);
+    final watch = await open(InstanceActivity.video);
+    expect(companions.last, '1');
+    expect(watch.playbackConnection?.retryIndex, 0);
+    expect(watch.playbackConnection?.server.mediaCompanionOrigins,
+        saved.mediaCompanionOrigins);
+    final legacyWatch = await open(InstanceActivity.video, scoped: false);
+    expect(companions.last, '1');
+    expect(legacyWatch.playbackConnection?.retryIndex, 0);
+    final music = await open(InstanceActivity.music, scoped: false);
+    expect(companions.last, '1');
+    expect(music.playbackConnection?.retryIndex, 0);
+    await open(InstanceActivity.music);
+    expect(companions.last, '1');
+    expect(
+        selector.selectedValue(await db.getCurrentlySelectedServer()), isNull);
+    await open(InstanceActivity.video, publicContent: false);
+    expect(companions.last, isNull); // No public proof for the direct link.
+
+    refuse = true;
+    await expectLater(
+        open(InstanceActivity.video),
+        throwsA(isA<InvidiousServiceError>()
+            .having((error) => error.statusCode, 'cooldown status', 429)));
+    final count = companions.length;
+    await expectLater(
+        open(InstanceActivity.music), throwsA(isA<RecordingRetryCooldown>()));
+    expect(companions, hasLength(count));
+    refuse = false;
+    now = now.add(const Duration(seconds: 121));
+
+    music.playbackConnection!.recordDecoderOutcome(db, success: false);
+    await open(InstanceActivity.video);
+    expect(companions.last, isNull);
+    final retry = await api.retryVideoBackend(
+        await open(InstanceActivity.music),
+        isCurrent: _current);
+    retry!.playbackConnection!.recordDecoderOutcome(db, success: true);
+    final learned = companions.last;
+    expect(learned, isNotNull);
+    now = now.add(const Duration(minutes: 5));
+    await open(InstanceActivity.video);
+    expect(companions.last, isNull); // Stale evidence expires.
+
+    final recoveredAgain = await api.retryVideoBackend(
+        await open(InstanceActivity.video),
+        isCurrent: _current);
+    recoveredAgain!.playbackConnection!.recordDecoderOutcome(db, success: true);
+    final savedProxy = jsonEncode(NetworkProxy.instance.config.toJson());
+    await NetworkProxy.instance
+        .initialize(saved: savedProxy, configureNative: false);
+    await open(InstanceActivity.music);
+    expect(companions.last, isNull);
+
+    final pinned = selector.withSelection(saved, '1');
+    await db.upsertServer(pinned);
+    await open(InstanceActivity.video);
+    expect(companions.last, '2');
+    expect(selector.selectedValue(await db.getCurrentlySelectedServer()), '1');
+    await db.upsertServer(saved.copyWith(backendSelector: null));
+    await open(InstanceActivity.music);
+    expect(companions.last, isNull); // No guessed selector when undiscovered.
+  });
+
+  for (final status in [403, 404, 429, 503]) {
+    test(
+        'Watch HTTP $status arriving after the hedge protects the primary refusal',
+        () async {
+      final db = globals.db = await SembastSqfDb.createInMemory();
+      addTearDown(db.close);
+      const videoId = 'ABCDEFGHIJK';
+      const primary = Server(id: 'primary', url: 'https://watch.example');
+      const backup = Server(id: 'backup', url: 'https://watch-backup.example');
+      await db.upsertServer(primary);
+      await db.upsertServer(backup);
+      await InstanceActivityPreferences.save(
+          db,
+          InstanceActivity.video,
+          InstanceActivityPreference(
+              primaryChoice: InstanceActivityPreferences.choiceId(primary),
+              backups: [InstanceActivityPreferences.choiceId(backup)]));
+      final plan = await ActivityInstanceRoute.resolve(
+          db, InstanceActivity.video,
+          publicContent: true);
+      final primarySent = Completer<void>();
+      final backupSent = Completer<void>();
+      final releaseHeaders = Completer<void>();
+      final releaseBackup = Completer<void>();
+      final backupDelivered = Completer<void>();
+      final bodyStarted = Completer<void>();
+      final body = StreamController<List<int>>(onListen: bodyStarted.complete);
+      final hosts = <String>[];
+      final client = MockClient.streaming((request, _) async {
+        hosts.add(request.url.host);
+        if (request.url.host == 'watch.example') {
+          primarySent.complete();
+          await releaseHeaders.future;
+          return http.StreamedResponse(body.stream, status,
+              request: request,
+              headers: {if (status >= 429) 'retry-after': '120'});
+        }
+        backupSent.complete();
+        await releaseBackup.future;
+        final response = recording(request as http.Request);
+        Stream<List<int>> responseBody() async* {
+          yield response.bodyBytes;
+          backupDelivered.complete();
+        }
+
+        return http.StreamedResponse(responseBody(), 200,
+            request: request, headers: response.headers);
+      });
+      addTearDown(client.close);
+      final api = Service(httpClient: client, now: () => now);
+      for (var i = 0; i < 3; i++) {
+        BackendPlayback(plan.primary,
+                reliabilityOwner: db,
+                health: api.backendHealth,
+                metadataActivity: InstanceActivity.video)
+            .recordSuccess(metadataLatency: const Duration(milliseconds: 350));
+      }
+      void Function()? soft;
+      BackendPlayback? foreground;
+      final loaded = runZoned(
+          () => api.getActivityVideo(videoId, plan,
+              onBackendRequest: (route) => foreground = route,
+              loadObserver: VideoLoadObserver(
+                  isCurrent: _current,
+                  onRetry: _noRetry,
+                  onWatchDetails: (_) {})), zoneSpecification:
+              ZoneSpecification(
+                  createTimer: (self, parent, zone, duration, callback) {
+        if (duration != const Duration(milliseconds: 1100)) {
+          return parent.createTimer(zone, duration, callback);
+        }
+        final timer =
+            parent.createTimer(zone, const Duration(minutes: 1), callback);
+        soft = () {
+          timer.cancel();
+          zone.run(callback);
+        };
+        return timer;
+      }));
+      final failure = expectLater(
+          loaded,
+          throwsA(isA<InvidiousServiceError>()
+              .having((error) => error.statusCode, 'HTTP status', status)
+              .having((error) => error.retryAfter, 'retry time',
+                  status < 429 ? null : const Duration(seconds: 120))));
+      await primarySent.future;
+      soft!();
+      await backupSent.future;
+      releaseHeaders.complete();
+      await bodyStarted.future;
+      releaseBackup.complete();
+      await backupDelivered.future;
+      // Even a usable backup may not mask a refusal already received on A.
+      await Future<void>.delayed(Duration.zero);
+      body.add(utf8.encode(status == 404
+          ? '{"error":"Not found"}'
+          : '{"error":"Request refused"}'));
+      await body.close();
+      await failure;
+      expect(hosts, ['watch.example', 'watch-backup.example']);
+      if (status == 404) {
+        // The user's explicit bare-404 retry remains available even though
+        // this target already returned a usable speculative response.
+        final offered =
+            await api.savedRecordingBackupFor(foreground!, videoId: videoId);
+        expect(offered?.accountId, backup.accountId);
+      } else {
+        expect(plan.hasBackups, isFalse);
+      }
+      if (status >= 429) {
+        expect(api.recordingRetryCooldown(plan.primary),
+            const Duration(seconds: 120));
+      }
     });
   }
 

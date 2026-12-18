@@ -28,12 +28,11 @@ class TvPlayerSettingsCubit extends Cubit<TvPlayerSettingsState> {
       .toSet()
       .toList();
 
-  List<String> get audioTrackNames => settings.state.useDash
-      ? player.videoController?.betterPlayerAsmsAudioTracks
-              ?.map((e) => '${e.label}')
-              .toList() ??
-          []
-      : [];
+  List<String> get audioTrackNames =>
+      player.videoController?.betterPlayerAsmsAudioTracks
+          ?.map((e) => '${e.label}')
+          .toList() ??
+      [];
 
   List<String> get availableCaptions =>
       player.videoController?.betterPlayerSubtitlesSourceList

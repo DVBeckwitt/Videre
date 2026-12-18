@@ -660,9 +660,11 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
   ValueListenable<PlayingMusicContentAdvisory?> get musicContentAdvisory =>
       _musicContentAdvisory;
   int? _watchAudioGeneration;
+  int? _watchSelectionGeneration;
   String? _requestedWatchAudioTrack;
   String? _effectiveWatchAudioTrack;
   String? _watchProgressiveUrl;
+  ({Video video, WatchManifestSource source})? _watchManifest;
   final _learningTime = Stopwatch()..start();
   final int Function()? _learningTimeMicroseconds;
   _RecommendationPlayback? _learningPlayback;
@@ -4301,14 +4303,17 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
     return true;
   }
 
-  bool _currentWatchAudioSource(Video video) =>
-      video.musicMetadata == null &&
-      video.liveNow != true &&
+  bool _currentWatchManifestSource(Video video) =>
+      (video.musicMetadata == null ||
+          _watchSelectionGeneration == _videoSwitchGeneration) &&
       video.explicitMusicDownload == null &&
       !video.downloadPlaybackOnly &&
       !_sessionTransitionPending &&
       db.profileId == _profileDatabase.profileId &&
       _currentPlaybackSource(video);
+
+  bool _currentWatchAudioSource(Video video) =>
+      video.liveNow != true && _currentWatchManifestSource(video);
 
   WatchAudioPreference? watchAudioPreferenceFor(Video video) {
     if (!_currentWatchAudioSource(video)) return null;
@@ -4352,6 +4357,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
     _requestedWatchAudioTrack = null;
     _effectiveWatchAudioTrack = null;
     _watchProgressiveUrl = null;
+    _watchManifest = null;
   }
 
   /// Retain the mounted track for returning to Video on this occurrence.
@@ -4368,6 +4374,33 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
     _ownWatchAudioGeneration();
     _effectiveWatchAudioTrack = trackId;
     _watchProgressiveUrl = url;
+    _watchManifest = null;
+  }
+
+  void rememberWatchManifestAudio(Video video, WatchManifestSource source) {
+    if (state.isAudio || !_currentPlaybackSource(video)) return;
+    if (!_isMusicHistoryEntry(video)) {
+      _watchSelectionGeneration = _videoSwitchGeneration;
+    }
+    if (!_currentWatchManifestSource(video)) return;
+    _ownWatchAudioGeneration();
+    _watchProgressiveUrl = null;
+    _watchManifest = (video: video, source: source);
+    _effectiveWatchAudioTrack = source.trackId;
+  }
+
+  WatchManifestSource? watchManifestFor(Video video) {
+    final mounted = _watchManifest;
+    if (!_currentWatchManifestSource(video) ||
+        _watchAudioGeneration != _videoSwitchGeneration ||
+        mounted == null ||
+        !_samePlaybackSource(mounted.video, video) ||
+        !identical(mounted.video.backendPlayback, video.backendPlayback) ||
+        !identical(
+            mounted.video.playbackConnection, video.playbackConnection)) {
+      return null;
+    }
+    return mounted.source;
   }
 
   void _clearPlaybackRecovery({bool resetBudget = false}) {
@@ -8981,14 +9014,18 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
         (tap?.current ?? true) &&
         (canCommit?.call() ?? true) &&
         (!displacesQueue || installed || canReplace());
+    final watchSelection =
+        !fromMusic && (selectedByUser || watchHandoff != null);
     final traverse = skipUnavailableOnStart &&
         !songTap &&
         tap == null &&
         audio &&
+        !watchSelection &&
         _isMusicEntry(selected);
     Object? openingFailure;
     if (resolved == null &&
         audio &&
+        !watchSelection &&
         _isMusicEntry(selected) &&
         (_canPrepareMusicSelection ||
             (displacesQueue && manualMusicPreparer != null))) {
@@ -9146,6 +9183,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
             ? playing
             : _requestedPlaying,
         selectedByUser: selectedByUser,
+        watchSelection: watchSelection,
         musicLearningSource: traverse && !songTap
             ? MusicPlaybackSource.autoplay
             : MusicPlaybackSource.selected,
@@ -9389,7 +9427,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
         preserveWatchDetails && (retainOnFailure || backendRequest != null)
             ? _currentWatchDetailsFor(video)
             : handedOff &&
-                    video.musicMetadata == null &&
+                    (video.musicMetadata == null || fromWatchDetails) &&
                     video.hasOnlinePlaybackDetails
                 ? video
                 : null;
@@ -9458,7 +9496,8 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
         (isPlaybackChoice || !mounted || retainOnFailure) &&
         (video.canRoutePublicly || video.watchSource != null);
     final activity = backendRequest?.activityRoute?.activity ??
-        (video.musicMetadata != null &&
+        (!fromWatchDetails &&
+                video.musicMetadata != null &&
                 (audio || !_playlistEntries.containsKey(playbackQueueId(video)))
             ? InstanceActivity.music
             : InstanceActivity.video);
@@ -9557,14 +9596,17 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
             PlaybackInstanceFallback.backendRetries(db);
     bool hasWatchStreams(Video source) =>
         source.formatStreams?.any((stream) => !stream.isLegacyHd720) == true ||
-        (audio
-            ? source.adaptiveFormats
-                    ?.any((format) => format.type.startsWith('audio/')) ==
-                true
-            : source.dashUrl?.isNotEmpty == true ||
-                source.hlsUrl?.isNotEmpty == true);
+        (!audio ||
+                !kIsWeb && defaultTargetPlatform == TargetPlatform.android) &&
+            (source.dashUrl?.isNotEmpty == true ||
+                source.hlsUrl?.isNotEmpty == true) ||
+        audio &&
+            source.adaptiveFormats?.any((format) =>
+                    format.type.trim().toLowerCase().startsWith('audio/')) ==
+                true;
 
-    final watchHandoff = useHandoff && video.musicMetadata == null;
+    final watchHandoff =
+        useHandoff && (video.musicMetadata == null || fromWatchDetails);
     final playableWatchHandoff = watchHandoff && hasWatchStreams(video);
     if (watchHandoff &&
         audio &&
@@ -9769,6 +9811,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
       bool? playing,
       BackendPlayback? backendRequest,
       bool selectedByUser = false,
+      bool watchSelection = false,
       MusicPlaybackSource? musicLearningSource,
       bool intentionalMusicSkip = false,
       bool automatic = false,
@@ -10001,6 +10044,10 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
     final decoderGeneration = backendPlaybackGeneration;
     final decoderPositionGeneration = playbackPositionGeneration;
     final generation = ++_videoSwitchGeneration;
+    if (watchSelection ||
+        retainWatchAudio && _watchSelectionGeneration == generation - 1) {
+      _watchSelectionGeneration = generation;
+    }
     _watchDetails = null;
     _pendingInstanceSelection = (
       generation: generation,
@@ -10198,7 +10245,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
             await _resolvePlaybackVideo(video as Video,
                 audio: audio ?? state.isAudio,
                 active: active,
-                fromWatchDetails: watchHandoff != null,
+                fromWatchDetails: watchHandoff != null || watchSelection,
                 retainOnFailure: retainOnFailure,
                 queueTraversal: (automatic || skipUnavailable) && music != null,
                 backendRequest: backendRequest, onPrepared: (source) {

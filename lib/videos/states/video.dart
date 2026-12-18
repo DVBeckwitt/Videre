@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show ValueNotifier;
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:freezed_annotation/freezed_annotation.dart';
 import 'package:clipious/downloads/models/downloaded_video.dart';
@@ -149,6 +150,8 @@ class VideoCubit extends Cubit<VideoState> {
   BackendPlayback? _origin;
   WatchVideoAccount? _restrictedSource;
   Timer? _retryTimer;
+  Timer? _retryNotice;
+  final _loadChanges = ValueNotifier(0);
   final _backupRetryAfter = <(String, String, String), DateTime>{};
 
   VideoCubit(
@@ -284,7 +287,9 @@ class VideoCubit extends Cubit<VideoState> {
       }
     }
     _retryTimer?.cancel();
+    _retryNotice?.cancel();
     final generation = ++_loadGeneration;
+    _loadChanges.value++;
     _watchDetails = null;
     _startupConnectionIsCurrent = null;
     final previousVideo = state.video;
@@ -365,6 +370,21 @@ class VideoCubit extends Cubit<VideoState> {
         error: '',
         recordingFailure: null,
         requestedBackend: null));
+    // Silent automatic recovery should not flash a retry message for an
+    // otherwise quick Watch open. Explicit user choices are visible now.
+    var retryRequested = false;
+    var retryDelayElapsed = false;
+    void announceRetry() {
+      if (!connectionCurrent() || !state.loadingVideo) return;
+      retryRequested = true;
+      if (retryDelayElapsed) emit(state.copyWith(retryingVideo: true));
+    }
+
+    final retryNotice =
+        _retryNotice = Timer(const Duration(milliseconds: 2500), () {
+      retryDelayElapsed = true;
+      if (retryRequested) announceRetry();
+    });
     Video? local;
     BackendPlayback? primary;
     WatchDetailsLoader? deferredDetails;
@@ -504,9 +524,12 @@ class VideoCubit extends Cubit<VideoState> {
           if (!isCurrent()) return;
           pinOrigin(request);
           if (local == null) {
+            final previous = primary;
             primary = request;
-            emit(state.copyWith(
-                requestedBackend: request, retryingVideo: false));
+            emit(state.copyWith(requestedBackend: request));
+            if (previous != null && !identical(previous, request)) {
+              announceRetry();
+            }
           }
         }
 
@@ -544,10 +567,9 @@ class VideoCubit extends Cubit<VideoState> {
                         ? route.isAdmitted(database)
                         : route.matches(route.preferredServer));
               },
+              admissionChanges: _loadChanges,
               onRetry: () {
-                if (primaryCurrent() && state.loadingVideo) {
-                  emit(state.copyWith(retryingVideo: true));
-                }
+                if (primaryCurrent()) announceRetry();
               });
           video = scoped != null
               ? await api.getActivityVideo(videoId, scoped,
@@ -567,7 +589,7 @@ class VideoCubit extends Cubit<VideoState> {
             !isPlaybackMetadataRetryable(error)) {
           rethrow;
         }
-        emit(state.copyWith(retryingVideo: true));
+        announceRetry();
         deferredDetails = null;
         final Video? backup;
         try {
@@ -771,6 +793,9 @@ class VideoCubit extends Cubit<VideoState> {
           }
         });
       }
+    } finally {
+      retryNotice.cancel();
+      if (identical(_retryNotice, retryNotice)) _retryNotice = null;
     }
   }
 
@@ -830,7 +855,10 @@ class VideoCubit extends Cubit<VideoState> {
   close() async {
     WatchPreparedSelection.finishSelection(selection, committed: false);
     ++_loadGeneration;
+    _loadChanges.value++;
+    _loadChanges.dispose();
     _retryTimer?.cancel();
+    _retryNotice?.cancel();
     await _dislikeSettingsSubscription?.cancel();
     await _downloadSubscription?.cancel();
     return super.close();
@@ -876,7 +904,11 @@ class VideoCubit extends Cubit<VideoState> {
   void restartVideo(bool? audio) {
     if (state.video != null) {
       player.showBigPlayer();
+      // The replacement decoder starts at the requested seek position.
       player.seek(startAt ?? Duration.zero);
+      if (audio != null && player.state.isAudio != audio) {
+        player.switchAudio(audio);
+      }
     }
   }
 

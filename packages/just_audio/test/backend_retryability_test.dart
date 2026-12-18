@@ -632,6 +632,42 @@ void main() {
     });
   }
 
+  test('extensionless Watch manifests keep the source kind and signed query',
+      () async {
+    const url = 'https://instance.example/manifest?check=%2f%41';
+    const inline = '<MPD type="static"/>';
+    const companions = {
+      'origin': 'https://instance.example',
+      'origins': ['https://media.example'],
+    };
+    final dash = DashAudioSource.network(url,
+        inlineDashManifest: inline,
+        preferredAudioLanguage: 'en',
+        preferredAudioLabel: 'Original',
+        mediaCompanions: companions);
+    await player.setAudioSource(dash);
+    Map<dynamic, dynamic> sentSource() =>
+        (platform.player!.loadPayload!['children'] as List).single as Map;
+    expect(dash.sourceUrl, url);
+    expect(sentSource()['type'], 'dash');
+    expect(sentSource()['uri'], url);
+    expect(sentSource()['inlineDashManifest'], inline);
+    expect(sentSource()['preferredAudioLanguage'], 'en');
+    expect(sentSource()['preferredAudioLabel'], 'Original');
+    expect(sentSource()['mediaCompanions'], companions);
+
+    final hls = HlsAudioSource.network(url,
+        preferredAudioLanguage: 'es', preferredAudioLabel: 'Spanish');
+    await player.setAudioSource(hls);
+    expect(hls.sourceUrl, url);
+    expect(sentSource()['type'], 'hls');
+    expect(sentSource()['uri'], url);
+    expect(sentSource()['preferredAudioLanguage'], 'es');
+    expect(sentSource()['preferredAudioLabel'], 'Spanish');
+    expect(sentSource().containsKey('inlineDashManifest'), isFalse);
+    expect(sentSource().containsKey('mediaCompanions'), isFalse);
+  });
+
   test('publisher podcast never inherits the previous media companion policy',
       () async {
     await player.setAudioSource(AudioSource.uri(

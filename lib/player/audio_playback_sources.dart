@@ -17,7 +17,8 @@ import '../music/services/music_recommendation_playability.dart';
 import '../music/models/replay_gain.dart';
 import '../music/models/local_music_track.dart';
 import '../network/media_companion.dart';
-import '../network/nerdvpn_origin.dart';
+import '../network/nerdvpn_access.dart';
+import '../network/tor_browser.dart';
 import '../network/network_proxy.dart';
 import '../videos/models/adaptive_format.dart';
 import '../videos/models/ided_video.dart';
@@ -29,7 +30,9 @@ import 'models/local_music_playback.dart';
 import 'models/music_audio_quality.dart';
 import 'models/playback_cache_identity.dart';
 import 'models/playback_queue.dart';
+import 'models/playback_recovery.dart';
 import 'models/watch_audio_track.dart';
+import 'watch_dash_manifest.dart';
 
 typedef LocalMusicSourceTag = ({String occurrenceId, ReplayGain? replayGain});
 
@@ -66,6 +69,7 @@ typedef AudioPlaybackSources = ({
   MusicStreamingQuality streamingQuality,
   List<WatchAudioTrack> watchTracks,
   Map<AudioSource, String> watchTrackIds,
+  Map<AudioSource, Future<AudioSource> Function()> watchManifestPreparations,
 });
 
 String? explicitAudioDownloadFingerprint(IdedVideo? entry) => switch (entry) {
@@ -110,6 +114,15 @@ bool _sameAudioSource(AudioSource? first, AudioSource? next) {
           .equals(first.mediaCompanions, next.mediaCompanions)) {
     return false;
   }
+  if (first is DashAudioSource && next is DashAudioSource) {
+    return first.inlineDashManifest == next.inlineDashManifest &&
+        first.preferredAudioLanguage == next.preferredAudioLanguage &&
+        first.preferredAudioLabel == next.preferredAudioLabel;
+  }
+  if (first is HlsAudioSource && next is HlsAudioSource) {
+    return first.preferredAudioLanguage == next.preferredAudioLanguage &&
+        first.preferredAudioLabel == next.preferredAudioLabel;
+  }
   if (first is ProgressiveAudioSource && next is ProgressiveAudioSource) {
     if (editedDownloadSourcePin(first) != editedDownloadSourcePin(next)) {
       return false;
@@ -136,6 +149,8 @@ Future<AudioPlaybackSources?> resolveAudioPlaybackSources({
   MusicStreamingQuality? streamingQualityOverride,
   BackendPlayback? qualityRoute,
   WatchAudioPreference? watchAudio,
+  WatchManifestSource? watchManifest,
+  bool preferWatchDash = true,
   String? preferredWatchLabel,
   bool skipDownload = false,
   bool selectedOriginOnly = false,
@@ -151,6 +166,8 @@ Future<AudioPlaybackSources?> resolveAudioPlaybackSources({
   final sourceQualities = <AudioSource, MusicAudioQuality>{};
   final audioOnlySources = <AudioSource>{};
   final watchTrackIds = <AudioSource, String>{};
+  final watchManifestPreparations =
+      <AudioSource, Future<AudioSource> Function()>{};
   List<WatchAudioTrack> watchTracks = const [];
   BackendPlayback? playbackRoute;
   BackendPlayback? menuRoute;
@@ -399,8 +416,11 @@ Future<AudioPlaybackSources?> resolveAudioPlaybackSources({
     // preference. Its labeled renditions still need a language decision.
     final watchPlan =
         watchAudio != null || (identifyWatchTracks && hasTrackLabels)
-            ? _watchSources(watchAudio ?? (trackId: null, progressiveUrl: null),
-                audioByUrl.keys, combined, watchMetadata, preferredWatchLabel)
+            ? _watchSources((
+                trackId: watchAudio?.trackId ?? watchManifest?.trackId,
+                progressiveUrl: watchAudio?.progressiveUrl,
+              ), audioByUrl.keys, combined, watchMetadata,
+                preferredWatchLabel ?? watchManifest?.label)
             : null;
     final useAdvice = music &&
         streamingQuality == MusicStreamingQuality.auto &&
@@ -409,6 +429,10 @@ Future<AudioPlaybackSources?> resolveAudioPlaybackSources({
         !instanceFallback &&
         playback?.manualSelection != true &&
         playback?.activityRoute?.isPlaybackChoice != true;
+    final openingAdvice = useAdvice
+        ? MusicRecommendationPlayability.openingAdviceForPlayback(
+            db, video, mediaServer)
+        : null;
     final candidates = watchPlan?.urls ??
         {
           // A prepared native source on the same route takes precedence
@@ -424,10 +448,7 @@ Future<AudioPlaybackSources?> resolveAudioPlaybackSources({
             ...musicAudioOrder(audioByUrl,
                 quality: streamingQuality,
                 selected: qualityPreference,
-                advice: useAdvice
-                    ? MusicRecommendationPlayability.openingAdviceForPlayback(
-                        db, video, mediaServer)
-                    : null)
+                advice: openingAdvice)
           else
             ...audioByUrl.keys,
           ...combined,
@@ -584,20 +605,351 @@ Future<AudioPlaybackSources?> resolveAudioPlaybackSources({
       addRemote(prepared, null);
     }
     const sourceLimit = 10;
+    // Watch's adaptive sources use the same admitted manifests as Video. A
+    // native audio decoder selects only the soundtrack, so the video tracks in
+    // the manifest never need to be opened.
+    final manifests = <AudioSource>[];
+    if ((watchAudio != null ||
+            watchManifest != null ||
+            video.liveNow == true && !music) &&
+        !video.downloadPlaybackOnly &&
+        !isAlternate &&
+        !kIsWeb &&
+        defaultTargetPlatform == TargetPlatform.android) {
+      String? admitManifest(String? candidate) {
+        if (candidate == null) return null;
+        if (selectedOriginOnly) {
+          final target = resolveMediaReference(candidate, server);
+          return target == null
+              ? null
+              : validatedMediaUrl(
+                  proxyMediaUrl(target, server, adaptive: true), server);
+        }
+        return proxiedPlaybackMediaUrl(candidate, server,
+            adaptive: true,
+            onBlockedMediaOrigin: () => blockedMediaOrigin = true);
+      }
+
+      final dash = admitManifest(video.dashUrl);
+      final hls = admitManifest(video.hlsUrl);
+      final requestedId = watchAudio?.trackId;
+      final selectedId = watchPlan?.trackIds[candidates.firstOrNull];
+      final knownId = selectedId ?? requestedId ?? watchManifest?.trackId;
+      final label = watchPlan?.tracks
+          .where((track) => track.id == knownId)
+          .firstOrNull
+          ?.label;
+      final activeMatchesChoice = requestedId == null ||
+          requestedId == watchManifest?.trackId ||
+          selectedId != null && selectedId == watchManifest?.trackId;
+      final explicitChoice = requestedId != null &&
+          ((watchPlan?.tracks.isEmpty ?? true) ||
+              selectedId != null &&
+                  preferredWatchAudioTrack(requestedId, watchPlan!.tracks,
+                          preferredLabel: preferredWatchLabel) ==
+                      selectedId);
+      final language = activeMatchesChoice && watchManifest?.language != null
+          ? watchManifest!.language
+          : explicitChoice
+              ? watchAudioLanguage(knownId)
+              : null;
+      final preferredLabel = activeMatchesChoice && watchManifest?.label != null
+          ? watchManifest!.label
+          : explicitChoice
+              ? label ?? preferredWatchLabel
+              : null;
+      final adaptiveTrackIds = video.adaptiveFormats
+              ?.where((format) =>
+                  format.type.trim().toLowerCase().startsWith('audio/'))
+              .map((format) => watchAudioTrackId(format.audioTrack))
+              .toSet() ??
+          const <String?>{};
+      final canGenerate = adaptiveTrackIds.length <= 1 &&
+          (knownId == null || adaptiveTrackIds.contains(knownId)) &&
+          video.liveNow != true;
+      final manifestCompanions =
+          companions == null ? null : mediaCompanionContext(server);
+      final seenManifests = <({String url, String? body, bool defaultTrack})>{};
+
+      void addManifest(String url,
+          {required bool dash,
+          String? inline,
+          bool generated = false,
+          bool resolved = false,
+          bool defaultTrack = false}) {
+        if (!seenManifests
+            .add((url: url, body: inline, defaultTrack: defaultTrack))) {
+          return;
+        }
+
+        AudioSource build(String target, String? manifest, bool generated) {
+          final cache = crossProfile
+              ? null
+              : playbackCacheIdentity(
+                  video: video,
+                  server: server,
+                  sourceUrl: target,
+                  batch: cacheBatch,
+                  sessionId: sessionId,
+                  mediaCompanions: manifestCompanions != null,
+                  companionPolicy: refreshCompanionMedia
+                      ? PlaybackCacheCompanionPolicy.refresh
+                      : PlaybackCacheCompanionPolicy.scoped);
+          final headers = mediaHeaders(server, target);
+          final preferredLanguage = generated || defaultTrack ? null : language;
+          final trackLabel = generated || defaultTrack ? null : preferredLabel;
+          return dash
+              ? DashAudioSource.network(target,
+                  headers: headers,
+                  mediaCompanions: manifestCompanions,
+                  playbackCache: cache,
+                  inlineDashManifest: manifest,
+                  preferredAudioLanguage: preferredLanguage,
+                  preferredAudioLabel: trackLabel)
+              : HlsAudioSource.network(target,
+                  headers: headers,
+                  mediaCompanions: manifestCompanions,
+                  playbackCache: cache,
+                  preferredAudioLanguage: preferredLanguage,
+                  preferredAudioLabel: trackLabel);
+        }
+
+        final source = build(url, inline, generated);
+        manifests.add(source);
+        if (!defaultTrack && knownId != null) watchTrackIds[source] = knownId;
+        if (!dash ||
+            resolved ||
+            inline != null ||
+            allowsMediaCompanion(server, Uri.parse(url))) {
+          return;
+        }
+        // Signing and origin admission are performed only if the opening loop
+        // reaches this candidate. An earlier manifest or file can open without
+        // starting another request (especially on a cold Tor route).
+        watchManifestPreparations[source] = () async {
+          final database = db;
+          bool current() =>
+              isCurrent() &&
+              identical(db, database) &&
+              playbackRoute!
+                  .matchesPlaybackConnection(database, selectedServer);
+          if (!current()) throw StateError('Watch source changed');
+          String? downloaded;
+          var missingCheck = false;
+          var blockedRedirect = false;
+          var backendRetryable = false;
+          final target = await service.dashManifestResolver.resolve(
+              url, video.videoId, server,
+              hasNativeCompanionContext: manifestCompanions != null,
+              onRecoverableHttpFailure: (failure) =>
+                  backendRetryable = isBackendRetryable(failure),
+              onMissingCheck: () => missingCheck = true,
+              onMediaOriginBlocked: () => blockedRedirect = true,
+              onManifest: video.liveNow == true
+                  ? null
+                  : (content) => downloaded = content,
+              isCurrent: current);
+          if (!current()) throw StateError('Watch source changed');
+          if (target != null) return build(target, downloaded, false);
+          if (!backendRetryable &&
+              canGenerate &&
+              (missingCheck || blockedRedirect)) {
+            final indexes = buildWatchDashManifest(
+                video, server, Uri.parse(url),
+                allowCompanionTracks:
+                    blockedRedirect && manifestCompanions != null);
+            if (indexes != null) return build(url, indexes, true);
+          }
+          throw PlayerException(-1, 'Unavailable Watch DASH manifest', null,
+              backendRetryable: backendRetryable,
+              mediaOriginBlocked: blockedRedirect,
+              renditionUnplayable: !backendRetryable && !blockedRedirect);
+        };
+      }
+
+      final active = watchManifest;
+      final activeUrl = active != null &&
+              (!active.generated || activeMatchesChoice) &&
+              (!selectedOriginOnly ||
+                  validatedMediaUrl(active.url, server) != null) &&
+              (resolveMediaReference(active.url, server) == active.url) &&
+              validatedPlaybackMediaUrl(active.url, server) != null
+          ? active.url
+          : null;
+      if (activeUrl != null) {
+        addManifest(activeUrl,
+            dash: active!.dash,
+            inline: active.inlineDashManifest,
+            generated: active.generated,
+            resolved: true);
+      }
+
+      final chocolateMooIndexed = supportsWatchIndexedDash(video, server, dash);
+      final avoidPublishedDash = chocolateMooIndexed && video.canRoutePublicly;
+      final dashFirst = preferWatchDash &&
+          video.canRoutePublicly &&
+          video.liveNow != true &&
+          video.isUpcoming != true &&
+          !server.gatewayEnabled &&
+          !NerdVpnAccess.supports(server) &&
+          !TorBrowser.isOnionAddress(Uri.parse(server.url)) &&
+          !crossProfile;
+
+      void addDash() {
+        if (dash == null) return;
+        final uri = Uri.parse(dash);
+        final ordinaryIndexes = dashFirst &&
+            uri.path == '/api/manifest/dash/id/${video.videoId}' &&
+            validatedMediaUrl(dash, server) != null &&
+            playback != null &&
+            playback.server == server &&
+            !playback.isInstanceFallback &&
+            !playback.requiresFreshMedia &&
+            !isChocolateMooInstance(server) &&
+            !isNadekoPlaybackOrigin(server) &&
+            server.backendSelector == null &&
+            knownId == null &&
+            video.adaptiveFormats?.any((f) => f.audioTrack != null) == false &&
+            video.formatStreams?.any((f) => f.audioTrack != null) != true;
+        final chocolateIndexes = chocolateMooIndexed &&
+            playback?.server == server &&
+            (avoidPublishedDash ||
+                selectedChocolateMooCompanion(server) != null);
+        final onionIndexes = isNerdVpnOnionUrl(server.url);
+        final indexes =
+            canGenerate && (ordinaryIndexes || chocolateIndexes || onionIndexes)
+                ? buildWatchDashManifest(video, server, uri,
+                    allowCompanionTracks:
+                        chocolateIndexes && manifestCompanions != null,
+                    instanceIndexesOnly: ordinaryIndexes,
+                    onBlockedMediaOrigin: () => blockedMediaOrigin = true)
+                : null;
+        if (indexes != null) {
+          addManifest(dash, dash: true, inline: indexes, generated: true);
+        }
+        if (!avoidPublishedDash && !(onionIndexes && indexes != null)) {
+          addManifest(dash, dash: true);
+        }
+      }
+
+      void addHls() {
+        if (hls != null) {
+          addManifest(hls, dash: false);
+        }
+      }
+
+      if (dashFirst) addDash();
+      addHls();
+      if (!dashFirst) addDash();
+      // A saved track may have disappeared from this manifest-only response.
+      // Allow its native default on automatic playback, without admitting it
+      // as the explicitly requested rendition in the track-selection menu.
+      if (candidates.isEmpty && (language != null || preferredLabel != null)) {
+        if (activeUrl != null && !active!.generated) {
+          addManifest(activeUrl,
+              dash: active.dash,
+              inline: active.inlineDashManifest,
+              resolved: true,
+              defaultTrack: true);
+        }
+        if (dash != null && !avoidPublishedDash) {
+          addManifest(dash, dash: true, defaultTrack: true);
+        }
+        if (hls != null) addManifest(hls, dash: false, defaultTrack: true);
+      }
+      if (activeUrl != null ||
+          watchAudio?.progressiveUrl == null &&
+              (preferWatchDash || hls != null)) {
+        sources.addAll(manifests);
+        manifests.clear();
+      }
+    }
+    final musicManifests = <AudioSource>[];
+    if (music &&
+        isChocolateMooInstance(server) &&
+        streamingQuality == MusicStreamingQuality.auto &&
+        qualityPreference == null &&
+        !isAlternate &&
+        !crossProfile &&
+        !selectedOriginOnly &&
+        !prepareCompanionOpening) {
+      final plan = chocolateMooMusicManifestSources(video, server,
+          onBlockedMediaOrigin: () => blockedMediaOrigin = true);
+      final manifestCompanions =
+          companions == null ? null : mediaCompanionContext(server);
+      Map<String, Object?>? manifestCache(String url) => playbackCacheIdentity(
+          video: video,
+          server: server,
+          sourceUrl: url,
+          batch: cacheBatch,
+          sessionId: sessionId,
+          mediaCompanions: manifestCompanions != null,
+          companionPolicy: refreshCompanionMedia
+              ? PlaybackCacheCompanionPolicy.refresh
+              : PlaybackCacheCompanionPolicy.scoped);
+      // When the admission plan identified one Music track among labeled
+      // variants, ask the HLS decoder to select that same track. A metadata
+      // response with no track identity uses the manifest's media default.
+      final selectedTracks = watchMetadata[candidates.firstOrNull]
+          ?.whereType<AudioTrack>()
+          .toList();
+      final selectedIds = selectedTracks?.map(watchAudioTrackId).toSet();
+      final selectedId = selectedIds?.singleOrNull;
+      final alternateTracks = watchMetadata.values
+          .expand((tracks) => tracks)
+          .map(watchAudioTrackId)
+          .toSet();
+      final preserveTrack = selectedId != null && alternateTracks.length > 1;
+      if (plan.hlsUrl case final url?) {
+        musicManifests.add(HlsAudioSource.network(url,
+            headers: mediaHeaders(server, url),
+            mediaCompanions: manifestCompanions,
+            playbackCache: manifestCache(url),
+            preferredAudioLanguage:
+                preserveTrack ? watchAudioLanguage(selectedId) : null,
+            preferredAudioLabel:
+                preserveTrack ? selectedTracks!.first.displayName : null));
+      }
+      if (plan.dashUrl case final url?) {
+        musicManifests.add(DashAudioSource.network(url,
+            headers: mediaHeaders(server, url),
+            mediaCompanions: manifestCompanions,
+            playbackCache: manifestCache(url),
+            inlineDashManifest: plan.inlineDashManifest));
+      }
+    }
+    final verifiedDirect = openingAdvice?.verified;
     final combinedFallback = music ? combined.firstOrNull : null;
     for (final url in candidates) {
       if (companionAdopted && url == companionPrepared) continue;
       // Keep one combined fallback even when the selected track advertises
       // enough audio-only renditions to fill the bounded retry list.
-      if (sources.length == sourceLimit - 1 &&
+      final directLimit =
+          sourceLimit - manifests.length - musicManifests.length;
+      if (sources.length == directLimit - 1 &&
           combinedFallback != null &&
           !combined.contains(url)) {
         addRemote(combinedFallback, companions);
         break;
       }
       addRemote(url, companions);
-      if (sources.length >= sourceLimit) break;
+      // Preserve the first good progressive opening and any verified direct
+      // alternative. When that opening fails, try the admitted manifest before
+      // waiting on a long ladder of unverified itags from the same companion.
+      if (musicManifests.isNotEmpty &&
+          (verifiedDirect == null ||
+              qualityByUrl[url] == verifiedDirect ||
+              !qualityByUrl.containsValue(verifiedDirect))) {
+        sources.addAll(musicManifests);
+        musicManifests.clear();
+      }
+      if (sources.length >=
+          sourceLimit - manifests.length - musicManifests.length) {
+        break;
+      }
     }
+    sources.addAll(musicManifests);
+    sources.addAll(manifests);
     if (sources.isEmpty && blockedMediaOrigin) onBlockedMediaOrigin?.call();
   }
   return (
@@ -611,6 +963,7 @@ Future<AudioPlaybackSources?> resolveAudioPlaybackSources({
     watchTracks: watchTracks,
     watchTrackIds:
         watchAudio == null ? const <AudioSource, String>{} : watchTrackIds,
+    watchManifestPreparations: watchManifestPreparations,
   );
 }
 

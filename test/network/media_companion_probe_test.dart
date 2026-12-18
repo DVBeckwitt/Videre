@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:clipious/network/media_companion.dart';
 import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/settings/services/media_companion_probe.dart';
 import 'package:clipious/videos/models/adaptive_format.dart';
@@ -124,50 +125,58 @@ void main() {
         {'https://media.example:8443'});
   });
 
-  test('ChocolateMoo discovery offers the rotation without visiting it',
-      () async {
-    const instance = 'https://yt.chocolatemoo53.com';
-    const approved = 'https://yt-comp2.chocolatemoo53.com';
-    const unknown = 'https://new-media.example';
-    const account = Server(url: instance, mediaCompanionOrigins: [approved]);
-    final client = MockClient((request) async {
-      expect(request.url.origin, instance);
-      expect(request.followRedirects, isFalse);
-      return http.Response('', 302,
-          headers: {'location': '$unknown/videoplayback'});
+  for (final (instance, companionPrefix) in [
+    (chocolateMooInstanceUrl, 'yt-comp'),
+    (chocolateMooEuInstanceUrl, 'eu.yt-comp'),
+  ]) {
+    test('ChocolateMoo discovery offers the $companionPrefix rotation',
+        () async {
+      final approved = 'https://${companionPrefix}2.chocolatemoo53.com';
+      const unknown = 'https://new-media.example';
+      final account = Server(url: instance, mediaCompanionOrigins: [approved]);
+      final client = MockClient((request) async {
+        expect(request.url.origin, instance);
+        expect(request.followRedirects, isFalse);
+        return http.Response('', 302,
+            headers: {'location': '$unknown/videoplayback'});
+      });
+      final sample = Video(
+          videoId: 'sample', dashUrl: '$instance/api/manifest/dash/id/sample');
+      final candidates = await discoverSetupMediaCompanions(
+          account, sample, client,
+          isCurrent: () => true, reportUnavailable: true);
+      expect(candidates, {
+        for (var index = 1; index <= 6; index++)
+          if (index != 2) 'https://$companionPrefix$index.chocolatemoo53.com',
+        unknown,
+      });
+      expect(account.mediaCompanionOrigins, [approved]);
     });
-    const sample = Video(
-        videoId: 'sample', dashUrl: '$instance/api/manifest/dash/id/sample');
-    final candidates = await discoverSetupMediaCompanions(
-        account, sample, client,
-        isCurrent: () => true, reportUnavailable: true);
-    expect(candidates, {
-      'https://yt-comp1.chocolatemoo53.com',
-      'https://yt-comp3.chocolatemoo53.com',
-      'https://yt-comp4.chocolatemoo53.com',
-      'https://yt-comp5.chocolatemoo53.com',
-      'https://yt-comp6.chocolatemoo53.com',
-      unknown,
-    });
-    expect(account.mediaCompanionOrigins, [approved]);
-  });
+  }
 
-  test('ChocolateMoo rotation is scoped to its exact instance', () async {
-    final unavailable = MockClient((_) async => http.Response('', 503));
+  test('ChocolateMoo rotations are scoped to their exact instance', () async {
+    final unavailable = MockClient((_) async => fail('No routes to probe'));
     const sample = Video(videoId: 'sample');
-    expect(
-        await discoverSetupMediaCompanions(
-            const Server(url: 'https://yt.chocolatemoo53.com'),
-            sample,
-            unavailable,
-            isCurrent: () => true,
-            reportUnavailable: true),
-        hasLength(6));
+    for (final (instance, companionPrefix) in [
+      (chocolateMooInstanceUrl, 'yt-comp'),
+      (chocolateMooEuInstanceUrl, 'eu.yt-comp'),
+    ]) {
+      expect(
+          await discoverSetupMediaCompanions(
+              Server(url: instance), sample, unavailable,
+              isCurrent: () => true, reportUnavailable: true),
+          {
+            for (var index = 1; index <= 6; index++)
+              'https://$companionPrefix$index.chocolatemoo53.com',
+          });
+    }
     for (final instance in [
-      'https://yt.chocolatemoo53.com:8443',
-      'https://yt.chocolatemoo53.com/other',
-      'https://eu.yt.chocolatemoo53.com',
-      'https://yt.chocolatemoo53.com.other.example',
+      '$chocolateMooInstanceUrl:8443',
+      '$chocolateMooInstanceUrl/other',
+      '$chocolateMooInstanceUrl.other.example',
+      '$chocolateMooEuInstanceUrl:8443',
+      '$chocolateMooEuInstanceUrl/other',
+      '$chocolateMooEuInstanceUrl.other.example',
     ]) {
       expect(
           await discoverSetupMediaCompanions(

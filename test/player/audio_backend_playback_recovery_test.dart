@@ -158,6 +158,7 @@ class _RecordMusicPreparation implements ManualMusicPreparer {
 class _RecordingPlayer extends TestPlayerCubit {
   final events = <MediaEvent>[];
   int refreshCalls = 0;
+  bool realWatchRefresh = false;
   Video? refreshedVideo;
   Object? refreshError;
   Completer<void>? refreshGate;
@@ -219,6 +220,9 @@ class _RecordingPlayer extends TestPlayerCubit {
   Future<Video?> refreshCurrentPlayback(Video video,
       {required bool Function() isCurrent}) async {
     refreshCalls++;
+    if (realWatchRefresh) {
+      return super.refreshCurrentPlayback(video, isCurrent: isCurrent);
+    }
     await refreshGate?.future;
     if (!isCurrent()) throw StateError('Stale recovery');
     if (refreshError != null) throw refreshError!;
@@ -4070,6 +4074,227 @@ void main() {
                 id: 'en.1', displayName: 'English', audioIsDefault: true),
         ],
       );
+
+  for (final refused in [false, true]) {
+    test(
+        'Watch HLS ${refused ? 'refusal' : 'rendition failure'} respects fallback policy',
+        () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      final video = multilingualWatch()
+          .copyWith(hlsUrl: '${preferred.url}/api/manifest/hls_playlist/watch');
+      final native = _NativeAudio()
+        ..errors.add(PlayerException(-1, 'HLS unavailable', 0,
+            mediaAccessRefused: refused, renditionUnplayable: !refused));
+      final audio = create(native, video: video);
+      player.emit(player.state.copyWith(isHidden: false));
+      await audio.playVideo(false, startAt: const Duration(seconds: 16));
+      expect(native.sources.first, isA<HlsAudioSource>());
+      final hls = native.sources.first as HlsAudioSource;
+      expect(hls.preferredAudioLanguage, isNull);
+      expect(hls.preferredAudioLabel, isNull);
+      if (refused) {
+        expect(native.sources, hasLength(1));
+        expect(native.nativePlaying, isFalse);
+      } else {
+        expect(native.sources, hasLength(2));
+        expect((native.sources.last as UriAudioSource).uri.path, '/original');
+        expect(
+            native.sourcePositions, everyElement(const Duration(seconds: 16)));
+        expect(native.nativePlaying, isTrue);
+      }
+    });
+  }
+
+  for (final scenario in [
+    'healthy',
+    'rendition unavailable',
+    'manifest only',
+    'plain 403',
+    'cooldown',
+  ]) {
+    test('ChocolateMoo Music automatic HLS fallback after $scenario', () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      const origin = 'https://eu.yt.chocolatemoo53.com';
+      const account = Server(url: origin);
+      await db.upsertServer(account);
+      await db.useServer(account);
+      final selected = await db.getCurrentlySelectedServer();
+      const id = 'music000001';
+      const hls = '$origin/api/manifest/hls_variant/fixture';
+      final video = _video(id, selected).copyWith(
+          queueEntryId: 'music-occurrence',
+          playbackConnection: BackendPlayback(selected),
+          backendPlayback: null,
+          musicMetadata: const MusicMetadata(title: 'Song', artist: 'Artist'),
+          adaptiveFormats: [
+            if (scenario != 'manifest only')
+              for (var quality = 0; quality < 5; quality++)
+                _adaptive('$origin/direct-$quality',
+                    bitrate: '${192000 - quality * 32000}'),
+          ],
+          formatStreams: [],
+          hlsUrl: hls);
+      player.emit(player.state
+          .copyWith(videos: [video], isHidden: false, playQueue: ListQueue()));
+      final native = _NativeAudio();
+      if (scenario == 'rendition unavailable') {
+        native.errors.add(PlayerException(0, 'Unsupported rendition', 0,
+            renditionUnplayable: true));
+      } else if (scenario == 'plain 403') {
+        native.errors.add(
+            PlayerException(0, 'Refused media', 0, mediaAccessRefused: true));
+      } else if (scenario == 'cooldown') {
+        native.errors.add(
+            PlayerException(0, 'Rate limited', 0, hasInstanceCooldown: true));
+      }
+      final audio = create(native, video: video);
+      const position = Duration(seconds: 13);
+      await audio.playVideo(false, startAt: position);
+
+      final usesManifest =
+          scenario == 'manifest only' || scenario == 'rendition unavailable';
+      final refused = scenario == 'plain 403' || scenario == 'cooldown';
+      expect(native.sources,
+          hasLength(scenario == 'rendition unavailable' ? 2 : 1));
+      final opened = native.sources.cast<UriAudioSource>();
+      if (scenario != 'manifest only') {
+        expect(opened.first, isA<ProgressiveAudioSource>());
+        expect(opened.first.sourceUrl, '$origin/direct-0');
+      }
+      if (usesManifest) {
+        expect(opened.last, isA<HlsAudioSource>());
+        expect(opened.last.sourceUrl, '$hls?local=true');
+        final manifest = opened.last as HlsAudioSource;
+        expect(manifest.preferredAudioLanguage, isNull);
+        expect(manifest.preferredAudioLabel, isNull);
+      }
+      expect(native.sourcePositions, everyElement(position));
+      expect(native.nativePlaying, !refused);
+      expect(player.state.currentQueueId, playbackQueueId(video));
+      expect(
+          player.state.currentlyPlaying!.playbackConnection!.server, selected);
+      expect(player.refreshCalls, 0);
+      expect(retryService.retryCalls, 0);
+      expect(retryService.metadataCalls, 0);
+      expect(retryService.instanceFallbackCalls, 0);
+    });
+  }
+
+  for (final scenario in [
+    'primary',
+    'backup',
+    'next backup',
+    'one-off',
+    'authorization refusal',
+  ]) {
+    test('Watch stale manifest recovery preserves the $scenario route',
+        () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      const primary = Server(id: 'watch-primary', url: 'https://watch.example');
+      const backup = Server(id: 'watch-backup', url: 'https://backup.example');
+      const next = Server(id: 'watch-next', url: 'https://next.example');
+      final nextBackup = scenario == 'next backup';
+      final useBackup = scenario == 'backup' || nextBackup;
+      for (final account in [primary, backup, next]) {
+        await db.upsertServer(account);
+      }
+      await InstanceActivityPreferences.save(
+          db,
+          InstanceActivity.video,
+          InstanceActivityPreference(
+            primaryChoice: InstanceActivityPreferences.choiceId(primary),
+            backups: [
+              if (useBackup) InstanceActivityPreferences.choiceId(backup),
+              if (nextBackup) InstanceActivityPreferences.choiceId(next),
+            ],
+          ));
+      final plan = scenario == 'one-off'
+          ? ActivityInstanceRoute.forPlaybackChoice(
+              db, InstanceActivity.video, primary)
+          : await ActivityInstanceRoute.resolve(db, InstanceActivity.video,
+              publicContent: true);
+      final request = BackendPlayback(plan.primary, activityRoute: plan);
+      final route =
+          useBackup ? request.nextInstance(plan.takeNextBackup()!) : request;
+      final chosen = nextBackup ? next : route.server;
+      const id = 'watchtest01';
+      final original = Video(
+          videoId: id,
+          queueEntryId: 'watch-occurrence',
+          title: 'Watch details',
+          isListed: true,
+          lengthSeconds: 120,
+          playbackConnection: route,
+          playbackSourceId: Object(),
+          dashUrl: '${route.server.url}/manifest.mpd',
+          adaptiveFormats: [],
+          formatStreams: []);
+      final requests = <Uri>[];
+      final client = MockClient((request) async {
+        requests.add(request.url);
+        if (request.url.path == '/manifest.mpd') {
+          return http.Response('Manifest unavailable',
+              scenario == 'authorization refusal' ? 403 : 404,
+              request: request);
+        }
+        expect(request.url.path, '/api/v1/videos/$id');
+        const headers = {'content-type': 'application/json'};
+        if (nextBackup && request.url.origin == backup.url) {
+          return http.Response('{"error":"Instance unavailable"}', 503,
+              request: request, headers: headers);
+        }
+        return http.Response(
+            jsonEncode(Video(videoId: id, isListed: true, adaptiveFormats: [
+              _adaptive('${request.url.origin}/audio.m4a'),
+            ], formatStreams: const []).toJson()),
+            200,
+            request: request,
+            headers: headers);
+      });
+      addTearDown(client.close);
+      service = Service(httpClient: client, wait: (_) async {});
+      player.realWatchRefresh = true;
+      player.emit(player.state.copyWith(
+          videos: [original], isHidden: false, playQueue: ListQueue()));
+      final native = _NativeAudio();
+      final audio = create(native, video: original);
+      const position = Duration(seconds: 19);
+      await audio.playVideo(false, startAt: position);
+
+      expect(requests.first,
+          Uri.parse('${route.server.url}/manifest.mpd?local=true'));
+      expect(player.state.currentQueueId, playbackQueueId(original));
+      expect((await db.getCurrentlySelectedServer()).accountId,
+          preferred.accountId);
+      if (scenario == 'authorization refusal') {
+        expect(requests, hasLength(1));
+        expect(player.refreshCalls, 0);
+        expect(native.sources, isEmpty);
+        expect(native.nativePlaying, isFalse);
+      } else {
+        expect(player.refreshCalls, 1);
+        expect(requests.last.origin, chosen.url);
+        expect(requests.last.path, '/api/v1/videos/$id');
+        final refreshOrigins =
+            requests.skip(1).map((request) => request.origin).toList();
+        expect(refreshOrigins,
+            nextBackup ? [backup.url, backup.url, next.url] : [chosen.url]);
+        expect(native.sources, hasLength(1));
+        expect((native.sources.single as UriAudioSource).sourceUrl,
+            '${chosen.url}/audio.m4a');
+        expect(native.sourcePositions, [position]);
+        expect(native.nativePlaying, isTrue);
+        expect(
+            player.state.currentlyPlaying!.playbackConnection!.server, chosen);
+        expect(player.state.currentlyPlaying!.playbackConnection!.activityRoute,
+            same(plan));
+        expect(player.state.currentlyPlaying!.title, original.title);
+      }
+    });
+  }
 
   test('Watch audio selection preserves queue, seeks and Pause across reload',
       () async {

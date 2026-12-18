@@ -82,7 +82,11 @@ class BackendHealth {
   Expando<Map<(String, int), _BackendObservation>>? _byProxy = Expando();
   final _metadataLatencies = <_MetadataRoute, List<(DateTime, int)>>{};
   final _metadataOutages = <_MetadataRoute, List<DateTime>>{};
+  final _companionDecoderOutcomes =
+      <(String, int), ({DateTime time, int attempt, bool success})>{};
   int _metadataProxyRevision = -1;
+  int _companionDecoderProxyRevision = -1;
+  int _companionDecoderPrivacyRevision = -1;
   int _musicPrivacyRevision = -1;
   int _attempt = 0;
 
@@ -94,6 +98,7 @@ class BackendHealth {
     _byProxy = null;
     _metadataLatencies.clear();
     _metadataOutages.clear();
+    _companionDecoderOutcomes.clear();
   }
 
   // Store a fingerprint and an advertised option index. The table never
@@ -113,6 +118,75 @@ class BackendHealth {
           server.backendSelector?.toJson(),
         ])))
         .toString();
+  }
+
+  static String _companionDecoderScope(Server server) => sha256
+      .convert(utf8.encode(jsonEncode([
+        connectionFingerprint(server),
+        trustedMediaCompanionOrigins(server).toList()..sort(),
+      ])))
+      .toString();
+
+  void _checkCompanionDecoderScope() {
+    final revision = NetworkProxy.instance.revision;
+    final privacy = musicHistoryPrivacyRevision.value;
+    if (_companionDecoderProxyRevision != revision ||
+        _companionDecoderPrivacyRevision != privacy) {
+      _companionDecoderProxyRevision = revision;
+      _companionDecoderPrivacyRevision = privacy;
+      _companionDecoderOutcomes.clear();
+    }
+    final now = _now();
+    _companionDecoderOutcomes.removeWhere((_, outcome) {
+      final age = now.difference(outcome.time);
+      return age.isNegative || age >= _latencyLifetime;
+    });
+  }
+
+  void _recordCompanionDecoder(Server server, int index, int attempt,
+      {required bool success}) {
+    if (_byProxy == null) return;
+    _checkCompanionDecoderScope();
+    final key = (_companionDecoderScope(server), index);
+    final previous = _companionDecoderOutcomes[key];
+    if (previous != null &&
+        (attempt < previous.attempt ||
+            attempt == previous.attempt && !previous.success)) {
+      return;
+    }
+    _companionDecoderOutcomes.remove(key);
+    _companionDecoderOutcomes[key] = (
+      time: _now(),
+      attempt: attempt,
+      success: success,
+    );
+    if (_companionDecoderOutcomes.length > _maximumEntries) {
+      _companionDecoderOutcomes.remove(_companionDecoderOutcomes.keys.first);
+    }
+  }
+
+  String? _provenCompanion(Server server) {
+    if (_byProxy == null) return null;
+    _checkCompanionDecoderScope();
+    final scope = _companionDecoderScope(server);
+    final health = _recent(NetworkProxy.instance.config);
+    final connection = connectionFingerprint(server);
+    String? best;
+    var newest = -1;
+    for (final (index, option) in server.backendSelector!.options.indexed) {
+      final outcome = _companionDecoderOutcomes[(scope, index)];
+      final result = health?[(connection, index)]?.result;
+      if (outcome == null ||
+          !outcome.success ||
+          result == _BackendResult.unavailable ||
+          result == _BackendResult.upstreamError ||
+          outcome.attempt <= newest) {
+        continue;
+      }
+      best = option.value;
+      newest = outcome.attempt;
+    }
+    return best;
   }
 
   Map<(String, int), _BackendObservation>? _recent(Object proxy) {
@@ -273,6 +347,7 @@ class _BackendRetryBudget {
   bool busy = false;
   bool initialPlaybackHandoff = false;
   bool hadMetadataOutage = false;
+  bool publicCompanionDecoder = false;
 
   _BackendRetryBudget(Server server, this.health,
       {int retries = PlaybackInstanceFallback.defaultBackendRetries,
@@ -374,6 +449,45 @@ class BackendPlayback {
 
   /// Bypass previously admitted media bytes while keeping the same route.
   bool get requiresFreshMedia => _freshMedia || refreshesCompanionMedia;
+
+  /// An initial public selection can reuse recent successful decoder evidence
+  /// for a discovered ChocolateMoo backend without changing the saved Auto
+  /// preference. The server's own selection remains the default until proven.
+  BackendPlayback preferProvenCompanion() {
+    final selector = preferredServer.backendSelector;
+    final owner = _budget.reliabilityOwner;
+    if (selector == null ||
+        !hasChocolateMooCompanionSelector(preferredServer) ||
+        !selector.automaticFallback ||
+        selector.selectedValue(preferredServer) != null ||
+        _budget.limit == 0 ||
+        retryIndex != 0 ||
+        manualSelection ||
+        isInstanceFallback ||
+        activityRoute?.isPlaybackChoice == true ||
+        activityRoute?.hasCurrentPreference == false ||
+        owner == null ||
+        _budget.proxyRevision != NetworkProxy.instance.revision ||
+        !isAdmitted(owner)) {
+      return this;
+    }
+    final value = _budget.health?._provenCompanion(preferredServer);
+    if (value == null) return this;
+    try {
+      final selected = selector.withSelection(server, value);
+      _budget.attempted.add(value);
+      return BackendPlayback._(
+          preferredServer, selected, _budget, _proxyConfiguration,
+          activityRoute: activityRoute);
+    } on FormatException {
+      // An invalid saved PREFS cookie is never overwritten by learning.
+      return this;
+    }
+  }
+
+  void setPublicRecordingForDecoder(bool publicContent) {
+    _budget.publicCompanionDecoder = publicContent;
+  }
 
   BackendPlayback withFreshMedia() {
     if (requiresFreshMedia || !isChocolateMooInstance(server)) return this;
@@ -540,6 +654,22 @@ class BackendPlayback {
       final value = selector?.selectedValue(server);
       final index =
           selector?.options.indexWhere((option) => option.value == value);
+      if (_budget.publicCompanionDecoder &&
+          hasChocolateMooCompanionSelector(preferredServer) &&
+          !isInstanceFallback &&
+          activityRoute?.hasCurrentPreference != false &&
+          (activityRoute?.activity != InstanceActivity.music &&
+                  _budget.metadataActivity != InstanceActivity.music ||
+              !owner.musicHistoryRecordingPaused &&
+                  _budget.musicPrivacyRevision ==
+                      musicHistoryPrivacyRevision.value) &&
+          _budget.proxyRevision == NetworkProxy.instance.revision &&
+          index != null &&
+          index >= 0) {
+        _budget.health?._recordCompanionDecoder(
+            preferredServer, index, _healthAttempt,
+            success: success);
+      }
       PlaybackReliability.record(owner, account,
           backendIndex: index,
           success: success,

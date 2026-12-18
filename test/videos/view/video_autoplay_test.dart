@@ -182,6 +182,7 @@ class _Player extends Cubit<PlayerState> implements PlayerCubit {
   final selectedWatchIds = <String>[];
   Future<void>? chapterBackfill;
   Duration? sought;
+  final modeSwitchPositions = <Duration?>[];
   bool rejectWatchHandoff = false;
 
   @override
@@ -210,6 +211,12 @@ class _Player extends Cubit<PlayerState> implements PlayerCubit {
 
   @override
   void seek(Duration position) => sought = position;
+
+  @override
+  void switchAudio(bool value) {
+    modeSwitchPositions.add(sought);
+    emit(state.copyWith(isAudio: value));
+  }
 
   @override
   bool publicWatchPrimaryChanged(Video video, BackendPlayback previous) =>
@@ -623,6 +630,67 @@ void main() {
       debugDefaultTargetPlatformOverride = null;
     });
   }
+
+  testWidgets('Watch preview restart buttons honor the requested playback mode',
+      (tester) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await player.playVideo([_details, _next], audio: false);
+    final queue = player.state.videos;
+    const timestamp = Duration(seconds: 23);
+    final router = RootStackRouter.build(routes: [
+      AutoRoute(page: VideoRoute.page, path: '/', children: [
+        AutoRoute(page: VideoInfoRoute.page),
+        AutoRoute(page: CommentsRoute.page),
+        AutoRoute(page: RecommendedRoute.page),
+      ]),
+    ]);
+    addTearDown(router.dispose);
+    await tester.pumpWidget(MultiBlocProvider(
+      providers: [
+        BlocProvider<SettingsCubit>.value(value: _Settings(false, app)),
+        BlocProvider<PlayerCubit>.value(value: player),
+        BlocProvider<DownloadManagerCubit>.value(value: downloads),
+      ],
+      child: MaterialApp.router(
+        routerConfig: router.config(
+          deepLinkBuilder: (_) => DeepLink([
+            VideoRoute(
+                videoId: _details.videoId, playNow: false, startAt: timestamp),
+          ]),
+        ),
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        locale: const Locale('en'),
+      ),
+    ));
+    await tester.pump();
+    metadata.response.complete(_details);
+    for (var i = 0; i < 5; i++) {
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byTooltip('Restart as audio'));
+    await tester.pumpAndSettle();
+    expect(player.state.isAudio, isTrue);
+    expect(player.sought, timestamp);
+    expect(player.modeSwitchPositions, [timestamp]);
+    expect(player.state.videos, queue);
+
+    await tester.tap(find.byTooltip('Restart video'));
+    await tester.pumpAndSettle();
+    expect(player.state.isAudio, isFalse);
+    expect(player.sought, timestamp);
+    expect(player.modeSwitchPositions, [timestamp, timestamp]);
+    expect(player.state.videos, queue);
+    expect(player.playRequests, hasLength(1));
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
 
   for (final scenario in [
     (intent: false, autoplay: true, plays: false, name: 'details override on'),

@@ -3592,15 +3592,7 @@ abstract class AudioSource {
             headers: headers,
             playbackCache: playbackCache,
             mediaCompanions: mediaCompanions);
-    if (parsed.hasQuery && !RegExp(r'[^\x21-\x7e]').hasMatch(url)) {
-      final normalized = parsed.toString();
-      final fragment = normalized.indexOf('#');
-      final rawFragment = url.indexOf('#');
-      source._networkUrl = normalized.substring(0, normalized.indexOf('?')) +
-          url.substring(
-              url.indexOf('?'), rawFragment < 0 ? url.length : rawFragment) +
-          (fragment < 0 ? '' : normalized.substring(fragment));
-    }
+    source._preserveNetworkUrl(url);
     return source;
   }
 
@@ -3695,6 +3687,23 @@ abstract class UriAudioSource extends IndexedAudioSource {
   final Map<String, Object?>? mediaCompanions;
   Uri? _overrideUri;
   String? _networkUrl;
+
+  void _preserveNetworkUrl(String url) {
+    if (!(uri.isScheme('https') || uri.isScheme('http')) ||
+        uri.host.isEmpty ||
+        uri.userInfo.isNotEmpty) {
+      throw const FormatException('Expected a network media URI');
+    }
+    if (uri.hasQuery && !RegExp(r'[^\x21-\x7e]').hasMatch(url)) {
+      final normalized = uri.toString();
+      final fragment = normalized.indexOf('#');
+      final rawFragment = url.indexOf('#');
+      _networkUrl = normalized.substring(0, normalized.indexOf('?')) +
+          url.substring(
+              url.indexOf('?'), rawFragment < 0 ? url.length : rawFragment) +
+          (fragment < 0 ? '' : normalized.substring(fragment));
+    }
+  }
 
   /// Original source address, before a local asset or header-proxy override.
   String get sourceUrl => _networkUrl ?? uri.toString();
@@ -3882,12 +3891,41 @@ class _PodcastAudioSourceMessage extends ProgressiveAudioSourceMessage {
 /// your device to forward HTTP requests with headers included.
 class DashAudioSource extends UriAudioSource {
   final Map<String, Object?>? playbackCache;
+
+  /// A static MPD already resolved by the app. Android parses it against the
+  /// original source URI and loads its segments through the normal transport.
+  final String? inlineDashManifest;
+  final String? preferredAudioLanguage;
+  final String? preferredAudioLabel;
+
   DashAudioSource(super.uri,
       {super.headers,
       super.tag,
       super.duration,
       super.mediaCompanions,
-      this.playbackCache});
+      this.playbackCache,
+      this.inlineDashManifest,
+      this.preferredAudioLanguage,
+      this.preferredAudioLabel});
+
+  factory DashAudioSource.network(String url,
+      {Map<String, String>? headers,
+      dynamic tag,
+      Map<String, Object?>? playbackCache,
+      Map<String, Object?>? mediaCompanions,
+      String? inlineDashManifest,
+      String? preferredAudioLanguage,
+      String? preferredAudioLabel}) {
+    return DashAudioSource(Uri.parse(url),
+        headers: headers,
+        tag: tag,
+        playbackCache: playbackCache,
+        mediaCompanions: mediaCompanions,
+        inlineDashManifest: inlineDashManifest,
+        preferredAudioLanguage: preferredAudioLanguage,
+        preferredAudioLabel: preferredAudioLabel)
+      .._preserveNetworkUrl(url);
+  }
 
   @override
   AudioSourceMessage _toMessage() => _CachedDashAudioSourceMessage(
@@ -3897,24 +3935,38 @@ class DashAudioSource extends UriAudioSource {
         tag: tag,
         playbackCache: playbackCache,
         mediaCompanions: mediaCompanions,
+        inlineDashManifest: inlineDashManifest,
+        preferredAudioLanguage: preferredAudioLanguage,
+        preferredAudioLabel: preferredAudioLabel,
       );
 }
 
 class _CachedDashAudioSourceMessage extends DashAudioSourceMessage {
   final Map<String, Object?>? playbackCache;
   final Map<String, Object?>? mediaCompanions;
+  final String? inlineDashManifest;
+  final String? preferredAudioLanguage;
+  final String? preferredAudioLabel;
   _CachedDashAudioSourceMessage(
       {required super.id,
       required super.uri,
       super.headers,
       super.tag,
       this.playbackCache,
-      this.mediaCompanions});
+      this.mediaCompanions,
+      this.inlineDashManifest,
+      this.preferredAudioLanguage,
+      this.preferredAudioLabel});
   @override
   Map<dynamic, dynamic> toMap() => super.toMap()
     ..addAll({
       if (playbackCache != null) 'playbackCache': playbackCache,
-      if (mediaCompanions != null) 'mediaCompanions': mediaCompanions
+      if (mediaCompanions != null) 'mediaCompanions': mediaCompanions,
+      if (inlineDashManifest != null) 'inlineDashManifest': inlineDashManifest,
+      if (preferredAudioLanguage != null)
+        'preferredAudioLanguage': preferredAudioLanguage,
+      if (preferredAudioLabel != null)
+        'preferredAudioLabel': preferredAudioLabel,
     });
 }
 
@@ -3933,12 +3985,33 @@ class _CachedDashAudioSourceMessage extends DashAudioSourceMessage {
 /// your device to forward HTTP requests with headers included.
 class HlsAudioSource extends UriAudioSource {
   final Map<String, Object?>? playbackCache;
+  final String? preferredAudioLanguage;
+  final String? preferredAudioLabel;
   HlsAudioSource(super.uri,
       {super.headers,
       super.tag,
       super.duration,
       super.mediaCompanions,
-      this.playbackCache});
+      this.playbackCache,
+      this.preferredAudioLanguage,
+      this.preferredAudioLabel});
+
+  factory HlsAudioSource.network(String url,
+      {Map<String, String>? headers,
+      dynamic tag,
+      Map<String, Object?>? playbackCache,
+      Map<String, Object?>? mediaCompanions,
+      String? preferredAudioLanguage,
+      String? preferredAudioLabel}) {
+    return HlsAudioSource(Uri.parse(url),
+        headers: headers,
+        tag: tag,
+        playbackCache: playbackCache,
+        mediaCompanions: mediaCompanions,
+        preferredAudioLanguage: preferredAudioLanguage,
+        preferredAudioLabel: preferredAudioLabel)
+      .._preserveNetworkUrl(url);
+  }
 
   @override
   AudioSourceMessage _toMessage() => _CachedHlsAudioSourceMessage(
@@ -3948,24 +4021,34 @@ class HlsAudioSource extends UriAudioSource {
         tag: tag,
         playbackCache: playbackCache,
         mediaCompanions: mediaCompanions,
+        preferredAudioLanguage: preferredAudioLanguage,
+        preferredAudioLabel: preferredAudioLabel,
       );
 }
 
 class _CachedHlsAudioSourceMessage extends HlsAudioSourceMessage {
   final Map<String, Object?>? playbackCache;
   final Map<String, Object?>? mediaCompanions;
+  final String? preferredAudioLanguage;
+  final String? preferredAudioLabel;
   _CachedHlsAudioSourceMessage(
       {required super.id,
       required super.uri,
       super.headers,
       super.tag,
       this.playbackCache,
-      this.mediaCompanions});
+      this.mediaCompanions,
+      this.preferredAudioLanguage,
+      this.preferredAudioLabel});
   @override
   Map<dynamic, dynamic> toMap() => super.toMap()
     ..addAll({
       if (playbackCache != null) 'playbackCache': playbackCache,
-      if (mediaCompanions != null) 'mediaCompanions': mediaCompanions
+      if (mediaCompanions != null) 'mediaCompanions': mediaCompanions,
+      if (preferredAudioLanguage != null)
+        'preferredAudioLanguage': preferredAudioLanguage,
+      if (preferredAudioLabel != null)
+        'preferredAudioLabel': preferredAudioLabel,
     });
 }
 

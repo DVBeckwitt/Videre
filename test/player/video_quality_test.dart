@@ -813,6 +813,49 @@ void main() {
     expect(video.videoController?.betterPlayerAsmsTracks.last.height, 360);
   });
 
+  test('HLS selected audio and manifest survive Listen with DASH disabled',
+      () async {
+    mockMediaCompanionTransport();
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    await settings.setUseDash(false);
+    final selected =
+        (await db.getCurrentlySelectedServer()).copyWith(gatewayEnabled: true);
+    await db.upsertServer(selected);
+    await db.setMediaCompanionOrigin(selected, 'https://media.example',
+        enabled: true);
+    const hls = 'https://instance.example/manifest.m3u8';
+    service.httpClient.close();
+    service = Service(httpClient: MockClient((request) async {
+      return http.Response(
+          '#EXTM3U\n'
+          '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="English",LANGUAGE="en",DEFAULT=YES,AUTOSELECT=YES,URI="english.m3u8"\n'
+          '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="French",LANGUAGE="fr",DEFAULT=NO,AUTOSELECT=YES,URI="french.m3u8"\n'
+          '#EXT-X-STREAM-INF:BANDWIDTH=100000,RESOLUTION=640x360,AUDIO="audio"\n'
+          'variant.m3u8\n',
+          200,
+          request: request);
+    }));
+    final video = await createWatch(
+        const Video(videoId: 'video', hlsUrl: hls, lengthSeconds: 60));
+    await video.playVideo(false);
+    await _flush();
+    expect(video.getAudioTracks(), ['English - en', 'French - fr']);
+    expect(video.selectedAudioTrack(), 0);
+    final tv =
+        TvPlayerSettingsCubit(const TvPlayerSettingsState(), video, settings);
+    addTearDown(tv.close);
+    expect(tv.audioTrackNames, ['English', 'French']);
+    await video.selectAudioTrack(1);
+    expect(video.selectedAudioTrack(), 1);
+    player.switchAudio(true);
+    final mounted = player.watchManifestFor(video.state.video!);
+    expect(mounted?.url, '$hls?local=true');
+    expect(mounted?.dash, isFalse);
+    expect(mounted?.language, 'fr');
+    expect(mounted?.label, 'French');
+  });
+
   test('signed companion handoff clears frontend headers before native setup',
       () async {
     mockMediaCompanionTransport();

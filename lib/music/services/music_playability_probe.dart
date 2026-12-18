@@ -15,6 +15,7 @@ import '../../player/media_source.dart';
 import '../../player/models/audio_stream_sources.dart';
 import '../../player/models/music_audio_quality.dart';
 import '../../player/models/music_startup_priority.dart';
+import '../../player/watch_dash_manifest.dart';
 import '../../settings/models/db/server.dart';
 import '../../settings/models/instance_activity_preferences.dart';
 import '../../videos/models/db/progress.dart' show musicHistoryPrivacyRevision;
@@ -232,12 +233,21 @@ Future<bool?> probeMusicRenditions(
     if (result == null) conclusivelyBad = false;
   }
   // Failure of a sample cannot establish an unprobed rendition is absent.
-  return conclusivelyBad &&
-          renditions.length == audio.length &&
-          renditions.length <= 2 &&
-          sources.combined.length <= (fallback == null ? 0 : 1)
-      ? false
-      : null;
+  if (!conclusivelyBad ||
+      renditions.length != audio.length ||
+      renditions.length > 2 ||
+      sources.combined.length > (fallback == null ? 0 : 1)) {
+    return null;
+  }
+  if (!requireDecodedAudio && quality == MusicStreamingQuality.auto) {
+    // The foreground player can still try this admitted adaptive source.
+    // Leave it unknown without fetching or verifying any manifest in Discover.
+    final manifests = chocolateMooMusicManifestSources(video, server);
+    if (manifests.hlsUrl != null || manifests.inlineDashManifest != null) {
+      return null;
+    }
+  }
+  return false;
 }
 
 http.Client _openClient(bool pooled) {

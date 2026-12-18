@@ -179,7 +179,8 @@ class _MediaCompanionChoiceState extends State<_MediaCompanionChoice> {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(widget.instance == chocolateMooInstanceUrl
+            Text(const {chocolateMooInstanceUrl, chocolateMooEuInstanceUrl}
+                    .contains(widget.instance)
                 ? locals.mediaCompanionExplain
                 : locals.mediaCompanionSetupHelp(
                     widget.instance, origins.length)),

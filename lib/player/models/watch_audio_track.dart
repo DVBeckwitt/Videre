@@ -12,6 +12,18 @@ const watchAudioTrackLabelSetting = 'watch-preferred-audio-track-label';
 /// The URL is transient and must be matched against the current response.
 typedef WatchAudioPreference = ({String? trackId, String? progressiveUrl});
 
+/// The manifest the Watch decoder admitted and the audio track it selected.
+/// It belongs to the response/occurrence that mounted it, never the queue.
+typedef WatchManifestSource = ({
+  String url,
+  bool dash,
+  String? inlineDashManifest,
+  bool generated,
+  String? language,
+  String? label,
+  String? trackId,
+});
+
 final _languageTag = RegExp(r'^[a-zA-Z]{2,3}(?:-[a-zA-Z0-9]{2,8})*$');
 
 String? watchAudioLanguage(String? id) {

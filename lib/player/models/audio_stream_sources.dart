@@ -68,10 +68,7 @@ Set<String> musicAudioOrder(
   }
 
   final adaptive = (video.adaptiveFormats ?? const <AdaptiveFormat>[])
-      .where((format) => (music || !includeCombined
-              ? format.type.trim().toLowerCase()
-              : format.type)
-          .startsWith('audio/'))
+      .where((format) => format.type.trim().toLowerCase().startsWith('audio/'))
       .sortByReversed((format) => int.tryParse(format.bitrate ?? '') ?? 0);
   for (final format in adaptive) {
     final url = admit(format.url);

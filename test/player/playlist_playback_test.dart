@@ -572,6 +572,8 @@ void main() {
               'title': 'Public recording',
               'isListed': true,
               'lengthSeconds': 100,
+              if (!audio && fields != visibilityFields)
+                'hlsUrl': '${request.url.origin}/api/manifest/hls/id/$id',
               'formatStreams': <Object>[],
               'adaptiveFormats': <Object>[],
             }),
@@ -614,6 +616,71 @@ void main() {
       expect(player.playlistReference, reference);
       expect(
           player.state.videos.map((video) => video.videoId), [firstId, nextId]);
+    });
+  }
+
+  for (final (primaryBody, backupBody) in [('', '{'), ('{', '')]) {
+    test(
+        'confirmed Watch playlist recovery skips invalid playback replies '
+        '(empty primary=${primaryBody.isEmpty})', () async {
+      const watch = Server(id: 'watch-route', url: 'https://watch.example');
+      const backup = Server(id: 'watch-backup', url: 'https://backup.example');
+      const last = Server(id: 'last-backup', url: 'https://last.example');
+      for (final account in [watch, backup, last]) {
+        await db.upsertServer(account);
+      }
+      await InstanceActivityPreferences.save(
+          db,
+          InstanceActivity.video,
+          InstanceActivityPreference(
+              primaryChoice: InstanceActivityPreferences.choiceId(watch),
+              backups: [
+                InstanceActivityPreferences.choiceId(backup),
+                InstanceActivityPreferences.choiceId(last),
+              ]));
+      final source = await db.getCurrentlySelectedServer();
+      const recording = 'recording01';
+      const visibilityFields = 'videoId,isListed,title,paid,premium';
+      final requests = <(String, String?)>[];
+      final client = MockClient((request) async {
+        const headers = {'content-type': 'application/json'};
+        if (!request.url.path.startsWith('/api/v1/videos/')) {
+          return http.Response('[]', 200, headers: headers);
+        }
+        final fields = request.url.queryParameters['fields'];
+        requests.add((request.url.origin, fields));
+        final body = switch (request.url.origin) {
+          'https://watch.example' => primaryBody,
+          'https://backup.example' => backupBody,
+          _ => jsonEncode({
+              'videoId': recording,
+              'title': 'Public recording',
+              'isListed': true,
+              if (fields != visibilityFields)
+                'hlsUrl': '${last.url}/api/manifest/hls/id/$recording',
+            }),
+        };
+        return http.Response(body, 200, headers: headers, request: request);
+      });
+      addTearDown(client.close);
+      service = Service(httpClient: client, wait: (_) async {});
+      final entry = WatchVideoSelection.bindProvisionalPlaylistMember(
+          const Video(videoId: recording), source);
+
+      await player.playPlaylist([entry], reference: reference, audio: false);
+
+      expect(requests, [
+        (source.url, visibilityFields),
+        (watch.url, null),
+        (backup.url, null),
+        (last.url, null),
+      ]);
+      final admitted = player.state.currentlyPlaying!;
+      expect(admitted.videoId, recording);
+      expect(admitted.canRoutePublicly, isTrue);
+      expect(admitted.playbackConnection?.server.url, last.url);
+      expect(admitted.playbackConnection?.isInstanceFallback, isTrue);
+      expect(player.playlistReference, reference);
     });
   }
 

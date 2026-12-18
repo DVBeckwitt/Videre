@@ -650,7 +650,7 @@ extension _MusicUploadRecovery on PlayerCubit {
         onPrepared: onPrepared,
         onBackendRequest: onBackendRequest,
         onRetry: onRetry);
-    return audio
+    return audio && !fromWatchDetails
         ? _withMusicStartupBudget(video, resolve, resume: retainOnFailure)
         : resolve();
   }
@@ -746,6 +746,7 @@ extension _MusicUploadRecovery on PlayerCubit {
     bool selectingSong() =>
         selecting && active() && (canFindAlternate?.call() ?? true);
     final dynamicSong = audio &&
+        !fromWatchDetails &&
         !retainOnFailure &&
         backendRequest == null &&
         video.musicMetadata != null &&
@@ -793,7 +794,10 @@ extension _MusicUploadRecovery on PlayerCubit {
       }
       return resolved;
     } catch (error) {
-      if (!audio || video.musicMetadata == null || backendRequest != null) {
+      if (!audio ||
+          fromWatchDetails ||
+          video.musicMetadata == null ||
+          backendRequest != null) {
         rethrow;
       }
       if (tap != null &&

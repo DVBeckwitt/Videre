@@ -10,6 +10,7 @@ import 'package:http/http.dart' as http;
 import 'package:http/http.dart';
 import 'package:clipious/player/dash_manifest_resolver.dart';
 import 'package:clipious/player/media_source.dart';
+import 'package:clipious/player/watch_dash_manifest.dart';
 import 'package:clipious/channels/models/channel_sort_by.dart';
 import 'package:clipious/extensions.dart';
 import 'package:clipious/globals.dart';
@@ -185,7 +186,146 @@ typedef _SelectedMetadataFailover = ({
   Duration? Function() softDeadline,
   void Function() recordOutage,
   bool monitorWithoutSoftTimeout,
+  _WatchMetadataHedge? watchHedge,
 });
+
+typedef _WatchMetadataReply = ({
+  Video video,
+  BackendPlayback? backup,
+  Map<String, dynamic>? details,
+});
+
+enum _WatchPlaybackAvailability { playable, blockedOrigin, missing }
+
+class _InvalidVideoMetadata extends InvidiousServiceError {
+  _InvalidVideoMetadata(int status)
+      : super(
+            'The server returned incomplete or invalid video details. '
+            'Try again later or choose another server.',
+            statusCode: status);
+}
+
+bool _isInvalidWatchMetadata(Object error) =>
+    error is FormatException ||
+    error is _InvalidVideoMetadata &&
+        (error.statusCode ?? 0) >= 200 &&
+        (error.statusCode ?? 0) < 300;
+
+/// A single public Watch backup may start after a soft deadline. Keep both
+/// reads admitted until one returns usable metadata, or the primary refuses
+/// access. The losing observer retires before it can publish a late result.
+class _WatchMetadataHedge {
+  final Future<_WatchMetadataReply?> Function() loadBackup;
+  final _WatchPlaybackAvailability Function(_WatchMetadataReply) availability;
+  final void Function(Server) restoreUnusedBackup;
+  final changes = ValueNotifier(false);
+  final _winner = Completer<_WatchMetadataReply>();
+  bool started = false;
+  bool _backupFinished = false;
+  bool _primaryBlockedBackup = false;
+  bool _retainUnusedBackup = false;
+  _WatchMetadataReply? _backup;
+  _WatchMetadataReply? _primary;
+  (Object, StackTrace)? _primaryFailure;
+
+  _WatchMetadataHedge({
+    required this.loadBackup,
+    required this.availability,
+    required this.restoreUnusedBackup,
+  });
+
+  bool get current => !_winner.isCompleted;
+
+  void _restoreIfUnused(_WatchMetadataReply? reply) {
+    final server = reply?.backup?.server;
+    if (_retainUnusedBackup && server != null) restoreUnusedBackup(server);
+  }
+
+  void _complete(_WatchMetadataReply reply) {
+    if (!current) return;
+    _retainUnusedBackup = reply.backup == null;
+    _restoreIfUnused(_backup);
+    _winner.complete(reply);
+    changes.value = true;
+  }
+
+  void _fail(Object error, StackTrace stack) {
+    if (!current) return;
+    _retainUnusedBackup = canOfferRecordingBackupFor(error);
+    _restoreIfUnused(_backup);
+    _winner.completeError(error, stack);
+    changes.value = true;
+  }
+
+  void _settle() {
+    if (!current) return;
+    if (_backup != null && !_primaryBlockedBackup) {
+      _complete(_backup!);
+    } else if (_backupFinished) {
+      if (_primary case final reply?) {
+        _complete(reply);
+      } else if (_primaryFailure case (final error, final stack)) {
+        _fail(error, stack);
+      }
+    }
+  }
+
+  void monitorPrimaryError(bool blocked) {
+    _primaryBlockedBackup = blocked;
+    _settle();
+  }
+
+  void start() {
+    if (started || !current) return;
+    started = true;
+    unawaited(Future<_WatchMetadataReply?>.sync(loadBackup).then((reply) {
+      final usable = reply != null &&
+          availability(reply) == _WatchPlaybackAvailability.playable;
+      if (!current) {
+        if (usable) _restoreIfUnused(reply);
+        return;
+      }
+      _backupFinished = true;
+      if (usable) _backup = reply;
+      _settle();
+    }, onError: (Object _, StackTrace __) {
+      if (!current) return;
+      _backupFinished = true;
+      _settle();
+    }));
+  }
+
+  Future<_WatchMetadataReply> race(Future<_WatchMetadataReply> primary) {
+    unawaited(primary.then((reply) {
+      if (!current) return;
+      if (!started ||
+          reply.video.hasRestrictedWatchVisibility ||
+          reply.video.isUpcoming == true ||
+          availability(reply) != _WatchPlaybackAvailability.missing) {
+        _complete(reply);
+      } else {
+        _primary = reply;
+        _primaryBlockedBackup = false;
+        _settle();
+      }
+    }, onError: (Object failure, StackTrace stack) {
+      if (!current) return;
+      final error =
+          failure is _AdvanceSelectedMetadata ? failure.cause : failure;
+      if (!started ||
+          error is PrivateRecordingPlaceholder ||
+          !isPlaybackMetadataRetryable(error) &&
+              !_isInvalidWatchMetadata(error)) {
+        _fail(failure, stack);
+      } else {
+        _primaryFailure = (failure, stack);
+        _primaryBlockedBackup = false;
+        _settle();
+      }
+    }));
+    return _winner.future;
+  }
+}
 
 /// A slow foreground read was interrupted while another route was available.
 class _MetadataSoftTimeout extends TimeoutException {
@@ -1836,6 +1976,8 @@ class Service {
       };
     }
     final onWatchDetails = enrichResults ? observer?.onWatchDetails : null;
+    final confirmedPublicPlayback = activityRoute?.publicContent ??
+        (onWatchDetails != null || observer?.usePreparedMusic == true);
     final selectedWatch = onWatchDetails != null &&
         !playbackOnly &&
         activityRoute?.activity == InstanceActivity.video &&
@@ -1863,9 +2005,14 @@ class Service {
         : null;
     final connection = initialRequest ?? BackendPlayback(server);
     var playback = server.backendSelector == null ? null : initialRequest;
-    final firstRetry = playback?.canRetry == true
-        ? _MetadataRetry.preferAlternate
-        : _MetadataRetry.sameRoute;
+    var considerProvenCompanion = confirmedPublicPlayback &&
+        !catalogSong &&
+        !playbackOnly &&
+        observer != null &&
+        (enrichResults || !originalDb.musicHistoryRecordingPaused) &&
+        (MusicPlaybackTrace.role == null ||
+            MusicPlaybackTrace.role == MusicRequestRole.selected) &&
+        _recordingId.stringMatch(videoId) == videoId;
     ({Duration elapsed, int historyRevision})? metadataLatency;
     final prepare = !enrichResults &&
         !playbackOnly &&
@@ -1879,12 +2026,24 @@ class Service {
         !catalogSong &&
         !playbackOnly &&
         activityRoute?.isPlaybackChoice != true;
+    // Only a verified public Watch selection has a populated saved-backup
+    // route before fetching details. An incomplete reply cannot establish
+    // public visibility for an unbound link or a restricted recording.
+    final recoverInvalidWatch = enrichResults &&
+        !playbackOnly &&
+        observer != null &&
+        activityRoute?.activity == InstanceActivity.video &&
+        activityRoute?.isPlaybackChoice == false &&
+        activityRoute!.backups.isNotEmpty &&
+        _recordingId.stringMatch(videoId) == videoId;
     // Scoped plans expose backup destinations only after public admission.
     bool backupAvailable() =>
-        (selectedMusic || selectedWatch) &&
+        (selectedMusic || selectedWatch || recoverInvalidWatch) &&
         _recordingId.stringMatch(videoId) == videoId &&
         activityRoute?.activity ==
-            (selectedWatch ? InstanceActivity.video : InstanceActivity.music) &&
+            (selectedWatch || recoverInvalidWatch
+                ? InstanceActivity.video
+                : InstanceActivity.music) &&
         activityRoute?.peekNextBackup(
                 eligible: activityRoute.usesRankedBackup
                     ? _rankedRecordingBackupAvailable
@@ -1911,6 +2070,7 @@ class Service {
     final recentRequest = recentScope == null ? 0 : ++_recentMusicRequest;
     DateTime? recentUntil;
     BackendPlayback? instanceFallback;
+    var watchHedgeStarted = false;
     Video video;
     while (true) {
       if (!active()) throw StateError('The video load was cancelled.');
@@ -1923,11 +2083,26 @@ class Service {
         if (prepared != null &&
             prepared.videoId == videoId &&
             prepared.playbackConnection?.server == server &&
-            isKnownPublicRecording(prepared)) {
+            isKnownPublicRecording(prepared) &&
+            (!recoverInvalidWatch ||
+                _watchPlaybackAvailability(prepared, server) !=
+                    _WatchPlaybackAvailability.missing)) {
           onBackendRequest?.call(initialRequest);
           video = prepared;
           break;
         }
+      }
+      if (considerProvenCompanion) {
+        considerProvenCompanion = false;
+        // Already prepared public metadata owns its original route. Prefer a
+        // demonstrated companion only when dispatching a fresh selection.
+        final scope = selectedScope;
+        final hasPrepared = observer?.usePreparedMusic == true &&
+            (_preparedMusic[videoId]?.isFresh(_now(), scope) == true ||
+                scope != null &&
+                    observer?.useRecentMusic == true &&
+                    _hasRecentMusicDetail(videoId, scope));
+        if (!hasPrepared) playback = playback?.preferProvenCompanion();
       }
       final availability = !enrichResults &&
               MusicPlaybackTrace.role != MusicRequestRole.preview &&
@@ -1939,6 +2114,43 @@ class Service {
       try {
         final primary = (playback?.retryIndex ?? 0) == 0;
         final attempt = playback ?? initialRequest;
+        final _WatchMetadataHedge? watchHedge;
+        if (selectedWatch &&
+            !watchHedgeStarted &&
+            attempt != null &&
+            attempt.metadataSoftDeadline != null &&
+            backupAvailable()) {
+          late final _WatchMetadataHedge hedge;
+          hedge = _WatchMetadataHedge(
+              restoreUnusedBackup: activityRoute!.restoreLoadedWatchBackup,
+              availability: (reply) => _watchPlaybackAvailability(
+                  reply.video, reply.backup?.server ?? attempt.server),
+              loadBackup: () async {
+                watchHedgeStarted = true;
+                Map<String, dynamic>? backupDetails;
+                final backup = await _fetchNextPlaybackInstanceMetadata(
+                    videoId, attempt, () => active() && hedge.current,
+                    playbackOnly: false,
+                    projection: projection,
+                    onWatchDetails: (details) => backupDetails = details,
+                    onBackendRequest: (_) => observer?.onRetry(),
+                    admissionChanges: Listenable.merge([
+                      hedge.changes,
+                      observer?.admissionChanges,
+                    ]),
+                    singleWatchHedge: true,
+                    requireWatchPlaybackSource: true);
+                if (backup == null) return null;
+                return (
+                  video: backup.video,
+                  backup: backup.route,
+                  details: backupDetails,
+                );
+              });
+          watchHedge = hedge;
+        } else {
+          watchHedge = null;
+        }
         final _SelectedMetadataFailover? metadataFailover =
             (selectedMusic || selectedWatch) && attempt != null
                 ? (
@@ -1960,16 +2172,26 @@ class Service {
                         return false;
                       }
                     },
-                    softDeadline: () => attempt.metadataSoftDeadline,
+                    softDeadline: () => selectedWatch && watchHedge == null
+                        ? null
+                        : attempt.metadataSoftDeadline,
                     recordOutage: attempt.recordMetadataOutage,
                     monitorWithoutSoftTimeout: selectedMusic,
+                    watchHedge: watchHedge,
                   )
                 : null;
         ({Duration elapsed, int historyRevision})? freshLatency;
         final requestObserver = attempt?.observesMetadataLatency == true
             ? VideoLoadObserver(
-                isCurrent: observer?.isCurrent ?? active,
-                admissionChanges: observer?.admissionChanges,
+                isCurrent: () =>
+                    (watchHedge?.current ?? true) &&
+                    (observer?.isCurrent() ?? active()),
+                admissionChanges: watchHedge == null
+                    ? observer?.admissionChanges
+                    : Listenable.merge([
+                        watchHedge.changes,
+                        observer?.admissionChanges,
+                      ]),
                 onWatchDetails: observer?.onWatchDetails,
                 usePreparedMusic: observer?.usePreparedMusic ?? false,
                 useRecentMusic: observer?.useRecentMusic ?? false,
@@ -1994,7 +2216,8 @@ class Service {
                   };
                 })
             : observer;
-        video = await _getVideoMetadata(videoId, playback?.server ?? server,
+        Map<String, dynamic>? primaryDetails;
+        final loading = _getVideoMetadata(videoId, playback?.server ?? server,
             music: !enrichResults,
             preparingMusic: primary ? detail : null,
             onRecentMusicExpiry: primary && recentScope != null
@@ -2014,11 +2237,34 @@ class Service {
             beforeRequest: beforeRequest,
             playbackOnly: playbackOnly,
             projection: projection,
-            onWatchDetails: (details) => watchDetails = details,
+            onWatchDetails: (details) => primaryDetails = details,
             metadataFailover: metadataFailover,
             metadataRetry: (playback?.retryIndex ?? 0) == 0
-                ? firstRetry
+                ? playback?.canRetry == true
+                    ? _MetadataRetry.preferAlternate
+                    : _MetadataRetry.sameRoute
                 : _MetadataRetry.none);
+        if (watchHedge == null) {
+          video = await loading;
+          watchDetails = primaryDetails;
+        } else {
+          final winner = await watchHedge.race(loading.then((video) => (
+                video: video,
+                backup: null,
+                details: primaryDetails,
+              )));
+          video = winner.video;
+          watchDetails = winner.details;
+          instanceFallback = winner.backup;
+        }
+        if (recoverInvalidWatch &&
+            instanceFallback == null &&
+            !video.hasRestrictedWatchVisibility &&
+            video.isUpcoming != true &&
+            _watchPlaybackAvailability(video, attempt!.server) ==
+                _WatchPlaybackAvailability.missing) {
+          throw _InvalidVideoMetadata(200);
+        }
         metadataLatency = freshLatency;
         break;
       } catch (failure, stack) {
@@ -2033,6 +2279,32 @@ class Service {
           availability!.recordFailure(videoId, error, check: check);
         }
         final attempt = playback ?? initialRequest;
+        if (recoverInvalidWatch && _isInvalidWatchMetadata(error)) {
+          if (active() &&
+              attempt != null &&
+              attempt.isAdmitted(originalDb) &&
+              _recordingCooldown(attempt.server) == null &&
+              backupAvailable()) {
+            try {
+              final backup = await _fetchNextPlaybackInstanceMetadata(
+                  videoId, attempt, active,
+                  playbackOnly: false,
+                  projection: projection,
+                  onWatchDetails: (details) => watchDetails = details,
+                  onBackendRequest: (_) => observer.onRetry(),
+                  admissionChanges: observer.admissionChanges,
+                  requireWatchPlaybackSource: true);
+              if (backup != null) {
+                video = backup.video;
+                instanceFallback = backup.route;
+                break;
+              }
+            } catch (_) {
+              // Recovery must preserve the original incomplete-details error.
+            }
+          }
+          Error.throwWithStackTrace(error, stack);
+        }
         if (!active() ||
             !isBackendRetryable(error) ||
             (!advance && playback == null) ||
@@ -2083,6 +2355,11 @@ class Service {
           'The playback connection changed while loading this video.');
     }
     if (!active()) throw StateError('The video load was cancelled.');
+    (instanceFallback ?? playback ?? initialRequest)
+        ?.setPublicRecordingForDecoder(
+            !processed.hasRestrictedWatchVisibility &&
+                (enrichResults || !originalDb.musicHistoryRecordingPaused) &&
+                (confirmedPublicPlayback || isKnownPublicRecording(processed)));
     // Prepared metadata can win after foreground dispatch. A change to
     // history between dispatch and admission also invalidates the timing.
     _recordPlayableBackend(
@@ -2184,6 +2461,11 @@ class Service {
           !active()) {
         throw StateError('The playback connection changed.');
       }
+      playback.setPublicRecordingForDecoder(
+          !processed.hasRestrictedWatchVisibility &&
+              (enrichResults || !database.musicHistoryRecordingPaused) &&
+              (isKnownPublicRecording(processed) ||
+                  playback.activityRoute?.publicContent == true));
       _recordPlayableBackend(playback, processed);
       return processed;
     }
@@ -2207,10 +2489,56 @@ class Service {
           : route.matchesPlaybackConnection(
               owner, await owner.getCurrentlySelectedServer());
 
+  _WatchPlaybackAvailability _watchPlaybackAvailability(
+      Video video, Server server) {
+    if (video.hasRestrictedWatchVisibility || video.isUpcoming == true) {
+      return _WatchPlaybackAvailability.missing;
+    }
+    var blockedOrigin = false;
+    String? admit(String? url, {bool adaptive = false}) =>
+        proxiedPlaybackMediaUrl(url, server,
+            adaptive: adaptive,
+            onBlockedMediaOrigin: () => blockedOrigin = true);
+    try {
+      if (admit(video.hlsUrl, adaptive: true) != null ||
+          (video.formatStreams?.any((stream) =>
+                  !stream.isLegacyHd720 &&
+                  stream.type.toLowerCase().startsWith('video/') &&
+                  admit(stream.url) != null) ??
+              false)) {
+        return _WatchPlaybackAvailability.playable;
+      }
+      final dash = admit(video.dashUrl, adaptive: true);
+      // The Watch player deliberately omits ChocolateMoo's published VOD
+      // DASH when its required byte-range indexes cannot be built.
+      if (dash != null &&
+          (!supportsWatchIndexedDash(video, server, dash) ||
+              buildWatchDashManifest(video, server, Uri.parse(dash),
+                      allowCompanionTracks:
+                          mediaCompanionContext(server) != null) !=
+                  null)) {
+        return _WatchPlaybackAvailability.playable;
+      }
+    } on Object {
+      // An invalid media description cannot win a race or strand its peer.
+    }
+    return blockedOrigin
+        ? _WatchPlaybackAvailability.blockedOrigin
+        : _WatchPlaybackAvailability.missing;
+  }
+
   void _recordPlayableBackend(BackendPlayback? route, Video video,
       {Duration? metadataLatency}) {
     if (route == null ||
         route.server.backendSelector == null && metadataLatency == null) {
+      return;
+    }
+    if (route.activityRoute?.activity == InstanceActivity.video &&
+        route.observesMetadataLatency) {
+      if (_watchPlaybackAvailability(video, route.server) ==
+          _WatchPlaybackAvailability.playable) {
+        route.recordSuccess(metadataLatency: metadataLatency);
+      }
       return;
     }
     bool admits(String? candidate, {bool manifest = false}) {
@@ -2400,11 +2728,25 @@ class Service {
 
   _VideoMetadata _decodeVideoMetadata(Response response,
       {_PlaybackMetadataProjection? projection, bool fullResponse = false}) {
-    InvidiousServiceError invalidMetadata() => InvidiousServiceError(
-          'The server returned incomplete or invalid video details. '
-          'Try again later or choose another server.',
+    InvidiousServiceError invalidMetadata({String? explicitError}) {
+      final invalid = _InvalidVideoMetadata(response.statusCode);
+      final html =
+          response.headers['content-type']?.toLowerCase().contains('html') ==
+                  true ||
+              utf8
+                  .decode(response.bodyBytes, allowMalformed: true)
+                  .trimLeft()
+                  .startsWith('<');
+      if (explicitError == null &&
+          !html &&
+          !response.headers.containsKey('retry-after')) {
+        return invalid;
+      }
+      return InvidiousServiceError(invalid.message,
           statusCode: response.statusCode,
-        );
+          responseWasHtml: html,
+          errorCode: explicitError);
+    }
 
     final Object? json;
     try {
@@ -2417,10 +2759,16 @@ class Service {
         rethrow;
       }
       throw invalidMetadata();
+    } on FormatException {
+      throw invalidMetadata();
     }
     // Empty responses are valid for mutations, but a video load requires an
-    // object. Keep its actual HTTP status so invalid data cannot grant a retry.
+    // object. Keep its actual status and distinguish an explicit error from
+    // incomplete data on a verified public Watch route.
     if (json is! Map<String, dynamic>) throw invalidMetadata();
+    if (json['error'] is String) {
+      throw invalidMetadata(explicitError: json['error'] as String);
+    }
     try {
       Map<String, dynamic>? watchDetails;
       final details = projection == _PlaybackMetadataProjection.watch
@@ -2842,7 +3190,10 @@ class Service {
     final monitorReply = handoff != null ||
         softDeadline != null ||
         metadataFailover?.monitorWithoutSoftTimeout == true;
-    final softStop = softDeadline == null ? null : Completer<Response>();
+    final watchHedge = metadataFailover?.watchHedge;
+    final softStop = softDeadline == null || watchHedge != null
+        ? null
+        : Completer<Response>();
     Timer? softTimer;
     _MetadataSoftTimeout? softTimeout;
     void Function()? finishFreshRequest;
@@ -2881,6 +3232,9 @@ class Service {
     void beforeBody(http.BaseResponse head, bool provisional) {
       final status = head.statusCode;
       verifyingErrorReply = status >= 400;
+      // An access response may arrive after the hedge begins. Preserve the
+      // primary's refusal until its status, headers and body are classified.
+      watchHedge?.monitorPrimaryError(verifyingErrorReply);
       receivingSuccessBody = !provisional && status >= 200 && status < 300;
       provisionalGatewayReply = provisional && verifyingErrorReply;
       if (!provisional &&
@@ -2984,6 +3338,10 @@ class Service {
             if (remaining() > bodyGrace) {
               armSoftTimeout(bodyGrace, usedBodyGrace: true);
             }
+            return;
+          }
+          if (watchHedge != null) {
+            watchHedge.start();
             return;
           }
           expired = true;
@@ -3115,6 +3473,13 @@ class Service {
             error.isUnavailableMusicRecording) {
           pending.musicUnavailable.complete(error);
           if (!pending.hasActiveObserver) rethrow;
+        }
+        // The already-running saved backup owns recovery from a transient
+        // primary failure. Do not launch another primary GET alongside it.
+        if (watchHedge?.started == true &&
+            isPlaybackMetadataRetryable(error) &&
+            reply?.headers.containsKey('retry-after') != true) {
+          rethrow;
         }
         final delay = retry == _MetadataRetry.none
             ? null
@@ -3442,7 +3807,11 @@ class Service {
           return null;
         }
         _recordPlayableBackend(next, processed);
-        return _preservePlaybackVisibility(processed, video);
+        final preserved = _preservePlaybackVisibility(processed, video);
+        next.setPublicRecordingForDecoder(isKnownPublicRecording(preserved) &&
+            (video.musicMetadata == null ||
+                !database.musicHistoryRecordingPaused));
+        return preserved;
       }
       missingMusic?.hasUnconfirmedRoute = true;
       return null;
@@ -3703,7 +4072,9 @@ class Service {
           Server? expectedTarget,
           MissingMusicPlaybackRecovery? missingMusic,
           void Function(BackendPlayback request)? onBackendRequest,
-          Listenable? admissionChanges}) async {
+          Listenable? admissionChanges,
+          bool singleWatchHedge = false,
+          bool requireWatchPlaybackSource = false}) async {
     final plan = source.activityRoute!;
     final owner = db;
     final revision = _sessionRevision;
@@ -3725,6 +4096,7 @@ class Service {
     }
 
     Object? missingFailure;
+    var reservedHedge = false;
     try {
       while (active()) {
         if (expectedTarget == null) {
@@ -3746,6 +4118,7 @@ class Service {
           }
           return null;
         }
+        reservedHedge = singleWatchHedge;
         if (expectedTarget != null &&
             !_sameRecordingConnection(expectedTarget, target)) return null;
         // Shared playback does not authorize editing its saved credentials.
@@ -3757,7 +4130,7 @@ class Service {
         if (!active()) return null;
         if (!admitted()) {
           missingMusic?.hasUnconfirmedRoute = true;
-          if (expectedTarget != null) return null;
+          if (expectedTarget != null || singleWatchHedge) return null;
           continue;
         }
         final Video loaded;
@@ -3779,12 +4152,14 @@ class Service {
           if (expectedTarget == null && error is RecordingRetryCooldown) {
             missingMusic?.hasUnconfirmedRoute = true;
             plan.releaseUndispatchedBackup();
+            reservedHedge = false;
+            if (singleWatchHedge) return null;
             continue;
           }
           if (!active()) return null;
           if (!admitted()) {
             missingMusic?.hasUnconfirmedRoute = true;
-            if (expectedTarget != null) return null;
+            if (expectedTarget != null || singleWatchHedge) return null;
             continue;
           }
           if (isUnavailableMusicVideo(error) &&
@@ -3797,15 +4172,20 @@ class Service {
             continue;
           }
           missingMusic?.hasUnconfirmedRoute = true;
+          if (requireWatchPlaybackSource && _isInvalidWatchMetadata(error)) {
+            if (singleWatchHedge) return null;
+            continue;
+          }
           if (!isPlaybackMetadataRetryable(error)) rethrow;
           backendHealth.recordInstanceStartupFailure(target);
           route.recordDecoderOutcome(owner, success: false);
           if (expectedTarget != null) rethrow;
+          if (singleWatchHedge) return null;
           continue;
         }
         if (!admitted()) {
           missingMusic?.hasUnconfirmedRoute = true;
-          if (expectedTarget != null) return null;
+          if (expectedTarget != null || singleWatchHedge) return null;
           continue;
         }
         if (loaded.hasRestrictedDownloadVisibility ||
@@ -3815,14 +4195,27 @@ class Service {
         if (loaded.isUpcoming == true) {
           missingMusic?.hasUnconfirmedRoute = true;
           // This instance cannot play the known public recording yet.
-          if (expectedTarget != null) return null;
+          if (expectedTarget != null || singleWatchHedge) return null;
           continue;
+        }
+        if (requireWatchPlaybackSource) {
+          final availability = _watchPlaybackAvailability(loaded, server);
+          if (availability != _WatchPlaybackAvailability.playable) {
+            if (singleWatchHedge ||
+                availability == _WatchPlaybackAvailability.blockedOrigin) {
+              return null;
+            }
+            continue;
+          }
         }
         onWatchDetails?.call(watchDetails);
         return (video: loaded, route: route);
       }
       return null;
     } finally {
+      // A backup canceled because the primary won may still serve later
+      // decoder recovery. Its dispatched attempt remains charged to the cap.
+      if (reservedHedge && !active()) plan.restoreCancelledBackup();
       plan.releaseInstanceRecovery();
     }
   }
@@ -3917,7 +4310,7 @@ class Service {
     if (automaticRetry) _recordPlayableBackend(connection, loaded);
     // A refresh can narrow this occurrence's known visibility. Missing fields
     // retain prior evidence, and newly public flags cannot authorize backups.
-    return video
+    final refreshed = video
         .copyWith(
             isListed: loaded.isListed == false ? false : video.isListed,
             paid: loaded.paid == true ? true : video.paid,
@@ -3938,6 +4331,10 @@ class Service {
             playbackConnection: connection,
             playbackSourceId: Object())
         .withFreshPlaybackMedia();
+    connection.setPublicRecordingForDecoder(isKnownPublicRecording(refreshed) &&
+        (video.musicMetadata == null ||
+            !originalDb.musicHistoryRecordingPaused));
+    return refreshed;
   }
 
   Future<Video> _processVideo(Video video,

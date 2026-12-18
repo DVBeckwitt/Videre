@@ -31,7 +31,7 @@ import '../../utils/pretty_bytes.dart';
 import '../../videos/models/adaptive_format.dart';
 import '../../videos/models/video.dart';
 import '../../videos/models/watch_video_selection.dart';
-import '../adaptive_dash_manifest.dart';
+import '../watch_dash_manifest.dart';
 import '../media_source.dart';
 import '../models/backend_playback.dart';
 import '../models/media_command.dart';
@@ -112,36 +112,6 @@ PlaybackCacheCompanionPolicy _watchCompanionCachePolicy(
     route?.requiresFreshMedia == true
         ? PlaybackCacheCompanionPolicy.refresh
         : PlaybackCacheCompanionPolicy.scoped;
-
-String? _buildWatchDashManifest(Video video, Server server, Uri manifestUri,
-        {bool allowCompanionTracks = false,
-        bool instanceIndexesOnly = false,
-        VoidCallback? onBlockedMediaOrigin}) =>
-    buildAdaptiveDashManifest(
-      formats: video.adaptiveFormats ?? const [],
-      duration: Duration(seconds: video.lengthSeconds ?? 0),
-      requireConsecutiveRanges: instanceIndexesOnly,
-      requireAllVideoFormats: instanceIndexesOnly,
-      resolveMediaUrl: (value) {
-        final url = resolveMediaReference(value, server);
-        if (url == null) return null;
-        final track = Uri.parse(url);
-        if (isMediaCompanionAccountRoute(track)) return null;
-        if (instanceIndexesOnly &&
-            (!sameMediaOrigin(track, manifestUri) ||
-                track.path != '/videoplayback')) {
-          return null;
-        }
-        if (allowCompanionTracks && allowsMediaCompanion(server, track)) {
-          return url;
-        }
-        final target = proxiedPlaybackMediaUrl(url, server,
-            onBlockedMediaOrigin: onBlockedMediaOrigin);
-        return target != null && sameMediaOrigin(Uri.parse(target), manifestUri)
-            ? target
-            : null;
-      },
-    );
 
 List<BetterPlayerDataSource> _buildPlaybackDataSources(
   Video video,
@@ -233,16 +203,8 @@ List<BetterPlayerDataSource> _buildPlaybackDataSources(
           .map((format) => watchAudioTrackId(format.audioTrack))
           .toSet() ??
       const <String?>{};
-  final singleAudioTrack = audioTrackIds.length <= 1;
-  final canUseChocolateMooIndexes = manifestUri != null &&
-      !kIsWeb &&
-      defaultTargetPlatform == TargetPlatform.android &&
-      isChocolateMooInstance(server) &&
-      video.liveNow != true &&
-      video.isUpcoming != true &&
-      singleAudioTrack &&
-      validatedMediaUrl(dash, server) != null &&
-      manifestUri.path == '/api/manifest/dash/id/${video.videoId}';
+  final canUseChocolateMooIndexes =
+      supportsWatchIndexedDash(video, server, dash);
   final avoidPublishedChocolateMooDash =
       canUseChocolateMooIndexes && video.canRoutePublicly;
   var indexedOriginBlocked = false;
@@ -252,7 +214,7 @@ List<BetterPlayerDataSource> _buildPlaybackDataSources(
           route?.server == server &&
           (avoidPublishedChocolateMooDash ||
               selectedChocolateMooCompanion(server) != null)
-      ? _buildWatchDashManifest(video, server, manifestUri,
+      ? buildWatchDashManifest(video, server, manifestUri!,
           allowCompanionTracks: mediaCompanions != null,
           onBlockedMediaOrigin: () => indexedOriginBlocked = true)
       : null;
@@ -336,7 +298,7 @@ List<BetterPlayerDataSource> _buildPlaybackDataSources(
           video.musicMetadata == null &&
           video.adaptiveFormats?.any((f) => f.audioTrack != null) == false &&
           video.formatStreams?.any((f) => f.audioTrack != null) != true
-      ? _buildWatchDashManifest(video, server, manifestUri,
+      ? buildWatchDashManifest(video, server, manifestUri,
           instanceIndexesOnly: true)
       : null;
 
@@ -1892,7 +1854,7 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
       String? generateManifest({bool allowCompanionTracks = false}) {
         final video = _qualityMetadata ?? state.video;
         if (!canUseInlineManifest || video == null) return null;
-        return _buildWatchDashManifest(video, server, Uri.parse(source.url),
+        return buildWatchDashManifest(video, server, Uri.parse(source.url),
             allowCompanionTracks: allowCompanionTracks);
       }
 
@@ -2206,13 +2168,16 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
           parentPositionGeneration == player.playbackPositionGeneration &&
           video != null &&
           server != null &&
-          source.videoFormat == BetterPlayerVideoFormat.other &&
           source.playbackCache?['download'] is! Map) {
-        player.rememberWatchProgressiveAudio(
-            video,
-            source.url,
-            watchAudioTrackIdForProgressiveUrl(
-                _qualityMetadata ?? video, server, source.url));
+        if (source.videoFormat == BetterPlayerVideoFormat.other) {
+          player.rememberWatchProgressiveAudio(
+              video,
+              source.url,
+              watchAudioTrackIdForProgressiveUrl(
+                  _qualityMetadata ?? video, server, source.url));
+        } else {
+          _rememberManifestAudio(video, source);
+        }
       }
       final native = videoController?.videoPlayerController;
       if (native?.value.initialized == true &&
@@ -3215,17 +3180,12 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
 
   @override
   int selectedAudioTrack() {
-    if (state.video != null) {
-      if (settings.state.useDash) {
-        var tracks = getAudioTracks();
-        var track =
-            _audioTrackToString(videoController?.betterPlayerAsmsAudioTrack);
-        log.fine("Current audio track: $track");
-        return tracks.indexOf(track);
-      }
-    }
-    // for offline video we don't offer video track selection
-    return -1;
+    if (state.video == null) return -1;
+    final controller = videoController;
+    final selected = controller?.betterPlayerAsmsAudioTrack;
+    return controller?.betterPlayerAsmsAudioTracks
+            ?.indexWhere((track) => identical(track, selected)) ??
+        -1;
   }
 
   bool _isLocalSubtitlePlaybackCurrent(_WatchSubtitlePlayback playback) =>
@@ -3461,6 +3421,31 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
     return controller.betterPlayerSubtitlesSourceList.indexOf(selected);
   }
 
+  void _rememberManifestAudio(Video video, BetterPlayerDataSource source) {
+    final format = source.videoFormat;
+    if (format != BetterPlayerVideoFormat.dash &&
+        format != BetterPlayerVideoFormat.hls) {
+      return;
+    }
+    final controller = videoController;
+    final track = controller?.betterPlayerAsmsAudioTrack;
+    final tracks = controller?.betterPlayerAsmsAudioTracks;
+    final choice = track == null || tracks == null
+        ? null
+        : _watchChoiceForManifestTrack(
+            _qualityMetadata ?? video, track, tracks);
+    player.rememberWatchManifestAudio(video, (
+      url: source.url,
+      dash: format == BetterPlayerVideoFormat.dash,
+      inlineDashManifest: source.inlineDashManifest,
+      generated: source.inlineDashManifest != null &&
+          source.useAsmsAudioTracks == false,
+      language: track?.language,
+      label: track?.label,
+      trackId: choice,
+    ));
+  }
+
   @override
   Future<void> selectAudioTrack(int index) async {
     final controller = videoController;
@@ -3485,6 +3470,11 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
 
     final choice = _watchChoiceForManifestTrack(
         _qualityMetadata ?? video, selected, tracks);
+    if (_isCurrentAttempt(_playbackGeneration, _playbackSourceIndex) &&
+        _playbackSourceIndex >= 0 &&
+        _playbackSourceIndex < _playbackSources.length) {
+      _rememberManifestAudio(video, _playbackSources[_playbackSourceIndex]);
+    }
     if (choice != null) {
       await player.saveWatchAudioChoice(video, choice, label: selected.label);
     }

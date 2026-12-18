@@ -54,6 +54,8 @@ import androidx.media3.exoplayer.source.SilenceMediaSource; // Deprecated
 import androidx.media3.common.TrackGroup;
 import androidx.media3.exoplayer.dash.DashMediaSource; // Deprecated
 import androidx.media3.exoplayer.dash.DefaultDashChunkSource;
+import androidx.media3.exoplayer.dash.manifest.DashManifest;
+import androidx.media3.exoplayer.dash.manifest.DashManifestParser;
 import androidx.media3.exoplayer.hls.HlsMediaSource; // Deprecated
 import androidx.media3.exoplayer.hls.HlsDataSourceFactory;
 import androidx.media3.exoplayer.trackselection.TrackSelectionArray;
@@ -78,7 +80,9 @@ import io.flutter.plugin.common.MethodCall;
 import io.flutter.plugin.common.MethodChannel;
 import io.flutter.plugin.common.MethodChannel.MethodCallHandler;
 import io.flutter.plugin.common.MethodChannel.Result;
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -908,22 +912,38 @@ public class AudioPlayer implements MethodCallHandler, Player.Listener, Metadata
         switch ((String)map.get("type")) {
         case "progressive":
             return progressiveSource(map).create(null);
-        case "dash":
-            return new DashMediaSource.Factory(
+        case "dash": {
+            final Uri uri = Uri.parse((String)map.get("uri"));
+            final MediaItem item = new MediaItem.Builder()
+                    .setUri(uri)
+                    .setMimeType(MimeTypes.APPLICATION_MPD)
+                    .setTag(new WatchAudioTrackSelector.Preference(map))
+                    .build();
+            final DashMediaSource.Factory factory = new DashMediaSource.Factory(
                     new DefaultDashChunkSource.Factory(buildDataSourceFactory(map, PlaybackCacheRequest.ADAPTIVE_MEDIA)),
                     buildDataSourceFactory(map, PlaybackCacheRequest.BYPASS))
-                    .setLoadErrorHandlingPolicy(new NerdVpnMediaLoadErrorPolicy())
-                    .createMediaSource(new MediaItem.Builder()
-                            .setUri(Uri.parse((String)map.get("uri")))
-                            .setMimeType(MimeTypes.APPLICATION_MPD)
-                            .setTag(id)
-                            .build());
+                    .setLoadErrorHandlingPolicy(new NerdVpnMediaLoadErrorPolicy());
+            final String inline = (String)map.get("inlineDashManifest");
+            if (inline == null) return factory.createMediaSource(item);
+            if (!"https".equalsIgnoreCase(uri.getScheme()) && !"http".equalsIgnoreCase(uri.getScheme())) {
+                throw new IllegalArgumentException("An inline DASH manifest requires a network origin.");
+            }
+            try (ByteArrayInputStream stream = new ByteArrayInputStream(inline.getBytes(StandardCharsets.UTF_8))) {
+                final DashManifest manifest = new DashManifestParser().parse(uri, stream);
+                if (manifest.dynamic) throw new IllegalArgumentException("An inline DASH manifest must be static.");
+                return factory.createMediaSource(manifest, item);
+            } catch (IOException | RuntimeException error) {
+                // Parser failures may contain signed child URLs.
+                throw new IllegalArgumentException("Invalid inline DASH manifest.");
+            }
+        }
         case "hls":
             return new HlsMediaSource.Factory(buildHlsDataSourceFactory(map))
                     .setLoadErrorHandlingPolicy(new NerdVpnMediaLoadErrorPolicy())
                     .createMediaSource(new MediaItem.Builder()
                             .setUri(Uri.parse((String)map.get("uri")))
                             .setMimeType(MimeTypes.APPLICATION_M3U8)
+                            .setTag(new WatchAudioTrackSelector.Preference(map))
                             .build());
         case "silence":
             return new SilenceMediaSource.Factory()
@@ -1038,8 +1058,14 @@ public class AudioPlayer implements MethodCallHandler, Player.Listener, Metadata
         }
         final Map<?, ?> companions = mapGet(source, "mediaCompanions");
         final String pausedToken = playbackCache == null ? null : (String) playbackCache.get("pausedPlaybackToken");
-        final DataSource.Factory upstream = ProxyDataSource.playbackFactory(
-                context, userAgent, stringHeaders, sourceUri, companions, pausedToken);
+        final String scheme = Uri.parse(sourceUri).getScheme();
+        final boolean remoteAdaptive = request != PlaybackCacheRequest.PROGRESSIVE
+                && ("https".equalsIgnoreCase(scheme) || "http".equalsIgnoreCase(scheme));
+        // Every child of a remote manifest belongs to its guarded media route.
+        // Local sources remain available for intentionally local audio files.
+        final DataSource.Factory upstream = remoteAdaptive
+                ? ProxyDataSource.playbackFactory(userAgent, stringHeaders, sourceUri, companions, pausedToken)
+                : ProxyDataSource.playbackFactory(context, userAgent, stringHeaders, sourceUri, companions, pausedToken);
         return PlaybackMediaCache.factory(context, upstream,
                 sourceUri, playbackCache, request, companions);
     }
@@ -1270,6 +1296,7 @@ public class AudioPlayer implements MethodCallHandler, Player.Listener, Metadata
                 return allRenderers;
             };
             ExoPlayer.Builder builder = new ExoPlayer.Builder(context, renderersFactory);
+            builder.setTrackSelector(new WatchAudioTrackSelector(context));
             builder.setUseLazyPreparation(useLazyPreparation);
             if (initialAttributes != null) builder.setAudioAttributes(initialAttributes, false);
             if (loadControl != null) {
@@ -1508,7 +1535,10 @@ public class AudioPlayer implements MethodCallHandler, Player.Listener, Metadata
         final MediaItem.LocalConfiguration local = item == null ? null : item.localConfiguration;
         if (local == null) return null;
         final Object tag = local.tag;
-        if (!sourceId.equals(tag instanceof MusicCacheTag ? ((MusicCacheTag) tag).sourceId : tag)) return null;
+        final Object taggedId = tag instanceof MusicCacheTag ? ((MusicCacheTag) tag).sourceId
+                : tag instanceof WatchAudioTrackSelector.Preference ? ((WatchAudioTrackSelector.Preference) tag).sourceId
+                : tag;
+        if (!sourceId.equals(taggedId)) return null;
         final String scheme = local.uri.getScheme();
         if (!"file".equals(scheme) && !"content".equals(scheme)) return null;
 

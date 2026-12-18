@@ -229,6 +229,19 @@ bool _retryableAudioFailure(Object error) =>
         error.backendRetryable &&
         !error.hasInstanceCooldown);
 
+bool _watchManifestSource(AudioSource? source) =>
+    source is DashAudioSource || source is HlsAudioSource;
+
+bool _refreshableWatchManifestFailure(Object error) =>
+    error is PlayerException &&
+    !error.hasInstanceCooldown &&
+    !error.mediaOriginBlocked &&
+    !error.mediaAccessRefused &&
+    !error.nadekoMediaRefused &&
+    (error.backendRetryable ||
+        error.renditionUnplayable ||
+        error.uploadUnavailable);
+
 bool _remoteAudioSource(AudioSource? source) =>
     source is UriAudioSource &&
     const {'http', 'https'}.contains(source.uri.scheme) &&
@@ -2139,12 +2152,22 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
             isTemporaryMusicMediaFailure(error) &&
                 _remoteAudioSource(current.audioSource));
     final hasRemainingFormat = error is PlayerException &&
-        error.mediaOriginBlocked &&
-        _remainingFormats.isNotEmpty;
+        _remainingFormats.isNotEmpty &&
+        (error.mediaOriginBlocked ||
+            (!_selectedSourceIsMusic &&
+                !error.hasInstanceCooldown &&
+                !error.mediaAccessRefused &&
+                !error.nadekoMediaRefused &&
+                (error.renditionUnplayable || error.uploadUnavailable)));
+    final staleWatchManifest = state.video != null &&
+        player.watchAudioPreferenceFor(state.video!) != null &&
+        _watchManifestSource(current.audioSource) &&
+        _refreshableWatchManifestFailure(error);
     if (_playbackOffline ||
         !_sourceAdmitted ||
         (!unplayableMusicRendition &&
             !hasRemainingFormat &&
+            !staleWatchManifest &&
             state.video?.playbackSourceId is! ReusedMusicAudio &&
             !_retryableAudioFailure(error)) ||
         state.video == null) {
@@ -2752,6 +2775,13 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
     }
 
     Object? failure = remainingAfterError == null ? firstError : null;
+    final watchPlayback =
+        video != null && player.watchAudioPreferenceFor(video) != null;
+    var watchManifestUnavailable = watchPlayback &&
+        firstError != null &&
+        _watchManifestSource(current.audioSource) &&
+        _refreshableWatchManifestFailure(firstError);
+    var refreshedWatchManifest = false;
     var failureFromDownload = firstError != null && _usingDownloadedSource;
     var reconnectDisabled = false;
     var eligibleBackupFailure = false;
@@ -2773,6 +2803,16 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
               !failureFromDownload &&
               source?.downloadPlaybackOnly != true &&
               route?.manualSelection != true;
+          final recoverWatchManifest = watchManifestUnavailable &&
+              selectionRoute == null &&
+              watchSelection == null &&
+              !failureFromDownload &&
+              source?.downloadPlaybackOnly != true &&
+              route != null &&
+              _refreshableWatchManifestFailure(failure);
+          final refreshWatchManifest = recoverWatchManifest &&
+              !refreshedWatchManifest &&
+              instanceFallback == null;
           final refreshPrepared = canRecoverRoute &&
               settings.state.musicAutoReconnect &&
               source != null &&
@@ -2787,6 +2827,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
           if (_playbackOffline ||
               (!_retryableAudioFailure(failure) &&
                   !refusedOpening &&
+                  !recoverWatchManifest &&
                   !refreshPrepared &&
                   source?.playbackSourceId is! ReusedMusicAudio &&
                   !missingBackupRendition &&
@@ -2796,6 +2837,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
             throw failure;
           }
           if (allowStreamRefresh &&
+              !recoverWatchManifest &&
               player.isMusicAudio &&
               !settings.state.musicAutoReconnect) {
             reconnectDisabled = true;
@@ -2810,12 +2852,16 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
             // Other admitted routes can still offer a healthy transfer.
             if (!refusedOpening &&
                 failure is! _StalledMusicReopen &&
-                ((allowStreamRefresh && instanceFallback == null) ||
+                ((allowStreamRefresh &&
+                        instanceFallback == null &&
+                        !recoverWatchManifest) ||
+                    refreshWatchManifest ||
                     source.downloadPlaybackOnly ||
                     source.playbackSourceId is ReusedMusicAudio ||
                     refreshPrepared ||
                     failure is _StalledOpening && failure.refresh)) {
               try {
+                if (refreshWatchManifest) refreshedWatchManifest = true;
                 next = await player.refreshCurrentPlayback(source,
                     isCurrent: active);
                 sameRoute = next != null;
@@ -2827,7 +2873,9 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
                   if (missingBackendRendition || missingBackupRendition) {
                     missingMusic?.hasUnconfirmedRoute = true;
                   }
-                  if (establishedMusicStall || !isBackendRetryable(error)) {
+                  if (refreshWatchManifest ||
+                      establishedMusicStall ||
+                      !isBackendRetryable(error)) {
                     metadataFailure = error;
                   }
                 }
@@ -2863,6 +2911,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
                     route?.activityRoute?.hasBackups == true) &&
                 (missingBackupRendition ||
                     refusedOpening ||
+                    recoverWatchManifest ||
                     failure is _AudioPlaybackStall ||
                     _transientAudioOpenFailure(failure))) {
               eligibleBackupFailure = true;
@@ -2966,6 +3015,11 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
                 preferredWatchLabel: watch == null || watchSelection != null
                     ? null
                     : player.savedWatchAudioLabel,
+                watchManifest:
+                    offline || video == null || watchSelection != null
+                        ? null
+                        : player.watchManifestFor(instanceFallback ?? video),
+                preferWatchDash: settings.state.useDash,
                 // During a crossfade the incoming song is already audible.
                 // Revalidate that rendition without restarting it at zero if
                 // the profile default changed in the middle of the overlap.
@@ -3014,6 +3068,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
             :audioOnlySources,
             :watchTracks,
             :watchTrackIds,
+            :watchManifestPreparations,
             :streamingQuality
           ) = plan;
           final remaining = remainingAfterError;
@@ -3062,6 +3117,13 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
               throw const _AudioPlaybackStall();
             }
             if (blockedMediaOrigin) throw const _NoAdmittedAudioOrigin();
+            if (watchPlayback &&
+                watchManifestUnavailable &&
+                refreshedWatchManifest) {
+              throw PlayerException(
+                  -1, 'No supported Watch audio rendition', null,
+                  renditionUnplayable: true);
+            }
             if (!_playbackOffline && video?.musicMetadata != null) {
               const error = NoPlayableMusicRendition();
               final attempted = instanceFallback ?? video;
@@ -3080,6 +3142,10 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
           for (var index = firstIndex; index < sources.length; index++) {
             var openingSource = false;
             try {
+              final preparation = watchManifestPreparations[sources[index]];
+              final source =
+                  preparation == null ? sources[index] : await preparation();
+              if (!active()) return false;
               // just_audio can carry its native Play intent into a new source.
               // Restore intent only after setup and the latest parent/focus
               // checks, including a Pause whose child command is still queued.
@@ -3171,7 +3237,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
                 }
                 openingSource = true;
                 staged?.checkOpening(sources, index);
-                await _openAudioSource(current, sources[index],
+                await _openAudioSource(current, source,
                     entry: entry,
                     position: start,
                     budget: player.musicStartupBudgetFor(entry),
@@ -3188,7 +3254,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
               reusedPreparedSource = prepared && index == firstIndex;
               mountedSource = reusedPreparedSource
                   ? warmPlan!.sources[preparedIndex]
-                  : sources[index];
+                  : source;
               _usingDownloadedSource =
                   sources[index] is ProgressiveAudioSource &&
                       (sources[index] as ProgressiveAudioSource)
@@ -3212,6 +3278,11 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
               break;
             } catch (error) {
               if (!active()) return false;
+              if (watchPlayback &&
+                  _watchManifestSource(sources[index]) &&
+                  _refreshableWatchManifestFailure(error)) {
+                watchManifestUnavailable = true;
+              }
               if (openingSource && _selectedSourceIsMusic) {
                 final attempted = instanceFallback ?? video;
                 remoteFailure = attempted != null &&
@@ -3271,12 +3342,18 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
                 // rendition is dead or never produces enough audio.
                 throw otherRenditionFailure;
               }
+              final unplayableWatchRendition = watch != null &&
+                  error is PlayerException &&
+                  !error.nadekoMediaRefused &&
+                  !error.mediaAccessRefused &&
+                  (error.renditionUnplayable || error.uploadUnavailable);
               if (index == sources.length - 1 ||
                   error is! PlayerException ||
                   error.hasInstanceCooldown ||
                   (!error.backendRetryable &&
                       !error.mediaOriginBlocked &&
-                      !unplayableMusicRendition)) {
+                      !unplayableMusicRendition &&
+                      !unplayableWatchRendition)) {
                 rethrow;
               }
               if (!unplayableMusicRendition &&

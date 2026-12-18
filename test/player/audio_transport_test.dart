@@ -30,6 +30,7 @@ import 'package:clipious/player/models/backend_playback.dart';
 import 'package:clipious/player/models/media_command.dart';
 import 'package:clipious/player/models/media_event.dart';
 import 'package:clipious/player/models/music_selection_feedback.dart';
+import 'package:clipious/player/models/music_audio_quality.dart';
 import 'package:clipious/player/models/playback_instance_fallback.dart';
 import 'package:clipious/player/models/watch_audio_track.dart';
 import 'package:clipious/player/states/audio_player.dart';
@@ -891,6 +892,147 @@ void main() {
     expect(refused, isTrue);
   });
 
+  group('ChocolateMoo Music manifest fallback admission', () {
+    const server = Server(url: 'https://eu.yt.chocolatemoo53.com');
+    const ordinary = Server(url: 'https://ordinary.example');
+    const id = 'music000001';
+    const hls =
+        '${'https://eu.yt.chocolatemoo53.com'}/api/manifest/hls_variant/fixture';
+    const dash =
+        '${'https://eu.yt.chocolatemoo53.com'}/api/manifest/dash/id/$id';
+    const english = AudioTrack(
+        id: 'en.original', displayName: 'English', audioIsDefault: true);
+    const french = AudioTrack(id: 'fr.dub', displayName: 'French');
+
+    setUp(() async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      db = await SembastSqfDb.createInMemory();
+      addTearDown(db.close);
+      await db.upsertServer(server);
+      await db.useServer(server);
+    });
+
+    AdaptiveFormat format(String url, String itag,
+            {bool video = false,
+            AudioTrack? track,
+            String bitrate = '128000'}) =>
+        AdaptiveFormat(
+            '500-999',
+            bitrate,
+            '0-499',
+            url,
+            itag,
+            video
+                ? 'video/mp4; codecs="avc1.640028"'
+                : 'audio/mp4; codecs="mp4a.40.2"',
+            '1000000',
+            '1',
+            'RECTANGULAR',
+            'mp4',
+            null,
+            null,
+            null,
+            size: video ? '1280x720' : null,
+            audioTrack: track);
+
+    Video entry(Server account,
+            {String? hlsUrl = hls,
+            String? dashUrl = dash,
+            List<AdaptiveFormat>? formats,
+            bool listed = true}) =>
+        _playableVideo(id, account, music: true).copyWith(
+            isListed: listed,
+            adaptiveFormats: formats ??
+                [
+                  format('${account.url}/videoplayback?itag=140', '140'),
+                  format('${account.url}/videoplayback?itag=136', '136',
+                      video: true)
+                ],
+            hlsUrl: hlsUrl,
+            dashUrl: dashUrl);
+
+    Future<AudioPlaybackSources> resolve(Video video,
+            {MusicStreamingQuality? quality,
+            MusicAudioQuality? explicit,
+            bool selectedOriginOnly = false}) async =>
+        (await resolveAudioPlaybackSources(
+            video: video,
+            offlineVideo: null,
+            sessionId: 'choco-music',
+            isCurrent: () => true,
+            skipDownload: true,
+            streamingQualityOverride: quality,
+            qualityPreference: explicit,
+            selectedOriginOnly: selectedOriginOnly))!;
+
+    test('safe indexed MPD and HLS enter Auto Music after one direct opening',
+        () async {
+      final song = entry(server);
+      final plan = await resolve(song);
+      expect(plan.sources, hasLength(3));
+      expect(plan.sources[0], isA<ProgressiveAudioSource>());
+      expect(plan.sources[1], isA<HlsAudioSource>());
+      final indexed = plan.sources[2] as DashAudioSource;
+      expect(indexed.sourceUrl, '$dash?local=true');
+      expect(indexed.inlineDashManifest, contains('indexRange="500-999"'));
+      expect(indexed.inlineDashManifest, contains('/videoplayback?itag=140'));
+      expect(plan.watchManifestPreparations, isEmpty);
+      final again = await resolve(song);
+      expect(samePreparedAudioSource(plan, again, index: 2), isTrue);
+      final replaced = song.copyWith(adaptiveFormats: [
+        format('${server.url}/videoplayback?itag=140&fresh=1', '140'),
+        format('${server.url}/videoplayback?itag=136', '136', video: true),
+      ]);
+      expect(samePreparedAudioSource(plan, await resolve(replaced), index: 2),
+          isFalse);
+    });
+
+    test(
+        'explicit and fixed quality, private entries and speculative openings keep direct plan',
+        () async {
+      final song = entry(server);
+      final plan = await resolve(song);
+      for (final quality in [
+        MusicStreamingQuality.dataSaver,
+        MusicStreamingQuality.highest
+      ]) {
+        expect((await resolve(song, quality: quality)).sources,
+            everyElement(isA<ProgressiveAudioSource>()));
+      }
+      expect((await resolve(song, explicit: plan.qualities.single)).sources,
+          everyElement(isA<ProgressiveAudioSource>()));
+      expect((await resolve(song, selectedOriginOnly: true)).sources,
+          everyElement(isA<ProgressiveAudioSource>()));
+      expect((await resolve(entry(server, listed: false))).sources,
+          everyElement(isA<ProgressiveAudioSource>()));
+      await db.upsertServer(ordinary);
+      await db.useServer(ordinary);
+      expect(
+          (await resolve(entry(ordinary,
+                  hlsUrl: '${ordinary.url}/manifest.m3u8', dashUrl: null)))
+              .sources,
+          everyElement(isA<ProgressiveAudioSource>()));
+    });
+
+    test('published DASH and an unapproved HLS origin are never Music fallback',
+        () async {
+      final formats = [
+        format('${server.url}/videoplayback?itag=140', '140', track: english),
+        format('${server.url}/videoplayback?itag=141', '141', track: french),
+        format('${server.url}/videoplayback?itag=136', '136', video: true),
+      ];
+      final rejected = await resolve(entry(server,
+          hlsUrl: 'https://unapproved.example/index.m3u8', formats: formats));
+      expect(rejected.sources.single, isA<ProgressiveAudioSource>());
+      final fallback = await resolve(entry(server, formats: formats));
+      expect(fallback.sources, hasLength(2));
+      final hlsSource = fallback.sources.last as HlsAudioSource;
+      expect(hlsSource.preferredAudioLanguage, 'en');
+      expect(hlsSource.preferredAudioLabel, 'English');
+    });
+  });
+
   group('ordinary Watch audio renditions', () {
     const server = Server(url: 'https://instance.example');
     const english = AudioTrack(
@@ -938,6 +1080,198 @@ void main() {
 
     Iterable<String> paths(AudioPlaybackSources plan) =>
         plan.sources.cast<UriAudioSource>().map((source) => source.uri.path);
+
+    test('Watch audio accepts a case-insensitive MIME type', () async {
+      final format = audio('mixed-case', '128000', english)
+        ..type = ' Audio/MP4 ';
+      final plan = await resolve([format]);
+      expect(paths(plan), ['/mixed-case']);
+      expect(plan.watchTrackIds.values, [english.id]);
+    });
+
+    test('Watch Listen opens the selected HLS manifest even with direct tracks',
+        () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      final entry = _playableVideo('language001', server).copyWith(
+          adaptiveFormats: [
+            audio('default', '128000', english),
+            audio('dub', '128000', french),
+          ],
+          dashUrl: '${server.url}/api/manifest/dash/id/language001',
+          hlsUrl: '${server.url}/api/manifest/hls_playlist/language001');
+      final plan = (await resolveAudioPlaybackSources(
+          video: entry,
+          offlineVideo: null,
+          sessionId: 'active-watch-manifest',
+          isCurrent: () => true,
+          skipDownload: true,
+          watchAudio: (
+            trackId: french.id,
+            progressiveUrl: null
+          ),
+          watchManifest: (
+            url: '${entry.hlsUrl}?local=true',
+            dash: false,
+            inlineDashManifest: null,
+            generated: false,
+            language: 'fr',
+            label: 'French',
+            trackId: french.id,
+          )))!;
+      expect(plan.sources.first, isA<HlsAudioSource>());
+      final hls = plan.sources.first as HlsAudioSource;
+      expect(hls.sourceUrl, '${entry.hlsUrl}?local=true');
+      expect(hls.preferredAudioLanguage, 'fr');
+      expect(hls.preferredAudioLabel, 'French');
+      expect(plan.watchTrackIds[hls], french.id);
+      expect(paths(plan), [
+        '/api/manifest/hls_playlist/language001',
+        '/api/manifest/dash/id/language001',
+        '/dub',
+      ]);
+    });
+
+    test('a manifest-only saved-track miss retains a default fallback',
+        () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      final entry = _playableVideo('language001', server)
+          .copyWith(adaptiveFormats: [], hlsUrl: '${server.url}/manifest.m3u8');
+      final plan = (await resolveAudioPlaybackSources(
+          video: entry,
+          offlineVideo: null,
+          sessionId: 'manifest-choice',
+          isCurrent: () => true,
+          skipDownload: true,
+          watchAudio: (trackId: french.id, progressiveUrl: null),
+          preferredWatchLabel: french.displayName))!;
+      final candidates = plan.sources.cast<HlsAudioSource>().toList();
+      expect(candidates, hasLength(2));
+      expect(candidates.first.preferredAudioLanguage, 'fr');
+      expect(candidates.first.preferredAudioLabel, 'French');
+      expect(plan.watchTrackIds[candidates.first], french.id);
+      expect(candidates.last.preferredAudioLanguage, isNull);
+      expect(candidates.last.preferredAudioLabel, isNull);
+      expect(plan.watchTrackIds[candidates.last], isNull);
+    });
+
+    test(
+        'active indexed DASH is carried to Watch audio without resolving again',
+        () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      const mpd = '<MPD type="static"><Period/></MPD>';
+      final entry = _playableVideo('language001', server).copyWith(
+          dashUrl: '${server.url}/manifest.mpd',
+          adaptiveFormats: [audio('default', '128000', english)]);
+      final plan = (await resolveAudioPlaybackSources(
+          video: entry,
+          offlineVideo: null,
+          sessionId: 'indexed-active',
+          isCurrent: () => true,
+          skipDownload: true,
+          watchAudio: (
+            trackId: english.id,
+            progressiveUrl: null
+          ),
+          watchManifest: (
+            url: '${entry.dashUrl}?local=true',
+            dash: true,
+            inlineDashManifest: mpd,
+            generated: true,
+            language: null,
+            label: null,
+            trackId: english.id,
+          )))!;
+      final active = plan.sources.first as DashAudioSource;
+      expect(active.inlineDashManifest, mpd);
+      expect(active.sourceUrl, '${entry.dashUrl}?local=true');
+      expect(active.preferredAudioLanguage, isNull);
+      expect(active.preferredAudioLabel, isNull);
+      expect(plan.watchManifestPreparations[active], isNull);
+    });
+
+    test('manifest-only Watch audio signs DASH lazily and preserves the MPD',
+        () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      const dash = 'https://instance.example/api/manifest/dash/id/language001';
+      const signed = '$dash?local=true&check=a%2Fb';
+      const mpd = '<MPD type="static"><Period/></MPD>';
+      final previous = service;
+      final requests = <String>[];
+      final client = MockClient((request) async {
+        requests.add(request.url.toString());
+        if (request.url.path == '/watch') {
+          return http.Response(
+              '<video id="player"><source type="application/dash+xml" src="${signed.replaceAll('&', '&amp;')}"></video>',
+              200,
+              request: request);
+        }
+        if (request.url.queryParameters.containsKey('check')) {
+          return http.Response(mpd, 200, request: request);
+        }
+        return http.Response('No check ID.', 400, request: request);
+      });
+      service = Service(httpClient: client);
+      addTearDown(() {
+        service = previous;
+        client.close();
+      });
+      final entry = _playableVideo('language001', server)
+          .copyWith(adaptiveFormats: [], dashUrl: dash);
+      final plan = (await resolveAudioPlaybackSources(
+          video: entry,
+          offlineVideo: null,
+          sessionId: 'manifest-only',
+          isCurrent: () => true,
+          skipDownload: true,
+          watchAudio: (trackId: null, progressiveUrl: null)))!;
+      expect(requests, isEmpty);
+      final candidate = plan.sources.single as DashAudioSource;
+      final resolved =
+          await plan.watchManifestPreparations[candidate]!() as DashAudioSource;
+      expect(resolved.sourceUrl, signed);
+      expect(resolved.inlineDashManifest, mpd);
+      expect(resolved.preferredAudioLanguage, isNull);
+      expect(requests, [
+        '$dash?local=true',
+        startsWith('${server.url}/watch?'),
+        signed,
+      ]);
+    });
+
+    test('DASH authorization refusals stop manifest preparation', () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      final previous = service;
+      final requests = <Uri>[];
+      final client = MockClient((request) async {
+        requests.add(request.url);
+        return http.Response('refused', 403, request: request);
+      });
+      service = Service(httpClient: client);
+      addTearDown(() {
+        service = previous;
+        client.close();
+      });
+      final plan = (await resolveAudioPlaybackSources(
+          video: _playableVideo('language001', server)
+              .copyWith(dashUrl: '${server.url}/manifest.mpd'),
+          offlineVideo: null,
+          sessionId: 'manifest-refusal',
+          isCurrent: () => true,
+          skipDownload: true,
+          watchAudio: (trackId: null, progressiveUrl: null)))!;
+      expect(requests, isEmpty);
+      final candidate = plan.sources.first as DashAudioSource;
+      await expectLater(
+          plan.watchManifestPreparations[candidate]!(),
+          throwsA(isA<InvidiousServiceError>()
+              .having((error) => error.statusCode, 'status', 403)));
+      expect(requests, hasLength(1));
+    });
 
     test('default and explicit track decisions precede bitrate ranking',
         () async {

@@ -189,6 +189,70 @@ void main() {
         isNull);
   });
 
+  test('an unprobed ChocolateMoo Music manifest stays unknown', () async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    const server = Server(url: 'https://yt.chocolatemoo53.com');
+    final audio = AdaptiveFormat.fromJson({
+      'url': '${server.url}/videoplayback/audio',
+      'type': 'audio/mp4',
+      'itag': '140',
+      'bitrate': '128000',
+    });
+    final video = _song.copyWith(
+      adaptiveFormats: [audio],
+      hlsUrl: '${server.url}/api/manifest/hls_playlist/id/${_song.videoId}',
+    );
+    final requested = <Uri>[];
+    Future<bool?> probe(Video detail,
+            {MusicStreamingQuality quality = MusicStreamingQuality.auto,
+            int status = 404}) =>
+        probeMusicRenditions(detail, server,
+            quality: quality,
+            isCurrent: () => true,
+            openClient: () => MockClient((request) async {
+                  requested.add(request.url);
+                  return status == 206
+                      ? opened(aac, 'audio/mp4')
+                      : http.Response('Unavailable', status);
+                }));
+
+    expect(await probe(video), isNull);
+    expect(await probe(video, status: 410), isNull);
+    expect(await probe(video, status: 206), isTrue);
+    for (final status in [401, 403, 429]) {
+      expect(await probe(video, status: status), isNull);
+    }
+    expect(
+        await probe(
+            video.copyWith(hlsUrl: 'https://unapproved.example/live.m3u8')),
+        isFalse);
+    expect(await probe(video.copyWith(isListed: false)), isFalse);
+    expect(
+        await probe(video, quality: MusicStreamingQuality.dataSaver), isFalse);
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+    expect(await probe(video), isFalse);
+    expect(requested, hasLength(10));
+    expect(requested, everyElement(Uri.parse(audio.url)));
+
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    expect(await probe(video.copyWith(adaptiveFormats: [])), isNull);
+    expect(requested, hasLength(10));
+
+    final database = await SembastSqfDb.createInMemory();
+    addTearDown(database.close);
+    await database.upsertServer(server.copyWith(inUse: true));
+    final policy = MusicRecommendationPlayability.installForTesting(database,
+        respectStartupPriority: false,
+        preflight: (candidate, _, current) => probe(candidate));
+    expect(await policy.filter([video], toVideo: (candidate) => candidate),
+        isEmpty);
+    expect(policy.isKnownPlayable(video), isFalse);
+    expect(policy.isKnownUnplayable(video), isFalse);
+    expect(policy.canPreviewDiscovery(video, server.copyWith(inUse: true)),
+        isTrue);
+  });
+
   test('guest admission requires actual bytes for the selected recording',
       () async {
     final database = await SembastSqfDb.createInMemory();

@@ -28,6 +28,7 @@ import 'package:clipious/music/services/music_catalog_service.dart';
 import 'package:clipious/music/services/music_library_service.dart';
 import 'package:clipious/music/services/music_listening_history.dart';
 import 'package:clipious/music/services/cached_music.dart';
+import 'package:clipious/network/activity_instance_route.dart';
 import 'package:clipious/player/audio_playback_sources.dart';
 import 'package:clipious/player/models/playback_session.dart';
 import 'package:clipious/player/models/named_music_queue.dart';
@@ -64,7 +65,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:just_audio/just_audio.dart'
-    show ClippingAudioSource, UriAudioSource;
+    show ClippingAudioSource, DashAudioSource, UriAudioSource;
 import 'package:sembast/sembast.dart';
 
 import '../test_app_cubit.dart';
@@ -5368,6 +5369,49 @@ void main() {
       player.switchAudio(true);
 
       expect(player.state.startAt, const Duration(seconds: 13));
+    });
+
+    test(
+        'Watch Listen keeps manifest-only metadata even when it describes music',
+        () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      player.audioSession = await AudioSession.instance;
+      app_main.mediaHandler = MediaHandler(player);
+      const account = Server(url: 'https://watch-fixture.example');
+      await db.upsertServer(account);
+      await db.useServer(account);
+      final selected = await db.getCurrentlySelectedServer();
+      final lease = await ActivityInstanceRoute.resolve(
+          db, InstanceActivity.video,
+          publicContent: true);
+      final route = BackendPlayback(selected, activityRoute: lease)
+        ..allowInitialPlaybackHandoff();
+      final entry = Video(
+          videoId: 'manifest001',
+          isListed: true,
+          lengthSeconds: 100,
+          dashUrl: '${selected.url}/api/manifest/dash/id/manifest001',
+          musicMetadata: const MusicMetadata(title: 'Song', artist: 'Artist'),
+          playbackConnection: route,
+          playbackSourceId: Object());
+      player.noteWatchSelection(entry.videoId);
+      await player.playVideo([entry], audio: true);
+      final mounted = player.state.currentlyPlaying!;
+      expect(mounted.playbackConnection, same(route));
+      expect((service as _GuestService).requestedVideoIds, isEmpty);
+      expect(player.watchAudioPreferenceFor(mounted), isNotNull);
+
+      final plan = (await resolveAudioPlaybackSources(
+          video: mounted,
+          offlineVideo: null,
+          sessionId: 'watch-details-manifest',
+          isCurrent: () => true,
+          skipDownload: true,
+          watchAudio: player.watchAudioPreferenceFor(mounted)))!;
+      expect(plan.sources.single, isA<DashAudioSource>());
+      expect(plan.playbackRoute, same(route));
+      expect(plan.menuRoute, isNull);
     });
 
     test(

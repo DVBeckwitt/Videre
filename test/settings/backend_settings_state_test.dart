@@ -297,13 +297,24 @@ void main() {
       });
     }
 
-    for (final change in ['none', 'account', 'session', 'proxy', 'other']) {
+    for (final change in [
+      'none',
+      'eu',
+      'account',
+      'session',
+      'proxy',
+      'other'
+    ]) {
       test('sample metadata failure with $change during host lookup', () async {
         final platform = debugDefaultTargetPlatformOverride;
         debugDefaultTargetPlatformOverride = TargetPlatform.android;
         addTearDown(() => debugDefaultTargetPlatformOverride = platform);
         final account = Server(
-            url: change == 'other' ? other.url : chocolateMooInstanceUrl,
+            url: switch (change) {
+              'other' => other.url,
+              'eu' => chocolateMooEuInstanceUrl,
+              _ => chocolateMooInstanceUrl,
+            },
             id: 'host-check-account');
         await db.upsertServer(account);
         final editor =
@@ -333,6 +344,10 @@ void main() {
               'none' => completion({
                   for (var index = 1; index <= 6; index++)
                     'https://yt-comp$index.chocolatemoo53.com',
+                }),
+              'eu' => completion({
+                  for (var index = 1; index <= 6; index++)
+                    'https://eu.yt-comp$index.chocolatemoo53.com',
                 }),
               'other' => throwsA(isA<InvidiousServiceError>()),
               _ => throwsStateError,

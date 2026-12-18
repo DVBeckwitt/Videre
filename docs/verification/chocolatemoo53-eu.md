@@ -229,3 +229,48 @@ unintended jump back to earlier audio in the matched portions. This pass
 exercised the Music player. The Watch follow-up used Flutter regression
 tests for same-instance comment pagination, comment avatar routing, and
 artwork approval changes while a pinned Watch remained open.
+
+## December 18, 2026 companion routing review
+
+ChocolateMoo's operator lists Videre as a supported public API client,
+subject to the service's rate limits, and suggests changing backend or
+trying later when playback fails. Invidious distinguishes its private
+companion connection from the public address serving media. Its
+metadata cache can retain the selected companion until expiry. ChocolateMoo's
+fork honors a valid one-based `companion` parameter on API requests as an
+explicit selection. Ordinary selection instead consults the working-companion
+list and can switch a failed backend. Its health check tests a configured
+backend endpoint and reported status, so a working backend does not establish
+that an individual recording's audio URL returns media. The DASH and
+latest-version routes can redirect to the selected public companion, and the
+companion proxy passes through upstream responses. Videre should preserve
+the signed media URLs from the selected response and respect approved media
+hosts, access refusals and server retry delays when refreshing playback.
+[Operator FAQ](https://www.chocolatemoo53.com/faq/) ·
+[Upstream companion configuration](https://github.com/iv-org/invidious/blob/1ee5530ccedf75aa52080643df472249d0807105/config/config.example.yml#L56-L74) ·
+[Explicit API selection](https://github.com/chocolatemoo53/invidious/blob/dd7f4dfaaeaa1955f677a4b825f8c28528375add/src/invidious/routes/before_all.cr#L185-L235) ·
+[Health-aware selection](https://github.com/chocolatemoo53/invidious/blob/dd7f4dfaaeaa1955f677a4b825f8c28528375add/src/invidious/routes/before_all.cr#L294-L334) ·
+[Companion health check](https://github.com/chocolatemoo53/invidious/blob/dd7f4dfaaeaa1955f677a4b825f8c28528375add/src/invidious/helpers/companion_status.cr#L107-L140) ·
+[DASH route](https://github.com/chocolatemoo53/invidious/blob/dd7f4dfaaeaa1955f677a4b825f8c28528375add/src/invidious/routes/api/manifest.cr#L2-L14) ·
+[Latest-version route](https://github.com/chocolatemoo53/invidious/blob/dd7f4dfaaeaa1955f677a4b825f8c28528375add/src/invidious/routes/video_playback.cr#L270-L281) ·
+[Companion proxy](https://github.com/chocolatemoo53/invidious/blob/dd7f4dfaaeaa1955f677a4b825f8c28528375add/src/invidious/routes/companion.cr#L30-L42)
+
+Two anonymous EU `local=true` metadata requests with automatic companion
+selection returned HTTP 200 JSON. The returned audio URL (itag 251) was
+requested with `Range: bytes=0-1023`, with at most one permitted HTTPS
+redirect and a 1,024-byte media read limit.
+
+| UTC | Public recording | Audio response | Watch manifest sample |
+| --- | --- | --- | --- |
+| 14:40:06 | Rick Astley, `dQw4w9WgXcQ` | Frontend 307 to Companion 3, then HTTP 206 `audio/webm`, range 0–1023 of 3,433,755 bytes. The sampled bytes had a WebM header. | EU HLS HTTP 200, recognizable playlist. |
+| 14:40:11 | Big Buck Bunny, `aqz-KE-bpKQ` | Companion 1 HTTP 200 `audio/webm`, range ignored. The sampled 1,024 bytes had a WebM header. | EU DASH 302 to Companion 1, then HTTP 200, recognizable MPD. |
+
+Neither response advertised a combined progressive stream in the metadata.
+No `Retry-After` header was observed. The checks sampled manifest text and
+audio prefixes; no manifest segments were read. Compared with the earlier
+HTTP 403 observations in this document, the two controls establish that some
+audio delivery succeeded at the time of this check. They do not establish
+uninterrupted playback, request-specific causes of the earlier failures, or an
+instance-wide success rate. The sanitized local receipt, transcribed from
+the probe outputs, is `chocolatemoo-eu-bounded-probe-20261218.json` (SHA-256
+`57af0de6beb678a48b3c1b8da98b06e899dd6f3e13fb4ad4fe1e1521532b2c19`).

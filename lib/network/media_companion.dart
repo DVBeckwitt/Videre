@@ -7,6 +7,7 @@ import 'youtube_privacy.dart';
 
 const maxMediaCompanionOrigins = 8;
 const chocolateMooInstanceUrl = 'https://yt.chocolatemoo53.com';
+const chocolateMooEuInstanceUrl = 'https://eu.yt.chocolatemoo53.com';
 
 /// Refreshes mounted artwork after a saved media host decision commits.
 final mediaCompanionApprovalRevision = ValueNotifier(0);
@@ -102,7 +103,7 @@ String? mediaCompanionInstanceAddress(Server server) {
 
 bool isChocolateMooInstance(Server server) => const {
       chocolateMooInstanceUrl,
-      'https://eu.yt.chocolatemoo53.com',
+      chocolateMooEuInstanceUrl,
     }.contains(mediaCompanionInstanceAddress(server));
 
 bool hasChocolateMooCompanionSelector(Server server) =>
