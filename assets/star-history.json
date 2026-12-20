@@ -1,12 +1,25 @@
 {
   "schema_version": 1,
   "repository": "DVBeckwitt/Videre",
-  "fetched_at": "2026-12-19",
+  "fetched_at": "2026-12-20",
   "source": "https://api.github.com/repos/DVBeckwitt/Videre/stargazers/history",
   "weeks": [
     {
+      "week": 1797724800,
+      "total": 0,
+      "days": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    {
       "week": 1797120000,
-      "total": 1,
+      "total": 2,
       "days": [
         1,
         0,
@@ -14,7 +27,7 @@
         0,
         0,
         0,
-        0
+        1
       ]
     },
     {
