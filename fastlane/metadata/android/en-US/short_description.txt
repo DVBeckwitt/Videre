@@ -1,1 +1,1 @@
-Invidious client with video, music, and podcasts for Android and Android TV
+Watch YouTube through Invidious, play music and follow podcasts

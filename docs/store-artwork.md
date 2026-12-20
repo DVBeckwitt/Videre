@@ -12,9 +12,14 @@ The newly authored mark and compositions follow the repository's
 [AGPL-3.0 license](../LICENSE).
 
 The 512 × 512 store icon, 1024 × 500 feature graphic and 1280 × 720 TV banner
-are PNG renders of those vectors in `fastlane/metadata/android/en-US/images/`.
+are PNG exports in `fastlane/metadata/android/en-US/images/`. The feature
+graphic renders [banner.svg](../assets/banner.svg) at its native size. It
+adapts the README’s gradient, flow lines, Videre wordmark, video frame, vinyl
+record and sponsor-skipping shield to the store’s landscape panel. The
+SponsorBlock logo in both banners is by [@munadikieh](https://sponsor.ajay.app/).
+See the [logo source](https://github.com/ajayyy/SponsorBlock/blob/6e7015fc8d063c5e07be150b543bc2c34f9c38da/public/icons/LogoSponsorBlocker512px.png)
+and [upstream GPL-3.0-or-later license notice](https://github.com/ajayyy/SponsorBlock/blob/6e7015fc8d063c5e07be150b543bc2c34f9c38da/README.md).
 The smaller TV banner used by the app is in `android/app/src/main/res/drawable/`.
-No generated raster illustration or mock UI is used in these assets.
 
 ## README figures
 
@@ -70,33 +75,39 @@ Its only labels are Sponsor Block, Local Library, Background Playback,
 Offline Downloads, TV Remote, YouTube Music, and RSS Feeds.
 The README explains that music uses the selected Invidious instance.
 
-## Android screenshots
+## F-Droid store screenshots
 
-The store screenshots show the real Videre Android application in an Android
-emulator, with phone, tablet and TV layouts. A separate **Open movies
-demo** profile connects to a local, unauthenticated Invidious-shaped API. That
-API supplies genuine Blender film titles, durations and thumbnails from the
-official Blender Open Movies service. It contains no personal viewing history
-or account data. The thumbnails are displayed by Videre's normal UI; they are
-not composited into a mock application screen.
+The twelve store PNGs were captured on 20 December 2026 from installed
+**Videre 1.22.71+610330**, running on Android 16 (API 36, x86-64) in the
+`Videre_NerdVPN_Test` emulator. The installed QA-signed universal APK had
+SHA-256 `08ed9d5935b7a28c10b8da86129c428c93b4540dbbfffb2a2fdbae9623466c92`.
+The gallery shows this build’s native UI. The [independent F-Droid device
+report](https://gitlab.com/fdroid/fdroiddata/-/merge_requests/55782#note_4530361766)
+covers the separately signed 1.22.73 F-Droid APK on a Galaxy A32.
 
-All six screenshots were captured and visually checked using Videre
-**1.22.35+60897** (debug APK) on Android 16 / API 36, AVD
-`videre_publication_12230`. The APK SHA-256 is
-`72bb27233124a0455558021fdaf573149af285c8788c0311b8ed0b34bd8aca3b`.
-The screenshot paths below are relative to
-`fastlane/metadata/android/en-US/images/`.
+A temporary Android user in the Classic purple dark theme kept the gallery
+separate from personal accounts. Videre connected to a loopback demo catalog
+serving the four credited Blender films and their posters. The fictional music
+used the README demo titles and original cover art, with original synthesized
+audio. In the app we played a film and a song, downloaded audio from *Spring*,
+subscribed to the *Evening Sessions* RSS feed and indexed six local tracks in
+Android’s music library. On tablet the screenshots show the same profile in
+the wide layout. On TV they show Videre’s **Force TV interface** with
+directional navigation on the emulator.
 
-| Files | Resolution and density | Screens |
+Android’s System UI demo mode standardized the clock and notification area.
+The published images crop four pixels from each edge to remove the emulator's
+secondary-user outline. All screen content comes from the running app.
+
+| Gallery under `fastlane/metadata/android/en-US/images/` | Published dimensions | Screens in display order |
 | --- | --- | --- |
-| `phoneScreenshots/1.png`, `2.png` | 1080 × 2220, 440 dpi | Onboarding; Home with open-movie demo content |
-| `tenInchScreenshots/1.png`, `2.png` | 1920 × 1200, 240 dpi | Home grid; profile picker |
-| `tvScreenshots/1.png`, `2.png` | 1920 × 1080, 240 dpi | TV Home; Trending grid |
+| `phoneScreenshots/1.png` through `8.png` | 1072 × 2152 | For You, Now Playing, music discovery, *Big Buck Bunny* playback, Downloads, RSS podcast episodes, player appearance, on-device music library |
+| `tenInchScreenshots/1.png` and `2.png` | 1912 × 1192 | Blender Studio search results, Music Home |
+| `tvScreenshots/1.png` and `2.png` | 1912 × 1072 | TV Home, Popular films |
 
-The TV images use Videre's forced TV interface on the same emulator; they do
-not establish physical TV or remote-control acceptance. No playback screen is
-included. These captures demonstrate the displayed app layouts, not successful
-playback or availability of an external Invidious service.
+The frame in the phone playback screenshot is from *Big Buck Bunny*,
+© Blender Foundation / www.bigbuckbunny.org, [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/).
+The posters in the video, downloads, tablet and TV screens use the artwork credited below.
 
 ## Movie artwork credits
 

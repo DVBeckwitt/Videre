@@ -1,0 +1,3 @@
+- Start a video in Watch or listen to its soundtrack. Switching between video and audio keeps your place and restores the selected track when available.
+- Swipe through up to 45 songs in Music Discover and adjust Discovery variety to hear familiar or new artists.
+- Video and Music recommendations stay in place when you switch tabs.

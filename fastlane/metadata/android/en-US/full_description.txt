@@ -1,18 +1,29 @@
-<b>Videre</b> is an independently maintained fork of Clipious for Android phones, tablets, and TVs. Watch videos and listen to music through a public or self-hosted Invidious server. That server retrieves YouTube content for you. An Invidious account is optional.
+<b>Ad-free video and music</b>
+Watch YouTube through a public or self-hosted Invidious server without a Google account. Videre ranks video and music recommendations on your device. To find suggestions, your chosen server can receive searches, interests, artist names and video IDs.
 
+<b>YouTube Music and local files</b>
+Stream music and play songs stored on your device in one player. Explore daily mixes or start a radio station from a song. Follow synced lyrics when available, crossfade tracks and adjust the equalizer.
+
+<b>Watch anywhere</b>
 <ul>
-<li>Browse subscriptions, playlists, and watch history. Get personalized video and music recommendations.</li>
-<li>Choose a preferred instance and backups for video, music, and downloads. Switch to another saved instance during playback and keep your place.</li>
-<li>Search YouTube Music through Invidious and use a dedicated Music player. Import a Google Takeout file or play music stored on your device.</li>
-<li>Subscribe to publisher RSS feeds, play podcasts in the background, save episodes for offline listening, and copy transcripts when the publisher provides them.</li>
-<li>Download video and audio, export copies of downloaded music, play in the background, and navigate with a remote on Android TV.</li>
-<li>Set up profiles and route requests through a SOCKS5 proxy such as Orbot.</li>
+<li>Save videos, music and playlists for offline playback on phones and tablets.</li>
+<li>Keep listening in the background or watch in picture-in-picture.</li>
+<li>Send a video to Videre on Android TV and use your phone as the remote over trusted Wi-Fi. Switch to a saved backup Invidious server during playback and keep your place.</li>
 </ul>
 
-SponsorBlock, Return YouTube Dislike, and DeArrow are optional and start off for new profiles. If you turn them on, their services receive video IDs. Podcast updates and playback contact the publisher or its media host.
+<b>Choose what you see</b>
+Skip community-marked sponsor segments with SponsorBlock. See alternative titles and thumbnails with DeArrow, or estimated dislike counts with Return YouTube Dislike. These services are off for new profiles and receive video IDs when enabled. Optional community AI filters let you label or hide channels using public lists matched on your device.
 
-If you choose to send a bug report or suggestion, the developer’s relay at feedback.dvbeckwitt.duckdns.org creates a public issue in the Videre GitHub repository. What you write and any diagnostics or screenshot you include become public. You can review everything before sending.
+<b>Your library and podcasts</b>
+Keep subscriptions, playlists and watch history in separate local profiles, or import a Google Takeout library. Follow podcasts by RSS, download episodes and read or copy transcripts when the publisher provides them.
 
-<a href="https://github.com/DVBeckwitt/Videre">App source code</a>
-<a href="https://github.com/DVBeckwitt/Videre/tree/v1.22.69/services/feedback">Feedback relay source code</a>
-<a href="https://github.com/DVBeckwitt/Videre/blob/v1.22.69/docs/privacy.html">Privacy policy</a>
+<b>Privacy and connections</b>
+Route requests through a SOCKS5 proxy such as Orbot. Optional online lyrics lookups send song details to LRCLIB. Searching the podcast directory sends your query to Apple. Feed updates and playback contact the publisher or its media host.
+
+If you send a bug report or suggestion, the developer’s relay at feedback.dvbeckwitt.duckdns.org creates a public issue on GitHub. You can review the text and any diagnostics or screenshot before sending. Everything you include in the issue becomes public.
+
+<b>F-Droid edition</b>
+The F-Droid build includes FFmpeg compiled from source and supports FCast receivers and the Videre TV remote. It omits the Google Chromecast SDK.
+
+Videre is an independently maintained fork of Clipious.
+<a href="https://github.com/DVBeckwitt/Videre/blob/master/docs/using-videre.md">User guide</a> · <a href="https://github.com/DVBeckwitt/Videre/blob/master/docs/privacy.html">Privacy policy</a> · <a href="https://github.com/DVBeckwitt/Videre/tree/master/services/feedback">Feedback relay source</a> · <a href="https://matrix.to/#/#Videre:matrix.org">Matrix chat</a>
