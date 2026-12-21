@@ -5,6 +5,7 @@ import 'package:clipious/utils/models/item_with_continuation.dart';
 import 'package:clipious/videos/models/video.dart';
 import 'package:flutter/foundation.dart';
 import '../../network/nerdvpn_access.dart';
+import '../../recommendations/subscription_revision.dart';
 import '../../network/network_proxy.dart';
 import '../../notifications/models/db/subscription_notifications.dart';
 import '../../player/models/backend_playback.dart';
@@ -246,6 +247,30 @@ class SubscriptionVideoList extends PaginatedList<Video> {
   final ValueListenable<SubscriptionChannelFilter?>? channelFilter;
   final Duration sourceTimeout;
   final Duration batchTimeout;
+  final Set<String>? namedGroupChannelIds;
+  Set<String>? _groupAccountMembers;
+  Set<String> _groupLocalMembers = {};
+  Set<String> _failedLocal = {};
+  Set<String> _failedFollowed = {};
+  Set<String> _stalled = {};
+  Map<(bool, String), Set<String>> _groupRequestedCursors = {};
+  Set<String> _groupAccountSeen = {};
+
+  bool groupHadHiddenVideos = false;
+
+  bool get isNamedGroup => namedGroupChannelIds != null;
+  int get groupFailedChannelCount =>
+      {..._failedLocal, ..._failedFollowed}.length;
+  int get groupStalledChannelCount => _stalled.length;
+  int? get groupEligibleChannelCount => _groupAccountMembers == null
+      ? null
+      : {..._groupLocalMembers, ..._groupAccountMembers!}.length;
+  bool get groupFallbackPending =>
+      isNamedGroup &&
+      !hasMoreOnline &&
+      (_groupAccountMembers == null ||
+          _groupAccountMembers!
+              .any((id) => _accountChannelCursors[id] != _done));
   static const _maximumConcurrentChannels = 4;
   final maxResults = 50;
   int page = 1;
@@ -271,15 +296,21 @@ class SubscriptionVideoList extends PaginatedList<Video> {
 
   SubscriptionVideoList({
     this.channelFilter,
+    Set<String>? namedGroupChannelIds,
+    bool Function()? isVisible,
     this.isCurrent,
     this.sourceTimeout = const Duration(seconds: 22),
     this.batchTimeout = const Duration(seconds: 30),
-  })  : _seed = null,
-        _isVisible = null;
+  })  : namedGroupChannelIds = namedGroupChannelIds == null
+            ? null
+            : Set.unmodifiable(namedGroupChannelIds),
+        _seed = null,
+        _isVisible = isVisible;
 
   SubscriptionVideoList._consumer(
       SubscriptionVideoList seed, this._isVisible, this.channelFilter)
-      : _seed = seed,
+      : namedGroupChannelIds = seed.namedGroupChannelIds,
+        _seed = seed,
         isCurrent = seed.isCurrent,
         sourceTimeout = seed.sourceTimeout,
         batchTimeout = seed.batchTimeout;
@@ -287,8 +318,15 @@ class SubscriptionVideoList extends PaginatedList<Video> {
   SubscriptionVideoList fork(
           {bool Function()? isVisible,
           ValueListenable<SubscriptionChannelFilter?>? channelFilter}) =>
-      SubscriptionVideoList._consumer(
-          _seed ?? this, isVisible, channelFilter ?? this.channelFilter);
+      isNamedGroup
+          ? SubscriptionVideoList(
+              namedGroupChannelIds: namedGroupChannelIds,
+              isCurrent: isCurrent,
+              isVisible: isVisible,
+              sourceTimeout: sourceTimeout,
+              batchTimeout: batchTimeout)
+          : SubscriptionVideoList._consumer(
+              _seed ?? this, isVisible, channelFilter ?? this.channelFilter);
 
   Future<void> prewarm() async => await (_seed ?? this)._prepareFirstPage();
 
@@ -328,7 +366,7 @@ class SubscriptionVideoList extends PaginatedList<Video> {
 
   @override
   List<Video> appendPage(List<Video> previous, List<Video> page) =>
-      _sorted([...previous, ...page]);
+      isNamedGroup ? [...previous, ...page] : _sorted([...previous, ...page]);
 
   static List<Video> _sorted(List<Video> videos) {
     mergeSort(videos,
@@ -425,7 +463,8 @@ class SubscriptionVideoList extends PaginatedList<Video> {
   /// but should never repeatedly retry a partial failure or an empty group.
   bool get canAutomaticallyPage {
     final filter = channelFilter?.value;
-    return filter != null &&
+    return !isNamedGroup &&
+        filter != null &&
         (filter.exclude || filter.channelIds.isNotEmpty) &&
         !_lastLoadHadPartialFailure &&
         getHasMore();
@@ -436,7 +475,10 @@ class SubscriptionVideoList extends PaginatedList<Video> {
       [playbackHistoryRevision, channelFilter, _visibilityRevision]);
 
   @override
-  Listenable get sourceChanges => SubscriptionAccount.revision;
+  late final Listenable sourceChanges = isNamedGroup
+      ? Listenable.merge(
+          [SubscriptionAccount.revision, recommendationSubscriptionRevision])
+      : SubscriptionAccount.revision;
 
   static String? _channelId(Video video) {
     final authorId = video.authorId;
@@ -451,11 +493,20 @@ class SubscriptionVideoList extends PaginatedList<Video> {
     final filter = channelFilter?.value;
     final hideWatched =
         db.getSettings(hideWatchedSubscriptionsSettingName)?.value == 'true';
-    if (filter == null && !hideWatched) return items;
+    if (isNamedGroup) {
+      groupHadHiddenVideos = hideWatched &&
+          items.any((video) =>
+              namedGroupChannelIds!.contains(_channelId(video)) &&
+              service.isVideoWatched(video.videoId));
+    }
+    if (filter == null && !isNamedGroup && !hideWatched) return items;
 
     // Keep the unfiltered results in ItemListCubit. Hidden items still count
     // toward the source's page size and can reappear when a chip changes.
     return items.where((video) {
+      if (isNamedGroup && !namedGroupChannelIds!.contains(_channelId(video))) {
+        return false;
+      }
       if (filter != null &&
           filter.channelIds.contains(_channelId(video)) == filter.exclude) {
         return false;
@@ -466,7 +517,8 @@ class SubscriptionVideoList extends PaginatedList<Video> {
 
   @override
   Future<List<Video>> getItems() async {
-    final seed = _seed ?? (_warmRequest == null ? null : this);
+    final seed =
+        isNamedGroup ? null : _seed ?? (_warmRequest == null ? null : this);
     if (!_initialPageRead && seed != null) return _consumeFirstPage(seed);
     return _loadPage();
   }
@@ -479,6 +531,7 @@ class SubscriptionVideoList extends PaginatedList<Video> {
     final api = service;
     final session = api.sessionRevision;
     final revision = SubscriptionAccount.revision.value;
+    final membershipRevision = recommendationSubscriptionRevision.value;
     final proxyRevision = NetworkProxy.instance.revision;
     bool current() =>
         (isCurrent?.call() ?? true) &&
@@ -487,12 +540,17 @@ class SubscriptionVideoList extends PaginatedList<Video> {
         identical(service, api) &&
         session == api.sessionRevision &&
         revision == SubscriptionAccount.revision.value &&
+        (!isNamedGroup ||
+            membershipRevision == recommendationSubscriptionRevision.value) &&
         !NetworkProxy.instance.isChanging &&
         proxyRevision == NetworkProxy.instance.revision;
     final operation = _SubscriptionPageOperation(sourceTimeout, batchTimeout);
     final readStartedAt = DateTime.now().millisecondsSinceEpoch;
     Future<void> retireForProxy() async => operation.retire();
     SubscriptionAccount.revision.addListener(operation.retire);
+    if (isNamedGroup) {
+      recommendationSubscriptionRevision.addListener(operation.retire);
+    }
     NetworkProxy.instance.addBeforeApply(retireForProxy);
 
     Future<void> check(Server requested) async {
@@ -538,7 +596,9 @@ class SubscriptionVideoList extends PaginatedList<Video> {
       _pageCurrent = pageCurrent;
       final offlineIds = {
         if (playback != null)
-          for (final sub in offlineSubs) sub.channelId,
+          for (final sub in offlineSubs)
+            if (!isNamedGroup || namedGroupChannelIds!.contains(sub.channelId))
+              sub.channelId,
       };
       final nextContinuations = {
         for (final id in offlineIds) id: continuations[id]
@@ -547,17 +607,36 @@ class SubscriptionVideoList extends PaginatedList<Video> {
       final preferred = filter == null || filter.exclude
           ? const <String>{}
           : filter.channelIds;
+      final retryMembers = isNamedGroup && groupFailedChannelCount > 0;
       final queued = {
         ..._deferredChannels
             .where((id) => offlineIds.contains(id) && preferred.contains(id)),
         ..._deferredChannels.where(offlineIds.contains),
         ...offlineIds.where(preferred.contains),
         ...offlineIds,
-      }.where((id) => continuations[id] != _done).toList();
+      }
+          .where((id) =>
+              continuations[id] != _done &&
+              (!retryMembers || _failedLocal.contains(id)))
+          .toList();
       final accountVideos = <Video>[];
       final localUploads = <String, List<Video>>{};
       final followedUploads = <String, List<Video>>{};
-      final nextAccountCursors = <String, String?>{};
+      final nextAccountCursors = isNamedGroup
+          ? Map<String, String?>.of(_accountChannelCursors)
+          : <String, String?>{};
+      final failedLocal = Set<String>.of(_failedLocal);
+      final failedFollowed = Set<String>.of(_failedFollowed);
+      final stalled = Set<String>.of(_stalled);
+      final requestedCursors = {
+        for (final entry in _groupRequestedCursors.entries)
+          entry.key: Set<String>.of(entry.value)
+      };
+      final accountSeen = Set<String>.of(_groupAccountSeen);
+      var accountMembers = _groupAccountMembers;
+      if (account == null || namedGroupChannelIds?.isEmpty == true) {
+        accountMembers = {};
+      }
       final markers = <Server, _SubscriptionReadMarkers>{};
       final deferredRead = deferRead || _seed != null;
       void record(Server source, String? channelId, String videoId) {
@@ -595,6 +674,7 @@ class SubscriptionVideoList extends PaginatedList<Video> {
       }
 
       var nextHasMoreOnline = account != null && hasMoreOnline;
+      var accountRepeated = false;
       var retryAccountPage = false;
       Object? remoteError;
       StackTrace? remoteStack;
@@ -631,7 +711,7 @@ class SubscriptionVideoList extends PaginatedList<Video> {
                   beforeRequest: guard,
                   // The account-feed fallback is a transport choice. It must
                   // not acknowledge unrelated per-channel notification bells.
-                  saveLastSeen: !deferredRead && !followed),
+                  saveLastSeen: !deferredRead && !followed && !isNamedGroup),
               onSourceTimeout: () => active = false);
           if (!pageCurrent() || operation.retired) {
             throw _SubscriptionFeedChanged();
@@ -641,7 +721,23 @@ class SubscriptionVideoList extends PaginatedList<Video> {
               _channelId(video) == null ? video.copyWith(authorId: id) : video,
           ];
           final next = response.continuation;
-          final cursor = next == null || next == previous ? _done : next;
+          final requests =
+              requestedCursors.putIfAbsent((followed, id), () => {});
+          if (previous != null) requests.add(previous);
+          final repeated = next != null &&
+              (next == previous ||
+                  (isNamedGroup &&
+                      (requests.contains(next) ||
+                          (previous != null &&
+                              rows.isNotEmpty &&
+                              rows.every((row) =>
+                                  _seenVideoIds.contains(row.videoId))))));
+          final cursor =
+              next == null || next.isEmpty || repeated ? _done : next;
+          if (isNamedGroup) {
+            if (repeated) stalled.add(id);
+            (followed ? failedFollowed : failedLocal).remove(id);
+          }
           if (followed) {
             final artwork = WatchVideoAccount.fromServer(source);
             followedUploads[id] = [
@@ -658,7 +754,10 @@ class SubscriptionVideoList extends PaginatedList<Video> {
             localUploads[id] = rows;
             nextContinuations[id] = cursor;
           }
-          if (!followed && previous == null && rows.isNotEmpty) {
+          if (!isNamedGroup &&
+              !followed &&
+              previous == null &&
+              rows.isNotEmpty) {
             record(source, id, rows.first.videoId);
           }
           publish();
@@ -667,6 +766,7 @@ class SubscriptionVideoList extends PaginatedList<Video> {
           operation.retire();
           rethrow;
         } catch (error, stack) {
+          if (isNamedGroup) (followed ? failedFollowed : failedLocal).add(id);
           if (followed &&
               (error is NerdVpnAccessRequired ||
                   error is InvidiousServiceError &&
@@ -724,8 +824,11 @@ class SubscriptionVideoList extends PaginatedList<Video> {
             BackendPlayback(source).matchesConnection(playback);
         final followIds = {
           for (final id in follows)
-            if (!sameSource || !offlineIds.contains(id)) id
+            if ((!isNamedGroup || namedGroupChannelIds!.contains(id)) &&
+                (!sameSource || !offlineIds.contains(id)))
+              id
         };
+        if (isNamedGroup) accountMembers = followIds;
         for (final id in followIds) {
           nextAccountCursors[id] = _accountChannelCursors[id];
         }
@@ -772,7 +875,13 @@ class SubscriptionVideoList extends PaginatedList<Video> {
       }
 
       Future<void> loadAccount() async {
-        if (!nextHasMoreOnline || account == null) return;
+        if (!nextHasMoreOnline ||
+            account == null ||
+            retryMembers ||
+            namedGroupChannelIds?.isEmpty == true) {
+          if (namedGroupChannelIds?.isEmpty == true) nextHasMoreOnline = false;
+          return;
+        }
         var active = true;
         try {
           final feed = await operation.run(
@@ -781,7 +890,7 @@ class SubscriptionVideoList extends PaginatedList<Video> {
                   maxResults: maxResults,
                   serverOverride: account,
                   enrichResults: false,
-                  saveLastSeen: !deferredRead,
+                  saveLastSeen: !deferredRead && !isNamedGroup,
                   beforeRequest: (requested) async {
                     void guard() {
                       if (!active ||
@@ -804,11 +913,18 @@ class SubscriptionVideoList extends PaginatedList<Video> {
           for (final video in accountVideos) {
             _artworkAccounts[video] = artwork;
           }
-          if (page == 1 && accountVideos.isNotEmpty) {
+          if (!isNamedGroup && page == 1 && accountVideos.isNotEmpty) {
             record(source, null, accountVideos.first.videoId);
           }
           nextHasMoreOnline =
               (feed.receivedCount ?? accountVideos.length) >= maxResults;
+          if (isNamedGroup) {
+            accountRepeated = page > 1 &&
+                !accountVideos
+                    .any((video) => !accountSeen.contains(video.videoId));
+            accountSeen.addAll(accountVideos.map((video) => video.videoId));
+            if (accountRepeated) nextHasMoreOnline = false;
+          }
           publish();
         } on _SubscriptionFeedChanged {
           operation.retire();
@@ -843,6 +959,102 @@ class SubscriptionVideoList extends PaginatedList<Video> {
             i++)
           loadLocalChannels(),
       ]);
+      final loadGroupUploads = isNamedGroup &&
+          _initialPageRead &&
+          account != null &&
+          remoteError == null &&
+          (!hasMoreOnline || accountRepeated || failedFollowed.isNotEmpty) &&
+          (!retryMembers || failedFollowed.isNotEmpty);
+      // Determine eligibility on the first settled account page. This does
+      // not request any member's uploads or acknowledge any notification.
+      if (isNamedGroup &&
+          account != null &&
+          accountMembers == null &&
+          remoteError == null) {
+        var rosterActive = true;
+        try {
+          final follows = await operation.run(
+              () => api.getAccountFollows(
+                  server: account,
+                  beforeRequest: () async {
+                    if (!rosterActive || !pageCurrent()) {
+                      throw _SubscriptionFeedChanged();
+                    }
+                    await check(account);
+                    if (!rosterActive || !pageCurrent()) {
+                      throw _SubscriptionFeedChanged();
+                    }
+                  }),
+              onSourceTimeout: () => rosterActive = false);
+          if (follows.rawCount > 0 && follows.follows.isEmpty) {
+            throw const FormatException('Invalid subscription roster');
+          }
+          final sameSource = playback != null &&
+              BackendPlayback(account).matchesConnection(playback);
+          accountMembers = {
+            for (final follow in follows.follows)
+              if (namedGroupChannelIds!.contains(follow.authorId) &&
+                  (!sameSource || !offlineIds.contains(follow.authorId)))
+                follow.authorId,
+          };
+        } on _SubscriptionFeedChanged {
+          rethrow;
+        } catch (error, stack) {
+          if (loadGroupUploads) {
+            remoteError = error;
+            remoteStack = stack;
+          }
+        } finally {
+          rosterActive = false;
+        }
+      }
+      // A short or repeating account page may be a latest-only feed. On
+      // explicit demand, continue through the currently followed group members.
+      if (loadGroupUploads && accountMembers != null) {
+        try {
+          final members = accountMembers!;
+          final order = {
+            ..._fallbackOrder.where(members.contains),
+            ...members,
+          }
+              .where((id) =>
+                  nextAccountCursors[id] != _done &&
+                  (!retryMembers || failedFollowed.contains(id)))
+              .toList();
+          for (final id in order) {
+            nextAccountCursors.putIfAbsent(id, () => null);
+          }
+          var dispatched = 0;
+          // Bound each explicit action, rotating the channels that have not
+          // yet been attempted to the front of the next action.
+          Future<void> loadNextGroupMember() async {
+            if (dispatched >= order.length ||
+                operation.workExpired ||
+                suspendFallbackReads) {
+              return;
+            }
+            final id = order[dispatched++];
+            await loadChannel(id, account, followed: true);
+          }
+
+          await Future.wait([
+            for (var i = 0;
+                i < order.length && i < _maximumConcurrentChannels;
+                i++)
+              loadNextGroupMember(),
+          ]);
+          _fallbackOrder = [
+            ...order.skip(dispatched),
+            ...order.take(dispatched),
+            ...members.where((id) => !order.contains(id)),
+          ];
+        } on _SubscriptionFeedChanged {
+          rethrow;
+        } catch (error, stack) {
+          remoteError = error;
+          remoteStack = stack;
+        }
+      }
       if (admittedAccount case final admitted?) {
         await operation.run(() => check(admitted), finalCheck: true);
       }
@@ -852,7 +1064,9 @@ class SubscriptionVideoList extends PaginatedList<Video> {
       _deferredChannels = deferred;
       final partialFailure =
           remoteError != null || channelError != null || deferred.isNotEmpty;
-      if (partialFailure && videos.isEmpty) {
+      if (partialFailure &&
+          videos.isEmpty &&
+          (!isNamedGroup || remoteError != null || !_initialPageRead)) {
         if (remoteError != null) {
           Error.throwWithStackTrace(remoteError!, remoteStack!);
         }
@@ -860,6 +1074,16 @@ class SubscriptionVideoList extends PaginatedList<Video> {
           Error.throwWithStackTrace(channelError!, channelStack!);
         }
         throw TimeoutException('Subscription channels were deferred.');
+      }
+      if (isNamedGroup) {
+        failedLocal.addAll(deferred);
+        _groupAccountMembers = accountMembers;
+        _groupLocalMembers = offlineIds;
+        _failedLocal = failedLocal;
+        _failedFollowed = failedFollowed;
+        _stalled = stalled;
+        _groupRequestedCursors = requestedCursors;
+        _groupAccountSeen = accountSeen;
       }
       hasMoreOnline = nextHasMoreOnline;
       _retryOnlinePage = retryAccountPage;
@@ -874,6 +1098,9 @@ class SubscriptionVideoList extends PaginatedList<Video> {
       return videos.where((video) => _seenVideoIds.add(video.videoId)).toList();
     } finally {
       SubscriptionAccount.revision.removeListener(operation.retire);
+      if (isNamedGroup) {
+        recommendationSubscriptionRevision.removeListener(operation.retire);
+      }
       NetworkProxy.instance.removeBeforeApply(retireForProxy);
       operation.close();
       if (!deferRead) _preview.value = null;
@@ -884,7 +1111,9 @@ class SubscriptionVideoList extends PaginatedList<Video> {
   Future<List<Video>> getMoreItems() async {
     if (!getHasMore()) return [];
     final previousPage = page;
-    if (hasMoreOnline && !_retryOnlinePage) {
+    if (hasMoreOnline &&
+        !_retryOnlinePage &&
+        (!isNamedGroup || groupFailedChannelCount == 0)) {
       page = page + 1;
     }
     try {
@@ -904,6 +1133,25 @@ class SubscriptionVideoList extends PaginatedList<Video> {
     final previousContinuations = continuations;
     final previousAccountCursors = _accountChannelCursors;
     final previousMarkers = _markers;
+    final oldGroupMembers = _groupAccountMembers;
+    final oldGroupLocal = _groupLocalMembers;
+    final oldFailedLocal = _failedLocal;
+    final oldFailedFollowed = _failedFollowed;
+    final oldStalled = _stalled;
+    final oldRequested = _groupRequestedCursors;
+    final oldAccountSeen = _groupAccountSeen;
+    final wasInitiallyRead = _initialPageRead;
+    if (isNamedGroup) {
+      _groupAccountMembers = null;
+      _groupLocalMembers = {};
+      _failedLocal = {};
+      _failedFollowed = {};
+      _stalled = {};
+      _groupRequestedCursors = {};
+      _groupAccountSeen = {};
+      _initialPageRead = false;
+      groupHadHiddenVideos = false;
+    }
     page = 1;
     hasMoreOnline = true;
     _retryOnlinePage = false;
@@ -923,13 +1171,28 @@ class SubscriptionVideoList extends PaginatedList<Video> {
       continuations = previousContinuations;
       _accountChannelCursors = previousAccountCursors;
       _markers = previousMarkers;
+      _groupAccountMembers = oldGroupMembers;
+      _groupLocalMembers = oldGroupLocal;
+      _failedLocal = oldFailedLocal;
+      _failedFollowed = oldFailedFollowed;
+      _stalled = oldStalled;
+      _groupRequestedCursors = oldRequested;
+      _groupAccountSeen = oldAccountSeen;
+      _initialPageRead = wasInitiallyRead;
       rethrow;
     }
   }
 
   @override
   bool getHasMore() {
-    return hasMoreOnline || continuations.values.any((v) => v != _done);
+    if (isNamedGroup &&
+        (namedGroupChannelIds!.isEmpty || groupEligibleChannelCount == 0)) {
+      return false;
+    }
+    return hasMoreOnline ||
+        groupFallbackPending ||
+        groupFailedChannelCount > 0 ||
+        continuations.values.any((v) => v != _done);
   }
 
   @override

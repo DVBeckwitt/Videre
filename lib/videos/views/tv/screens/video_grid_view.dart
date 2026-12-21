@@ -17,6 +17,7 @@ import 'package:clipious/l10n/generated/app_localizations.dart';
 import 'package:clipious/videos/views/tv/components/video_item.dart';
 
 import '../../../../utils/states/item_list.dart';
+import '../../../../subscription_management/view/components/subscription_group_page_action.dart';
 
 @RoutePage()
 class TvGridScreen extends StatelessWidget {
@@ -68,135 +69,182 @@ class TvGridScreen extends StatelessWidget {
               remoteFailed: hasError,
               match: videoCommunityMatches,
               builder: (context, items, hiddenNotice) {
-                final itemIndices = {
-                  for (var i = 0; i < items.length; i++) items.keyAt(i): i
-                };
-                final actions = <Widget>[
-                  if (items.showMoreEpisodes != null || showPageAction)
-                    Center(
-                      // Keep remote focus on this action as Load more
-                      // changes to Retry following a failed page request.
-                      key: const ValueKey('subscription-page-action'),
-                      child: TvButton(
-                        autofocus: filters == null && items.isEmpty,
-                        onPressed: state.loading
-                            ? null
-                            : (_) => (items.showMoreEpisodes ??
-                                (hasError
-                                    ? cubit.retryItems
-                                    : cubit.getMoreItems))(),
-                        child: Padding(
-                          padding: const EdgeInsets.all(16),
-                          child: Text(items.showMoreEpisodes == null && hasError
-                              ? locals.retry
-                              : locals.loadMore),
+                final namedFeed =
+                    feed is SubscriptionVideoList && feed.isNamedGroup
+                        ? feed
+                        : null;
+                Widget buildRows(int? focusedIndex,
+                    VoidCallback Function(VoidCallback) trackPage) {
+                  final itemIndices = {
+                    for (var i = 0; i < items.length; i++) items.keyAt(i): i
+                  };
+                  final actions = <Widget>[
+                    if (namedFeed != null)
+                      SubscriptionGroupPageAction(
+                          key: const ValueKey('group-page-action'),
+                          feed: namedFeed,
+                          loading: state.loading,
+                          isEmpty: items.isEmpty,
+                          hidden: hiddenNotice != null ||
+                              items.length < state.items.length,
+                          error: state.error,
+                          television: true,
+                          autofocus: false,
+                          load: trackPage(cubit.getMoreItems),
+                          retry: trackPage(cubit.retryItems))
+                    else if (items.showMoreEpisodes != null || showPageAction)
+                      Center(
+                        // Keep remote focus on this action as Load more
+                        // changes to Retry following a failed page request.
+                        key: const ValueKey('subscription-page-action'),
+                        child: TvButton(
+                          autofocus: filters == null && items.isEmpty,
+                          onPressed: state.loading
+                              ? null
+                              : (_) => (items.showMoreEpisodes ??
+                                  (hasError
+                                      ? cubit.retryItems
+                                      : cubit.getMoreItems))(),
+                          child: Padding(
+                            padding: const EdgeInsets.all(16),
+                            child: Text(
+                                items.showMoreEpisodes == null && hasError
+                                    ? locals.retry
+                                    : locals.loadMore),
+                          ),
                         ),
                       ),
+                    if (namedFeed == null &&
+                        items.showMoreEpisodes != null &&
+                        showPageAction &&
+                        hasError)
+                      Center(
+                          key: const ValueKey('subscription-retry-action'),
+                          child: TvButton(
+                              autofocus: filters == null && items.isEmpty,
+                              onPressed: state.loading
+                                  ? null
+                                  : (_) => cubit.retryItems(),
+                              child: Padding(
+                                  padding: const EdgeInsets.all(16),
+                                  child: Text(locals.retry)))),
+                  ];
+                  return Column(children: [
+                    Row(
+                      children: [
+                        Text(
+                          title,
+                          style: textTheme.titleLarge,
+                        ),
+                        state.loading
+                            ? const Padding(
+                                padding: EdgeInsets.all(8.0),
+                                child: SizedBox(
+                                    width: 15,
+                                    height: 15,
+                                    child: MotionLoadingIndicator(
+                                        child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                    ))),
+                              )
+                            : const SizedBox.shrink()
+                      ],
                     ),
-                  if (items.showMoreEpisodes != null &&
-                      showPageAction &&
-                      hasError)
-                    Center(
-                        key: const ValueKey('subscription-retry-action'),
-                        child: TvButton(
-                            autofocus: filters == null && items.isEmpty,
-                            onPressed: state.loading
-                                ? null
-                                : (_) => cubit.retryItems(),
-                            child: Padding(
-                                padding: const EdgeInsets.all(16),
-                                child: Text(locals.retry)))),
-                ];
-                return Column(children: [
-                  Row(
-                    children: [
-                      Text(
-                        title,
-                        style: textTheme.titleLarge,
+                    if (filters != null) filters,
+                    if (feed is PublicVideoFeedList &&
+                        !state.loading &&
+                        state.items.isEmpty &&
+                        hiddenNotice == null)
+                      PublicFeedStatus(
+                          feed: feed.feed,
+                          error: state.error,
+                          onRetry: cubit.refreshItems)
+                    else if (namedFeed == null &&
+                        feed is SubscriptionVideoList &&
+                        hasError &&
+                        items.isEmpty &&
+                        hiddenNotice == null)
+                      Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 8),
+                        child: Text(PublicFeedStatus.namedFeedMessage(
+                            locals, locals.subscriptions, state.error)),
+                      )
+                    else if (state.error ==
+                        ItemListErrors.nerdVpnApprovalPending)
+                      Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 8),
+                        child: Text(locals.nerdVpnAccessPendingShort),
                       ),
-                      state.loading
-                          ? const Padding(
-                              padding: EdgeInsets.all(8.0),
-                              child: SizedBox(
-                                  width: 15,
-                                  height: 15,
-                                  child: MotionLoadingIndicator(
-                                      child: CircularProgressIndicator(
-                                    strokeWidth: 2,
-                                  ))),
-                            )
-                          : const SizedBox.shrink()
-                    ],
-                  ),
-                  if (filters != null) filters,
-                  if (feed is PublicVideoFeedList &&
-                      !state.loading &&
-                      state.items.isEmpty &&
-                      hiddenNotice == null)
-                    PublicFeedStatus(
-                        feed: feed.feed,
-                        error: state.error,
-                        onRetry: cubit.refreshItems)
-                  else if (feed is SubscriptionVideoList &&
-                      hasError &&
-                      items.isEmpty &&
-                      hiddenNotice == null)
-                    Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 8),
-                      child: Text(PublicFeedStatus.namedFeedMessage(
-                          locals, locals.subscriptions, state.error)),
-                    )
-                  else if (state.error == ItemListErrors.nerdVpnApprovalPending)
-                    Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 8),
-                      child: Text(locals.nerdVpnAccessPendingShort),
-                    ),
-                  if (hiddenNotice != null) hiddenNotice,
-                  Expanded(
-                      child: feed is SubscriptionVideoList &&
-                              !state.loading &&
-                              !hasError &&
-                              !feed.getHasMore() &&
-                              items.isEmpty &&
-                              hiddenNotice == null &&
-                              items.showMoreEpisodes == null
-                          ? EmptySubscriptionFeed(
-                              onRefresh: cubit.refreshItems,
-                              autofocus: filters == null)
-                          : GridView.builder(
-                              controller: cubit.scrollController,
-                              gridDelegate: TvVideoGridDelegate(context),
-                              findChildIndexCallback: (key) => itemIndices[key],
-                              itemCount: items.length +
-                                  actions.length +
-                                  (state.loading ? 10 : 0),
-                              itemBuilder: (context, index) {
-                                if (index < items.length) {
-                                  return KeyedSubtree(
-                                      key: items.keyAt(index),
-                                      child: items.build(
-                                          index,
-                                          (e) => feedVideoCard(
-                                              feed,
-                                              e,
-                                              (display) => TvVideoItem(
-                                                  key: ValueKey(e.videoId),
-                                                  video: display,
-                                                  autoFocus: focusFirstVideo &&
-                                                      index == 0,
-                                                  showCommunityLabels: true)),
-                                          compact: true,
-                                          autofocus:
-                                              focusFirstVideo && index == 0));
-                                }
-                                final action = index - items.length;
-                                if (action < actions.length) {
-                                  return actions[action];
-                                }
-                                return const TvVideoItemPlaceHolder();
-                              },
-                            ))
-                ]);
+                    if (hiddenNotice != null) hiddenNotice,
+                    Expanded(
+                        child: namedFeed == null &&
+                                feed is SubscriptionVideoList &&
+                                !state.loading &&
+                                !hasError &&
+                                !feed.getHasMore() &&
+                                items.isEmpty &&
+                                hiddenNotice == null &&
+                                items.showMoreEpisodes == null
+                            ? EmptySubscriptionFeed(
+                                onRefresh: cubit.refreshItems,
+                                autofocus: filters == null)
+                            : GridView.builder(
+                                controller: cubit.scrollController,
+                                gridDelegate: TvVideoGridDelegate(context),
+                                findChildIndexCallback: (key) => key ==
+                                            const ValueKey(
+                                                'group-page-action') &&
+                                        namedFeed != null
+                                    ? items.length
+                                    : itemIndices[key],
+                                itemCount: items.length +
+                                    actions.length +
+                                    (state.loading && namedFeed == null
+                                        ? 10
+                                        : 0),
+                                itemBuilder: (context, index) {
+                                  if (index < items.length) {
+                                    final card = items.build(
+                                        index,
+                                        (e) => feedVideoCard(
+                                            feed,
+                                            e,
+                                            (display) => TvVideoItem(
+                                                key: ValueKey(e.videoId),
+                                                video: display,
+                                                autoFocus: focusFirstVideo &&
+                                                    index == 0,
+                                                showCommunityLabels: true)),
+                                        compact: true,
+                                        autofocus:
+                                            focusFirstVideo && index == 0);
+                                    return namedFeed == null
+                                        ? KeyedSubtree(
+                                            key: items.keyAt(index),
+                                            child: card)
+                                        : SubscriptionGroupAddedCard(
+                                            key: items.keyAt(index),
+                                            focus: index == focusedIndex,
+                                            child: card);
+                                  }
+                                  final action = index - items.length;
+                                  if (action < actions.length) {
+                                    return actions[action];
+                                  }
+                                  return const TvVideoItemPlaceHolder();
+                                },
+                              ))
+                  ]);
+                }
+
+                return namedFeed == null
+                    ? buildRows(null, (action) => action)
+                    : SubscriptionGroupPageProgress(
+                        loading: state.loading,
+                        visibleCount: items.length,
+                        failed: state.error != ItemListErrors.none ||
+                            namedFeed.groupFailedChannelCount > 0,
+                        builder: (_, index, track) => buildRows(index, track));
               },
             );
           }),

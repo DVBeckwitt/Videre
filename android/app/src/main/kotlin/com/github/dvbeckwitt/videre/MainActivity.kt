@@ -557,75 +557,125 @@ private class VidereNetworkPlugin : FlutterPlugin {
         }
     }
 
-    private fun readConnectivity(): Map<String, Boolean?> = runCatching {
-        val network = connectivity.activeNetwork
-        networkState(network?.let { connectivity.getNetworkCapabilities(it) }, network != null)
-    }.getOrElse { mapOf("wifi" to false, "connected" to null) }
+    // Opaque process-local tokens avoid exposing Android network handles,
+    // interface names, SSIDs, IP addresses, or other identifying information.
+    private val routeTokens = LinkedHashMap<Network, String>()
+    private var revision = 0L
+    private var lastState: Map<String, Any?>? = null
 
-    private fun networkState(
+    private fun token(network: Network): String = routeTokens.getOrPut(network) {
+        if (routeTokens.size >= 16) routeTokens.remove(routeTokens.keys.first())
+        UUID.randomUUID().toString()
+    }
+
+    private fun state(
+        network: Network?,
         capabilities: NetworkCapabilities?,
-        connected: Boolean,
-    ): Map<String, Boolean> = mapOf(
-        "wifi" to (capabilities?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true),
-        // A private server can be reachable on a network with no Internet capability.
-        "connected" to connected,
-    )
+        blocked: Boolean,
+    ): Map<String, Any?> {
+        val transports = listOf(
+            NetworkCapabilities.TRANSPORT_WIFI to "wifi",
+            NetworkCapabilities.TRANSPORT_CELLULAR to "cellular",
+            NetworkCapabilities.TRANSPORT_ETHERNET to "ethernet",
+            NetworkCapabilities.TRANSPORT_VPN to "vpn",
+            NetworkCapabilities.TRANSPORT_BLUETOOTH to "bluetooth",
+        ).filter { capabilities?.hasTransport(it.first) == true }.map { it.second }
+        val connected = network != null && !blocked
+        val ready = connected && capabilities != null &&
+            (Build.VERSION.SDK_INT < Build.VERSION_CODES.P ||
+                capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_SUSPENDED))
+        return mapOf(
+            "wifi" to (connected && transports.contains("wifi")),
+            "connected" to connected,
+            "ready" to ready,
+            "blocked" to blocked,
+            "routeId" to network?.let(::token),
+            "transports" to transports,
+        )
+    }
+
+    private fun revise(state: Map<String, Any?>): Map<String, Any?> {
+        if (lastState != state) {
+            ++revision
+            lastState = state
+        }
+        return state + ("revision" to revision)
+    }
+
+    private fun readConnectivity(): Map<String, Any?> = runCatching {
+        // Once callbacks are registered, their serialized snapshot is the
+        // authority, including blocked status which synchronous APIs lack.
+        val cached = lastState
+        if (networkCallback != null && cached != null) {
+            cached + ("revision" to revision)
+        } else {
+            val network = connectivity.activeNetwork
+            revise(state(network, network?.let { connectivity.getNetworkCapabilities(it) }, false))
+        }
+    }.getOrElse { mapOf("wifi" to false, "connected" to null) }
 
     private fun watchNetwork(events: EventChannel.EventSink) {
         stopWatchingNetwork()
+        val initialNetwork = runCatching { connectivity.activeNetwork }.getOrNull()
+        val initialCapabilities = runCatching {
+            initialNetwork?.let { connectivity.getNetworkCapabilities(it) }
+        }.getOrNull()
         val callback = object : ConnectivityManager.NetworkCallback() {
-            private var currentNetwork: Network? = null
-            private var currentCapabilities: NetworkCapabilities? = null
+            // Callback state and method reads are serialized on the main thread.
+            private var currentNetwork: Network? = initialNetwork
+            private var currentCapabilities: NetworkCapabilities? = initialCapabilities
             private var blocked = false
 
             override fun onAvailable(network: Network) {
-                currentNetwork = network
-                currentCapabilities = null
-                blocked = false
-                // Android 7 does not always send capabilities after onAvailable.
-                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
-                    mainHandler.post {
-                        if (networkCallback === this) events.success(readConnectivity())
-                    }
+                mainHandler.post {
+                    if (networkCallback !== this) return@post
+                    if (currentNetwork == network && currentCapabilities != null) return@post
+                    currentNetwork = network
+                    currentCapabilities = if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+                        runCatching { connectivity.getNetworkCapabilities(network) }.getOrNull()
+                    } else null
+                    blocked = false
+                    publish()
                 }
             }
 
             override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
-                if (network == currentNetwork) {
+                mainHandler.post {
+                    if (networkCallback !== this || currentNetwork != network) return@post
                     currentCapabilities = capabilities
-                    publishCurrentNetwork()
+                    publish()
                 }
             }
 
             override fun onBlockedStatusChanged(network: Network, blocked: Boolean) {
-                if (network == currentNetwork) {
+                mainHandler.post {
+                    if (networkCallback !== this || currentNetwork != network) return@post
                     this.blocked = blocked
-                    publishCurrentNetwork()
+                    publish()
                 }
             }
 
             override fun onLost(network: Network) {
-                if (network == currentNetwork) {
+                mainHandler.post {
+                    if (networkCallback !== this || currentNetwork != network) return@post
                     currentNetwork = null
                     currentCapabilities = null
-                    publishCurrentNetwork()
+                    blocked = false
+                    publish()
                 }
             }
 
-            private fun publishCurrentNetwork() {
-                val status = networkState(
-                    if (blocked) null else currentCapabilities,
-                    currentNetwork != null && !blocked,
-                )
-                mainHandler.post { if (networkCallback === this) events.success(status) }
+            private fun publish() {
+                events.success(revise(state(currentNetwork, currentCapabilities, blocked)))
             }
         }
         networkCallback = callback
         try {
             connectivity.registerDefaultNetworkCallback(callback)
-            events.success(readConnectivity())
+            events.success(revise(state(initialNetwork, initialCapabilities, false)))
         } catch (_: RuntimeException) {
             networkCallback = null
+            lastState = null
             events.error("NETWORK_UNAVAILABLE", "Could not monitor this device's connection.", null)
         }
     }
@@ -633,6 +683,7 @@ private class VidereNetworkPlugin : FlutterPlugin {
     private fun stopWatchingNetwork() {
         networkCallback?.let { runCatching { connectivity.unregisterNetworkCallback(it) } }
         networkCallback = null
+        lastState = null
     }
 
     override fun onDetachedFromEngine(binding: FlutterPlugin.FlutterPluginBinding) {

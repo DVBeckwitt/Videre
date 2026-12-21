@@ -14,6 +14,11 @@ final _terminalPunctuation = RegExp(r'[.!]+$');
 final _editionSuffix = RegExp(
     r'\s*(?:[-\u2013\u2014]\s*|[\[(])(?:live|remix|remaster(?:ed)?|cover|instrumental|karaoke|acoustic|re-?recorded|sped up|slowed|radio edit|single version)\b.*$',
     caseSensitive: false);
+// Only a mastering credit, with an optional year. A performance qualifier
+// such as live, remix or re-recorded cannot be hidden in this suffix.
+final _studioRemasterSuffix = RegExp(
+    r'\s*(?:[\[(]\s*|[-\u2013\u2014]\s+)(?:\d{4}\s+)?remaster(?:ed)?(?:\s+\d{4})?\s*[\])]?$',
+    caseSensitive: false);
 final _edition = RegExp(
     r'\b(?:live|remix|remaster(?:ed)?|instrumental|karaoke|acoustic|re-?recorded|sped up|slowed|radio edit|single version)\b',
     caseSensitive: false);
@@ -133,6 +138,52 @@ bool matchesMusicRecording(
       _uploaderKey(uploader) == artistKey &&
       _uploaderKey(prefix) == artistKey &&
       (audio || durationMatches && _uploadSuffix.hasMatch(track.title));
+}
+
+/// An unspecified chart edition may use a corroborated studio remaster of
+/// the same performance. This is narrower than generic version recovery.
+bool matchesUnspecifiedChartStudioRemaster(
+  MusicTrack track, {
+  required String title,
+  required String artist,
+  String? album,
+  int? durationSeconds,
+}) {
+  final expectedTitle = _title(title);
+  final uploader = track.uploaderName ?? track.artists.singleOrNull ?? '';
+  final (uploadTitle, prefix) = musicRecordingIdentity(track.title, uploader);
+  final remasteredTitle = uploadTitle.replaceFirst(_studioRemasterSuffix, '');
+  if (remasteredTitle == uploadTitle ||
+      _edition.hasMatch(expectedTitle) ||
+      _label(remasteredTitle) != _label(expectedTitle)) {
+    return false;
+  }
+  final uploadDuration = track.durationSeconds;
+  if (durationSeconds != null &&
+      uploadDuration != null &&
+      (durationSeconds - uploadDuration).abs() > 3) {
+    return false;
+  }
+
+  final expectedAlbum = album?.trim() ?? '';
+  final uploadAlbum = track.albumTitle?.trim() ?? '';
+  final baseAlbum = uploadAlbum.replaceFirst(_studioRemasterSuffix, '');
+  if (_edition.hasMatch(expectedAlbum) ||
+      _edition.hasMatch(baseAlbum) ||
+      (expectedAlbum.isNotEmpty &&
+          uploadAlbum.isNotEmpty &&
+          _label(baseAlbum) != _label(expectedAlbum))) {
+    return false;
+  }
+
+  if (track.isArtTrack) return _sameCredits(track.artists, artist);
+  final artistKey = _uploaderKey(artist);
+  return track.verifiedRecordingPublisher &&
+      artistKey.isNotEmpty &&
+      _uploaderKey(uploader) == artistKey &&
+      _uploaderKey(prefix) == artistKey &&
+      _sameCredits(track.artists, artist) &&
+      (_topic.hasMatch(uploader) || _officialAudio.hasMatch(track.title));
 }
 
 bool sameMusicRecordingRelease(MusicTrack first, MusicTrack second) {

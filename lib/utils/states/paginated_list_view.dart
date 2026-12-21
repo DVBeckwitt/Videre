@@ -81,6 +81,8 @@ class PaginatedListCubit<T> extends Cubit<PaginatedListViewController<T>> {
     if (isClosed ||
         _loading ||
         !scrollController.hasClients ||
+        (state.paginatedList is SubscriptionVideoList &&
+            (state.paginatedList as SubscriptionVideoList).isNamedGroup) ||
         !state.paginatedList.getHasMore()) {
       return;
     }

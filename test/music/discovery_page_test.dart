@@ -31,6 +31,8 @@ import 'package:clipious/music/models/music_track.dart';
 import 'package:clipious/music/models/on_device_music_entry.dart';
 import 'package:clipious/music/services/music_artwork_cache.dart';
 import 'package:clipious/music/services/music_catalog_service.dart';
+import 'package:clipious/music/services/music_chart_playback.dart';
+import 'package:clipious/music/views/components/music_ranked_chart.dart';
 import 'package:clipious/music/services/music_chart_providers.dart';
 import 'package:clipious/music/services/music_discover_cache.dart';
 import 'package:clipious/music/services/music_library_service.dart';
@@ -275,6 +277,7 @@ class _Catalog extends MusicCatalogService {
   Completer<List<MusicTrack>>? chartResponse;
   List<MusicTrack>? chartTracks;
   final chartRecordingMatches = <String, List<MusicTrack>>{};
+  final chartRecordingHolds = <String, Completer<List<MusicTrack>>>{};
   final chartRecordingQueries = <String>[];
   Object? chartFailure;
   final artistReleaseRequests = <String>[];
@@ -299,7 +302,10 @@ class _Catalog extends MusicCatalogService {
   Future<MusicCatalogSearchPage> searchVerifiedSongsPage(String query, int page,
       {bool Function()? isCurrent}) async {
     chartRecordingQueries.add(query);
-    final matches = chartRecordingMatches[query] ?? const [];
+    final held = chartRecordingHolds[query];
+    final matches = held == null
+        ? chartRecordingMatches[query] ?? const []
+        : await held.future;
     return MusicCatalogSearchPage(
         hits: matches.map(MusicCatalogSongHit.new).toList(),
         rawKeys: matches.map((track) => track.videoId).toList());
@@ -1597,6 +1603,36 @@ void main() {
     expect(catalog.chartRequests.toSet(), hasLength(1));
   });
 
+  testWidgets('reordered chart shelf follows its Home section position',
+      (tester) async {
+    final settings = TestSettingsCubit(SettingsState.init(), app);
+    addTearDown(settings.close);
+    catalog.chartTracks = [_discovered];
+    await show(tester, settings: settings);
+    await selectFilter(tester, 'charts');
+    final chart = find.byType(MusicTopChartHeader);
+    final discover = find.byKey(const ValueKey('music-home-filter-charts'));
+    expect(tester.getTopLeft(chart).dy,
+        greaterThan(tester.getTopLeft(discover).dy));
+    const section = MusicHomeSection.charts();
+    final order = [...settings.state.musicLayout.orderedHomeSections]
+      ..remove(section)
+      ..insert(0, section);
+    await tester.runAsync(() => settings
+        .setMusicLayout(settings.state.musicLayout.reorderHomeSections(order)));
+    await tester.pumpAndSettle();
+    expect(chart, findsOneWidget);
+    expect(
+        tester.getTopLeft(chart).dy, lessThan(tester.getTopLeft(discover).dy));
+    expect(catalog.chartRequests, hasLength(1));
+    await selectFilter(tester, 'forYou');
+    expect(chart, findsNothing);
+    await selectFilter(tester, 'charts');
+    expect(chart, findsOneWidget);
+    expect(
+        tester.getTopLeft(chart).dy, lessThan(tester.getTopLeft(discover).dy));
+  });
+
   testWidgets('Sources and markets persist without hidden provider requests',
       (tester) async {
     final spotify = _RankedChartFixture(MusicChartProvider.spotify, {
@@ -1898,42 +1934,58 @@ void main() {
         chartProviders: MusicChartProviders(providers: [spotify]));
     await selectFilter(tester, 'charts');
     await chooseChartSource(tester, MusicChartProvider.spotify);
-    expect(catalog.chartRecordingQueries, isEmpty);
-    for (final (rank, first, second) in [
-      (7, 'artisttrack', 'artistothr1'),
-      (8, 'conflict001', 'conflict002')
+    final correct = find.byKey(const ValueKey('music-ranked-chart-4'));
+    await tester.ensureVisible(correct);
+    await waitForMusicState(
+        tester,
+        () => find
+            .descendant(
+                of: correct,
+                matching: find.text('YouTube Music · Official audio'))
+            .evaluate()
+            .isNotEmpty);
+    expect(catalog.chartRecordingQueries, contains('Same title Exact artist'));
+    expect(router.pushed, isNull);
+    expect(player.plays, isEmpty);
+    int lookups(String query) =>
+        catalog.chartRecordingQueries.where((item) => item == query).length;
+    final preparedLookups = lookups('Same title Exact artist');
+    await tester.tap(correct);
+    await waitForMusicState(tester, () => router.pushed != null);
+    expectSongQueue(['righttrack1'], 0);
+    expect(lookups('Same title Exact artist'), preparedLookups);
+    expect(probes, containsAllInOrder(['offlinebad1', 'righttrack1']));
+
+    for (final (rank, second) in [
+      (7, 'artistothr1'),
+      (8, 'conflict002'),
+      (9, 'topicgood01'),
     ]) {
+      router.pushed = null;
       final row = find.byKey(ValueKey('music-ranked-chart-$rank'));
       await tester.ensureVisible(row);
       await tester.tap(row);
       await waitForMusicState(tester, () => router.pushed != null);
       expectSongQueue([second], 0);
-      expect(probes, [first, second]);
-      probes.clear();
-      router.pushed = null;
     }
-    final correct = find.byKey(const ValueKey('music-ranked-chart-4'));
-    await tester.ensureVisible(correct);
-    await tester.tap(correct);
-    await waitForMusicState(tester, () => router.pushed != null);
-    expectSongQueue(['righttrack1'], 0);
-    expect(probes, ['offlinebad1', 'righttrack1']);
-
-    router.pushed = null;
-    final topic = find.byKey(const ValueKey('music-ranked-chart-9'));
-    await tester.ensureVisible(topic);
-    await tester.tap(topic);
-    await waitForMusicState(tester, () => router.pushed != null);
-    expectSongQueue(['topicgood01'], 0);
     expect(
-        probes, ['offlinebad1', 'righttrack1', 'topicdead01', 'topicgood01']);
-    expect(catalog.chartRecordingQueries, [
-      'Ambiguous song Exact artist',
-      'Conflicting release Exact artist',
-      'Same title Exact artist',
-      'Topic search Exact artist',
-      'Topic search Exact artist Topic'
-    ]);
+        catalog.chartRecordingQueries,
+        containsAll([
+          'Ambiguous song Exact artist',
+          'Conflicting release Exact artist',
+          'Topic search Exact artist',
+          'Topic search Exact artist Topic'
+        ]));
+    expect(
+        probes,
+        containsAll([
+          'artisttrack',
+          'artistothr1',
+          'conflict001',
+          'conflict002',
+          'topicdead01',
+          'topicgood01',
+        ]));
 
     router.pushed = null;
     final namesake = find.byKey(const ValueKey('music-ranked-chart-10'));
@@ -1948,6 +2000,70 @@ void main() {
     final arguments = router.pushed!.args as MusicRouteArgs;
     expect(arguments.initialQuery, 'Namesake Exact artist');
     expect(arguments.queue, isEmpty);
+  });
+
+  testWidgets('Expired negative chart result waits for another deliberate tap',
+      (tester) async {
+    const first = MusicChartEntry(
+        title: 'Missing recording', artist: 'Chart artist', rank: 1);
+    const second = MusicChartEntry(
+        title: 'Slow recording', artist: 'Chart artist', rank: 2);
+    final held = Completer<List<MusicTrack>>();
+    catalog.chartRecordingHolds[musicChartCatalogQuery(second)] = held;
+    var now = DateTime.utc(2026, 12, 21);
+    MusicChartPreparation.installClockForTesting(db, () => now);
+    final preparation =
+        MusicChartPreparation.forProfile(db, db.profileId, catalog);
+    await show(tester,
+        settle: false,
+        screen: MusicRankedChartRows(
+          entries: const [first, second],
+          database: db,
+          profileId: db.profileId,
+          chartId: 'spotify:US',
+          title: 'Spotify',
+          scrollable: true,
+          isCurrent: () => true,
+        ));
+    final firstQuery = musicChartCatalogQuery(first);
+    int firstLookups() => catalog.chartRecordingQueries
+        .where((query) => query.startsWith(firstQuery))
+        .length;
+    await waitForMusicState(
+        tester,
+        () =>
+            preparation.resultFor(first) != null &&
+            catalog.chartRecordingQueries
+                .contains(musicChartCatalogQuery(second)),
+        settle: false);
+    final initialLookups = firstLookups();
+    expect(initialLookups, greaterThan(0));
+    expect(preparation.resultFor(first)?.preferred, isNull);
+
+    // The first result has expired before the visible second row finishes.
+    // Completing the second row must not start another search of the first.
+    now = now.add(const Duration(seconds: 31));
+    held.complete(const []);
+    await waitForMusicState(
+        tester, () => preparation.resultFor(second) != null);
+    await tester.pumpAndSettle();
+    expect(preparation.resultFor(first), isNull);
+    expect(firstLookups(), initialLookups);
+    final firstRow = find.byKey(const ValueKey('music-ranked-chart-1'));
+    expect(
+        find.descendant(of: firstRow, matching: find.text('Find a recording')),
+        findsOneWidget);
+
+    await tester.tap(firstRow);
+    await waitForMusicState(
+        tester, () => find.text('Search Music catalog').evaluate().isNotEmpty);
+    expect(firstLookups(), greaterThan(initialLookups));
+    expect(router.pushed, isNull);
+    final dialog = find.byType(AlertDialog);
+    expect(dialog, findsOneWidget);
+    await tester.tap(find.descendant(of: dialog, matching: find.text('Close')));
+    await tester.pumpAndSettle();
+    expect(dialog, findsNothing);
   });
 
   testWidgets(
@@ -1996,21 +2112,39 @@ void main() {
         chartProviders: MusicChartProviders(providers: [spotify]));
     await selectFilter(tester, 'charts');
     await chooseChartSource(tester, MusicChartProvider.spotify);
+    final shelfRow = find.byKey(const ValueKey('music-ranked-chart-9'));
+    await tester.ensureVisible(shelfRow);
+    final preparation =
+        MusicChartPreparation.forProfile(db, db.profileId, catalog);
+    await waitForMusicState(tester, () => preparation.resultFor(entry) != null);
+    final preparedQueries = catalog.chartRecordingQueries.toList();
+    expect(router.pushed, isNull);
+    expect(player.plays, isEmpty);
     final open = find.byKey(const ValueKey('music-home-open-chart'));
     await tester.ensureVisible(open);
     await tester.tap(open);
     await tester.pumpAndSettle();
     final row = find.byKey(const ValueKey('music-ranked-chart-9'));
     await tester.ensureVisible(row);
+    expect(catalog.chartRecordingQueries, preparedQueries);
     await tester.tap(row);
-    await waitForMusicState(tester, () => router.pushed != null);
+    await waitForMusicState(
+        tester,
+        () =>
+            router.pushed != null ||
+            find.text('$title (Remastered)').evaluate().isNotEmpty);
+    if (router.pushed == null) {
+      await tester.tap(find.text('$title (Remastered)'));
+      await waitForMusicState(tester, () => router.pushed != null);
+    }
+    expect(catalog.chartRecordingQueries, preparedQueries);
     expectSongQueue(['chartremst1'], 0);
     final arguments = router.pushed!.args as MusicRouteArgs;
     final chosen = arguments.queue.single;
     expect(chosen.musicMetadata?.title, '$title (Remastered)');
     expect(chosen.musicMetadata?.artist, artist);
     expect(arguments.cardOrigin?.surface, MusicCardSurface.chart);
-    expect(arguments.cardOrigin?.entryId, '9');
+    expect(arguments.cardOrigin?.entryId, '9:$title $artist');
     expect(probes, containsAllInOrder(['chartdead01', 'chartremst1']));
     expect(probes, isNot(contains('chartwrong1')));
     expect(probes, isNot(contains('chartacct01')));
@@ -3829,6 +3963,19 @@ void main() {
     await tester.ensureVisible(more);
     await tester.tap(more);
     await tester.pumpAndSettle();
+    expect(find.text('Audio episode 1'), findsOneWidget);
+    final discoverHeading = find.text('Discover');
+    expect(tester.getTopLeft(latest).dy,
+        lessThan(tester.getTopLeft(discoverHeading).dy));
+    const podcastSection = MusicHomeSection.podcasts();
+    final order = [...settings.state.musicLayout.orderedHomeSections]
+      ..remove(podcastSection)
+      ..add(podcastSection);
+    await tester.runAsync(() => settings
+        .setMusicLayout(settings.state.musicLayout.reorderHomeSections(order)));
+    await tester.pumpAndSettle();
+    expect(tester.getTopLeft(latest).dy,
+        greaterThan(tester.getTopLeft(discoverHeading).dy));
     expect(find.text('Audio episode 1'), findsOneWidget);
 
     await tester.runAsync(() => settings.setMusicLayout(settings

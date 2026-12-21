@@ -28,11 +28,7 @@ class TvPlayerSettingsCubit extends Cubit<TvPlayerSettingsState> {
       .toSet()
       .toList();
 
-  List<String> get audioTrackNames =>
-      player.videoController?.betterPlayerAsmsAudioTracks
-          ?.map((e) => '${e.label}')
-          .toList() ??
-      [];
+  List<String> get audioTrackNames => player.getAudioTracks();
 
   List<String> get availableCaptions =>
       player.videoController?.betterPlayerSubtitlesSourceList
@@ -77,8 +73,9 @@ class TvPlayerSettingsCubit extends Cubit<TvPlayerSettingsState> {
           .getVideoTracks()
           .indexWhere((label) => label.split(' - ').first == selected));
 
-  Future<void> changeChangeAudioTrack(String selected) =>
-      player.selectAudioTrack(audioTrackNames.indexOf(selected));
+  Future<void> changeChangeAudioTrack(int index) async {
+    await player.chooseWatchAudioTrack(index);
+  }
 
   changeSubtitles(String selected) {
     final index = videoController?.betterPlayerSubtitlesSourceList

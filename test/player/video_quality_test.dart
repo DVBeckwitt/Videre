@@ -168,6 +168,7 @@ void main() {
       }
       if (call.method == 'setAudioTrack') {
         nativeAudioSelections.add(call.arguments['name'] as String?);
+        return true;
       }
       if (call.method == 'getDashVideoHeights') {
         expect(call.arguments['key'], nativeSources.last['key']);
@@ -845,7 +846,7 @@ void main() {
         const Video(videoId: 'video', hlsUrl: hls, lengthSeconds: 60));
     await video.playVideo(false);
     await _flush();
-    expect(video.getAudioTracks(), ['English - en', 'French - fr']);
+    expect(video.getAudioTracks(), ['English', 'French']);
     expect(video.selectedAudioTrack(), 0);
     final tv =
         TvPlayerSettingsCubit(const TvPlayerSettingsState(), video, settings);
@@ -1483,6 +1484,100 @@ void main() {
           mpd);
     });
 
+    test(
+        'discovers a published three-language manifest without interrupting '
+        'progressive playback and rolls back a failed exact choice', () async {
+      await settings.setUseDash(false);
+      const advertisedManifest = '<MPD type="static"><Period>'
+          '<AdaptationSet id="2" contentType="audio" lang="en">'
+          '<Label>English dubbed</Label><Role value="dub"/></AdaptationSet>'
+          '<AdaptationSet id="3" contentType="audio" lang="fr">'
+          '<Label>French original Stable Volume</Label>'
+          '<Role value="original"/></AdaptationSet>'
+          '<AdaptationSet id="4" contentType="audio" lang="fr">'
+          '<Label>French original</Label><Role value="original"/>'
+          '<Role value="main"/></AdaptationSet></Period></MPD>';
+      final video = await open(
+          formats: tracks(), advertiseHls: false, manifest: advertisedManifest);
+      final progressive = sources.single;
+      expect(progressive, endsWith('-360.mp4'));
+      expect(requests, isEmpty);
+      expect(video.getAudioTracks(), isEmpty);
+
+      // The advertised MPD can be read even when the adaptive media fails.
+      failedSources.add('$dash?local=true');
+      expect(await video.checkOtherAudioTracks(), isTrue);
+      expect(requests, [Uri.parse('$dash?local=true')]);
+      expect(sources, [progressive]);
+      expect(video.getAudioTracks(), [
+        'English dubbed',
+        'French original Stable Volume',
+        'French original',
+      ]);
+      expect(video.selectedAudioTrack(), -1);
+      expect(player.savedWatchAudioTrackId, isNull);
+
+      expect(await video.chooseWatchAudioTrack(1), isFalse);
+      await _flush();
+      expect(sources, [progressive, '$dash?local=true', progressive]);
+      expect(video.getAudioTracks(), hasLength(3));
+      expect(video.selectedAudioTrack(), -1);
+      expect(player.savedWatchAudioTrackId, isNull);
+      expect(player.state.mediaEvent.state, isNot(MediaState.error));
+
+      failedSources.remove('$dash?local=true');
+      expect(await video.chooseWatchAudioTrack(1), isTrue);
+      await _flush();
+      expect(sources.last, '$dash?local=true');
+      expect(video.selectedAudioTrack(), 1);
+      expect(nativeAudioSelections.last, 'French original Stable Volume');
+      expect(player.savedWatchAudioTrackId, 'fr.original.stable-volume');
+      expect(requests, [Uri.parse('$dash?local=true')]);
+    });
+    test('nested original and dubbed labels select the declared default',
+        () async {
+      final video = await open(
+          advertiseHls: false,
+          manifest: '<MPD type="static"><Period>'
+              '<AdaptationSet id="2" contentType="audio" lang="en">'
+              '<Label>English dubbed</Label><Role value="dub"/></AdaptationSet>'
+              '<AdaptationSet id="3" contentType="audio" lang="fr">'
+              '<Label>French original Stable Volume</Label><Role value="original"/></AdaptationSet>'
+              '<AdaptationSet id="4" contentType="audio" lang="fr">'
+              '<Label>French original</Label><Role value="original"/>'
+              '<Role value="main"/></AdaptationSet></Period></MPD>');
+      await _flush();
+      expect(video.getAudioTracks(), hasLength(3));
+      expect(video.getAudioTracks().toSet(), hasLength(3));
+      expect(video.selectedAudioTrack(), 2);
+      expect(player.savedWatchAudioTrackId, isNull);
+      expect(await video.chooseWatchAudioTrack(1), isTrue);
+      expect(video.selectedAudioTrack(), 1);
+      expect(await video.chooseWatchAudioTrack(null, original: true), isTrue);
+      expect(video.selectedAudioTrack(), 2);
+      expect(player.watchAudioPreferenceIsOriginal, isTrue);
+      expect(await video.chooseWatchAudioTrack(null), isTrue);
+      expect(player.savedWatchAudioTrackId, isNull);
+      final occurrence = video.state.video!;
+      final manifest = player.watchManifestFor(occurrence)!;
+      player.switchAudio(true);
+      await player.saveWatchAudioChoice(occurrence, 'fr.original.stable-volume',
+          label: 'French original Stable Volume');
+      player.rememberListenManifestAudio(occurrence, (
+        url: manifest.url,
+        dash: true,
+        inlineDashManifest: manifest.inlineDashManifest,
+        generated: false,
+        language: 'fr',
+        label: 'French original Stable Volume',
+        trackId: 'fr.original.stable-volume'
+      ));
+      player.switchAudio(false);
+      await video.playVideo(false, startAt: player.state.startAt);
+      await _flush();
+      expect(video.selectedAudioTrack(), 1);
+    });
+
     test('explicit Watch and TV audio choices carry into Listen', () async {
       final video = await open(
         manifest: '<MPD type="static"><Period>'
@@ -1505,9 +1600,9 @@ void main() {
       await video.selectAudioTrack(1);
       expect(player.savedWatchAudioTrackId, 'fr.1');
       // The provider does not identify the separate French commentary track.
-      await tv.changeChangeAudioTrack('Commentary');
+      await tv.changeChangeAudioTrack(2);
       expect(player.savedWatchAudioTrackId, 'fr.1');
-      await tv.changeChangeAudioTrack('it');
+      await tv.changeChangeAudioTrack(3);
       player.switchAudio(true);
       expect(player.watchAudioPreferenceFor(video.state.video!)?.trackId, 'it');
     });
@@ -1518,7 +1613,7 @@ void main() {
       final video = await open(
           advertiseHls: false,
           manifest: '<MPD type="static"><Period>'
-              '<AdaptationSet contentType="audio" lang="en" label="English"/>'
+              '<AdaptationSet contentType="audio" lang="en" label="English"><Role value="main"/></AdaptationSet>'
               '<AdaptationSet contentType="audio" lang="es" label="Spanish"/>'
               '</Period></MPD>');
       expect(video.selectedAudioTrack(), 0);

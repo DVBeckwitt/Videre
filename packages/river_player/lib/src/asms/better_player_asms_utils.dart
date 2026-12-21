@@ -35,6 +35,11 @@ class BetterPlayerAsmsUtils {
             loadSubtitles: loadSubtitles);
   }
 
+  /// Parse a known DASH document even when its admitted URL is opaque.
+  static Future<BetterPlayerAsmsDataHolder> parseDash(
+          String data, String manifestUrl) =>
+      BetterPlayerDashUtils.parse(data, manifestUrl);
+
   ///Request data from given uri along with headers. May return null if resource
   ///is not available or on error.
   static Future<String?> getDataFromUrl(

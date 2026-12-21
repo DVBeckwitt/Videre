@@ -36,6 +36,7 @@ import 'package:clipious/player/models/music_playback_trace.dart';
 import 'package:clipious/player/models/music_startup_budget.dart';
 import 'package:clipious/player/models/playback_instance_fallback.dart';
 import 'package:clipious/network/activity_instance_route.dart';
+import 'package:clipious/network/playback_network_handoff.dart';
 import 'package:clipious/settings/models/instance_activity_preferences.dart'
     show InstanceActivityPreferences;
 import 'package:clipious/player/models/playback_recovery.dart';
@@ -177,6 +178,62 @@ class VideoLoadObserver {
       this.useRecentMusic = false,
       this.onFreshRequest,
       this.admissionChanges});
+}
+
+/// Shares the active occurrence's default-network evidence with its metadata
+/// reads. Background preparation never inherits a foreground retry allowance.
+class PlaybackNetworkMetadataScope {
+  static PlaybackNetworkMetadataScope? get current {
+    if (MusicStartupBudget.speculative) return null;
+    final scope = Zone.current[PlaybackNetworkMetadataScope]
+        as PlaybackNetworkMetadataScope?;
+    return scope?._retired == true ? null : scope;
+  }
+
+  final PlaybackNetworkHandoff handoff;
+  final Object occurrence;
+  final bool Function() isCurrent;
+  final Set<Object> _checkedErrors = HashSet.identity();
+  bool _retired = false;
+
+  void retire() => _retired = true;
+
+  PlaybackNetworkMetadataScope(this.handoff, this.occurrence, this.isCurrent);
+
+  T run<T>(T Function() operation) => runZoned(operation, zoneValues: {
+        PlaybackNetworkMetadataScope: this,
+      });
+
+  Future<bool> waitForRecentTransition() =>
+      handoff.waitForRecentTransition(occurrence, isCurrent);
+
+  Future<bool> shouldRefresh(Object error) async {
+    if (error is! TimeoutException &&
+        error is! SocketException &&
+        error is! HttpException &&
+        error is! http.ClientException) {
+      return false;
+    }
+    if (!_checkedErrors.add(error)) return false;
+    final result = await handoff.recover(
+        occurrence: occurrence, transportFailure: true, isCurrent: isCurrent);
+    switch (result) {
+      case PlaybackNetworkRecovery.retry:
+        return true;
+      case PlaybackNetworkRecovery.offline:
+        throw const PlaybackNetworkOffline();
+      case PlaybackNetworkRecovery.stale:
+        throw _MetadataCancelled();
+      case PlaybackNetworkRecovery.inProgress:
+        throw const PlaybackNetworkRecoveryInProgress();
+      case PlaybackNetworkRecovery.unchanged:
+        return false;
+    }
+  }
+}
+
+class _RefreshMetadataAfterNetworkHandoff implements Exception {
+  const _RefreshMetadataAfterNetworkHandoff();
 }
 
 enum _MetadataRetry { sameRoute, preferAlternate, none }
@@ -548,6 +605,7 @@ class Service {
     _MetadataRetry,
     ActivityInstanceRoute?,
     bool,
+    Object?,
     Object?
   ),
       _InteractiveVideoRequest>{};
@@ -2272,7 +2330,10 @@ class Service {
             failure is _AdvanceSelectedMetadata ? failure.cause : failure;
         final advance = failure is _AdvanceSelectedMetadata ||
             failure is _MetadataSoftTimeout;
-        if (error is HttpRequestCancelled || error is _MetadataCancelled) {
+        if (error is HttpRequestCancelled ||
+            error is _MetadataCancelled ||
+            error is PlaybackNetworkOffline ||
+            error is PlaybackNetworkRecoveryInProgress) {
           rethrow;
         }
         if (connectionCurrent() && active() && check != null) {
@@ -2588,28 +2649,42 @@ class Service {
       void Function(Map<String, dynamic>?)? onWatchDetails,
       _SelectedMetadataFailover? metadataFailover,
       _MetadataRetry metadataRetry = _MetadataRetry.sameRoute}) async {
-    final _VideoMetadata metadata;
+    late _VideoMetadata metadata;
     final cooldownScope = _recordingCooldownScope(server);
     final revision = _sessionRevision;
     if (preparingMusic == null && !usePreparedMusic) {
       _removeMusicDetail(videoId);
     }
+    Future<_VideoMetadata> load({bool afterHandoff = false}) =>
+        _loadVideoMetadata(videoId, server,
+            music: music,
+            usePreparedMusic: !afterHandoff && usePreparedMusic,
+            browseLookup: afterHandoff ? null : preparingMusic?.browse,
+            backendRequest: backendRequest,
+            onBackendRequest: onBackendRequest,
+            loadObserver: loadObserver,
+            beforeRequest: beforeRequest,
+            playbackOnly: playbackOnly,
+            projection: projection ??
+                (preparingMusic?.browse?.recommendation == false
+                    ? _PlaybackMetadataProjection.music
+                    : null),
+            metadataFailover: afterHandoff ? null : metadataFailover,
+            metadataRetry: afterHandoff ? _MetadataRetry.none : metadataRetry);
     try {
-      metadata = await _loadVideoMetadata(videoId, server,
-          music: music,
-          usePreparedMusic: usePreparedMusic,
-          browseLookup: preparingMusic?.browse,
-          backendRequest: backendRequest,
-          onBackendRequest: onBackendRequest,
-          loadObserver: loadObserver,
-          beforeRequest: beforeRequest,
-          playbackOnly: playbackOnly,
-          projection: projection ??
-              (preparingMusic?.browse?.recommendation == false
-                  ? _PlaybackMetadataProjection.music
-                  : null),
-          metadataFailover: metadataFailover,
-          metadataRetry: metadataRetry);
+      try {
+        metadata = await load();
+      } catch (error) {
+        final scope = PlaybackNetworkMetadataScope.current;
+        final refresh = error is _RefreshMetadataAfterNetworkHandoff ||
+            (scope != null && await scope.shouldRefresh(error));
+        if (!refresh) rethrow;
+        if (scope?.isCurrent() != true || loadObserver?.isCurrent() == false) {
+          throw _MetadataCancelled();
+        }
+        loadObserver?.onRetry();
+        metadata = await load(afterHandoff: true);
+      }
     } on _RetiredBrowseResponse {
       rethrow;
     } on _MetadataCancelled {
@@ -3036,7 +3111,8 @@ class Service {
       retry,
       route.activityRoute,
       metadataFailover != null,
-      handoff?.ready ?? MusicStartupBudget.requestScope
+      handoff?.ready ?? MusicStartupBudget.requestScope,
+      PlaybackNetworkMetadataScope.current,
     );
     final saved = _interactiveVideoRequests[key];
     final existing = saved?.hasAbandoned == true ? null : saved;
@@ -3334,6 +3410,28 @@ class Service {
           } on Object {
             return;
           }
+          final scope = PlaybackNetworkMetadataScope.current;
+          var hasHandoff = false;
+          try {
+            hasHandoff = scope != null && await scope.waitForRecentTransition();
+            await checkCurrent();
+          } on Object {
+            return;
+          }
+          if (softTimer == null ||
+              checkingFreshReply ||
+              blocksHandoff ||
+              verifyingErrorReply ||
+              pending.hasAbandoned ||
+              metadataFailover?.canAdvance() != true) {
+            return;
+          }
+          if (hasHandoff) {
+            if (remaining() > bodyGrace) {
+              armSoftTimeout(bodyGrace, usedBodyGrace: true);
+            }
+            return;
+          }
           if (receivingSuccessBody && !usedBodyGrace) {
             if (remaining() > bodyGrace) {
               armSoftTimeout(bodyGrace, usedBodyGrace: true);
@@ -3440,12 +3538,18 @@ class Service {
         return decode(complete, fullResponse: true);
       } catch (error) {
         if (softTimeout case final timeout?) throw timeout;
-        if (requestedFullResponse) rethrow;
         if (browseWon ||
             pending.hasAbandoned ||
             error is HttpRequestCancelled) {
           rethrow;
         }
+        final scope = PlaybackNetworkMetadataScope.current;
+        if (scope != null &&
+            retry != _MetadataRetry.none &&
+            await scope.shouldRefresh(error)) {
+          throw const _RefreshMetadataAfterNetworkHandoff();
+        }
+        if (requestedFullResponse) rethrow;
         if (error is NerdVpnAccessRequired ||
             error is GatewayAuthenticationRequired ||
             error is GatewayTransportUnavailable ||
@@ -4245,6 +4349,14 @@ class Service {
           {required bool Function() isCurrent}) =>
       _refreshPlaybackVideo(video, isCurrent: isCurrent, automaticRetry: true);
 
+  /// Refresh the exact admitted transport after the phone changed network.
+  /// This neither consumes a backend/source attempt nor records a failure
+  /// against the instance. The caller owns the bounded handoff allowance.
+  Future<Video> refreshNetworkHandoffPlayback(Video video,
+          {required bool Function() isCurrent}) =>
+      _refreshPlaybackVideo(video,
+          isCurrent: isCurrent, automaticRetry: false, networkHandoff: true);
+
   /// Load choices on the same route after the user opens the quality picker.
   Future<Video> loadCachedMusicQualityDetails(Video video,
       {required bool Function() isCurrent}) async {
@@ -4263,7 +4375,8 @@ class Service {
 
   Future<Video> _refreshPlaybackVideo(Video video,
       {required bool Function() isCurrent,
-      required bool automaticRetry}) async {
+      required bool automaticRetry,
+      bool networkHandoff = false}) async {
     final connection = video.playbackConnection ?? video.backendPlayback;
     if (connection == null) {
       throw StateError('The original playback connection is unavailable.');
@@ -4284,7 +4397,7 @@ class Service {
     }
 
     await check();
-    if (automaticRetry) _discardRecentMusicDetail(video);
+    if (automaticRetry || networkHandoff) _discardRecentMusicDetail(video);
     if (automaticRetry &&
         connection.activityRoute?.reserveSameInstanceRetry() == false) {
       throw const BackendPlaybackFailure();
@@ -4300,7 +4413,11 @@ class Service {
           metadataRetry: _MetadataRetry.none);
     } catch (error) {
       await check();
-      if (automaticRetry) connection.recordFailure(error);
+      if (automaticRetry &&
+          error is! PlaybackNetworkOffline &&
+          error is! PlaybackNetworkRecoveryInProgress) {
+        connection.recordFailure(error);
+      }
       rethrow;
     }
     await check();

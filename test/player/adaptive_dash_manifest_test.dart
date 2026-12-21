@@ -68,6 +68,15 @@ void main() {
     expect(parsed.audios, hasLength(1));
   });
 
+  test('repeated audio itags with distinct URLs require published DASH', () {
+    final alternate = _format(
+        itag: audio.itag,
+        type: audio.type,
+        url: 'https://rr1.googlevideo.com/alternate-audio');
+    expect(manifest([video, audio, alternate]), isNull);
+    expect(manifest([video, audio, audio]), isNotNull);
+  });
+
   test('skips incompatible or unsafe tracks and needs both media types', () {
     final badRange = _format(
         itag: '399',

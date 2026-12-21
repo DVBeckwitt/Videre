@@ -41,6 +41,7 @@ class VideoPlayerValue {
     this.pitch = 1.0,
     this.errorDescription,
     this.backendRetryable = false,
+    this.networkTransportFailure = false,
     this.instanceRetryable = false,
     this.instanceRetryDisallowed = false,
     this.mediaOriginBlocked = false,
@@ -100,6 +101,9 @@ class VideoPlayerValue {
   /// Whether the native error is a transient backend transport or gateway
   /// failure. Unknown errors and unsupported platforms default to false.
   final bool backendRetryable;
+
+  /// Native network transport failure without an HTTP/auth refusal.
+  final bool networkTransportFailure;
 
   /// Whether an eligible alternate instance may provide a working stream.
   final bool instanceRetryable;
@@ -161,6 +165,7 @@ class VideoPlayerValue {
     double? volume,
     String? errorDescription,
     bool? backendRetryable,
+    bool? networkTransportFailure,
     bool? instanceRetryable,
     bool? instanceRetryDisallowed,
     bool? mediaOriginBlocked,
@@ -185,6 +190,8 @@ class VideoPlayerValue {
       pitch: pitch ?? this.pitch,
       errorDescription: errorDescription ?? this.errorDescription,
       backendRetryable: backendRetryable ?? this.backendRetryable,
+      networkTransportFailure:
+          networkTransportFailure ?? this.networkTransportFailure,
       instanceRetryable: instanceRetryable ?? this.instanceRetryable,
       instanceRetryDisallowed:
           instanceRetryDisallowed ?? this.instanceRetryDisallowed,
@@ -403,6 +410,8 @@ class VideoPlayerController extends ValueNotifier<VideoPlayerValue> {
           errorDescription: e.message,
           backendRetryable:
               details is Map && details['backendRetryable'] == true,
+          networkTransportFailure:
+              details is Map && details['networkTransportFailure'] == true,
           instanceRetryable:
               details is Map && details['instanceRetryable'] == true,
           instanceRetryDisallowed:
@@ -418,6 +427,7 @@ class VideoPlayerController extends ValueNotifier<VideoPlayerValue> {
         value = value.copyWith(
           errorDescription: object.toString(),
           backendRetryable: false,
+          networkTransportFailure: false,
           instanceRetryable: false,
           instanceRetryDisallowed: false,
           mediaOriginBlocked: false,
@@ -1057,8 +1067,13 @@ class VideoPlayerController extends ValueNotifier<VideoPlayerValue> {
     value = value.copyWith();
   }
 
-  void setAudioTrack(String? name, int? index) {
-    _videoPlayerPlatform.setAudioTrack(_textureId, name, index);
+  Future<Map<Object?, Object?>?> getSelectedAudioTrack() =>
+      _videoPlayerPlatform.getSelectedAudioTrack(_textureId);
+
+  Future<bool> setAudioTrack(String? name, int? index,
+      {String? adaptationSetId, String? language, bool isDash = false}) {
+    return _videoPlayerPlatform.confirmAudioTrack(_textureId, name, index,
+        adaptationSetId: adaptationSetId, language: language, isDash: isDash);
   }
 
   void setMixWithOthers(bool mixWithOthers) {

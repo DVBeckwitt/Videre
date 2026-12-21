@@ -12,6 +12,7 @@ const maximumPlaybackSeconds =
 
 bool progressDisplayChanged(Progress? previous, Progress current) =>
     previous == null ||
+    previous.hasStarted != current.hasStarted ||
     (previous.progress - current.progress).abs() >= 0.01 ||
     (previous.progress >= watchedProgressThreshold) !=
         (current.progress >= watchedProgressThreshold) ||
@@ -35,6 +36,8 @@ class Progress {
       required this.videoId,
       this.positionSeconds,
       this.durationSeconds});
+
+  bool get hasStarted => progress > 0 || (positionSeconds ?? 0) > 0;
 
   /// Old records only contain a fraction; completed fractions have no useful
   /// seek position. Precise records retain time even after the watched badge

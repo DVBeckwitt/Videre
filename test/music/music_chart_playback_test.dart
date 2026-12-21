@@ -1,8 +1,13 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
 import 'package:clipious/globals.dart' as globals;
 import 'package:clipious/music/models/ranked_music_chart.dart';
+import 'package:clipious/music/models/music_track.dart';
+import 'package:clipious/music/services/music_catalog_service.dart';
+import 'package:clipious/music/services/music_recommendation_playability.dart';
+import 'package:clipious/music/services/music_recording_matcher.dart';
 import 'package:clipious/music/services/invidious_music_catalog_service.dart';
 import 'package:clipious/music/services/music_chart_playback.dart';
 import 'package:clipious/network/direct_http_client.dart';
@@ -39,8 +44,307 @@ enum _ChartCase {
   cover
 }
 
+class _ControlledChartCatalog extends MusicCatalogService {
+  final searches = <String>[];
+  final started = Completer<void>();
+  final release = Completer<void>();
+  var active = 0;
+  var maximumActive = 0;
+
+  @override
+  Future<List<MusicTrack>> searchRankedChartCandidates(
+      String query, bool Function() isCurrent,
+      {required bool Function(MusicTrack) isPlausible,
+      required Comparator<MusicTrack> compare}) async {
+    searches.add(query);
+    active++;
+    if (active > maximumActive) maximumActive = active;
+    try {
+      if (searches.length == 1) {
+        started.complete();
+        await release.future;
+      }
+      if (!isCurrent()) return [];
+      final title = query.split(' by ')[0];
+      return [
+        MusicTrack(
+            videoId: title == 'Selected' ? 'song0000001' : 'song0000002',
+            title: title,
+            artists: ['by Artist'],
+            isArtTrack: true,
+            isListed: true),
+      ].where(isPlausible).toList();
+    } finally {
+      active--;
+    }
+  }
+}
+
+class _ProbeBudgetCatalog extends MusicCatalogService {
+  int queries = 0;
+
+  @override
+  Future<List<MusicTrack>> searchRankedChartCandidates(
+      String query, bool Function() isCurrent,
+      {required bool Function(MusicTrack) isPlausible,
+      required Comparator<MusicTrack> compare}) async {
+    queries++;
+    return [
+      for (var index = 0; index < 6; index++)
+        MusicTrack(
+          videoId:
+              'probe${queries.toString().padLeft(3, '0')}${index.toString().padLeft(3, '0')}',
+          title: _title,
+          artists: const [_artist],
+          isArtTrack: true,
+          isListed: true,
+        ),
+    ].where(isPlausible).toList();
+  }
+}
+
+class _StudioRemasterCatalog extends MusicCatalogService {
+  final List<MusicTrack> tracks;
+  int queries = 0;
+
+  _StudioRemasterCatalog(this.tracks);
+
+  @override
+  Future<List<MusicTrack>> searchRankedChartCandidates(
+      String query, bool Function() isCurrent,
+      {required bool Function(MusicTrack) isPlausible,
+      required Comparator<MusicTrack> compare}) async {
+    queries++;
+    return tracks.where(isPlausible).toList()..sort(compare);
+  }
+}
+
+MusicTrack _remaster(
+        {String title = 'Last Christmas (Remastered)',
+        String artist = 'Wham!',
+        String? album = 'Last Christmas',
+        int? duration = 266}) =>
+    MusicTrack(
+        videoId: 'T0T9GyM28tg',
+        title: title,
+        artists: [artist],
+        albumTitle: album,
+        durationSeconds: duration,
+        uploaderName: 'Wham! - Topic',
+        isArtTrack: true,
+        isListed: true);
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  test(
+      'selected chart preparation preempts stale warm work and stays single-flight',
+      () async {
+    final database = await SembastSqfDb.createInMemory();
+    globals.db = database;
+    addTearDown(database.close);
+    await NetworkProxy.instance.initialize(saved: '{}', configureNative: false);
+    MusicRecommendationPlayability.installForTesting(database,
+        preflight: (_, __, ___) async => true);
+    final catalog = _ControlledChartCatalog();
+    final preparation =
+        MusicChartPreparation.forProfile(database, database.profileId, catalog);
+    const warm = MusicChartEntry(title: 'Warm', artist: 'by Artist', rank: 1);
+    const queued =
+        MusicChartEntry(title: 'Queued', artist: 'by Artist', rank: 2);
+    const selected =
+        MusicChartEntry(title: 'Selected', artist: 'by Artist', rank: 3);
+    var warmCurrent = true;
+    final warming = preparation.warm(warm, isCurrent: () => warmCurrent);
+    expect(warming, isNotNull);
+    await catalog.started.future;
+    final queueing = preparation.warm(queued, isCurrent: () => true);
+    expect(queueing, isNotNull);
+    final choosing = preparation.prepare(selected, isCurrent: () => true);
+    warmCurrent = false;
+    catalog.release.complete();
+    final ready = await choosing;
+    expect(ready?.preferred?.videoId, 'song0000001');
+    expect(await warming!, isNull);
+    expect(preparation.resultFor(warm), isNull);
+    final queuedResult = await queueing!;
+    expect(queuedResult?.preferred, isNotNull);
+    expect(await preparation.warm(queued, isCurrent: () => true)!,
+        same(queuedResult));
+    expect(catalog.searches,
+        ['Warm by Artist', 'Selected by Artist', 'Queued by Artist']);
+    expect(catalog.maximumActive, 1);
+  });
+
+  test('chart preparation shares two new opening probes across all passes',
+      () async {
+    final database = await SembastSqfDb.createInMemory();
+    globals.db = database;
+    addTearDown(database.close);
+    await NetworkProxy.instance.initialize(saved: '{}', configureNative: false);
+    final probes = <String>[];
+    MusicRecommendationPlayability.installForTesting(database,
+        preflight: (video, _, __) async {
+      probes.add(video.videoId);
+      return false;
+    });
+    final catalog = _ProbeBudgetCatalog();
+    final preparation =
+        MusicChartPreparation.forProfile(database, database.profileId, catalog);
+    const entry = MusicChartEntry(title: _title, artist: _artist, rank: 1);
+    final result = await preparation.prepare(entry, isCurrent: () => true);
+    expect(result?.preferred, isNull);
+    expect(probes, hasLength(2));
+    expect(catalog.queries, greaterThan(1));
+    expect(await preparation.playbackCandidates(entry, isCurrent: () => true),
+        isEmpty);
+    expect(probes, hasLength(2));
+    // An explicit Versions request can check two additional uploads, sharing
+    // its allowance across all alternate queries.
+    await preparation.versions(entry, isCurrent: () => true);
+    expect(probes, hasLength(4));
+  });
+
+  test(
+      'an unspecified chart edition admits only a corroborated studio remaster',
+      () {
+    bool matches(MusicTrack track,
+            {String title = 'Last Christmas', String? album, int? duration}) =>
+        matchesUnspecifiedChartStudioRemaster(track,
+            title: title,
+            artist: 'Wham!',
+            album: album,
+            durationSeconds: duration);
+    expect(matches(_remaster()), isTrue);
+    expect(
+        matches(_remaster(album: 'Last Christmas (Remastered)'),
+            album: 'Last Christmas', duration: 266),
+        isTrue);
+    expect(matches(_remaster(artist: 'Someone else')), isFalse);
+    expect(matches(_remaster(title: 'Last Christmas (Remix)')), isFalse);
+    expect(matches(_remaster(title: 'Last Christmas (Live) (Remastered)')),
+        isFalse);
+    expect(
+        matches(_remaster(title: 'Last Christmas (Re-recorded) (Remastered)')),
+        isFalse);
+    expect(matches(_remaster(title: 'Last Christmas (Cover) (Remastered)')),
+        isFalse);
+    expect(matches(_remaster(album: 'Live album')), isFalse);
+    expect(
+        matches(_remaster(album: 'Unrelated album'), album: 'Last Christmas'),
+        isFalse);
+    expect(matches(_remaster(duration: 300), duration: 266), isFalse);
+    expect(matches(_remaster(), title: 'Last Christmas (2019 Remastered)'),
+        isFalse);
+    expect(matches(_remaster(), album: 'Last Christmas (2019 Remastered)'),
+        isFalse);
+  });
+
+  test(
+      'Amazon missing album and duration prepares the studio remaster only after exact editions',
+      () async {
+    final database = await SembastSqfDb.createInMemory();
+    globals.db = database;
+    addTearDown(database.close);
+    await NetworkProxy.instance.initialize(saved: '{}', configureNative: false);
+    MusicRecommendationPlayability.installForTesting(database,
+        preflight: (_, __, ___) async => true);
+    const entry =
+        MusicChartEntry(title: 'Last Christmas', artist: 'Wham!', rank: 1);
+    final remaster = _remaster();
+    final live = MusicTrack(
+        videoId: 'livetrack01',
+        title: 'Last Christmas (Live)',
+        artists: const ['Wham!'],
+        albumTitle: 'Live album',
+        durationSeconds: 266,
+        isArtTrack: true,
+        isListed: true);
+    final prepared = MusicChartPreparation.forProfile(
+        database, database.profileId, _StudioRemasterCatalog([live, remaster]));
+    final result = await prepared.prepare(entry, isCurrent: () => true);
+    expect(result?.preferred?.videoId, remaster.videoId);
+    expect(result?.alternatives.map((video) => video.videoId),
+        contains(live.videoId));
+    expect(
+        (await prepared.playbackCandidates(entry, isCurrent: () => true))
+            .map((video) => video.videoId),
+        [remaster.videoId]);
+
+    final exact = MusicTrack(
+        videoId: 'exacttrack1',
+        title: entry.title,
+        artists: const ['Wham!'],
+        isArtTrack: true,
+        isListed: true);
+    final withExact = MusicChartPreparation.forProfile(database,
+        database.profileId, _StudioRemasterCatalog([remaster, exact]));
+    final exactResult = await withExact.prepare(entry, isCurrent: () => true);
+    expect(exactResult?.preferred?.videoId, exact.videoId);
+  });
+
+  test('chart playback recovery belongs to each issued queue occurrence',
+      () async {
+    final database = await SembastSqfDb.createInMemory();
+    globals.db = database;
+    final service = globals.service;
+    addTearDown(() async {
+      globals.service = service;
+      await database.close();
+    });
+    await NetworkProxy.instance.initialize(saved: '{}', configureNative: false);
+    MusicRecommendationPlayability.installForTesting(database,
+        preflight: (_, __, ___) async => true);
+    const entry = MusicChartEntry(title: _title, artist: _artist, rank: 1);
+    MusicTrack track(String id) => MusicTrack(
+        videoId: id,
+        title: _title,
+        artists: const [_artist],
+        isArtTrack: true,
+        isListed: true);
+    final first = track('chartcopy01');
+    final second = track('chartcopy02');
+    final catalog = _StudioRemasterCatalog([first, second]);
+    final preparation =
+        MusicChartPreparation.forProfile(database, database.profileId, catalog);
+    await preparation.prepare(entry, isCurrent: () => true);
+    final firstSelection = (await preparation.playbackCandidates(entry,
+            isCurrent: () => true, preferred: first.toVideo()))
+        .first;
+    final secondSelection = (await preparation.playbackCandidates(entry,
+            isCurrent: () => true, preferred: second.toVideo()))
+        .first;
+
+    expect(firstSelection.videoId, first.videoId);
+    expect(secondSelection.videoId, second.videoId);
+    expect(firstSelection.queueEntryId, isNotNull);
+    expect(secondSelection.queueEntryId, isNot(firstSelection.queueEntryId));
+    expect(preparation.recoveryEquivalents(first.toVideo()), isNull);
+    expect(
+        preparation.recoveryEquivalents(
+            first.toVideo().copyWith(queueEntryId: 'music-chart:arbitrary')),
+        isNull);
+    expect(
+        preparation.recoveryEquivalents(first
+            .toVideo()
+            .copyWith(queueEntryId: secondSelection.queueEntryId)),
+        isNull);
+    expect(
+        preparation
+            .recoveryEquivalents(firstSelection)
+            ?.map((video) => video.videoId),
+        [second.videoId]);
+    expect(
+        preparation
+            .recoveryEquivalents(secondSelection)
+            ?.map((video) => video.videoId),
+        [first.videoId]);
+    expect(catalog.queries, 1);
+
+    globals.service = Service();
+    expect(preparation.recoveryEquivalents(firstSelection), isNull);
+    expect(preparation.recoveryEquivalents(secondSelection), isNull);
+  });
 
   for (final (scenario, description) in [
     (
@@ -49,7 +353,7 @@ void main() {
     ),
     (
       _ChartCase.missingFormat,
-      'chart plays the same artist live edition after missing formats'
+      'chart labels a live edition without replacing the requested recording'
     ),
     (
       _ChartCase.oversized,
@@ -59,7 +363,7 @@ void main() {
     (_ChartCase.rateLimited, 'chart stops after a media cooldown'),
     (
       _ChartCase.cover,
-      'chart plays only a cover naming the requested artist after missing formats'
+      'chart labels a credited cover without replacing the requested recording'
     ),
   ]) {
     test(description, () async {
@@ -171,20 +475,36 @@ void main() {
         await response.close();
       });
 
-      final chosen = await HttpOverrides.runZoned(() async {
+      final result = await HttpOverrides.runZoned(() async {
         final api = globals.service = Service(wait: (_) async {});
-        return resolveRankedMusicChartEntry(
-            const MusicChartEntry(
-                title: _title,
-                artist: _artist,
-                album: _album,
-                durationSeconds: 212,
-                rank: 1),
-            database: database,
-            profileId: database.profileId,
-            catalog: InvidiousMusicCatalogService(api: api),
-            isCurrent: () => true);
+        final preparation = MusicChartPreparation.forProfile(database,
+            database.profileId, InvidiousMusicCatalogService(api: api));
+        const entry = MusicChartEntry(
+            title: _title,
+            artist: _artist,
+            album: _album,
+            durationSeconds: 212,
+            rank: 1);
+        const duplicateRank = MusicChartEntry(
+            title: _title,
+            artist: _artist,
+            album: _album,
+            durationSeconds: 212,
+            rank: 17);
+        preparation.warm(entry, isCurrent: () => true);
+        expect(preparation.isPending(duplicateRank), isTrue);
+        final prepared =
+            await preparation.prepare(duplicateRank, isCurrent: () => true);
+        final beforeTap = requests.length;
+        expect(preparation.resultFor(entry), same(prepared));
+        final playback =
+            await preparation.playbackCandidates(entry, isCurrent: () => true);
+        expect(requests.length, beforeTap);
+        expect(database.getMusicListeningEvents(), isEmpty);
+        expect(playback.firstOrNull?.videoId, prepared?.preferred?.videoId);
+        return prepared;
       }, createHttpClient: (_) => createDirectHttpClient());
+      final chosen = result?.preferred;
       final searches = requests.where((path) => path == '/api/v1/search');
       final details =
           requests.where((path) => path.startsWith('/api/v1/videos/')).toSet();
@@ -197,8 +517,10 @@ void main() {
           expect(byteRanges,
               {_badMedia: 'bytes=0-65535', _playable: 'bytes=0-65535'});
         case _ChartCase.missingFormat:
-          expect(chosen?.videoId, _live);
-          expect(chosen?.musicMetadata?.title, '$_title (Live)');
+          expect(chosen, isNull);
+          expect(result?.alternatives.single.videoId, _live);
+          expect(result?.alternatives.single.musicMetadata?.title,
+              '$_title (Live)');
           expect(byteRanges.keys, [_live]);
         case _ChartCase.oversized:
           expect(chosen?.videoId, _playable);
@@ -208,12 +530,15 @@ void main() {
         case _ChartCase.unauthorized:
         case _ChartCase.rateLimited:
           expect(chosen, isNull);
+          expect(result?.routeUnavailable, isTrue);
           expect(searches, hasLength(1));
           expect(details, isNot(contains('/api/v1/videos/$_live')));
           expect(byteRanges.keys, [_badMedia]);
         case _ChartCase.cover:
-          expect(chosen?.videoId, _playable);
-          expect(chosen?.musicMetadata?.title, '$_artist - $_title (Cover)');
+          expect(chosen, isNull);
+          expect(result?.alternatives.single.videoId, _playable);
+          expect(result?.alternatives.single.musicMetadata?.title,
+              '$_artist - $_title (Cover)');
           expect(byteRanges.keys, [_playable]);
       }
     });

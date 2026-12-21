@@ -17,6 +17,7 @@ class _DelayedPlayPlatform extends VideoPlayerPlatform {
   bool holdInitialization = false;
   final pendingSources = <int, DataSource>{};
   final audioSelections = <(int?, String?, int?)>[];
+  bool audioSelectionSucceeds = true;
 
   void reset() {
     pendingPlays.clear();
@@ -29,6 +30,7 @@ class _DelayedPlayPlatform extends VideoPlayerPlatform {
     holdInitialization = false;
     pendingSources.clear();
     audioSelections.clear();
+    audioSelectionSucceeds = true;
   }
 
   @override
@@ -92,6 +94,13 @@ class _DelayedPlayPlatform extends VideoPlayerPlatform {
   }
 
   @override
+  Future<bool> confirmAudioTrack(int? textureId, String? name, int? index,
+      {String? adaptationSetId, String? language, bool isDash = false}) async {
+    await setAudioTrack(textureId, name, index);
+    return audioSelectionSucceeds;
+  }
+
+  @override
   Future<Duration> getPosition(int? textureId) async {
     if (!positionStarted.isCompleted) positionStarted.complete();
     final held = heldPosition;
@@ -145,7 +154,7 @@ void main() {
         'https://example.com/$name.mpd',
         videoFormat: BetterPlayerVideoFormat.dash,
         inlineDashManifest: '<MPD type="static"><Period>'
-            '<AdaptationSet mimeType="audio/mp4" lang="en"/>'
+            '<AdaptationSet mimeType="audio/mp4" lang="en" default="true"/>'
             '<AdaptationSet mimeType="audio/mp4" lang="es"/>'
             '</Period></MPD>',
       );
@@ -187,6 +196,47 @@ void main() {
       }
     });
   }
+
+  test('a rejected audio switch preserves the confirmed selection', () async {
+    final controller = adaptivePlayer();
+    try {
+      await controller.setupDataSource(dashSource('first'));
+      await flush();
+      expect(controller.betterPlayerAsmsAudioTrack?.language, 'en');
+      final target = controller.betterPlayerAsmsAudioTracks!.last;
+      platform.audioSelectionSucceeds = false;
+      expect(await controller.setAudioTrack(target), isFalse);
+      expect(controller.betterPlayerAsmsAudioTrack?.language, 'en');
+      platform.audioSelectionSucceeds = true;
+      expect(await controller.setAudioTrack(target), isTrue);
+      expect(controller.betterPlayerAsmsAudioTrack, same(target));
+    } finally {
+      controller.dispose();
+      await flush();
+    }
+  });
+
+  test('ambiguous DASH audio leaves the native automatic choice alone',
+      () async {
+    final controller = adaptivePlayer();
+    try {
+      await controller.setupDataSource(BetterPlayerDataSource(
+        BetterPlayerDataSourceType.network,
+        'https://example.com/ambiguous.mpd',
+        videoFormat: BetterPlayerVideoFormat.dash,
+        inlineDashManifest: '<MPD><Period>'
+            '<AdaptationSet mimeType="audio/mp4" lang="en"/>'
+            '<AdaptationSet mimeType="audio/mp4" lang="fr"/>'
+            '</Period></MPD>',
+      ));
+      await flush();
+      expect(controller.betterPlayerAsmsAudioTracks, hasLength(2));
+      expect(platform.audioSelections, isEmpty);
+    } finally {
+      controller.dispose();
+      await flush();
+    }
+  });
 
   test('replacement audio waits for its own initialization', () async {
     final controller = adaptivePlayer();

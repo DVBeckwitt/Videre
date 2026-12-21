@@ -152,81 +152,104 @@ class _MusicLayoutEditorState extends State<MusicLayoutEditor> {
     return Scaffold(
       appBar: AppBar(title: Text(locals.musicHomeEdit)),
       body: SafeArea(
-        child: ListView(padding: const EdgeInsets.all(16), children: [
-          if (enabled) ...[
-            Text(locals.musicHomeSections, style: heading),
-            MusicButtonOrder<MusicHomeSection>(
-              keyPrefix: 'music-home-section',
-              items: layout.homeSections,
-              itemKey: (item) => item.playlistRef?.key ?? item.kind.name,
-              label: (item) => switch (item.kind) {
-                MusicHomeSectionKind.listenNow => locals.musicHomeListenNow,
-                MusicHomeSectionKind.discover => locals.musicHomeDiscover,
-                MusicHomeSectionKind.playlist => title(item.playlistRef!),
-              },
-              enabled: enabled,
-              onToggle: (item, _) => _save((layout) => layout.copyWith(
-                  homeSections: [...layout.homeSections]..remove(item))),
-              onChanged: (items) =>
-                  _save((layout) => layout.copyWith(homeSections: items)),
-            ),
-            Align(
-              alignment: AlignmentDirectional.centerStart,
-              child: MenuAnchor(
-                menuChildren: [
-                  for (final (section, label) in [
-                    (listenNow, locals.musicHomeListenNow),
-                    (discover, locals.musicHomeDiscover),
-                  ])
-                    if (!layout.homeSections.contains(section))
-                      MenuItemButton(
-                        onPressed: () => _save((layout) =>
-                            layout.homeSections.contains(section)
-                                ? layout
-                                : layout.copyWith(homeSections: [
-                                    ...layout.homeSections,
-                                    section
-                                  ])),
-                        child: Text(label),
+        child: !enabled
+            ? const SizedBox.shrink()
+            : MusicButtonOrder<MusicHomeSection>(
+                header: Text(locals.musicHomeSections, style: heading),
+                padding: const EdgeInsets.all(16),
+                scrollable: true,
+                keyPrefix: 'music-home-section',
+                items: layout.orderedHomeSections,
+                itemKey: (item) => item.playlistRef?.key ?? item.kind.name,
+                label: (item) => switch (item.kind) {
+                  MusicHomeSectionKind.listenNow => locals.musicHomeListenNow,
+                  MusicHomeSectionKind.discover => locals.musicHomeDiscover,
+                  MusicHomeSectionKind.playlist => title(item.playlistRef!),
+                  MusicHomeSectionKind.podcasts => locals.podcasts,
+                  MusicHomeSectionKind.charts => locals.musicTopCharts,
+                  MusicHomeSectionKind.pins => locals.musicHomePinnedPlaylists,
+                  MusicHomeSectionKind.shortcuts => locals.musicLayoutShortcuts,
+                  MusicHomeSectionKind.familiar => locals.musicHomeFamiliar,
+                  MusicHomeSectionKind.quickPicks => locals.musicQuickPicks,
+                  MusicHomeSectionKind.forYou => locals.musicHomeForYou,
+                  MusicHomeSectionKind.genres => locals.musicHomeGenres,
+                  MusicHomeSectionKind.releases =>
+                    locals.musicSavedArtistReleases,
+                },
+                enabled: enabled,
+                canToggle: layout.homeSections.contains,
+                onToggle: (item, _) => _save((layout) => layout.copyWith(
+                    homeContentOrder: <MusicHomeSection>{
+                      ...layout.homeContentOrder,
+                      ...layout.orderedHomeSections,
+                    }.toList(),
+                    homeSections: [...layout.homeSections]..remove(item))),
+                onChanged: (items) =>
+                    _save((layout) => layout.reorderHomeSections(items)),
+                footer: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Align(
+                      alignment: AlignmentDirectional.centerStart,
+                      child: MenuAnchor(
+                        menuChildren: [
+                          for (final (section, label) in [
+                            (listenNow, locals.musicHomeListenNow),
+                            (discover, locals.musicHomeDiscover),
+                          ])
+                            if (!layout.homeSections.contains(section))
+                              MenuItemButton(
+                                onPressed: () => _save((layout) =>
+                                    layout.homeSections.contains(section)
+                                        ? layout
+                                        : layout.copyWith(homeSections: [
+                                            ...layout.homeSections,
+                                            section
+                                          ])),
+                                child: Text(label),
+                              ),
+                          MenuItemButton(
+                            onPressed: () => _addPlaylist(asSection: true),
+                            child: Text(locals.musicHomePlaylistSection),
+                          ),
+                        ],
+                        builder: (context, controller, child) =>
+                            TextButton.icon(
+                          key: const ValueKey('music-home-add-section'),
+                          onPressed: controller.isOpen
+                              ? controller.close
+                              : controller.open,
+                          icon: const Icon(Icons.add),
+                          label: Text(locals.musicHomeAddSection),
+                        ),
                       ),
-                  MenuItemButton(
-                    onPressed: () => _addPlaylist(asSection: true),
-                    child: Text(locals.musicHomePlaylistSection),
-                  ),
-                ],
-                builder: (context, controller, child) => TextButton.icon(
-                  key: const ValueKey('music-home-add-section'),
-                  onPressed:
-                      controller.isOpen ? controller.close : controller.open,
-                  icon: const Icon(Icons.add),
-                  label: Text(locals.musicHomeAddSection),
+                    ),
+                    const Divider(),
+                    Text(locals.musicHomePinnedPlaylists, style: heading),
+                    MusicButtonOrder<PlaylistReference>(
+                      keyPrefix: 'music-home-pin',
+                      items: layout.homePins,
+                      itemKey: (item) => item.key,
+                      label: title,
+                      enabled: enabled,
+                      onToggle: (item, _) => _save((layout) => layout.copyWith(
+                          homePins: [...layout.homePins]..remove(item))),
+                      onChanged: (items) =>
+                          _save((layout) => layout.copyWith(homePins: items)),
+                    ),
+                    Align(
+                      alignment: AlignmentDirectional.centerStart,
+                      child: TextButton.icon(
+                        key: const ValueKey('music-home-add-shortcut'),
+                        onPressed: () => _addPlaylist(asSection: false),
+                        icon: const Icon(Icons.add),
+                        label: Text(locals.musicHomeAddShortcut),
+                      ),
+                    ),
+                  ],
                 ),
               ),
-            ),
-            const Divider(),
-            Text(locals.musicHomePinnedPlaylists, style: heading),
-            MusicButtonOrder<PlaylistReference>(
-              keyPrefix: 'music-home-pin',
-              items: layout.homePins,
-              itemKey: (item) => item.key,
-              label: title,
-              enabled: enabled,
-              onToggle: (item, _) => _save((layout) => layout.copyWith(
-                  homePins: [...layout.homePins]..remove(item))),
-              onChanged: (items) =>
-                  _save((layout) => layout.copyWith(homePins: items)),
-            ),
-            Align(
-              alignment: AlignmentDirectional.centerStart,
-              child: TextButton.icon(
-                key: const ValueKey('music-home-add-shortcut'),
-                onPressed: () => _addPlaylist(asSection: false),
-                icon: const Icon(Icons.add),
-                label: Text(locals.musicHomeAddShortcut),
-              ),
-            ),
-          ],
-        ]),
       ),
     );
   }

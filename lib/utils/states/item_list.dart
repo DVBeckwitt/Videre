@@ -140,6 +140,7 @@ class ItemListCubit<T> extends Cubit<ItemListState<T>> {
     if (!isClosed &&
         !_loading &&
         !_sourceReloadPending &&
+        _subscriptionList?.isNamedGroup != true &&
         state.itemList.getHasMore()) {
       final position = metrics ??
           (scrollController.hasClients ? scrollController.position : null);

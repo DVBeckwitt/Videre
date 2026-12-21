@@ -4,7 +4,7 @@ import 'dart:convert';
 import 'package:auto_route/auto_route.dart';
 import 'package:freezed_annotation/freezed_annotation.dart'
     show DeepCollectionEquality;
-import 'package:flutter/foundation.dart' show listEquals, mapEquals;
+import 'package:flutter/foundation.dart' show listEquals, mapEquals, setEquals;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show MissingPluginException;
 import 'package:flutter_bloc/flutter_bloc.dart';
@@ -997,7 +997,7 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
       _lastDiscovery = stored.refreshed;
       _nextQuery = stored.nextQuery;
       _pages = stored.pages;
-      _discovered.addAll(eligible);
+      _discovered.addAll(stored.videos);
       _videos = eligible;
       _reasons = {};
       return;
@@ -1152,6 +1152,7 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
         _videos.isNotEmpty &&
         (!_topicTab || _topicLoaded)) {
       var added = false;
+      var fillVacancies = false;
       if (_selectedTab == HomeTabsLayout.forYou &&
           (checkForYouFilters ||
               _forYouFilterRevision != communityFilters.revision ||
@@ -1159,6 +1160,9 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
         final ids = _admittedIds(
             _feedCandidates(_sources.localVideos(admit: _canRecommend)));
         added = !_forYouAdmittedIds.containsAll(ids);
+        final displayed = _videos.map((video) => video.videoId).toSet();
+        fillVacancies =
+            !ids.containsAll(displayed) && ids.difference(displayed).isNotEmpty;
         // Remove hidden IDs now. An added ID belongs to this snapshot only
         // after its rank is published, since leaving Home cancels that rank.
         _forYouAdmittedIds.retainAll(ids);
@@ -1174,8 +1178,8 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
               (videos: _videos, reasons: _reasons, available: _available);
         }
       });
-      if (_videos.isNotEmpty && !added) return;
-      if (added) _appendForYouCards = true;
+      if (_videos.isNotEmpty && !added && !fillVacancies) return;
+      if (added || fillVacancies) _appendForYouCards = true;
     }
     unawaited(_load());
   }
@@ -1386,12 +1390,14 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
       late List<Video> candidates;
       late Set<String> admittedAtStart;
       late int feedbackRevision;
+      late int rankHistoryRevision;
       late RecommendationResult<Video> result;
       do {
         candidates = _feedCandidates(
             forYou ? _sources.localVideos(admit: _canRecommend) : local,
             found: found);
         if (forYou) admittedAtStart = _admittedIds(candidates);
+        rankHistoryRevision = playbackHistoryRevision.value;
         feedbackRevision = _engine.videoFeedbackRevision;
         _subscriptionRankWaiting = false;
         // A disk page has no stored explanations. Rank every restored card
@@ -1416,7 +1422,14 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
                 subscriptionChannels: _followedChannels));
         if (!requestCurrent()) return;
       } while (_subscriptionRankWaiting ||
-          feedbackRevision != _engine.videoFeedbackRevision);
+          feedbackRevision != _engine.videoFeedbackRevision ||
+          (forYou &&
+              rankHistoryRevision != playbackHistoryRevision.value &&
+              !setEquals(
+                  admittedAtStart,
+                  _admittedIds(_feedCandidates(
+                      _sources.localVideos(admit: _canRecommend),
+                      found: found)))));
       setState(() {
         final keepPage = rotate && !_rebuildForYouOrder;
         final previous = keepPage

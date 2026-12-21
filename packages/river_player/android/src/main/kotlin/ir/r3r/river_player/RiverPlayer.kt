@@ -526,6 +526,9 @@ internal class RiverPlayer(
             ReverseWindowDecoder(context) { createPlaybackSource(null) } else null
         configureReverseOutput(reverseEligible, previousDecoder)
         applyVideoOutput()
+        ++audioSelectionGeneration
+        trackSelector.setParameters(trackSelector.buildUponParameters()
+            .clearOverridesOfType(C.TRACK_TYPE_AUDIO))
         if (initialPositionMs != null) {
             exoPlayer?.setMediaSource(playbackSource, initialPositionMs.coerceAtLeast(0L))
         } else {
@@ -1111,6 +1114,7 @@ internal class RiverPlayer(
                         "key" to key,
                         "positionMs" to failedPosition,
                         "backendRetryable" to retry.backendRetryable,
+                        "networkTransportFailure" to retry.networkTransportFailure,
                         "instanceRetryable" to retry.instanceRetryable,
                         "instanceRetryDisallowed" to retry.instanceRetryDisallowed,
                         "nerdVpnRateLimited" to NerdVpnMediaLoadErrorPolicy.isRateLimited(error),
@@ -1724,64 +1728,102 @@ internal class RiverPlayer(
         mediaSession = null
     }
 
-    fun setAudioTrack(name: String, index: Int) {
-        try {
-            val mappedTrackInfo = trackSelector.currentMappedTrackInfo
-            if (mappedTrackInfo != null) {
-                for (rendererIndex in 0 until mappedTrackInfo.rendererCount) {
-                    if (mappedTrackInfo.getRendererType(rendererIndex) != C.TRACK_TYPE_AUDIO) {
-                        continue
-                    }
-                    val trackGroupArray = mappedTrackInfo.getTrackGroups(rendererIndex)
-                    var hasElementWithoutLabel = false
-                    var hasStrangeAudioTrack = false
-                    for (groupIndex in 0 until trackGroupArray.length) {
-                        val group = trackGroupArray[groupIndex]
-                        for (groupElementIndex in 0 until group.length) {
-                            val format = group.getFormat(groupElementIndex)
-                            if (format.label == null) {
-                                hasElementWithoutLabel = true
-                            }
-                            if (format.id != null && format.id == "1/15") {
-                                hasStrangeAudioTrack = true
-                            }
-                        }
-                    }
-                    for (groupIndex in 0 until trackGroupArray.length) {
-                        val group = trackGroupArray[groupIndex]
-                        for (groupElementIndex in 0 until group.length) {
-                            val label = group.getFormat(groupElementIndex).label
-                            if (name == label && index == groupIndex) {
-                                setAudioTrack(rendererIndex, groupIndex, groupElementIndex)
-                                return
-                            }
+    private var audioSelectionGeneration = 0
+    private val audioSelectionHandler = Handler(Looper.getMainLooper())
 
-                            ///Fallback option
-                            if (!hasStrangeAudioTrack && hasElementWithoutLabel && index == groupIndex) {
-                                setAudioTrack(rendererIndex, groupIndex, groupElementIndex)
-                                return
-                            }
-                            ///Fallback option
-                            if (hasStrangeAudioTrack && name == label) {
-                                setAudioTrack(rendererIndex, groupIndex, groupElementIndex)
-                                return
-                            }
-                        }
-                    }
-                }
-            }
-        } catch (exception: Exception) {
-            Log.e(TAG, "setAudioTrack failed$exception")
-        }
+    fun selectedAudioTrack(): Map<String, Any?>? {
+        val groups = exoPlayer?.currentTracks?.groups
+            ?.filter { it.type == C.TRACK_TYPE_AUDIO } ?: return null
+        val index = groups.indexOfFirst { it.isSelected }
+        if (index < 0) return null
+        val group = groups[index]
+        return mapOf("index" to index, "adaptationSetId" to group.mediaTrackGroup.id)
     }
 
-    private fun setAudioTrack(rendererIndex: Int, groupIndex: Int, groupElementIndex: Int) {
-        val mappedTrackInfo = trackSelector.currentMappedTrackInfo ?: return
-        val group = mappedTrackInfo.getTrackGroups(rendererIndex).get(groupIndex)
-        val parameters = trackSelector.buildUponParameters()
-            .setOverrideForType(TrackSelectionOverride(group, groupElementIndex))
-            .build()
-        trackSelector.setParameters(parameters)
+    fun setAudioTrack(
+        name: String?,
+        index: Int?,
+        adaptationSetId: String?,
+        language: String?,
+        isDash: Boolean,
+        complete: (Boolean) -> Unit
+    ) {
+        val player = exoPlayer
+        if (player == null) {
+            complete(false)
+            return
+        }
+        val generation = ++audioSelectionGeneration
+        val audioGroups = player.currentTracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO }
+        val previousOverrides = trackSelector.parameters.overrides.values
+            .filter { it.type == C.TRACK_TYPE_AUDIO }
+
+        fun compatible(group: Tracks.Group): Boolean =
+            (0 until group.length).any { track ->
+                val format = group.getTrackFormat(track)
+                (language == null || format.language == null ||
+                    language.equals(format.language, ignoreCase = true)) &&
+                    (name == null || format.label == null || name == format.label)
+            }
+
+        // DASH adaptation identifiers identify the audio group even when
+        // duplicated labels or representation IDs cannot identify it.
+        val exactGroup = adaptationSetId?.let { id ->
+            audioGroups.singleOrNull { it.mediaTrackGroup.id == id }
+        }
+        val indexedGroup = index?.let { audioGroups.getOrNull(it) }
+            ?.takeIf(::compatible)
+        val labelledGroup = if (isDash) null else audioGroups.singleOrNull { group ->
+            (0 until group.length).any { name != null && group.getTrackFormat(it).label == name }
+        }
+        val group = exactGroup ?: indexedGroup ?: labelledGroup
+        if (index != null && group == null) {
+            complete(false)
+            return
+        }
+
+        val builder = trackSelector.buildUponParameters().clearOverridesOfType(C.TRACK_TYPE_AUDIO)
+        if (index != null && group != null) {
+            val supported = (0 until group.length).filter { group.isTrackSupported(it) }
+            if (supported.isEmpty()) {
+                complete(false)
+                return
+            }
+            // Keep adaptive bitrate selection within the chosen soundtrack.
+            builder.setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, supported))
+        }
+        trackSelector.setParameters(builder)
+
+        val mediaItem = player.currentMediaItem
+        val deadline = android.os.SystemClock.elapsedRealtime() + 3000L
+        fun verify() {
+            if (generation != audioSelectionGeneration || player.currentMediaItem != mediaItem) {
+                complete(false)
+                return
+            }
+            val selected = player.currentTracks.groups.filter {
+                it.type == C.TRACK_TYPE_AUDIO && it.isSelected
+            }
+            if (selected.isNotEmpty() && (index == null ||
+                    selected.any { it.mediaTrackGroup == group?.mediaTrackGroup })) {
+                complete(true)
+                return
+            }
+            if (android.os.SystemClock.elapsedRealtime() >= deadline ||
+                player.playerError != null) {
+                val restore = trackSelector.buildUponParameters().clearOverridesOfType(C.TRACK_TYPE_AUDIO)
+                previousOverrides.forEach { restore.addOverride(it) }
+                trackSelector.setParameters(restore)
+                complete(false)
+                return
+            }
+            audioSelectionHandler.postDelayed({ verify() }, 50L)
+        }
+        if (index == null) {
+            audioSelectionHandler.postDelayed({ verify() }, 100L)
+        } else {
+            verify()
+        }
     }
 
     private fun sendSeekToEvent(positionMs: Long) {
@@ -1799,6 +1841,7 @@ internal class RiverPlayer(
     }
 
     fun dispose() {
+        ++audioSelectionGeneration
         if (disposed) return
         if (isPausedPreview) logPausedPreview("disposed")
         disposed = true

@@ -78,7 +78,14 @@ void main() {
                   widget is Scrollable &&
                   widget.axisDirection == AxisDirection.down))
           .first;
-      await tester.scrollUntilVisible(control, 240, scrollable: editorList);
+      // A moved section can be above the lazy list's current viewport.
+      // Start from the beginning before searching the newly ordered rows.
+      final position = tester.state<ScrollableState>(editorList).position;
+      position.jumpTo(position.minScrollExtent);
+      await tester.pumpAndSettle();
+      if (control.evaluate().isEmpty) {
+        await tester.scrollUntilVisible(control, 240, scrollable: editorList);
+      }
     }
     await tester.ensureVisible(control);
     await tester.pump();
@@ -174,9 +181,13 @@ void main() {
     const discover = MusicHomeSection.discover();
     await mount(tester);
     await tap(tester, find.text('Edit Home'));
-    await tap(tester, control('music-home-section-discover-move'));
-    await tap(tester, find.text('Move earlier'));
-    await settleSave(tester);
+    final steps =
+        settings.state.musicLayout.orderedHomeSections.indexOf(discover);
+    for (var step = 0; step < steps; step++) {
+      await tap(tester, control('music-home-section-discover-move'));
+      await tap(tester, find.text('Move earlier'));
+      await settleSave(tester);
+    }
     expect(settings.state.musicLayout.homeSections, [discover, listen]);
     await tap(tester, control('music-home-section-discover-toggle'));
     await tap(tester, control('music-home-section-listenNow-toggle'));
@@ -186,6 +197,87 @@ void main() {
     await tap(tester, find.text('Discover'));
     await settleSave(tester);
     expect(settings.state.musicLayout.homeSections, [discover]);
+  });
+
+  testWidgets('drag Podcasts ahead of the shortcuts section', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(600, 1000);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await mount(tester, home: true);
+    final podcasts = control('music-home-section-podcasts');
+    final shortcuts = control('music-home-section-shortcuts');
+    final handle = find.descendant(
+        of: podcasts, matching: find.byType(ReorderableDragStartListener));
+    expect(handle.hitTestable(), findsOneWidget);
+    // Align the dragged row's top edge within the first half of the previous
+    // row. Flutter chooses the insertion index from the proxy's edges, not
+    // the pointer's position. Advance in multiple events so the drag and gap
+    // animations have frames to update before releasing the pointer.
+    final start = tester.getCenter(handle);
+    final dragOffset = start.dy - tester.getTopLeft(podcasts).dy;
+    final destination =
+        Offset(start.dx, tester.getTopLeft(shortcuts).dy + dragOffset + 6);
+    final gesture = await tester.startGesture(start);
+    await tester.pump();
+    for (var step = 1; step <= 8; step++) {
+      await gesture.moveTo(Offset.lerp(start, destination, step / 8)!);
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+    await gesture.up();
+    await settleSave(tester);
+    final order = settings.state.musicLayout.orderedHomeSections;
+    expect(order.indexOf(const MusicHomeSection.podcasts()),
+        lessThan(order.indexOf(const MusicHomeSection.shortcuts())));
+  });
+
+  testWidgets('reorder Podcasts and Top charts and restore order on reopen',
+      (tester) async {
+    const podcasts = MusicHomeSection.podcasts();
+    const charts = MusicHomeSection.charts();
+    await mount(tester, home: true);
+    final expected = [...settings.state.musicLayout.orderedHomeSections];
+    void moveEarlier(MusicHomeSection section) {
+      final index = expected.indexOf(section);
+      expected
+        ..removeAt(index)
+        ..insert(index - 1, section);
+    }
+
+    await tap(tester, control('music-home-section-podcasts-move'));
+    await tap(tester, find.text('Move earlier'));
+    moveEarlier(podcasts);
+    await settleSave(tester);
+    await tap(tester, control('music-home-section-charts-move'));
+    await tap(tester, find.text('Move earlier'));
+    moveEarlier(charts);
+    await settleSave(tester);
+    expect(settings.state.musicLayout.orderedHomeSections, expected);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await settings.close();
+    settings = _Settings(app);
+    await mount(tester, home: true);
+    expect(settings.state.musicLayout.orderedHomeSections, expected);
+    expect(db.getSettings(musicLayoutSettingName)?.value,
+        settings.state.musicLayout.encode());
+    final originalProfile = db.profileId;
+    await tester.pumpWidget(const SizedBox.shrink());
+    await settings.close();
+    final other =
+        await tester.runAsync(() => db.createProfile('Other listener'));
+    await tester.runAsync(() => db.useProfile(other!.id));
+    app.switchSession();
+    settings = _Settings(app);
+    await mount(tester, home: true);
+    expect(settings.state.musicLayout.orderedHomeSections,
+        const MusicLayout.defaults().orderedHomeSections);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await settings.close();
+    await tester.runAsync(() => db.useProfile(originalProfile));
+    app.switchSession();
+    settings = _Settings(app);
+    await mount(tester, home: true);
+    expect(settings.state.musicLayout.orderedHomeSections, expected);
   });
 
   testWidgets(

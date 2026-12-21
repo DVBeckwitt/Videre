@@ -2451,7 +2451,7 @@ void main() {
       await db.addOfflineSubscription(const OfflineSubscription(
           channelId: channelId, channelName: 'After startup'));
       await db.saveFilter(VideoFilter(value: 'Result 2'));
-      await db.saveProgress(Progress(1, 'found000103'));
+      await db.saveProgress(Progress(0.4, 'found000103'));
     });
     now = now.add(const Duration(hours: 5));
     await visit();
@@ -2726,7 +2726,8 @@ void main() {
       await db.upsertServer(account);
       await db.useServer(account);
       for (var i = 0; i < 80; i++) {
-        await remember('local${i.toString().padLeft(6, '0')}', 'Local $i', 1);
+        await remember('local${i.toString().padLeft(6, '0')}', 'Local $i',
+            i == 0 ? 0.4 : 1);
       }
     });
     app.setServer(account);
@@ -2766,6 +2767,144 @@ void main() {
     expect(find.text('Followed video'), findsNothing);
     expect(db.getPlaybackHistory(PlaybackHistoryOrigin.video), hasLength(80));
     expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  for (final television in [false, true]) {
+    testWidgets('For You excludes all started local playback (TV: $television)',
+        (tester) async {
+      const account =
+          Server(url: 'https://invidious.example', authToken: 'test-only');
+      const zero = 'zero0000001';
+      const old = 'old00000001';
+      const completed = 'done0000001';
+      const remote = 'remote00001';
+      const reset = 'reset000001';
+      const recent = 'recent00001';
+      await tester.runAsync(() async {
+        await db.upsertServer(account);
+        await db.useServer(account);
+        await settings.setHomeTabsLayout(
+            HomeTabsLayout(enabledOrder: [HomeTabsLayout.forYou]));
+        await remember(zero, 'Unstarted', 0);
+        await remember(recent, 'Recent partial', 0.4);
+        await db.recordPlaybackHistory(
+            PlaybackHistoryOrigin.video,
+            HistoryVideoCache(old, 'Old partial', 'Creator', '',
+                lengthSeconds: 300)
+              ..created = DateTime.now().subtract(const Duration(days: 180)));
+        await db.saveProgress(Progress(0.4, old, positionSeconds: 120));
+        await remember(completed, 'Completed', 0.9);
+        await remember(remote, 'Remote only', 0);
+        await remember(reset, 'Reset playback', 0.4);
+        final watch = WatchRepository.forDatabase(db)!;
+        await watch.mergeRemote(account.accountId, {remote, reset},
+            complete: true);
+        await watch.mark(reset, false, account: account);
+        expect(watch.isWatched(old), isFalse);
+        expect(watch.isWatched(completed), isTrue);
+        expect(watch.isWatched(remote), isTrue);
+        expect(watch.isWatched(reset), isFalse);
+      });
+      app.setServer(account);
+      List<String> ids() => tester
+          .widget<CommunityBrowse<Video>>(find.byType(CommunityBrowse<Video>))
+          .items
+          .map((video) => video.videoId)
+          .toList();
+
+      await show(tester, television: television);
+      final original = ids();
+      expect(original.toSet(), {zero, reset});
+
+      // Even a sub-percent playback tick must immediately exclude the card.
+      await tester.runAsync(() => db.saveProgress(Progress(0.001, zero)));
+      await tester.pumpAndSettle();
+      expect(ids(), [reset]);
+
+      // A stale server membership must not undo explicit Mark unwatched.
+      await tester.runAsync(() async {
+        final watch = WatchRepository.forDatabase(db)!;
+        await watch.mark(old, false, account: account);
+        await watch.mergeRemote(account.accountId, {old, remote, reset},
+            complete: true);
+      });
+      await tester.pumpAndSettle();
+      expect(ids(), [reset, old]);
+      expect(db.getPlaybackHistory(PlaybackHistoryOrigin.video), hasLength(6));
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await show(tester, television: television);
+      expect(ids().toSet(), {reset, old});
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
+  testWidgets('For You progress admission is scoped to the current profile',
+      (tester) async {
+    const shared = 'shared00001';
+    final first = db.profileId;
+    final second = (await tester.runAsync(() async {
+      await remember(shared, 'First profile playback', 0.4);
+      final other = await db.createProfile('Other');
+      final owner = db.forProfile(other.id);
+      await owner.recordPlaybackHistory(PlaybackHistoryOrigin.video,
+          HistoryVideoCache(shared, 'Second profile unstarted', 'Creator', ''));
+      await owner.saveProgress(Progress(0, shared));
+      return other.id;
+    }))!;
+    addTearDown(() => RecommendationService.forProfile(db, first).dispose());
+    await show(tester);
+    expect(find.text('First profile playback'), findsNothing);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.runAsync(() => db.useProfile(second));
+    app.changeProfile(second);
+    await show(tester, homeKey: ValueKey(second));
+    expect(find.text('Second profile unstarted'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('pending For You refresh cannot restore a newly started card',
+      (tester) async {
+    await tester.runAsync(() async {
+      await remember('local000001', 'Removed video', 0);
+      await remember('local000002', 'Remaining video', 0);
+    });
+    await show(tester);
+    expect(find.text('Removed video'), findsOneWidget);
+    expect(find.text('Remaining video'), findsOneWidget);
+
+    final gate = Completer<void>();
+    var refreshStarted = false;
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, (call) async {
+      final candidates = (call.arguments as Map)['candidates'] as List;
+      refreshStarted = true;
+      await gate.future;
+      return {
+        'state': <String, Object?>{},
+        'ranked': [
+          for (final item in candidates.whereType<Map>())
+            {'id': item['id'], 'score': 1.0, 'reason': 'Local'}
+        ]
+      };
+    });
+    final refresh =
+        tester.widget<RefreshIndicator>(find.byType(RefreshIndicator));
+    final refreshed = refresh.onRefresh();
+    await tester.pump();
+    expect(refreshStarted, isTrue);
+    await tester.runAsync(() => db.saveProgress(Progress(0.4, 'local000001')));
+    await tester.pump();
+    expect(find.text('Removed video'), findsNothing);
+    expect(find.text('Remaining video'), findsOneWidget);
+
+    gate.complete();
+    await tester.pumpAndSettle();
+    await refreshed;
+    expect(find.text('Removed video'), findsNothing);
+    expect(find.text('Remaining video'), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
@@ -2834,9 +2973,11 @@ void main() {
       await refreshHome(tester);
       expect(api.queries, ['new videos']);
 
+      // Inspect the full feed: removing a visible card can bring another
+      // existing card into the lazily built viewport.
       List<Video> cards() => tester
-          .widgetList<VideoListItem>(find.byType(VideoListItem))
-          .map((card) => card.video!)
+          .widget<CommunityBrowse<Video>>(find.byType(CommunityBrowse<Video>))
+          .items
           .toList();
       final before = cards();
       expect(before.length, greaterThan(1));
@@ -2874,8 +3015,11 @@ void main() {
       await tester.pump();
       await tester.runAsync(() => Future<void>.delayed(Duration.zero));
       await tester.pumpAndSettle();
-      expect(cards().map((video) => video.videoId),
-          before.map((video) => video.videoId));
+      expect(
+          cards().map((video) => video.videoId),
+          before
+              .where((video) => openResult || video.videoId != 'local000001')
+              .map((video) => video.videoId));
       expect(api.queries, ['new videos']);
 
       final refresh =

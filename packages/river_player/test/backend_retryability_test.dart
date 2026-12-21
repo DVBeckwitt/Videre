@@ -171,13 +171,22 @@ void main() {
       () {
     final initial = VideoPlayerValue(duration: null);
     expect(initial.backendRetryable, isFalse);
+    expect(initial.networkTransportFailure, isFalse);
     expect(initial.instanceRetryable, isFalse);
     expect(initial.instanceRetryDisallowed, isFalse);
     expect(initial.mediaOriginBlocked, isFalse);
     final retryable = initial.copyWith(
       errorDescription: 'Source error',
       instanceRetryable: true,
+      networkTransportFailure: true,
     );
+    expect(retryable.copyWith(position: Duration.zero).networkTransportFailure,
+        isTrue);
+    expect(
+        retryable
+            .copyWith(networkTransportFailure: false)
+            .networkTransportFailure,
+        isFalse);
     expect(
         retryable.copyWith(position: Duration.zero).instanceRetryable, isTrue);
     expect(retryable.copyWith(instanceRetryable: false).instanceRetryable,
@@ -227,6 +236,7 @@ void main() {
         message: 'Source error',
         details: {
           'backendRetryable': retryable,
+          'networkTransportFailure': retryable,
           'instanceRetryable': alternate,
           'instanceRetryDisallowed': disallowed,
           'mediaOriginBlocked': blocked,
@@ -235,6 +245,7 @@ void main() {
       await changed.future;
       native.removeListener(listener);
       expect(native.value.backendRetryable, retryable == true);
+      expect(native.value.networkTransportFailure, retryable == true);
       expect(native.value.instanceRetryable, alternate == true);
       expect(native.value.instanceRetryDisallowed, disallowed == true);
       expect(native.value.mediaOriginBlocked, blocked == true);
@@ -242,6 +253,7 @@ void main() {
           event.betterPlayerEventType == BetterPlayerEventType.exception);
       expect(error.parameters?['exception'], 'Source error');
       expect(error.parameters?['backendRetryable'], retryable == true);
+      expect(error.parameters?['networkTransportFailure'], retryable == true);
       expect(error.parameters?['instanceRetryable'], alternate == true);
       expect(error.parameters?['instanceRetryDisallowed'], disallowed == true);
       expect(error.parameters?['mediaOriginBlocked'], blocked == true);
@@ -253,6 +265,7 @@ void main() {
       videoFormat: BetterPlayerVideoFormat.other,
     ));
     expect(native.value.backendRetryable, isFalse);
+    expect(native.value.networkTransportFailure, isFalse);
     expect(native.value.instanceRetryable, isFalse);
     expect(native.value.instanceRetryDisallowed, isFalse);
     expect(native.value.mediaOriginBlocked, isFalse);

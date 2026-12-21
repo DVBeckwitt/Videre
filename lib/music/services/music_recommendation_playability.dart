@@ -509,6 +509,8 @@ final class MusicRecommendationPlayability {
     required Video Function(T) toVideo,
     required bool Function() isCurrent,
     bool retryFailedProbes = false,
+    int? maximumUnknownProbes,
+    void Function(String)? onProbeConsidered,
   }) async {
     if (!isCurrent() || !_active) return null;
     final primary = await _resolvePrimary();
@@ -538,8 +540,15 @@ final class MusicRecommendationPlayability {
       }
     }
     if (verified != null || unknown.isEmpty) return verified;
-    final playable = await filter(unknown,
+    final pending = maximumUnknownProbes == null
+        ? unknown
+        : unknown
+            .where((candidate) =>
+                _recent((scope, toVideo(candidate).videoId)) == null)
+            .take(maximumUnknownProbes);
+    final playable = await filter(pending,
         toVideo: toVideo,
+        onProbeConsidered: onProbeConsidered,
         isCurrent: () =>
             isCurrent() &&
             _routeIsCurrent(primary) &&

@@ -1,9 +1,112 @@
+import 'package:river_player/river_player.dart';
+
 import '../../settings/models/db/server.dart';
 import '../../videos/models/adaptive_format.dart';
 import '../../videos/models/video.dart';
 import '../media_source.dart';
 
 typedef WatchAudioTrack = ({String id, String label});
+
+const watchOriginalAudioPreference = 'original-audio';
+
+bool watchAudioIsOriginal(String label) =>
+    RegExp(r'\boriginal\b', caseSensitive: false).hasMatch(label);
+
+String? originalWatchAudioId(List<WatchAudioTrack> tracks) {
+  final originals = tracks.where((track) => watchAudioIsOriginal(track.label));
+  return originals
+          .where(
+              (track) => !track.label.toLowerCase().contains('stable volume'))
+          .singleOrNull
+          ?.id ??
+      originals.singleOrNull?.id;
+}
+
+bool watchAudioIsLocalId(String? id) =>
+    id?.contains('.manifest-local-') == true;
+
+String watchManifestTrackLabel(BetterPlayerAsmsAudioTrack track) {
+  final label = track.label?.trim();
+  final parts = [
+    label?.isNotEmpty == true ? label! : track.language ?? 'Audio',
+    if (track.isOriginal && !watchAudioIsOriginal(label ?? '')) 'Original',
+    if (track.isAutoDubbed && !(label ?? '').toLowerCase().contains('dub'))
+      'Auto-dubbed'
+    else if (track.isDubbed && !(label ?? '').toLowerCase().contains('dub'))
+      'Dubbed',
+    if (track.variant != null &&
+        !(label ?? '').toLowerCase().contains(track.variant!.toLowerCase()))
+      track.variant!,
+  ];
+  return parts.join(' · ');
+}
+
+String? _manifestSemanticId(BetterPlayerAsmsAudioTrack track) {
+  final language = watchAudioLanguage(track.language);
+  if (language == null) return null;
+  final role = track.isOriginal
+      ? 'original'
+      : track.isAutoDubbed
+          ? 'auto-dubbed'
+          : track.isDubbed
+              ? 'dubbed'
+              : null;
+  if (role == null) return null;
+  return '$language.$role${track.variant == null ? '' : '.stable-volume'}';
+}
+
+/// Adaptation set numbers identify a rendition only within this manifest.
+/// Language and named roles can be saved across videos if unique.
+String? watchManifestTrackId(
+    BetterPlayerAsmsAudioTrack track, List<BetterPlayerAsmsAudioTrack> tracks) {
+  final language = watchAudioLanguage(track.language);
+  final semantic = _manifestSemanticId(track);
+  if (semantic != null &&
+      tracks.where((other) => _manifestSemanticId(other) == semantic).length ==
+          1) {
+    return semantic;
+  }
+  if (language != null &&
+      tracks
+              .where((other) => watchAudioLanguage(other.language) == language)
+              .length ==
+          1) {
+    return language;
+  }
+  final setId = track.adaptationSetId;
+  if (setId == null ||
+      tracks.where((other) => other.adaptationSetId == setId).length != 1) {
+    return null;
+  }
+  return '${language ?? 'und'}.manifest-local-$setId';
+}
+
+typedef WatchManifestAudio = ({
+  WatchAudioTrack choice,
+  BetterPlayerAsmsAudioTrack track
+});
+
+Future<List<WatchManifestAudio>> watchManifestAudioOptions(String body) async {
+  final parsed =
+      await BetterPlayerAsmsUtils.parse(body, 'https://manifest.invalid/dash');
+  final tracks = parsed.audios ?? const <BetterPlayerAsmsAudioTrack>[];
+  return [
+    for (final track in tracks)
+      if (watchManifestTrackId(track, tracks) case final id?)
+        (choice: (id: id, label: watchManifestTrackLabel(track)), track: track),
+  ];
+}
+
+WatchManifestAudio? defaultWatchManifestAudio(
+        List<WatchManifestAudio> options) =>
+    options.where((option) => option.track.isDefault).singleOrNull ??
+    options.where((option) => option.track.isMain).singleOrNull ??
+    options
+        .where(
+            (option) => option.track.isOriginal && option.track.variant == null)
+        .singleOrNull ??
+    options.where((option) => option.track.isOriginal).singleOrNull ??
+    options.singleOrNull;
 
 const watchAudioTrackSetting = 'watch-preferred-audio-track';
 const watchAudioTrackLabelSetting = 'watch-preferred-audio-track-label';
@@ -40,6 +143,9 @@ String? preferredWatchAudioTrack(
     String? preference, List<WatchAudioTrack> tracks,
     {String? preferredLabel}) {
   if (preference == null) return null;
+  if (preference == watchOriginalAudioPreference) {
+    return originalWatchAudioId(tracks);
+  }
   if (tracks.any((track) => track.id == preference)) return preference;
   final language = watchAudioLanguage(preference);
   if (language == null) return null;

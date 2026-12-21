@@ -349,6 +349,29 @@ class MethodChannelVideoPlayer extends VideoPlayerPlatform {
   }
 
   @override
+  Future<Map<Object?, Object?>?> getSelectedAudioTrack(int? textureId) {
+    return _channel.invokeMapMethod<Object?, Object?>(
+        'getSelectedAudioTrack', {'textureId': textureId});
+  }
+
+  @override
+  Future<bool> confirmAudioTrack(int? textureId, String? name, int? index,
+      {String? adaptationSetId, String? language, bool isDash = false}) async {
+    return await _channel.invokeMethod<bool>(
+          'setAudioTrack',
+          <String, dynamic>{
+            'textureId': textureId,
+            'name': name,
+            'index': index,
+            'adaptationSetId': adaptationSetId,
+            'language': language,
+            'isDash': isDash,
+          },
+        ) ??
+        false;
+  }
+
+  @override
   Future<void> setMixWithOthers(int? textureId, bool mixWithOthers) {
     return _channel.invokeMethod<void>(
       'setMixWithOthers',

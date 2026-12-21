@@ -644,6 +644,7 @@ void main() {
         inlineDashManifest: inline,
         preferredAudioLanguage: 'en',
         preferredAudioLabel: 'Original',
+        preferredAudioAdaptationSetId: '33',
         mediaCompanions: companions);
     await player.setAudioSource(dash);
     Map<dynamic, dynamic> sentSource() =>
@@ -654,6 +655,7 @@ void main() {
     expect(sentSource()['inlineDashManifest'], inline);
     expect(sentSource()['preferredAudioLanguage'], 'en');
     expect(sentSource()['preferredAudioLabel'], 'Original');
+    expect(sentSource()['preferredAudioAdaptationSetId'], '33');
     expect(sentSource()['mediaCompanions'], companions);
 
     final hls = HlsAudioSource.network(url,
@@ -664,8 +666,43 @@ void main() {
     expect(sentSource()['uri'], url);
     expect(sentSource()['preferredAudioLanguage'], 'es');
     expect(sentSource()['preferredAudioLabel'], 'Spanish');
+    expect(sentSource().containsKey('preferredAudioAdaptationSetId'), isFalse);
     expect(sentSource().containsKey('inlineDashManifest'), isFalse);
     expect(sentSource().containsKey('mediaCompanions'), isFalse);
+  });
+
+  test('native DASH selection is scoped to the active source', () async {
+    expect(await player.getSelectedAudioAdaptationSetId(), isNull);
+    await player.setAudioSource(
+        DashAudioSource.network('https://instance.example/first.mpd'));
+    final channel = MethodChannel(
+        'com.ryanheise.just_audio.methods.${platform.player!.id}');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final pending = Completer<String?>();
+    final called = Completer<void>();
+    var hold = false;
+    String? activeId;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      expect(call.method, 'getSelectedAudioAdaptationSetId');
+      if (hold) {
+        called.complete();
+        return await pending.future;
+      }
+      return activeId;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
+    expect(await player.getSelectedAudioAdaptationSetId(), isNull);
+    activeId = '33';
+    expect(await player.getSelectedAudioAdaptationSetId(), '33');
+    hold = true;
+    final selected = player.getSelectedAudioAdaptationSetId();
+    await called.future;
+    await player.setAudioSource(
+        DashAudioSource.network('https://instance.example/next.mpd'));
+    pending.complete('33');
+    expect(await selected, isNull);
   });
 
   test('publisher podcast never inherits the previous media companion policy',
@@ -705,7 +742,11 @@ void main() {
       platform.loadError = PlatformException(
         code: '0',
         message: 'Source error',
-        details: {'index': 0, 'backendRetryable': detail},
+        details: {
+          'index': 0,
+          'backendRetryable': detail,
+          'networkTransportFailure': detail
+        },
       );
       await expectLater(
         player.setAudioSource(AudioSource.uri(
@@ -715,7 +756,9 @@ void main() {
             .having((error) => error.code, 'code', 0)
             .having((error) => error.index, 'index', 0)
             .having((error) => error.backendRetryable, 'backendRetryable',
-                detail == true)),
+                detail == true)
+            .having((error) => error.networkTransportFailure,
+                'networkTransportFailure', detail == true)),
       );
     });
   }
@@ -733,10 +776,16 @@ void main() {
     native.events.addError(PlatformException(
       code: '0',
       message: 'Source error',
-      details: {'index': 0, 'backendRetryable': true},
+      details: {
+        'index': 0,
+        'backendRetryable': true,
+        'networkTransportFailure': true
+      },
     ));
     native.events.add(native.event(errorCode: 0, errorMessage: 'Source error'));
-    expect((await retryable).backendRetryable, isTrue);
+    final interrupted = await retryable;
+    expect(interrupted.backendRetryable, isTrue);
+    expect(interrupted.networkTransportFailure, isTrue);
     await Future<void>.delayed(Duration.zero);
     expect(errors, hasLength(1));
 
@@ -747,7 +796,9 @@ void main() {
     final unknown = player.errorStream.first;
     recovered.events
         .add(recovered.event(errorCode: 0, errorMessage: 'Source error'));
-    expect((await unknown).backendRetryable, isFalse);
+    final unrelated = await unknown;
+    expect(unrelated.backendRetryable, isFalse);
+    expect(unrelated.networkTransportFailure, isFalse);
     expect(errors, hasLength(2));
     await subscription.cancel();
   });

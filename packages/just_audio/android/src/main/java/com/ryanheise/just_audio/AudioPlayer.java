@@ -514,7 +514,8 @@ public class AudioPlayer implements MethodCallHandler, Player.Listener, Metadata
                 "androidMediaFailure", BackendRetryability.mediaFailure(error, player.getCurrentMediaItem()),
                 "renditionUnplayable", BackendRetryability.isRenditionUnplayable(error, player.getCurrentMediaItem()),
                 "uploadUnavailable", BackendRetryability.isMissingUpload(error, player.getCurrentMediaItem()),
-                "backendRetryable", BackendRetryability.isRetryable(error));
+                "backendRetryable", BackendRetryability.isRetryable(error),
+                "networkTransportFailure", BackendRetryability.isNetworkTransportFailure(error));
         sendError(code, error.getMessage(), details);
         if (failedSeek != null) failedSeek.error(String.valueOf(code), error.getMessage(), details);
     }
@@ -547,6 +548,22 @@ public class AudioPlayer implements MethodCallHandler, Player.Listener, Metadata
         // A diagnostic probe must not create or reactivate a decoder.
         if ("getPlaybackProgress".equals(call.method)) {
             result.success(player == null ? null : getPlaybackProgress());
+            return;
+        }
+        if ("getSelectedAudioAdaptationSetId".equals(call.method)) {
+            String selected = null;
+            if (player != null) {
+                for (Tracks.Group group : player.getCurrentTracks().getGroups()) {
+                    if (group.getType() == C.TRACK_TYPE_AUDIO && group.isSelected()) {
+                        if (selected != null) {
+                            selected = null;
+                            break;
+                        }
+                        selected = group.getMediaTrackGroup().id;
+                    }
+                }
+            }
+            result.success(selected);
             return;
         }
         if ("getPlaylistItem".equals(call.method)) {

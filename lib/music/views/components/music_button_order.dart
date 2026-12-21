@@ -12,6 +12,10 @@ class MusicButtonOrder<T> extends StatelessWidget {
   final ValueChanged<List<T>> onChanged;
   final void Function(T item, bool show)? onToggle;
   final bool Function(T item)? isChecked;
+  final bool Function(T item)? canToggle;
+  final Widget? header;
+  final Widget? footer;
+  final EdgeInsets? padding;
 
   const MusicButtonOrder({
     super.key,
@@ -24,6 +28,10 @@ class MusicButtonOrder<T> extends StatelessWidget {
     this.scrollable = false,
     this.onToggle,
     this.isChecked,
+    this.canToggle,
+    this.header,
+    this.footer,
+    this.padding,
   });
 
   void _move(int from, int to) {
@@ -38,8 +46,12 @@ class MusicButtonOrder<T> extends StatelessWidget {
     final locals = AppLocalizations.of(context)!;
     return ReorderableListView.builder(
       shrinkWrap: !scrollable,
+      primary: scrollable ? null : false,
       physics: scrollable ? null : const NeverScrollableScrollPhysics(),
       buildDefaultDragHandles: false,
+      header: header,
+      footer: footer,
+      padding: padding,
       itemCount: items.length,
       onReorder: (from, to) => _move(from, to > from ? to - 1 : to),
       itemBuilder: (context, index) {
@@ -55,7 +67,7 @@ class MusicButtonOrder<T> extends StatelessWidget {
                     semanticLabel: locals.phoneNavigationMove)),
           ),
           Expanded(
-              child: onToggle == null
+              child: onToggle == null || canToggle?.call(item) == false
                   ? ListTile(
                       contentPadding: EdgeInsets.zero, title: Text(label(item)))
                   : SwitchListTile(

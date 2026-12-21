@@ -3,6 +3,7 @@ import 'package:clipious/player/states/tv_player_controls.dart';
 import 'package:clipious/player/states/tv_player_settings.dart';
 import 'package:clipious/player/states/video_player.dart';
 import 'package:clipious/player/views/components/playback_speed_controls.dart';
+import 'package:clipious/player/views/components/audio_language_picker.dart';
 import 'package:clipious/player/views/components/player_backend_picker.dart';
 import 'package:clipious/player/views/components/subtitle_size_picker.dart';
 import 'package:clipious/player/views/components/subtitle_timing_picker.dart';
@@ -78,12 +79,15 @@ class _TvPlayerSettingsState extends State<TvPlayerSettings> {
                 ))
             .toList();
       case Tabs.audio:
-        return cubit.audioTrackNames
-            .map((e) => TvSettingButton(
-                  label: e,
-                  onPressed: cubit.changeChangeAudioTrack,
-                ))
-            .toList();
+        final target = AudioLanguageTarget.capture(player, cubit.player);
+        if (target == null) return [Text(locals.audioTracksUnknown)];
+        return [
+          TvSettingButton(
+            label: target.labelAt(target.playing) ?? locals.audioTracksUnknown,
+            onPressed: (_) =>
+                showAudioLanguagePicker(context, target, television: true),
+          ),
+        ];
       case Tabs.captions:
         final captions = cubit.availableCaptions;
         final subtitleScope = cubit.player.canManageLocalSubtitles
@@ -158,7 +162,7 @@ class _TvPlayerSettingsState extends State<TvPlayerSettings> {
               BlocBuilder<TvPlayerSettingsCubit, TvPlayerSettingsState>(
                   builder: (context, playerState) {
                 var cubit = context.read<TvPlayerSettingsCubit>();
-                var settings = context.read<SettingsCubit>();
+
                 final player = context.read<PlayerCubit>();
                 final recoveryShortcuts = {
                   for (final key in selectKeys)
@@ -200,22 +204,27 @@ class _TvPlayerSettingsState extends State<TvPlayerSettings> {
                                 ),
                               ),
                             ),
-                            Visibility(
-                              visible: settings.state.useDash,
-                              child: Padding(
-                                padding: const EdgeInsets.all(8.0),
-                                child: TvButton(
-                                  onFocusChanged: cubit.audioButtonFocusChange,
-                                  unfocusedColor:
-                                      playerState.selected == Tabs.audio
-                                          ? colors.secondaryContainer
-                                          : Colors.transparent,
-                                  child: Padding(
-                                    padding: const EdgeInsets.symmetric(
-                                        vertical: 8.0, horizontal: 16),
-                                    child:
-                                        Text(locals.audio, style: settingStyle),
-                                  ),
+                            Padding(
+                              padding: const EdgeInsets.all(8.0),
+                              child: TvButton(
+                                onFocusChanged: cubit.audioButtonFocusChange,
+                                onPressed: (_) {
+                                  final target = AudioLanguageTarget.capture(
+                                      player, cubit.player);
+                                  if (target != null) {
+                                    showAudioLanguagePicker(context, target,
+                                        television: true);
+                                  }
+                                },
+                                unfocusedColor:
+                                    playerState.selected == Tabs.audio
+                                        ? colors.secondaryContainer
+                                        : Colors.transparent,
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                      vertical: 8.0, horizontal: 16),
+                                  child: Text(locals.audioLanguage,
+                                      style: settingStyle),
                                 ),
                               ),
                             ),

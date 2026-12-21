@@ -1,5 +1,5 @@
 import 'dart:async';
-import 'dart:io' show Platform;
+import 'dart:io' show Platform, SocketException;
 
 import 'package:easy_debounce/easy_throttle.dart';
 import 'package:audio_session/audio_session.dart';
@@ -34,6 +34,7 @@ import '../../videos/models/db/progress.dart' show musicHistoryPrivacyRevision;
 import '../../network/network_proxy.dart';
 import '../../network/activity_instance_route.dart' show InstanceActivity;
 import '../../network/nerdvpn_origin.dart';
+import '../../network/playback_network_handoff.dart';
 import '../audio_playback_sources.dart';
 import '../media_source.dart';
 import '../models/playback_queue.dart';
@@ -74,6 +75,25 @@ class _AudioPlaybackStall implements Exception {
 class _MusicStartupStall extends _AudioPlaybackStall {
   const _MusicStartupStall();
 }
+
+/// The existing opening loop must rebuild all signed sources after a verified
+/// interface transition, without spending the backend/rendition failure paths.
+class _FreshNetworkAudioSource implements Exception {
+  const _FreshNetworkAudioSource();
+}
+
+bool _networkAudioFailure(Object error) =>
+    error is _AudioPlaybackStall ||
+    error is SocketException ||
+    error is _StalledOpening ||
+    error is _StalledMusicReopen ||
+    error is PlayerException &&
+        error.networkTransportFailure &&
+        !error.mediaOriginBlocked &&
+        !error.mediaAccessRefused &&
+        !error.nadekoMediaRefused &&
+        !error.hasInstanceCooldown &&
+        error.retryAfter == null;
 
 /// A reopened song delivered network bytes but still could not resume after a
 /// measured stall during playback of this occurrence.
@@ -445,6 +465,15 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
   Future<MusicAudioQualityMenu?> Function()? _publishedCachedQualityLoader;
   List<WatchAudioTrack> _watchAudioTracks = const [];
   String? _selectedWatchAudioTrackId;
+  String? _manifestDefaultWatchAudioId;
+  ({
+    Video video,
+    BackendPlayback route,
+    int generation,
+    WatchManifestSource source,
+    List<WatchManifestAudio> options
+  })? _discoveredWatchAudio;
+  Object? _watchAudioDiscoveryRequest;
   BackendPlayback? _watchAudioRoute;
   bool _selectingWatchAudioTrack = false;
   int _sourceLoadRevision = 0;
@@ -940,6 +969,13 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
         final watchClock = Stopwatch()..start();
         final database = db;
         final api = service;
+        final handoff = foreground
+            ? player.decoderPlaybackNetworkHandoff
+            : player.playbackNetworkHandoff;
+        final occurrence = foreground
+            ? player.decoderNetworkPlaybackOccurrence
+            : player.networkPlaybackOccurrence;
+        bool handoffPending() => handoff.hasRecentTransition(occurrence);
         bool canRecover() =>
             settings.state.musicAutoReconnect &&
             audioPlaybackRouteIsCurrent(route) &&
@@ -1014,6 +1050,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
                   player.shouldStartPlayback &&
                   !startup.finished &&
                   !startup.retriedStalledOpening &&
+                  !handoffPending() &&
                   canRecover();
               if (probe == null && canUse()) {
                 // Keep this decoder and any outgoing audio in place while
@@ -1056,6 +1093,22 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
             if (opening && isCurrent()) watch = Timer(Duration.zero, observe);
             return;
           }
+          if ((foreground || standby == null) &&
+              handoff.canObserveRouteChanges &&
+              (handoffPending() ||
+                  await handoff.waitForRecentTransition(
+                      occurrence, () => opening && isCurrent()))) {
+            // The regular opening is stalled while a route change is in
+            // progress. Let the foreground recovery evaluate it before an
+            // alternative rendition or the Music probe budget is spent.
+            probe?.cancel();
+            stalled.completeError(PlayerException(
+                -1, 'Audio connection interrupted', null,
+                backendRetryable: true, networkTransportFailure: true));
+            unawaited(decoder.stop().onError((Object _, StackTrace __) {}));
+            return;
+          }
+          if (!opening || !isCurrent()) return;
           if (!canRecover() ||
               !startup.retryStalledOpening(refresh: nextOpening.index < 0)) {
             return;
@@ -1137,7 +1190,8 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
         unawaited(decoder.stop().onError((Object _, StackTrace __) {}));
         if (sharedDeadline) throw const MusicStartupBudgetExceeded();
         throw PlayerException(-1, 'Audio open timed out', null,
-            backendRetryable: _remoteAudioSource(source));
+            backendRetryable: _remoteAudioSource(source),
+            networkTransportFailure: _remoteAudioSource(source));
       });
     } on PlayerException catch (error) {
       if (isCurrent()) _rememberMusicCooldown(error, route, source);
@@ -2169,7 +2223,8 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
             !hasRemainingFormat &&
             !staleWatchManifest &&
             state.video?.playbackSourceId is! ReusedMusicAudio &&
-            !_retryableAudioFailure(error)) ||
+            !_retryableAudioFailure(error) &&
+            !_networkAudioFailure(error)) ||
         state.video == null) {
       final entry = state.offlineVideo ?? state.video;
       final route = _remainingFormatRoute;
@@ -2369,7 +2424,10 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
   void _clearWatchAudioTracks() {
     _watchAudioTracks = const [];
     _selectedWatchAudioTrackId = null;
+    _manifestDefaultWatchAudioId = null;
     _watchAudioRoute = null;
+    _discoveredWatchAudio = null;
+    _watchAudioDiscoveryRequest = null;
   }
 
   Future<void> _reportFileAdvisory(
@@ -2397,15 +2455,176 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
         queueId: queueId, generation: generation, advisory: advisory);
   }
 
-  List<WatchAudioTrack> get watchAudioTracks =>
-      _ownsParentPlayback && player.state.isAudio
-          ? _watchAudioTracks
-          : const [];
+  bool get _hasCurrentDiscoveredWatchAudio {
+    final discovered = _discoveredWatchAudio;
+    return discovered != null &&
+        identical(discovered.video, state.video) &&
+        identical(discovered.route, _watchAudioRoute) &&
+        discovered.generation == _playbackGeneration;
+  }
+
+  WatchAudioTrack? _equivalentMountedWatchTrack(WatchAudioTrack option) =>
+      _watchAudioTracks
+          .where((track) =>
+              track.id == option.id ||
+              (watchAudioLanguage(track.id) != null &&
+                  watchAudioLanguage(track.id) ==
+                      watchAudioLanguage(option.id) &&
+                  track.label.trim().toLowerCase() ==
+                      option.label.trim().toLowerCase()))
+          .singleOrNull;
+
+  List<WatchAudioTrack> get watchAudioTracks {
+    if (!_ownsParentPlayback || !player.state.isAudio) return const [];
+    if (!_hasCurrentDiscoveredWatchAudio) return _watchAudioTracks;
+    return [
+      ..._watchAudioTracks,
+      for (final option in _discoveredWatchAudio!.options)
+        if (_equivalentMountedWatchTrack(option.choice) == null) option.choice,
+    ];
+  }
 
   String? get selectedWatchAudioTrackId =>
       watchAudioTracks.isEmpty ? null : _selectedWatchAudioTrackId;
 
-  Future<bool> selectWatchAudioTrack(String? trackId) async {
+  String? get originalWatchAudioTrackId =>
+      originalWatchAudioId(watchAudioTracks);
+
+  String? get defaultWatchAudioTrackId {
+    final video = state.video;
+    if (video == null) return null;
+    final defaults = {
+      for (final format in video.adaptiveFormats ?? const [])
+        if (format.audioTrack?.audioIsDefault == true) format.audioTrack!.id,
+      for (final format in video.formatStreams ?? const [])
+        if (format.audioTrack?.audioIsDefault == true) format.audioTrack!.id,
+    };
+    final discoveredDefault = _hasCurrentDiscoveredWatchAudio
+        ? defaultWatchManifestAudio(_discoveredWatchAudio!.options)?.choice
+        : null;
+    return _manifestDefaultWatchAudioId ??
+        defaults.singleOrNull ??
+        (discoveredDefault == null
+            ? null
+            : _equivalentMountedWatchTrack(discoveredDefault)?.id ??
+                discoveredDefault.id) ??
+        originalWatchAudioTrackId;
+  }
+
+  bool get audioPreferenceUnavailable =>
+      player.savedWatchAudioTrackId != null &&
+      watchAudioTracks.isNotEmpty &&
+      preferredWatchAudioTrack(player.savedWatchAudioTrackId, watchAudioTracks,
+              preferredLabel: player.savedWatchAudioLabel) ==
+          null;
+
+  Future<bool> selectOriginalWatchAudioTrack() async {
+    final original = originalWatchAudioTrackId;
+    if (original == null) return false;
+    return _chooseWatchAudioTrack(original, original: true);
+  }
+
+  Future<bool> selectWatchAudioTrack(String? trackId) =>
+      _chooseWatchAudioTrack(trackId);
+
+  bool get canCheckOtherAudioTracks {
+    final mounted = audioPlayer?.audioSource;
+    return watchAudioTracks.length <= 1 &&
+        _watchAudioRoute != null &&
+        state.video?.dashUrl != null &&
+        !_hasCurrentDiscoveredWatchAudio &&
+        !(mounted is DashAudioSource &&
+            mounted.inlineDashManifest != null &&
+            _watchAudioTracks.isNotEmpty);
+  }
+
+  Future<bool> checkOtherAudioTracks() async {
+    if (!canCheckOtherAudioTracks ||
+        _watchAudioDiscoveryRequest != null ||
+        _loadingGeneration != null ||
+        _selectingWatchAudioTrack) {
+      return false;
+    }
+    final video = state.video;
+    final route = _watchAudioRoute;
+    if (video == null || route == null) return false;
+    final admitted =
+        proxiedPlaybackMediaUrl(video.dashUrl, route.server, adaptive: true);
+    if (admitted == null || !audioPlaybackRouteIsCurrent(route)) return false;
+    final request = _watchAudioDiscoveryRequest = Object();
+    final generation = _playbackGeneration;
+    final revision = _sourceLoadRevision;
+    final database = db;
+    final mode = player.playbackPositionGeneration;
+    final queue = player.state.currentQueueId;
+    bool active() =>
+        !isClosed &&
+        _ownsParentPlayback &&
+        identical(request, _watchAudioDiscoveryRequest) &&
+        identical(database, db) &&
+        player.playbackPositionGeneration == mode &&
+        player.state.currentQueueId == queue &&
+        generation == _playbackGeneration &&
+        revision == _sourceLoadRevision &&
+        identical(video, state.video) &&
+        identical(route, _watchAudioRoute) &&
+        _loadingGeneration == null &&
+        audioPlaybackRouteIsCurrent(route);
+    try {
+      String? body;
+      var originBlocked = false;
+      final resolved = await service.dashManifestResolver.resolve(
+          admitted, video.videoId, route.server,
+          requireManifest: true,
+          throwRetryable: true,
+          onMediaOriginBlocked: () => originBlocked = true,
+          onManifest: (content) => body = content,
+          isCurrent: active);
+      if (!active() || originBlocked || resolved == null || body == null) {
+        return false;
+      }
+      final options = await watchManifestAudioOptions(body!);
+      if (!active() || options.isEmpty) return false;
+      _discoveredWatchAudio = (
+        video: video,
+        route: route,
+        generation: generation,
+        options: options,
+        source: (
+          url: resolved,
+          dash: true,
+          inlineDashManifest: body,
+          generated: false,
+          language: null,
+          label: null,
+          trackId: null
+        )
+      );
+      return true;
+    } catch (_) {
+      return false;
+    } finally {
+      if (identical(request, _watchAudioDiscoveryRequest)) {
+        _watchAudioDiscoveryRequest = null;
+      }
+    }
+  }
+
+  WatchManifestSource? _manifestForWatchSelection(
+      Video video, String? trackId) {
+    final discovered = _discoveredWatchAudio;
+    if (discovered != null &&
+        _hasCurrentDiscoveredWatchAudio &&
+        identical(discovered.video, video) &&
+        (trackId == null ||
+            discovered.options.any((option) => option.choice.id == trackId))) {
+      return discovered.source;
+    }
+    return player.watchManifestFor(video);
+  }
+
+  Future<bool> _chooseWatchAudioTrack(String? trackId,
+      {bool original = false}) async {
     final generation = _playbackGeneration;
     final parentGeneration = player.backendPlaybackGeneration;
     final modeGeneration = player.playbackPositionGeneration;
@@ -2448,10 +2667,14 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
                     track.label.toLowerCase() == label.toLowerCase())
                 .length ==
             1;
-    Future<void> saveChoice() => player.saveWatchAudioChoice(video, trackId,
+    Future<void> saveChoice() => player.saveWatchAudioChoice(
+        state.video ?? video, original ? watchOriginalAudioPreference : trackId,
         label: uniqueLabel ? label : null);
     if (trackId == null
-        ? player.savedWatchAudioTrackId == null
+        ? player.savedWatchAudioTrackId == null &&
+            !player.hasLocalWatchAudioChoice &&
+            (defaultWatchAudioTrackId == null ||
+                _selectedWatchAudioTrackId == defaultWatchAudioTrackId)
         : _selectedWatchAudioTrackId == trackId) {
       await saveChoice();
       return true;
@@ -2788,13 +3011,124 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
     var refusedOpening = false;
     var triedBackupForMissingPrimaryRendition = false;
     var missingRenditionRecoveryUnavailable = false;
+    final networkOccurrence = player.decoderNetworkPlaybackOccurrence;
+    Video? pendingNetworkVideo;
+
+    Future<PlaybackNetworkRecovery> recoverNetworkFailure(
+        Object error, Video? source,
+        {required bool remote}) async {
+      if (!remote ||
+          !_networkAudioFailure(error) ||
+          !player.decoderPlaybackNetworkHandoff.canObserveRouteChanges ||
+          source == null ||
+          _playbackOffline ||
+          source.downloadPlaybackOnly ||
+          source.explicitMusicDownload != null) {
+        return PlaybackNetworkRecovery.unchanged;
+      }
+      bool sameOccurrence() =>
+          active() &&
+          identical(database, db) &&
+          player.decoderNetworkPlaybackOccurrence == networkOccurrence;
+      final recovery = await player.decoderPlaybackNetworkHandoff.recover(
+          occurrence: networkOccurrence,
+          transportFailure: true,
+          isCurrent: sameOccurrence);
+      if (!sameOccurrence() || finishOutgoingSource()) {
+        return PlaybackNetworkRecovery.stale;
+      }
+      if (recovery == PlaybackNetworkRecovery.offline) {
+        _failPlayback(error,
+            position: _pendingSeek ?? startAt ?? current.position,
+            musicUploadFailure: PlaybackFailureReason.networkOffline);
+      }
+      if (recovery != PlaybackNetworkRecovery.retry) return recovery;
+      if (!_wantsToPlay ||
+          !player.intendsPlayback ||
+          (_selectedSourceIsMusic && !settings.state.musicAutoReconnect)) {
+        // A verified interruption says nothing about the chosen instance.
+        // Leave the failed occurrence available for explicit Play without
+        // rebuilding media after Pause or against the reconnect setting.
+        _failPlayback(error,
+            position: _pendingSeek ?? startAt ?? current.position,
+            musicUploadFailure: PlaybackFailureReason.temporaryStreamFailure);
+        return PlaybackNetworkRecovery.stale;
+      }
+
+      // Refresh exactly the source which was being decoded, including an
+      // admitted backup, without marking the old route unhealthy. Discard its
+      // signed URL/manifest and rebuild the audio list from the fresh response.
+      _backendMetadataGeneration = generation;
+      try {
+        final refreshed = await player.refreshNetworkHandoffPlayback(source,
+            isCurrent: sameOccurrence);
+        if (!sameOccurrence()) return PlaybackNetworkRecovery.stale;
+        pendingNetworkVideo = refreshed.preservingMusicMetadataFrom(source);
+        return PlaybackNetworkRecovery.retry;
+      } finally {
+        if (_backendMetadataGeneration == generation) {
+          _backendMetadataGeneration = null;
+        }
+      }
+    }
+
     MissingMusicPlaybackRecovery? missingMusic;
     if (queueId != null && active()) {
       player.reportMusicContentAdvisory(
           queueId: queueId, generation: parentGeneration, advisory: null);
     }
+    var checkedRuntimeNetwork = false;
     try {
       while (active()) {
+        if (pendingNetworkVideo case final next?) {
+          pendingNetworkVideo = null;
+          if (instanceFallback != null) {
+            instanceFallback = next;
+          } else {
+            video = next;
+            emit(state.copyWith(
+                video: next,
+                audioLength: Duration(seconds: next.lengthSeconds ?? 0),
+                loading: true,
+                error: null));
+          }
+          remoteFailure = null;
+          remainingAfterError = null;
+          originFallbackRoute = null;
+          failedBackup = null;
+          watchManifestUnavailable = false;
+          refusedOpening = false;
+          failure = null;
+        }
+        if (!checkedRuntimeNetwork &&
+            firstError != null &&
+            _networkAudioFailure(firstError) &&
+            player.decoderPlaybackNetworkHandoff.canObserveRouteChanges) {
+          checkedRuntimeNetwork = true;
+          // Both rendition fallback and metadata recovery must wait for the
+          // route handoff decision, including startup stalls with alternatives.
+          try {
+            final recovery = await recoverNetworkFailure(
+                firstError, instanceFallback ?? video,
+                remote: _remoteAudioSource(current.audioSource));
+            if (!active() ||
+                recovery == PlaybackNetworkRecovery.stale ||
+                recovery == PlaybackNetworkRecovery.inProgress ||
+                recovery == PlaybackNetworkRecovery.offline) {
+              return false;
+            }
+            if (recovery == PlaybackNetworkRecovery.retry) {
+              failure = null;
+              continue;
+            }
+          } catch (error) {
+            if (!active()) return false;
+            // Only freshly observed metadata errors enter standard recovery.
+            failure = error;
+            remoteFailure = null;
+            remainingAfterError = null;
+          }
+        }
         if (failure != null) {
           final source = instanceFallback ?? video;
           final route = source?.backendPlayback ?? source?.playbackConnection;
@@ -3012,13 +3346,22 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
                         trackId: watchSelection.trackId,
                         progressiveUrl: watch?.progressiveUrl
                       ),
-                preferredWatchLabel: watch == null || watchSelection != null
+                explicitWatchSelection: watchSelection != null,
+                preferredWatchLabel: watch == null
                     ? null
-                    : player.savedWatchAudioLabel,
-                watchManifest:
-                    offline || video == null || watchSelection != null
-                        ? null
-                        : player.watchManifestFor(instanceFallback ?? video),
+                    : watchSelection != null
+                        ? watchAudioTracks
+                            .where(
+                                (track) => track.id == watchSelection.trackId)
+                            .firstOrNull
+                            ?.label
+                        : player.savedWatchAudioLabel,
+                watchManifest: offline || video == null
+                    ? null
+                    : watchSelection == null
+                        ? player.watchManifestFor(instanceFallback ?? video)
+                        : _manifestForWatchSelection(
+                            instanceFallback ?? video, watchSelection.trackId),
                 preferWatchDash: settings.state.useDash,
                 // During a crossfade the incoming song is already audible.
                 // Revalidate that rendition without restarting it at zero if
@@ -3092,6 +3435,9 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
                           .toList();
           MusicAudioQuality? effective;
           String? watchTrackId;
+          var actualWatchTracks = watchTracks;
+          WatchManifestSource? admittedWatchManifest;
+          String? manifestDefaultId;
           AudioSource? mountedSource;
           PlayerException? otherRenditionFailure = remaining != null &&
                   firstError is PlayerException &&
@@ -3261,6 +3607,55 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
                           .playbackCache?['download'] is Map;
               effective = sourceQualities[sources[index]];
               watchTrackId = watchTrackIds[sources[index]];
+              if (watch != null &&
+                  mountedSource is DashAudioSource &&
+                  mountedSource.inlineDashManifest != null) {
+                final options = await watchManifestAudioOptions(
+                    mountedSource.inlineDashManifest!);
+                if (!active()) return false;
+                if (options.isNotEmpty) {
+                  final nativeId =
+                      await current.getSelectedAudioAdaptationSetId();
+                  if (!active()) return false;
+                  final preferredSet =
+                      mountedSource.preferredAudioAdaptationSetId;
+                  if (nativeId != null &&
+                      preferredSet != null &&
+                      nativeId != preferredSet) {
+                    throw PlayerException(
+                        -1, 'Requested audio adaptation set not selected', null,
+                        renditionUnplayable: true);
+                  }
+                  final setId = nativeId ?? preferredSet;
+                  final actual = options
+                      .where((option) =>
+                          setId != null &&
+                          option.track.adaptationSetId == setId)
+                      .singleOrNull;
+                  if (requestedTrackId != null &&
+                      actual != null &&
+                      actual.choice.id != requestedTrackId &&
+                      watchTrackId != requestedTrackId) {
+                    throw PlayerException(
+                        -1, 'Requested audio rendition not selected', null,
+                        renditionUnplayable: true);
+                  }
+                  actualWatchTracks =
+                      options.map((option) => option.choice).toList();
+                  manifestDefaultId =
+                      defaultWatchManifestAudio(options)?.choice.id;
+                  watchTrackId = actual?.choice.id;
+                  admittedWatchManifest = (
+                    url: mountedSource.sourceUrl,
+                    dash: true,
+                    inlineDashManifest: mountedSource.inlineDashManifest,
+                    generated: false,
+                    language: actual?.track.language,
+                    label: actual?.track.label,
+                    trackId: watchTrackId,
+                  );
+                }
+              }
               _remainingFormats = sources
                   .skip(index + 1)
                   .whereType<UriAudioSource>()
@@ -3278,6 +3673,18 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
               break;
             } catch (error) {
               if (!active()) return false;
+              final networkRecovery = await recoverNetworkFailure(
+                  error, instanceFallback ?? video,
+                  remote: _remoteAudioSource(sources[index]));
+              if (!active() ||
+                  networkRecovery == PlaybackNetworkRecovery.stale ||
+                  networkRecovery == PlaybackNetworkRecovery.inProgress ||
+                  networkRecovery == PlaybackNetworkRecovery.offline) {
+                return false;
+              }
+              if (networkRecovery == PlaybackNetworkRecovery.retry) {
+                throw const _FreshNetworkAudioSource();
+              }
               if (watchPlayback &&
                   _watchManifestSource(sources[index]) &&
                   _refreshableWatchManifestFailure(error)) {
@@ -3649,8 +4056,9 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
                 savedDownloadSha256:
                     download is Map ? download['sha256'] as String? : null);
           }
-          _watchAudioTracks = List.unmodifiable(watchTracks);
+          _watchAudioTracks = List.unmodifiable(actualWatchTracks);
           _selectedWatchAudioTrackId = watchTrackId;
+          _manifestDefaultWatchAudioId = manifestDefaultId;
           _watchAudioRoute = watch == null ? null : playbackRoute;
           if (menuRoute != null && video != null) {
             if (_qualityPreference != effective) _qualityPreference = null;
@@ -3693,6 +4101,10 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
           if (!_playbackOffline && video != null && active()) {
             if (watch != null) {
               player.rememberWatchAudioTrack(video, watchTrackId);
+              if (admittedWatchManifest != null) {
+                player.rememberListenManifestAudio(
+                    video, admittedWatchManifest);
+              }
             }
             if (!endedOnAdmission) {
               final playing =
@@ -3727,6 +4139,14 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
           return true;
         } catch (error) {
           if (!active()) return false;
+          if (error is _FreshNetworkAudioSource) {
+            failure = null;
+            continue;
+          }
+          if (error is PlaybackNetworkRecoveryInProgress ||
+              error is PlaybackNetworkOffline) {
+            rethrow;
+          }
           if (watchSelection != null || cachedQuality != null) {
             // The original track can play throughout source resolution. Restore
             // the position where it stopped, including a newer deferred seek.
@@ -3751,7 +4171,14 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
       }
     } catch (error) {
       if (active()) {
+        if (error is PlaybackNetworkRecoveryInProgress) return false;
         if (finishOutgoingSource()) return false;
+        if (error is PlaybackNetworkOffline) {
+          _failPlayback(error,
+              position: _pendingSeek ?? startAt ?? current.position,
+              musicUploadFailure: PlaybackFailureReason.networkOffline);
+          return false;
+        }
         PlaybackFailureReason? musicFailure;
         final source = video;
         final temporaryMediaFailure = isTemporaryMusicMediaFailure(error);
@@ -3871,7 +4298,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
 
   @override
   Future<void> playVideo(bool offline, {Duration? startAt}) async {
-    if (!player.state.isAudio) return;
+    if (isClosed || !player.state.isAudio) return;
     if (state.video == null && state.offlineVideo == null) return;
     _abRepeat.detach();
     final generation = ++_playbackGeneration;
@@ -3879,6 +4306,15 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
     _clearWatchAudioTracks();
     _qualityPreference = null;
     _parentPlaybackGeneration = player.backendPlaybackGeneration;
+    final currentVideo = state.video;
+    if (!offline &&
+        currentVideo != null &&
+        player.state.currentQueueId == playbackQueueId(currentVideo)) {
+      // Mounting a restored or directly selected occurrence also establishes
+      // its route baseline. begin is idempotent for the parent-owned occurrence.
+      player.decoderPlaybackNetworkHandoff
+          .begin(player.decoderNetworkPlaybackOccurrence);
+    }
     _loadingGeneration = generation;
     _backendMetadataGeneration = null;
     _pendingSeek = null;

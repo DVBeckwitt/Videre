@@ -204,6 +204,33 @@ class _ManualMusicDecoder {
             await decoder.seek(position);
           }
         } on PlayerException catch (error) {
+          if (openingSource &&
+              entry is Video &&
+              _remoteAudioSource(plan.sources[index]) &&
+              _networkAudioFailure(error)) {
+            final player = owner.player;
+            final occurrence = player.networkPlaybackOccurrence;
+            final recovery = await player.playbackNetworkHandoff.recover(
+                occurrence: occurrence,
+                transportFailure: true,
+                isCurrent: admitted);
+            if (!admitted() ||
+                recovery == PlaybackNetworkRecovery.stale ||
+                recovery == PlaybackNetworkRecovery.inProgress) {
+              return false;
+            }
+            if (recovery == PlaybackNetworkRecovery.offline) {
+              exhaustedSourceFailure = const ManualMusicSourceFailure(
+                  PlaybackNetworkOffline(),
+                  reason: PlaybackFailureReason.networkOffline);
+              return false;
+            }
+            if (recovery == PlaybackNetworkRecovery.retry) {
+              exhaustedSourceFailure =
+                  ManualMusicSourceFailure(error, refreshNetworkHandoff: true);
+              return false;
+            }
+          }
           MusicPlaybackTrace.event(MusicPlaybackStage.decoder,
               candidate: musicCandidateOrdinal(entry),
               error: error,

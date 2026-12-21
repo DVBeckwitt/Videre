@@ -21,6 +21,7 @@ import '../../network/gateway_session_bridge.dart';
 import '../../network/media_companion.dart';
 import '../../network/nerdvpn_access.dart';
 import '../../network/network_proxy.dart';
+import '../../network/playback_network_handoff.dart';
 import '../../network/tor_browser.dart';
 import '../../service.dart' show watchPreviewMetadataLifetime;
 import '../../settings/models/db/server.dart';
@@ -36,6 +37,7 @@ import '../media_source.dart';
 import '../models/backend_playback.dart';
 import '../models/media_command.dart';
 import '../models/playback_pitch.dart';
+import '../models/playback_queue.dart';
 import '../models/playback_cache_identity.dart';
 import '../models/playback_instance_fallback.dart';
 import '../models/playback_recovery.dart';
@@ -224,6 +226,23 @@ List<BetterPlayerDataSource> _buildPlaybackDataSources(
     onBlockedIndexedMediaOrigin?.call();
   }
 
+  final availableAudio = <String, AudioTrack>{
+    for (final format in video.adaptiveFormats ?? const [])
+      if (format.audioTrack != null) format.audioTrack!.id: format.audioTrack!,
+    for (final format in video.formatStreams ?? const [])
+      if (format.audioTrack != null) format.audioTrack!.id: format.audioTrack!,
+  };
+  final availableTracks = [
+    for (final entry in availableAudio.entries)
+      (id: entry.key, label: entry.value.displayName)
+  ];
+  final preferredProgressiveTrack =
+      preferredWatchAudioTrack(preferredAudioTrack, availableTracks) ??
+          availableAudio.values
+              .where((track) => track.audioIsDefault)
+              .singleOrNull
+              ?.id ??
+          originalWatchAudioId(availableTracks);
   final ordinaryStreams = <({String resolution, String url, bool isVideo})>[];
   final matchingStreams = <({String resolution, String url, bool isVideo})>[];
   final streamUrls = <String>{};
@@ -231,8 +250,8 @@ List<BetterPlayerDataSource> _buildPlaybackDataSources(
     if (stream.isLegacyHd720) continue;
     final isVideo = stream.type.toLowerCase().startsWith('video/');
     final mayMatch = isVideo &&
-        preferredAudioTrack != null &&
-        watchAudioTrackId(stream.audioTrack) == preferredAudioTrack;
+        preferredProgressiveTrack != null &&
+        watchAudioTrackId(stream.audioTrack) == preferredProgressiveTrack;
     if (ordinaryStreams.length == _maxPlaybackSources &&
         (!mayMatch || matchingStreams.length == _maxPlaybackSources)) {
       continue;
@@ -243,7 +262,7 @@ List<BetterPlayerDataSource> _buildPlaybackDataSources(
     if (streamUrls.contains(key)) continue;
     final matches = mayMatch &&
         watchAudioTrackIdForProgressiveUrl(video, server, safeUrl) ==
-            preferredAudioTrack;
+            preferredProgressiveTrack;
     final target = matches ? matchingStreams : ordinaryStreams;
     if (target.length == _maxPlaybackSources) continue;
     streamUrls.add(key);
@@ -254,7 +273,8 @@ List<BetterPlayerDataSource> _buildPlaybackDataSources(
       stream.itag,
     ]);
     target.add((resolution: resolution, url: safeUrl, isVideo: isVideo));
-    if (preferredAudioTrack == null && target.length == _maxPlaybackSources) {
+    if (preferredProgressiveTrack == null &&
+        target.length == _maxPlaybackSources) {
       break;
     }
   }
@@ -869,6 +889,7 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
   bool _sourceBackendRetryable = false;
   InvidiousServiceError? _lastManifestHttpFailure;
   bool? _nativeStartupTransportFailure;
+  bool _networkTransportFailure = false;
   bool _sourceInstanceRetryable = false;
   bool _instanceFallbackDisqualified = false;
   bool _decoderOutcomeRecorded = false;
@@ -897,6 +918,17 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
   VoidCallback? _qualityFailureFeedback;
   bool _qualityRollbackRefusedNetwork = false;
   BetterPlayerSubtitlesSource? _failedSubtitle;
+  ({
+    BetterPlayerDataSource source,
+    List<BetterPlayerAsmsAudioTrack> tracks
+  })? _discoveredAudio;
+  final watchAudioDiscoveryRevision = ValueNotifier<int>(0);
+  int? _audioSourceTrialGeneration;
+  bool _audioSourceTrialFailed = false;
+  BetterPlayerAsmsAudioTrack? _audioSourceTrialTarget;
+
+  bool get _audioSourceTrialActive =>
+      _audioSourceTrialGeneration == _playbackGeneration;
   final _localSubtitles = const WatchLocalSubtitles();
   _WatchSubtitlePlayback? _localSubtitlePlayback;
   _WatchSubtitlePlayback? _mountedLocalSubtitlePlayback;
@@ -916,7 +948,10 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
   static const subtitleTimingStep = Duration(milliseconds: 100);
   static const subtitleTimingLimit = Duration(seconds: 10);
 
-  bool get _shouldPlay => _requestedPlaying && player.shouldStartPlayback;
+  bool get _shouldPlay =>
+      !_audioSourceTrialActive &&
+      _requestedPlaying &&
+      player.shouldStartPlayback;
 
   bool get isOnionPlayback =>
       _playbackServer != null &&
@@ -963,6 +998,7 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
     PlaybackInstanceFallback.revision.removeListener(_revalidateBackupConsent);
     await _subtitleSizeSubscription.cancel();
     await stopForProxyChange();
+    watchAudioDiscoveryRevision.dispose();
     await super.close();
   }
 
@@ -990,6 +1026,7 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
     _localSubtitleSelected = false;
     dismissSubtitleFailure();
     _playbackGeneration++;
+    _clearDiscoveredAudio();
     _subtitleTimingPlayback = null;
     _clearQualityPreparation();
     _playbackSources = const [];
@@ -1193,6 +1230,10 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
       }
     }
     if (event.betterPlayerEventType == BetterPlayerEventType.exception) {
+      if (_audioSourceTrialActive) {
+        _audioSourceTrialFailed = true;
+        return;
+      }
       if (_backendRecoveryPending || _terminalErrorSent) return;
       if (event.parameters?['nadekoMediaRefused'] == true &&
           _reportNadekoMediaRefusal()) {
@@ -1206,6 +1247,8 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
         return;
       }
       final retryable = event.parameters?['backendRetryable'] == true;
+      _networkTransportFailure =
+          event.parameters?['networkTransportFailure'] == true;
       final instanceRetryable =
           retryable || event.parameters?['instanceRetryable'] == true;
       _instanceFallbackDisqualified |=
@@ -1230,41 +1273,27 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
       } else {
         _sourceInstanceRetryable = instanceRetryable;
       }
-      if (_playbackInitialized &&
-          !_usingSavedRendition &&
-          _savedQualitySource != null &&
-          !_downloadReuseFailed) {
-        unawaited(_restoreSavedQualitySource(
-            _playbackGeneration, _playbackSourceIndex));
-        return;
-      }
-      if (_playbackInitialized &&
-          !_playbackOffline &&
-          _sourceMediaOriginBlocked &&
-          !retryable &&
-          _playbackSourceIndex + 1 < _playbackSources.length) {
-        _continueAfterBlockedMedia();
-        return;
-      }
-      if (_playbackInitialized && (_playbackOffline || !instanceRetryable)) {
-        _emitTerminalPlaybackError();
-      } else if (_playbackInitialized) {
+      if (_playbackInitialized) {
         final generation = _playbackGeneration;
         final sourceIndex = _playbackSourceIndex;
-        final recovery = retryable
-            ? _recoverPlayback(generation, sourceIndex)
-            : _recoverBackend(generation, sourceIndex);
-        unawaited(recovery.then((recovered) {
-          if (!recovered && _isCurrentAttempt(generation, sourceIndex)) {
-            _emitTerminalPlaybackError();
-          }
-        }));
+        if (_networkTransportFailure && !_usingSavedRendition) {
+          unawaited(_recoverFromNetworkHandoff(generation, sourceIndex)
+              .then((handled) {
+            if (!handled && _isCurrentAttempt(generation, sourceIndex)) {
+              _handleInitializedSourceFailure(retryable, instanceRetryable);
+            }
+          }));
+        } else {
+          _handleInitializedSourceFailure(retryable, instanceRetryable);
+        }
       } else {
         _requestSourceFailure();
       }
       return;
     }
-    if (!_backendRecoveryPending && _controllerSetupAttempt == null) {
+    if (!_audioSourceTrialActive &&
+        !_backendRecoveryPending &&
+        _controllerSetupAttempt == null) {
       if (event.betterPlayerEventType == BetterPlayerEventType.play) {
         _requestedPlaying = true;
       } else if (event.betterPlayerEventType == BetterPlayerEventType.pause) {
@@ -1451,6 +1480,10 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
         _parentPlaybackGeneration != player.backendPlaybackGeneration) {
       return;
     }
+    if (_audioSourceTrialActive) {
+      _audioSourceTrialFailed = true;
+      return;
+    }
     _terminalErrorSent = true;
     _cancelRewindHold?.call();
     final route = _playbackOwner?.route ??
@@ -1509,6 +1542,120 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
     );
   }
 
+  void _handleInitializedSourceFailure(bool retryable, bool instanceRetryable) {
+    if (!_usingSavedRendition &&
+        _savedQualitySource != null &&
+        !_downloadReuseFailed) {
+      unawaited(_restoreSavedQualitySource(
+          _playbackGeneration, _playbackSourceIndex));
+      return;
+    }
+    if (!_playbackOffline &&
+        _sourceMediaOriginBlocked &&
+        !retryable &&
+        _playbackSourceIndex + 1 < _playbackSources.length) {
+      _continueAfterBlockedMedia();
+      return;
+    }
+    if (_playbackOffline || !instanceRetryable) {
+      _emitTerminalPlaybackError();
+      return;
+    }
+    final generation = _playbackGeneration;
+    final sourceIndex = _playbackSourceIndex;
+    final recovery = retryable
+        ? _recoverPlayback(generation, sourceIndex)
+        : _recoverBackend(generation, sourceIndex);
+    unawaited(recovery.then((recovered) {
+      if (!recovered && _isCurrentAttempt(generation, sourceIndex)) {
+        _emitTerminalPlaybackError();
+      }
+    }));
+  }
+
+  /// An actual transport interruption following a default-network change
+  /// gets its own same-route attempt before backend recovery or health reports.
+  Future<bool> _recoverFromNetworkHandoff(
+      int generation, int sourceIndex) async {
+    final video = state.video;
+    final source = _playbackSources.elementAtOrNull(sourceIndex);
+    final controller = videoController;
+    if (!_networkTransportFailure ||
+        _playbackOffline ||
+        video == null ||
+        source?.type != BetterPlayerDataSourceType.network ||
+        _usingSavedRendition ||
+        _playbackOwner == null ||
+        _instanceFallbackDisqualified) {
+      return false;
+    }
+    if (!_isCurrentAttempt(generation, sourceIndex) ||
+        _backendRecoveryPending) {
+      return true;
+    }
+    final occurrence = player.decoderNetworkPlaybackOccurrence;
+    bool active() =>
+        _isCurrentAttempt(generation, sourceIndex) &&
+        identical(videoController, controller) &&
+        player.decoderNetworkPlaybackOccurrence == occurrence;
+    final resumeAt = _resumePosition;
+    final hadInitialized = _playbackInitialized;
+    final pendingFallback = _pendingInstanceFallback;
+    _backendRecoveryPending = true;
+    player.setEvent(const MediaEvent(state: MediaState.buffering));
+    try {
+      final recovery = await player.decoderPlaybackNetworkHandoff.recover(
+          occurrence: occurrence, transportFailure: true, isCurrent: active);
+      if (!active() ||
+          recovery == PlaybackNetworkRecovery.stale ||
+          recovery == PlaybackNetworkRecovery.inProgress) {
+        return true;
+      }
+      if (recovery == PlaybackNetworkRecovery.unchanged) return false;
+      if (recovery == PlaybackNetworkRecovery.offline) {
+        _emitTerminalPlaybackError(
+            reason: PlaybackFailureReason.networkOffline);
+        return true;
+      }
+      try {
+        final replacement = await player.refreshNetworkHandoffPlayback(video,
+            isCurrent: active);
+        if (!active()) return true;
+        emit(state.copyWith(video: replacement));
+        _backendRecoveryPending = false;
+        await _playVideo(false,
+            startAt: _pendingSeek ?? resumeAt,
+            preservePlaybackIntent: true,
+            recoveringPlayback: hadInitialized,
+            instanceFallback: pendingFallback == null
+                ? null
+                : (previous: pendingFallback.previous, alternate: replacement));
+      } catch (error) {
+        if (!active()) return true;
+        if (error is PlaybackNetworkOffline) {
+          _emitTerminalPlaybackError(
+              reason: PlaybackFailureReason.networkOffline);
+          return true;
+        }
+        if (!isPlaybackMetadataRetryable(error)) {
+          _emitTerminalPlaybackError(
+              cause: error,
+              stage: RecordingFailureStage.metadata,
+              reason: error is InvidiousServiceError && error.statusCode == 429
+                  ? PlaybackFailureReason.rateLimited
+                  : null);
+          return true;
+        }
+        // A real server failure after the link has stabilized retains
+        // the established backend recovery path.
+        return false;
+      }
+      return true;
+    } finally {
+      if (generation == _playbackGeneration) _backendRecoveryPending = false;
+    }
+  }
+
   void _requestSourceFailure() {
     if (_sourceFailurePending) return;
     _sourceFailurePending = true;
@@ -1559,7 +1706,8 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
       {required bool success}) {
     final owner = _playbackOwner;
     final source = _playbackSources.elementAtOrNull(sourceIndex);
-    if (_decoderOutcomeRecorded ||
+    if (_audioSourceTrialActive ||
+        _decoderOutcomeRecorded ||
         _playbackOffline ||
         _terminalErrorSent ||
         player.state.isAudio ||
@@ -1600,6 +1748,15 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
       return;
     }
     _sourceFailurePending = false;
+    if (_audioSourceTrialActive) {
+      _audioSourceTrialFailed = true;
+      return;
+    }
+    if (_networkTransportFailure &&
+        await _recoverFromNetworkHandoff(generation, sourceIndex)) {
+      return;
+    }
+    if (!_isCurrentAttempt(generation, sourceIndex)) return;
     final source = _playbackSources[sourceIndex];
     // A decoder or parse failure may fall back to the instance's MPD.
     // A native refusal (including a cooldown) must stop the extra request.
@@ -1698,6 +1855,11 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
       tryAlternate = true;
     } catch (error) {
       if (!active()) return true;
+      if (error is PlaybackNetworkOffline) {
+        _emitTerminalPlaybackError(
+            reason: PlaybackFailureReason.networkOffline);
+        return true;
+      }
       // Access denials, cooldowns and privacy refusals never authorize another
       // route. Only classified transient failures may use the existing budget.
       tryAlternate = isPlaybackMetadataRetryable(error);
@@ -1752,6 +1914,11 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
             },
           );
         } catch (error) {
+          if (error is PlaybackNetworkOffline && active()) {
+            _emitTerminalPlaybackError(
+                reason: PlaybackFailureReason.networkOffline);
+            return true;
+          }
           if (!isPlaybackMetadataRetryable(error)) {
             return !active() || _finishManifestRecoveryWithMetadataError(error);
           }
@@ -1798,7 +1965,12 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
         }
       }
       return true;
-    } catch (_) {
+    } catch (error) {
+      if (error is PlaybackNetworkOffline && active()) {
+        _emitTerminalPlaybackError(
+            reason: PlaybackFailureReason.networkOffline);
+        return true;
+      }
       // API and decoder diagnostics can contain signed URLs. The existing
       // terminal state is enough here; do not log request data during recovery.
       return !active();
@@ -1818,6 +1990,7 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
     player.beginDecoderPlaybackSource();
     _sourceBackendRetryable = false;
     _nativeStartupTransportFailure = null;
+    _networkTransportFailure = false;
     _sourceMediaOriginBlocked = false;
     final generation = _playbackGeneration;
     final sourceIndex = _playbackSourceIndex;
@@ -2033,9 +2206,7 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
     final previousManifest = preferenceOwner == null
         ? null
         : player.watchManifestFor(preferenceOwner);
-    final restoreAudioTrack = source.useAsmsAudioTracks != false &&
-        (watchPreference?.trackId != null ||
-            previousManifest?.language != null);
+    final restoreAudioTrack = source.useAsmsAudioTracks != false;
     BetterPlayerAsmsAudioTrack? selectInitialAudioTrack(
         List<BetterPlayerAsmsAudioTrack> tracks) {
       if (!_isCurrentAttempt(generation, sourceIndex) ||
@@ -2043,16 +2214,20 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
           tracks.isEmpty) {
         return null;
       }
+      if (_audioSourceTrialActive) {
+        return _matchingAudioTrack(_audioSourceTrialTarget, tracks);
+      }
       final selected = _preferredManifestAudioTrack(
               _qualityMetadata ?? watchVideo,
               tracks,
               watchPreference?.trackId,
               previousManifest) ??
-          tracks.first;
+          _metadataDefaultAudioTrack(tracks, _qualityMetadata ?? watchVideo);
       // Discovery may finish after the native decoder returns ready. Record
       // the actual selected track once the controller has applied the choice.
       scheduleMicrotask(() {
-        if (_isCurrentAttempt(generation, sourceIndex) &&
+        if (selected != null &&
+            _isCurrentAttempt(generation, sourceIndex) &&
             identical(controller?.betterPlayerAsmsAudioTrack, selected)) {
           _rememberManifestAudio(watchVideo, source);
         }
@@ -2132,6 +2307,11 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
       setupFailed = true;
       if (_isCurrentAttempt(generation, sourceIndex)) {
         final details = error is PlatformException ? error.details : null;
+        _networkTransportFailure |=
+            (details is Map && details['networkTransportFailure'] == true) ||
+                (videoController?.videoPlayerController?.value
+                        .networkTransportFailure ??
+                    false);
         if (((details is Map && details['nadekoMediaRefused'] == true) ||
                 videoController
                         ?.videoPlayerController?.value.nadekoMediaRefused ==
@@ -2187,6 +2367,11 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
         _terminalErrorSent) {
       return;
     }
+    if (_audioSourceTrialActive &&
+        (setupFailed || _audioSourceTrialFailed || _sourceFailurePending)) {
+      _audioSourceTrialFailed = true;
+      return;
+    }
     if (setupFailed || _sourceFailurePending) {
       _sourceFailurePending = true;
       await _handleSourceFailure(generation, sourceIndex);
@@ -2201,7 +2386,8 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
         _pendingInstanceFallback = null;
       }
       final video = state.video;
-      if (!_playbackOffline &&
+      if (!_audioSourceTrialActive &&
+          !_playbackOffline &&
           parentPositionGeneration == player.playbackPositionGeneration &&
           video != null &&
           server != null &&
@@ -2400,6 +2586,14 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
     if (player.state.isAudio) {
       return;
     }
+    final currentVideo = state.video;
+    if (!offline &&
+        currentVideo != null &&
+        player.state.currentQueueId == playbackQueueId(currentVideo)) {
+      player.decoderPlaybackNetworkHandoff
+          .begin(player.decoderNetworkPlaybackOccurrence);
+    }
+    _clearDiscoveredAudio();
     _cancelRewindHold?.call();
     _endSpeedBoost?.call();
     dismissSubtitleFailure();
@@ -2917,9 +3111,8 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
     return '${track?.height}p - ${prettyBytes((track?.bitrate ?? 0).toDouble(), bits: true)}/s';
   }
 
-  String _audioTrackToString(BetterPlayerAsmsAudioTrack? track) {
-    return '${track?.label} ${track?.language != null ? '- ${track?.language}' : ''}';
-  }
+  String _audioTrackToString(BetterPlayerAsmsAudioTrack track) =>
+      watchManifestTrackLabel(track);
 
   String _subtitleToString(BetterPlayerSubtitlesSource? source) {
     return '${source?.name}';
@@ -3201,28 +3394,200 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
     return tracks.indexOf(state.selectedNonDashTrack);
   }
 
+  void _clearDiscoveredAudio() {
+    if (_discoveredAudio == null) return;
+    _discoveredAudio = null;
+    watchAudioDiscoveryRevision.value++;
+  }
+
+  List<BetterPlayerAsmsAudioTrack> get _nativeAudioTracks =>
+      videoController?.betterPlayerAsmsAudioTracks ?? const [];
+
+  bool get watchAudioTracksAreDiscovered =>
+      _nativeAudioTracks.length <= 1 && _discoveredAudio != null;
+
+  List<BetterPlayerAsmsAudioTrack> get watchAudioTrackChoices =>
+      state.video == null
+          ? const []
+          : watchAudioTracksAreDiscovered
+              ? _discoveredAudio!.tracks
+              : _nativeAudioTracks;
+
+  List<BetterPlayerAsmsAudioTrack> get _audioTracks => watchAudioTrackChoices;
   @override
   List<String> getAudioTracks() {
-    if (state.video != null) {
-      if (videoController?.betterPlayerAsmsAudioTracks?.isNotEmpty ?? false) {
-        return videoController?.betterPlayerAsmsAudioTracks
-                ?.map(_audioTrackToString)
-                .toList() ??
-            [];
-      }
+    final labels = _audioTracks.map(_audioTrackToString).toList();
+    return [
+      for (final (index, label) in labels.indexed)
+        if (labels.where((other) => other == label).length > 1)
+          '$label (${labels.take(index + 1).where((other) => other == label).length})'
+        else
+          label,
+    ];
+  }
+
+  BetterPlayerAsmsAudioTrack? get _defaultAudioTrack =>
+      _audioTracks.where((track) => track.isDefault).singleOrNull ??
+      _audioTracks.where((track) => track.isMain).singleOrNull ??
+      _metadataDefaultAudioTrack(
+          _audioTracks, _qualityMetadata ?? state.video) ??
+      _originalAudioTrack;
+
+  BetterPlayerAsmsAudioTrack? get _originalAudioTrack =>
+      _audioTracks
+          .where((track) => track.isOriginal && track.variant == null)
+          .singleOrNull ??
+      _audioTracks.where((track) => track.isOriginal).singleOrNull;
+
+  int? _audioTrackIndex(BetterPlayerAsmsAudioTrack? track) {
+    final index = _audioTracks.indexWhere((other) => identical(track, other));
+    return index < 0 ? null : index;
+  }
+
+  int? get defaultWatchAudioTrackIndex => _audioTrackIndex(_defaultAudioTrack);
+  int? get originalWatchAudioTrackIndex =>
+      _audioTrackIndex(_originalAudioTrack);
+  int? get localWatchAudioTrackIndex =>
+      player.hasLocalWatchAudioChoice && selectedAudioTrack() >= 0
+          ? selectedAudioTrack()
+          : null;
+
+  int? get preferredWatchAudioTrackIndex {
+    final video = state.video;
+    final preference = player.savedWatchAudioTrackId;
+    if (video == null || preference == null) return null;
+    return _audioTrackIndex(_preferredManifestAudioTrack(
+        _qualityMetadata ?? video, _audioTracks, preference, null));
+  }
+
+  bool get audioPreferenceUnavailable =>
+      player.savedWatchAudioTrackId != null &&
+      preferredWatchAudioTrackIndex == null &&
+      localWatchAudioTrackIndex == null &&
+      _audioTracks.isNotEmpty;
+
+  bool isWatchAudioTrackLocalOnly(int index) {
+    final track = _audioTracks.elementAtOrNull(index);
+    final video = state.video;
+    if (track == null || video == null) return true;
+    final id = _watchChoiceForManifestTrack(
+        _qualityMetadata ?? video, track, _audioTracks);
+    return id == null || watchAudioIsLocalId(id);
+  }
+
+  BetterPlayerDataSource? get _audioDiscoveryCandidate {
+    if (_playbackOffline ||
+        _usingSavedRendition ||
+        state.video?.liveNow == true ||
+        _playbackOwner == null ||
+        _pendingInstanceFallback != null) {
+      return null;
     }
-    // for offline video we don't offer video track selection
-    return [];
+    return _playbackSources
+        .where((source) =>
+            source.videoFormat == BetterPlayerVideoFormat.dash &&
+            source.useAsmsAudioTracks != false &&
+            source.type == BetterPlayerDataSourceType.network)
+        .firstOrNull;
+  }
+
+  bool get canCheckOtherAudioTracks =>
+      _audioTracks.length <= 1 &&
+      _discoveredAudio == null &&
+      _audioDiscoveryCandidate != null;
+
+  bool _checkingAudioTracks = false;
+
+  Future<bool> checkOtherAudioTracks() async {
+    final alternative = _audioDiscoveryCandidate;
+    final video = state.video;
+    final server = _playbackServer;
+    if (_checkingAudioTracks ||
+        !canCheckOtherAudioTracks ||
+        alternative == null ||
+        video == null ||
+        server == null) {
+      return false;
+    }
+    final generation = _playbackGeneration;
+    final index = _playbackSourceIndex;
+    final owner = _playbackOwner;
+    bool active() =>
+        _isCurrentAttempt(generation, index) &&
+        identical(state.video, video) &&
+        owner == _playbackOwner;
+    _checkingAudioTracks = true;
+    try {
+      if (!await _qualityRouteIsCurrent() || !active()) return false;
+      String? manifest;
+      bool blocked = false;
+      final resolved = await service.dashManifestResolver.resolve(
+          alternative.url, video.videoId, server,
+          requireManifest: true,
+          throwRetryable: true,
+          hasNativeCompanionContext: alternative.mediaCompanions != null,
+          onMediaOriginBlocked: () => blocked = true,
+          onManifest: (body) => manifest = body,
+          isCurrent: active);
+      if (!active() ||
+          blocked ||
+          resolved == null ||
+          manifest == null ||
+          !await _qualityRouteIsCurrent() ||
+          !active()) {
+        return false;
+      }
+      final parsed = await BetterPlayerAsmsUtils.parseDash(manifest!, resolved);
+      if (!active()) return false;
+      final tracks = parsed.audios ?? const <BetterPlayerAsmsAudioTrack>[];
+      if (tracks.isEmpty) {
+        return false;
+      }
+      final source = alternative.copyWith(
+        url: resolved,
+        inlineDashManifest: manifest,
+        useAsmsAudioTracks: true,
+        playbackCache: _isCrossProfileFallback(owner?.route)
+            ? null
+            : playbackCacheIdentity(
+                video: _qualityMetadata ?? video,
+                server: server,
+                sourceUrl: resolved,
+                mediaCompanions: alternative.mediaCompanions != null,
+                companionPolicy: _watchCompanionCachePolicy(owner?.route),
+                sessionId: alternative.playbackCache?['sessionId'] as String? ??
+                    '$generation'),
+      );
+      _discoveredAudio = (source: source, tracks: List.unmodifiable(tracks));
+      watchAudioDiscoveryRevision.value++;
+      return true;
+    } catch (_) {
+      return false;
+    } finally {
+      _checkingAudioTracks = false;
+    }
+  }
+
+  BetterPlayerAsmsAudioTrack? _matchingAudioTrack(
+      BetterPlayerAsmsAudioTrack? selected,
+      List<BetterPlayerAsmsAudioTrack> tracks) {
+    if (selected == null) return null;
+    return tracks
+        .where((track) =>
+            identical(track, selected) ||
+            (track.id == selected.id &&
+                track.adaptationSetId == selected.adaptationSetId &&
+                track.language == selected.language &&
+                _audioTrackToString(track) == _audioTrackToString(selected)))
+        .singleOrNull;
   }
 
   @override
   int selectedAudioTrack() {
     if (state.video == null) return -1;
-    final controller = videoController;
-    final selected = controller?.betterPlayerAsmsAudioTrack;
-    return controller?.betterPlayerAsmsAudioTracks
-            ?.indexWhere((track) => identical(track, selected)) ??
-        -1;
+    final confirmed = videoController?.betterPlayerAsmsAudioTrack;
+    final selected = _matchingAudioTrack(confirmed, _audioTracks);
+    return _audioTracks.indexWhere((track) => identical(track, selected));
   }
 
   bool _isLocalSubtitlePlaybackCurrent(_WatchSubtitlePlayback playback) =>
@@ -3489,36 +3854,195 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
 
   @override
   Future<void> selectAudioTrack(int index) async {
-    final controller = videoController;
-    final tracks = controller?.betterPlayerAsmsAudioTracks;
-    if (controller == null ||
-        tracks == null ||
-        index < 0 ||
-        index >= tracks.length) {
-      return;
-    }
-    final selected = tracks[index];
-    if (_controllerSetupAttempt != null) {
-      controller.videoPlayerController?.cancelPendingStartupPlay();
-    }
-    controller.setAudioTrack(selected);
-    final video = state.video;
-    if (video == null ||
-        !identical(controller.betterPlayerAsmsAudioTrack, selected) ||
-        !_isCurrentAttempt(_playbackGeneration, _playbackSourceIndex)) {
-      return;
-    }
+    await chooseWatchAudioTrack(index);
+  }
 
-    final choice = _watchChoiceForManifestTrack(
-        _qualityMetadata ?? video, selected, tracks);
-    if (_isCurrentAttempt(_playbackGeneration, _playbackSourceIndex) &&
-        _playbackSourceIndex >= 0 &&
-        _playbackSourceIndex < _playbackSources.length) {
-      _rememberManifestAudio(video, _playbackSources[_playbackSourceIndex],
-          selectedByUser: true);
+  bool _switchingWatchAudioTrack = false;
+
+  Future<bool> chooseWatchAudioTrack(int? index,
+      {bool original = false}) async {
+    final controller = videoController;
+    final tracks = _audioTracks;
+    final video = state.video;
+    if (controller == null ||
+        video == null ||
+        tracks.isEmpty ||
+        _switchingWatchAudioTrack) {
+      return false;
     }
-    if (choice != null) {
-      await player.saveWatchAudioChoice(video, choice, label: selected.label);
+    final selected = original
+        ? _originalAudioTrack
+        : index == null
+            ? _defaultAudioTrack
+            : tracks.elementAtOrNull(index);
+    if ((index != null || original) && selected == null) return false;
+    if (selected != null &&
+        watchAudioTracksAreDiscovered &&
+        _matchingAudioTrack(selected, _nativeAudioTracks) == null) {
+      return _chooseDiscoveredAudioTrack(selected,
+          index: index, original: original);
+    }
+    final generation = _playbackGeneration;
+    final sourceIndex = _playbackSourceIndex;
+    bool active() =>
+        _isCurrentAttempt(generation, sourceIndex) &&
+        identical(controller, videoController) &&
+        identical(video, state.video) &&
+        (selected == null ||
+            _audioTracks.any((track) => identical(track, selected)));
+    if (!active()) return false;
+    _switchingWatchAudioTrack = true;
+    try {
+      if (_controllerSetupAttempt != null) {
+        controller.videoPlayerController?.cancelPendingStartupPlay();
+      }
+      final applied = selected == null
+          ? await controller.resetAudioTrack()
+          : await controller.setAudioTrack(selected);
+      if (!active() || !applied) return false;
+      final choice = selected == null
+          ? null
+          : _watchChoiceForManifestTrack(
+              _qualityMetadata ?? video, selected, tracks);
+      if (original ||
+          index == null ||
+          (choice != null && !watchAudioIsLocalId(choice))) {
+        await player.saveWatchAudioChoice(
+            video,
+            original
+                ? watchOriginalAudioPreference
+                : index == null
+                    ? null
+                    : choice,
+            label: selected == null ? null : _audioTrackToString(selected));
+      }
+      if (!active()) return false;
+      if (sourceIndex >= 0 && sourceIndex < _playbackSources.length) {
+        _rememberManifestAudio(video, _playbackSources[sourceIndex],
+            selectedByUser: index != null && !original);
+      }
+      return true;
+    } finally {
+      _switchingWatchAudioTrack = false;
+    }
+  }
+
+  Future<bool> _chooseDiscoveredAudioTrack(BetterPlayerAsmsAudioTrack selected,
+      {required int? index, required bool original}) async {
+    final discovered = _discoveredAudio;
+    final video = state.video;
+    final controller = videoController;
+    final oldSources = _playbackSources;
+    final oldIndex = _playbackSourceIndex;
+    final oldGeneration = _playbackGeneration;
+    if (discovered == null ||
+        video == null ||
+        controller == null ||
+        !discovered.tracks.any((track) => identical(track, selected))) {
+      return false;
+    }
+    _switchingWatchAudioTrack = true;
+    try {
+      if (!await _qualityRouteIsCurrent() ||
+          !_isCurrentAttempt(oldGeneration, oldIndex) ||
+          discovered != _discoveredAudio) {
+        return false;
+      }
+      final resumeAt = _resumePosition;
+      final previousDisqualified = _instanceFallbackDisqualified;
+      final previousRetryable = _sourceInstanceRetryable;
+      final previousManifestFailure = _lastManifestHttpFailure;
+      _playbackStartAt = resumeAt;
+      _waitingForInitialSeek = resumeAt > Duration.zero;
+      final trialGeneration = ++_playbackGeneration;
+      _audioSourceTrialGeneration = trialGeneration;
+      _audioSourceTrialTarget = selected;
+      _audioSourceTrialFailed = false;
+      _playbackSources = [discovered.source];
+      _playbackSourceIndex = 0;
+      _playbackInitialized = false;
+      _terminalErrorSent = false;
+      _sourceFailurePending = false;
+      _backendRecoveryPending = false;
+      bool active() =>
+          _isCurrentAttempt(trialGeneration, 0) &&
+          identical(videoController, controller) &&
+          identical(state.video, video);
+      bool confirmed = false;
+      BetterPlayerAsmsAudioTrack? actual;
+      try {
+        await _setupPlaybackSource();
+        if (!active()) return false;
+        actual = _matchingAudioTrack(selected, _nativeAudioTracks);
+        if (!_audioSourceTrialFailed &&
+            _playbackInitialized &&
+            actual != null &&
+            controller.videoPlayerController?.value.hasError == false) {
+          confirmed = await controller.setAudioTrack(actual);
+        }
+      } catch (_) {
+        confirmed = false;
+      }
+      if (!active()) return false;
+      confirmed = confirmed &&
+          !_audioSourceTrialFailed &&
+          identical(controller.betterPlayerAsmsAudioTrack, actual);
+      // Only the user's explicit choice can commit the new source or alter
+      // preference/history. A failed attempt restores the last working input.
+      _audioSourceTrialGeneration = null;
+      _audioSourceTrialTarget = null;
+      _audioSourceTrialFailed = false;
+      if (!confirmed || actual == null) {
+        if (!await _qualityRouteIsCurrent() || !active()) return false;
+        _playbackStartAt = _pendingSeek ?? resumeAt;
+        _waitingForInitialSeek = _playbackStartAt > Duration.zero;
+        _playbackSources = oldSources;
+        _playbackSourceIndex = oldIndex;
+        _playbackGeneration++;
+        _playbackInitialized = false;
+        _terminalErrorSent = false;
+        _sourceFailurePending = false;
+        _backendRecoveryPending = false;
+        _instanceFallbackDisqualified = previousDisqualified;
+        _sourceInstanceRetryable = previousRetryable;
+        _lastManifestHttpFailure = previousManifestFailure;
+        await _setupPlaybackSource();
+        return false;
+      }
+      _playbackSources = [
+        discovered.source,
+        ...oldSources.where((source) => !identical(source, discovered.source)),
+      ];
+      final choice = _watchChoiceForManifestTrack(
+          _qualityMetadata ?? video, actual, _nativeAudioTracks);
+      if (original ||
+          index == null ||
+          (choice != null && !watchAudioIsLocalId(choice))) {
+        await player.saveWatchAudioChoice(
+            video,
+            original
+                ? watchOriginalAudioPreference
+                : index == null
+                    ? null
+                    : choice,
+            label: _audioTrackToString(actual));
+      }
+      if (!active()) return false;
+      _rememberManifestAudio(video, discovered.source,
+          selectedByUser: index != null && !original);
+      if (_shouldPlay) {
+        await controller.play();
+      } else {
+        await controller.pause();
+      }
+      return active();
+    } finally {
+      if (_audioSourceTrialGeneration == _playbackGeneration) {
+        _audioSourceTrialGeneration = null;
+        _audioSourceTrialTarget = null;
+        _audioSourceTrialFailed = false;
+      }
+      _switchingWatchAudioTrack = false;
     }
   }
 
@@ -3527,6 +4051,12 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
       List<BetterPlayerAsmsAudioTrack> tracks,
       String? preference,
       WatchManifestSource? previous) {
+    if (preference == watchOriginalAudioPreference) {
+      return tracks
+              .where((track) => track.isOriginal && track.variant == null)
+              .singleOrNull ??
+          tracks.where((track) => track.isOriginal).singleOrNull;
+    }
     if (preference != null) {
       final exact = tracks.where((track) =>
           _watchChoiceForManifestTrack(metadata, track, tracks) == preference);
@@ -3552,15 +4082,35 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
         ?.trim()
         .toLowerCase();
     if (label != null && label.isNotEmpty) {
-      final matching = candidates
-          .where((track) => track.label?.trim().toLowerCase() == label);
+      final matching = candidates.where((track) =>
+          track.label?.trim().toLowerCase() == label ||
+          _audioTrackToString(track).toLowerCase() == label);
       if (matching.length == 1) return matching.single;
       // A labeled, unidentifiable track belongs to the exact former manifest.
       // Do not substitute another variant of that language.
       if (preference == null) return null;
     }
-    if (preference?.contains('.') != true) return candidates.singleOrNull;
+    if (preference?.contains('.') != true && candidates.length == 1) {
+      return candidates.single;
+    }
     return null;
+  }
+
+  BetterPlayerAsmsAudioTrack? _metadataDefaultAudioTrack(
+      List<BetterPlayerAsmsAudioTrack> tracks, Video? video) {
+    if (video == null) return null;
+    final defaults = {
+      for (final format in video.adaptiveFormats ?? const [])
+        if (format.audioTrack?.audioIsDefault == true) format.audioTrack!.id,
+      for (final format in video.formatStreams ?? const [])
+        if (format.audioTrack?.audioIsDefault == true) format.audioTrack!.id,
+    };
+    final id = defaults.singleOrNull;
+    if (id == null) return null;
+    return tracks
+        .where(
+            (track) => _watchChoiceForManifestTrack(video, track, tracks) == id)
+        .singleOrNull;
   }
 
   String? _watchChoiceForManifestTrack(
@@ -3582,7 +4132,7 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
             .where((track) => track.label?.trim().toLowerCase() == label)
             .length !=
         1) {
-      return null;
+      return watchManifestTrackId(selected, tracks);
     }
     final labeled = {
       for (final track in advertised)
@@ -3595,12 +4145,12 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
     // Manifest track indexes are local to this source. Map a named variant
     // exactly, or keep the language if the manifest only identifies a language.
     if (labeled.isNotEmpty) return labeled.singleOrNull;
-    if (siblings.length != 1) return null;
+    if (siblings.length != 1) return watchManifestTrackId(selected, tracks);
     final ids = {
       for (final track in advertised)
         if (watchAudioLanguage(track.id) == language) track.id.trim()
     };
-    if (ids.isEmpty) return language;
+    if (ids.isEmpty) return watchManifestTrackId(selected, tracks);
     if (label != null && label.isNotEmpty && label != language) return null;
     return ids.singleOrNull;
   }

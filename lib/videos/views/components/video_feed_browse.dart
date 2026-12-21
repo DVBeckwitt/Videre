@@ -49,7 +49,9 @@ class VideoFeedBrowse<T> extends StatelessWidget {
               : null;
           // RSS publishers do not belong to user-defined YouTube channel
           // groups. Include them in All and Ungrouped.
-          if (feed == null || feed.channelFilter?.value?.exclude == false) {
+          if (feed == null ||
+              feed.isNamedGroup ||
+              feed.channelFilter?.value?.exclude == false) {
             return builder(context, VideoBrowseItems<T>._(visible), notice);
           }
           return RoutedPodcastEpisodes(

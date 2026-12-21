@@ -4,6 +4,35 @@ import 'package:river_player/src/dash/better_player_dash_utils.dart';
 void main() {
   const source = 'https://instance.example/api/manifest/dash/id/video';
 
+  test('published dubbing labels, roles and same-language variants', () async {
+    final result = await BetterPlayerDashUtils.parse('''
+      <MPD><Period>
+        <AdaptationSet id="31" mimeType="audio/mp4" lang="en">
+          <Label>English (dubbed)</Label><Role value="dub"/>
+          <Representation id="140"/>
+        </AdaptationSet>
+        <AdaptationSet id="32" mimeType="audio/mp4" lang="fr">
+          <Label>French (Original) - Stable Volume</Label><Role value="main"/>
+          <Representation id="140"/>
+        </AdaptationSet>
+        <AdaptationSet id="33" mimeType="audio/mp4" lang="fr">
+          <Label>French (Original)</Label><Role value="alternate"/>
+          <Representation id="140"/>
+        </AdaptationSet>
+      </Period></MPD>
+    ''', source);
+    final tracks = result.audios!;
+    expect(tracks.map((track) => track.adaptationSetId), ['31', '32', '33']);
+    expect(tracks.map((track) => track.id), [0, 1, 2]);
+    expect(tracks[0].isDubbed, isTrue);
+    expect(tracks[0].isAutoDubbed, isFalse);
+    expect(tracks[1].isOriginal, isTrue);
+    expect(tracks[1].isMain, isTrue);
+    expect(tracks[1].variant, 'Stable Volume');
+    expect(tracks[2].isOriginal, isTrue);
+    expect(tracks[2].variant, isNull);
+  });
+
   test('fractional frame rates retain every quality and later audio groups',
       () async {
     final result = await BetterPlayerDashUtils.parse('''

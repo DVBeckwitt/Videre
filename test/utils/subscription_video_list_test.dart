@@ -9,6 +9,7 @@ import 'package:clipious/notifications/models/db/subscription_notifications.dart
 import 'package:clipious/offline_subscriptions/models/offline_subscription.dart';
 import 'package:clipious/service.dart';
 import 'package:clipious/subscription_management/services/subscription_account.dart';
+import 'package:clipious/subscription_management/models/subscription.dart';
 import 'package:clipious/utils/file_db.dart';
 import 'package:clipious/utils/models/paginated_list.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
@@ -45,6 +46,10 @@ class _OfflineSubscriptionService extends Service {
   final onlineCounts = <int, int>{1: 1};
   final failFeedPages = <int>{};
   final pendingFeeds = <String, _PendingResponse<UserFeed>>{};
+  List<String>? follows;
+  int rosterRequests = 0;
+  final suppliedFeeds = <int, UserFeed>{};
+  final suppliedUploads = <(String, String?), VideosWithContinuation>{};
   final pendingChannels = <String, _PendingResponse<VideosWithContinuation>>{};
 
   @override
@@ -68,6 +73,9 @@ class _OfflineSubscriptionService extends Service {
       failNextFeed = false;
       throw StateError('Subscription instance unavailable');
     }
+    if (suppliedFeeds.containsKey(requestedPage)) {
+      return suppliedFeeds[requestedPage]!;
+    }
     if (accountResponses.isNotEmpty) {
       return UserFeed.fromInstance(accountResponses.removeAt(0));
     }
@@ -76,6 +84,22 @@ class _OfflineSubscriptionService extends Service {
       for (var i = 0; i < (onlineCounts[requestedPage] ?? 0); i++)
         Video(videoId: 'online-$requestedPage-$i'),
     ]);
+  }
+
+  @override
+  Future<({List<Subscription> follows, int rawCount})> getAccountFollows({
+    required Server server,
+    required Future<void> Function() beforeRequest,
+    void Function(bool Function(), Duration?)? onCachePolicy,
+  }) async {
+    await beforeRequest();
+    rosterRequests++;
+    final roster = follows;
+    if (roster == null) throw StateError('Subscription roster unavailable');
+    return (
+      follows: [for (final id in roster) Subscription(id, id)],
+      rawCount: roster.length
+    );
   }
 
   @override
@@ -101,6 +125,8 @@ class _OfflineSubscriptionService extends Service {
       failNextChannel = false;
       throw StateError('offline');
     }
+    final supplied = suppliedUploads[(channelId, continuation)];
+    if (supplied != null) return supplied;
     return VideosWithContinuation(
       [
         Video(
@@ -158,6 +184,203 @@ void main() {
         ChannelNotification('UC123', 'Channel', 'previous', 123));
     return markers;
   }
+
+  const firstMember = 'UCaaaaaaaaaaaaaaaaaaaaaa';
+  const secondMember = 'UCbbbbbbbbbbbbbbbbbbbbbb';
+
+  Video upload(String id, String channel, int published) =>
+      Video(videoId: id, authorId: channel, published: published);
+
+  Future<void> setUpNamedAccount() async {
+    await signIntoPlayback();
+    fakeService.follows = [firstMember, secondMember, 'outside'];
+  }
+
+  SubscriptionVideoList named() =>
+      SubscriptionVideoList(namedGroupChannelIds: {firstMember, secondMember});
+
+  test('named group expands a short latest-only feed on explicit demand',
+      () async {
+    await setUpNamedAccount();
+    final first = upload('first', firstMember, 100);
+    final second = upload('second', secondMember, 90);
+    fakeService.suppliedFeeds[1] = UserFeed([], [first, second]);
+    fakeService.suppliedUploads[(firstMember, null)] = VideosWithContinuation(
+        [first, upload('older-a', firstMember, 60)], null);
+    fakeService.suppliedUploads[(secondMember, null)] = VideosWithContinuation(
+        [second, upload('older-b', secondMember, 80)], null);
+    final list = named();
+    final initial = list.visibleItems(await list.getItems());
+    expect(initial.map((row) => row.videoId), ['first', 'second']);
+    expect(fakeService.channelRequests, isEmpty);
+    expect(list.getHasMore(), isTrue);
+    final older = await list.getMoreItems();
+    expect(list.appendPage(initial, older).map((row) => row.videoId),
+        ['first', 'second', 'older-b', 'older-a']);
+    expect(fakeService.feedPages, [1]);
+    expect(fakeService.rosterRequests, 1);
+    expect(fakeService.channelRequests.toSet(),
+        {(firstMember, null), (secondMember, null)});
+    expect(fakeService.channelSaveLastSeen, everyElement(isFalse));
+    expect(list.groupEligibleChannelCount, 2);
+    expect(list.getHasMore(), isFalse);
+  });
+
+  test('named group escapes a repeating full account page', () async {
+    await setUpNamedAccount();
+    final rows = [
+      upload('a', firstMember, 100),
+      upload('b', secondMember, 90),
+      for (var i = 0; i < 48; i++) upload('other-$i', 'outside-$i', 1),
+    ];
+    fakeService.suppliedFeeds[1] = UserFeed([], rows);
+    fakeService.suppliedFeeds[2] = UserFeed([], rows);
+    fakeService.suppliedUploads[(firstMember, null)] =
+        VideosWithContinuation([upload('older-a', firstMember, 80)], null);
+    fakeService.suppliedUploads[(secondMember, null)] =
+        VideosWithContinuation([upload('older-b', secondMember, 70)], null);
+    final list = named();
+    expect(list.visibleItems(await list.getItems()).length, 2);
+    expect(
+        list.visibleItems(await list.getMoreItems()).map((row) => row.videoId),
+        ['older-a', 'older-b']);
+    expect(fakeService.feedPages, [1, 2]);
+    expect(list.getHasMore(), isFalse);
+  });
+
+  test('normal named account pagination makes progress before fallback',
+      () async {
+    await setUpNamedAccount();
+    fakeService.suppliedFeeds[1] = UserFeed([], [
+      upload('a', firstMember, 100),
+      for (var i = 0; i < 49; i++) upload('other-$i', 'outside-$i', 1),
+    ]);
+    fakeService.suppliedFeeds[2] = UserFeed([], [
+      upload('older-a', firstMember, 60),
+      upload('older-b', secondMember, 80),
+    ]);
+    final list = named();
+    await list.getItems();
+    expect(
+        list.visibleItems(await list.getMoreItems()).map((row) => row.videoId),
+        ['older-b', 'older-a']);
+    expect(fakeService.channelRequests, isEmpty);
+    expect(fakeService.rosterRequests, 1);
+  });
+
+  test('local named channels reuse their continuations', () async {
+    for (final member in [firstMember, secondMember]) {
+      await db.addOfflineSubscription(
+          OfflineSubscription(channelId: member, channelName: member));
+      fakeService.suppliedUploads[(member, null)] =
+          VideosWithContinuation([upload('new-$member', member, 10)], 'next');
+      fakeService.suppliedUploads[(member, 'next')] =
+          VideosWithContinuation([upload('old-$member', member, 1)], null);
+    }
+    final list = named();
+    expect(list.visibleItems(await list.getItems()).length, 2);
+    expect(list.visibleItems(await list.getMoreItems()).length, 2);
+    expect(fakeService.channelRequests.toSet(), {
+      (firstMember, null),
+      (secondMember, null),
+      (firstMember, 'next'),
+      (secondMember, 'next'),
+    });
+    expect(list.getHasMore(), isFalse);
+  });
+
+  test(
+      'named group retries only its failed member and stops a repeating cursor',
+      () async {
+    await setUpNamedAccount();
+    fakeService.suppliedFeeds[1] = UserFeed([], []);
+    final timedOut = fakeService.pendingChannels[secondMember] =
+        _PendingResponse<VideosWithContinuation>();
+    fakeService.suppliedUploads[(firstMember, null)] =
+        VideosWithContinuation([upload('a', firstMember, 100)], null);
+    fakeService.suppliedUploads[(secondMember, null)] =
+        VideosWithContinuation([upload('b', secondMember, 90)], 'next');
+    fakeService.suppliedUploads[(secondMember, 'next')] =
+        VideosWithContinuation([upload('b', secondMember, 90)], 'next');
+    final list = SubscriptionVideoList(
+        namedGroupChannelIds: {firstMember, secondMember},
+        sourceTimeout: const Duration(milliseconds: 100),
+        batchTimeout: const Duration(seconds: 2));
+    expect(list.visibleItems(await list.getItems()), isEmpty);
+    expect(list.visibleItems(await list.getMoreItems()).length, 1);
+    expect(timedOut.started.isCompleted, isTrue);
+    expect(list.groupFailedChannelCount, 1);
+    timedOut.response.complete(
+        VideosWithContinuation([upload('late', secondMember, 80)], null));
+    expect(list.visibleItems(await list.getMoreItems()).single.videoId, 'b');
+    expect(list.groupFailedChannelCount, 0);
+    expect(
+        fakeService.channelRequests
+            .where((entry) => entry.$1 == firstMember)
+            .length,
+        1);
+    expect(await list.getMoreItems(), isEmpty);
+    expect(list.groupStalledChannelCount, 1);
+    expect(list.getHasMore(), isFalse);
+  });
+
+  test('named group checks only followed channels and preserves hidden rows',
+      () async {
+    await setUpNamedAccount();
+    await db.addOfflineSubscription(const OfflineSubscription(
+        channelId: firstMember, channelName: 'local'));
+    await db.saveSetting(
+        SettingsValue(hideWatchedSubscriptionsSettingName, 'true'));
+    await db.saveProgress(Progress(1, 'hidden'));
+    final hidden = upload('hidden', firstMember, 100);
+    fakeService.suppliedFeeds[1] = UserFeed([], [hidden]);
+    fakeService.suppliedUploads[(firstMember, null)] =
+        VideosWithContinuation([hidden], null);
+    fakeService.suppliedUploads[(secondMember, null)] =
+        VideosWithContinuation([upload('older', secondMember, 90)], null);
+    final list = named();
+    final initial = await list.getItems();
+    expect(list.visibleItems(initial), isEmpty);
+    expect(list.groupHadHiddenVideos, isTrue);
+    expect(list.groupEligibleChannelCount, 2);
+    final older = await list.getMoreItems();
+    expect(list.visibleItems(list.appendPage(initial, older)).single.videoId,
+        'older');
+    expect(fakeService.channelRequests.toSet(),
+        {(firstMember, null), (secondMember, null)});
+    expect(list.groupHadHiddenVideos, isTrue);
+    expect(list.getHasMore(), isFalse);
+  });
+
+  test('a group with no currently followed members has no older action',
+      () async {
+    await setUpNamedAccount();
+    fakeService.suppliedFeeds[1] = UserFeed([], []);
+    final list = SubscriptionVideoList(namedGroupChannelIds: {'not-followed'});
+    expect(list.visibleItems(await list.getItems()), isEmpty);
+    expect(list.groupEligibleChannelCount, 0);
+    expect(list.getHasMore(), isFalse);
+    expect(fakeService.channelRequests, isEmpty);
+  });
+
+  test('named group rejects a member response after the selection changes',
+      () async {
+    await setUpNamedAccount();
+    fakeService.suppliedFeeds[1] = UserFeed([], []);
+    var current = true;
+    final list = SubscriptionVideoList(
+        namedGroupChannelIds: {firstMember}, isCurrent: () => current);
+    await list.getItems();
+    final pending = fakeService.pendingChannels[firstMember] =
+        _PendingResponse<VideosWithContinuation>();
+    final result = list.getMoreItems();
+    await pending.started.future;
+    current = false;
+    pending.response.complete(
+        VideosWithContinuation([upload('late', firstMember, 10)], null));
+    await expectLater(result, throwsStateError);
+    expect(list.visibleItems([upload('late', firstMember, 10)]), isEmpty);
+  });
 
   test(
       'a partial subscription page follows group changes while another source is pending',

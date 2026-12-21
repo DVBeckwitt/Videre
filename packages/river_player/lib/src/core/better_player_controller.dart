@@ -251,6 +251,8 @@ class BetterPlayerController {
 
   ///Selected ASMS audio track
   BetterPlayerAsmsAudioTrack? _betterPlayerAsmsAudioTrack;
+  BetterPlayerAsmsAudioTrack? _pendingAudioTrack;
+  Completer<bool>? _audioSelection;
 
   ///Selected ASMS audio track
   BetterPlayerAsmsAudioTrack? get betterPlayerAsmsAudioTrack =>
@@ -516,6 +518,8 @@ class BetterPlayerController {
     }
     _betterPlayerAsmsAudioTracks = null;
     _betterPlayerAsmsAudioTrack = null;
+    _pendingAudioTrack = null;
+    _completeAudioSelection(false);
 
     ///Setup subtitles
     final List<BetterPlayerSubtitlesSource>? betterPlayerSubtitlesSourceList =
@@ -686,10 +690,16 @@ class BetterPlayerController {
           _isDataSourceAsms(betterPlayerDataSource!)) {
         _betterPlayerAsmsAudioTracks = response.audios ?? [];
         if (_betterPlayerAsmsAudioTracks?.isNotEmpty == true &&
-            _betterPlayerAsmsAudioTrack == null) {
+            _betterPlayerAsmsAudioTrack == null &&
+            _pendingAudioTrack == null) {
           final tracks = _betterPlayerAsmsAudioTracks!;
           final preferred = initialAudioTrackSelector?.call(tracks);
-          setAudioTrack(preferred ?? tracks.first);
+          final fallback = _defaultAudioTrack(tracks);
+          if (preferred != null || fallback != null) {
+            unawaited(setAudioTrack((preferred ?? fallback)!));
+          } else if (_hasCurrentDataSourceInitialized) {
+            unawaited(_readSelectedAudioTrack());
+          }
         }
       }
     }
@@ -1242,6 +1252,7 @@ class BetterPlayerController {
         parameters: <String, dynamic>{
           "exception": value.errorDescription,
           "backendRetryable": value.backendRetryable,
+          "networkTransportFailure": value.networkTransportFailure,
           "instanceRetryable": value.instanceRetryable,
           "instanceRetryDisallowed": value.instanceRetryDisallowed,
           "nerdVpnRateLimited": value.nerdVpnRateLimited,
@@ -1270,7 +1281,11 @@ class BetterPlayerController {
     } else if (currentVideoPlayerValue.initialized &&
         !_hasCurrentDataSourceInitialized) {
       _hasCurrentDataSourceInitialized = true;
-      _applyAudioTrack();
+      if (_audioSelection != null) {
+        _applyAudioTrack();
+      } else {
+        unawaited(_readSelectedAudioTrack());
+      }
       debugPrint(
           "BetterPlayerController: Video initialized ${currentVideoPlayerValue.isLiveStream}");
       _postEvent(_videoInitializedEvent(currentVideoPlayerValue));
@@ -1697,28 +1712,116 @@ class BetterPlayerController {
     }
   }
 
+  BetterPlayerAsmsAudioTrack? _defaultAudioTrack(
+      List<BetterPlayerAsmsAudioTrack> tracks) {
+    if (tracks.length == 1 || !tracks.first.isDash) return tracks.first;
+    final defaults = tracks.where((track) => track.isDefault).toList();
+    if (defaults.length == 1) return defaults.single;
+    final main = tracks.where((track) => track.isMain).toList();
+    if (main.length == 1) return main.single;
+    final original = tracks.where((track) => track.isOriginal).toList();
+    if (original.length == 1) return original.single;
+    return null;
+  }
+
   ///Set [audioTrack] in player. Works only for HLS or DASH streams.
-  void setAudioTrack(BetterPlayerAsmsAudioTrack audioTrack) {
-    if (_disposed) return;
+  ///The result is true only after the native selector confirms the choice.
+  Future<bool> setAudioTrack(BetterPlayerAsmsAudioTrack audioTrack) {
+    if (_disposed) return Future.value(false);
     if (videoPlayerController == null) {
       throw StateError("The data source has not been initialized");
     }
+    if (audioTrack.id == null) return resetAudioTrack();
 
-    if (audioTrack.language == null) {
-      _betterPlayerAsmsAudioTrack = null;
-      return;
-    }
-
-    _betterPlayerAsmsAudioTrack = audioTrack;
+    _completeAudioSelection(false);
+    final selection = _audioSelection = Completer<bool>();
+    _pendingAudioTrack = audioTrack;
     _applyAudioTrack();
+    return selection.future;
   }
 
-  void _applyAudioTrack() {
-    final track = _betterPlayerAsmsAudioTrack;
-    // Inline discovery can finish before native creation or source setup. Keep
-    // the current choice and apply it when this source's tracks are available.
-    if (_disposed || !_hasCurrentDataSourceInitialized || track == null) return;
-    videoPlayerController?.setAudioTrack(track.label, track.id);
+  Future<bool> resetAudioTrack() {
+    if (_disposed) return Future.value(false);
+    _completeAudioSelection(false);
+    final selection = _audioSelection = Completer<bool>();
+    _pendingAudioTrack = null;
+    _applyAudioTrack();
+    return selection.future;
+  }
+
+  void _completeAudioSelection(bool success) {
+    final selection = _audioSelection;
+    _audioSelection = null;
+    if (selection != null && !selection.isCompleted) {
+      selection.complete(success);
+    }
+  }
+
+  Future<void> _applyAudioTrack() async {
+    final selection = _audioSelection;
+    if (_disposed || !_hasCurrentDataSourceInitialized || selection == null) {
+      return;
+    }
+    final track = _pendingAudioTrack;
+    final generation = _sourceGeneration;
+    bool success = false;
+    try {
+      success = await videoPlayerController?.setAudioTrack(
+            track?.label,
+            track?.id,
+            adaptationSetId: track?.adaptationSetId,
+            language: track?.language,
+            isDash: track?.isDash ?? false,
+          ) ??
+          false;
+    } catch (_) {
+      // The native selector may be unavailable during source replacement.
+    }
+    if (_disposed ||
+        generation != _sourceGeneration ||
+        !identical(_audioSelection, selection)) {
+      return;
+    }
+    if (success) {
+      _betterPlayerAsmsAudioTrack = track;
+      if (track == null) await _readSelectedAudioTrack();
+    }
+    if (_disposed ||
+        generation != _sourceGeneration ||
+        !identical(_audioSelection, selection)) {
+      return;
+    }
+    _pendingAudioTrack = null;
+    _completeAudioSelection(success);
+  }
+
+  Future<void> _readSelectedAudioTrack() async {
+    final generation = _sourceGeneration;
+    final selection = _audioSelection;
+    try {
+      final selected = await videoPlayerController?.getSelectedAudioTrack();
+      if (_disposed ||
+          generation != _sourceGeneration ||
+          !identical(selection, _audioSelection) ||
+          selected == null) {
+        return;
+      }
+      final tracks = _betterPlayerAsmsAudioTracks;
+      if (tracks == null) return;
+      final byId = tracks
+          .where((track) =>
+              track.adaptationSetId != null &&
+              track.adaptationSetId == selected['adaptationSetId'])
+          .toList();
+      final index = selected['index'];
+      _betterPlayerAsmsAudioTrack = byId.length == 1
+          ? byId.single
+          : index is int && index >= 0 && index < tracks.length
+              ? tracks[index]
+              : null;
+    } catch (_) {
+      // Older or non-native backends may not provide a confirmed selection.
+    }
   }
 
   ///Enable or disable audio mixing with other sound within device.
@@ -1818,6 +1921,8 @@ class BetterPlayerController {
       _nextVideoTimeStreamController.close();
       _controlsVisibilityStreamController.close();
       _videoEventStreamSubscription?.cancel();
+      _completeAudioSelection(false);
+      _pendingAudioTrack = null;
       _disposed = true;
       _subtitleFontSize.dispose();
       _hasActiveSubtitleTrack.dispose();

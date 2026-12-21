@@ -8,12 +8,35 @@ import androidx.media3.exoplayer.source.UnrecognizedInputFormatException;
 import com.github.dvbeckwitt.videre.proxy.GatewayAuthenticationRequired;
 import com.github.dvbeckwitt.videre.proxy.UnexpectedMediaDocument;
 import java.io.IOException;
+import java.net.SocketException;
+import java.net.SocketTimeoutException;
+import java.util.Map;
 import java.util.concurrent.ExecutionException;
 import org.junit.Test;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 public class RenditionUnplayableTest {
+    private static PlaybackException sourceError(Throwable cause, int code) {
+        return new PlaybackException("fixture", cause, code, null, 0L) {};
+    }
+
+    @Test public void networkHandoffEvidenceExcludesHttpResponsesAndAuthentication() {
+        assertTrue(BackendRetryability.isNetworkTransportFailure(sourceError(
+                new SocketException("Network is unreachable"),
+                PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED)));
+        assertTrue(BackendRetryability.isNetworkTransportFailure(sourceError(
+                new SocketTimeoutException("Read timed out"),
+                PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT)));
+        assertFalse(BackendRetryability.isNetworkTransportFailure(sourceError(
+                new HttpDataSource.InvalidResponseCodeException(503, "fixture", null,
+                        Map.of(), null, new byte[0]),
+                PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS)));
+        assertFalse(BackendRetryability.isNetworkTransportFailure(sourceError(
+                new GatewayAuthenticationRequired(),
+                PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED)));
+    }
+
     @Test public void genericDecoderFailuresAreClassifiedSeparatelyFromMissingRenditions() {
         assertTrue(BackendRetryability.isDecoderFailure(ExoPlaybackException.TYPE_RENDERER,
                 PlaybackException.ERROR_CODE_DECODER_INIT_FAILED));

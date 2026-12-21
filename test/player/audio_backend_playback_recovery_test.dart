@@ -37,6 +37,8 @@ import 'package:clipious/player/models/playback_recovery.dart';
 import 'package:clipious/player/models/recording_playback_failure.dart';
 import 'package:clipious/media_handler.dart';
 import 'package:clipious/network/activity_instance_route.dart';
+import 'package:clipious/network/connectivity.dart';
+import 'package:clipious/network/playback_network_handoff.dart';
 import 'package:clipious/network/gateway_context.dart';
 import 'package:clipious/network/network_proxy.dart';
 import 'package:clipious/network/nerdvpn_origin.dart';
@@ -158,10 +160,30 @@ class _RecordMusicPreparation implements ManualMusicPreparer {
 class _RecordingPlayer extends TestPlayerCubit {
   final events = <MediaEvent>[];
   int refreshCalls = 0;
+  int networkRefreshCalls = 0;
+  PlaybackNetworkHandoff? networkHandoff;
+  Video? networkRefreshedVideo;
+
+  @override
+  PlaybackNetworkHandoff get decoderPlaybackNetworkHandoff =>
+      networkHandoff ?? super.decoderPlaybackNetworkHandoff;
+
+  @override
+  Future<Video> refreshNetworkHandoffPlayback(Video video,
+      {required bool Function() isCurrent}) async {
+    if (networkHandoff == null) {
+      return super.refreshNetworkHandoffPlayback(video, isCurrent: isCurrent);
+    }
+    networkRefreshCalls++;
+    if (!isCurrent()) throw StateError('Stale network handoff');
+    return networkRefreshedVideo!;
+  }
+
   bool realWatchRefresh = false;
   Video? refreshedVideo;
   Object? refreshError;
   Completer<void>? refreshGate;
+  Completer<void>? refreshStarted;
   final unavailableOccurrences = <({int generation, String occurrenceId})>[];
   bool playlistTraversal = false;
   bool skipAlternate = false;
@@ -220,6 +242,9 @@ class _RecordingPlayer extends TestPlayerCubit {
   Future<Video?> refreshCurrentPlayback(Video video,
       {required bool Function() isCurrent}) async {
     refreshCalls++;
+    if (refreshStarted case final started? when !started.isCompleted) {
+      started.complete();
+    }
     if (realWatchRefresh) {
       return super.refreshCurrentPlayback(video, isCurrent: isCurrent);
     }
@@ -341,6 +366,16 @@ class _NativeAudio implements AudioPlayer {
 
   @override
   Stream<int?> get androidAudioSessionIdStream => const Stream<int?>.empty();
+
+  String? defaultAudioAdaptationSetId;
+
+  @override
+  Future<String?> getSelectedAudioAdaptationSetId() async =>
+      switch (audioSource) {
+        DashAudioSource(:final preferredAudioAdaptationSetId) =>
+          preferredAudioAdaptationSetId ?? defaultAudioAdaptationSetId,
+        _ => null,
+      };
 
   @override
   Future<NativePlaybackProgress?> getNativePlaybackProgress() async {
@@ -1358,6 +1393,184 @@ void main() {
 
     await audio.playVideo(false);
     expect(native.sources, hasLength(1));
+  });
+
+  Future<StreamController<NetworkRouteSnapshot>> observeAudioNetwork() async {
+    final routes = StreamController<NetworkRouteSnapshot>.broadcast(sync: true);
+    final observation = PlaybackNetworkHandoff(
+        changes: routes.stream,
+        readRoute: () async => const NetworkRouteSnapshot(
+            routeId: 'wifi',
+            online: true,
+            ready: true,
+            blocked: false,
+            transports: {'wifi'},
+            revision: 1),
+        evidenceWait: Duration.zero,
+        settleDuration: Duration.zero,
+        settleWindow: const Duration(milliseconds: 15));
+    player.networkHandoff = observation;
+    await _flush();
+    observation.begin(player.decoderNetworkPlaybackOccurrence);
+    addTearDown(() async {
+      observation.dispose();
+      await routes.close();
+    });
+    return routes;
+  }
+
+  const mobileRoute = NetworkRouteSnapshot(
+      routeId: 'cell',
+      online: true,
+      ready: true,
+      blocked: false,
+      transports: {'cellular'},
+      revision: 2);
+  const offlineRoute = NetworkRouteSnapshot(
+      routeId: null,
+      online: false,
+      ready: false,
+      blocked: false,
+      transports: {},
+      revision: 2);
+  PlayerException interruptedConnection() =>
+      PlayerException(2001, 'Network interrupted', 0,
+          backendRetryable: true, networkTransportFailure: true);
+
+  test('Listen startup refreshes the same instance after a route handoff',
+      () async {
+    final routes = await observeAudioNetwork();
+    final original = _video('first', preferred);
+    final fresh = original
+        .copyWith(adaptiveFormats: [_adaptive('${preferred.url}/fresh')]);
+    player.networkRefreshedVideo = fresh;
+    final native = _NativeAudio()..errors.add(interruptedConnection());
+    final audio = create(native, video: original);
+    native.onLoad = () {
+      if (native.sources.length == 1) routes.add(mobileRoute);
+    };
+    const initial = Duration(seconds: 12);
+    await audio.playVideo(false, startAt: initial);
+    expect(player.networkRefreshCalls, 1);
+    expect(retryService.retryCalls, 0);
+    expect(player.refreshCalls, 0);
+    expect((native.sources.last as UriAudioSource).sourceUrl,
+        '${preferred.url}/fresh');
+    expect(native.sourcePositions, [initial, initial]);
+    expect(native.nativePlaying, isTrue);
+  });
+
+  test(
+      'Listen resumes the mounted occurrence at its playhead on network change',
+      () async {
+    final routes = await observeAudioNetwork();
+    final original = _video('first', preferred);
+    player.networkRefreshedVideo = original
+        .copyWith(adaptiveFormats: [_adaptive('${preferred.url}/fresh')]);
+    final native = _NativeAudio();
+    final audio = create(native, video: original);
+    player.emit(
+        player.state.copyWith(videos: [original, _video('next', preferred)]));
+    await audio.playVideo(false);
+    final queueId = player.state.currentQueueId;
+    const position = Duration(seconds: 23);
+    native.nativePosition = position;
+    routes.add(mobileRoute);
+    audio.onPlaybackError(interruptedConnection());
+    audio.onPlaybackError(interruptedConnection());
+    await _flush();
+    expect(player.networkRefreshCalls, 1);
+    expect(retryService.retryCalls, 0);
+    expect(player.refreshCalls, 0);
+    expect(native.sourcePositions.last, position);
+    expect(player.state.currentQueueId, queueId);
+    expect(native.nativePlaying, isTrue);
+  });
+
+  test(
+      'offline Listen interruption retains the occurrence without backend retry',
+      () async {
+    final routes = await observeAudioNetwork();
+    final native = _NativeAudio();
+    final audio = create(native);
+    await audio.playVideo(false);
+    final queueId = player.state.currentQueueId;
+    const position = Duration(seconds: 27);
+    native.nativePosition = position;
+    routes.add(offlineRoute);
+    audio.onPlaybackError(interruptedConnection());
+    await Future<void>.delayed(const Duration(milliseconds: 40));
+    await _flush();
+    expect(player.networkRefreshCalls, 0);
+    expect(player.refreshCalls, 0);
+    expect(retryService.retryCalls, 0);
+    expect(player.playbackFailureReason, PlaybackFailureReason.networkOffline);
+    expect(player.state.currentQueueId, queueId);
+    expect(audio.state.audioPosition, position);
+    expect(native.nativePlaying, isFalse);
+  });
+
+  test('Pause during a network handoff does not reopen the decoder', () async {
+    final routes = await observeAudioNetwork();
+    final native = _NativeAudio();
+    final audio = create(native);
+    await audio.playVideo(false);
+    routes.add(offlineRoute);
+    audio.onPlaybackError(interruptedConnection());
+    await _flush();
+    audio.pause();
+    routes.add(const NetworkRouteSnapshot(
+        routeId: 'cell',
+        online: true,
+        ready: true,
+        blocked: false,
+        transports: {'cellular'},
+        revision: 3));
+    await _flush();
+    expect(player.networkRefreshCalls, 0);
+    expect(player.refreshCalls, 0);
+    expect(native.sources, hasLength(1));
+    expect(native.nativePlaying, isFalse);
+  });
+
+  test('background Music handoff honors the automatic reconnect setting',
+      () async {
+    final routes = await observeAudioNetwork();
+    final original = _video('music', preferred).copyWith(
+        musicMetadata: const MusicMetadata(title: 'Song', artist: 'Artist'));
+    final native = _NativeAudio();
+    final audio = create(native, video: original);
+    await audio.playVideo(false);
+    await settings.setMusicAutoReconnect(false);
+    player.emit(player.state.copyWith(isHidden: true));
+    routes.add(mobileRoute);
+    audio.onPlaybackError(interruptedConnection());
+    await _flush();
+    expect(player.networkRefreshCalls, 0);
+    expect(player.refreshCalls, 0);
+    expect(retryService.retryCalls, 0);
+    expect(native.sources, hasLength(1));
+    expect(native.nativePlaying, isFalse);
+    expect(player.playbackFailureReason,
+        PlaybackFailureReason.temporaryStreamFailure);
+  });
+
+  test('HTTP/backend failures are unchanged by unrelated network evidence',
+      () async {
+    final routes = await observeAudioNetwork();
+    final original = _video('first', preferred);
+    player.refreshedVideo = original.copyWith(
+        adaptiveFormats: [_adaptive('${preferred.url}/ordinary-refresh')]);
+    final native = _NativeAudio();
+    final audio = create(native, video: original);
+    await audio.playVideo(false);
+    routes.add(mobileRoute);
+    audio.onPlaybackError(_retryable());
+    await _flush();
+    expect(player.networkRefreshCalls, 0);
+    expect(player.refreshCalls, 1);
+    expect((native.sources.last as UriAudioSource).sourceUrl,
+        '${preferred.url}/ordinary-refresh');
   });
 
   test('typed load failure retries with effective headers without saving them',
@@ -3290,6 +3503,7 @@ void main() {
     final audio = create(native);
     await audio.playVideo(false);
     player.refreshGate = Completer<void>();
+    player.refreshStarted = Completer<void>();
     player.refreshedVideo =
         audio.state.video!.copyWith(playbackSourceId: Object());
     for (final sample in [
@@ -3300,6 +3514,7 @@ void main() {
       native.progressSamples.add(sample);
       await audio.checkForStalledPlayback();
     }
+    await player.refreshStarted!.future.timeout(const Duration(seconds: 3));
     expect(player.refreshCalls, 1);
     expect(native.nativePlaying, isTrue);
 
@@ -3320,6 +3535,7 @@ void main() {
       final audio = create(native);
       await audio.playVideo(false);
       player.refreshGate = Completer<void>();
+      player.refreshStarted = Completer<void>();
       player.refreshedVideo =
           audio.state.video!.copyWith(playbackSourceId: Object());
       for (final sample in [
@@ -3330,6 +3546,7 @@ void main() {
         native.progressSamples.add(sample);
         await audio.checkForStalledPlayback();
       }
+      await player.refreshStarted!.future.timeout(const Duration(seconds: 3));
       expect(player.refreshCalls, 1);
       native.nativePosition = const Duration(seconds: 120);
       native.nativeProcessingState = ProcessingState.completed;
@@ -3360,6 +3577,7 @@ void main() {
     final audio = create(native);
     await audio.playVideo(false);
     player.refreshGate = Completer<void>();
+    player.refreshStarted = Completer<void>();
     player.refreshedVideo =
         audio.state.video!.copyWith(playbackSourceId: Object());
     for (final sample in [
@@ -3370,6 +3588,7 @@ void main() {
       native.progressSamples.add(sample);
       await audio.checkForStalledPlayback();
     }
+    await player.refreshStarted!.future.timeout(const Duration(seconds: 3));
     expect(player.refreshCalls, 1);
 
     const completed = ProcessingState.completed;
@@ -4295,6 +4514,130 @@ void main() {
       }
     });
   }
+
+  test('Listen checks a published MPD without replacing the playing source',
+      () async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    await settings.setUseDash(false);
+    final dash = '${preferred.url}/api/manifest/dash/id/watch';
+    const body = '<MPD type="static"><Period>'
+        '<AdaptationSet id="2" contentType="audio" lang="en">'
+        '<Label>English Dubbed</Label><Role value="dub"/></AdaptationSet>'
+        '<AdaptationSet id="3" contentType="audio" lang="fr">'
+        '<Label>French Original Stable Volume</Label><Role value="original"/></AdaptationSet>'
+        '<AdaptationSet id="4" contentType="audio" lang="fr">'
+        '<Label>French Original</Label><Role value="original"/>'
+        '<Role value="main"/></AdaptationSet></Period></MPD>';
+    final video = _video('watch', preferred)
+        .copyWith(dashUrl: dash, formatStreams: const [], adaptiveFormats: [
+      _adaptive('${preferred.url}/regular')
+        ..audioTrack = const AudioTrack(
+            id: 'fr.1', displayName: 'French Original', audioIsDefault: true),
+    ]);
+    final requests = <Uri>[];
+    var fail = true;
+    final client = MockClient((request) async {
+      requests.add(request.url);
+      expect(request.url.path, '/api/manifest/dash/id/watch');
+      return http.Response(fail ? 'No manifest' : body, fail ? 404 : 200,
+          request: request);
+    });
+    addTearDown(client.close);
+    service = Service(httpClient: client, wait: (_) async {});
+    final native = _NativeAudio();
+    final audio = create(native, video: video);
+    player.emit(player.state.copyWith(videos: [video], isHidden: false));
+    await audio.playVideo(false);
+    final original = native.sources.single;
+    const position = Duration(seconds: 19);
+    native.nativePosition = position;
+    expect(audio.canCheckOtherAudioTracks, isTrue);
+    expect(await audio.checkOtherAudioTracks(), isFalse);
+    expect(native.sources, [original]);
+    expect(native.nativePlaying, isTrue);
+    expect(audio.canCheckOtherAudioTracks, isTrue);
+    fail = false;
+    expect(await audio.checkOtherAudioTracks(), isTrue);
+    expect(native.sources, [original]);
+    expect(native.nativePosition, position);
+    expect(native.nativePlaying, isTrue);
+    expect(audio.selectedWatchAudioTrackId, 'fr.1');
+    expect(player.savedWatchAudioTrackId, isNull);
+    expect(audio.watchAudioTracks.map((track) => track.id),
+        unorderedEquals(['fr.1', 'en.dubbed', 'fr.original.stable-volume']));
+    expect(requests, hasLength(2));
+    expect(
+        await audio.selectWatchAudioTrack('fr.original.stable-volume'), isTrue);
+    expect(native.sources, hasLength(2));
+    expect(
+        (native.sources.last as DashAudioSource).preferredAudioAdaptationSetId,
+        '3');
+    expect(native.sourcePositions.last, position);
+    expect(audio.selectedWatchAudioTrackId, 'fr.original.stable-volume');
+    expect(requests, hasLength(2));
+    player.switchAudio(false);
+    expect(
+        player.watchManifestFor(video)?.trackId, 'fr.original.stable-volume');
+  });
+
+  test('published Watch manifest variants remain distinct through Listen',
+      () async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    final url = '${preferred.url}/api/manifest/dash/id/watch?local=true';
+    const body = '<MPD type="static"><Period>'
+        '<AdaptationSet id="2" contentType="audio" lang="en">'
+        '<Label>English Dubbed</Label><Role value="dub"/></AdaptationSet>'
+        '<AdaptationSet id="3" contentType="audio" lang="fr">'
+        '<Label>French Original Stable Volume</Label><Role value="original"/></AdaptationSet>'
+        '<AdaptationSet id="4" contentType="audio" lang="fr">'
+        '<Label>French Original</Label><Role value="original"/>'
+        '<Role value="main"/></AdaptationSet></Period></MPD>';
+    final video = _video('watch', preferred).copyWith(
+        dashUrl: url, formatStreams: const [], adaptiveFormats: const []);
+    final native = _NativeAudio()..defaultAudioAdaptationSetId = '4';
+    final audio = create(native, video: video);
+    player.emit(player.state
+        .copyWith(videos: [video], isHidden: false, isAudio: false));
+    player.rememberWatchManifestAudio(video, (
+      url: url,
+      dash: true,
+      inlineDashManifest: body,
+      generated: false,
+      language: 'fr',
+      label: 'French Original Stable Volume',
+      trackId: 'fr.original.stable-volume'
+    ));
+    await player.saveWatchAudioChoice(video, 'fr.original.stable-volume',
+        label: 'French Original Stable Volume');
+    player.switchAudio(true);
+    await audio.playVideo(false, startAt: const Duration(seconds: 13));
+    expect(
+        (native.sources.last as DashAudioSource).preferredAudioAdaptationSetId,
+        '3');
+    expect(audio.selectedWatchAudioTrackId, 'fr.original.stable-volume');
+    expect(
+        audio.watchAudioTracks.map((track) => track.id),
+        unorderedEquals(
+            ['en.dubbed', 'fr.original.stable-volume', 'fr.original']));
+    expect(await audio.selectWatchAudioTrack('fr.original'), isTrue);
+    expect(
+        (native.sources.last as DashAudioSource).preferredAudioAdaptationSetId,
+        '4');
+    expect(audio.selectedWatchAudioTrackId, 'fr.original');
+    player.switchAudio(false);
+    expect(player.watchAudioPreferenceFor(video)?.trackId, 'fr.original');
+    expect(player.watchManifestFor(video)?.label, 'French Original');
+    expect(player.watchManifestFor(video)?.inlineDashManifest, body);
+
+    player.switchAudio(true);
+    player.rememberWatchAudioTrack(video, 'en.other');
+    await player.saveWatchAudioChoice(video, 'en.other');
+    player.switchAudio(false);
+    expect(player.watchManifestFor(video), isNull);
+    expect(player.watchAudioPreferenceFor(video)?.trackId, 'en.other');
+  });
 
   test('Watch audio selection preserves queue, seeks and Pause across reload',
       () async {

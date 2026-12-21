@@ -101,6 +101,9 @@ class _SubscriptionService extends Service {
   final pages = <int>[];
   List<Video>? fixtureUploads;
   List<Video> deviceUploads = [];
+  final memberUploads = <String, List<Video>>{};
+  final memberFailures = <String>{};
+  final memberRequests = <String>[];
   Completer<UserFeed>? delayedPage;
   bool failUploads = false;
   InvidiousServiceError? accountFailure;
@@ -115,6 +118,14 @@ class _SubscriptionService extends Service {
 
   @override
   Future<List<Subscription>> getSubscriptions() async => subscriptions;
+
+  @override
+  Future<({List<Subscription> follows, int rawCount})> getAccountFollows({
+    required Server server,
+    required Future<void> Function() beforeRequest,
+    void Function(bool Function(), Duration?)? onCachePolicy,
+  }) async =>
+      (follows: subscriptions, rawCount: subscriptions.length);
 
   @override
   Future<UserFeed> getUserFeed(
@@ -162,8 +173,14 @@ class _SubscriptionService extends Service {
     Future<void> Function()? beforeRequest,
     Server? serverOverride,
     ChannelSortBy sortBy = ChannelSortBy.newest,
-  }) async =>
-      VideosWithContinuation(deviceUploads, null);
+  }) async {
+    memberRequests.add(channelId);
+    if (memberFailures.contains(channelId)) {
+      throw StateError('Member unavailable');
+    }
+    return VideosWithContinuation(
+        memberUploads[channelId] ?? deviceUploads, null);
+  }
 }
 
 void main() {
@@ -301,7 +318,7 @@ void main() {
     await tester.runAsync(() => settings.setRouteRssByMediaType(true));
     await tester.pumpAndSettle();
     expect(find.text('RSS video'), findsOneWidget);
-    expect(fake.pages, [1]);
+    expect(fake.pages, [1, 1, 1]);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
@@ -572,6 +589,7 @@ void main() {
     expect(fake.pages, [1]);
     expect(find.text('All'), findsOneWidget);
     expect(find.text('Ungrouped'), findsOneWidget);
+    expect(find.text('Create group'), findsOneWidget);
 
     Finder groupMenu() => find.byTooltip('Manage channel groups');
     Finder chip(String name) =>
@@ -602,8 +620,8 @@ void main() {
       expect(chip(name), findsOneWidget);
     }
 
-    Future<void> loadMore() async {
-      final action = find.text('Load more');
+    Future<void> loadMore([String label = 'Load older videos']) async {
+      final action = find.text(label);
       await tester.ensureVisible(action);
       await tester.tap(action);
       await tester.pumpAndSettle();
@@ -614,17 +632,22 @@ void main() {
     await tester.tap(chip('Learning'));
     await tester.pumpAndSettle();
     expect(find.text('Other upload 1/0'), findsNothing);
+    expect(find.text('Learning · 1 channel'), findsOneWidget);
+    await loadMore('Check for videos in Learning');
     expect(find.text('First shared upload'), findsOneWidget);
-    expect(fake.pages, [1, 2]);
+    expect(fake.pages, [1, 1, 2]);
 
     await tester.tap(chip('Favorites'));
     await tester.pumpAndSettle();
+    expect(find.text('Favorites · 1 channel'), findsOneWidget);
+    expect(find.text('Edit group'), findsOneWidget);
+    await loadMore('Check for videos in Favorites');
     expect(find.text('First shared upload'), findsOneWidget);
-    expect(fake.pages, [1, 2]);
+    await loadMore();
     await loadMore();
     expect(find.text('First shared upload'), findsOneWidget);
     expect(find.text('Later shared upload'), findsOneWidget);
-    expect(fake.pages, [1, 2, 3, 4]);
+    expect(fake.pages, [1, 1, 2, 1, 2, 3, 4]);
 
     await tester.tap(groupMenu());
     await tester.pumpAndSettle();
@@ -641,13 +664,13 @@ void main() {
     expect(subscriptions.single.channelId, _sharedId);
     expect(
         fake.subscriptions.map((sub) => sub.authorId), [_sharedId, _otherId]);
-    expect(fake.pages, [1, 2, 3, 4]);
+    expect(fake.pages, [1, 1, 2, 1, 2, 3, 4, 1]);
 
     await tester.tap(chip('Ungrouped'));
     await tester.pumpAndSettle();
     expect(find.text('Other upload 1/0'), findsOneWidget);
     expect(find.text('First shared upload'), findsNothing);
-    expect(fake.pages, [1, 2, 3, 4]);
+    expect(fake.pages, [1, 1, 2, 1, 2, 3, 4, 1]);
     await tester.pumpWidget(const SizedBox());
   });
 
@@ -669,6 +692,15 @@ void main() {
       await tester.tap(group);
       await tester.pumpAndSettle();
       expect(ungroupedVideo, findsNothing);
+      if (televisionGrid) {
+        Focus.of(tester.element(find.text('Check for videos in Learning')))
+            .requestFocus();
+        await tester.pump();
+        await tester.sendKeyEvent(LogicalKeyboardKey.select);
+      } else {
+        await tester.tap(find.text('Check for videos in Learning'));
+      }
+      await tester.pumpAndSettle();
       expect(find.text('First shared upload'), findsOneWidget);
 
       await tester.tap(edit);
@@ -706,14 +738,59 @@ void main() {
     expect(fake.pages, [1]);
     await tester.tap(find.widgetWithText(ChoiceChip, 'No uploads'));
     await tester.pumpAndSettle();
-    expect(fake.pages, [1, 2, 3, 4]);
+    expect(fake.pages, [1, 1]);
     expect(find.text('Other upload 1/0'), findsNothing);
-    expect(find.text('Load more'), findsOneWidget);
+    expect(find.text('Check for videos in No uploads'), findsOneWidget);
 
     await tester.tap(find.widgetWithText(ChoiceChip, 'All'));
     await tester.pumpAndSettle();
     expect(find.text('Other upload 1/0'), findsOneWidget);
-    expect(fake.pages, [1, 2, 3, 4]);
+    expect(fake.pages, [1, 1, 1]);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('short account feed exposes older member uploads and exhaustion',
+      (tester) async {
+    fake.fixtureUploads = const [
+      Video(
+          videoId: 'latest-other',
+          title: 'Latest upload',
+          authorId: _otherId,
+          published: 200)
+    ];
+    fake.memberUploads[_otherId] = const [
+      Video(
+          videoId: 'latest-other',
+          title: 'Latest upload',
+          authorId: _otherId,
+          published: 200),
+      Video(
+          videoId: 'older-other',
+          title: 'Older upload',
+          authorId: _otherId,
+          published: 100),
+    ];
+    await tester.runAsync(() => database.saveSubscriptionGroup(
+        SubscriptionGroup(
+            id: 'science', name: 'Science', channelIds: {_otherId})));
+    await pumpSubscriptions(tester);
+    await tester.tap(find.widgetWithText(ChoiceChip, 'Science'));
+    await tester.pumpAndSettle();
+    expect(find.text('Science · 1 channel'), findsOneWidget);
+    expect(find.text('Latest upload'), findsOneWidget);
+    expect(fake.memberRequests.where((id) => id == _otherId), isEmpty);
+    final load = find.text('Load older videos');
+    await tester.ensureVisible(load);
+    await tester.tap(load);
+    await tester.pumpAndSettle();
+    expect(find.text('Latest upload'), findsOneWidget);
+    expect(find.text('Older upload'), findsOneWidget);
+    final caughtUp =
+        find.text('You’re caught up with Science.', skipOffstage: false);
+    await tester.ensureVisible(caughtUp);
+    await tester.pumpAndSettle();
+    expect(caughtUp, findsOneWidget);
+    expect(fake.memberRequests.where((id) => id == _otherId), [_otherId]);
     await tester.pumpWidget(const SizedBox());
   });
 }

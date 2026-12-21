@@ -186,6 +186,15 @@ abstract class VideoPlayerPlatform {
     throw UnimplementedError('setAudio() has not been implemented.');
   }
 
+  Future<Map<Object?, Object?>?> getSelectedAudioTrack(int? textureId) async =>
+      null;
+
+  Future<bool> confirmAudioTrack(int? textureId, String? name, int? index,
+      {String? adaptationSetId, String? language, bool isDash = false}) async {
+    await setAudioTrack(textureId, name, index);
+    return true;
+  }
+
   Future<void> setMixWithOthers(int? textureId, bool mixWithOthers) {
     throw UnimplementedError('setMixWithOthers() has not been implemented.');
   }

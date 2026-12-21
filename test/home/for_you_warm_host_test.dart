@@ -18,6 +18,7 @@ import 'package:clipious/utils/sembast_sqflite_database.dart';
 import 'package:clipious/videos/models/db/history_video_cache.dart';
 import 'package:clipious/videos/models/video.dart';
 import 'package:clipious/videos/services/watch_history.dart';
+import 'package:clipious/videos/models/db/progress.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
@@ -223,6 +224,27 @@ void main() {
     expect(api.accounts, [_account.accountId]);
     expect(api.discovery, isEmpty);
     expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('warm recommendations omit partially watched candidates',
+      (tester) async {
+    await tester.runAsync(() async {
+      await db.recordPlaybackHistory(
+          PlaybackHistoryOrigin.video,
+          HistoryVideoCache('partial0001', 'Partial playback', 'Creator', '',
+              authorId: _other));
+      await db.saveProgress(Progress(0.4, 'partial0001'));
+    });
+    await show(tester);
+    api.requests.single.complete([Subscription('Followed', _followed)]);
+    await tester.pumpAndSettle();
+    expect(rankedIds(candidateRanks().single), ['allowed0001']);
+
+    home.value = true;
+    await tester.pumpAndSettle();
+    expect(find.text('Partial playback'), findsNothing);
+    expect(find.text('Eligible recommendation'), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 

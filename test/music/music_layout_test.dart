@@ -41,6 +41,46 @@ void main() {
     expect(MusicLayout.decode(hidden.encode()).homeSections, isEmpty);
   });
 
+  test('actual Home order migrates defaults and retains unavailable sections',
+      () {
+    const listen = MusicHomeSection.listenNow();
+    const discover = MusicHomeSection.discover();
+    const podcasts = MusicHomeSection.podcasts();
+    const charts = MusicHomeSection.charts();
+    const playlist = MusicHomeSection.playlist(public);
+    final legacy = const MusicLayout.defaults();
+    final defaults = [
+      listen,
+      const MusicHomeSection.pins(),
+      const MusicHomeSection.shortcuts(),
+      podcasts,
+      const MusicHomeSection.familiar(),
+      discover,
+      const MusicHomeSection.quickPicks(),
+      const MusicHomeSection.forYou(),
+      const MusicHomeSection.genres(),
+      const MusicHomeSection.releases(),
+      charts,
+    ];
+    expect(MusicLayout.decode(legacy.encode()).orderedHomeSections, defaults);
+    final order = [...defaults]..remove(charts);
+    order.insert(0, charts);
+    final reordered = legacy.reorderHomeSections(order);
+    final restored = MusicLayout.decode(reordered.encode());
+    expect(restored, reordered);
+    expect(restored.orderedHomeSections, order);
+    final hidden = restored.copyWith(homeSections: [discover]);
+    expect(hidden.orderedHomeSections, [...order]..remove(listen));
+    final movedOrder = [...hidden.orderedHomeSections]..remove(podcasts);
+    movedOrder.insert(0, podcasts);
+    final moved = hidden.reorderHomeSections(movedOrder);
+    final expected = [...movedOrder]..insert(1, listen);
+    expect(
+        moved.copyWith(
+            homeSections: [listen, discover, playlist]).orderedHomeSections,
+        [...expected, playlist]);
+  });
+
   test('v3 layout keeps its preferences and gains the two default sections',
       () {
     final old = const MusicLayout.defaults()

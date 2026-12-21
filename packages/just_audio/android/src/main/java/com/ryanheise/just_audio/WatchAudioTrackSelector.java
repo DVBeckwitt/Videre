@@ -33,11 +33,13 @@ final class WatchAudioTrackSelector extends TrackSelector {
         final String sourceId;
         final String language;
         final String label;
+        final String adaptationSetId;
 
         Preference(Map<?, ?> source) {
             sourceId = (String) source.get("id");
             language = normalizeLanguage((String) source.get("preferredAudioLanguage"));
             label = normalizeLabel((String) source.get("preferredAudioLabel"));
+            adaptationSetId = (String) source.get("preferredAudioAdaptationSetId");
         }
     }
 
@@ -104,6 +106,22 @@ final class WatchAudioTrackSelector extends TrackSelector {
     }
 
     static TrackGroupArray eligibleGroups(TrackGroupArray groups, Preference preference) throws ExoPlaybackException {
+        if (preference.adaptationSetId != null) {
+            final List<TrackGroup> eligible = new ArrayList<>();
+            int matches = 0;
+            for (int i = 0; i < groups.length; i++) {
+                final TrackGroup group = groups.get(i);
+                if (group.type != C.TRACK_TYPE_AUDIO) {
+                    eligible.add(group);
+                } else if (preference.adaptationSetId.equals(group.id)
+                        && matchesLanguage(group, preference.language, true)) {
+                    eligible.add(group);
+                    matches++;
+                }
+            }
+            if (matches != 1) throw unavailableTrack();
+            return new TrackGroupArray(eligible.toArray(new TrackGroup[0]));
+        }
         if (preference.language == null && preference.label == null) return groups;
 
         final List<TrackGroup> languageMatches = new ArrayList<>();

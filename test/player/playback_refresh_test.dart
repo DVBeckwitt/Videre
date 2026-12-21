@@ -9,6 +9,8 @@ import 'package:clipious/home/models/db/home_layout.dart';
 import 'package:clipious/media_handler.dart';
 import 'package:clipious/music/services/android_music_output.dart';
 import 'package:clipious/network/network_proxy.dart';
+import 'package:clipious/network/connectivity.dart';
+import 'package:clipious/network/playback_network_handoff.dart';
 import 'package:clipious/player/audio_playback_sources.dart';
 import 'package:clipious/player/models/media_command.dart';
 import 'package:clipious/player/models/media_event.dart';
@@ -165,6 +167,135 @@ void main() {
 
   Future<Video?> refresh(Video video, {bool Function()? current}) =>
       player.refreshCurrentPlayback(video, isCurrent: current ?? () => true);
+
+  NetworkRouteSnapshot networkRoute(int revision, String? route,
+          {bool ready = true}) =>
+      NetworkRouteSnapshot(
+          routeId: route,
+          online: route != null,
+          ready: ready,
+          blocked: false,
+          transports: route == null ? {} : {route},
+          revision: revision);
+
+  for (final transport in ['wifi', 'cellular']) {
+    test(
+        'metadata interrupted by a handoff to $transport refreshes the same route',
+        () async {
+      final previousRoute = transport == 'wifi' ? 'cellular' : 'wifi';
+      final changes =
+          StreamController<NetworkRouteSnapshot>.broadcast(sync: true);
+      final handoff = PlaybackNetworkHandoff(
+          changes: changes.stream,
+          readRoute: () async => networkRoute(1, previousRoute),
+          evidenceWait: const Duration(milliseconds: 15),
+          settleWindow: const Duration(milliseconds: 60),
+          settleDuration: Duration.zero);
+      addTearDown(() async {
+        handoff.dispose();
+        await changes.close();
+      });
+      const occurrence = 'metadata';
+      handoff.begin(occurrence);
+      await Future<void>.delayed(Duration.zero);
+      respond = (request) async {
+        if (requests.length == 1) {
+          changes.add(networkRoute(2, transport));
+          throw const SocketException('connection changed',
+              osError: OSError('connection reset', 54));
+        }
+        return _response(request, 200, metadata: {'title': 'Fresh metadata'});
+      };
+
+      final loaded = await PlaybackNetworkMetadataScope(
+              handoff, occurrence, () => true)
+          .run(() => api.getVideo(_id,
+              loadObserver:
+                  VideoLoadObserver(isCurrent: () => true, onRetry: () {})));
+      expect(loaded.title, 'Fresh metadata');
+      expect(requests, hasLength(2));
+      expect(requests.map((r) => r.url.origin),
+          everyElement('https://instance.example'));
+      expect(requests.map((r) => r.headers['X-Fixture']),
+          everyElement('private-route'));
+    });
+  }
+
+  test(
+      'offline metadata reports phone connectivity without retrying an instance',
+      () async {
+    final changes =
+        StreamController<NetworkRouteSnapshot>.broadcast(sync: true);
+    final handoff = PlaybackNetworkHandoff(
+        changes: changes.stream,
+        readRoute: () async => networkRoute(1, 'wifi'),
+        evidenceWait: const Duration(milliseconds: 15),
+        settleWindow: const Duration(milliseconds: 25),
+        settleDuration: Duration.zero);
+    addTearDown(() async {
+      handoff.dispose();
+      await changes.close();
+    });
+    handoff.begin('offline');
+    await Future<void>.delayed(Duration.zero);
+    respond = (_) async {
+      changes.add(networkRoute(2, null, ready: false));
+      throw const SocketException('connection changed',
+          osError: OSError('connection reset', 54));
+    };
+    await expectLater(
+        PlaybackNetworkMetadataScope(handoff, 'offline', () => true).run(() =>
+            api.getVideo(_id,
+                loadObserver:
+                    VideoLoadObserver(isCurrent: () => true, onRetry: () {}))),
+        throwsA(isA<PlaybackNetworkOffline>()));
+    expect(requests, hasLength(1));
+  });
+
+  test('an explicit rate limit remains an HTTP failure during a route change',
+      () async {
+    final changes =
+        StreamController<NetworkRouteSnapshot>.broadcast(sync: true);
+    final handoff = PlaybackNetworkHandoff(
+        changes: changes.stream,
+        readRoute: () async => networkRoute(1, 'wifi'),
+        settleDuration: Duration.zero);
+    addTearDown(() async {
+      handoff.dispose();
+      await changes.close();
+    });
+    handoff.begin('rate');
+    await Future<void>.delayed(Duration.zero);
+    respond = (request) async {
+      changes.add(networkRoute(2, 'cellular'));
+      return _response(request, 429, headers: {'retry-after': '60'});
+    };
+    await expectLater(
+        PlaybackNetworkMetadataScope(handoff, 'rate', () => true).run(() =>
+            api.getVideo(_id,
+                loadObserver:
+                    VideoLoadObserver(isCurrent: () => true, onRetry: () {}))),
+        throwsA(isA<InvidiousServiceError>()
+            .having((error) => error.statusCode, 'status', 429)));
+    expect(requests, hasLength(1));
+  });
+
+  test(
+      'network handoff metadata refresh keeps current occurrence and ordinary recovery allowance',
+      () async {
+    final route = original.playbackConnection;
+    final loaded = await player.refreshNetworkHandoffPlayback(original,
+        isCurrent: () => true);
+    expect(loaded.playbackConnection, same(route));
+    expect(loaded.queueEntryId, original.queueEntryId);
+    expect(loaded.playbackSourceId, isNot(same(original.playbackSourceId)));
+    expect(player.state.position, const Duration(seconds: 42));
+    expect(player.state.isPlaying, isTrue);
+    expect(requests, hasLength(1));
+    expect(delays, isEmpty);
+    expect(await refresh(loaded), isNotNull);
+    expect(delays, [const Duration(seconds: 1)]);
+  });
 
   for (final mode in [
     'public control',

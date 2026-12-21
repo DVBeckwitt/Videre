@@ -161,6 +161,26 @@ final class BackendRetryability {
                 || "403 Forbidden".equalsIgnoreCase(message);
     }
 
+    /** A route change may interrupt an active socket, but HTTP responses,
+     * authentication and decoder failures say nothing about a device handoff. */
+    static boolean isNetworkTransportFailure(PlaybackException error) {
+        if (!isRetryable(error)) return false;
+        boolean transport = error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED
+                || error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT;
+        Set<Throwable> seen = Collections.newSetFromMap(new IdentityHashMap<>());
+        for (Throwable cause = error; cause != null && seen.add(cause); cause = cause.getCause()) {
+            if (cause instanceof HttpDataSource.InvalidResponseCodeException
+                    || cause instanceof GatewayAuthenticationRequired
+                    || cause instanceof GatewaySessionUnavailable
+                    || cause instanceof NerdVpnAccessRequired
+                    || cause instanceof LocalDownloadUnavailable
+                    || cause instanceof InvalidMediaRangeResponse) return false;
+            transport |= cause instanceof SocketException || cause instanceof SocketTimeoutException
+                    || cause instanceof UnknownHostException;
+        }
+        return transport;
+    }
+
     static boolean isRetryable(PlaybackException error) {
         if (error instanceof ExoPlaybackException
                 && ((ExoPlaybackException) error).type != ExoPlaybackException.TYPE_SOURCE) {

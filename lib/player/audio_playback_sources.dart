@@ -117,7 +117,9 @@ bool _sameAudioSource(AudioSource? first, AudioSource? next) {
   if (first is DashAudioSource && next is DashAudioSource) {
     return first.inlineDashManifest == next.inlineDashManifest &&
         first.preferredAudioLanguage == next.preferredAudioLanguage &&
-        first.preferredAudioLabel == next.preferredAudioLabel;
+        first.preferredAudioLabel == next.preferredAudioLabel &&
+        first.preferredAudioAdaptationSetId ==
+            next.preferredAudioAdaptationSetId;
   }
   if (first is HlsAudioSource && next is HlsAudioSource) {
     return first.preferredAudioLanguage == next.preferredAudioLanguage &&
@@ -149,6 +151,7 @@ Future<AudioPlaybackSources?> resolveAudioPlaybackSources({
   MusicStreamingQuality? streamingQualityOverride,
   BackendPlayback? qualityRoute,
   WatchAudioPreference? watchAudio,
+  bool explicitWatchSelection = false,
   WatchManifestSource? watchManifest,
   bool preferWatchDash = true,
   String? preferredWatchLabel,
@@ -416,11 +419,19 @@ Future<AudioPlaybackSources?> resolveAudioPlaybackSources({
     // preference. Its labeled renditions still need a language decision.
     final watchPlan =
         watchAudio != null || (identifyWatchTracks && hasTrackLabels)
-            ? _watchSources((
-                trackId: watchAudio?.trackId ?? watchManifest?.trackId,
-                progressiveUrl: watchAudio?.progressiveUrl,
-              ), audioByUrl.keys, combined, watchMetadata,
-                preferredWatchLabel ?? watchManifest?.label)
+            ? _watchSources(
+                (
+                    trackId: explicitWatchSelection
+                        ? watchAudio?.trackId
+                        : watchAudio?.trackId ?? watchManifest?.trackId,
+                    progressiveUrl: watchAudio?.progressiveUrl,
+                  ),
+                audioByUrl.keys,
+                combined,
+                watchMetadata,
+                explicitWatchSelection
+                    ? preferredWatchLabel
+                    : preferredWatchLabel ?? watchManifest?.label)
             : null;
     final useAdvice = music &&
         streamingQuality == MusicStreamingQuality.auto &&
@@ -634,14 +645,17 @@ Future<AudioPlaybackSources?> resolveAudioPlaybackSources({
       final hls = admitManifest(video.hlsUrl);
       final requestedId = watchAudio?.trackId;
       final selectedId = watchPlan?.trackIds[candidates.firstOrNull];
-      final knownId = selectedId ?? requestedId ?? watchManifest?.trackId;
+      final knownId = selectedId ??
+          requestedId ??
+          (explicitWatchSelection ? null : watchManifest?.trackId);
       final label = watchPlan?.tracks
           .where((track) => track.id == knownId)
           .firstOrNull
           ?.label;
-      final activeMatchesChoice = requestedId == null ||
-          requestedId == watchManifest?.trackId ||
-          selectedId != null && selectedId == watchManifest?.trackId;
+      final activeMatchesChoice = !explicitWatchSelection &&
+          (requestedId == null ||
+              requestedId == watchManifest?.trackId ||
+              selectedId != null && selectedId == watchManifest?.trackId);
       final explicitChoice = requestedId != null &&
           ((watchPlan?.tracks.isEmpty ?? true) ||
               selectedId != null &&
@@ -671,18 +685,36 @@ Future<AudioPlaybackSources?> resolveAudioPlaybackSources({
           companions == null ? null : mediaCompanionContext(server);
       final seenManifests = <({String url, String? body, bool defaultTrack})>{};
 
-      void addManifest(String url,
+      Future<WatchManifestAudio?> selectManifestAudio(String? body) async {
+        if (body == null || watchAudio == null) return null;
+        final options = await watchManifestAudioOptions(body);
+        if (!isCurrent() || options.isEmpty) return null;
+        final choices = options.map((option) => option.choice).toList();
+        final chosenId = preferredWatchAudioTrack(requestedId, choices,
+            preferredLabel: preferredWatchLabel ?? watchManifest?.label);
+        if (explicitWatchSelection && requestedId != null && chosenId == null) {
+          throw PlayerException(-1, 'Unavailable Watch audio rendition', null,
+              renditionUnplayable: true);
+        }
+        return options
+                .where((option) => option.choice.id == chosenId)
+                .singleOrNull ??
+            defaultWatchManifestAudio(options);
+      }
+
+      Future<void> addManifest(String url,
           {required bool dash,
           String? inline,
           bool generated = false,
           bool resolved = false,
-          bool defaultTrack = false}) {
+          bool defaultTrack = false}) async {
         if (!seenManifests
             .add((url: url, body: inline, defaultTrack: defaultTrack))) {
           return;
         }
 
-        AudioSource build(String target, String? manifest, bool generated) {
+        AudioSource build(String target, String? manifest, bool generated,
+            WatchManifestAudio? selected) {
           final cache = crossProfile
               ? null
               : playbackCacheIdentity(
@@ -696,14 +728,20 @@ Future<AudioPlaybackSources?> resolveAudioPlaybackSources({
                       ? PlaybackCacheCompanionPolicy.refresh
                       : PlaybackCacheCompanionPolicy.scoped);
           final headers = mediaHeaders(server, target);
-          final preferredLanguage = generated || defaultTrack ? null : language;
-          final trackLabel = generated || defaultTrack ? null : preferredLabel;
+          final preferredLanguage = generated || defaultTrack
+              ? null
+              : selected?.track.language ?? language;
+          final trackLabel = generated || defaultTrack
+              ? null
+              : selected?.track.label ?? preferredLabel;
           return dash
               ? DashAudioSource.network(target,
                   headers: headers,
                   mediaCompanions: manifestCompanions,
                   playbackCache: cache,
                   inlineDashManifest: manifest,
+                  preferredAudioAdaptationSetId:
+                      defaultTrack ? null : selected?.track.adaptationSetId,
                   preferredAudioLanguage: preferredLanguage,
                   preferredAudioLabel: trackLabel)
               : HlsAudioSource.network(target,
@@ -714,9 +752,20 @@ Future<AudioPlaybackSources?> resolveAudioPlaybackSources({
                   preferredAudioLabel: trackLabel);
         }
 
-        final source = build(url, inline, generated);
+        WatchManifestAudio? selected;
+        if (dash && !generated && !defaultTrack && inline != null) {
+          try {
+            selected = await selectManifestAudio(inline);
+          } on PlayerException {
+            return;
+          }
+        }
+        final source = build(url, inline, generated, selected);
         manifests.add(source);
-        if (!defaultTrack && knownId != null) watchTrackIds[source] = knownId;
+        final candidateId = selected?.choice.id ?? knownId;
+        if (!defaultTrack && candidateId != null) {
+          watchTrackIds[source] = candidateId;
+        }
         if (!dash ||
             resolved ||
             inline != null ||
@@ -750,7 +799,12 @@ Future<AudioPlaybackSources?> resolveAudioPlaybackSources({
                   : (content) => downloaded = content,
               isCurrent: current);
           if (!current()) throw StateError('Watch source changed');
-          if (target != null) return build(target, downloaded, false);
+          if (target != null) {
+            final choice =
+                defaultTrack ? null : await selectManifestAudio(downloaded);
+            if (choice != null) watchTrackIds[source] = choice.choice.id;
+            return build(target, downloaded, false, choice);
+          }
           if (!backendRetryable &&
               canGenerate &&
               (missingCheck || blockedRedirect)) {
@@ -758,7 +812,7 @@ Future<AudioPlaybackSources?> resolveAudioPlaybackSources({
                 video, server, Uri.parse(url),
                 allowCompanionTracks:
                     blockedRedirect && manifestCompanions != null);
-            if (indexes != null) return build(url, indexes, true);
+            if (indexes != null) return build(url, indexes, true, null);
           }
           throw PlayerException(-1, 'Unavailable Watch DASH manifest', null,
               backendRetryable: backendRetryable,
@@ -777,7 +831,7 @@ Future<AudioPlaybackSources?> resolveAudioPlaybackSources({
           ? active.url
           : null;
       if (activeUrl != null) {
-        addManifest(activeUrl,
+        await addManifest(activeUrl,
             dash: active!.dash,
             inline: active.inlineDashManifest,
             generated: active.generated,
@@ -795,7 +849,7 @@ Future<AudioPlaybackSources?> resolveAudioPlaybackSources({
           !TorBrowser.isOnionAddress(Uri.parse(server.url)) &&
           !crossProfile;
 
-      void addDash() {
+      Future<void> addDash() async {
         if (dash == null) return;
         final uri = Uri.parse(dash);
         final ordinaryIndexes = dashFirst &&
@@ -825,37 +879,41 @@ Future<AudioPlaybackSources?> resolveAudioPlaybackSources({
                     onBlockedMediaOrigin: () => blockedMediaOrigin = true)
                 : null;
         if (indexes != null) {
-          addManifest(dash, dash: true, inline: indexes, generated: true);
+          await addManifest(dash, dash: true, inline: indexes, generated: true);
         }
         if (!avoidPublishedDash && !(onionIndexes && indexes != null)) {
-          addManifest(dash, dash: true);
+          await addManifest(dash, dash: true);
         }
       }
 
-      void addHls() {
+      Future<void> addHls() async {
         if (hls != null) {
-          addManifest(hls, dash: false);
+          await addManifest(hls, dash: false);
         }
       }
 
-      if (dashFirst) addDash();
-      addHls();
-      if (!dashFirst) addDash();
+      if (dashFirst) await addDash();
+      await addHls();
+      if (!dashFirst) await addDash();
       // A saved track may have disappeared from this manifest-only response.
       // Allow its native default on automatic playback, without admitting it
       // as the explicitly requested rendition in the track-selection menu.
-      if (candidates.isEmpty && (language != null || preferredLabel != null)) {
+      if (!explicitWatchSelection &&
+          candidates.isEmpty &&
+          (language != null || preferredLabel != null)) {
         if (activeUrl != null && !active!.generated) {
-          addManifest(activeUrl,
+          await addManifest(activeUrl,
               dash: active.dash,
               inline: active.inlineDashManifest,
               resolved: true,
               defaultTrack: true);
         }
         if (dash != null && !avoidPublishedDash) {
-          addManifest(dash, dash: true, defaultTrack: true);
+          await addManifest(dash, dash: true, defaultTrack: true);
         }
-        if (hls != null) addManifest(hls, dash: false, defaultTrack: true);
+        if (hls != null) {
+          await addManifest(hls, dash: false, defaultTrack: true);
+        }
       }
       if (activeUrl != null ||
           watchAudio?.progressiveUrl == null &&
@@ -1010,7 +1068,8 @@ Future<AudioPlaybackSources?> resolveAudioPlaybackSources({
 
   final selected = preferredWatchAudioTrack(preference.trackId, tracks,
           preferredLabel: preferredLabel) ??
-      defaults.singleOrNull;
+      defaults.singleOrNull ??
+      originalWatchAudioId(tracks);
   if (selected != null) {
     return (urls: forTrack(selected), trackIds: ids, tracks: tracks);
   }

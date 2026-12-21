@@ -73,6 +73,31 @@ void main() {
     expect(cancels, 1);
   });
 
+  test('enhanced route snapshot accepts VPN and local networks independently',
+      () async {
+    NetworkRouteSnapshot? snapshot;
+    messenger.setMockMethodCallHandler(
+        methods,
+        (_) async => {
+              'routeId': 'ephemeral',
+              'connected': true,
+              'ready': true,
+              'blocked': false,
+              'transports': ['vpn'],
+              'revision': 2,
+              'wifi': false,
+            });
+    addTearDown(() => messenger.setMockMethodCallHandler(methods, null));
+    snapshot = await readNetworkRoute();
+    expect(snapshot!.online, isTrue);
+    expect(snapshot.ready, isTrue);
+    expect(snapshot.transports, {'vpn'});
+    expect(snapshot.routeId, 'ephemeral');
+    expect(await readDownloadConnectivity(), (wifi: false, online: true));
+    expect(
+        NetworkRouteSnapshot.decode({'wifi': true, 'connected': true}), isNull);
+  });
+
   test('reads the current native connectivity snapshot', () async {
     bool? connected = false;
     messenger.setMockMethodCallHandler(methods, (call) async {

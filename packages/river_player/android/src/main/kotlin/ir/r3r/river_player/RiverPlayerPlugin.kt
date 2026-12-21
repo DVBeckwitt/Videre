@@ -303,13 +303,16 @@ class RiverPlayerPlugin : FlutterPlugin, ActivityAware, MethodCallHandler {
             IS_PICTURE_IN_PICTURE_SUPPORTED_METHOD -> result.success(
                 isPictureInPictureSupported()
             )
+            "getSelectedAudioTrack" -> result.success(player.selectedAudioTrack())
             SET_AUDIO_TRACK_METHOD -> {
                 val name = call.argument<String?>(NAME_PARAMETER)
                 val index = call.argument<Int?>(INDEX_PARAMETER)
-                if (name != null && index != null) {
-                    player.setAudioTrack(name, index)
-                }
-                result.success(null)
+                player.setAudioTrack(
+                    name, index,
+                    call.argument<String>("adaptationSetId"),
+                    call.argument<String>("language"),
+                    call.argument<Boolean>("isDash") ?: false
+                ) { success -> result.success(success) }
             }
             SET_MIX_WITH_OTHERS_METHOD -> {
                 val mixWitOthers = call.argument<Boolean?>(

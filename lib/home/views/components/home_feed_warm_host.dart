@@ -210,9 +210,15 @@ class _HomeFeedScope extends InheritedWidget {
 /// while this route/tab is visible. A warmed page alone is never a view.
 class HomeSubscriptionView extends StatefulWidget {
   const HomeSubscriptionView(
-      {super.key, required this.builder, this.channelFilter});
+      {super.key,
+      required this.builder,
+      this.channelFilter,
+      this.namedGroupChannelIds,
+      this.groupIsCurrent});
   final Widget Function(SubscriptionVideoList list) builder;
   final ValueNotifier<SubscriptionChannelFilter?>? channelFilter;
+  final Set<String>? namedGroupChannelIds;
+  final bool Function()? groupIsCurrent;
 
   @override
   State<HomeSubscriptionView> createState() => _HomeSubscriptionViewState();
@@ -240,7 +246,9 @@ class _HomeSubscriptionViewState extends State<HomeSubscriptionView> {
         (tabs == null ||
             route == null ||
             tabs.current.name == route.routeData.name);
-    final seed = scope?.seed ?? _fallback;
+    final seed = widget.namedGroupChannelIds == null
+        ? scope?.seed ?? _fallback
+        : _fallback;
     final showing = !_visible && visible;
     _visible = visible;
     if (seed != _seed) {
@@ -248,9 +256,14 @@ class _HomeSubscriptionViewState extends State<HomeSubscriptionView> {
       _list = null;
     }
     if (_list == null && !visible) return const SizedBox.shrink();
-    _list ??= seed.fork(
-        channelFilter: widget.channelFilter,
-        isVisible: () => mounted && _visible);
+    _list ??= widget.namedGroupChannelIds == null
+        ? seed.fork(
+            channelFilter: widget.channelFilter,
+            isVisible: () => mounted && _visible)
+        : SubscriptionVideoList(
+            namedGroupChannelIds: widget.namedGroupChannelIds,
+            isCurrent: () => mounted && (widget.groupIsCurrent?.call() ?? true),
+            isVisible: () => mounted && _visible);
     final list = _list!;
     if (showing) {
       WidgetsBinding.instance.addPostFrameCallback((_) {

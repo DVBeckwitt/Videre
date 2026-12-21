@@ -323,6 +323,9 @@ class _ForYouAdmission {
       _serverWatched = watch?.serverWatchedIds();
       _revision = playbackHistoryRevision.value;
     }
+    // The recommendation shelf admits only unstarted videos. The watch badge
+    // and history synchronization continue to use their own completion rule.
+    if (owner.getVideoPlaybackProgress(video.videoId).hasStarted) return false;
     return !(watch?.isWatched(video.videoId,
             serverWatchedIds: _serverWatched) ??
         owner.getVideoProgress(video.videoId) >= watchedProgressThreshold);

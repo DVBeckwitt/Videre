@@ -10,7 +10,7 @@ import 'package:clipious/player/states/interfaces/media_player.dart';
 import 'package:clipious/player/states/player.dart';
 import 'package:clipious/player/models/backend_recovery.dart';
 import 'package:clipious/player/models/playback_recovery.dart';
-import 'package:clipious/player/models/watch_audio_track.dart';
+import 'package:clipious/player/views/components/audio_language_picker.dart';
 import 'package:clipious/player/views/components/backend_recovery_notice.dart';
 import 'package:clipious/player/views/components/player_backend_picker.dart';
 import 'package:clipious/player/views/components/playback_instance_control.dart';
@@ -178,7 +178,7 @@ class _PlayerControlsState extends State<PlayerControls> {
     }
     var locals = AppLocalizations.of(context)!;
     var videoTracks = pc.getVideoTracks();
-    final audioTracks = List<String>.of(pc.getAudioTracks());
+    final audioLanguage = AudioLanguageTarget.capture(player, pc);
     final subtitles = List<String>.of(pc.getSubtitles());
     final watchPlayer = pc is VideoPlayerCubit ? pc : null;
     final watchVideo =
@@ -187,35 +187,12 @@ class _PlayerControlsState extends State<PlayerControls> {
         watchVideo == null ? null : captureWatchLocalSubtitleScope(watchVideo);
     final queueId = player.state.currentQueueId;
     final generation = player.backendPlaybackGeneration;
-    final modeGeneration = player.playbackPositionGeneration;
-    final source = player.state.currentlyPlaying;
-    final profile = db.profileId;
-    final watchAudioPlayer = pc is AudioPlayerCubit &&
-            player.state.isAudio &&
-            source != null &&
-            source.musicMetadata == null
-        ? pc
-        : null;
-    final watchAudioTracks = List<WatchAudioTrack>.of(
-        watchAudioPlayer?.watchAudioTracks ?? const []);
-    final savedTrack =
-        watchAudioPlayer == null ? null : player.savedWatchAudioTrackId;
     var preparingQuality = false;
     bool current() =>
         !pc.isClosed &&
         !player.isClosed &&
         player.state.currentQueueId == queueId &&
         player.backendPlaybackGeneration == generation;
-    bool watchAudioCurrent() =>
-        context.mounted &&
-        current() &&
-        modeGeneration == player.playbackPositionGeneration &&
-        db.profileId == profile &&
-        player.state.isAudio &&
-        !player.state.isClosing &&
-        !player.state.isHidden &&
-        player.state.currentlyPlaying?.videoId == source?.videoId &&
-        player.state.currentlyPlaying?.musicMetadata == null;
     void qualityFailure() {
       if (context.mounted && current()) {
         ScaffoldMessenger.of(context)
@@ -394,94 +371,19 @@ class _PlayerControlsState extends State<PlayerControls> {
                   leading: const Icon(Icons.hd),
                   title: Text(locals.quality),
                 ),
-              if (watchAudioPlayer != null &&
-                  watchAudioTracks.isNotEmpty &&
-                  (watchAudioTracks.length > 1 ||
-                      watchAudioPlayer.selectedWatchAudioTrackId == null ||
-                      savedTrack != null))
+              if (audioLanguage != null)
                 ListTile(
                   key: const ValueKey('player-audio-track-open'),
-                  leading: const Icon(Icons.music_note),
-                  title: Text(locals.playbackAudioTrack),
+                  leading: const Icon(Icons.volume_up_outlined),
+                  title: Text(locals.audioLanguage),
+                  subtitle: Text(audioLanguage.labelAt(audioLanguage.playing) ??
+                      locals.audioTracksUnknown),
                   onTap: () {
                     Navigator.of(ctx).pop();
-                    if (!watchAudioCurrent() ||
-                        !listEquals(watchAudioTracks,
-                            watchAudioPlayer.watchAudioTracks)) {
-                      return;
+                    if (current()) {
+                      showAudioLanguagePicker(context, audioLanguage);
                     }
-                    final labels = [
-                      for (final track in watchAudioTracks)
-                        track.label.trim().isEmpty
-                            ? locals.audio
-                            : track.label.trim(),
-                    ];
-                    final trackIds = <String?>[
-                      null,
-                      for (final track in watchAudioTracks) track.id,
-                    ];
-                    final selectedId = preferredWatchAudioTrack(
-                            savedTrack, watchAudioTracks,
-                            preferredLabel: player.savedWatchAudioLabel) ??
-                        savedTrack;
-                    showPlayerTrackSelection(
-                      context,
-                      controls,
-                      tracks: [
-                        locals.downloadDefaultAudio,
-                        for (final (index, label) in labels.indexed)
-                          labels.indexOf(label) == labels.lastIndexOf(label)
-                              ? label
-                              : '$label (${watchAudioTracks[index].id})',
-                      ],
-                      selected: trackIds.indexOf(selectedId),
-                      announceSelection: true,
-                      onSelected: (index) async {
-                        if (!watchAudioCurrent() ||
-                            !listEquals(watchAudioTracks,
-                                watchAudioPlayer.watchAudioTracks)) {
-                          return;
-                        }
-                        final changed = await watchAudioPlayer
-                            .selectWatchAudioTrack(trackIds[index]);
-                        if (!changed &&
-                            context.mounted &&
-                            watchAudioCurrent()) {
-                          ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-                              SnackBar(
-                                  content: Text(
-                                      locals.playbackAudioTrackSwitchFailed)));
-                        }
-                      },
-                    );
                   },
-                ),
-              if (pc is! AudioPlayerCubit && audioTracks.isNotEmpty)
-                ListTile(
-                  onTap: () {
-                    Navigator.of(context).pop();
-                    if (!current() ||
-                        !listEquals(audioTracks, pc.getAudioTracks())) {
-                      return;
-                    }
-                    showPlayerTrackSelection(
-                      context,
-                      controls,
-                      tracks: audioTracks,
-                      selected: pc.selectedAudioTrack(),
-                      onSelected: (index) {
-                        // A queued recording can replace this one while the
-                        // picker is open. Its old indexes belong to this exact
-                        // track list, never the replacement recording.
-                        if (current() &&
-                            listEquals(audioTracks, pc.getAudioTracks())) {
-                          pc.selectAudioTrack(index);
-                        }
-                      },
-                    );
-                  },
-                  leading: const Icon(Icons.music_note),
-                  title: Text(locals.audio),
                 ),
               if (pc.hasDashToggle() &&
                   !(player.state.currentlyPlaying?.liveNow ?? false))
@@ -1147,6 +1049,13 @@ class _PlayerControlsState extends State<PlayerControls> {
                                                       player.enterPip(),
                                                   icon: const Icon(Icons
                                                       .picture_in_picture)),
+                                              if (mediaPlayerCubit != null)
+                                                AudioLanguageShortcut(
+                                                  player: player,
+                                                  media: mediaPlayerCubit!,
+                                                  compact:
+                                                      header.maxWidth < 520,
+                                                ),
                                               IconButton(
                                                   tooltip:
                                                       MaterialLocalizations.of(

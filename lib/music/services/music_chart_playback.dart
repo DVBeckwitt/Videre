@@ -1,3 +1,13 @@
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
+import 'package:uuid/uuid.dart';
+
+import '../../globals.dart' as globals;
+import '../../network/http_request_cancellation.dart';
+import '../../network/network_proxy.dart';
+import '../../player/models/music_audio_quality.dart';
+import '../../settings/models/instance_activity_preferences.dart';
 import '../../recommendations/recommendation_service.dart';
 import '../../utils/interfaces/db.dart';
 import '../../videos/models/video.dart';
@@ -17,6 +27,7 @@ String musicChartCatalogQuery(MusicChartEntry entry) =>
 typedef _ChartMatch = ({
   MusicRecoveryMatch identity,
   int edition,
+  bool official,
   bool album,
   int? distance
 });
@@ -26,6 +37,7 @@ int _compareFit(_ChartMatch a, _ChartMatch b) {
     return b.identity.index.compareTo(a.identity.index);
   }
   if (a.edition != b.edition) return a.edition.compareTo(b.edition);
+  if (a.official != b.official) return a.official ? -1 : 1;
   if (a.album != b.album) return a.album ? -1 : 1;
   if (a.distance == b.distance) return 0;
   if (a.distance == null) return 1;
@@ -35,11 +47,13 @@ int _compareFit(_ChartMatch a, _ChartMatch b) {
 
 /// Prefer the chart edition, then a verified version of the same song. An
 /// external chart identifies a recording by credits, without a playable id.
-Future<Video?> resolveRankedMusicChartEntry(MusicChartEntry entry,
+Future<MusicChartPreparationResult?> _matchRankedMusicChartEntry(
+    MusicChartEntry entry,
     {required IDbClient database,
     required String profileId,
     required MusicCatalogService catalog,
-    required bool Function() isCurrent}) async {
+    required bool Function() isCurrent,
+    bool includeAlternatives = false}) async {
   final playability =
       MusicRecommendationPlayability.forProfile(database, profileId);
   final routeRevision = playability.routeFailureRevision;
@@ -56,13 +70,27 @@ Future<Video?> resolveRankedMusicChartEntry(MusicChartEntry entry,
   final recommendations = RecommendationService.forProfile(database, profileId);
   final query = musicChartCatalogQuery(entry);
   final attempted = <String>{};
+  final seenTracks = <String, MusicTrack>{};
+  final equivalents = <Video>[];
+  final alternatives = <Video>[];
   final album = musicRecordingLabel(entry.album ?? '');
+  var probesRemaining = MusicRecommendationPlayability.maximumConcurrent;
 
   bool exact(MusicTrack track) => matchesMusicRecording(track,
       title: entry.title,
       artist: entry.artist,
       album: entry.album,
-      durationSeconds: entry.durationSeconds);
+      durationSeconds: entry.durationSeconds,
+      requireAlbumEditionProof: true);
+
+  bool studioRemaster(MusicTrack track) =>
+      matchesUnspecifiedChartStudioRemaster(track,
+          title: entry.title,
+          artist: entry.artist,
+          album: entry.album,
+          durationSeconds: entry.durationSeconds);
+
+  bool equivalent(MusicTrack track) => exact(track) || studioRemaster(track);
 
   _ChartMatch fit(MusicTrack track, {required bool fullMetadata}) {
     final distance =
@@ -72,29 +100,43 @@ Future<Video?> resolveRankedMusicChartEntry(MusicChartEntry entry,
     return (
       identity: exact(track)
           ? MusicRecoveryMatch.preferred
-          : recording.matchRecovery(track.toVideo(),
-              fullMetadata: fullMetadata,
-              verifiedPublisher: track.verifiedRecordingPublisher),
+          : studioRemaster(track)
+              ? MusicRecoveryMatch.exact
+              : recording.matchRecovery(track.toVideo(),
+                  fullMetadata: fullMetadata,
+                  verifiedPublisher: track.verifiedRecordingPublisher),
       edition: recording.recoveryEditionDistance(track.toVideo()),
+      official: track.isArtTrack || track.verifiedRecordingPublisher,
       album: album.isNotEmpty &&
           album == musicRecordingLabel(track.albumTitle ?? ''),
       distance: distance
     );
   }
 
+  MusicChartPreparationResult result({bool routeUnavailable = false}) =>
+      MusicChartPreparationResult(
+          equivalents: equivalents,
+          alternatives: alternatives,
+          routeUnavailable: routeUnavailable);
+
   // Keep the normal first lookup tight: a playable chart release needs no
   // detail requests for covers or live recordings. Search those only after
   // exhausting the preferred editions. Each query verifies at most eight rows.
   for (final (search, exactOnly) in [
-    (query, true),
-    ('$query Topic', true),
+    if (!includeAlternatives) (query, true),
+    if (!includeAlternatives) ('$query Topic', true),
     (query, false),
     ('$query cover', false)
   ]) {
-    if (!current()) return null;
+    if (!current()) {
+      return isCurrent() && database.profileId == profileId
+          ? result(routeUnavailable: true)
+          : null;
+    }
     final tracks = await catalog.searchRankedChartCandidates(search, current,
         isPlausible: (track) =>
             !attempted.contains(track.videoId) &&
+            !seenTracks.containsKey(track.videoId) &&
             track.toVideo().canRoutePublicly &&
             (exactOnly
                 ? plausibleMusicRecordingTitle(track, entry.title)
@@ -103,9 +145,17 @@ Future<Video?> resolveRankedMusicChartEntry(MusicChartEntry entry,
                         MusicRecoveryMatch.creditedCover.index),
         compare: (a, b) => _compareFit(
             fit(a, fullMetadata: false), fit(b, fullMetadata: false)));
-    if (!current()) return null;
+    if (!current()) {
+      return isCurrent() && database.profileId == profileId
+          ? result(routeUnavailable: true)
+          : null;
+    }
+    for (final track in tracks) {
+      seenTracks[track.videoId] = track;
+    }
     final tiers = <_ChartMatch, List<MusicTrack>>{};
-    for (final track in recommendations.eligibleMusic(tracks)) {
+    for (final track
+        in recommendations.eligibleMusic(seenTracks.values.toList())) {
       final video = track.toVideo();
       if (attempted.contains(track.videoId) ||
           !video.canRoutePublicly ||
@@ -126,12 +176,496 @@ Future<Video?> resolveRankedMusicChartEntry(MusicChartEntry entry,
           .toList();
       if (copies.isEmpty) continue;
       remaining -= copies.length;
-      final playable = await playability.pickPreferred(copies,
-          toVideo: (track) => track.toVideo(), isCurrent: current);
-      if (!current()) return null;
-      if (playable != null) return playable.toVideo();
+      // Preserve the existing native-decoder preference within a matching
+      // tier. When two equivalent uploads already have evidence, preparing
+      // the primary and runner-up needs no probes of other copies.
+      for (final (destination, matchingCopies) in [
+        (equivalents, copies.where(equivalent).toList()),
+        (alternatives, copies.where((track) => !equivalent(track)).toList()),
+      ]) {
+        while (destination.length < 2 && matchingCopies.isNotEmpty) {
+          final playable = await playability.pickPreferred(matchingCopies,
+              toVideo: (track) => track.toVideo(),
+              isCurrent: current,
+              maximumUnknownProbes: probesRemaining,
+              onProbeConsidered: (_) => probesRemaining--);
+          if (!current()) {
+            return isCurrent() && database.profileId == profileId
+                ? result(routeUnavailable: true)
+                : null;
+          }
+          if (playable == null) break;
+          destination.add(playable.toVideo());
+          matchingCopies.remove(playable);
+        }
+      }
+      if (!includeAlternatives && equivalents.length >= 2) return result();
       if (remaining == 0) break;
     }
+    if (alternatives.isNotEmpty ||
+        (!includeAlternatives && equivalents.isNotEmpty)) {
+      return result();
+    }
   }
-  return null;
+  return result();
+}
+
+/// The metadata-only selection and verified choices from chart preparation.
+class MusicChartPreparationResult {
+  final List<Video> equivalents;
+  final List<Video> alternatives;
+  final bool routeUnavailable;
+
+  MusicChartPreparationResult({
+    Iterable<Video> equivalents = const [],
+    Iterable<Video> alternatives = const [],
+    this.routeUnavailable = false,
+  })  : equivalents = List.unmodifiable(equivalents),
+        alternatives = List.unmodifiable(alternatives);
+
+  Video? get preferred => equivalents.firstOrNull;
+}
+
+Future<Video?> resolveRankedMusicChartEntry(
+  MusicChartEntry entry, {
+  required IDbClient database,
+  required String profileId,
+  required MusicCatalogService catalog,
+  required bool Function() isCurrent,
+}) async =>
+    (await _matchRankedMusicChartEntry(entry,
+            database: database,
+            profileId: profileId,
+            catalog: catalog,
+            isCurrent: isCurrent))
+        ?.preferred;
+
+typedef _ChartKey = (String, String, String, int?);
+typedef _ChartScope = (int, int, int, MusicStreamingQuality, int);
+
+class _ChartRequest {
+  final MusicChartEntry entry;
+  final owners = <bool Function()>[];
+  final completion = Completer<MusicChartPreparationResult?>();
+  bool selected = false;
+  bool includeAlternatives = false;
+
+  _ChartRequest(this.entry);
+  bool get current => owners.any((current) => current());
+}
+
+/// Shared between the compact shelf and the expanded chart. All preparation
+/// requests use one worker, with selected rows ahead of queued visible rows.
+/// Cache entries contain catalog metadata only, never signed audio URLs.
+class MusicChartPreparation extends ChangeNotifier {
+  static final _profiles = Expando<Map<String, MusicChartPreparation>>();
+  static final _testClocks = Expando<Map<String, DateTime Function()>>();
+
+  @visibleForTesting
+  static void installClockForTesting(
+      IDbClient database, DateTime Function() clock) {
+    (_testClocks[database] ??= {})[database.profileId] = clock;
+  }
+
+  static const _maximumQueued = 6;
+  static const _maximumResults = 100;
+  static const _maximumPlaybackRecoveries = 32;
+  static const _readyLifetime = Duration(minutes: 2);
+  static const _retryLifetime = Duration(seconds: 30);
+
+  factory MusicChartPreparation.forProfile(
+      IDbClient database, String profileId, MusicCatalogService catalog) {
+    final profiles = _profiles[database] ??= {};
+    final existing = profiles[profileId];
+    if (existing != null && identical(existing._catalog, catalog)) {
+      return existing;
+    }
+    existing?._invalidate();
+    return profiles[profileId] =
+        MusicChartPreparation._(database, profileId, catalog);
+  }
+
+  MusicChartPreparation._(this._database, this._profileId, this._catalog);
+
+  final IDbClient _database;
+  final String _profileId;
+  final MusicCatalogService _catalog;
+  MusicRecommendationPlayability get _playability =>
+      MusicRecommendationPlayability.forProfile(_database, _profileId);
+  final _requests = <_ChartKey, _ChartRequest>{};
+  final _results = <_ChartKey, (MusicChartPreparationResult, DateTime)>{};
+  final _selected = <_ChartKey, (Video, bool)>{};
+  final _versionsChecked = <_ChartKey>{};
+  DateTime? _routeRetryAt;
+  final _playbackRecoveries =
+      <String, ({String videoId, List<Video> equivalents, DateTime until})>{};
+  _ChartRequest? _running;
+  HttpRequestCancellation? _cancellation;
+  _ChartScope? _scope;
+  bool _draining = false;
+  bool _retired = false;
+
+  DateTime _now() =>
+      _testClocks[_database]?[_profileId]?.call() ?? DateTime.now();
+
+  /// An equality-stable token for a row's current preparation lifetime.
+  Object get warmScope => (this, _active ? _liveScope : null);
+
+  _ChartScope get _liveScope => (
+        NetworkProxy.instance.revision,
+        InstanceActivityPreferences.revision.value,
+        globals.service.sessionRevision,
+        MusicStreamingQuality.forDatabase(_database.forProfile(_profileId)),
+        identityHashCode(globals.service),
+      );
+
+  bool get _active =>
+      !_retired &&
+      _database.profileId == _profileId &&
+      !NetworkProxy.instance.isChanging;
+
+  _ChartKey _key(MusicChartEntry entry) => (
+        musicRecordingLabel(entry.title),
+        musicRecordingLabel(entry.artist),
+        musicRecordingLabel(entry.album ?? ''),
+        entry.durationSeconds,
+      );
+
+  void _clear() {
+    _cancellation?.cancel();
+    _results.clear();
+    _selected.clear();
+    _versionsChecked.clear();
+    _routeRetryAt = null;
+    _playbackRecoveries.clear();
+    for (final request in _requests.values) {
+      if (!request.completion.isCompleted) request.completion.complete(null);
+    }
+    _requests.clear();
+  }
+
+  void _invalidate() {
+    _retired = true;
+    _clear();
+  }
+
+  bool _refreshScope() {
+    if (!_active) return false;
+    final scope = _liveScope;
+    if (_scope != scope) {
+      _clear();
+      _scope = scope;
+    }
+    return true;
+  }
+
+  MusicChartPreparationResult? resultFor(MusicChartEntry entry) {
+    if (!_refreshScope()) return null;
+    final key = _key(entry);
+    final cached = _results[key];
+    if (cached == null) {
+      return _routeCoolingDown
+          ? MusicChartPreparationResult(routeUnavailable: true)
+          : null;
+    }
+    if (!_now().isBefore(cached.$2)) {
+      _results.remove(key);
+      _versionsChecked.remove(key);
+      return null;
+    }
+    return cached.$1;
+  }
+
+  bool isPending(MusicChartEntry entry) =>
+      _refreshScope() && _requests.containsKey(_key(entry));
+
+  /// A null Future means no request was queued. A null completion means the
+  /// queued work was revoked, so a still-visible row may request it again.
+  Future<MusicChartPreparationResult?>? warm(MusicChartEntry entry,
+      {required bool Function() isCurrent}) {
+    if (!isCurrent() || !_refreshScope()) return null;
+    final key = _key(entry);
+    if (_results.containsKey(key)) {
+      final cached = resultFor(entry);
+      if (cached != null) return Future.value(cached);
+    }
+    final pending = _requests[key];
+    if (pending != null) {
+      pending.owners.removeWhere((current) => !current());
+      if (!pending.owners.contains(isCurrent)) pending.owners.add(isCurrent);
+      return pending.completion.future;
+    }
+    _discardObsoleteRequests();
+    if (_requests.length >= _maximumQueued || _routeCoolingDown) return null;
+    return _enqueue(entry, isCurrent, selected: false);
+  }
+
+  bool get _routeCoolingDown => _routeRetryAt?.isAfter(_now()) == true;
+
+  Video? selectedFor(MusicChartEntry entry) {
+    final result = resultFor(entry);
+    if (result == null) return null;
+    final selected = _selected[_key(entry)];
+    if (selected == null) return null;
+    return [...result.equivalents, ...result.alternatives]
+        .where((video) => video.videoId == selected.$1.videoId)
+        .firstOrNull;
+  }
+
+  void selectVersion(MusicChartEntry entry, Video video) {
+    final result = resultFor(entry);
+    if (result == null ||
+        ![...result.equivalents, ...result.alternatives]
+            .any((candidate) => candidate.videoId == video.videoId)) {
+      return;
+    }
+    _selected[_key(entry)] = (
+      video,
+      result.alternatives
+          .any((candidate) => candidate.videoId == video.videoId),
+    );
+    if (_selected.length > _maximumResults) {
+      _selected.remove(_selected.keys.first);
+    }
+    notifyListeners();
+  }
+
+  Future<MusicChartPreparationResult?> versions(MusicChartEntry entry,
+      {required bool Function() isCurrent}) async {
+    final prepared = await prepare(entry, isCurrent: isCurrent);
+    if (prepared == null ||
+        !isCurrent() ||
+        prepared.routeUnavailable ||
+        prepared.alternatives.isNotEmpty ||
+        _versionsChecked.contains(_key(entry))) {
+      return prepared;
+    }
+    return _enqueue(entry, isCurrent,
+        selected: true, includeAlternatives: true);
+  }
+
+  Future<MusicChartPreparationResult?> prepare(MusicChartEntry entry,
+      {required bool Function() isCurrent, bool retry = false}) async {
+    if (!isCurrent() || !_refreshScope()) return null;
+    final key = _key(entry);
+    if (!retry) {
+      final cached = resultFor(entry);
+      if (cached != null) return cached;
+    } else {
+      _results.remove(key);
+      _versionsChecked.remove(key);
+    }
+    if (_routeCoolingDown) {
+      return MusicChartPreparationResult(routeUnavailable: true);
+    }
+    final scope = _scope;
+    final result = await _enqueue(entry, isCurrent, selected: true);
+    return isCurrent() && _active && _liveScope == scope ? result : null;
+  }
+
+  void _discardObsoleteRequests() {
+    for (final item in _requests.entries.toList()) {
+      if (item.value.current) continue;
+      _requests.remove(item.key);
+      if (!item.value.completion.isCompleted) {
+        item.value.completion.complete(null);
+      }
+      if (identical(item.value, _running)) _cancellation?.cancel();
+    }
+  }
+
+  Future<MusicChartPreparationResult?> _enqueue(
+      MusicChartEntry entry, bool Function() isCurrent,
+      {required bool selected, bool includeAlternatives = false}) {
+    _discardObsoleteRequests();
+    final key = _key(entry);
+    final newlyQueued = !_requests.containsKey(key);
+    final request = _requests.putIfAbsent(key, () => _ChartRequest(entry));
+    if (!request.owners.contains(isCurrent)) request.owners.add(isCurrent);
+    request.selected |= selected;
+    request.includeAlternatives |= includeAlternatives;
+    if (selected &&
+        _running != null &&
+        _running != request &&
+        !_running!.selected) {
+      // The existing row can be warmed later. Abort unrelated background work
+      // so the chosen row does not wait behind a full search and probe batch.
+      final running = _running!;
+      final runningKey = _key(running.entry);
+      if (identical(_requests[runningKey], running)) {
+        _requests.remove(runningKey);
+      }
+      if (!running.completion.isCompleted) running.completion.complete(null);
+      _cancellation?.cancel();
+    }
+    if (!_draining) {
+      _draining = true;
+      scheduleMicrotask(_drain);
+    }
+    if (newlyQueued && _active) notifyListeners();
+    return request.completion.future;
+  }
+
+  Future<void> _drain() async {
+    try {
+      while (_refreshScope() && _requests.isNotEmpty) {
+        final request = _requests.values.firstWhere(
+            (request) => request.selected && request.current,
+            orElse: () => _requests.values.first);
+        final key = _key(request.entry);
+        final scope = _scope;
+        final cancellation = HttpRequestCancellation();
+        _running = request;
+        _cancellation = cancellation;
+        bool current() =>
+            !cancellation.isCancelled &&
+            _active &&
+            _liveScope == scope &&
+            identical(_requests[key], request) &&
+            request.current;
+        MusicChartPreparationResult? result;
+        try {
+          if (current() && _routeCoolingDown) {
+            result = MusicChartPreparationResult(routeUnavailable: true);
+          } else if (current()) {
+            result = await cancellation.run(() => _matchRankedMusicChartEntry(
+                request.entry,
+                database: _database,
+                profileId: _profileId,
+                catalog: _catalog,
+                isCurrent: current,
+                includeAlternatives: request.includeAlternatives));
+          }
+        } on Exception {
+          if (current()) {
+            result = MusicChartPreparationResult(routeUnavailable: true);
+          }
+        } on StateError {
+          if (current()) {
+            result = MusicChartPreparationResult(routeUnavailable: true);
+          }
+        }
+        if (current() && result != null) {
+          if (result.routeUnavailable) {
+            _routeRetryAt = _now().add(_retryLifetime);
+          }
+          final old = _results[key];
+          if (request.includeAlternatives && old != null) {
+            List<Video> merge(List<Video> initial, List<Video> next) => {
+                  for (final video in [...initial, ...next])
+                    video.videoId: video
+                }.values.toList();
+            result = MusicChartPreparationResult(
+                equivalents: merge(old.$1.equivalents, result.equivalents),
+                alternatives: merge(old.$1.alternatives, result.alternatives),
+                routeUnavailable: result.routeUnavailable);
+          }
+          final selected = _selected[key];
+          if (selected != null && !result.routeUnavailable) {
+            final choices =
+                selected.$2 ? result.alternatives : result.equivalents;
+            if (!choices.any((video) => video.videoId == selected.$1.videoId)) {
+              // Keep a listener's explicit recording identity. Its availability
+              // is checked by the normal playback admission before opening it.
+              result = MusicChartPreparationResult(
+                  equivalents: selected.$2
+                      ? result.equivalents
+                      : [selected.$1, ...result.equivalents],
+                  alternatives: selected.$2
+                      ? [selected.$1, ...result.alternatives]
+                      : result.alternatives);
+            }
+          }
+          if (request.includeAlternatives && !result.routeUnavailable) {
+            _versionsChecked.add(key);
+          }
+          _results[key] = (
+            result,
+            _now()
+                .add(result.preferred != null ? _readyLifetime : _retryLifetime)
+          );
+          if (_results.length > _maximumResults) {
+            _selected.remove(_results.keys.first);
+            _versionsChecked.remove(_results.keys.first);
+            _results.remove(_results.keys.first);
+          }
+        } else {
+          result = null;
+        }
+        if (identical(_requests[key], request)) _requests.remove(key);
+        if (!request.completion.isCompleted) {
+          request.completion.complete(result);
+        }
+        _running = null;
+        _cancellation = null;
+        if (_active) notifyListeners();
+      }
+    } finally {
+      _draining = false;
+    }
+  }
+
+  List<Video>? recoveryEquivalents(Video selected) {
+    if (!_refreshScope()) return null;
+    final occurrence = selected.queueEntryId;
+    if (occurrence == null) return null;
+    _expirePlaybackRecoveries();
+    final recovery = _playbackRecoveries[occurrence];
+    if (recovery == null || recovery.videoId != selected.videoId) return null;
+    return RecommendationService.forProfile(_database, _profileId)
+        .eligibleMusicVideos(recovery.equivalents)
+        .where((video) =>
+            musicVideoAllowed(video) && !_playability.isKnownUnplayable(video))
+        .toList();
+  }
+
+  void _expirePlaybackRecoveries() {
+    final now = _now();
+    _playbackRecoveries
+        .removeWhere((_, recovery) => !now.isBefore(recovery.until));
+  }
+
+  Future<List<Video>> playbackCandidates(MusicChartEntry entry,
+      {required bool Function() isCurrent, Video? preferred}) async {
+    final result = await prepare(entry, isCurrent: isCurrent);
+    if (result == null || !isCurrent() || !_active) return [];
+    final scope = _scope;
+    bool current() => isCurrent() && _active && _liveScope == scope;
+    final chosen = preferred ?? selectedFor(entry);
+    final explicitId = chosen?.videoId;
+    final explicit = chosen != null &&
+        result.alternatives.any((candidate) => candidate.videoId == explicitId);
+    final candidates = explicit
+        ? result.alternatives
+            .where((candidate) => candidate.videoId == explicitId)
+            .toList()
+        : [
+            if (chosen != null)
+              ...result.equivalents
+                  .where((candidate) => candidate.videoId == explicitId),
+            ...result.equivalents
+                .where((candidate) => candidate.videoId != explicitId),
+          ];
+    final eligible = RecommendationService.forProfile(_database, _profileId)
+        .eligibleMusicVideos(candidates)
+        .where(musicVideoAllowed);
+    final playable = await _playability.filter(eligible,
+        toVideo: (video) => video, isCurrent: current);
+    if (!current()) return [];
+    if (playable.isEmpty) return [];
+    // Recovery belongs to a particular chart tap. Ordinary queue items with
+    // the same YouTube id must continue using normal music recovery.
+    final occurrence = 'music-chart:${const Uuid().v4()}';
+    final selected = playable.first.copyWith(queueEntryId: occurrence);
+    _expirePlaybackRecoveries();
+    _playbackRecoveries[occurrence] = (
+      videoId: selected.videoId,
+      equivalents: List.unmodifiable(playable.skip(1)),
+      until: _now().add(_readyLifetime),
+    );
+    if (_playbackRecoveries.length > _maximumPlaybackRecoveries) {
+      _playbackRecoveries.remove(_playbackRecoveries.keys.first);
+    }
+    return [selected, ...playable.skip(1)];
+  }
 }

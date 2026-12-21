@@ -107,6 +107,32 @@ public class WatchAudioTrackSelectorDeviceTest {
         assertSame(video, eligible.get(1));
     }
 
+    @Test public void exactAdaptationIdDistinguishesUnlabelledFrenchVariants() throws ExoPlaybackException {
+        final TrackGroup dub = audio("31", "en", null);
+        final TrackGroup stable = audio("32", "fr", null);
+        final TrackGroup original = audio("33", "fr", null);
+        final TrackGroup video = track("34", MimeTypes.VIDEO_H264);
+        final TrackGroupArray groups = new TrackGroupArray(dub, stable, original, video);
+        final Map<String, String> values = new HashMap<>();
+        values.put("id", "fixture");
+        values.put("preferredAudioLanguage", "fr");
+        values.put("preferredAudioAdaptationSetId", "33");
+        final TrackGroupArray eligible = WatchAudioTrackSelector.eligibleGroups(
+                groups, new WatchAudioTrackSelector.Preference(values));
+        assertEquals(2, eligible.length);
+        assertSame(original, eligible.get(0));
+        assertSame(video, eligible.get(1));
+
+        values.put("preferredAudioAdaptationSetId", "31");
+        assertThrows(ExoPlaybackException.class,
+                () -> WatchAudioTrackSelector.eligibleGroups(
+                        groups, new WatchAudioTrackSelector.Preference(values)));
+        values.put("preferredAudioAdaptationSetId", "removed");
+        assertThrows(ExoPlaybackException.class,
+                () -> WatchAudioTrackSelector.eligibleGroups(
+                        groups, new WatchAudioTrackSelector.Preference(values)));
+    }
+
     @Test public void uniqueUnlabeledLanguageCanPreserveRequestedTrack() throws ExoPlaybackException {
         final TrackGroup original = audio("1", "en", null);
         final TrackGroup spanish = audio("2", "es", null);

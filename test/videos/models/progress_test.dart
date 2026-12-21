@@ -63,6 +63,20 @@ void main() {
         maximumPlaybackSeconds);
   });
 
+  test('starting or clearing a tiny progress value notifies listeners', () {
+    final zero = Progress(0, 'video');
+    final fraction = Progress(0.001, 'video');
+    final seconds = Progress(0, 'video', positionSeconds: 1);
+    expect(zero.hasStarted, isFalse);
+    expect(fraction.hasStarted, isTrue);
+    expect(seconds.hasStarted, isTrue);
+    expect(progressDisplayChanged(zero, fraction), isTrue);
+    expect(progressDisplayChanged(fraction, zero), isTrue);
+    expect(progressDisplayChanged(zero, seconds), isTrue);
+    expect(progressDisplayChanged(seconds, zero), isTrue);
+    expect(progressDisplayChanged(fraction, fraction), isFalse);
+  });
+
   test('precise progress belongs to its original profile', () async {
     final database = await SembastSqfDb.createInMemory();
     addTearDown(database.close);

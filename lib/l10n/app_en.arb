@@ -670,6 +670,27 @@
   "@audio": {
     "description": "Name TV ui audio settings"
   },
+  "audioLanguage": "Audio language",
+  "audioPlayingNow": "Playing now · {track}",
+  "@audioPlayingNow": {
+    "placeholders": {"track": {"type": "String"}}
+  },
+  "audioOriginal": "Original audio",
+  "audioLanguageScope": "Your choice applies to future videos when available.",
+  "audioThisVideoOnly": "Only for this video",
+  "audioLanguageUnavailable": "Preferred audio unavailable · Playing video default",
+  "audioNamedLanguageUnavailable": "{language} unavailable · Playing video default",
+  "@audioNamedLanguageUnavailable": {
+    "placeholders": {"language": {"type": "String"}}
+  },
+  "audioSwitching": "Switching audio…",
+  "audioChecking": "Checking audio languages…",
+  "audioCheckOther": "Check other audio tracks",
+  "audioCheckFailed": "Could not check other audio tracks",
+  "audioSingleTrack": "Only one audio track is available.",
+  "audioTracksUnknown": "Audio language information is unavailable.",
+  "audioRetry": "Retry",
+  "audioLanguageDefault": "Video default",
   "subtitles": "Subtitles",
   "@subtitles": {
     "description": "Name of TV ui subtitles settings"
@@ -1952,6 +1973,7 @@
   "backendReadyPaused": "Backend ready · Paused",
   "backendPlaybackResumed": "Playback resumed",
   "backendRecoveryFailed": "Couldn’t resume playback",
+  "playbackNetworkOffline": "Network connection lost. Reconnect and retry playback.",
   "playbackUnnamedInstance": "This instance",
   "playbackRecordingLoadFailed": "{instance} couldn’t load this recording.",
   "@playbackRecordingLoadFailed": {"placeholders": {"instance": {"type": "String"}}},
@@ -2411,7 +2433,14 @@
   "musicChartGenreUnavailable": "Genre matches could not be loaded for this chart.",
   "musicOpenChart": "Open chart",
   "musicChartViewSource": "View chart source",
-  "musicChartResolvingRecording": "Finding the recording",
+  "musicChartResolvingRecording": "Finding a recording…",
+  "musicChartFindRecording": "Find a recording",
+  "musicChartPreparedSource": "YouTube Music",
+  "musicChartOfficialAudio": "Official audio",
+  "musicChartVersions": "Versions",
+  "musicChartAlternateRecording": "Different performance",
+  "musicChartInstanceUnavailable": "Music instance unavailable",
+  "musicChartNoMatchingRecording": "No matching recording",
   "musicChartRecordingUnavailable": "Couldn’t load a matching recording. You can search your Music instance for another version.",
   "musicChartSearchCatalog": "Search Music catalog",
   "musicChartWorldwide": "Worldwide",
@@ -3789,6 +3818,41 @@
   "subscriptionGroupsAll": "All",
   "subscriptionGroupsUngrouped": "Ungrouped",
   "subscriptionGroupEdit": "Edit group",
+  "subscriptionGroupCreate": "Create group",
+  "subscriptionGroupChannelCount": "{count, plural, one{1 channel} other{{count} channels}}",
+  "@subscriptionGroupChannelCount": {
+    "placeholders": {"count": {"type": "int"}}
+  },
+  "subscriptionGroupLoadOlder": "Load older videos",
+  "subscriptionGroupLoadingOlder": "Loading older videos…",
+  "subscriptionGroupFromChannels": "{count, plural, one{From one channel in {group}.} =2{From both channels in {group}.} other{From {count} channels in {group}.}}",
+  "@subscriptionGroupFromChannels": {
+    "placeholders": {
+      "group": {"type": "String"},
+      "count": {"type": "int"}
+    }
+  },
+  "subscriptionGroupCheckVideos": "Check for videos in {group}",
+  "@subscriptionGroupCheckVideos": {
+    "placeholders": {"group": {"type": "String"}}
+  },
+  "subscriptionGroupCaughtUp": "You’re caught up with {group}.",
+  "@subscriptionGroupCaughtUp": {
+    "placeholders": {"group": {"type": "String"}}
+  },
+  "subscriptionGroupFailedChannels": "{count, plural, one{Couldn’t load one channel} other{Couldn’t load {count} channels}}",
+  "@subscriptionGroupFailedChannels": {
+    "placeholders": {"count": {"type": "int"}}
+  },
+  "subscriptionGroupStalledChannels": "{count, plural, one{Older uploads stopped progressing for one channel} other{Older uploads stopped progressing for {count} channels}}",
+  "@subscriptionGroupStalledChannels": {
+    "placeholders": {"count": {"type": "int"}}
+  },
+  "subscriptionGroupHiddenVideos": "Some videos are hidden by your filters.",
+  "subscriptionGroupVideosAdded": "{count, plural, one{1 video added} other{{count} videos added}}",
+  "@subscriptionGroupVideosAdded": {
+    "placeholders": {"count": {"type": "int"}}
+  },
   "subscriptionGroupName": "Group name",
   "subscriptionGroupDelete": "Delete group",
   "subscriptionGroupDeleteConfirmation": "Remove the group {name} from the feed filters? Its channels will stay subscribed.",
@@ -4040,6 +4104,7 @@
   "musicChooseAnotherVersion": "Choose another version",
   "musicHomeListenNow": "Listen now",
   "musicHomeDiscover": "Discover",
+  "musicHomeFamiliar": "Familiar music",
   "musicHomeForYou": "For you",
   "musicHomeGenres": "Genres",
   "musicHomeCharts": "Charts",

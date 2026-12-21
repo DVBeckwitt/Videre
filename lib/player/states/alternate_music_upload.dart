@@ -496,16 +496,58 @@ extension _MusicUploadRecovery on PlayerCubit {
       }
       result = await cursor.next(current);
     } else {
-      final restored = await _recoverOriginalMusicVersion(
-          original, error, expectedServer ?? route?.preferredServer, current);
-      if (restored != null || !current()) return restored;
-      result = recoveryPage != null
-          ? await recoveryPage.next(current)
-          : await musicCatalogService.prepareAlternateUpload(requested,
-              expectedServer: temporary
-                  ? failedRoute!.server
-                  : expectedServer ?? route?.preferredServer,
-              isCurrent: current);
+      final chartEquivalents = MusicChartPreparation.forProfile(
+              db, settings.appCubit.state.profileId, musicCatalogService)
+          .recoveryEquivalents(requested);
+      if (chartEquivalents != null) {
+        // A chart selection already verified the recording identity. Resolve
+        // fresh media on the admitted route, then retain the queue occurrence
+        // through the ordinary alternate-upload cursor. Never substitute
+        // a different performance from this prepared chart selection.
+        var index = 0;
+        Future<MusicAlternateUploadResult> next(bool Function() active) async {
+          while (active() && index < chartEquivalents.length) {
+            final candidate = chartEquivalents[index++];
+            try {
+              final playable = await _resolveOriginalPlaybackVideo(candidate,
+                  audio: true,
+                  active: active,
+                  backendRequest: temporary ? failedRoute : route);
+              if (!active()) break;
+              if (playable == null || !isKnownPublicRecording(playable)) {
+                continue;
+              }
+              return MusicAlternateUploadResult(
+                MusicAlternateUploadStatus.ready,
+                automatic: playable,
+                remainingCandidates: index < chartEquivalents.length
+                    ? MusicAlternateUploadCursor(next)
+                    : null,
+              );
+            } catch (failure) {
+              if (classifyMusicAlternateFailure(failure) !=
+                  MusicAlternateUploadStatus.exhausted) {
+                rethrow;
+              }
+            }
+          }
+          return const MusicAlternateUploadResult(
+              MusicAlternateUploadStatus.exhausted);
+        }
+
+        result = await next(current);
+      } else {
+        final restored = await _recoverOriginalMusicVersion(
+            original, error, expectedServer ?? route?.preferredServer, current);
+        if (restored != null || !current()) return restored;
+        result = recoveryPage != null
+            ? await recoveryPage.next(current)
+            : await musicCatalogService.prepareAlternateUpload(requested,
+                expectedServer: temporary
+                    ? failedRoute!.server
+                    : expectedServer ?? route?.preferredServer,
+                isCurrent: current);
+      }
     }
     if (!inScope()) return null;
     if (skipAlternateMusicUpload) throw error;
@@ -794,6 +836,10 @@ extension _MusicUploadRecovery on PlayerCubit {
       }
       return resolved;
     } catch (error) {
+      if (error is PlaybackNetworkOffline ||
+          error is PlaybackNetworkRecoveryInProgress) {
+        rethrow;
+      }
       if (!audio ||
           fromWatchDetails ||
           video.musicMetadata == null ||

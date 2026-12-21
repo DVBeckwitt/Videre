@@ -8,6 +8,7 @@ class ManualMusicSourceFailure implements Exception {
   final Object cause;
   final bool canTryInstanceFallback;
   final bool refreshStalledOpening;
+  final bool refreshNetworkHandoff;
   final PlaybackFailureReason? reason;
   final ({
     BackendPlayback route,
@@ -17,6 +18,7 @@ class ManualMusicSourceFailure implements Exception {
   const ManualMusicSourceFailure(this.cause,
       {this.canTryInstanceFallback = false,
       this.refreshStalledOpening = false,
+      this.refreshNetworkHandoff = false,
       this.reason,
       this.failedRemoteSource});
 }

@@ -109,6 +109,8 @@ class MusicHomePageState extends State<MusicHomePage> {
   final _songs = GlobalKey<_DiscoverySongsState>();
   final _discovery = GlobalKey();
   final _genres = GlobalKey<_MusicExploreState>();
+  final _charts = GlobalKey();
+  final _podcasts = GlobalKey();
   _DiscoverFilter _filter = _DiscoverFilter.forYou;
   final _loading = _DiscoveryLoading();
   final _songSelection = MusicDiscoverySelectionOwner();
@@ -125,9 +127,20 @@ class MusicHomePageState extends State<MusicHomePage> {
       ?._refreshHome(_DiscoverySession(context.read<AppCubit>().state));
 
   void _showDiscovery([_DiscoverFilter? filter]) {
-    if (filter != null && filter != _filter) setState(() => _filter = filter);
-    final target = _discovery.currentContext;
-    if (target != null) Scrollable.ensureVisible(target);
+    void reveal() {
+      if (!mounted) return;
+      final target = filter == _DiscoverFilter.charts
+          ? _charts.currentContext ?? _discovery.currentContext
+          : _discovery.currentContext;
+      if (target != null) Scrollable.ensureVisible(target);
+    }
+
+    if (filter != null && filter != _filter) {
+      setState(() => _filter = filter);
+      WidgetsBinding.instance.addPostFrameCallback((_) => reveal());
+    } else {
+      reveal();
+    }
   }
 
   @override
@@ -154,7 +167,9 @@ class MusicHomePageState extends State<MusicHomePage> {
     final locals = AppLocalizations.of(context)!;
     final layout = context.select((SettingsCubit? settings) =>
         settings?.state.musicLayout ?? const MusicLayout.defaults());
-    final firstSection = layout.homeSections.firstOrNull;
+    final ordered = layout.orderedHomeSections;
+    final firstSection =
+        ordered.where(layout.homeSections.contains).firstOrNull;
     final headerActions = widget.headerActions;
     bool showSectionHeading(MusicHomeSection section) =>
         headerActions == null || section != firstSection;
@@ -177,31 +192,55 @@ class MusicHomePageState extends State<MusicHomePage> {
             storageKey: 'music-home',
             controller: _scroll,
             children: [
-              if (!hasListenNow) const _MusicHomePodcasts(),
-              for (final section in layout.homeSections)
-                if (section.playlistRef case final reference?)
+              for (final section in ordered)
+                if (section.kind == MusicHomeSectionKind.podcasts)
+                  _MusicHomePodcasts(key: _podcasts)
+                else if (section.kind == MusicHomeSectionKind.pins) ...[
+                  if (hasListenNow)
+                    MusicHomePinnedPlaylists(key: ValueKey(section)),
+                ] else if (section.kind == MusicHomeSectionKind.shortcuts) ...[
+                  if (hasListenNow)
+                    _MusicHomeShortcuts(
+                      key: ValueKey(section),
+                      onSearch:
+                          widget.showSearchShortcut ? widget.onSearch : null,
+                      onLibrary: widget.onLibrary,
+                      onDiscover: hasDiscover ? _showDiscovery : null,
+                      onCharts: hasDiscover
+                          ? () => _showDiscovery(_DiscoverFilter.charts)
+                          : null,
+                    ),
+                ] else if (section.kind == MusicHomeSectionKind.familiar) ...[
+                  if (hasListenNow)
+                    KeyedSubtree(key: ValueKey(section), child: familiar),
+                ] else if (section.kind == MusicHomeSectionKind.quickPicks) ...[
+                  if (hasDiscover && _filter == _DiscoverFilter.forYou)
+                    KeyedSubtree(key: ValueKey(section), child: picks),
+                ] else if (section.kind == MusicHomeSectionKind.forYou) ...[
+                  if (hasDiscover && _filter == _DiscoverFilter.forYou)
+                    KeyedSubtree(key: ValueKey(section), child: songs),
+                ] else if (section.kind == MusicHomeSectionKind.genres) ...[
+                  if (hasDiscover)
+                    _MusicExplore(
+                      key: _genres,
+                      selected: _filter == _DiscoverFilter.genres,
+                      preload: preloadGenres,
+                    ),
+                ] else if (section.kind == MusicHomeSectionKind.releases) ...[
+                  if (hasDiscover && _filter != _DiscoverFilter.charts)
+                    KeyedSubtree(key: ValueKey(section), child: fresh),
+                ] else if (section.kind == MusicHomeSectionKind.charts) ...[
+                  if (hasDiscover && _filter == _DiscoverFilter.charts)
+                    KeyedSubtree(key: _charts, child: fresh),
+                ] else if (section.playlistRef case final reference?)
                   MusicHomePlaylistSection(
                       key: ValueKey(section), reference: reference)
                 else if (section == const MusicHomeSection.listenNow())
-                  Column(
+                  KeyedSubtree(
                     key: ValueKey(section),
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      if (showSectionHeading(section))
-                        _SectionHeading(title: locals.musicHomeListenNow),
-                      const MusicHomePinnedPlaylists(),
-                      _MusicHomeShortcuts(
-                        onSearch:
-                            widget.showSearchShortcut ? widget.onSearch : null,
-                        onLibrary: widget.onLibrary,
-                        onDiscover: hasDiscover ? _showDiscovery : null,
-                        onCharts: hasDiscover
-                            ? () => _showDiscovery(_DiscoverFilter.charts)
-                            : null,
-                      ),
-                      const _MusicHomePodcasts(),
-                      familiar,
-                    ],
+                    child: showSectionHeading(section)
+                        ? _SectionHeading(title: locals.musicHomeListenNow)
+                        : const SizedBox.shrink(),
                   )
                 else
                   KeyedSubtree(
@@ -226,8 +265,15 @@ class MusicHomePageState extends State<MusicHomePage> {
                                     'music-home-filter-${filter.name}'),
                                 label: Text(label),
                                 selected: _filter == filter,
-                                onSelected: (_) =>
-                                    setState(() => _filter = filter),
+                                onSelected: (_) {
+                                  if (filter == _DiscoverFilter.charts &&
+                                      !isTv &&
+                                      layout.homeContentOrder.isNotEmpty) {
+                                    _showDiscovery(filter);
+                                  } else {
+                                    setState(() => _filter = filter);
+                                  }
+                                },
                               ),
                             if (_filter == _DiscoverFilter.forYou)
                               ActionChip(
@@ -254,15 +300,7 @@ class MusicHomePageState extends State<MusicHomePage> {
                         if (_filter == _DiscoverFilter.forYou) ...[
                           const MusicStarterArtistsSection(),
                           const _SnoozedSongs(),
-                          picks,
-                          songs,
                         ],
-                        _MusicExplore(
-                          key: _genres,
-                          selected: _filter == _DiscoverFilter.genres,
-                          preload: preloadGenres,
-                        ),
-                        fresh,
                       ],
                     ),
                   ),
@@ -498,6 +536,7 @@ class _MusicHomeShortcuts extends StatelessWidget {
   final VoidCallback? onCharts;
 
   const _MusicHomeShortcuts({
+    super.key,
     required this.onSearch,
     required this.onLibrary,
     required this.onDiscover,
@@ -2808,7 +2847,7 @@ class _DiscoveryScroll extends StatelessWidget {
 }
 
 class _MusicHomePodcasts extends StatefulWidget {
-  const _MusicHomePodcasts();
+  const _MusicHomePodcasts({super.key});
 
   @override
   State<_MusicHomePodcasts> createState() => _MusicHomePodcastsState();

@@ -17,6 +17,7 @@ bool supportsWatchIndexedDash(Video video, Server server, String? dash) {
       isChocolateMooInstance(server) &&
       video.liveNow != true &&
       video.isUpcoming != true &&
+      !hasRepeatedAudioItag(video.adaptiveFormats ?? const []) &&
       (video.adaptiveFormats
                   ?.where((format) =>
                       format.type.trim().toLowerCase().startsWith('audio/'))

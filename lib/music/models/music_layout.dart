@@ -79,7 +79,20 @@ enum MusicGridSize {
 
 enum MusicSongTitleLines { automatic, one, two }
 
-enum MusicHomeSectionKind { listenNow, discover, playlist }
+enum MusicHomeSectionKind {
+  listenNow,
+  discover,
+  playlist,
+  podcasts,
+  charts,
+  pins,
+  shortcuts,
+  familiar,
+  quickPicks,
+  forYou,
+  genres,
+  releases,
+}
 
 class MusicHomeSection {
   final MusicHomeSectionKind kind;
@@ -91,6 +104,33 @@ class MusicHomeSection {
   const MusicHomeSection.discover()
       : kind = MusicHomeSectionKind.discover,
         playlistRef = null;
+  const MusicHomeSection.podcasts()
+      : kind = MusicHomeSectionKind.podcasts,
+        playlistRef = null;
+  const MusicHomeSection.charts()
+      : kind = MusicHomeSectionKind.charts,
+        playlistRef = null;
+  const MusicHomeSection.pins()
+      : kind = MusicHomeSectionKind.pins,
+        playlistRef = null;
+  const MusicHomeSection.shortcuts()
+      : kind = MusicHomeSectionKind.shortcuts,
+        playlistRef = null;
+  const MusicHomeSection.familiar()
+      : kind = MusicHomeSectionKind.familiar,
+        playlistRef = null;
+  const MusicHomeSection.quickPicks()
+      : kind = MusicHomeSectionKind.quickPicks,
+        playlistRef = null;
+  const MusicHomeSection.forYou()
+      : kind = MusicHomeSectionKind.forYou,
+        playlistRef = null;
+  const MusicHomeSection.genres()
+      : kind = MusicHomeSectionKind.genres,
+        playlistRef = null;
+  const MusicHomeSection.releases()
+      : kind = MusicHomeSectionKind.releases,
+        playlistRef = null;
   const MusicHomeSection.playlist(PlaylistReference ref)
       : kind = MusicHomeSectionKind.playlist,
         playlistRef = ref;
@@ -100,6 +140,15 @@ class MusicHomeSection {
   static MusicHomeSection? _parse(Object? raw) {
     if (raw == 'listenNow') return const MusicHomeSection.listenNow();
     if (raw == 'discover') return const MusicHomeSection.discover();
+    if (raw == 'podcasts') return const MusicHomeSection.podcasts();
+    if (raw == 'charts') return const MusicHomeSection.charts();
+    if (raw == 'pins') return const MusicHomeSection.pins();
+    if (raw == 'shortcuts') return const MusicHomeSection.shortcuts();
+    if (raw == 'familiar') return const MusicHomeSection.familiar();
+    if (raw == 'quickPicks') return const MusicHomeSection.quickPicks();
+    if (raw == 'forYou') return const MusicHomeSection.forYou();
+    if (raw == 'genres') return const MusicHomeSection.genres();
+    if (raw == 'releases') return const MusicHomeSection.releases();
     final playlist = PlaylistReference.tryParse(raw);
     return playlist == null ? null : MusicHomeSection.playlist(playlist);
   }
@@ -121,6 +170,8 @@ class MusicLayout {
     MusicHomeSection.discover(),
   ];
   final List<MusicHomeSection> homeSections;
+  // A separate order keeps the prior section visibility settings intact.
+  final List<MusicHomeSection> homeContentOrder;
   final List<PlaylistReference> homePins;
   final List<MusicDestination> destinations;
   final List<MusicShortcut> shortcuts;
@@ -137,6 +188,7 @@ class MusicLayout {
     required List<MusicDestination> destinations,
     required List<MusicShortcut> shortcuts,
     List<MusicHomeSection> homeSections = _defaultHome,
+    List<MusicHomeSection> homeContentOrder = const [],
     List<PlaylistReference> homePins = const [],
     List<MusicLibraryCategory> libraryCategories = MusicLibraryCategory.values,
     Set<MusicLibraryCategory> hiddenLibraryCategories = const {},
@@ -147,12 +199,14 @@ class MusicLayout {
     this.showHomeShortcuts = true,
     this.showRecentActivity = true,
   })  : homeSections = List.unmodifiable(homeSections),
+        homeContentOrder = List.unmodifiable(homeContentOrder),
         homePins = List.unmodifiable(homePins),
         destinations = List.unmodifiable(destinations),
         shortcuts = List.unmodifiable(shortcuts),
         libraryCategories = List.unmodifiable(libraryCategories),
         hiddenLibraryCategories = Set.unmodifiable(hiddenLibraryCategories) {
     if (homeSections.toSet().length != homeSections.length ||
+        homeContentOrder.toSet().length != homeContentOrder.length ||
         homePins.toSet().length != homePins.length ||
         destinations.length != MusicDestination.values.length ||
         destinations.toSet().length != destinations.length ||
@@ -165,6 +219,7 @@ class MusicLayout {
 
   const MusicLayout.defaults()
       : homeSections = _defaultHome,
+        homeContentOrder = const [],
         homePins = const [],
         destinations = MusicDestination.values,
         shortcuts = MusicShortcut.values,
@@ -181,8 +236,72 @@ class MusicLayout {
       libraryCategories
           .where((item) => !hiddenLibraryCategories.contains(item));
 
+  List<MusicHomeSection> get orderedHomeSections {
+    const listen = MusicHomeSection.listenNow();
+    const discover = MusicHomeSection.discover();
+    const podcasts = MusicHomeSection.podcasts();
+    const charts = MusicHomeSection.charts();
+    final defaults = [
+      if (!homeSections.contains(listen)) podcasts,
+      for (final section in homeSections) ...[
+        section,
+        if (section == listen) ...[
+          const MusicHomeSection.pins(),
+          const MusicHomeSection.shortcuts(),
+          podcasts,
+          const MusicHomeSection.familiar(),
+        ],
+        if (section == discover) ...[
+          const MusicHomeSection.quickPicks(),
+          const MusicHomeSection.forYou(),
+          const MusicHomeSection.genres(),
+          const MusicHomeSection.releases(),
+          charts,
+        ],
+      ],
+      if (!homeSections.contains(listen)) ...[
+        const MusicHomeSection.pins(),
+        const MusicHomeSection.shortcuts(),
+        const MusicHomeSection.familiar(),
+      ],
+      if (!homeSections.contains(discover)) ...[
+        const MusicHomeSection.quickPicks(),
+        const MusicHomeSection.forYou(),
+        const MusicHomeSection.genres(),
+        const MusicHomeSection.releases(),
+        charts,
+      ],
+    ];
+    final visible = defaults.toSet();
+    return <MusicHomeSection>{...homeContentOrder, ...defaults}
+        .where(visible.contains)
+        .toList();
+  }
+
+  MusicLayout reorderHomeSections(List<MusicHomeSection> ordered) {
+    // Keep temporarily hidden sections in their saved slots.
+    final visible = ordered.toSet();
+    final previous = <MusicHomeSection>{
+      ...homeContentOrder,
+      ...orderedHomeSections,
+    };
+    final iterator = ordered.iterator;
+    final merged = [
+      for (final section in previous)
+        if (!visible.contains(section))
+          section
+        else if (iterator.moveNext())
+          iterator.current,
+    ];
+    return copyWith(
+      homeContentOrder: merged,
+      homeSections: ordered.where(homeSections.contains).toList(),
+    );
+  }
+
   MusicLayout copyWith({
     List<MusicHomeSection>? homeSections,
+    List<MusicHomeSection>? homeContentOrder,
     List<PlaylistReference>? homePins,
     List<MusicDestination>? destinations,
     List<MusicShortcut>? shortcuts,
@@ -197,6 +316,7 @@ class MusicLayout {
   }) =>
       MusicLayout(
         homeSections: homeSections ?? this.homeSections,
+        homeContentOrder: homeContentOrder ?? this.homeContentOrder,
         homePins: homePins ?? this.homePins,
         destinations: destinations ?? this.destinations,
         shortcuts: shortcuts ?? this.shortcuts,
@@ -221,7 +341,10 @@ class MusicLayout {
 
   String encode() {
     final value = jsonEncode({
-      'version': 4,
+      'version': homeContentOrder.isEmpty ? 4 : 5,
+      if (homeContentOrder.isNotEmpty)
+        'homeContentOrder':
+            homeContentOrder.map((section) => section.toJson()).toList(),
       'homeSections': homeSections.map((section) => section.toJson()).toList(),
       'homePins': homePins.map((ref) => ref.toJson()).toList(),
       'destinations': destinations.map((item) => item.name).toList(),
@@ -252,7 +375,7 @@ class MusicLayout {
     try {
       final data = jsonDecode(raw);
       if (data is! Map<String, dynamic> ||
-          (data['version'] != 4 && raw.length > 2048)) {
+          (data['version'] != 4 && data['version'] != 5 && raw.length > 2048)) {
         return null;
       }
       final sections = switch ((data['version'], data.length)) {
@@ -261,6 +384,7 @@ class MusicLayout {
         (2, 9) => (categories: false, appearance: true),
         (3, 11) => (categories: true, appearance: true),
         (4, 13) => (categories: true, appearance: true),
+        (5, 14) => (categories: true, appearance: true),
         _ => null,
       };
       if (sections == null) return null;
@@ -274,12 +398,25 @@ class MusicLayout {
       }
       var layout =
           MusicLayout(destinations: destinations, shortcuts: shortcuts);
-      if (data['version'] == 4) {
+      if (data['version'] == 4 || data['version'] == 5) {
         final homeSections =
             _uniqueItems(data['homeSections'], MusicHomeSection._parse);
         final pins = _uniqueItems(data['homePins'], PlaylistReference.tryParse);
         if (homeSections == null || pins == null) return null;
-        layout = layout.copyWith(homeSections: homeSections, homePins: pins);
+        if (homeSections.any((section) =>
+            section.kind != MusicHomeSectionKind.listenNow &&
+            section.kind != MusicHomeSectionKind.discover &&
+            section.kind != MusicHomeSectionKind.playlist)) {
+          return null;
+        }
+        final order = data['version'] == 5
+            ? _uniqueItems(data['homeContentOrder'], MusicHomeSection._parse)
+            : const <MusicHomeSection>[];
+        if (order == null) return null;
+        layout = layout.copyWith(
+            homeSections: homeSections,
+            homePins: pins,
+            homeContentOrder: order);
       }
       if (sections.categories) {
         final categories =
@@ -366,6 +503,13 @@ class MusicLayout {
     }
     return copyWith(
       homeSections: sections.toList(),
+      homeContentOrder: <MusicHomeSection>{
+        for (final section in homeContentOrder)
+          if (section.playlistRef == null)
+            section
+          else if (section.playlistRef!.kind != PlaylistSourceKind.account)
+            MusicHomeSection.playlist(rebind(section.playlistRef!)),
+      }.toList(),
       homePins: homePins
           .where((ref) => ref.kind != PlaylistSourceKind.account)
           .map(rebind)
@@ -378,6 +522,7 @@ class MusicLayout {
   bool operator ==(Object other) =>
       other is MusicLayout &&
       listEquals(homeSections, other.homeSections) &&
+      listEquals(homeContentOrder, other.homeContentOrder) &&
       listEquals(homePins, other.homePins) &&
       listEquals(destinations, other.destinations) &&
       listEquals(shortcuts, other.shortcuts) &&
@@ -393,6 +538,7 @@ class MusicLayout {
   @override
   int get hashCode => Object.hash(
         Object.hashAll(homeSections),
+        Object.hashAll(homeContentOrder),
         Object.hashAll(homePins),
         Object.hashAll(destinations),
         Object.hashAll(shortcuts),

@@ -5453,7 +5453,7 @@ void main() {
       expect(player.state.currentlyPlaying?.videoId, 'other');
       expect(player.state.currentQueueId, isNot(queueId));
       expect(player.watchAudioPreferenceFor(player.state.currentlyPlaying!),
-          (trackId: null, progressiveUrl: null));
+          (trackId: 'es.1', progressiveUrl: null));
       expect(player.watchAudioPreferenceFor(mounted), isNull);
       player.switchAudio(true);
       expect(player.watchAudioPreferenceFor(player.state.currentlyPlaying!),

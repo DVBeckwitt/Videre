@@ -135,6 +135,13 @@ class _SpeedBoostVideo extends VideoPlayerCubit {
       selectedAudioTracks.add(index);
 
   @override
+  Future<bool> chooseWatchAudioTrack(int? index,
+      {bool original = false}) async {
+    if (index != null) await selectAudioTrack(index);
+    return true;
+  }
+
+  @override
   void selectSubtitle(int index) => selectedSubtitleTracks.add(index);
 
   @override
@@ -198,6 +205,24 @@ class _WatchTrackAudio extends AudioPlayerCubit {
 
   final selections = <String?>[];
   bool switchSucceeds = true;
+  bool discoverySucceeds = true;
+  int discoveryCalls = 0;
+
+  @override
+  bool canCheckOtherAudioTracks = false;
+
+  @override
+  Future<bool> checkOtherAudioTracks() async {
+    discoveryCalls++;
+    if (discoverySucceeds) {
+      watchAudioTracks = [
+        ...watchAudioTracks,
+        (id: 'es.dub', label: 'Spanish'),
+      ];
+      canCheckOtherAudioTracks = false;
+    }
+    return discoverySucceeds;
+  }
 
   @override
   List<WatchAudioTrack> watchAudioTracks = const [
@@ -2678,7 +2703,8 @@ void main() {
             AppLocalizations.of(tester.element(find.byType(PlayerControls)))!;
         await tester.tap(find.byIcon(Icons.more_vert));
         await tester.pumpAndSettle();
-        final option = find.text(subtitles ? locals.subtitles : locals.audio);
+        final option =
+            find.text(subtitles ? locals.subtitles : locals.audioLanguage);
         await tester.ensureVisible(option);
         await tester.tap(option);
         await tester.pumpAndSettle();
@@ -2724,7 +2750,8 @@ void main() {
       await tester.pumpAndSettle();
       player.replaceOccurrence();
       await tester.pump();
-      final option = find.text(subtitles ? locals.subtitles : locals.audio);
+      final option =
+          find.text(subtitles ? locals.subtitles : locals.audioLanguage);
       await tester.ensureVisible(option);
       await tester.tap(option);
       await tester.pumpAndSettle();
@@ -2804,6 +2831,40 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  testWidgets(
+      'TV audio language chooser focuses the selected option and switches a variant',
+      (tester) async {
+    final videoPlayer = (await createPlayingVideo(tester))
+      ..audioTracks = [
+        'French · Original · Stable Volume',
+        'French · Original',
+        'English · Dubbed',
+      ];
+    await tester.pumpWidget(hostControls(BlocProvider<VideoPlayerCubit>.value(
+      value: videoPlayer,
+      child: const TvPlayerSettings(),
+    )));
+    await tester.pumpAndSettle();
+
+    final language = find.text('Audio language');
+    Focus.of(tester.element(language)).requestFocus();
+    await tester.pumpAndSettle();
+    await tester.sendKeyEvent(LogicalKeyboardKey.select);
+    await tester.pumpAndSettle();
+
+    final defaultRow = find.text('Video default');
+    expect(Focus.of(tester.element(defaultRow)).hasPrimaryFocus, isTrue);
+    final variant = find.text('French · Original');
+    Focus.of(tester.element(variant)).requestFocus();
+    await tester.pumpAndSettle();
+    await tester.sendKeyEvent(LogicalKeyboardKey.select);
+    await tester.pumpAndSettle();
+
+    expect(videoPlayer.selectedAudioTracks, [1]);
+    expect(find.byKey(const ValueKey('audio-language-picker')), findsNothing);
+    expect(Focus.of(tester.element(language)).hasFocus, isTrue);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
   testWidgets('TV remote activates local subtitle actions in the caption tab',
       (tester) async {
     final videoPlayer = (await createPlayingVideo(tester))
@@ -2866,11 +2927,11 @@ void main() {
     await openAudioOptions(tester, audio);
     await openWatchTrackPicker(tester);
 
-    final english = find.text('English (original)');
+    final english = find.byKey(const ValueKey('audio-language-0'));
     final spanish = find.text('Spanish');
     expect(
         tester
-            .getSemantics(find.text('Default audio'))
+            .getSemantics(find.text('Video default'))
             .flagsCollection
             .isSelected,
         true);
@@ -2888,6 +2949,60 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  testWidgets('ordinary Listen exposes a direct language shortcut',
+      (tester) async {
+    final audio = await createPlayingAudio(tester);
+    await tester.pumpWidget(hostControls(SizedBox(
+      width: 320,
+      height: 220,
+      child: PlayerControls(mediaPlayerCubit: audio),
+    )));
+    await tester.pumpAndSettle();
+
+    final shortcut = find.byKey(const ValueKey('audio-language-shortcut'));
+    expect(shortcut, findsOneWidget);
+    await tester.tap(shortcut);
+    await tester.pumpAndSettle();
+
+    expect(find.text('Playing now · English (original)'), findsOneWidget);
+    expect(find.text('Video default'), findsOneWidget);
+    await tester.tap(find.text('Spanish'));
+    await tester.pumpAndSettle();
+    expect(audio.selections, ['es.dub']);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+  testWidgets('Listen discovers alternate tracks and retries a failed check',
+      (tester) async {
+    final audio = (await createPlayingAudio(tester))
+      ..watchAudioTracks = const [(id: 'en.original', label: 'English')]
+      ..canCheckOtherAudioTracks = true
+      ..discoverySucceeds = false;
+    await openAudioOptions(tester, audio);
+    await openWatchTrackPicker(tester);
+    expect(find.text('Only one audio track is available.'), findsNothing);
+
+    final check = find.text('Check other audio tracks');
+    await tester.ensureVisible(check);
+    await tester.tap(check);
+    await tester.pumpAndSettle();
+    expect(audio.discoveryCalls, 1);
+    expect(find.text('Could not check other audio tracks'), findsOneWidget);
+
+    audio.discoverySucceeds = true;
+    final retry = find.text('Retry');
+    await tester.ensureVisible(retry);
+    await tester.tap(retry);
+    await tester.pumpAndSettle();
+    expect(audio.discoveryCalls, 2);
+    expect(find.text('Spanish'), findsOneWidget);
+    await tester.ensureVisible(find.text('Spanish'));
+    await tester.tap(find.text('Spanish'));
+    await tester.pumpAndSettle();
+    expect(audio.selections, ['es.dub']);
+    expect(audio.selectedWatchAudioTrackId, 'es.dub');
+    expect(find.byKey(const ValueKey('audio-language-picker')), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
   testWidgets('ordinary audio can reset a saved choice with one labeled track',
       (tester) async {
     final audio = (await createPlayingAudio(tester))
@@ -2897,9 +3012,13 @@ void main() {
     await openAudioOptions(tester, audio);
     await openWatchTrackPicker(tester);
 
-    expect(tester.getSemantics(find.text('Spanish')).flagsCollection.isSelected,
+    expect(
+        tester
+            .getSemantics(find.byKey(const ValueKey('audio-language-0')))
+            .flagsCollection
+            .isSelected,
         true);
-    final useDefault = find.text('Default audio');
+    final useDefault = find.text('Video default');
     await tester.tap(useDefault);
     await tester.pumpAndSettle();
     expect(audio.selections, [null]);
@@ -2926,7 +3045,7 @@ void main() {
     testWidgets(
         music
             ? 'Music controls omit the ordinary audio track chooser'
-            : 'ordinary audio with a single track omits the chooser',
+            : 'ordinary audio with a single track explains the available options',
         (tester) async {
       final audio = await createPlayingAudio(tester,
           music: music
@@ -2934,7 +3053,11 @@ void main() {
               : null);
       if (!music) audio.watchAudioTracks = [audio.watchAudioTracks.first];
       await openAudioOptions(tester, audio);
-      expect(watchAudioTrackMenu, findsNothing);
+      expect(watchAudioTrackMenu, music ? findsNothing : findsOneWidget);
+      if (!music) {
+        await openWatchTrackPicker(tester);
+        expect(find.text('Only one audio track is available.'), findsOneWidget);
+      }
       await tester.pumpWidget(const SizedBox.shrink());
     });
   }
@@ -2982,6 +3105,11 @@ void main() {
     expect(audio.selections, ['es.dub']);
     expect(audio.selectedWatchAudioTrackId, isNull);
     expect(find.text('Could not switch audio tracks.'), findsOneWidget);
+    audio.switchSucceeds = true;
+    await tester.tap(find.text('Retry'));
+    await tester.pumpAndSettle();
+    expect(audio.selections, ['es.dub', 'es.dub']);
+    expect(audio.selectedWatchAudioTrackId, 'es.dub');
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
@@ -2995,8 +3123,9 @@ void main() {
       ];
     await openAudioOptions(tester, audio);
     await openWatchTrackPicker(tester);
-    expect(find.text('English (en.original)'), findsOneWidget);
-    await tester.tap(find.text('English (en.alternate)'));
+    expect(
+        find.widgetWithText(ListTile, 'English (en.original)'), findsWidgets);
+    await tester.tap(find.byKey(const ValueKey('audio-language-1')));
     await tester.pumpAndSettle();
     expect(audio.selections, ['en.alternate']);
     await tester.pumpWidget(const SizedBox.shrink());

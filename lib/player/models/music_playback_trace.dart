@@ -150,6 +150,7 @@ MusicPlaybackFault musicPlaybackFault(Object error) {
       PlaybackFailureReason.uploadUnavailable => MusicPlaybackFault.unknown,
       PlaybackFailureReason.chooseMusicUpload =>
         MusicPlaybackFault.chooseVersion,
+      PlaybackFailureReason.networkOffline ||
       PlaybackFailureReason.instanceUnavailable ||
       PlaybackFailureReason.temporaryStreamFailure =>
         MusicPlaybackFault.unavailableRoute,

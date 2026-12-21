@@ -23,6 +23,7 @@ enum PlaybackFailureReason {
   chooseMusicUpload,
   instanceUnavailable,
   rateLimited,
+  networkOffline,
 }
 
 enum MediaEventType {

@@ -66,3 +66,72 @@ Future<bool?> isNetworkConnected({bool requirePlugin = false}) async {
     return null;
   }
 }
+
+/// The app's default route, identified by an ephemeral native token. Online
+/// describes a usable default network, independently of its Internet capability
+/// or Wi-Fi transport. Readiness also requires available, unsuspended capabilities.
+class NetworkRouteSnapshot {
+  final String? routeId;
+  final bool online;
+  final bool ready;
+  final bool blocked;
+  final Set<String> transports;
+  final int revision;
+
+  const NetworkRouteSnapshot({
+    required this.routeId,
+    required this.online,
+    required this.ready,
+    required this.blocked,
+    required this.transports,
+    required this.revision,
+  });
+
+  static NetworkRouteSnapshot? decode(Object? value) {
+    if (value is! Map ||
+        value['revision'] is! int ||
+        value['connected'] is! bool ||
+        value['ready'] is! bool ||
+        value['blocked'] is! bool ||
+        value['transports'] is! List) {
+      return null;
+    }
+    final routeId = value['routeId'];
+    if (routeId != null && routeId is! String) return null;
+    return NetworkRouteSnapshot(
+      routeId: routeId as String?,
+      online: value['connected'] as bool,
+      ready: value['ready'] as bool,
+      blocked: value['blocked'] as bool,
+      transports:
+          Set.unmodifiable((value['transports'] as List).whereType<String>()),
+      revision: value['revision'] as int,
+    );
+  }
+
+  bool differsFrom(NetworkRouteSnapshot other) =>
+      routeId != other.routeId ||
+      online != other.online ||
+      ready != other.ready ||
+      blocked != other.blocked ||
+      transports.length != other.transports.length ||
+      !transports.containsAll(other.transports);
+}
+
+/// Shares the existing engine event channel. Legacy platforms may still
+/// supply Wi-Fi or connectivity booleans without route identity and readiness.
+final Stream<NetworkRouteSnapshot> networkRouteChanges = _networkChanges
+    .map(NetworkRouteSnapshot.decode)
+    .where((snapshot) => snapshot != null)
+    .cast<NetworkRouteSnapshot>();
+
+Future<NetworkRouteSnapshot?> readNetworkRoute() async {
+  try {
+    return NetworkRouteSnapshot.decode(
+        await _network.invokeMethod<Object?>('readConnectivity'));
+  } on PlatformException {
+    return null;
+  } on MissingPluginException {
+    return null;
+  }
+}

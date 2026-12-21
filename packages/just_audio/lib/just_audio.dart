@@ -426,6 +426,7 @@ class AudioPlayer {
               message: event.errorMessage,
               index: event.currentIndex,
               backendRetryable: event.backendRetryable,
+              networkTransportFailure: event.networkTransportFailure,
               mediaOriginBlocked: event.mediaOriginBlocked,
               nadekoMediaRefused: event.nadekoMediaRefused,
               mediaAccessRefused: event.mediaAccessRefused,
@@ -441,6 +442,7 @@ class AudioPlayer {
               error.message,
               error.index,
               backendRetryable: error.backendRetryable,
+              networkTransportFailure: error.networkTransportFailure,
               mediaOriginBlocked: error.mediaOriginBlocked,
               nadekoMediaRefused: error.nadekoMediaRefused,
               mediaAccessRefused: error.mediaAccessRefused,
@@ -1375,6 +1377,35 @@ class AudioPlayer {
         : null;
   }
 
+  /// Reads the native-selected DASH adaptation group for the current source.
+  /// Returns null when no audio group has been selected, the player is inactive,
+  /// or the source is replaced before the result arrives.
+  Future<String?> getSelectedAudioAdaptationSetId() async {
+    final id = _id;
+    if (kIsWeb ||
+        defaultTargetPlatform != TargetPlatform.android ||
+        _disposed ||
+        !_active ||
+        id == null) {
+      return null;
+    }
+    final revision = _sourceLoadRevision;
+    final index = currentIndex;
+    try {
+      final value = await MethodChannel('com.ryanheise.just_audio.methods.$id')
+          .invokeMethod<String>('getSelectedAudioAdaptationSetId');
+      return !_disposed &&
+              _active &&
+              _id == id &&
+              revision == _sourceLoadRevision &&
+              index == currentIndex
+          ? value
+          : null;
+    } on MissingPluginException {
+      return null;
+    }
+  }
+
   /// Captures an exact cache-only rendition in bounded native memory.
   Future<bool> prepareAndroidCachedAlbumSuccessor(ProgressiveAudioSource source,
       {required int nativeRevision}) async {
@@ -2237,6 +2268,8 @@ class AudioPlayer {
           errorCode: message.errorCode,
           errorMessage: message.errorMessage,
           backendRetryable: matchingError?.backendRetryable ?? false,
+          networkTransportFailure:
+              matchingError?.networkTransportFailure ?? false,
           mediaOriginBlocked: matchingError?.mediaOriginBlocked ?? false,
           nadekoMediaRefused: matchingError?.nadekoMediaRefused ?? false,
           mediaAccessRefused: matchingError?.mediaAccessRefused ?? false,
@@ -2550,6 +2583,7 @@ class AudioPlayer {
               ? Duration(milliseconds: retryAfterMillis)
               : null,
           backendRetryable: details?['backendRetryable'] == true,
+          networkTransportFailure: details?['networkTransportFailure'] == true,
           mediaOriginBlocked: details?['mediaOriginBlocked'] == true,
           nadekoMediaRefused: details?['nadekoMediaRefused'] == true,
           mediaAccessRefused: details?['mediaAccessRefused'] == true,
@@ -2589,6 +2623,9 @@ class PlayerException implements Exception {
   /// transport or gateway failure. Other errors default to false.
   final bool backendRetryable;
 
+  /// A socket, DNS or connection timeout, independent of any HTTP response.
+  final bool networkTransportFailure;
+
   /// True when the instance's media request crossed its allowed origin.
   final bool mediaOriginBlocked;
 
@@ -2615,6 +2652,7 @@ class PlayerException implements Exception {
 
   PlayerException(this.code, this.message, this.index,
       {this.backendRetryable = false,
+      this.networkTransportFailure = false,
       this.mediaOriginBlocked = false,
       this.nadekoMediaRefused = false,
       this.mediaAccessRefused = false,
@@ -2796,6 +2834,9 @@ class PlaybackEvent {
   /// Whether this error was identified as a transient backend failure.
   final bool backendRetryable;
 
+  /// A socket, DNS or connection timeout, independent of any HTTP response.
+  final bool networkTransportFailure;
+
   /// Whether the native transport blocked a different media origin.
   final bool mediaOriginBlocked;
 
@@ -2818,6 +2859,7 @@ class PlaybackEvent {
     this.errorCode,
     this.errorMessage,
     this.backendRetryable = false,
+    this.networkTransportFailure = false,
     this.mediaOriginBlocked = false,
     this.nadekoMediaRefused = false,
     this.mediaAccessRefused = false,
@@ -2840,6 +2882,7 @@ class PlaybackEvent {
     int? errorCode,
     String? errorMessage,
     bool? backendRetryable,
+    bool? networkTransportFailure,
     bool? mediaOriginBlocked,
     bool? nadekoMediaRefused,
     bool? mediaAccessRefused,
@@ -2861,6 +2904,8 @@ class PlaybackEvent {
         errorCode: errorCode ?? this.errorCode,
         errorMessage: errorMessage ?? this.errorMessage,
         backendRetryable: backendRetryable ?? this.backendRetryable,
+        networkTransportFailure:
+            networkTransportFailure ?? this.networkTransportFailure,
         mediaOriginBlocked: mediaOriginBlocked ?? this.mediaOriginBlocked,
         nadekoMediaRefused: nadekoMediaRefused ?? this.nadekoMediaRefused,
         mediaAccessRefused: mediaAccessRefused ?? this.mediaAccessRefused,
@@ -2883,6 +2928,7 @@ class PlaybackEvent {
         errorCode,
         errorMessage,
         backendRetryable,
+        networkTransportFailure,
         mediaOriginBlocked,
         nadekoMediaRefused,
         mediaAccessRefused,
@@ -2907,6 +2953,7 @@ class PlaybackEvent {
       errorCode == other.errorCode &&
       errorMessage == other.errorMessage &&
       backendRetryable == other.backendRetryable &&
+      networkTransportFailure == other.networkTransportFailure &&
       mediaOriginBlocked == other.mediaOriginBlocked &&
       nadekoMediaRefused == other.nadekoMediaRefused &&
       mediaAccessRefused == other.mediaAccessRefused &&
@@ -3897,6 +3944,7 @@ class DashAudioSource extends UriAudioSource {
   final String? inlineDashManifest;
   final String? preferredAudioLanguage;
   final String? preferredAudioLabel;
+  final String? preferredAudioAdaptationSetId;
 
   DashAudioSource(super.uri,
       {super.headers,
@@ -3906,7 +3954,8 @@ class DashAudioSource extends UriAudioSource {
       this.playbackCache,
       this.inlineDashManifest,
       this.preferredAudioLanguage,
-      this.preferredAudioLabel});
+      this.preferredAudioLabel,
+      this.preferredAudioAdaptationSetId});
 
   factory DashAudioSource.network(String url,
       {Map<String, String>? headers,
@@ -3915,7 +3964,8 @@ class DashAudioSource extends UriAudioSource {
       Map<String, Object?>? mediaCompanions,
       String? inlineDashManifest,
       String? preferredAudioLanguage,
-      String? preferredAudioLabel}) {
+      String? preferredAudioLabel,
+      String? preferredAudioAdaptationSetId}) {
     return DashAudioSource(Uri.parse(url),
         headers: headers,
         tag: tag,
@@ -3923,7 +3973,8 @@ class DashAudioSource extends UriAudioSource {
         mediaCompanions: mediaCompanions,
         inlineDashManifest: inlineDashManifest,
         preferredAudioLanguage: preferredAudioLanguage,
-        preferredAudioLabel: preferredAudioLabel)
+        preferredAudioLabel: preferredAudioLabel,
+        preferredAudioAdaptationSetId: preferredAudioAdaptationSetId)
       .._preserveNetworkUrl(url);
   }
 
@@ -3938,6 +3989,7 @@ class DashAudioSource extends UriAudioSource {
         inlineDashManifest: inlineDashManifest,
         preferredAudioLanguage: preferredAudioLanguage,
         preferredAudioLabel: preferredAudioLabel,
+        preferredAudioAdaptationSetId: preferredAudioAdaptationSetId,
       );
 }
 
@@ -3947,6 +3999,7 @@ class _CachedDashAudioSourceMessage extends DashAudioSourceMessage {
   final String? inlineDashManifest;
   final String? preferredAudioLanguage;
   final String? preferredAudioLabel;
+  final String? preferredAudioAdaptationSetId;
   _CachedDashAudioSourceMessage(
       {required super.id,
       required super.uri,
@@ -3956,7 +4009,8 @@ class _CachedDashAudioSourceMessage extends DashAudioSourceMessage {
       this.mediaCompanions,
       this.inlineDashManifest,
       this.preferredAudioLanguage,
-      this.preferredAudioLabel});
+      this.preferredAudioLabel,
+      this.preferredAudioAdaptationSetId});
   @override
   Map<dynamic, dynamic> toMap() => super.toMap()
     ..addAll({
@@ -3967,6 +4021,8 @@ class _CachedDashAudioSourceMessage extends DashAudioSourceMessage {
         'preferredAudioLanguage': preferredAudioLanguage,
       if (preferredAudioLabel != null)
         'preferredAudioLabel': preferredAudioLabel,
+      if (preferredAudioAdaptationSetId != null)
+        'preferredAudioAdaptationSetId': preferredAudioAdaptationSetId,
     });
 }
 

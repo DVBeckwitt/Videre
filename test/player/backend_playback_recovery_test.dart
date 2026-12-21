@@ -16,6 +16,7 @@ import 'package:clipious/network/activity_instance_route.dart';
 import 'package:clipious/network/gateway_context.dart';
 import 'package:clipious/network/nerdvpn_access.dart';
 import 'package:clipious/network/network_proxy.dart';
+import 'package:clipious/network/playback_network_handoff.dart';
 import 'package:clipious/player/audio_playback_sources.dart';
 import 'package:clipious/player/models/backend_playback.dart';
 import 'package:clipious/player/models/backend_recovery.dart';
@@ -88,8 +89,49 @@ class _RecoveryApp extends TestAppCubit {
   void updateSession(AppState session) => emit(session);
 }
 
+class _WatchNetworkHandoffFake extends PlaybackNetworkHandoff {
+  _WatchNetworkHandoffFake(this.result) : super(readRoute: () async => null);
+
+  final PlaybackNetworkRecovery result;
+  int calls = 0;
+  Completer<void>? held;
+
+  @override
+  Future<PlaybackNetworkRecovery> recover({
+    required Object occurrence,
+    required bool transportFailure,
+    required bool Function() isCurrent,
+  }) async {
+    calls++;
+    if (held != null) await held!.future;
+    return isCurrent() ? result : PlaybackNetworkRecovery.stale;
+  }
+}
+
 class _RecoveryPlayer extends TestPlayerCubit {
   _RecoveryPlayer(super.initialState, super.settings);
+
+  _WatchNetworkHandoffFake? networkHandoff;
+
+  @override
+  PlaybackNetworkHandoff get decoderPlaybackNetworkHandoff =>
+      networkHandoff ?? super.decoderPlaybackNetworkHandoff;
+
+  final networkRefreshRequests = <Video>[];
+
+  @override
+  Future<Video> refreshNetworkHandoffPlayback(Video video,
+      {required bool Function() isCurrent}) async {
+    networkRefreshRequests.add(video);
+    if (!isCurrent()) throw StateError('Playback changed');
+    final refreshed = video.copyWith(formatStreams: [
+      for (final stream in video.formatStreams ?? const [])
+        FormatStream.fromJson(
+            {...stream.toJson(), 'url': '${stream.url}?fresh'}),
+    ]);
+    emit(state.copyWith(currentlyPlaying: refreshed));
+    return refreshed;
+  }
 
   final refreshRequests = <Video>[];
   final refreshResults = <Video>[];
@@ -267,6 +309,7 @@ void main() {
   Future<void> error(
           {required bool retryable,
           bool instanceRetryable = false,
+          bool networkTransportFailure = false,
           bool instanceRetryDisallowed = false,
           bool mediaOriginBlocked = false,
           bool nadekoMediaRefused = false,
@@ -278,6 +321,7 @@ void main() {
               message: 'Playback failed',
               details: {
                 'backendRetryable': retryable,
+                'networkTransportFailure': networkTransportFailure,
                 'instanceRetryable': instanceRetryable,
                 'instanceRetryDisallowed': instanceRetryDisallowed,
                 'mediaOriginBlocked': mediaOriginBlocked,
@@ -422,6 +466,114 @@ void main() {
         settings);
   }
 
+  for (final paused in [false, true]) {
+    test(
+        'Watch reopens the same effective route after network handoff, paused=$paused',
+        () async {
+      final handoff = _WatchNetworkHandoffFake(PlaybackNetworkRecovery.retry);
+      player.networkHandoff = handoff;
+      addTearDown(handoff.dispose);
+      final video = cubit();
+      try {
+        await video.playVideo(false);
+        await _flush();
+        if (paused) video.pause();
+        await _flush();
+        nativePosition = 27000;
+        await error(
+            retryable: true,
+            networkTransportFailure: true,
+            errorPositionMs: nativePosition);
+        await _flush();
+
+        expect(handoff.calls, 1);
+        expect(player.networkRefreshRequests.single.backendPlayback?.server,
+            preferred);
+        expect(player.refreshRequests, isEmpty);
+        expect(retryService.retriedVideos, isEmpty);
+        expect(sources, hasLength(2));
+        expect(sources.last['uri'], '${sources.first['uri']}?fresh');
+        expect(nativePosition, 27000);
+        expect(nativePlaying, !paused);
+        expect(video.state.video?.videoId, 'video');
+      } finally {
+        await video.close();
+      }
+    });
+  }
+
+  test('Watch leaves a persistent default-network outage actionable', () async {
+    final handoff = _WatchNetworkHandoffFake(PlaybackNetworkRecovery.offline);
+    player.networkHandoff = handoff;
+    addTearDown(handoff.dispose);
+    final video = cubit();
+    try {
+      await video.playVideo(false);
+      await _flush();
+      await error(retryable: true, networkTransportFailure: true);
+      await _flush();
+      expect(handoff.calls, 1);
+      expect(player.state.mediaEvent.state, MediaState.error);
+      expect(
+          player.playbackFailureReason, PlaybackFailureReason.networkOffline);
+      expect(player.networkRefreshRequests, isEmpty);
+      expect(player.refreshRequests, isEmpty);
+      expect(retryService.retriedVideos, isEmpty);
+      expect(sources, hasLength(1));
+    } finally {
+      await video.close();
+    }
+  });
+
+  test('Watch retains ordinary recovery for actual server errors', () async {
+    final handoff = _WatchNetworkHandoffFake(PlaybackNetworkRecovery.retry);
+    player.networkHandoff = handoff;
+    addTearDown(handoff.dispose);
+    final video = cubit();
+    try {
+      await video.playVideo(false);
+      await _flush();
+      await error(retryable: true);
+      await _flush();
+      expect(handoff.calls, 0);
+      expect(player.networkRefreshRequests, isEmpty);
+      expect(player.refreshRequests, hasLength(1));
+    } finally {
+      await video.close();
+    }
+  });
+
+  test('retired Watch network handoff cannot reopen after a skip', () async {
+    final handoff = _WatchNetworkHandoffFake(PlaybackNetworkRecovery.retry)
+      ..held = Completer<void>();
+    player.networkHandoff = handoff;
+    addTearDown(handoff.dispose);
+    final video = cubit();
+    try {
+      await video.playVideo(false);
+      await _flush();
+      await error(retryable: true, networkTransportFailure: true);
+      await _flush();
+      await error(retryable: true, networkTransportFailure: true);
+      await _flush();
+      expect(handoff.calls, 1);
+
+      final replacement = _video('next', BackendPlayback(preferred));
+      player.emit(player.state.copyWith(currentlyPlaying: replacement));
+      video.switchVideo(replacement);
+      await _flush();
+      handoff.held!.complete();
+      await _flush();
+
+      expect(player.networkRefreshRequests, isEmpty);
+      expect(player.refreshRequests, isEmpty);
+      expect(sources, hasLength(2));
+      expect(sources.last['uri'], contains('/next-'));
+    } finally {
+      if (!handoff.held!.isCompleted) handoff.held!.complete();
+      await video.close();
+    }
+  });
   test('Watch releases its decoder after Android detaches the activity',
       () async {
     final video = cubit();

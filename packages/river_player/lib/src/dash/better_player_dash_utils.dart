@@ -85,14 +85,33 @@ class BetterPlayerDashUtils {
   static BetterPlayerAsmsAudioTrack parseAudio(XmlElement node, int index) {
     final String segmentAlignmentStr =
         node.getAttribute('segmentAlignment') ?? '';
-    String? label = node.getAttribute('label');
-    final String? language = node.getAttribute('lang');
+    final representation = node.getElement('Representation');
+    final nestedLabel = node.getElement('Label')?.innerText.trim() ??
+        representation?.getElement('Label')?.innerText.trim();
+    String? label = node.getAttribute('label') ??
+        (nestedLabel?.isNotEmpty == true ? nestedLabel : null) ??
+        representation?.getAttribute('label');
+    final roles = node
+        .findAllElements('Role')
+        .map((role) => role.getAttribute('value')?.trim().toLowerCase())
+        .whereType<String>()
+        .toSet()
+        .toList(growable: false);
+    final isDefault = ['true', '1']
+            .contains((node.getAttribute('default') ?? '').toLowerCase()) ||
+        roles.contains('default');
+    final String? language =
+        node.getAttribute('lang') ?? representation?.getAttribute('lang');
     final String? mimeType = _mimeType(node);
 
     label ??= language;
 
     return BetterPlayerAsmsAudioTrack(
         id: index,
+        adaptationSetId: node.getAttribute('id'),
+        isDash: true,
+        roles: roles,
+        isDefault: isDefault,
         segmentAlignment: segmentAlignmentStr.toLowerCase() == 'true',
         label: label,
         language: language,

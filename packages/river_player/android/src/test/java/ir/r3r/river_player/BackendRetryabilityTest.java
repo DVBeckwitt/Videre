@@ -8,6 +8,9 @@ import androidx.media3.common.PlaybackException;
 import androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException;
 import com.github.dvbeckwitt.videre.proxy.GatewayAuthenticationRequired;
 import java.io.IOException;
+import java.net.SocketException;
+import java.net.SocketTimeoutException;
+import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
 import java.util.Collections;
 import java.util.List;
@@ -33,6 +36,7 @@ public class BackendRetryabilityTest {
         for (int status : new int[] {408, 500, 502, 503, 504}) {
             BackendRetryability.Result result = classifyHttp(status, Collections.emptyMap(), "");
             assertEquals(status >= 502, result.backendRetryable);
+            assertFalse(result.networkTransportFailure);
             assertTrue(result.instanceRetryable);
             assertFalse(result.instanceRetryDisallowed);
         }
@@ -44,6 +48,7 @@ public class BackendRetryabilityTest {
             assertFalse(result.backendRetryable);
             assertFalse(result.instanceRetryable);
             assertTrue(result.instanceRetryDisallowed);
+            assertFalse(result.networkTransportFailure);
         }
         for (String name : new String[] {"Retry-After", "WWW-Authenticate"}) {
             BackendRetryability.Result result = classifyHttp(500,
@@ -51,6 +56,7 @@ public class BackendRetryabilityTest {
             assertFalse(result.backendRetryable);
             assertFalse(result.instanceRetryable);
             assertTrue(result.instanceRetryDisallowed);
+            assertFalse(result.networkTransportFailure);
         }
         for (Throwable error : new Throwable[] {
                 new GatewayAuthenticationRequired(), new SSLException("fixture"), new IOException("Canceled")}) {
@@ -59,7 +65,24 @@ public class BackendRetryabilityTest {
             assertFalse(result.backendRetryable);
             assertFalse(result.instanceRetryable);
             assertTrue(result.instanceRetryDisallowed);
+            assertFalse(result.networkTransportFailure);
         }
+    }
+
+    @Test public void strictTransportClassificationExcludesHttpAndCancellation() {
+        for (Throwable error : new Throwable[] {
+                new SocketException("Connection reset"), new SocketTimeoutException(),
+                new UnknownHostException("fixture")}) {
+            BackendRetryability.Result result = BackendRetryability.classify(sourceError(
+                    error, PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED));
+            assertTrue(result.networkTransportFailure);
+        }
+        BackendRetryability.Result refused = BackendRetryability.classify(sourceError(
+                new SSLException("fixture"), PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED));
+        assertFalse(refused.networkTransportFailure);
+        BackendRetryability.Result canceled = BackendRetryability.classify(sourceError(
+                new SocketException("Socket closed"), PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED));
+        assertFalse(canceled.networkTransportFailure);
     }
 
     @Test public void uncertainFailuresDoNotProhibitTryingAnotherRepresentation() {

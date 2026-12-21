@@ -18,6 +18,19 @@ const _escape = HtmlEscape(HtmlEscapeMode.element);
       : null;
 }
 
+/// A repeated itag can refer to distinct audio renditions. Each representation
+/// needs its own provider identity, which an ordinary generated MPD lacks.
+bool hasRepeatedAudioItag(Iterable<AdaptiveFormat> formats) {
+  final urls = <String, String>{};
+  for (final format in formats) {
+    if (!format.type.trim().toLowerCase().startsWith('audio/')) continue;
+    final previous = urls[format.itag];
+    if (previous != null && previous != format.url) return true;
+    urls[format.itag] = format.url;
+  }
+  return false;
+}
+
 /// Builds a VOD manifest from the byte ranges of the instance's adaptive tracks.
 /// [resolveMediaUrl] applies the same URL and proxy policy as ordinary playback.
 String? buildAdaptiveDashManifest({
@@ -27,7 +40,7 @@ String? buildAdaptiveDashManifest({
   bool requireConsecutiveRanges = false,
   bool requireAllVideoFormats = false,
 }) {
-  if (duration <= Duration.zero) return null;
+  if (duration <= Duration.zero || hasRepeatedAudioItag(formats)) return null;
 
   final groups = <(String mime, String codecFamily), List<String>>{};
   final itags = <int>{};

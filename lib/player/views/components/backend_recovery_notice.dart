@@ -25,6 +25,9 @@ String playbackFailureText(
     {BackendRecovery? recovery,
     RecordingPlaybackFailure? failure,
     bool music = false}) {
+  if (reason == PlaybackFailureReason.networkOffline) {
+    return locals.playbackNetworkOffline;
+  }
   if (reason == PlaybackFailureReason.nadekoMediaRefused &&
       failure?.stage != RecordingFailureStage.metadata) {
     return locals.playbackNadekoMediaRefusal;
