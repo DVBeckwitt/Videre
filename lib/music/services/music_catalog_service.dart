@@ -119,6 +119,16 @@ class MusicChartRecordingAmbiguous extends MusicCatalogException {
       : super('Too many possible matches for this chart recording.');
 }
 
+/// A ranked recording lookup stopped on an individual metadata failure. Only
+/// the candidates whose full verification completed are available to admit.
+class MusicChartCandidatesIncomplete extends MusicCatalogConnectionFailure {
+  final List<MusicTrack> tracks;
+
+  MusicChartCandidatesIncomplete(Iterable<MusicTrack> tracks)
+      : tracks = List.unmodifiable(tracks),
+        super('The chart recording lookup could not finish.');
+}
+
 enum MusicRecordingAvailability { available, missing }
 
 /// Standard Invidious Music catalog contract with no network implementation. An

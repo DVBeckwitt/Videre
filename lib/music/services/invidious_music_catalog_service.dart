@@ -907,6 +907,7 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
         }
       }
 
+      var incompleteChartCandidates = false;
       try {
         await check();
         publishProgress();
@@ -916,6 +917,23 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
               lane++)
             verifyRemaining(),
         ], eagerError: true);
+      } on InvidiousServiceError catch (error) {
+        // One per-video JSON failure can coexist with usable recordings. Only
+        // the ranked chart may keep completed details. Cancel remaining work
+        // as before, with no further searches of this row after this failure.
+        if (rankChartCandidates == null ||
+            verificationFailure == null ||
+            error.statusCode != 500 ||
+            error.responseWasHtml ||
+            error.isGatewayResponse ||
+            error.blocksFurtherFeedRequests ||
+            error.retryAfter != null ||
+            error.errorCode?.trim().isNotEmpty != true ||
+            isUnavailableBackend(error) ||
+            api.musicSpeculationCooldown(server) != null) {
+          rethrow;
+        }
+        incompleteChartCandidates = true;
       } finally {
         // A fatal response ends the page immediately and forbids any remaining
         // verification from retrying or following redirects.
@@ -925,6 +943,10 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
       }
       await check();
       final results = hits.values.whereType<MusicCatalogSearchHit>().toList();
+      if (incompleteChartCandidates) {
+        throw MusicChartCandidatesIncomplete(
+            results.whereType<MusicCatalogSongHit>().map((hit) => hit.track));
+      }
       rememberBackupOrigin(results);
       return MusicCatalogSearchPage(
           hits: results, rawKeys: rawKeys, rawCount: rows.length);

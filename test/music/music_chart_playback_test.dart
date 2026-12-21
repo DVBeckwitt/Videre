@@ -43,6 +43,14 @@ enum _ChartCase {
   unauthorized,
   rateLimited,
   mediaTemporary,
+  metadataPartial,
+  metadataEarly,
+  metadataRateLimited,
+  metadataRefused,
+  metadataHtml,
+  metadataRetryAfter,
+  metadataUnknown,
+  metadataScope,
   cover
 }
 
@@ -433,6 +441,38 @@ void main() {
     (_ChartCase.rateLimited, 'chart stops after a media cooldown'),
     (_ChartCase.mediaTemporary, 'chart can retry a transient media failure'),
     (
+      _ChartCase.metadataPartial,
+      'chart preserves verified details after a sibling JSON 500'
+    ),
+    (
+      _ChartCase.metadataEarly,
+      'chart can retry when a JSON 500 precedes verified details'
+    ),
+    (
+      _ChartCase.metadataRateLimited,
+      'chart discards partial details on a metadata 429'
+    ),
+    (
+      _ChartCase.metadataRefused,
+      'chart discards partial details on a metadata 403'
+    ),
+    (
+      _ChartCase.metadataHtml,
+      'chart discards partial details on a metadata HTML 500'
+    ),
+    (
+      _ChartCase.metadataRetryAfter,
+      'chart discards partial details on a metadata Retry-After'
+    ),
+    (
+      _ChartCase.metadataUnknown,
+      'chart discards partial details on an untyped metadata 500'
+    ),
+    (
+      _ChartCase.metadataScope,
+      'chart discards partial details on a metadata scope refusal'
+    ),
+    (
       _ChartCase.cover,
       'chart labels a credited cover without replacing the requested recording'
     ),
@@ -457,6 +497,21 @@ void main() {
       final requests = <String>[];
       final byteRanges = <String, String?>{};
       var recoveredRoute = false;
+      const metadataFailures = {
+        _ChartCase.metadataPartial,
+        _ChartCase.metadataEarly,
+        _ChartCase.metadataRateLimited,
+        _ChartCase.metadataRefused,
+        _ChartCase.metadataHtml,
+        _ChartCase.metadataRetryAfter,
+        _ChartCase.metadataUnknown,
+        _ChartCase.metadataScope,
+      };
+      final siblingStarted = Completer<void>();
+      final releaseSibling = Completer<void>();
+      addTearDown(() {
+        if (!releaseSibling.isCompleted) releaseSibling.complete();
+      });
       final rows = switch (scenario) {
         _ChartCase.playableCopy =>
           [_removed, _badMedia, _live, _playable].map(_row).toList(),
@@ -476,6 +531,12 @@ void main() {
               'title': '$_artist - $_title (Cover)',
               'author': 'Cover singer - Topic'
             }
+          ],
+        _ChartCase.metadataEarly => [_row(_badMedia), _row(_playable)],
+        _ when metadataFailures.contains(scenario) => [
+            _row(_playable),
+            _row(_badMedia),
+            _row(_removed)
           ],
         _ => [_row(_badMedia), _row(_live)],
       };
@@ -514,9 +575,48 @@ void main() {
           }
         } else {
           response.headers.contentType = ContentType.json;
+          if (path.startsWith('/api/v1/videos/') &&
+              id == _playable &&
+              scenario == _ChartCase.metadataEarly &&
+              !recoveredRoute) {
+            siblingStarted.complete();
+            // This official audio response would succeed if it were still
+            // admitted by the original lookup when its sibling fails.
+            await releaseSibling.future;
+          }
           if (path == '/api/v1/search') {
             response.write(jsonEncode(rows));
+          } else if (path.startsWith('/api/v1/videos/') &&
+              id == _badMedia &&
+              metadataFailures.contains(scenario) &&
+              !recoveredRoute) {
+            // For a late failure the first lane already verified _playable
+            // before requesting _removed. An early failure instead races its
+            // sibling, which remains in flight until this attempt has stopped.
+            await siblingStarted.future.timeout(const Duration(seconds: 5));
+            response.statusCode = switch (scenario) {
+              _ChartCase.metadataRateLimited => HttpStatus.tooManyRequests,
+              _ChartCase.metadataRefused => HttpStatus.forbidden,
+              _ => HttpStatus.internalServerError,
+            };
+            if (scenario == _ChartCase.metadataRetryAfter) {
+              response.headers.set('retry-after', '60');
+            }
+            if (scenario == _ChartCase.metadataHtml) {
+              response.headers.contentType = ContentType.html;
+              response.write('<html>Instance failure</html>');
+            } else if (scenario == _ChartCase.metadataUnknown) {
+              response.headers.contentType = ContentType.text;
+              response.write('Unknown server failure');
+            } else {
+              response.write(jsonEncode({
+                'error': scenario == _ChartCase.metadataScope
+                    ? 'Invalid scope'
+                    : 'Temporary metadata failure',
+              }));
+            }
           } else if (path.startsWith('/api/v1/videos/') && id == _removed) {
+            if (metadataFailures.contains(scenario)) siblingStarted.complete();
             response
               ..statusCode = HttpStatus.notFound
               ..write(jsonEncode({'error': 'Video unavailable'}));
@@ -581,7 +681,15 @@ void main() {
         expect(database.getMusicListeningEvents(), isEmpty);
         expect(playback.firstOrNull?.videoId, prepared?.preferred?.videoId);
         if (scenario == _ChartCase.unauthorized ||
-            scenario == _ChartCase.rateLimited) {
+            scenario == _ChartCase.rateLimited ||
+            {
+              _ChartCase.metadataRateLimited,
+              _ChartCase.metadataRefused,
+              _ChartCase.metadataHtml,
+              _ChartCase.metadataRetryAfter,
+              _ChartCase.metadataUnknown,
+              _ChartCase.metadataScope,
+            }.contains(scenario)) {
           expect(preparation.canRetryRoute, isFalse);
           await preparation.prepare(entry, isCurrent: () => true, retry: true);
           expect(requests.length, beforeTap);
@@ -593,6 +701,16 @@ void main() {
               isCurrent: () => true, retry: true);
           expect(retried?.preferred?.videoId, _badMedia);
           expect(requests.length, greaterThan(beforeTap));
+        }
+        if (scenario == _ChartCase.metadataEarly) {
+          expect(prepared?.routeUnavailable, isTrue);
+          expect(preparation.canRetryRoute, isTrue);
+          expect(byteRanges, isEmpty);
+          recoveredRoute = true;
+          releaseSibling.complete();
+          final retried = await preparation.prepare(entry,
+              isCurrent: () => true, retry: true);
+          expect(retried?.preferred?.videoId, _playable);
         }
         return prepared;
       }, createHttpClient: (_) => createDirectHttpClient());
@@ -631,6 +749,26 @@ void main() {
           expect(result?.routeUnavailable, isTrue);
           expect(searches, hasLength(2));
           expect(byteRanges.keys, [_badMedia]);
+        case _ChartCase.metadataPartial:
+          expect(chosen?.videoId, _playable);
+          expect(result?.routeUnavailable, isFalse);
+          expect(searches, hasLength(1));
+          expect(requests.where((path) => path.startsWith('/api/v1/videos/')),
+              hasLength(3));
+          expect(byteRanges.keys, [_playable]);
+        case _ChartCase.metadataEarly:
+          expect(chosen, isNull);
+          expect(searches, hasLength(2));
+        case _ChartCase.metadataRateLimited:
+        case _ChartCase.metadataRefused:
+        case _ChartCase.metadataHtml:
+        case _ChartCase.metadataRetryAfter:
+        case _ChartCase.metadataUnknown:
+        case _ChartCase.metadataScope:
+          expect(chosen, isNull);
+          expect(result?.routeUnavailable, isTrue);
+          expect(searches, hasLength(1));
+          expect(byteRanges, isEmpty);
         case _ChartCase.cover:
           expect(chosen, isNull);
           expect(result?.alternatives.single.videoId, _playable);

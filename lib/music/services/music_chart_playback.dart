@@ -139,18 +139,25 @@ Future<MusicChartPreparationResult?> _matchRankedMusicChartEntry(
           ? result(routeUnavailable: true)
           : null;
     }
-    final tracks = await catalog.searchRankedChartCandidates(search, current,
-        isPlausible: (track) =>
-            !attempted.contains(track.videoId) &&
-            !seenTracks.containsKey(track.videoId) &&
-            track.toVideo().canRoutePublicly &&
-            (exactOnly
-                ? plausibleMusicRecordingTitle(track, entry.title)
-                : plausibleMusicRecordingAlternate(track, entry.title) ||
-                    fit(track, fullMetadata: false).identity.index >=
-                        MusicRecoveryMatch.creditedCover.index),
-        compare: (a, b) => _compareFit(
-            fit(a, fullMetadata: false), fit(b, fullMetadata: false)));
+    List<MusicTrack> tracks;
+    var incomplete = false;
+    try {
+      tracks = await catalog.searchRankedChartCandidates(search, current,
+          isPlausible: (track) =>
+              !attempted.contains(track.videoId) &&
+              !seenTracks.containsKey(track.videoId) &&
+              track.toVideo().canRoutePublicly &&
+              (exactOnly
+                  ? plausibleMusicRecordingTitle(track, entry.title)
+                  : plausibleMusicRecordingAlternate(track, entry.title) ||
+                      fit(track, fullMetadata: false).identity.index >=
+                          MusicRecoveryMatch.creditedCover.index),
+          compare: (a, b) => _compareFit(
+              fit(a, fullMetadata: false), fit(b, fullMetadata: false)));
+    } on MusicChartCandidatesIncomplete catch (error) {
+      tracks = error.tracks;
+      incomplete = true;
+    }
     if (!current()) {
       return isCurrent() && database.profileId == profileId
           ? result(routeUnavailable: true)
@@ -166,7 +173,7 @@ Future<MusicChartPreparationResult?> _matchRankedMusicChartEntry(
       if (attempted.contains(track.videoId) ||
           !video.canRoutePublicly ||
           !musicVideoAllowed(video) ||
-          (exactOnly && !exact(track))) {
+          (exactOnly && !incomplete && !exact(track))) {
         continue;
       }
       final rank = fit(track, fullMetadata: true);
@@ -207,6 +214,14 @@ Future<MusicChartPreparationResult?> _matchRankedMusicChartEntry(
       }
       if (!includeAlternatives && equivalents.length >= 2) return result();
       if (remaining == 0) break;
+    }
+    if (incomplete) {
+      // Retain verified recordings within the original opening budget, but
+      // never launch another metadata query after the failed verification.
+      return equivalents.isNotEmpty || alternatives.isNotEmpty
+          ? result()
+          : MusicChartPreparationResult(
+              routeUnavailable: true, routeFailureTransient: true);
     }
     if (alternatives.isNotEmpty ||
         (!includeAlternatives && equivalents.isNotEmpty)) {
