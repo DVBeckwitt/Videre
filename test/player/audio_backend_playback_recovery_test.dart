@@ -4581,6 +4581,58 @@ void main() {
         player.watchManifestFor(video)?.trackId, 'fr.original.stable-volume');
   });
 
+  test('Listen leaves ambiguous main audio to the decoder and resets to auto',
+      () async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    await settings.setUseDash(true);
+    final dash = '${preferred.url}/api/manifest/dash/id/watch';
+    const body = '<MPD type="static"><Period>'
+        '<AdaptationSet id="2" contentType="audio" lang="en">'
+        '<Label>English Dubbed</Label><Role value="dub"/></AdaptationSet>'
+        '<AdaptationSet id="3" contentType="audio" lang="fr">'
+        '<Label>French Original Stable Volume</Label><Role value="original"/>'
+        '<Role value="main"/></AdaptationSet>'
+        '<AdaptationSet id="4" contentType="audio" lang="fr">'
+        '<Label>French Original</Label><Role value="original"/>'
+        '<Role value="main"/></AdaptationSet></Period></MPD>';
+    final video = _video('watch', preferred).copyWith(
+        dashUrl: dash, formatStreams: const [], adaptiveFormats: const []);
+    final client = MockClient(
+        (request) async => http.Response(body, 200, request: request));
+    addTearDown(client.close);
+    service = Service(httpClient: client, wait: (_) async {});
+    final native = _NativeAudio()..defaultAudioAdaptationSetId = '3';
+    final audio = create(native, video: video);
+    player.emit(player.state.copyWith(videos: [video], isHidden: false));
+    expect(player.watchAudioPreferenceFor(video), isNotNull);
+    await audio.playVideo(false);
+    expect(
+        (native.sources.single as DashAudioSource)
+            .preferredAudioAdaptationSetId,
+        isNull);
+    expect(audio.selectedWatchAudioTrackId, 'fr.original.stable-volume');
+    expect(audio.defaultWatchAudioTrackId, 'fr.original.stable-volume');
+    expect(player.savedWatchAudioTrackId, isNull);
+    expect(await audio.selectOriginalWatchAudioTrack(), isTrue);
+    expect(
+        (native.sources.last as DashAudioSource).preferredAudioAdaptationSetId,
+        '4');
+    expect(audio.selectedWatchAudioTrackId, 'fr.original');
+    expect(audio.defaultWatchAudioTrackId, isNull);
+    expect(player.watchAudioPreferenceIsOriginal, isTrue);
+    expect(await audio.selectWatchAudioTrack(null), isTrue);
+    expect(
+        (native.sources.last as DashAudioSource).preferredAudioAdaptationSetId,
+        isNull);
+    expect(audio.selectedWatchAudioTrackId, 'fr.original.stable-volume');
+    expect(audio.defaultWatchAudioTrackId, 'fr.original.stable-volume');
+    expect(player.savedWatchAudioTrackId, isNull);
+    player.switchAudio(false);
+    expect(
+        player.watchManifestFor(video)?.trackId, 'fr.original.stable-volume');
+  });
+
   test('published Watch manifest variants remain distinct through Listen',
       () async {
     debugDefaultTargetPlatformOverride = TargetPlatform.android;

@@ -1070,6 +1070,21 @@ void main() {
     expect(controls.state.duration, const Duration(seconds: 60));
     final initialPosition = player.state.position;
 
+    // A vertical gesture retains minimize ownership even if the finger
+    // subsequently moves horizontally over the video surface.
+    final bent = await tester
+        .startGesture(tester.getCenter(find.byType(PlayerControls)));
+    await bent.moveBy(const Offset(3, 24));
+    await bent.moveBy(const Offset(2, 20));
+    await bent.moveBy(const Offset(90, 0));
+    await tester.pump();
+    expect(updates, isNotEmpty);
+    expect(find.byType(SeekPreview), findsNothing);
+    await bent.cancel();
+    await tester.pump();
+    expect(player.state.position, initialPosition);
+    expect(player.state.isMini, isFalse);
+
     for (final finish in ['short', 'cancel', 'commit']) {
       updates.clear();
       endings.clear();
@@ -1654,6 +1669,166 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
     });
   }
+
+  for (final (label, stage, fullscreen) in [
+    ('inline wide', const Size(320, 180), false),
+    ('fullscreen tall', const Size(320, 600), true),
+  ]) {
+    testWidgets('portrait $label surface requires deliberate horizontal intent',
+        (tester) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final seeks = <Duration>[];
+      final haptics = <MethodCall>[];
+      final messenger = tester.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+        if (call.method == 'HapticFeedback.vibrate') haptics.add(call);
+        return null;
+      });
+      addTearDown(() =>
+          messenger.setMockMethodCallHandler(SystemChannels.platform, null));
+      await tester.pumpWidget(MaterialApp(
+        home: Center(
+          child: SizedBox.fromSize(
+            size: stage,
+            child: FlowVideoGestures(
+              video: null,
+              duration: const Duration(minutes: 3),
+              readPosition: () => const Duration(minutes: 1),
+              canSeek: true,
+              toggleControls: () {},
+              togglePlayback: () {},
+              rewind: () {},
+              fastForward: () {},
+              seek: seeks.add,
+              exitFullscreen: fullscreen ? () {} : null,
+              child: const SizedBox.expand(),
+            ),
+          ),
+        ),
+      ));
+      final start = tester.getCenter(find.byType(FlowVideoGestures));
+      final preview = find.byType(SeekPreview);
+
+      // Other recognizers can leave the arena before the new intent threshold.
+      // Many little horizontal moves still must not preview or seek.
+      final jitter = await tester.startGesture(start);
+      for (var i = 0; i < 7; i++) {
+        await jitter.moveBy(const Offset(4, 0));
+        await tester.pump();
+        expect(preview, findsNothing);
+      }
+      await jitter.up();
+      await tester.pump();
+      expect(seeks, isEmpty);
+      expect(haptics, isEmpty);
+
+      for (final moves in [
+        [const Offset(0, 22), const Offset(0, 8), const Offset(90, -30)],
+        [const Offset(12, 10), const Offset(12, 10), const Offset(80, -20)],
+      ]) {
+        final rejected = await tester.startGesture(start);
+        for (final delta in moves) {
+          await rejected.moveBy(delta);
+          await tester.pump();
+          expect(preview, findsNothing);
+        }
+        await rejected.up();
+        await tester.pump();
+        expect(seeks, isEmpty);
+        expect(haptics, isEmpty);
+      }
+
+      final deliberate = await tester.startGesture(start);
+      for (var i = 0; i < 8; i++) {
+        await deliberate.moveBy(const Offset(4, 0));
+        await tester.pump();
+      }
+      expect(preview, findsNothing); // no jump on intent activation
+      expect(haptics, isEmpty);
+      await deliberate.moveBy(const Offset(40, 0));
+      await tester.pump();
+      const target = Duration(milliseconds: 71250);
+      expect(tester.widget<SeekPreview>(preview).position, target);
+      expect(seeks, isEmpty);
+      await deliberate.up();
+      await tester.pump();
+      expect(preview, findsNothing);
+      expect(seeks, [target]);
+
+      // A single large first move retains only the travel beyond the gate.
+      final oneMove = await tester.startGesture(start);
+      await oneMove.moveBy(const Offset(72, 0));
+      await tester.pump();
+      expect(tester.widget<SeekPreview>(preview).position, target);
+      await oneMove.up();
+      await tester.pump();
+      expect(seeks, [target, target]);
+
+      final canceled = await tester.startGesture(start);
+      await canceled.moveBy(const Offset(-36, 0));
+      await canceled.moveBy(const Offset(-60, 4));
+      await tester.pump();
+      expect(preview, findsOneWidget);
+      await canceled.cancel();
+      await tester.pump();
+      expect(preview, findsNothing);
+      expect(seeks, [target, target]);
+    });
+  }
+
+  testWidgets('portrait surface honors a larger device touch slop',
+      (tester) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final seeks = <Duration>[];
+    await tester.pumpWidget(MaterialApp(
+      builder: (context, child) => MediaQuery(
+        data: MediaQuery.of(context).copyWith(
+          gestureSettings: const DeviceGestureSettings(touchSlop: 48),
+        ),
+        child: child!,
+      ),
+      home: Center(
+        child: SizedBox(
+          width: 320,
+          height: 180,
+          child: FlowVideoGestures(
+            video: null,
+            duration: const Duration(minutes: 3),
+            readPosition: () => const Duration(minutes: 1),
+            canSeek: true,
+            toggleControls: () {},
+            togglePlayback: () {},
+            rewind: () {},
+            fastForward: () {},
+            seek: seeks.add,
+            child: const SizedBox.expand(),
+          ),
+        ),
+      ),
+    ));
+    final start = tester.getCenter(find.byType(FlowVideoGestures));
+    final swipe = await tester.startGesture(start);
+    await swipe.moveBy(const Offset(42, 0));
+    await tester.pump();
+    expect(find.byType(SeekPreview), findsNothing);
+    await swipe.moveBy(const Offset(6, 0));
+    await tester.pump();
+    expect(find.byType(SeekPreview), findsNothing);
+    await swipe.moveBy(const Offset(40, 0));
+    await tester.pump();
+    const target = Duration(milliseconds: 71250);
+    expect(
+        tester.widget<SeekPreview>(find.byType(SeekPreview)).position, target);
+    await swipe.up();
+    await tester.pump();
+    expect(seeks, [target]);
+  });
 
   testWidgets(
       'Flow horizontal drag previews 90s across the stage and commits on release',

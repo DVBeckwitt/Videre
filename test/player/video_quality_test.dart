@@ -23,6 +23,7 @@ import 'package:clipious/player/services/watch_local_subtitles.dart';
 import 'package:clipious/player/states/player.dart';
 import 'package:clipious/player/states/tv_player_settings.dart';
 import 'package:clipious/player/states/video_player.dart';
+import 'package:clipious/player/views/components/audio_language_picker.dart';
 import 'package:clipious/service.dart';
 import 'package:clipious/settings/models/backend_selector.dart';
 import 'package:clipious/settings/models/db/server.dart';
@@ -116,6 +117,7 @@ void main() {
   late List<int?> initialDashHeights;
   late List<int> trackHeights;
   late List<String?> nativeAudioSelections;
+  late Map<String, Object?>? nativeAutomaticAudio;
   late List<int>? nativeDashHeights;
   late List<({String key, int height})> nativeDashSelections;
   late Completer<List<int>>? pendingDashHeights;
@@ -147,6 +149,7 @@ void main() {
     initialDashHeights = [];
     trackHeights = [];
     nativeAudioSelections = [];
+    nativeAutomaticAudio = null;
     nativeDashHeights = null;
     nativeDashSelections = [];
     pendingDashHeights = null;
@@ -166,6 +169,7 @@ void main() {
       if (call.method == 'setTrackParameters') {
         trackHeights.add(call.arguments['height'] as int);
       }
+      if (call.method == 'getSelectedAudioTrack') return nativeAutomaticAudio;
       if (call.method == 'setAudioTrack') {
         nativeAudioSelections.add(call.arguments['name'] as String?);
         return true;
@@ -1533,6 +1537,56 @@ void main() {
       expect(nativeAudioSelections.last, 'French original Stable Volume');
       expect(player.savedWatchAudioTrackId, 'fr.original.stable-volume');
       expect(requests, [Uri.parse('$dash?local=true')]);
+    });
+    test(
+        'multiple main original variants stay automatic until explicitly chosen',
+        () async {
+      nativeAutomaticAudio = {'adaptationSetId': '3', 'index': 1};
+      final video = await open(
+          advertiseHls: false,
+          manifest: '<MPD type="static"><Period>'
+              '<AdaptationSet id="2" contentType="audio" lang="en">'
+              '<Label>English dubbed</Label><Role value="alternate"/>'
+              '<Role value="dub"/></AdaptationSet>'
+              '<AdaptationSet id="3" contentType="audio" lang="fr">'
+              '<Label>French original Stable Volume</Label>'
+              '<Role value="original"/><Role value="main"/></AdaptationSet>'
+              '<AdaptationSet id="4" contentType="audio" lang="fr">'
+              '<Label>French original</Label><Role value="original"/>'
+              '<Role value="main"/></AdaptationSet></Period></MPD>');
+      await _flush();
+      final target = AudioLanguageTarget.capture(player, video)!;
+      expect(video.defaultWatchAudioTrackIndex, isNull);
+      expect(video.selectedAudioTrack(), 1);
+      expect(target.preferredDefault, isTrue);
+      expect(
+          target.labelAt(target.defaultIndex), 'French original Stable Volume');
+      expect(nativeAudioSelections, isEmpty);
+      expect(player.savedWatchAudioTrackId, isNull);
+
+      expect(await video.chooseWatchAudioTrack(0), isTrue);
+      expect(video.selectedAudioTrack(), 0);
+      expect(player.savedWatchAudioTrackId, 'en.dubbed');
+      expect(target.defaultIndex, isNull);
+      expect(await video.chooseWatchAudioTrack(null, original: true), isTrue);
+      expect(video.selectedAudioTrack(), 2);
+      expect(player.watchAudioPreferenceIsOriginal, isTrue);
+
+      nativeAudioSelections.clear();
+      expect(await video.chooseWatchAudioTrack(null), isTrue);
+      expect(nativeAudioSelections, [null]);
+      expect(video.selectedAudioTrack(), 1);
+      expect(target.preferredDefault, isTrue);
+      expect(
+          target.labelAt(target.defaultIndex), 'French original Stable Volume');
+      expect(player.savedWatchAudioTrackId, isNull);
+
+      nativeAudioSelections.clear();
+      await video.playVideo(false);
+      await _flush();
+      expect(nativeAudioSelections, isEmpty);
+      expect(video.selectedAudioTrack(), 1);
+      expect(player.savedWatchAudioTrackId, isNull);
     });
     test('nested original and dubbed labels select the declared default',
         () async {

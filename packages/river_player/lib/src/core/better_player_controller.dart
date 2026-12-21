@@ -1714,14 +1714,13 @@ class BetterPlayerController {
 
   BetterPlayerAsmsAudioTrack? _defaultAudioTrack(
       List<BetterPlayerAsmsAudioTrack> tracks) {
+    if (tracks.isEmpty) return null;
     if (tracks.length == 1 || !tracks.first.isDash) return tracks.first;
-    final defaults = tracks.where((track) => track.isDefault).toList();
-    if (defaults.length == 1) return defaults.single;
-    final main = tracks.where((track) => track.isMain).toList();
-    if (main.length == 1) return main.single;
-    final original = tracks.where((track) => track.isOriginal).toList();
-    if (original.length == 1) return original.single;
-    return null;
+    final defaults = tracks.where((track) => track.isDefault);
+    if (defaults.isNotEmpty) return defaults.singleOrNull;
+    final main = tracks.where((track) => track.isMain);
+    if (main.isNotEmpty) return main.singleOrNull;
+    return tracks.where((track) => track.isOriginal).singleOrNull;
   }
 
   ///Set [audioTrack] in player. Works only for HLS or DASH streams.

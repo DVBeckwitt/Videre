@@ -236,13 +236,17 @@ List<BetterPlayerDataSource> _buildPlaybackDataSources(
     for (final entry in availableAudio.entries)
       (id: entry.key, label: entry.value.displayName)
   ];
+  final defaultTracks =
+      availableAudio.values.where((track) => track.audioIsDefault);
+  final automaticProgressiveTrack = defaultTracks.isNotEmpty
+      ? defaultTracks.singleOrNull?.id
+      : availableTracks
+          .where((track) => watchAudioIsOriginal(track.label))
+          .singleOrNull
+          ?.id;
   final preferredProgressiveTrack =
       preferredWatchAudioTrack(preferredAudioTrack, availableTracks) ??
-          availableAudio.values
-              .where((track) => track.audioIsDefault)
-              .singleOrNull
-              ?.id ??
-          originalWatchAudioId(availableTracks);
+          automaticProgressiveTrack;
   final ordinaryStreams = <({String resolution, String url, bool isVideo})>[];
   final matchingStreams = <({String resolution, String url, bool isVideo})>[];
   final streamUrls = <String>{};
@@ -2217,12 +2221,13 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
       if (_audioSourceTrialActive) {
         return _matchingAudioTrack(_audioSourceTrialTarget, tracks);
       }
-      final selected = _preferredManifestAudioTrack(
-              _qualityMetadata ?? watchVideo,
-              tracks,
-              watchPreference?.trackId,
-              previousManifest) ??
-          _metadataDefaultAudioTrack(tracks, _qualityMetadata ?? watchVideo);
+      final explicitChoice = player.savedWatchAudioTrackId != null ||
+          player.hasLocalWatchAudioChoice;
+      final selected = (explicitChoice
+              ? _preferredManifestAudioTrack(_qualityMetadata ?? watchVideo,
+                  tracks, watchPreference?.trackId, previousManifest)
+              : null) ??
+          _knownDefaultAudioTrack(tracks, _qualityMetadata ?? watchVideo);
       // Discovery may finish after the native decoder returns ready. Record
       // the actual selected track once the controller has applied the choice.
       scheduleMicrotask(() {
@@ -3426,12 +3431,16 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
     ];
   }
 
+  BetterPlayerAsmsAudioTrack? _knownDefaultAudioTrack(
+      List<BetterPlayerAsmsAudioTrack> tracks, Video? video) {
+    final declared = tracks.where((track) => track.isDefault);
+    if (declared.isNotEmpty) return declared.singleOrNull;
+    return _metadataDefaultAudioTrack(tracks, video) ??
+        defaultWatchManifestTrack(tracks);
+  }
+
   BetterPlayerAsmsAudioTrack? get _defaultAudioTrack =>
-      _audioTracks.where((track) => track.isDefault).singleOrNull ??
-      _audioTracks.where((track) => track.isMain).singleOrNull ??
-      _metadataDefaultAudioTrack(
-          _audioTracks, _qualityMetadata ?? state.video) ??
-      _originalAudioTrack;
+      _knownDefaultAudioTrack(_audioTracks, _qualityMetadata ?? state.video);
 
   BetterPlayerAsmsAudioTrack? get _originalAudioTrack =>
       _audioTracks

@@ -466,6 +466,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
   List<WatchAudioTrack> _watchAudioTracks = const [];
   String? _selectedWatchAudioTrackId;
   String? _manifestDefaultWatchAudioId;
+  bool _manifestAudioOptionsKnown = false;
   ({
     Video video,
     BackendPlayback route,
@@ -2425,6 +2426,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
     _watchAudioTracks = const [];
     _selectedWatchAudioTrackId = null;
     _manifestDefaultWatchAudioId = null;
+    _manifestAudioOptionsKnown = false;
     _watchAudioRoute = null;
     _discoveredWatchAudio = null;
     _watchAudioDiscoveryRequest = null;
@@ -2493,22 +2495,36 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
   String? get defaultWatchAudioTrackId {
     final video = state.video;
     if (video == null) return null;
+    // With an ambiguous manifest, display the confirmed automatic result only
+    // while Video default is the current preference. An explicit choice is not
+    // evidence of which track the decoder would choose after a reset.
+    final automatic = player.savedWatchAudioTrackId == null &&
+            !player.hasLocalWatchAudioChoice
+        ? selectedWatchAudioTrackId
+        : null;
+    if (_manifestAudioOptionsKnown) {
+      return _manifestDefaultWatchAudioId ?? automatic;
+    }
     final defaults = {
       for (final format in video.adaptiveFormats ?? const [])
         if (format.audioTrack?.audioIsDefault == true) format.audioTrack!.id,
       for (final format in video.formatStreams ?? const [])
         if (format.audioTrack?.audioIsDefault == true) format.audioTrack!.id,
     };
-    final discoveredDefault = _hasCurrentDiscoveredWatchAudio
-        ? defaultWatchManifestAudio(_discoveredWatchAudio!.options)?.choice
-        : null;
-    return _manifestDefaultWatchAudioId ??
-        defaults.singleOrNull ??
-        (discoveredDefault == null
-            ? null
-            : _equivalentMountedWatchTrack(discoveredDefault)?.id ??
-                discoveredDefault.id) ??
-        originalWatchAudioTrackId;
+    if (defaults.isNotEmpty) return defaults.singleOrNull ?? automatic;
+    if (_hasCurrentDiscoveredWatchAudio) {
+      final discoveredDefault =
+          defaultWatchManifestAudio(_discoveredWatchAudio!.options)?.choice;
+      return discoveredDefault == null
+          ? automatic
+          : _equivalentMountedWatchTrack(discoveredDefault)?.id ??
+              discoveredDefault.id;
+    }
+    return watchAudioTracks
+            .where((track) => watchAudioIsOriginal(track.label))
+            .singleOrNull
+            ?.id ??
+        automatic;
   }
 
   bool get audioPreferenceUnavailable =>
@@ -3438,6 +3454,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
           var actualWatchTracks = watchTracks;
           WatchManifestSource? admittedWatchManifest;
           String? manifestDefaultId;
+          var manifestAudioOptionsKnown = false;
           AudioSource? mountedSource;
           PlayerException? otherRenditionFailure = remaining != null &&
                   firstError is PlayerException &&
@@ -3642,6 +3659,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
                   }
                   actualWatchTracks =
                       options.map((option) => option.choice).toList();
+                  manifestAudioOptionsKnown = true;
                   manifestDefaultId =
                       defaultWatchManifestAudio(options)?.choice.id;
                   watchTrackId = actual?.choice.id;
@@ -4059,6 +4077,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
           _watchAudioTracks = List.unmodifiable(actualWatchTracks);
           _selectedWatchAudioTrackId = watchTrackId;
           _manifestDefaultWatchAudioId = manifestDefaultId;
+          _manifestAudioOptionsKnown = manifestAudioOptionsKnown;
           _watchAudioRoute = watch == null ? null : playbackRoute;
           if (menuRoute != null && video != null) {
             if (_qualityPreference != effective) _qualityPreference = null;

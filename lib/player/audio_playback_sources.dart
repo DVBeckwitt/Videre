@@ -1068,8 +1068,12 @@ Future<AudioPlaybackSources?> resolveAudioPlaybackSources({
 
   final selected = preferredWatchAudioTrack(preference.trackId, tracks,
           preferredLabel: preferredLabel) ??
-      defaults.singleOrNull ??
-      originalWatchAudioId(tracks);
+      (defaults.isNotEmpty
+          ? defaults.singleOrNull
+          : tracks
+              .where((track) => watchAudioIsOriginal(track.label))
+              .singleOrNull
+              ?.id);
   if (selected != null) {
     return (urls: forTrack(selected), trackIds: ids, tracks: tracks);
   }

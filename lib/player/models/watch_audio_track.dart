@@ -97,16 +97,28 @@ Future<List<WatchManifestAudio>> watchManifestAudioOptions(String body) async {
   ];
 }
 
+/// A default is only known when the manifest identifies a unique track at
+/// its highest applicable priority. Multiple main/original renditions can
+/// leave their final selection to the decoder, including Stable Volume.
+BetterPlayerAsmsAudioTrack? defaultWatchManifestTrack(
+    List<BetterPlayerAsmsAudioTrack> tracks) {
+  final defaults = tracks.where((track) => track.isDefault);
+  if (defaults.isNotEmpty) return defaults.singleOrNull;
+  final mains = tracks.where((track) => track.isMain);
+  if (mains.isNotEmpty) return mains.singleOrNull;
+  final originals = tracks.where((track) => track.isOriginal);
+  if (originals.isNotEmpty) return originals.singleOrNull;
+  return tracks.singleOrNull;
+}
+
 WatchManifestAudio? defaultWatchManifestAudio(
-        List<WatchManifestAudio> options) =>
-    options.where((option) => option.track.isDefault).singleOrNull ??
-    options.where((option) => option.track.isMain).singleOrNull ??
-    options
-        .where(
-            (option) => option.track.isOriginal && option.track.variant == null)
-        .singleOrNull ??
-    options.where((option) => option.track.isOriginal).singleOrNull ??
-    options.singleOrNull;
+    List<WatchManifestAudio> options) {
+  final selected =
+      defaultWatchManifestTrack(options.map((option) => option.track).toList());
+  return options
+      .where((option) => identical(option.track, selected))
+      .singleOrNull;
+}
 
 const watchAudioTrackSetting = 'watch-preferred-audio-track';
 const watchAudioTrackLabelSetting = 'watch-preferred-audio-track-label';

@@ -171,12 +171,13 @@ class _FlowVideoGesturesState extends State<FlowVideoGestures> {
     _travel = 0;
   }
 
-  void _updateDrag(DragUpdateDetails details) {
+  void _updateDrag(double delta) {
+    if (delta == 0) return;
     final width = context.size!.width;
     final duration = widget.duration.inMilliseconds;
     if (width <= 0 || duration <= 0) return;
     final span = math.min(_dragSpanMs, duration);
-    _travel += details.delta.dx;
+    _travel += delta;
     final rawMs = _baseMs + (_travel / width * span).toInt();
     final targetMs = rawMs.clamp(0, duration);
     if (targetMs != rawMs) {
@@ -273,12 +274,15 @@ class _FlowVideoGesturesState extends State<FlowVideoGestures> {
             (recognizer) {
               recognizer.gestureSettings = gestureSettings;
               recognizer.yieldToMultitouch = widget.skipChapter != null;
+              recognizer.portrait =
+                  MediaQuery.orientationOf(context) == Orientation.portrait;
               recognizer.acceptPosition = (point) =>
                   _outsideBackInset(point) &&
                   point.dy >= _dragEdgeGuard &&
                   point.dy <= context.size!.height - _dragEdgeGuard;
               recognizer.onStart = _startDrag;
-              recognizer.onUpdate = _updateDrag;
+              recognizer.onUpdate = (details) =>
+                  _updateDrag(recognizer.seekDelta(details.delta.dx));
               recognizer.onEnd =
                   (_) => _endDrag(commit: !recognizer.endingWithCancel);
               recognizer.onCancel = () => _endDrag(commit: false);
@@ -478,13 +482,27 @@ class _ChapterTapRecognizer extends OneSequenceGestureRecognizer {
   void didStopTrackingLastPointer(int pointer) {}
 }
 
+enum _HorizontalIntent { pending, accepted, rejected }
+
 class _FlowSeekDragRecognizer extends HorizontalDragGestureRecognizer {
   _FlowSeekDragRecognizer({super.supportedDevices});
+
+  static const _portraitIntentDistance = 32.0;
+  static const _horizontalDominance = 2.0;
 
   bool Function(Offset)? acceptPosition;
   bool endingWithCancel = false;
   bool yieldToMultitouch = false;
+  bool portrait = false;
   bool _trackingTouch = false;
+  bool _requireIntent = false;
+  int? _primaryPointer;
+  Offset _down = Offset.zero;
+  Offset _localDown = Offset.zero;
+  double _directionSlop = 0;
+  double _intentDistance = 0;
+  double _discardFirstTravel = 0;
+  _HorizontalIntent _intent = _HorizontalIntent.pending;
 
   @override
   bool isPointerAllowed(PointerEvent event) =>
@@ -493,13 +511,69 @@ class _FlowSeekDragRecognizer extends HorizontalDragGestureRecognizer {
 
   @override
   void addAllowedPointer(PointerDownEvent event) {
-    if (yieldToMultitouch && _trackingTouch) {
-      // A pending one-finger seek must leave a horizontal pinch to zoom.
-      resolve(GestureDisposition.rejected);
-      return;
+    if (_trackingTouch) {
+      if (_requireIntent) {
+        // Keep a pending one-finger gesture from claiming a pinch. If seek
+        // already won, a later touch does not contribute horizontal travel.
+        if (_intent != _HorizontalIntent.accepted) {
+          _intent = _HorizontalIntent.rejected;
+          resolve(GestureDisposition.rejected);
+        }
+        return;
+      }
+      if (yieldToMultitouch) {
+        // A pending one-finger seek must leave a horizontal pinch to zoom.
+        resolve(GestureDisposition.rejected);
+        return;
+      }
+    } else {
+      _requireIntent = portrait;
+      _primaryPointer = event.pointer;
+      _down = event.position;
+      _localDown = event.localPosition;
+      _directionSlop = computeHitSlop(event.kind, gestureSettings);
+      _intentDistance = math.max(_portraitIntentDistance, _directionSlop);
+      _intent = _HorizontalIntent.pending;
+      _discardFirstTravel = 0;
+      // The arena can grant an automatic win when its other recognizers
+      // withdraw. Do not start a portrait seek until intent is established.
+      onlyAcceptDragOnThreshold = _requireIntent;
+      dragStartBehavior =
+          _requireIntent ? DragStartBehavior.down : DragStartBehavior.start;
     }
     _trackingTouch = true;
     super.addAllowedPointer(event);
+  }
+
+  @override
+  bool hasSufficientGlobalDistanceToAccept(
+          PointerDeviceKind kind, double? touchSlop) =>
+      _requireIntent
+          ? _intent == _HorizontalIntent.accepted
+          : super.hasSufficientGlobalDistanceToAccept(kind, touchSlop);
+
+  void _checkIntent(PointerMoveEvent event) {
+    final movement = event.position - _down;
+    final horizontal = movement.dx.abs();
+    final dominant = horizontal >= movement.dy.abs() * _horizontalDominance;
+    if (movement.distance >= _directionSlop && !dominant) {
+      // Once the motion establishes a vertical or ambiguous direction, a
+      // later horizontal turn cannot start seeking during the same touch.
+      _intent = _HorizontalIntent.rejected;
+    } else if (dominant && horizontal >= _intentDistance) {
+      _intent = _HorizontalIntent.accepted;
+      final localHorizontal = (event.localPosition.dx - _localDown.dx).abs();
+      _discardFirstTravel = _intentDistance * localHorizontal / horizontal;
+    }
+  }
+
+  double seekDelta(double delta) {
+    final discarded = _discardFirstTravel;
+    _discardFirstTravel = 0;
+    if (discarded == 0) return delta;
+    // DragStartBehavior.down includes accumulated movement in the first
+    // update, even for one large initial move. Count only surplus travel.
+    return math.max(0.0, delta.abs() - discarded) * delta.sign;
   }
 
   @override
@@ -510,6 +584,12 @@ class _FlowSeekDragRecognizer extends HorizontalDragGestureRecognizer {
 
   @override
   void handleEvent(PointerEvent event) {
+    if (_requireIntent &&
+        _intent == _HorizontalIntent.pending &&
+        event.pointer == _primaryPointer &&
+        event is PointerMoveEvent) {
+      _checkIntent(event);
+    }
     // Once the drag has won, Flutter reports both up and cancel as onEnd.
     endingWithCancel = event is PointerCancelEvent;
     super.handleEvent(event);

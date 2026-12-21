@@ -78,9 +78,12 @@ class AudioLanguageTarget {
     return index >= 0 ? index : null;
   }
 
-  int? get defaultIndex => video != null
-      ? video!.defaultWatchAudioTrackIndex
-      : _listenIndex(audio!.defaultWatchAudioTrackId);
+  int? get defaultIndex {
+    final known = video != null
+        ? video!.defaultWatchAudioTrackIndex
+        : _listenIndex(audio!.defaultWatchAudioTrackId);
+    return preferredDefault ? playing ?? known : known;
+  }
 
   int? get originalIndex => video != null
       ? video!.originalWatchAudioTrackIndex
