@@ -173,6 +173,7 @@ class _AdjacentService extends Service {
   final blocked = <String, Completer<void>>{};
   final sources = <String, Object>{};
   final failures = <String, Object>{};
+  void Function()? onRequest;
 
   @override
   Future<Video> getMusicVideo(String videoId,
@@ -180,6 +181,7 @@ class _AdjacentService extends Service {
       void Function(BackendPlayback request)? onBackendRequest,
       VideoLoadObserver? loadObserver}) async {
     requests.add(videoId);
+    onRequest?.call();
     final connection = BackendPlayback(
         serverOverride ?? await db.getCurrentlySelectedServer(),
         backendRetries: PlaybackInstanceFallback.backendRetries(db));
@@ -3614,6 +3616,48 @@ void main() {
       }
       service = original;
     });
+
+    for (final inheritedZone in [false, true]) {
+      test(
+          'explicit Music Retry gets a fresh budget (inherited: $inheritedZone)',
+          () async {
+        service = catalog = _ScopedAdjacentService();
+        var elapsed = Duration.zero;
+        final expired = MusicStartupBudget(elapsed: () => elapsed);
+        final song = Video(
+            videoId: 'a',
+            musicMetadata:
+                const MusicMetadata(title: 'Song', artist: 'Artist'));
+        await expired.run(() => player.playVideo([song], audio: true));
+        player.showBigPlayer();
+        expect(player.canReloadCurrentVideo, isTrue);
+        expect(player.musicStartupBudgetFor(player.state.currentlyPlaying),
+            same(expired));
+        elapsed = expired.deadline;
+        expect(
+            expired.reserveRequest, throwsA(isA<MusicStartupBudgetExceeded>()));
+        player.setEvent(const MediaEvent(state: MediaState.error));
+        final requests = <MusicStartupBudget>[];
+        catalog.requests.clear();
+        catalog.onRequest = () {
+          final budget = MusicStartupBudget.current!;
+          requests.add(budget);
+          budget.reserveRequest();
+        };
+
+        if (inheritedZone) {
+          await expired.run(player.retryCurrentVideo);
+        } else {
+          await player.retryCurrentVideo();
+        }
+        final retried =
+            player.musicStartupBudgetFor(player.state.currentlyPlaying)!;
+        expect(catalog.requests, ['a']);
+        expect(requests, [retried]);
+        expect(retried, isNot(same(expired)));
+        expect(retried.reserveRequest, returnsNormally);
+      });
+    }
 
     Future<void> configurePreparation(MusicPreparationStatus status) async {
       final platform = debugDefaultTargetPlatformOverride;

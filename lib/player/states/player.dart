@@ -13101,12 +13101,18 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
     if (!_canRefetchCurrentOccurrence) return Future.value();
     final video = state.currentlyPlaying;
     final offline = state.offlineCurrentlyPlaying;
+    // Retry/reload is a new user request even when the same queue occurrence
+    // retains its failed startup budget or the caller runs in its Zone.
+    Future<void> start(Future<void> Function() open) =>
+        _trackCurrentVideoRetry(state.isAudio && _isMusicEntry(video ?? offline)
+            ? MusicStartupBudget().run(open)
+            : open());
     if (video != null &&
         _playlistKeepsPlaybackOnOrigin(playbackQueueId(video)) &&
         CachedMusicPlayback.of(video) == null &&
         video.explicitMusicDownload == null) {
       final scoped = _withoutPlaybackSource(_playlistLoader!.watchEntry(video));
-      return _trackCurrentVideoRetry(_switchToVideo(scoped,
+      return start(() => _switchToVideo(scoped,
           startAt: state.position, playing: playing, retainOnFailure: true));
     }
     final previousConnection =
@@ -13190,15 +13196,14 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
           reliabilityOwner: owner,
           activityRoute: previousRoute.activityRoute?.restart());
     }
-    final operation = _switchToVideo(retry,
+    return start(() => _switchToVideo(retry,
         startAt: state.position,
         exactStartAt: lastChoice != null,
         playing: playing,
         backendRequest: manualRoute,
         watchOrigin: watchOrigin,
         watchRequest: watchRequest,
-        retainOnFailure: true);
-    return _trackCurrentVideoRetry(operation);
+        retainOnFailure: true));
   }
 
   Future<void> _trackCurrentVideoRetry(Future<void> operation) {
