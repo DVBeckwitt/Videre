@@ -3868,15 +3868,35 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
 
   bool _switchingWatchAudioTrack = false;
 
+  bool get canResetUnlistedWatchAudioPreference {
+    final video = state.video;
+    final owner = _playbackOwner;
+    return video != null &&
+        video.musicMetadata == null &&
+        video.liveNow != true &&
+        video.isUpcoming != true &&
+        _audioTracks.isEmpty &&
+        !_playbackOffline &&
+        _playbackInitialized &&
+        !_terminalErrorSent &&
+        !_sourceFailurePending &&
+        !_backendRecoveryPending &&
+        _controllerSetupAttempt == null &&
+        videoController?.betterPlayerDataSource != null &&
+        _isCurrentAttempt(_playbackGeneration, _playbackSourceIndex) &&
+        owner != null &&
+        identical(owner.database, db) &&
+        owner.queueId == player.state.currentQueueId &&
+        owner.route.isAdmitted(db) &&
+        player.watchAudioPreferenceFor(video) != null;
+  }
+
   Future<bool> chooseWatchAudioTrack(int? index,
       {bool original = false}) async {
     final controller = videoController;
     final tracks = _audioTracks;
     final video = state.video;
-    if (controller == null ||
-        video == null ||
-        tracks.isEmpty ||
-        _switchingWatchAudioTrack) {
+    if (controller == null || video == null || _switchingWatchAudioTrack) {
       return false;
     }
     final selected = original
@@ -3902,6 +3922,24 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
     if (!active()) return false;
     _switchingWatchAudioTrack = true;
     try {
+      if (tracks.isEmpty) {
+        if (!canResetUnlistedWatchAudioPreference) return false;
+        // Clearing the saved preference is possible even when the mounted
+        // recording does not expose a switchable audio group.
+        final server = _playbackServer!;
+        final progressiveUrl =
+            player.watchAudioPreferenceFor(video)?.progressiveUrl;
+        await player.saveWatchAudioChoice(video, null);
+        if (!active()) return false;
+        if (progressiveUrl != null) {
+          player.rememberWatchProgressiveAudio(
+              video,
+              progressiveUrl,
+              watchAudioTrackIdForProgressiveUrl(
+                  _qualityMetadata ?? video, server, progressiveUrl));
+        }
+        return true;
+      }
       if (_controllerSetupAttempt != null) {
         controller.videoPlayerController?.cancelPendingStartupPlay();
       }

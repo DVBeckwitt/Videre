@@ -80,6 +80,11 @@ Home shortcuts appear and in what order. Each profile keeps its own layout.
 On TV, open the same editor from **Settings** and use a button’s menu to move
 it earlier or later with the remote.
 
+To move whole sections, open **Music → Home** and select the sliders icon
+beside Settings (**Edit Home**). Under **Home sections**, drag the handle
+beside **Podcasts**, **Top charts** or another section. You can also open a
+section’s menu to move it up or down. Each profile remembers its own order.
+
 Paste a song, artist channel, or public Music playlist link from a saved
 Invidious instance into Music Search to open it in Music. A timestamped watch
 link starts at that position. Video Search opens the same links in Videos.
@@ -217,14 +222,17 @@ On other sources, a genre filter shows matching songs at their original ranks
 in the overall chart. Videre can use Apple Music's genre tags for matching
 songs in supported markets when the chart source supplies none.
 
-When you select a song from Spotify, Apple Music, or Amazon Music, Videre looks
-for the closest playable recording through your Music instance. It considers
-the title, credited artist, edition, album and duration when available. The
-requested recording has priority. If several releases fit, Videre checks the
-closest candidates for usable audio. When none can play, **Search Music
-catalog** opens the results for that title and artist. The chart entry keeps
-its rank. In the full chart, use **View chart source** when available to
-view or copy the source address.
+As you browse a Spotify, Apple Music or Amazon Music chart, Videre starts
+looking for matching recordings through your Music instance. It compares the
+title, artist, edition, album and duration when available, then checks the
+closest matches for playable audio. Tap a song to play the prepared match or
+finish checking it. Open **Versions** to choose a different recording.
+
+If Videre can’t find a playable match, **Search Music catalog** opens results
+for that title and artist. If a temporary connection problem interrupts a
+check, use **Retry** when available. The song keeps its original chart rank.
+In the full chart, **View chart source** lets you view or copy the source
+address when available.
 
 Under **Explore by saved artist**, choosing an artist switches to songs already
 found for that artist. The artist search skips songs already saved to your

@@ -47,6 +47,8 @@ class MusicRankedChartRows extends StatefulWidget {
   State<MusicRankedChartRows> createState() => _MusicRankedChartRowsState();
 }
 
+enum _ChartRecoveryAction { retry, versions, search }
+
 class _MusicRankedChartRowsState extends State<MusicRankedChartRows> {
   MusicChartEntry? _opening;
   int _revision = 0;
@@ -177,8 +179,9 @@ class _MusicRankedChartRowsState extends State<MusicRankedChartRows> {
   Future<void> _recover(MusicChartEntry entry, MusicCardOrigin origin,
       {required bool unavailable, required bool Function() isCurrent}) async {
     final locals = AppLocalizations.of(context)!;
+    final preparation = _preparation;
     setState(() => _opening = null);
-    final action = await showDialog<bool>(
+    final action = await showDialog<_ChartRecoveryAction>(
       context: context,
       builder: (context) => Shortcuts(
         shortcuts: const {
@@ -194,21 +197,34 @@ class _MusicRankedChartRowsState extends State<MusicRankedChartRows> {
               onPressed: () => Navigator.of(context).pop(),
               child: Text(MaterialLocalizations.of(context).closeButtonLabel),
             ),
-            FilledButton(
-              onPressed: () => Navigator.of(context).pop(true),
-              child: Text(
-                  unavailable ? locals.retry : locals.musicChartSearchCatalog),
-            ),
+            if (!unavailable && preparation.canCheckVersions(entry))
+              TextButton(
+                onPressed: () =>
+                    Navigator.of(context).pop(_ChartRecoveryAction.versions),
+                child: Text(locals.musicChartVersions),
+              ),
+            if (!unavailable || preparation.canRetryRoute)
+              FilledButton(
+                onPressed: () => Navigator.of(context).pop(unavailable
+                    ? _ChartRecoveryAction.retry
+                    : _ChartRecoveryAction.search),
+                child: Text(unavailable
+                    ? locals.retry
+                    : locals.musicChartSearchCatalog),
+              ),
           ],
         ),
       ),
     );
-    if (!mounted || !isCurrent() || action != true) return;
-    if (unavailable) {
-      await _play(entry, origin, retry: true);
-    } else {
-      await context.router
-          .push<void>(MusicRoute(initialQuery: musicChartCatalogQuery(entry)));
+    if (!mounted || !isCurrent() || action == null) return;
+    switch (action) {
+      case _ChartRecoveryAction.retry:
+        await _play(entry, origin, retry: true);
+      case _ChartRecoveryAction.versions:
+        await _play(entry, origin, versions: true);
+      case _ChartRecoveryAction.search:
+        await context.router.push<void>(
+            MusicRoute(initialQuery: musicChartCatalogQuery(entry)));
     }
   }
 
@@ -283,7 +299,8 @@ class _MusicRankedChartRowsState extends State<MusicRankedChartRows> {
             if (!direct &&
                 result != null &&
                 (result.equivalents.isNotEmpty ||
-                    result.alternatives.isNotEmpty))
+                    result.alternatives.isNotEmpty ||
+                    preparation.canCheckVersions(entry)))
               IconButton(
                 tooltip: locals.musicChartVersions,
                 icon: const Icon(Icons.more_vert),

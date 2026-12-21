@@ -644,6 +644,8 @@ void main() {
     await loadMore('Check for videos in Favorites');
     expect(find.text('First shared upload'), findsOneWidget);
     await loadMore();
+    expect(find.text('No new videos found.'), findsOneWidget);
+    expect(find.text('Load older videos'), findsOneWidget);
     await loadMore();
     expect(find.text('First shared upload'), findsOneWidget);
     expect(find.text('Later shared upload'), findsOneWidget);
@@ -791,6 +793,42 @@ void main() {
     await tester.pumpAndSettle();
     expect(caughtUp, findsOneWidget);
     expect(fake.memberRequests.where((id) => id == _otherId), [_otherId]);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets(
+      'named group keeps local uploads and retries a denied account feed',
+      (tester) async {
+    fake.accountFailure = InvidiousServiceError('Denied', statusCode: 403);
+    fake.deviceUploads = const [
+      Video(videoId: 'device', title: 'Device upload', authorId: _sharedId),
+    ];
+    fake.fixtureUploads = const [
+      Video(
+          videoId: 'account',
+          title: 'Recovered account upload',
+          authorId: _sharedId),
+    ];
+    await tester.runAsync(() => database.saveSubscriptionGroup(
+        SubscriptionGroup(
+            id: 'local', name: 'Local', channelIds: {_sharedId})));
+    await pumpSubscriptions(tester);
+    await tester.tap(find.widgetWithText(ChoiceChip, 'Local'));
+    await tester.pumpAndSettle();
+    expect(find.text('Device upload'), findsOneWidget);
+    expect(find.text('Couldn’t load the subscription account feed.'),
+        findsOneWidget);
+    final memberRequests = List<String>.of(fake.memberRequests);
+    fake.accountFailure = null;
+    final retry = find.text('Retry');
+    await tester.ensureVisible(retry);
+    await tester.tap(retry);
+    await tester.pumpAndSettle();
+    expect(find.text('Device upload'), findsOneWidget);
+    expect(find.text('Recovered account upload'), findsOneWidget);
+    expect(find.text('Retry'), findsNothing);
+    expect(fake.pages, [1, 1, 1]);
+    expect(fake.memberRequests, memberRequests);
     await tester.pumpWidget(const SizedBox());
   });
 }

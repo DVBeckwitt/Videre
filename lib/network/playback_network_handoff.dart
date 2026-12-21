@@ -25,7 +25,7 @@ class PlaybackNetworkHandoff {
   final Duration evidenceWait;
   final Duration settleDuration;
   final Duration retryCooldown;
-  final Stopwatch _clock = Stopwatch()..start();
+  final Stopwatch _clock;
 
   final Stream<NetworkRouteSnapshot>? _changes;
   final Future<NetworkRouteSnapshot?> Function() _readRoute;
@@ -51,8 +51,10 @@ class PlaybackNetworkHandoff {
     this.settleWindow = const Duration(seconds: 5),
     this.settleDuration = const Duration(milliseconds: 350),
     this.retryCooldown = const Duration(seconds: 3),
+    Stopwatch? clock,
   })  : _changes = changes,
-        _readRoute = readRoute ?? readNetworkRoute {
+        _readRoute = readRoute ?? readNetworkRoute,
+        _clock = (clock ?? Stopwatch())..start() {
     unawaited(_initialize());
   }
 
@@ -109,10 +111,6 @@ class PlaybackNetworkHandoff {
     if (previous != null && snapshot.differsFrom(previous)) {
       ++_transition;
       _transitionAt = _clock.elapsed;
-      final lastRetry = _lastRetry;
-      if (lastRetry != null && _clock.elapsed - lastRetry < retryCooldown) {
-        _consumedTransition = _transition;
-      }
     }
     _wake();
   }
@@ -253,8 +251,16 @@ class PlaybackNetworkHandoff {
           transitionAt != null &&
           transitionAt >= _beganAt &&
           _transition > _consumedTransition) {
-        final settledAt = transitionAt + settleDuration;
-        if (_clock.elapsed >= settledAt) {
+        var retryAt = transitionAt + settleDuration;
+        final lastRetry = _lastRetry;
+        if (lastRetry != null) {
+          // Keep new route evidence during the cooldown. A rapid switch can
+          // interrupt the previous retry, so wait for both bounds before
+          // consuming the coalesced transitions.
+          final cooldownEndsAt = lastRetry + retryCooldown;
+          if (cooldownEndsAt > retryAt) retryAt = cooldownEndsAt;
+        }
+        if (_clock.elapsed >= retryAt) {
           // Consume the entire burst of route changes, not individual
           // callbacks during the same handoff. A later genuine transition
           // in this long-running media occurrence has its own budget.
@@ -262,8 +268,7 @@ class PlaybackNetworkHandoff {
           _lastRetry = _clock.elapsed;
           return PlaybackNetworkRecovery.retry;
         }
-        await _waitUntil(
-            settledAt < settleDeadline ? settledAt : settleDeadline);
+        await _waitUntil(retryAt < settleDeadline ? retryAt : settleDeadline);
       } else {
         await _waitUntil(settleDeadline);
       }

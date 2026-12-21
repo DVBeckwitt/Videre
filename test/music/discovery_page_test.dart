@@ -2187,6 +2187,56 @@ void main() {
     expect(find.text('Search Music catalog'), findsNothing);
   });
 
+  testWidgets('Chart offers another deliberate check after two failed probes',
+      (tester) async {
+    const entry = MusicChartEntry(
+        title: 'Third recording', artist: 'Exact artist', rank: 1);
+    const ids = ['thirdcopy01', 'thirdcopy02', 'thirdcopy03'];
+    catalog.chartRecordingMatches[musicChartCatalogQuery(entry)] = [
+      for (final id in ids)
+        MusicTrack(
+            videoId: id,
+            title: entry.title,
+            artists: [entry.artist],
+            isArtTrack: true,
+            isListed: true),
+    ];
+    final probes = <String>[];
+    usePlayableMusicFixtures(db, verify: (video) async {
+      probes.add(video.videoId);
+      return video.videoId == ids.last;
+    });
+    final preparation =
+        MusicChartPreparation.forProfile(db, db.profileId, catalog);
+    await show(tester,
+        screen: MusicRankedChartRows(
+          entries: const [entry],
+          database: db,
+          profileId: db.profileId,
+          chartId: 'spotify:US',
+          title: 'Spotify',
+          scrollable: true,
+          isCurrent: () => true,
+        ));
+    await waitForMusicState(tester, () => preparation.resultFor(entry) != null);
+    expect(probes, ids.take(2));
+    final row = find.byKey(const ValueKey('music-ranked-chart-1'));
+    expect(find.descendant(of: row, matching: find.byTooltip('Versions')),
+        findsOneWidget);
+    await tester.tap(row);
+    final checkMore = find.widgetWithText(TextButton, 'Versions');
+    await waitForMusicState(tester, () => checkMore.evaluate().isNotEmpty);
+    expect(probes, ids.take(2));
+    await tester.tap(checkMore);
+    final choice = find.descendant(
+        of: find.byType(AlertDialog), matching: find.byType(ListTile));
+    await waitForMusicState(tester, () => choice.evaluate().isNotEmpty);
+    expect(probes, ids);
+    await tester.tap(choice);
+    await waitForMusicState(tester, () => router.pushed != null);
+    expectSongQueue([ids.last], 0);
+  });
+
   testWidgets('Chart prefers proven native playback ahead of earlier copies',
       (tester) async {
     const title = 'Preferred recording';

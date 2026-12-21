@@ -157,10 +157,25 @@ final class MusicRecommendationPlayability {
   Server? _primary;
   bool _waitingToNotify = false;
   int _routeFailureRevision = 0;
+  bool _routeFailureTransient = false;
+  Duration? _routeFailureRetryAfter;
 
   /// Active fallback requests stop if a preflight observes a route-wide
   /// failure. An inconclusive sample from one recording leaves this unchanged.
   int get routeFailureRevision => _routeFailureRevision;
+  bool get routeFailureTransient => _routeFailureTransient;
+  Duration? get routeFailureRetryAfter => _routeFailureRetryAfter;
+
+  void _recordRouteFailure(Server server,
+      {required bool transient, Duration? retryAfter}) {
+    final cooldown = globals.service.musicSpeculationCooldown(server);
+    _routeFailureRetryAfter =
+        retryAfter != null && retryAfter > (cooldown ?? Duration.zero)
+            ? retryAfter
+            : cooldown;
+    _routeFailureTransient = transient && _routeFailureRetryAfter == null;
+    _routeFailureRevision++;
+  }
 
   late final Listenable changes = Listenable.merge([
     _revision,
@@ -930,7 +945,7 @@ final class MusicRecommendationPlayability {
     final api = globals.service;
     if (!isCurrent()) return null;
     if (api.musicSpeculationCooldown(server) != null) {
-      _routeFailureRevision++;
+      _recordRouteFailure(server, transient: false);
       return null;
     }
     final Video detail;
@@ -946,7 +961,12 @@ final class MusicRecommendationPlayability {
           isMusicGatewayAccessFailure(error) ||
           (error is! TimeoutException &&
               isMusicBrowseConnectionFailure(error))) {
-        _routeFailureRevision++;
+        _recordRouteFailure(server,
+            transient: !musicDiscoveryMustStop(error) &&
+                (error is! InvidiousServiceError || error.retryAfter == null) &&
+                isMusicBrowseConnectionFailure(error),
+            retryAfter:
+                error is InvidiousServiceError ? error.retryAfter : null);
         return null;
       }
       if (isUnavailableMusicVideo(error) ||
@@ -1018,8 +1038,8 @@ final class MusicRecommendationPlayability {
             api.rememberMusicMediaCooldown(server, delay);
           }
         },
-        onRouteFailure: () {
-          if (isCurrent()) _routeFailureRevision++;
+        onRouteFailureReason: (transient) {
+          if (isCurrent()) _recordRouteFailure(server, transient: transient);
         },
       );
 }

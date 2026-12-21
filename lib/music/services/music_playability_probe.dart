@@ -134,6 +134,7 @@ Future<bool?> probeMusicRenditions(
   Future<Uint8List?>? Function(String url)? sharedOpening,
   http.Client Function()? openClient,
   void Function()? onRouteFailure,
+  void Function(bool transient)? onRouteFailureReason,
   void Function(int status, String? header)? onInstanceRetryAfter,
   void Function(String url)? onDecodedRendition,
 }) async {
@@ -161,8 +162,9 @@ Future<bool?> probeMusicRenditions(
   ];
   var conclusivelyBad = available.isNotEmpty;
   var routeFailed = false;
-  void stopRoute() {
+  void stopRoute(bool transient) {
     routeFailed = true;
+    onRouteFailureReason?.call(transient);
     onRouteFailure?.call();
   }
 
@@ -302,7 +304,7 @@ Future<bool?> _probe(
   required bool Function() isCurrent,
   required MusicProbeRoute? clients,
   required http.Client Function() openClient,
-  required void Function() onRouteFailure,
+  required void Function(bool transient) onRouteFailure,
   required void Function(int status, String? header)? onInstanceRetryAfter,
   required bool requireDecodedAudio,
   required Future<Uint8List?>? sharedOpening,
@@ -318,7 +320,7 @@ Future<bool?> _probe(
       // A missing rendition may still have a working alternate. A route
       // refusal or transport failure must not trigger another request.
       if (error.code == 'MUSIC_PREFETCH_UPLOAD_UNAVAILABLE') return false;
-      onRouteFailure();
+      onRouteFailure(false);
       return null;
     }
     if (cancellation.isCancelled || !isCurrent()) return null;
@@ -361,7 +363,7 @@ Future<bool?> _probe(
           if (sameMediaOrigin(uri, Uri.parse(server.url))) {
             onInstanceRetryAfter(status, retryAfter);
           }
-          onRouteFailure();
+          onRouteFailure(false);
           return null;
         }
         if (const {301, 302, 303, 307, 308}.contains(status)) {
@@ -379,7 +381,8 @@ Future<bool?> _probe(
         }
         if (response.headers.containsKey('retry-after') ||
             const {401, 403, 407, 429, 502, 503, 504}.contains(status)) {
-          onRouteFailure();
+          onRouteFailure(
+              retryAfter == null && const {502, 503, 504}.contains(status));
           return null;
         }
         if (status == 404 || status == 410) return false;
@@ -451,10 +454,10 @@ Future<bool?> _probe(
       }
     }
   } on http.ClientException {
-    if (isCurrent()) onRouteFailure();
+    if (isCurrent()) onRouteFailure(true);
     return null;
   } on IOException {
-    if (isCurrent()) onRouteFailure();
+    if (isCurrent()) onRouteFailure(true);
     return null;
   } on FormatException {
     return null;

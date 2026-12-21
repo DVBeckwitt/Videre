@@ -14,6 +14,7 @@ import 'package:clipious/network/direct_http_client.dart';
 import 'package:clipious/network/network_proxy.dart';
 import 'package:clipious/service.dart';
 import 'package:clipious/settings/models/db/server.dart';
+import 'package:clipious/settings/models/errors/invidious_service_error.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -41,6 +42,7 @@ enum _ChartCase {
   oversized,
   unauthorized,
   rateLimited,
+  mediaTemporary,
   cover
 }
 
@@ -106,6 +108,7 @@ class _ProbeBudgetCatalog extends MusicCatalogService {
 class _StudioRemasterCatalog extends MusicCatalogService {
   final List<MusicTrack> tracks;
   int queries = 0;
+  Object? error;
 
   _StudioRemasterCatalog(this.tracks);
 
@@ -115,6 +118,7 @@ class _StudioRemasterCatalog extends MusicCatalogService {
       {required bool Function(MusicTrack) isPlausible,
       required Comparator<MusicTrack> compare}) async {
     queries++;
+    if (error case final failure?) throw failure;
     return tracks.where(isPlausible).toList()..sort(compare);
   }
 }
@@ -136,6 +140,70 @@ MusicTrack _remaster(
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  test('explicit chart retry can recover a transient catalog failure',
+      () async {
+    final database = await SembastSqfDb.createInMemory();
+    globals.db = database;
+    addTearDown(database.close);
+    await NetworkProxy.instance.initialize(saved: '{}', configureNative: false);
+    MusicRecommendationPlayability.installForTesting(database,
+        preflight: (_, __, ___) async => true);
+    const entry = MusicChartEntry(title: _title, artist: _artist, rank: 1);
+    const other =
+        MusicChartEntry(title: 'Another song', artist: _artist, rank: 2);
+    final track = MusicTrack(
+        videoId: _playable,
+        title: _title,
+        artists: const [_artist],
+        isArtTrack: true,
+        isListed: true);
+    final catalog = _StudioRemasterCatalog([track])
+      ..error = const SocketException('Connection lost');
+    final preparation =
+        MusicChartPreparation.forProfile(database, database.profileId, catalog);
+    final failed = await preparation.prepare(entry, isCurrent: () => true);
+    expect(failed?.routeUnavailable, isTrue);
+    expect(preparation.canRetryRoute, isTrue);
+    expect(preparation.warm(other, isCurrent: () => true), isNull);
+    expect(catalog.queries, 1);
+
+    catalog.error = null;
+    final recovered =
+        await preparation.prepare(entry, isCurrent: () => true, retry: true);
+    expect(recovered?.preferred?.videoId, track.videoId);
+    expect(catalog.queries, greaterThan(1));
+  });
+
+  test('explicit chart retry honors a catalog Retry-After', () async {
+    final database = await SembastSqfDb.createInMemory();
+    globals.db = database;
+    addTearDown(database.close);
+    await NetworkProxy.instance.initialize(saved: '{}', configureNative: false);
+    var now = DateTime.utc(2026, 12, 21);
+    MusicChartPreparation.installClockForTesting(database, () => now);
+    final catalog = _StudioRemasterCatalog([])
+      ..error = InvidiousServiceError('Rate limited',
+          statusCode: 429, retryAfter: const Duration(minutes: 2));
+    final preparation =
+        MusicChartPreparation.forProfile(database, database.profileId, catalog);
+    const entry = MusicChartEntry(title: _title, artist: _artist, rank: 1);
+    expect(
+        (await preparation.prepare(entry, isCurrent: () => true))
+            ?.routeUnavailable,
+        isTrue);
+    now = now.add(const Duration(seconds: 31));
+    expect(preparation.canRetryRoute, isFalse);
+    expect(
+        (await preparation.prepare(entry, isCurrent: () => true, retry: true))
+            ?.routeUnavailable,
+        isTrue);
+    expect(catalog.queries, 1);
+    now = now.add(const Duration(minutes: 2));
+    expect(preparation.canRetryRoute, isTrue);
+    await preparation.prepare(entry, isCurrent: () => true, retry: true);
+    expect(catalog.queries, 2);
+  });
 
   test(
       'selected chart preparation preempts stale warm work and stays single-flight',
@@ -201,8 +269,10 @@ void main() {
     expect(probes, hasLength(2));
     // An explicit Versions request can check two additional uploads, sharing
     // its allowance across all alternate queries.
+    expect(preparation.canCheckVersions(entry), isTrue);
     await preparation.versions(entry, isCurrent: () => true);
     expect(probes, hasLength(4));
+    expect(preparation.canCheckVersions(entry), isFalse);
   });
 
   test(
@@ -361,6 +431,7 @@ void main() {
     ),
     (_ChartCase.unauthorized, 'chart stops after authorization fails on media'),
     (_ChartCase.rateLimited, 'chart stops after a media cooldown'),
+    (_ChartCase.mediaTemporary, 'chart can retry a transient media failure'),
     (
       _ChartCase.cover,
       'chart labels a credited cover without replacing the requested recording'
@@ -385,6 +456,7 @@ void main() {
           await File('test/fixtures/music_playability/tone.m4a').readAsBytes();
       final requests = <String>[];
       final byteRanges = <String, String?>{};
+      var recoveredRoute = false;
       final rows = switch (scenario) {
         _ChartCase.playableCopy =>
           [_removed, _badMedia, _live, _playable].map(_row).toList(),
@@ -420,10 +492,16 @@ void main() {
             response
               ..statusCode = HttpStatus.tooManyRequests
               ..headers.set('retry-after', '10');
-          } else if (id == _badMedia) {
+          } else if (id == _badMedia &&
+              scenario == _ChartCase.mediaTemporary &&
+              !recoveredRoute) {
+            response.statusCode = HttpStatus.serviceUnavailable;
+          } else if (id == _badMedia && scenario != _ChartCase.mediaTemporary) {
             response.headers.contentType = ContentType.html;
             response.write('<html>Expected a playable audio response</html>');
-          } else if (id == _playable || id == _live) {
+          } else if (id == _playable ||
+              id == _live ||
+              recoveredRoute && id == _badMedia) {
             response
               ..statusCode = HttpStatus.partialContent
               ..headers.contentType = ContentType('audio', 'mp4')
@@ -502,6 +580,20 @@ void main() {
         expect(requests.length, beforeTap);
         expect(database.getMusicListeningEvents(), isEmpty);
         expect(playback.firstOrNull?.videoId, prepared?.preferred?.videoId);
+        if (scenario == _ChartCase.unauthorized ||
+            scenario == _ChartCase.rateLimited) {
+          expect(preparation.canRetryRoute, isFalse);
+          await preparation.prepare(entry, isCurrent: () => true, retry: true);
+          expect(requests.length, beforeTap);
+        }
+        if (scenario == _ChartCase.mediaTemporary) {
+          expect(preparation.canRetryRoute, isTrue);
+          recoveredRoute = true;
+          final retried = await preparation.prepare(entry,
+              isCurrent: () => true, retry: true);
+          expect(retried?.preferred?.videoId, _badMedia);
+          expect(requests.length, greaterThan(beforeTap));
+        }
         return prepared;
       }, createHttpClient: (_) => createDirectHttpClient());
       final chosen = result?.preferred;
@@ -533,6 +625,11 @@ void main() {
           expect(result?.routeUnavailable, isTrue);
           expect(searches, hasLength(1));
           expect(details, isNot(contains('/api/v1/videos/$_live')));
+          expect(byteRanges.keys, [_badMedia]);
+        case _ChartCase.mediaTemporary:
+          expect(chosen, isNull);
+          expect(result?.routeUnavailable, isTrue);
+          expect(searches, hasLength(2));
           expect(byteRanges.keys, [_badMedia]);
         case _ChartCase.cover:
           expect(chosen, isNull);

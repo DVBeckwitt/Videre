@@ -43,11 +43,13 @@ class SubscriptionGroupPageAction extends StatelessWidget {
     final stalled = feed.groupStalledChannelCount;
     final canLoad = feed.getHasMore();
     final failed = error != ItemListErrors.none;
-    final editing = count == 0 && !failed;
-    final retrying = failed || partial > 0;
+    final retrying = failed || partial > 0 || feed.groupAccountFailed;
+    final editing = count == 0 && !retrying;
     final notes = <String>[
       if (failed)
         PublicFeedStatus.namedFeedMessage(locals, locals.subscriptions, error),
+      if (!failed && feed.groupAccountFailed)
+        locals.subscriptionGroupAccountFailed,
       if (partial > 0) locals.subscriptionGroupFailedChannels(partial),
       if (stalled > 0) locals.subscriptionGroupStalledChannels(stalled),
       if (!loading && !canLoad && !retrying && stalled == 0 && !editing)
@@ -116,6 +118,7 @@ class SubscriptionGroupPageProgress extends StatefulWidget {
   final bool loading;
   final int visibleCount;
   final bool failed;
+  final bool canLoad;
   final Widget Function(BuildContext context, int? focusIndex,
       VoidCallback Function(VoidCallback) onPage) builder;
 
@@ -124,6 +127,7 @@ class SubscriptionGroupPageProgress extends StatefulWidget {
       required this.loading,
       required this.visibleCount,
       required this.failed,
+      required this.canLoad,
       required this.builder});
 
   @override
@@ -139,20 +143,21 @@ class _SubscriptionGroupPageProgressState
   @override
   void didUpdateWidget(SubscriptionGroupPageProgress oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (!widget.loading &&
-        _before != null &&
-        (oldWidget.loading || widget.visibleCount != oldWidget.visibleCount)) {
+    if (!widget.loading && _before != null) {
       final before = _before!;
       _before = null;
-      if (widget.visibleCount > before) {
-        if (!widget.failed) _focusIndex = before;
-        final count = widget.visibleCount - before;
-        final message =
-            AppLocalizations.of(context)!.subscriptionGroupVideosAdded(count);
+      final count = widget.visibleCount - before;
+      if (count > 0 || (!widget.failed && widget.canLoad)) {
+        if (count > 0 && !widget.failed) _focusIndex = before;
+        final locals = AppLocalizations.of(context)!;
+        final message = count > 0
+            ? locals.subscriptionGroupVideosAdded(count)
+            : locals.subscriptionGroupNoNewVideos;
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (mounted) {
-            ScaffoldMessenger.maybeOf(context)
-                ?.showSnackBar(SnackBar(content: Text(message)));
+            final messenger = ScaffoldMessenger.maybeOf(context);
+            messenger?.removeCurrentSnackBar();
+            messenger?.showSnackBar(SnackBar(content: Text(message)));
           }
         });
       }

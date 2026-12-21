@@ -19,6 +19,7 @@ import 'package:clipious/player/models/playback_recovery.dart';
 import 'package:clipious/player/models/playback_reliability.dart';
 import 'package:clipious/player/models/recording_playback_failure.dart';
 import 'package:clipious/player/models/video_quality.dart';
+import 'package:clipious/player/models/watch_audio_track.dart';
 import 'package:clipious/player/services/watch_local_subtitles.dart';
 import 'package:clipious/player/states/player.dart';
 import 'package:clipious/player/states/tv_player_settings.dart';
@@ -1486,6 +1487,55 @@ void main() {
       expect(sources, ['$dash?local=true']);
       expect(cubit.videoController!.betterPlayerDataSource!.inlineDashManifest,
           mpd);
+    });
+
+    for (final preference in ['fr.1', watchOriginalAudioPreference]) {
+      test('unlisted Watch audio can clear the saved $preference preference',
+          () async {
+        await db.saveSettings([
+          SettingsValue(watchAudioTrackSetting, preference),
+          SettingsValue(watchAudioTrackLabelSetting, 'French'),
+        ]);
+        await settings.setUseDash(false);
+        final video = await open(advertiseHls: false);
+        final occurrence = video.state.video!;
+        final target = AudioLanguageTarget.capture(player, video)!;
+        final mounted = video.videoController!.betterPlayerDataSource;
+        final url = sources.single;
+        expect(video.getAudioTracks(), isEmpty);
+        expect(video.selectedAudioTrack(), -1);
+        expect(player.savedWatchAudioTrackId, preference);
+        expect(video.canResetUnlistedWatchAudioPreference, isTrue);
+        expect(target.preferredDefault, isFalse);
+        expect(
+            await video.chooseWatchAudioTrack(null, original: true), isFalse);
+        expect(player.savedWatchAudioTrackId, preference);
+        expect(await target.action(null)(), isTrue);
+        expect(player.savedWatchAudioTrackId, isNull);
+        expect(player.savedWatchAudioLabel, isEmpty);
+        expect(target.preferredDefault, isTrue);
+        expect(video.selectedAudioTrack(), -1);
+        expect(video.videoController!.betterPlayerDataSource, same(mounted));
+        expect(sources, [url]);
+        expect(nativeAudioSelections, isEmpty);
+        expect(player.watchAudioPreferenceFor(occurrence),
+            (trackId: null, progressiveUrl: url));
+      });
+    }
+
+    test('unlisted Watch audio cannot clear a preference from a retired mode',
+        () async {
+      await db.saveSetting(SettingsValue(watchAudioTrackSetting, 'fr.1'));
+      await settings.setUseDash(false);
+      final video = await open(advertiseHls: false);
+      final target = AudioLanguageTarget.capture(player, video)!;
+      final action = target.action(null);
+      expect(video.canResetUnlistedWatchAudioPreference, isTrue);
+      player.switchAudio(true);
+      expect(action(), isNull);
+      expect(await video.chooseWatchAudioTrack(null), isFalse);
+      expect(player.savedWatchAudioTrackId, 'fr.1');
+      expect(nativeAudioSelections, isEmpty);
     });
 
     test(

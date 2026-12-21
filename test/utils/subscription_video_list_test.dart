@@ -248,6 +248,56 @@ void main() {
     expect(list.getHasMore(), isFalse);
   });
 
+  test('named group follows member cursors past overlap with the account feed',
+      () async {
+    await setUpNamedAccount();
+    final first = upload('first', firstMember, 100);
+    final second = upload('second', firstMember, 90);
+    fakeService.suppliedFeeds[1] = UserFeed([], [first, second]);
+    fakeService.suppliedUploads[(firstMember, null)] =
+        VideosWithContinuation([first], 'next');
+    fakeService.suppliedUploads[(firstMember, 'next')] =
+        VideosWithContinuation([second], 'older');
+    fakeService.suppliedUploads[(firstMember, 'older')] =
+        VideosWithContinuation([upload('oldest', firstMember, 80)], null);
+    final list = SubscriptionVideoList(namedGroupChannelIds: {firstMember});
+
+    expect(
+        (await list.getItems()).map((row) => row.videoId), ['first', 'second']);
+    for (var i = 0; i < 2; i++) {
+      expect(await list.getMoreItems(), isEmpty);
+      expect(list.groupStalledChannelCount, 0);
+      expect(list.getHasMore(), isTrue);
+    }
+    expect((await list.getMoreItems()).single.videoId, 'oldest');
+    expect(fakeService.channelRequests,
+        [(firstMember, null), (firstMember, 'next'), (firstMember, 'older')]);
+    expect(fakeService.feedPages, [1]);
+    expect(list.getHasMore(), isFalse);
+  });
+
+  test('named group stops repeated member uploads with a fresh cursor',
+      () async {
+    await setUpNamedAccount();
+    final first = upload('first', firstMember, 100);
+    fakeService.suppliedFeeds[1] = UserFeed([], [first]);
+    fakeService.suppliedUploads[(firstMember, null)] =
+        VideosWithContinuation([first], 'next');
+    fakeService.suppliedUploads[(firstMember, 'next')] =
+        VideosWithContinuation([first], 'different');
+    final list = SubscriptionVideoList(namedGroupChannelIds: {firstMember});
+
+    expect((await list.getItems()).single.videoId, 'first');
+    expect(await list.getMoreItems(), isEmpty);
+    expect(list.groupStalledChannelCount, 0);
+    expect(list.getHasMore(), isTrue);
+    expect(await list.getMoreItems(), isEmpty);
+    expect(list.groupStalledChannelCount, 1);
+    expect(list.getHasMore(), isFalse);
+    expect(fakeService.channelRequests,
+        [(firstMember, null), (firstMember, 'next')]);
+  });
+
   test('normal named account pagination makes progress before fallback',
       () async {
     await setUpNamedAccount();
@@ -287,6 +337,31 @@ void main() {
       (secondMember, 'next'),
     });
     expect(list.getHasMore(), isFalse);
+  });
+
+  test(
+      'named group retries a failed account feed without advancing local uploads',
+      () async {
+    await setUpNamedAccount();
+    await db.addOfflineSubscription(const OfflineSubscription(
+        channelId: firstMember, channelName: 'Local member'));
+    fakeService.failNextFeed = true;
+    fakeService.suppliedFeeds[1] =
+        UserFeed([], [upload('account', secondMember, 90)]);
+    fakeService.suppliedUploads[(firstMember, null)] =
+        VideosWithContinuation([upload('local', firstMember, 100)], 'older');
+    fakeService.suppliedUploads[(firstMember, 'older')] =
+        VideosWithContinuation([upload('older-local', firstMember, 80)], null);
+    final list = named();
+
+    expect((await list.getItems()).single.videoId, 'local');
+    expect(list.groupAccountFailed, isTrue);
+    expect(list.getHasMore(), isTrue);
+    expect((await list.getMoreItems()).single.videoId, 'account');
+    expect(list.groupAccountFailed, isFalse);
+    expect(fakeService.feedPages, [1, 1]);
+    expect(fakeService.channelRequests, [(firstMember, null)]);
+    expect(list.continuations[firstMember], 'older');
   });
 
   test(

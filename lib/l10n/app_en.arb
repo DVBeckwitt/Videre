@@ -3849,6 +3849,8 @@
     "placeholders": {"count": {"type": "int"}}
   },
   "subscriptionGroupHiddenVideos": "Some videos are hidden by your filters.",
+  "subscriptionGroupAccountFailed": "Couldn’t load the subscription account feed.",
+  "subscriptionGroupNoNewVideos": "No new videos found.",
   "subscriptionGroupVideosAdded": "{count, plural, one{1 video added} other{{count} videos added}}",
   "@subscriptionGroupVideosAdded": {
     "placeholders": {"count": {"type": "int"}}

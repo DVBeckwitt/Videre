@@ -107,6 +107,9 @@ class _SpeedBoostVideo extends VideoPlayerCubit {
   List<String> audioTracks = [];
   List<String> subtitleTracks = [];
   final selectedAudioTracks = <int>[];
+  final audioChoices = <(int?, bool)>[];
+  @override
+  bool canResetUnlistedWatchAudioPreference = false;
   final selectedSubtitleTracks = <int>[];
   Completer<bool>? qualityPreparation;
   bool qualityPreparationResult = true;
@@ -137,6 +140,7 @@ class _SpeedBoostVideo extends VideoPlayerCubit {
   @override
   Future<bool> chooseWatchAudioTrack(int? index,
       {bool original = false}) async {
+    audioChoices.add((index, original));
     if (index != null) await selectAudioTrack(index);
     return true;
   }
@@ -3038,6 +3042,35 @@ void main() {
     expect(videoPlayer.selectedAudioTracks, [1]);
     expect(find.byKey(const ValueKey('audio-language-picker')), findsNothing);
     expect(Focus.of(tester.element(language)).hasFocus, isTrue);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+  testWidgets('TV chooser disables unavailable Original and focuses reset',
+      (tester) async {
+    final videoPlayer = (await createPlayingVideo(tester))
+      ..canResetUnlistedWatchAudioPreference = true;
+    player.savedWatchAudioTrackId = watchOriginalAudioPreference;
+    await tester.pumpWidget(hostControls(BlocProvider<VideoPlayerCubit>.value(
+      value: videoPlayer,
+      child: const TvPlayerSettings(),
+    )));
+    await tester.pumpAndSettle();
+    final language = find.text('Audio language');
+    Focus.of(tester.element(language)).requestFocus();
+    await tester.pumpAndSettle();
+    await tester.sendKeyEvent(LogicalKeyboardKey.select);
+    await tester.pumpAndSettle();
+
+    final original = tester.widget<ListTile>(
+        find.byKey(const ValueKey('audio-language-original')));
+    expect(original.selected, isTrue);
+    expect(original.enabled, isFalse);
+    expect(original.onTap, isNull);
+    final defaultRow = find.text('Video default');
+    expect(Focus.of(tester.element(defaultRow)).hasPrimaryFocus, isTrue);
+    await tester.sendKeyEvent(LogicalKeyboardKey.select);
+    await tester.pumpAndSettle();
+    expect(videoPlayer.audioChoices, [(null, false)]);
+    expect(find.byKey(const ValueKey('audio-language-picker')), findsNothing);
     await tester.pumpWidget(const SizedBox.shrink());
   });
   testWidgets('TV remote activates local subtitle actions in the caption tab',

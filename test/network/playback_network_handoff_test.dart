@@ -93,6 +93,50 @@ void main() {
     expect(await recover(), PlaybackNetworkRecovery.retry);
   });
 
+  testWidgets('rapid switch back waits for cooldown and a settled usable route',
+      (tester) async {
+    handoff = PlaybackNetworkHandoff(
+      changes: changes.stream,
+      readRoute: () async => route(1, 'private-wifi'),
+      clock: tester.binding.clock.stopwatch(),
+    );
+    handoff.begin(occurrence);
+    await tester.pump();
+
+    changes.add(route(2, 'cell', transports: {'cellular'}));
+    final first = recover();
+    await tester.pump(handoff.settleDuration);
+    expect(await first, PlaybackNetworkRecovery.retry);
+
+    // The previous retry is interrupted by a second switch before cooldown.
+    changes.add(route(3, 'private-wifi', ready: false));
+    expect(handoff.hasRecentTransition(occurrence), isTrue);
+    expect(await recover(transport: false), PlaybackNetworkRecovery.unchanged);
+    PlaybackNetworkRecovery? result;
+    final second = recover().then((decision) => result = decision);
+
+    await tester.pump(const Duration(seconds: 2));
+    changes.add(route(4, 'private-wifi'));
+    await tester.pump(const Duration(milliseconds: 900));
+    expect(result, isNull);
+
+    // Even once cooldown expires, an intervening outage must finish settling.
+    changes.add(route(5, null, online: false, ready: false, transports: {}));
+    changes.add(route(6, 'private-wifi'));
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(result, isNull);
+    await tester.pump(const Duration(milliseconds: 250));
+    expect(result, PlaybackNetworkRecovery.retry);
+    expect(await second, PlaybackNetworkRecovery.retry);
+
+    // All of the intervening changes were consumed by the second retry.
+    changes.add(route(7, 'private-wifi'));
+    expect(handoff.hasRecentTransition(occurrence), isFalse);
+    final stableFailure = recover();
+    await tester.pump(handoff.evidenceWait);
+    expect(await stableFailure, PlaybackNetworkRecovery.unchanged);
+  });
+
   test('failure can precede route callback and waits for usable new route',
       () async {
     handoff = policy();

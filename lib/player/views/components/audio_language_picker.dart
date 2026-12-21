@@ -274,14 +274,17 @@ class _AudioLanguagePickerState extends State<AudioLanguagePicker> {
 
   Widget _row(
       Object key, String title, bool selected, Future<bool>? Function() action,
-      {String? subtitle}) {
+      {String? subtitle, bool enabled = true}) {
     final locals = AppLocalizations.of(context)!;
     return ListTile(
       key: ValueKey('audio-language-$key'),
-      autofocus: widget.television &&
-          (selected || (key == 'default' && widget.target.unavailable)),
+      autofocus: enabled &&
+          widget.television &&
+          (selected ||
+              (key == 'default' &&
+                  (widget.target.unavailable || widget.target.labels.isEmpty))),
       selected: selected,
-      enabled: _pending == null,
+      enabled: enabled && _pending == null,
       leading: _pending == key
           ? const SizedBox.square(
               dimension: 22, child: CircularProgressIndicator(strokeWidth: 2))
@@ -289,12 +292,15 @@ class _AudioLanguagePickerState extends State<AudioLanguagePicker> {
               ? const Icon(Icons.check)
               : const SizedBox(width: 24),
       title: Text(title),
-      subtitle: _pending == key
+      subtitle: _pending == key &&
+              !(key == 'default' &&
+                  widget.target.video != null &&
+                  widget.target.labels.isEmpty)
           ? Text(locals.audioSwitching)
           : subtitle == null
               ? null
               : Text(subtitle),
-      onTap: () => _select(key, action),
+      onTap: enabled ? () => _select(key, action) : null,
     );
   }
 
@@ -317,6 +323,8 @@ class _AudioLanguagePickerState extends State<AudioLanguagePicker> {
     final playing = target.labelAt(target.playing);
     final canCheck = target.canCheck && !_checked;
     final canChoose = labels.isNotEmpty || !target.preferredDefault;
+    final canChooseDefault = labels.isNotEmpty ||
+        (target.video?.canResetUnlistedWatchAudioPreference ?? true);
     return Focus(
       canRequestFocus: false,
       onKeyEvent: (node, event) {
@@ -349,7 +357,9 @@ class _AudioLanguagePickerState extends State<AudioLanguagePicker> {
                         style: Theme.of(context).textTheme.titleLarge),
                   ),
                   IconButton(
-                    autofocus: widget.television && !canChoose && !canCheck,
+                    autofocus: widget.television &&
+                        !(canChoose && canChooseDefault) &&
+                        !canCheck,
                     tooltip:
                         MaterialLocalizations.of(context).closeButtonTooltip,
                     onPressed: _close,
@@ -380,11 +390,13 @@ class _AudioLanguagePickerState extends State<AudioLanguagePicker> {
             if (canChoose) ...[
               _row('default', locals.audioLanguageDefault,
                   target.preferredDefault, target.action(null),
-                  subtitle: target.labelAt(target.defaultIndex)),
+                  subtitle: target.labelAt(target.defaultIndex),
+                  enabled: canChooseDefault),
               if (target.originalIndex != null || target.preferredOriginal)
                 _row('original', locals.audioOriginal, target.preferredOriginal,
                     target.action(null, original: true),
-                    subtitle: target.labelAt(target.originalIndex)),
+                    subtitle: target.labelAt(target.originalIndex),
+                    enabled: target.originalIndex != null),
               for (final (index, label) in labels.indexed)
                 _row(
                     index,
@@ -423,7 +435,8 @@ class _AudioLanguagePickerState extends State<AudioLanguagePicker> {
               )
             else if (canCheck)
               ListTile(
-                autofocus: widget.television && !canChoose,
+                autofocus:
+                    widget.television && !(canChoose && canChooseDefault),
                 leading: const Icon(Icons.search),
                 onTap: _check,
                 title: Text(locals.audioCheckOther),

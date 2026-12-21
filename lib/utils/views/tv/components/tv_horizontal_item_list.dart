@@ -225,7 +225,9 @@ class TvHorizontalItemList<T> extends StatelessWidget {
                   : SubscriptionGroupPageProgress(
                       loading: state.loading,
                       visibleCount: items.length,
+                      canLoad: namedFeed.getHasMore(),
                       failed: state.error != ItemListErrors.none ||
+                          namedFeed.groupAccountFailed ||
                           namedFeed.groupFailedChannelCount > 0,
                       builder: (_, index, track) => buildRows(index, track));
             },
