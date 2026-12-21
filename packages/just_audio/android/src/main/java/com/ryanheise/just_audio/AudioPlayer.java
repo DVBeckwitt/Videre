@@ -14,7 +14,6 @@ import androidx.media3.common.audio.AudioProcessor;
 import androidx.media3.container.Mp4TimestampData;
 import androidx.media3.exoplayer.DefaultLivePlaybackSpeedControl;
 import androidx.media3.exoplayer.DefaultLoadControl;
-import androidx.media3.exoplayer.DefaultRenderersFactory;
 import androidx.media3.exoplayer.ExoPlaybackException;
 import androidx.media3.exoplayer.LivePlaybackSpeedControl;
 import androidx.media3.exoplayer.LoadControl;
@@ -63,6 +62,7 @@ import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy.LoadErrorInfo;
 import androidx.media3.datasource.DataSource;
 import androidx.media3.datasource.DataSpec;
 import androidx.media3.datasource.TransferListener;
+import com.github.dvbeckwitt.videre.proxy.AudioTimestampRenderersFactory;
 import com.github.dvbeckwitt.videre.proxy.MediaOriginFailure;
 import com.github.dvbeckwitt.videre.proxy.NadekoMediaRefusal;
 import com.github.dvbeckwitt.videre.proxy.NativeHttpRetryPolicy;
@@ -1289,9 +1289,9 @@ public class AudioPlayer implements MethodCallHandler, Player.Listener, Metadata
 
     private void ensurePlayerInitialized(AudioAttributes initialAttributes) {
         if (player == null) {
-            DefaultRenderersFactory baseRenderersFactory = musicGainProcessor == null
-                ? new DefaultRenderersFactory(context)
-                : new DefaultRenderersFactory(context) {
+            AudioTimestampRenderersFactory baseRenderersFactory = musicGainProcessor == null
+                ? new AudioTimestampRenderersFactory(context)
+                : new AudioTimestampRenderersFactory(context) {
                     @Override
                     protected AudioSink buildAudioSink(Context context, boolean enableFloatOutput,
                                                         boolean enableAudioTrackPlaybackParams) {

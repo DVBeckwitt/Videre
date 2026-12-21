@@ -37,6 +37,7 @@ import androidx.work.WorkInfo
 import androidx.media3.exoplayer.drm.HttpMediaDrmCallback
 
 import com.github.dvbeckwitt.videre.proxy.NerdVpnMediaLoadErrorPolicy
+import com.github.dvbeckwitt.videre.proxy.AudioTimestampRenderersFactory
 import com.github.dvbeckwitt.videre.proxy.ProxyDataSource
 import com.github.dvbeckwitt.videre.proxy.MediaOriginFailure
 import com.github.dvbeckwitt.videre.proxy.NadekoMediaRefusal
@@ -113,7 +114,6 @@ import androidx.media3.common.ColorInfo
 
 //import com.google.android.exoplayer2.ExoPlayer
 import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 
@@ -262,7 +262,7 @@ internal class RiverPlayer(
         // temporary speed boost after the user releases the player surface.
         exoPlayer = ExoPlayer.Builder(
             context,
-            object : DefaultRenderersFactory(context) {
+            object : AudioTimestampRenderersFactory(context) {
                 override fun buildAudioSink(
                     context: Context,
                     enableFloatOutput: Boolean,

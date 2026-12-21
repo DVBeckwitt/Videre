@@ -53,17 +53,21 @@ class AudioPlayerDisposalDeviceTest {
         val managerChannel = MethodChannel(messenger, "manager")
         managerChannel.setMethodCallHandler(plugin)
         val capturedManager = messenger.handlers.getValue("manager")
-        assertThrows(IllegalArgumentException::class.java) {
-            manager("init", args("reuse") +
-                ("audioLoadConfiguration" to mapOf("androidLoadControl" to loadControl)))
-        }
+        val rejected = invoke(capturedManager, "init", args("reuse") +
+            ("audioLoadConfiguration" to mapOf("androidLoadControl" to loadControl)))
+        rejected.assertError("initialization_failure")
+        assertEquals("IllegalArgumentException", rejected.message)
         assertEquals(baseline + "manager", messenger.handlers.keys)
         init("reuse")
         init("other")
+        assertEquals(baseline + "manager" + listOf("reuse", "other").flatMap { id ->
+            listOf("methods", "events", "data").map { channel(it, id) }
+        }, messenger.handlers.keys)
         plugin.detach()
         managerChannel.setMethodCallHandler(null)
         invoke(capturedManager, "init", args("late")).assertError("plugin_detached")
         assertEquals(baseline, messenger.handlers.keys)
+        rejected.assertError("initialization_failure")
     }
 
     @Test(timeout = 15000)
@@ -196,10 +200,13 @@ class AudioPlayerDisposalDeviceTest {
     private open class Reply : MethodChannel.Result {
         var count = 0
         var code: String? = null
+        var message: String? = null
         var value: Any? = null
         override fun success(result: Any?) { value = result; count++ }
         override fun error(errorCode: String, errorMessage: String?, errorDetails: Any?) {
-            code = errorCode; count++
+            code = errorCode
+            message = errorMessage
+            count++
         }
         override fun notImplemented() = error("notImplemented", null, null)
         fun assertSuccess(): Any? { assertEquals(1, count); assertNull(code); return value }
