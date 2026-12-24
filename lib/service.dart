@@ -602,6 +602,7 @@ class Service {
     Server,
     Object,
     int,
+    bool,
     _MetadataRetry,
     ActivityInstanceRoute?,
     bool,
@@ -637,6 +638,10 @@ class Service {
   final _shortPreviewRequests = <Future<void>>{};
   final _recordingCooldowns =
       <(Object, String, String), ({DateTime started, Duration delay})>{};
+  // A successful full Watch response can prove that an instance needs
+  // this exact projection omitted. Never cache a recording or its URLs.
+  final _watchFullResponseUntil =
+      <(Server, _PlaybackMetadataProjection, int), DateTime>{};
   // The same directive can reach the reader at headers and at decoded error.
   final _recordingRetryUntil = Expando<DateTime>();
   final _musicSearchOrigins = <String,
@@ -721,6 +726,7 @@ class Service {
       request.abandon();
     }
     _interactiveVideoRequests.clear();
+    _watchFullResponseUntil.clear();
     _speculativeFailures.clear();
     _musicSearchOrigins.clear();
     for (final id in _preparedMusic.keys.toList()) {
@@ -2580,6 +2586,13 @@ class Service {
                   null)) {
         return _WatchPlaybackAvailability.playable;
       }
+      if (!blockedOrigin &&
+          server.profileId == db.profileId &&
+          fallbackWatchDashManifest(video, server,
+                  onBlockedMediaOrigin: () => blockedOrigin = true) !=
+              null) {
+        return _WatchPlaybackAvailability.playable;
+      }
     } on Object {
       // An invalid media description cannot win a race or strand its peer.
     }
@@ -2846,11 +2859,13 @@ class Service {
     }
     try {
       Map<String, dynamic>? watchDetails;
-      final details = projection == _PlaybackMetadataProjection.watch
-          ? _watchOptionalMetadataFields
-          : projection == _PlaybackMetadataProjection.music
-              ? const {'recommendedVideos'}
-              : const <String>{};
+      final details = switch (projection) {
+        _PlaybackMetadataProjection.watch ||
+        _PlaybackMetadataProjection.playbackOnly =>
+          _watchOptionalMetadataFields,
+        _PlaybackMetadataProjection.music => const {'recommendedVideos'},
+        null => const <String>{},
+      };
       if (projection == _PlaybackMetadataProjection.watch &&
           (fullResponse || details.any(json.containsKey))) {
         watchDetails = {
@@ -2908,6 +2923,12 @@ class Service {
     final proxy = NetworkProxy.instance.config;
     final sharedBackup = backendRequest?.isInstanceFallback == true &&
         server.profileId != profileId;
+    // Retry and refresh request fewer fields than the first Watch load.
+    // Keep the projection so an explicit rejection gets the same bounded
+    // full-response fallback on the original route.
+    if (playbackOnly && !music) {
+      projection ??= _PlaybackMetadataProjection.playbackOnly;
+    }
     final fields =
         projection?.fields ?? (playbackOnly ? _playbackMetadataFields : null);
     final query = fields == null ? null : {'fields': fields};
@@ -2965,6 +2986,7 @@ class Service {
                 backendRequest,
                 loadObserver ??
                     VideoLoadObserver(isCurrent: () => true, onRetry: () {}),
+                videoId: videoId,
                 unchanged: unchanged,
                 retry: metadataRetry,
                 music: music,
@@ -3096,18 +3118,23 @@ class Service {
 
   Future<_VideoMetadata> _getInteractiveVideoMetadata(
       ServerRequest request, BackendPlayback route, VideoLoadObserver observer,
-      {required Future<bool> Function() unchanged,
+      {required String videoId,
+      required Future<bool> Function() unchanged,
       required _MetadataRetry retry,
       required bool music,
       _PlaybackMetadataProjection? projection,
       _SelectedMetadataFailover? metadataFailover,
       _MusicBrowseLookup? browseLookup,
       _MusicMetadataHandoff? handoff}) async {
+    final watchFields = !music &&
+        (projection == _PlaybackMetadataProjection.watch ||
+            projection == _PlaybackMetadataProjection.playbackOnly);
     final key = (
       request._cacheKey,
       route.preferredServer,
       NetworkProxy.instance.config,
       _sessionRevision,
+      watchFields,
       retry,
       route.activityRoute,
       metadataFailover != null,
@@ -3133,6 +3160,7 @@ class Service {
       _interactiveVideoRequests[key] = pending;
       browseLookup?.abandonRequest = pending.abandon;
       pending.result = _loadInteractiveVideoMetadata(request, pending,
+              watchVideoId: watchFields ? videoId : null,
               unchanged: unchanged,
               retry: retry,
               route: route.activityRoute,
@@ -3240,6 +3268,7 @@ class Service {
   Future<_VideoMetadata> _loadInteractiveVideoMetadata(
       ServerRequest request, _InteractiveVideoRequest pending,
       {required Future<bool> Function() unchanged,
+      String? watchVideoId,
       required _MetadataRetry retry,
       required ActivityInstanceRoute? route,
       _PlaybackMetadataProjection? projection,
@@ -3249,6 +3278,14 @@ class Service {
       void Function()? Function(bool racingBrowse)? onFreshRequest}) {
     const budget = Duration(seconds: 15);
     final started = _now();
+    final server = request.server;
+    final watchScope =
+        watchVideoId != null && server != null && projection != null
+            ? (server, projection, NetworkProxy.instance.revision)
+            : null;
+    final useFullResponse = watchScope != null &&
+        _watchFullResponseUntil[watchScope]?.isAfter(started) == true;
+    final initial = useFullResponse ? request.withoutVideoFields() : request;
     var expired = false;
     Duration remaining() => budget - _now().difference(started);
     final winner = handoff == null ? null : Completer<_VideoMetadata>();
@@ -3501,7 +3538,7 @@ class Service {
       var requestedFullResponse = false;
       try {
         try {
-          final network = read(request, first: true);
+          final network = read(initial, first: true);
           response = softStop == null
               ? await network
               : await Future.any([network, softStop.future]);
@@ -3510,7 +3547,9 @@ class Service {
         }
         await checkCurrent(acceptingResponse: true);
         final reply = response!;
-        if (projection == null) return decode(reply);
+        if (projection == null || useFullResponse) {
+          return decode(reply, fullResponse: useFullResponse);
+        }
         try {
           return decode(reply);
         } on InvidiousServiceError catch (error) {
@@ -3528,14 +3567,28 @@ class Service {
         MusicStartupBudget.current?.checkRequestAfter(Duration.zero);
         requestedFullResponse = true;
         pending.announceRetry();
-        final query = Map.of(request.uri.queryParametersAll)..remove('fields');
-        final full = ServerRequest(
-            uri: request.uri.replace(queryParameters: query),
-            headers: request.headers,
-            server: request.server);
+        final full = request.withoutVideoFields();
         final complete = await read(full, first: false);
         await checkCurrent(acceptingResponse: true);
-        return decode(complete, fullResponse: true);
+        final result = decode(complete, fullResponse: true);
+        if (watchScope != null &&
+            complete.statusCode == 200 &&
+            !complete.headers.containsKey('retry-after') &&
+            (reply.request?.url ?? request.uri) == request.uri &&
+            (complete.request?.url ?? full.uri) == full.uri &&
+            result.video.videoId == watchVideoId &&
+            _recordingCooldown(watchScope.$1) == null &&
+            _watchPlaybackAvailability(result.video, watchScope.$1) ==
+                _WatchPlaybackAvailability.playable) {
+          final now = _now();
+          _watchFullResponseUntil.removeWhere((_, end) => !end.isAfter(now));
+          if (_watchFullResponseUntil.length >= 32) {
+            _watchFullResponseUntil.remove(_watchFullResponseUntil.keys.first);
+          }
+          _watchFullResponseUntil[watchScope] =
+              now.add(const Duration(minutes: 5));
+        }
+        return result;
       } catch (error) {
         if (softTimeout case final timeout?) throw timeout;
         if (browseWon ||
@@ -3599,9 +3652,9 @@ class Service {
         await checkCurrent();
         // Keep one budget for transient failures and rate limits. The follow-up
         // uses the exact original request, with no second retry wrapper.
-        final retried = await read(request, first: false);
+        final retried = await read(initial, first: false);
         await checkCurrent();
-        return decode(retried);
+        return decode(retried, fullResponse: useFullResponse);
       }
     }
 

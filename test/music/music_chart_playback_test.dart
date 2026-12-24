@@ -11,6 +11,7 @@ import 'package:clipious/music/services/music_recording_matcher.dart';
 import 'package:clipious/music/services/invidious_music_catalog_service.dart';
 import 'package:clipious/music/services/music_chart_playback.dart';
 import 'package:clipious/network/direct_http_client.dart';
+import 'package:clipious/network/http_request_cancellation.dart';
 import 'package:clipious/network/network_proxy.dart';
 import 'package:clipious/service.dart';
 import 'package:clipious/settings/models/db/server.dart';
@@ -45,6 +46,8 @@ enum _ChartCase {
   mediaTemporary,
   metadataPartial,
   metadataEarly,
+  metadataSibling,
+  stalledSibling,
   metadataRateLimited,
   metadataRefused,
   metadataHtml,
@@ -60,11 +63,13 @@ class _ControlledChartCatalog extends MusicCatalogService {
   final release = Completer<void>();
   var active = 0;
   var maximumActive = 0;
+  bool cancelled = false;
 
   @override
   Future<List<MusicTrack>> searchRankedChartCandidates(
       String query, bool Function() isCurrent,
       {required bool Function(MusicTrack) isPlausible,
+      bool Function(MusicTrack)? isPreferred,
       required Comparator<MusicTrack> compare}) async {
     searches.add(query);
     active++;
@@ -72,6 +77,7 @@ class _ControlledChartCatalog extends MusicCatalogService {
     try {
       if (searches.length == 1) {
         started.complete();
+        HttpRequestCancellation.current?.onCancel(() => cancelled = true);
         await release.future;
       }
       if (!isCurrent()) return [];
@@ -97,6 +103,7 @@ class _ProbeBudgetCatalog extends MusicCatalogService {
   Future<List<MusicTrack>> searchRankedChartCandidates(
       String query, bool Function() isCurrent,
       {required bool Function(MusicTrack) isPlausible,
+      bool Function(MusicTrack)? isPreferred,
       required Comparator<MusicTrack> compare}) async {
     queries++;
     return [
@@ -124,6 +131,7 @@ class _StudioRemasterCatalog extends MusicCatalogService {
   Future<List<MusicTrack>> searchRankedChartCandidates(
       String query, bool Function() isCurrent,
       {required bool Function(MusicTrack) isPlausible,
+      bool Function(MusicTrack)? isPreferred,
       required Comparator<MusicTrack> compare}) async {
     queries++;
     if (error case final failure?) throw failure;
@@ -149,6 +157,95 @@ MusicTrack _remaster(
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
+  test('one incomplete recording does not block the next chart row', () async {
+    final database = await SembastSqfDb.createInMemory();
+    globals.db = database;
+    addTearDown(database.close);
+    await NetworkProxy.instance.initialize(saved: '{}', configureNative: false);
+    MusicRecommendationPlayability.installForTesting(database,
+        preflight: (_, __, ___) async => true);
+    const first = MusicChartEntry(title: 'First', artist: _artist, rank: 1);
+    const next = MusicChartEntry(title: _title, artist: _artist, rank: 2);
+    final catalog = _StudioRemasterCatalog([
+      MusicTrack(
+          videoId: _playable,
+          title: _title,
+          artists: const [_artist],
+          isArtTrack: true,
+          isListed: true)
+    ])
+      ..error = MusicChartCandidatesIncomplete(const []);
+    final preparation =
+        MusicChartPreparation.forProfile(database, database.profileId, catalog);
+    final missing = await preparation.prepare(first, isCurrent: () => true);
+    expect(missing?.preferred, isNull);
+    expect(preparation.resultFor(next), isNull);
+    catalog.error = null;
+    final ready = await preparation.warm(next, isCurrent: () => true);
+    expect(ready?.preferred?.videoId, _playable);
+  });
+
+  test('a new tap preempts the previous tap even when both rows remain visible',
+      () async {
+    final database = await SembastSqfDb.createInMemory();
+    globals.db = database;
+    addTearDown(database.close);
+    await NetworkProxy.instance.initialize(saved: '{}', configureNative: false);
+    MusicRecommendationPlayability.installForTesting(database,
+        preflight: (_, __, ___) async => true);
+    final catalog = _ControlledChartCatalog();
+    final preparation =
+        MusicChartPreparation.forProfile(database, database.profileId, catalog);
+    const first = MusicChartEntry(title: 'Warm', artist: 'by Artist', rank: 1);
+    const second =
+        MusicChartEntry(title: 'Selected', artist: 'by Artist', rank: 2);
+    var tapped = true;
+    final warm = preparation.warm(first, isCurrent: () => true);
+    await catalog.started.future;
+    final old = preparation.prepare(first, isCurrent: () => tapped);
+    tapped = false;
+    final next = preparation.prepare(second, isCurrent: () => true);
+    final cancelled = catalog.cancelled;
+    catalog.release.complete();
+    expect((await next)?.preferred?.videoId, 'song0000001');
+    expect(cancelled, isTrue);
+    expect(await warm, isNull);
+    expect(await old, isNull);
+    expect(catalog.maximumActive, 1);
+  });
+
+  test('a stalled recording times out and releases the next chart request',
+      () async {
+    final database = await SembastSqfDb.createInMemory();
+    globals.db = database;
+    addTearDown(database.close);
+    await NetworkProxy.instance.initialize(saved: '{}', configureNative: false);
+    MusicRecommendationPlayability.installForTesting(database,
+        preflight: (_, __, ___) async => true);
+    final catalog = _ControlledChartCatalog();
+    final preparation =
+        MusicChartPreparation.forProfile(database, database.profileId, catalog);
+    const first = MusicChartEntry(title: 'Warm', artist: 'by Artist', rank: 1);
+    const next =
+        MusicChartEntry(title: 'Selected', artist: 'by Artist', rank: 2);
+    final pending = preparation.prepare(first, isCurrent: () => true);
+    await catalog.started.future;
+    try {
+      final queued = preparation.warm(next, isCurrent: () => true);
+      final failed = await pending.timeout(const Duration(seconds: 13));
+      expect(failed?.recordingUnavailable, isTrue);
+      expect(catalog.cancelled, isTrue);
+      expect((await queued)?.preferred?.videoId, 'song0000001');
+    } finally {
+      catalog.release.complete();
+    }
+    expect(
+        (await preparation.prepare(first, isCurrent: () => true, retry: true))
+            ?.preferred
+            ?.videoId,
+        'song0000002');
+  });
+
   test('explicit chart retry can recover a transient catalog failure',
       () async {
     final database = await SembastSqfDb.createInMemory();
@@ -170,8 +267,11 @@ void main() {
       ..error = const SocketException('Connection lost');
     final preparation =
         MusicChartPreparation.forProfile(database, database.profileId, catalog);
-    final failed = await preparation.prepare(entry, isCurrent: () => true);
+    final pending = preparation.prepare(entry, isCurrent: () => true);
+    final queued = preparation.warm(other, isCurrent: () => true);
+    final failed = await pending;
     expect(failed?.routeUnavailable, isTrue);
+    expect((await queued)?.instanceUnavailable, isTrue);
     expect(preparation.canRetryRoute, isTrue);
     expect(preparation.warm(other, isCurrent: () => true), isNull);
     expect(catalog.queries, 1);
@@ -181,6 +281,7 @@ void main() {
         await preparation.prepare(entry, isCurrent: () => true, retry: true);
     expect(recovered?.preferred?.videoId, track.videoId);
     expect(catalog.queries, greaterThan(1));
+    expect(preparation.resultFor(other), isNull);
   });
 
   test('explicit chart retry honors a catalog Retry-After', () async {
@@ -449,6 +550,14 @@ void main() {
       'chart can retry when a JSON 500 precedes verified details'
     ),
     (
+      _ChartCase.metadataSibling,
+      'chart admits a good in-flight sibling just after a per-video JSON 500'
+    ),
+    (
+      _ChartCase.stalledSibling,
+      'a verified chart match can open while another upload is stalled'
+    ),
+    (
       _ChartCase.metadataRateLimited,
       'chart discards partial details on a metadata 429'
     ),
@@ -500,6 +609,7 @@ void main() {
       const metadataFailures = {
         _ChartCase.metadataPartial,
         _ChartCase.metadataEarly,
+        _ChartCase.metadataSibling,
         _ChartCase.metadataRateLimited,
         _ChartCase.metadataRefused,
         _ChartCase.metadataHtml,
@@ -532,7 +642,10 @@ void main() {
               'author': 'Cover singer - Topic'
             }
           ],
-        _ChartCase.metadataEarly => [_row(_badMedia), _row(_playable)],
+        _ChartCase.stalledSibling ||
+        _ChartCase.metadataEarly ||
+        _ChartCase.metadataSibling =>
+          [_row(_badMedia), _row(_playable)],
         _ when metadataFailures.contains(scenario) => [
             _row(_playable),
             _row(_badMedia),
@@ -575,14 +688,22 @@ void main() {
           }
         } else {
           response.headers.contentType = ContentType.json;
+          if (scenario == _ChartCase.stalledSibling && id == _badMedia) {
+            await releaseSibling.future;
+          }
           if (path.startsWith('/api/v1/videos/') &&
               id == _playable &&
-              scenario == _ChartCase.metadataEarly &&
+              (scenario == _ChartCase.metadataEarly ||
+                  scenario == _ChartCase.metadataSibling) &&
               !recoveredRoute) {
             siblingStarted.complete();
             // This official audio response would succeed if it were still
             // admitted by the original lookup when its sibling fails.
-            await releaseSibling.future;
+            if (scenario == _ChartCase.metadataSibling) {
+              await Future<void>.delayed(const Duration(milliseconds: 80));
+            } else {
+              await releaseSibling.future;
+            }
           }
           if (path == '/api/v1/search') {
             response.write(jsonEncode(rows));
@@ -759,6 +880,12 @@ void main() {
         case _ChartCase.metadataEarly:
           expect(chosen, isNull);
           expect(searches, hasLength(2));
+        case _ChartCase.metadataSibling:
+        case _ChartCase.stalledSibling:
+          expect(chosen?.videoId, _playable);
+          expect(searches, hasLength(1));
+          expect(details, hasLength(2));
+          expect(byteRanges.keys, [_playable]);
         case _ChartCase.metadataRateLimited:
         case _ChartCase.metadataRefused:
         case _ChartCase.metadataHtml:

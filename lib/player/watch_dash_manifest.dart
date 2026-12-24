@@ -1,11 +1,82 @@
 import 'package:flutter/foundation.dart';
 
 import '../network/media_companion.dart';
+import '../network/nerdvpn_access.dart';
 import '../settings/models/db/server.dart';
 import '../videos/models/video.dart';
 import 'adaptive_dash_manifest.dart';
 import 'media_source.dart';
+import 'models/playback_recovery.dart';
 import 'models/watch_audio_track.dart';
+
+/// A public VOD can have complete indexed tracks but no published player URL.
+/// The base is only an identity for the inline MPD. Every track is absolute.
+({String baseUrl, String content})? fallbackWatchDashManifest(
+    Video video, Server server,
+    {VoidCallback? onBlockedMediaOrigin}) {
+  final formats = video.adaptiveFormats;
+  if (kIsWeb ||
+      defaultTargetPlatform != TargetPlatform.android ||
+      formats == null ||
+      formats.isEmpty ||
+      video.dashUrl?.trim().isNotEmpty == true ||
+      video.hlsUrl?.trim().isNotEmpty == true ||
+      video.formatStreams?.isNotEmpty == true ||
+      !isKnownPublicRecording(video) ||
+      video.liveNow == true ||
+      video.isUpcoming == true ||
+      video.musicMetadata != null ||
+      !RegExp(r'^[A-Za-z0-9_-]{11}$').hasMatch(video.videoId) ||
+      server.gatewayEnabled ||
+      server.backendSelector != null ||
+      isChocolateMooInstance(server) ||
+      isNadekoPlaybackOrigin(server) ||
+      NerdVpnAccess.supports(server)) {
+    return null;
+  }
+  final instance = mediaCompanionInstanceAddress(server);
+  if (instance == null ||
+      formats
+              .where((track) =>
+                  track.type.trim().toLowerCase().startsWith('audio/'))
+              .map((track) => watchAudioTrackId(track.audioTrack))
+              .toSet()
+              .length !=
+          1) {
+    return null;
+  }
+  final base = Uri.parse(instance);
+  final hasCompanion = mediaCompanionContext(server) != null;
+  var blocked = false;
+  final content = buildAdaptiveDashManifest(
+      formats: formats,
+      duration: Duration(seconds: video.lengthSeconds ?? 0),
+      requireConsecutiveRanges: true,
+      requireAllVideoFormats: true,
+      resolveMediaUrl: (value) {
+        final url = resolveMediaReference(value, server);
+        if (url == null) return null;
+        final uri = Uri.parse(url);
+        if (uri.hasFragment || !uri.path.endsWith('/videoplayback')) {
+          return null;
+        }
+        if (sameMediaOrigin(base, uri) ||
+            (hasCompanion && allowsMediaCompanion(server, uri))) {
+          return url;
+        }
+        blocked = true;
+        if (parseMediaCompanionOrigin(uri.origin) != null) {
+          onBlockedMediaOrigin?.call();
+        }
+        return null;
+      });
+  return blocked || content == null
+      ? null
+      : (
+          baseUrl: '$instance/api/manifest/dash/id/${video.videoId}',
+          content: content
+        );
+}
 
 /// ChocolateMoo's published Android VOD slots may overlap. Its indexed
 /// manifest is eligible only for a single audio track on the instance.

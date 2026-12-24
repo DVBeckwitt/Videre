@@ -198,6 +198,82 @@ void main() {
           .whereType<Map>()
           .where((event) => event['type'] == 'impression'));
 
+  const video = Video(videoId: 'allowed0001', lengthSeconds: 3600);
+  Future<void> showWithMiniPlayer(WidgetTester tester) async {
+    await tester.runAsync(player.close);
+    player = TestPlayerCubit(
+        PlayerState.init(const [video])
+            .copyWith(currentlyPlaying: video, isHidden: false, isMini: true),
+        settings);
+    await show(tester, settle: false);
+    await tester.pump();
+  }
+
+  testWidgets('expanded Watch defers a warm rank awaiting subscriptions',
+      (tester) async {
+    await showWithMiniPlayer(tester);
+    player.showBigPlayer();
+    await tester.pump();
+    api.requests.single.complete([Subscription('Followed', _followed)]);
+    await tester.pumpAndSettle();
+    expect(candidateRanks(), isEmpty);
+
+    player.showMiniPlayer();
+    await tester.pumpAndSettle();
+    expect(rankedIds(candidateRanks().single), [video.videoId]);
+    expect(api.accounts, [_account.accountId]);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  for (final mountedHome in [true, false]) {
+    testWidgets(
+        'expanded Watch defers history refresh until minimized (Home mounted: $mountedHome)',
+        (tester) async {
+      home.value = mountedHome;
+      await showWithMiniPlayer(tester);
+      api.requests.single.complete([Subscription('Followed', _followed)]);
+      await tester.pumpAndSettle();
+      expect(rankedIds(candidateRanks().last), ['allowed0001']);
+      final before = candidateRanks().length;
+
+      player.showBigPlayer();
+      await tester.pumpAndSettle();
+      await tester.runAsync(() => db.recordPlaybackHistory(
+          PlaybackHistoryOrigin.video,
+          HistoryVideoCache(
+              'recent00001', 'New local recommendation', 'Creator', '',
+              authorId: _other)));
+      for (final seconds in [1, 5, 10]) {
+        await tester
+            .runAsync(() => player.onProgress(Duration(seconds: seconds)));
+        await tester.pumpAndSettle();
+        expect(db.getVideoPlaybackProgress(video.videoId).positionSeconds,
+            seconds);
+        expect(candidateRanks(), hasLength(before));
+        if (mountedHome) {
+          expect(find.text('Eligible recommendation'), findsOneWidget);
+        }
+      }
+      final watch = WatchRepository.forDatabase(db)!;
+      await tester.runAsync(() => watch.mark(video.videoId, true));
+      await tester.pumpAndSettle();
+      expect(watch.isWatched(video.videoId), isTrue);
+      expect(db.getVideoPlaybackProgress(video.videoId).positionSeconds, 10);
+      expect(candidateRanks(), hasLength(before));
+
+      player.showMiniPlayer();
+      await tester.pumpAndSettle();
+      expect(candidateRanks(), hasLength(before + 1));
+      expect(rankedIds(candidateRanks().last), ['recent00001']);
+      home.value = true;
+      await tester.pumpAndSettle();
+      expect(find.text('Eligible recommendation'), findsNothing);
+      expect(find.text('New local recommendation'), findsOneWidget);
+      expect(api.accounts, [_account.accountId]);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
   testWidgets('a hidden warm rank is reused when For You opens',
       (tester) async {
     await show(tester);

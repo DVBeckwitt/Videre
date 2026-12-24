@@ -160,7 +160,7 @@ List<BetterPlayerDataSource> _buildPlaybackDataSources(
   }).toList();
 
   void add(String url, BetterPlayerVideoFormat format,
-      {Map<String, String>? resolutions}) {
+      {Map<String, String>? resolutions, String? inlineManifest}) {
     if (sources.length >= _maxPlaybackSources || !seen.add(_sourceKey(url))) {
       return;
     }
@@ -169,6 +169,8 @@ List<BetterPlayerDataSource> _buildPlaybackDataSources(
       BetterPlayerDataSourceType.network,
       url,
       videoFormat: format,
+      inlineDashManifest: inlineManifest,
+      useAsmsAudioTracks: inlineManifest == null,
       liveStream: video.liveNow,
       subtitles: subtitles,
       resolutions: _compatibleResolutions(server, resolutions, headers),
@@ -415,6 +417,14 @@ List<BetterPlayerDataSource> _buildPlaybackDataSources(
   if (hls != null && preferDashBeforeHls) add(hls, BetterPlayerVideoFormat.hls);
   addProgressive();
   if (!preferDash) addDash();
+  if (sources.isEmpty && crossProfileIsCurrent == null) {
+    final fallback = fallbackWatchDashManifest(video, server,
+        onBlockedMediaOrigin: onBlockedMediaOrigin);
+    if (fallback != null) {
+      add(fallback.baseUrl, BetterPlayerVideoFormat.dash,
+          inlineManifest: fallback.content);
+    }
+  }
   if (indexedManifest != null &&
       sources.firstOrNull?.inlineDashManifest != null) {
     // The generic DASH and HLS routes can pick another companion. Try a
@@ -1745,6 +1755,34 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
     }
   }
 
+  // Both direct API links and frontend redirects can hand Android an
+  // unsigned Companion MPD. Only the selected instance can supply its
+  // signed player source. Never forward the Companion query or headers.
+  BetterPlayerDataSource? _unsignedDashRecovery(
+      BetterPlayerDataSource source, Server server) {
+    final id = _playbackVideoId;
+    if (id == null ||
+        source.videoFormat != BetterPlayerVideoFormat.dash ||
+        source.inlineDashManifest != null ||
+        source.mediaCompanions == null ||
+        state.video?.liveNow == true ||
+        state.video?.isUpcoming == true) {
+      return null;
+    }
+    final target = Uri.parse(source.url);
+    final path = '/api/manifest/dash/id/$id';
+    if (!target.path.endsWith(path) ||
+        target.queryParameters.containsKey('check') ||
+        !allowsMediaCompanion(server, target)) {
+      return null;
+    }
+    final instance = mediaCompanionInstanceAddress(server);
+    if (instance == null) return null;
+    final url = '$instance$path?local=true';
+    return source.copyWith(
+        url: url, headers: mediaHeaders(server, url) ?? const {});
+  }
+
   Future<void> _handleSourceFailure(int generation, int sourceIndex) async {
     if (!_isCurrentAttempt(generation, sourceIndex) ||
         _playbackInitialized ||
@@ -1790,6 +1828,21 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
     final server = _playbackServer;
     if (server != null) {
       service.dashManifestResolver.invalidate(source.url, server);
+    }
+    // Only a failed unsigned handoff needs a signed player source. Use a
+    // fresh attempt index so delayed native errors cannot retry it twice.
+    if (server != null &&
+        !_instanceFallbackDisqualified &&
+        !_networkTransportFailure &&
+        !_sourceBackendRetryable &&
+        _playbackSources.length < _maxPlaybackSources) {
+      final frontend = _unsignedDashRecovery(source, server);
+      if (frontend != null) {
+        _playbackSourceIndex++;
+        _playbackSources.insert(_playbackSourceIndex, frontend);
+        await _setupPlaybackSource(recoverUnsigned: true);
+        return;
+      }
     }
     if (_playbackSourceIndex + 1 >= _playbackSources.length) {
       // One observation per route. A transient failure of one representation
@@ -1984,7 +2037,9 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
   }
 
   Future<void> _setupPlaybackSource(
-      {bool seekAfterSetup = true, bool adoptedPausedSource = false}) async {
+      {bool seekAfterSetup = true,
+      bool adoptedPausedSource = false,
+      bool recoverUnsigned = false}) async {
     unawaited(_nativePositionSubscription?.cancel());
     _nativePositionSubscription = null;
     if (!_isCurrentAttempt(_playbackGeneration, _playbackSourceIndex)) return;
@@ -2048,6 +2103,7 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
           resolved = await Future.any([
             service.dashManifestResolver.resolve(source.url, videoId, server,
                 hasNativeCompanionContext: hasNativeCompanionContext,
+                recoverUnsigned: recoverUnsigned,
                 onRecoverableHttpFailure: (failure) {
                   if (_isCurrentAttempt(generation, sourceIndex)) {
                     _lastManifestHttpFailure = failure;
@@ -2106,6 +2162,11 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
           !hasGeneratedFallback) {
         inlineManifest = generateManifest(
             allowCompanionTracks: blockedRedirect && hasNativeCompanionContext);
+        // A missing check can leave only approved Companion tracks even
+        // when there was no cross-origin redirect to classify.
+        if (missingCheck && !blockedRedirect && hasNativeCompanionContext) {
+          inlineManifest ??= generateManifest(allowCompanionTracks: true);
+        }
         generatedManifest = inlineManifest != null;
       }
       if (resolved == null && inlineManifest == null) {

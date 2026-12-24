@@ -47,29 +47,29 @@ int? _parsePublished(dynamic published) {
   return null;
 }
 
-List<T>? _parseStreams<T>(
+List<T>? _parseMediaRows<T>(
   Object? value,
   T Function(Map<String, dynamic>) parse,
 ) {
   if (value is! List) return null;
 
-  final streams = <T>[];
+  final rows = <T>[];
   for (final item in value) {
     if (item is! Map) continue;
     try {
-      streams.add(parse(Map<String, dynamic>.from(item)));
+      rows.add(parse(Map<String, dynamic>.from(item)));
     } catch (_) {
-      // One incomplete format must not make the whole video unplayable.
+      // One incomplete format or caption must not make the video unplayable.
     }
   }
-  return streams;
+  return rows;
 }
 
 List<AdaptiveFormat>? _parseAdaptiveFormats(Object? value) =>
-    _parseStreams(value, AdaptiveFormat.fromJson);
+    _parseMediaRows(value, AdaptiveFormat.fromJson);
 
 List<FormatStream>? _parseFormatStreams(Object? value) =>
-    _parseStreams(value, FormatStream.fromJson);
+    _parseMediaRows(value, FormatStream.fromJson);
 
 bool _parseIsShort(Object? value) => value == true;
 
@@ -197,7 +197,17 @@ sealed class Video with _$Video implements ShareLinks, IdedVideo {
       (isListed == true || fromPublicListing);
 
   factory Video.fromJson(Map<String, Object?> json) =>
-      _restoreMusicArtwork(_$VideoFromJson(json));
+      _restoreMusicArtwork(_decodeVideo(json));
+
+  static Video _decodeVideo(Map<String, Object?> json) {
+    final captions = json['captions'];
+    if (captions == null || captions is List && captions.isEmpty) {
+      return _$VideoFromJson(json);
+    }
+    final video = _$VideoFromJson(Map.of(json)..remove('captions'));
+    return video.copyWith(
+        captions: _parseMediaRows(captions, Caption.fromJson) ?? const []);
+  }
 
   /// Some instances return the description only as HTML.
   String get displayDescription {

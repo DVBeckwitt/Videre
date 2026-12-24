@@ -110,6 +110,227 @@ void main() {
     await database.close();
   });
 
+  test('Watch Retry can recover from explicit rejection of playback fields',
+      () async {
+    respond = (request) async {
+      if (request.url.queryParameters.containsKey('fields')) {
+        return _response(request, 400, error: 'Unsupported fields');
+      }
+      return http.Response(
+          jsonEncode({
+            'videoId': _videoId,
+            'isListed': true,
+            'dashUrl': '/api/manifest/dash/id/$_videoId',
+            // A full reply may carry broken recommendations. A refresh only
+            // needs the playback fields, just as on the first Watch request.
+            'recommendedVideos': [null],
+          }),
+          200,
+          request: request);
+    };
+    final video = await load(
+        observer: VideoLoadObserver(
+            isCurrent: () => current,
+            onRetry: () => retries++,
+            playbackOnly: true));
+    expect(video.dashUrl, '/api/manifest/dash/id/$_videoId');
+    expect(video.recommendedVideos, isEmpty);
+    expect(requests, hasLength(2));
+    final first = requests.first;
+    final last = requests.last;
+    expect(first.url.queryParameters['fields'], contains('dashUrl'));
+    expect(last.url.queryParameters, isNot(contains('fields')));
+    expect(last.url.origin, first.url.origin);
+    expect(last.url.path, first.url.path);
+    expect(last.headers['X-Test-Account'], 'fixture');
+    expect(retries, 1);
+    expect(delays, isEmpty);
+  });
+
+  test('Watch Retry still rejects another recording in the full reply',
+      () async {
+    respond = (request) async => requests.length == 1
+        ? _response(request, 400, error: 'Unknown fields')
+        : http.Response('{"videoId":"otherrecord","isListed":true}', 200,
+            request: request);
+    await expectLater(
+        load(
+            observer: VideoLoadObserver(
+                isCurrent: () => current,
+                onRetry: () => retries++,
+                playbackOnly: true)),
+        throwsFormatException);
+    expect(requests, hasLength(2));
+    expect(retries, 1);
+  });
+
+  for (final (status, message, headers) in [
+    (400, 'Invalid video', const <String, String>{}),
+    (400, 'Unsupported fields', const {'retry-after': '90'}),
+    (403, 'Unsupported fields', const <String, String>{}),
+  ]) {
+    test('Watch Retry keeps refusal $status $message without a second read',
+        () async {
+      respond = (request) async =>
+          _response(request, status, error: message, headers: headers);
+      await expectLater(
+          load(
+              observer: VideoLoadObserver(
+                  isCurrent: () => current,
+                  onRetry: () => retries++,
+                  playbackOnly: true)),
+          throwsA(isA<InvidiousServiceError>()
+              .having((error) => error.statusCode, 'status', status)));
+      expect(requests, hasLength(1));
+      expect(retries, 0);
+    });
+  }
+
+  test('Watch keeps playable media and valid captions beside malformed rows',
+      () async {
+    respond = (request) async => http.Response(
+        jsonEncode({
+          'videoId': _videoId,
+          'isListed': true,
+          'dashUrl': '/api/manifest/dash/id/$_videoId',
+          'captions': [
+            {'label': 'Missing URL'},
+            {'label': 'English', 'languageCode': 'en', 'url': '/captions/en'},
+            null,
+            {'label': 12, 'url': '/captions/invalid'},
+            {'label': 'Invalid language', 'languageCode': [], 'url': '/bad'},
+            {'label': 'French', 'language_code': 'fr', 'url': '/captions/fr'},
+          ],
+        }),
+        200,
+        request: request);
+    final video = await load(
+        observer: VideoLoadObserver(
+            isCurrent: () => current,
+            onRetry: () => retries++,
+            onWatchDetails: (_) {}));
+    expect(video.dashUrl, '/api/manifest/dash/id/$_videoId');
+    expect(video.captions.map((caption) => caption.languageCode), ['en', 'fr']);
+    expect(requests, hasLength(1));
+    expect(retries, 0);
+  });
+
+  group('Watch field support', () {
+    Future<Video> watch({bool retry = false, String id = _videoId}) =>
+        api.getVideo(id,
+            loadObserver: VideoLoadObserver(
+                isCurrent: () => current,
+                onRetry: () => retries++,
+                playbackOnly: retry,
+                onWatchDetails: retry ? null : (_) {}));
+
+    bool projected(http.Request request) =>
+        request.url.queryParameters.containsKey('fields');
+
+    http.Response full(http.Request request,
+            {String? videoId,
+            bool playable = true,
+            Map<String, String> headers = const {}}) =>
+        http.Response(
+            jsonEncode({
+              'videoId': videoId ?? request.url.pathSegments.last,
+              'title': 'Test recording',
+              'isListed': true,
+              if (playable)
+                'dashUrl':
+                    '/api/manifest/dash/id/${request.url.pathSegments.last}',
+            }),
+            200,
+            request: request,
+            headers: {'content-type': 'application/json', ...headers});
+
+    setUp(() {
+      respond = (request) async => projected(request)
+          ? _response(request, 400, error: 'Unsupported fields')
+          : full(request);
+    });
+
+    test('learns per projection, expires, and clears with the session',
+        () async {
+      await watch();
+      const next = 'anotherid01';
+      expect((await watch(id: next)).videoId, next);
+      expect(requests.map(projected), [true, false, false]);
+      expect(retries, 1);
+      requests.clear();
+      await watch(retry: true);
+      await watch(retry: true);
+      expect(requests.map(projected), [true, false, false]);
+      requests.clear();
+      now = now.add(const Duration(minutes: 6));
+      await watch();
+      await watch();
+      api.clearSessionCaches();
+      await watch();
+      expect(requests.map(projected), [true, false, false, true, false]);
+    });
+
+    test('accounts on the same instance and Music keep their own requests',
+        () async {
+      await watch(retry: true);
+      await watch(retry: true);
+      expect(requests.map(projected), [true, false, false]);
+      requests.clear();
+      respond = (request) async => full(request);
+      await api.getMusicVideo(_videoId,
+          loadObserver: VideoLoadObserver(
+              isCurrent: () => current, onRetry: () {}, playbackOnly: true));
+      final second = _account.copyWith(id: 'another-account');
+      await database.upsertServer(second);
+      await database.useServer(second);
+      await watch(retry: true);
+      expect(requests.map(projected), [true, true]);
+    });
+
+    test('does not broaden playback-only Music on rejection', () async {
+      await expectLater(
+          api.getMusicVideo(_videoId,
+              loadObserver: VideoLoadObserver(
+                  isCurrent: () => current,
+                  onRetry: () {},
+                  playbackOnly: true)),
+          throwsA(isA<InvidiousServiceError>()));
+      expect(requests.map(projected), [true]);
+    });
+
+    for (final issue in [
+      'wrong ID',
+      'empty streams',
+      'Retry-After',
+      'denied'
+    ]) {
+      test('does not learn from an invalid fallback ($issue)', () async {
+        respond = (request) async {
+          if (projected(request)) {
+            return _response(request, 400, error: 'Unsupported fields');
+          }
+          if (issue == 'denied') return _response(request, 403);
+          return full(request,
+              videoId: issue == 'wrong ID' ? 'wrongvideo1' : _videoId,
+              playable: issue != 'empty streams',
+              headers: issue == 'Retry-After' ? {'retry-after': '60'} : {});
+        };
+        if (issue == 'wrong ID') {
+          await expectLater(watch(), throwsFormatException);
+        } else if (issue == 'denied') {
+          await expectLater(watch(), throwsA(isA<InvidiousServiceError>()));
+        } else {
+          await watch();
+        }
+        expect(requests.map(projected), [true, false]);
+        requests.clear();
+        respond = (request) async => full(request);
+        await watch();
+        expect(requests.map(projected), [true]);
+      });
+    }
+  });
+
   test('metadata retries, media refresh and native opens spend one allowance',
       () async {
     final budget = MusicStartupBudget(operationLimit: 4);

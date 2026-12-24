@@ -81,14 +81,16 @@ class _MusicRankedChartRowsState extends State<MusicRankedChartRows> {
             ? await preparation.versions(entry, isCurrent: current)
             : await preparation.prepare(entry,
                 isCurrent: current, retry: retry);
-        if (!current()) return;
+        if (!current() || result == null) return;
         Video? selected = preparation.selectedFor(entry);
-        if (result != null &&
-            (result.equivalents.isNotEmpty || result.alternatives.isNotEmpty) &&
-            (versions ||
-                selected == null &&
-                    result.preferred == null &&
-                    result.alternatives.isNotEmpty)) {
+        if (result.equivalents.isEmpty && result.alternatives.isEmpty) {
+          await _recover(entry, origin,
+              unavailable: result.instanceUnavailable,
+              recordingUnavailable: result.recordingUnavailable,
+              isCurrent: current);
+          return;
+        }
+        if (versions || selected == null && result.preferred == null) {
           setState(() => _opening = null);
           selected = await _chooseVersion(result, selected ?? result.preferred);
           if (!current() || selected == null) return;
@@ -101,7 +103,8 @@ class _MusicRankedChartRowsState extends State<MusicRankedChartRows> {
         song = candidates.firstOrNull;
         if (song == null) {
           await _recover(entry, origin,
-              unavailable: result?.routeUnavailable ?? false,
+              unavailable: result.instanceUnavailable,
+              recordingUnavailable: result.recordingUnavailable,
               isCurrent: current);
           return;
         }
@@ -118,9 +121,15 @@ class _MusicRankedChartRowsState extends State<MusicRankedChartRows> {
           startIndex: 0,
           occurrence: musicCardOccurrence(origin, entry.title),
           cardOrigin: origin);
-    } catch (_) {
+    } catch (error) {
       if (current()) {
-        await _recover(entry, origin, unavailable: true, isCurrent: current);
+        final unavailable = musicDiscoveryMustStop(error) ||
+            isMusicGatewayAccessFailure(error) ||
+            isMusicBrowseConnectionFailure(error);
+        await _recover(entry, origin,
+            unavailable: unavailable,
+            recordingUnavailable: !unavailable,
+            isCurrent: current);
       }
     } finally {
       if (mounted && revision == _revision) setState(() => _opening = null);
@@ -177,7 +186,9 @@ class _MusicRankedChartRowsState extends State<MusicRankedChartRows> {
   }
 
   Future<void> _recover(MusicChartEntry entry, MusicCardOrigin origin,
-      {required bool unavailable, required bool Function() isCurrent}) async {
+      {required bool unavailable,
+      bool recordingUnavailable = false,
+      required bool Function() isCurrent}) async {
     final locals = AppLocalizations.of(context)!;
     final preparation = _preparation;
     setState(() => _opening = null);
@@ -191,7 +202,9 @@ class _MusicRankedChartRowsState extends State<MusicRankedChartRows> {
           title: Text(entry.title),
           content: Text(unavailable
               ? locals.musicChartInstanceUnavailable
-              : locals.musicChartNoMatchingRecording),
+              : recordingUnavailable
+                  ? locals.musicChartRecordingUnavailable
+                  : locals.musicChartNoMatchingRecording),
           actions: [
             TextButton(
               onPressed: () => Navigator.of(context).pop(),
@@ -202,6 +215,12 @@ class _MusicRankedChartRowsState extends State<MusicRankedChartRows> {
                 onPressed: () =>
                     Navigator.of(context).pop(_ChartRecoveryAction.versions),
                 child: Text(locals.musicChartVersions),
+              ),
+            if (recordingUnavailable)
+              TextButton(
+                onPressed: () =>
+                    Navigator.of(context).pop(_ChartRecoveryAction.retry),
+                child: Text(locals.retry),
               ),
             if (!unavailable || preparation.canRetryRoute)
               FilledButton(
@@ -264,11 +283,13 @@ class _MusicRankedChartRowsState extends State<MusicRankedChartRows> {
                   ? opening || preparation.isPending(entry)
                       ? locals.musicChartResolvingRecording
                       : locals.musicChartFindRecording
-                  : result.routeUnavailable
-                      ? locals.musicChartInstanceUnavailable
-                      : result.alternatives.isEmpty
-                          ? locals.musicChartNoMatchingRecording
-                          : locals.musicChartVersions;
+                  : result.recordingUnavailable
+                      ? locals.musicPlaylistEntryCheckFailed
+                      : result.instanceUnavailable
+                          ? locals.musicChartInstanceUnavailable
+                          : result.alternatives.isEmpty
+                              ? locals.musicChartNoMatchingRecording
+                              : locals.musicChartVersions;
       return ListTile(
         key: ValueKey('music-ranked-chart-${entry.rank}'),
         leading:

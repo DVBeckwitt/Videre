@@ -294,6 +294,39 @@ void main() {
         expect(requests, hasLength(1));
       });
 
+      test('$entry keeps the last chart when all recordings lack duration',
+          () async {
+        final cache = chartCache();
+        const cached =
+            MusicTrack(videoId: _songId, title: 'Cached song', isListed: true);
+        await cache.writeChart(chartId, [cached], isCurrent: () => true);
+        respond = (request) async => _json(
+            chart([
+              {...rankedSong(0), 'lengthSeconds': 0},
+            ], count: 1),
+            request);
+
+        await expectLater(load(), throwsA(isA<MusicChartIncomplete>()));
+        expect(cache.readChart(chartId)!.single.videoId, _songId);
+        expect(requests, hasLength(1));
+      });
+
+      test('$entry accepts charts with only excluded zero-length rows',
+          () async {
+        await db.saveFilter(VideoFilter(value: 'Rank 4')..hideFromFeed = true);
+        respond = (request) async => _json(
+            chart([
+              {...rankedSong(0), 'lengthSeconds': 0, 'liveNow': true},
+              {...rankedSong(1), 'lengthSeconds': 0, 'isUpcoming': true},
+              {...rankedSong(2), 'lengthSeconds': 0, 'isListed': false},
+              {...rankedSong(3), 'lengthSeconds': 0},
+            ], count: 4),
+            request);
+
+        expect(await load(), isEmpty);
+        expect(requests, hasLength(1));
+      });
+
       test('$entry skips an invalid row in a complete source page', () async {
         respond = (request) async {
           expect(requestedPage(request), '1');

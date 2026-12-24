@@ -67,7 +67,10 @@ Future<MusicChartPreparationResult?> _matchRankedMusicChartEntry(
       artist: entry.artist,
       album: entry.album,
       durationSeconds: entry.durationSeconds);
-  if (recording == null || !current()) return null;
+  if (!current()) return null;
+  // A visible row retries cancelled work. Unusable credits are a final
+  // no-match for this lookup, so the listener can search manually.
+  if (recording == null) return MusicChartPreparationResult();
   final recommendations = RecommendationService.forProfile(database, profileId);
   final query = musicChartCatalogQuery(entry);
   final attempted = <String>{};
@@ -143,6 +146,13 @@ Future<MusicChartPreparationResult?> _matchRankedMusicChartEntry(
     var incomplete = false;
     try {
       tracks = await catalog.searchRankedChartCandidates(search, current,
+          isPreferred: exactOnly
+              ? (track) =>
+                  exact(track) &&
+                  track.toVideo().canRoutePublicly &&
+                  musicVideoAllowed(track.toVideo()) &&
+                  recommendations.eligibleMusic([track]).isNotEmpty
+              : null,
           isPlausible: (track) =>
               !attempted.contains(track.videoId) &&
               !seenTracks.containsKey(track.videoId) &&
@@ -220,8 +230,7 @@ Future<MusicChartPreparationResult?> _matchRankedMusicChartEntry(
       // never launch another metadata query after the failed verification.
       return equivalents.isNotEmpty || alternatives.isNotEmpty
           ? result()
-          : MusicChartPreparationResult(
-              routeUnavailable: true, routeFailureTransient: true);
+          : MusicChartPreparationResult.recordingFailure();
     }
     if (alternatives.isNotEmpty ||
         (!includeAlternatives && equivalents.isNotEmpty)) {
@@ -237,6 +246,9 @@ class MusicChartPreparationResult {
   final List<Video> alternatives;
   final bool probeBudgetExhausted;
   final bool routeUnavailable;
+  // The current route could not verify this recording. Other rows may work.
+  final bool recordingUnavailable;
+  bool get instanceUnavailable => routeUnavailable && !recordingUnavailable;
   final bool routeFailureTransient;
   final Duration? routeRetryAfter;
 
@@ -245,10 +257,17 @@ class MusicChartPreparationResult {
     Iterable<Video> alternatives = const [],
     this.probeBudgetExhausted = false,
     this.routeUnavailable = false,
+    this.recordingUnavailable = false,
     this.routeFailureTransient = false,
     this.routeRetryAfter,
   })  : equivalents = List.unmodifiable(equivalents),
         alternatives = List.unmodifiable(alternatives);
+
+  MusicChartPreparationResult.recordingFailure()
+      : this(
+            recordingUnavailable: true,
+            routeUnavailable: true,
+            routeFailureTransient: true);
 
   Video? get preferred => equivalents.firstOrNull;
 }
@@ -272,14 +291,21 @@ typedef _ChartScope = (int, int, int, MusicStreamingQuality, int);
 
 class _ChartRequest {
   final MusicChartEntry entry;
-  final owners = <bool Function()>[];
+  // A visible row can still own a warm request after the user taps elsewhere.
+  final _owners = <bool Function(), bool>{};
   final completion = Completer<MusicChartPreparationResult?>();
-  bool selected = false;
   bool retry = false;
   bool includeAlternatives = false;
 
   _ChartRequest(this.entry);
-  bool get current => owners.any((current) => current());
+  bool get current => _owners.keys.any((current) => current());
+  bool get selected =>
+      _owners.entries.any((owner) => owner.value && owner.key());
+
+  void attach(bool Function() isCurrent, {required bool selected}) {
+    _owners.removeWhere((current, _) => !current());
+    _owners[isCurrent] = selected || _owners[isCurrent] == true;
+  }
 }
 
 /// Shared between the compact shelf and the expanded chart. All preparation
@@ -300,6 +326,7 @@ class MusicChartPreparation extends ChangeNotifier {
   static const _maximumPlaybackRecoveries = 32;
   static const _readyLifetime = Duration(minutes: 2);
   static const _retryLifetime = Duration(seconds: 30);
+  static const _lookupLimit = Duration(seconds: 10);
 
   factory MusicChartPreparation.forProfile(
       IDbClient database, String profileId, MusicCatalogService catalog) {
@@ -423,8 +450,7 @@ class MusicChartPreparation extends ChangeNotifier {
     }
     final pending = _requests[key];
     if (pending != null) {
-      pending.owners.removeWhere((current) => !current());
-      if (!pending.owners.contains(isCurrent)) pending.owners.add(isCurrent);
+      pending.attach(isCurrent, selected: false);
       return pending.completion.future;
     }
     _discardObsoleteRequests();
@@ -529,8 +555,7 @@ class MusicChartPreparation extends ChangeNotifier {
     final key = _key(entry);
     final newlyQueued = !_requests.containsKey(key);
     final request = _requests.putIfAbsent(key, () => _ChartRequest(entry));
-    if (!request.owners.contains(isCurrent)) request.owners.add(isCurrent);
-    request.selected |= selected;
+    request.attach(isCurrent, selected: selected);
     request.retry |= retry;
     request.includeAlternatives |= includeAlternatives;
     if (selected &&
@@ -567,7 +592,6 @@ class MusicChartPreparation extends ChangeNotifier {
         _running = request;
         _cancellation = cancellation;
         bool current() =>
-            !cancellation.isCancelled &&
             _active &&
             _liveScope == scope &&
             identical(_requests[key], request) &&
@@ -579,13 +603,19 @@ class MusicChartPreparation extends ChangeNotifier {
           if (current() && deferred) {
             result = MusicChartPreparationResult(routeUnavailable: true);
           } else if (current()) {
-            result = await cancellation.run(() => _matchRankedMusicChartEntry(
-                request.entry,
-                database: _database,
-                profileId: _profileId,
-                catalog: _catalog,
-                isCurrent: current,
-                includeAlternatives: request.includeAlternatives));
+            // Bound the entire chain of searches, detail requests and probes.
+            // Cancel the transport without retiring the row's retry action.
+            result = await cancellation
+                .run(() => _matchRankedMusicChartEntry(request.entry,
+                    database: _database,
+                    profileId: _profileId,
+                    catalog: _catalog,
+                    isCurrent: () => !cancellation.isCancelled && current(),
+                    includeAlternatives: request.includeAlternatives))
+                .timeout(_lookupLimit, onTimeout: () {
+              cancellation.cancel();
+              return MusicChartPreparationResult.recordingFailure();
+            });
           }
         } on InvidiousServiceError catch (error) {
           if (current()) {
@@ -598,26 +628,33 @@ class MusicChartPreparation extends ChangeNotifier {
           }
         } on Exception catch (error) {
           if (current()) {
-            result = MusicChartPreparationResult(
-                routeUnavailable: true,
-                routeFailureTransient: isMusicBrowseConnectionFailure(error));
+            result = error is! TimeoutException &&
+                    (isMusicBrowseConnectionFailure(error) ||
+                        isMusicGatewayAccessFailure(error))
+                ? MusicChartPreparationResult(
+                    routeUnavailable: true,
+                    routeFailureTransient:
+                        isMusicBrowseConnectionFailure(error))
+                : MusicChartPreparationResult.recordingFailure();
           }
         } on StateError {
           if (current()) {
-            result = MusicChartPreparationResult(routeUnavailable: true);
+            result = MusicChartPreparationResult.recordingFailure();
           }
         }
-        if (current() && result != null) {
-          if (!deferred) {
-            if (result.routeUnavailable) {
-              final delay = result.routeRetryAfter ?? Duration.zero;
-              _routeRetryAt =
-                  _now().add(delay > _retryLifetime ? delay : _retryLifetime);
-              _routeFailureTransient = result.routeFailureTransient;
-            } else if (request.retry) {
-              _routeRetryAt = null;
-              _routeFailureTransient = false;
-            }
+        // A cooldown is shared state, never a cached verdict on an
+        // unattempted song. It may be cleared by a successful manual retry.
+        if (!current()) {
+          result = null;
+        } else if (result != null && !deferred) {
+          if (result.instanceUnavailable) {
+            final delay = result.routeRetryAfter ?? Duration.zero;
+            _routeRetryAt =
+                _now().add(delay > _retryLifetime ? delay : _retryLifetime);
+            _routeFailureTransient = result.routeFailureTransient;
+          } else if (request.retry && !result.recordingUnavailable) {
+            _routeRetryAt = null;
+            _routeFailureTransient = false;
           }
           final old = _results[key];
           if (request.includeAlternatives && old != null) {
@@ -630,6 +667,7 @@ class MusicChartPreparation extends ChangeNotifier {
                 alternatives: merge(old.$1.alternatives, result.alternatives),
                 probeBudgetExhausted: result.probeBudgetExhausted,
                 routeUnavailable: result.routeUnavailable,
+                recordingUnavailable: result.recordingUnavailable,
                 routeFailureTransient: result.routeFailureTransient,
                 routeRetryAfter: result.routeRetryAfter);
           }
@@ -652,18 +690,23 @@ class MusicChartPreparation extends ChangeNotifier {
           if (request.includeAlternatives && !result.routeUnavailable) {
             _versionsChecked.add(key);
           }
-          _results[key] = (
-            result,
-            _now()
-                .add(result.preferred != null ? _readyLifetime : _retryLifetime)
-          );
+          // A failed search for extra versions does not invalidate a ready
+          // recording or extend its lifetime. Instance failures still apply.
+          final keepPrepared = request.includeAlternatives &&
+              result.recordingUnavailable &&
+              old?.$1.preferred != null;
+          if (!keepPrepared) {
+            _results[key] = (
+              result,
+              _now().add(
+                  result.preferred != null ? _readyLifetime : _retryLifetime)
+            );
+          }
           if (_results.length > _maximumResults) {
             _selected.remove(_results.keys.first);
             _versionsChecked.remove(_results.keys.first);
             _results.remove(_results.keys.first);
           }
-        } else {
-          result = null;
         }
         if (identical(_requests[key], request)) _requests.remove(key);
         if (!request.completion.isCompleted) {

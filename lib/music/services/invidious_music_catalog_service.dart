@@ -623,11 +623,13 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
   Future<List<MusicTrack>> searchRankedChartCandidates(
       String query, bool Function() isCurrent,
       {required bool Function(MusicTrack) isPlausible,
+      bool Function(MusicTrack)? isPreferred,
       required Comparator<MusicTrack> compare}) async {
     final page = await _searchPage(query, MusicCatalogSearchType.songs, 1,
         isCurrent: isCurrent,
         verifySongs: true,
         chartCandidate: isPlausible,
+        preferredChartCandidate: isPreferred,
         rankChartCandidates: compare);
     return page.hits
         .whereType<MusicCatalogSongHit>()
@@ -666,6 +668,7 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
     void Function(MusicCatalogSearchPage, Duration validFor)? onCached,
     Server? publicSearchBackup,
     bool Function(MusicTrack)? chartCandidate,
+    bool Function(MusicTrack)? preferredChartCandidate,
     Comparator<MusicTrack>? rankChartCandidates,
   }) async {
     if (page < 1) throw ArgumentError.value(page, 'page');
@@ -810,10 +813,12 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
           continue;
         }
       }
-      if (chartCandidate != null && toVerify.length > 8) {
-        if (rankChartCandidates == null) {
-          throw const MusicChartRecordingAmbiguous();
-        }
+      if (chartCandidate != null &&
+          rankChartCandidates == null &&
+          toVerify.length > 8) {
+        throw const MusicChartRecordingAmbiguous();
+      }
+      if (rankChartCandidates != null && toVerify.length > 1) {
         final wireOrder = {
           for (final (index, row) in toVerify.indexed) row.$1: index
         };
@@ -824,7 +829,7 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
               ? order
               : wireOrder[a.$1]!.compareTo(wireOrder[b.$1]!);
         });
-        toVerify.removeRange(8, toVerify.length);
+        if (toVerify.length > 8) toVerify.removeRange(8, toVerify.length);
       }
       // Bound detail lookups for a server-controlled page. Advancing past a
       // partially verified page would silently skip possible matches.
@@ -871,6 +876,15 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
       final transport = HttpRequestCancellation();
       final detach =
           HttpRequestCancellation.current?.onCancel(transport.cancel);
+      // Once a verified match is available, give other copies a short
+      // chance to qualify for recovery without waiting for a stalled upload.
+      final finishChart = Completer<void>();
+      Timer? chartTimer;
+      void finishChartSoon() {
+        chartTimer ??=
+            Timer(const Duration(milliseconds: 650), finishChart.complete);
+      }
+
       Future<void> verify((String, String, String?) candidate) async {
         final (key, id, publisher) = candidate;
         final result = await transport.run(() =>
@@ -882,23 +896,46 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
                         chartRecording: chartCandidate != null,
                         verifiedPublisher: publisher)
                     : _verifySearchArtist(api, server, id, checkVerification)));
+        if (!verifying) return;
         if (onProgress != null || preview != null) {
           await checkVerification();
           _requireCurrentDiscovery(verificationCurrent);
         }
         hits[key] = result;
+        if (result is MusicCatalogSongHit &&
+            preferredChartCandidate?.call(result.track) == true) {
+          finishChartSoon();
+        }
         publishProgress();
       }
 
       var next = 0;
+      var incompleteChartCandidates = false;
       (Object, StackTrace)? verificationFailure;
       Future<void> verifyRemaining() async {
         try {
-          while (next < toVerify.length) {
+          while (!incompleteChartCandidates && next < toVerify.length) {
             _requireCurrentDiscovery(verificationCurrent);
             await verify(toVerify[next++]);
           }
         } catch (error, trace) {
+          // A per-video JSON failure stops dispatch but may race a good
+          // recording already in flight. Refusals and cooldowns still abort.
+          if (verifying &&
+              rankChartCandidates != null &&
+              error is InvidiousServiceError &&
+              error.statusCode == 500 &&
+              !error.responseWasHtml &&
+              !error.isGatewayResponse &&
+              !error.blocksFurtherFeedRequests &&
+              error.retryAfter == null &&
+              error.errorCode?.trim().isNotEmpty == true &&
+              !isUnavailableBackend(error) &&
+              api.musicSpeculationCooldown(server) == null) {
+            incompleteChartCandidates = true;
+            finishChartSoon();
+            return;
+          }
           // A late failure stops the other worker before it dispatches again.
           // Its resulting cancellation must not replace the original failure.
           final (cause, stack) = verificationFailure ??= (error, trace);
@@ -907,34 +944,22 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
         }
       }
 
-      var incompleteChartCandidates = false;
       try {
         await check();
         publishProgress();
-        await Future.wait([
+        final workers = Future.wait<void>([
           for (var lane = 0;
               lane < concurrency && lane < toVerify.length;
               lane++)
             verifyRemaining(),
         ], eagerError: true);
-      } on InvidiousServiceError catch (error) {
-        // One per-video JSON failure can coexist with usable recordings. Only
-        // the ranked chart may keep completed details. Cancel remaining work
-        // as before, with no further searches of this row after this failure.
-        if (rankChartCandidates == null ||
-            verificationFailure == null ||
-            error.statusCode != 500 ||
-            error.responseWasHtml ||
-            error.isGatewayResponse ||
-            error.blocksFurtherFeedRequests ||
-            error.retryAfter != null ||
-            error.errorCode?.trim().isNotEmpty != true ||
-            isUnavailableBackend(error) ||
-            api.musicSpeculationCooldown(server) != null) {
-          rethrow;
+        if (rankChartCandidates == null) {
+          await workers;
+        } else {
+          await Future.any<void>([workers, finishChart.future]);
         }
-        incompleteChartCandidates = true;
       } finally {
+        chartTimer?.cancel();
         // A fatal response ends the page immediately and forbids any remaining
         // verification from retrying or following redirects.
         verifying = false;
@@ -3051,6 +3076,7 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
     }
 
     var received = 0;
+    var missingDuration = false;
     Playlist? first;
     final windows = <String>{};
     final occurrences = <String>{};
@@ -3122,9 +3148,12 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
         if (occurrence == null || occurrences.add(occurrence)) received++;
         if (!_videoId.hasMatch(video.videoId) ||
             video.title?.trim().isNotEmpty != true ||
-            (video.lengthSeconds ?? 0) <= 0 ||
             video.hasRestrictedDownloadVisibility ||
             !musicVideoAvailable(video)) {
+          continue;
+        }
+        if ((video.lengthSeconds ?? 0) <= 0) {
+          missingDuration = missingDuration || musicVideoAllowed(video);
           continue;
         }
         final previous = recordings[video.videoId];
@@ -3141,6 +3170,9 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
       }
       final expected = first.videoCount.clamp(0, _maximumChartTracks);
       if (received >= expected) {
+        // A page of otherwise eligible songs without durations cannot
+        // confirm an empty chart or replace a previously complete snapshot.
+        if (recordings.isEmpty && missingDuration) incomplete(first);
         return collection(first, complete: true);
       }
       if (sourceCount == 0) incomplete(first);

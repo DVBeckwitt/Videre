@@ -266,11 +266,12 @@ abstract class MusicCatalogService {
   Future<List<MusicTrack>> getTrendingSongs() async =>
       throw const MusicCatalogUnsupported();
 
-  /// A chart tap can try several releases. Rank a large search page before
-  /// spending its detail budget, while playlist imports retain ambiguity review.
+  /// Rank before requesting details. Once [isPreferred] accepts a verified
+  /// recording, slow additional copies need not delay opening it.
   Future<List<MusicTrack>> searchRankedChartCandidates(
           String query, bool Function() isCurrent,
           {required bool Function(MusicTrack) isPlausible,
+          bool Function(MusicTrack)? isPreferred,
           required Comparator<MusicTrack> compare}) =>
       searchChartRecordingCandidates(query, isCurrent,
           isPlausible: isPlausible);

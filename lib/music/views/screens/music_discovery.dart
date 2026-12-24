@@ -3387,6 +3387,7 @@ class _FreshSelectionState extends State<_FreshSelection>
                 ranks.add(entry.rank))
               entry,
         ].take(musicChartMaximumLimit).toList();
+        _retryChartOnVisit = _providerChart.isEmpty;
         _resetGenreClassification();
         return;
       }
@@ -3399,6 +3400,8 @@ class _FreshSelectionState extends State<_FreshSelection>
           }));
       if (!current()) return;
       _chooseChartTracks(tracks);
+      // Keep a successful empty result until the next explicit Charts visit.
+      _retryChartOnVisit = _chartTracks.isEmpty;
       _resetGenreClassification();
       final cache = session.cache;
       if (cache != null) {
@@ -3739,6 +3742,20 @@ class _FreshSelectionState extends State<_FreshSelection>
         _chartAccess?.value == accessRevision &&
         _sameScope(session);
     bool current() => sameSource() && _visible;
+    // Hidden preloads skip genre matching, and leaving Charts cancels it.
+    // Resume only when this chart is visible and still needs a classification.
+    final resumeGenre = appleGenreMarket != null &&
+        _classifiedChart == null &&
+        !_genreLoading &&
+        !_genreFailed &&
+        !loading &&
+        _rankedChart.isNotEmpty &&
+        _visible;
+    if (resumeGenre) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && current()) unawaited(_loadAppleGenres());
+      });
+    }
     final recordings = {
       if (stock)
         for (final entry in entries)
@@ -3877,7 +3894,7 @@ class _FreshSelectionState extends State<_FreshSelection>
               },
             ),
           )
-        else if (loading || _genreLoading)
+        else if (loading || _genreLoading || resumeGenre)
           const _DiscoveryPlaceholder(
             key: ValueKey('music-home-chart-loading'),
             child: MusicTopChartLoading(),

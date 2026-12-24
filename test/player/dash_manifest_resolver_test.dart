@@ -821,6 +821,34 @@ void main() {
     expect(paths, ['/watch', '/companion/api/manifest/dash/id/next-video']);
   });
 
+  test('a signed route hint does not suppress the next public player URL',
+      () async {
+    final next = original.replaceAll(videoId, 'next-video');
+    final calls = <Uri>[];
+    final resolver = DashManifestResolver(MockClient((request) async {
+      final uri = request.url;
+      calls.add(uri);
+      if (uri.path == '/watch') {
+        final first = uri.queryParameters['v'] == videoId;
+        return http.Response(watchPage(first ? recovered : next), 200);
+      }
+      if (uri.toString() == original) return http.Response('No check ID.', 400);
+      return http.Response(staticMpd, 200, request: request);
+    }));
+    expect(await resolver.resolve(original, videoId, server), recovered);
+    calls.clear();
+    final bodies = <String>[];
+    expect(
+        await resolver.resolve(next, 'next-video', server,
+            onManifest: bodies.add),
+        next);
+    expect(calls.map((u) => u.path), ['/watch', Uri.parse(next).path]);
+    expect(bodies, [staticMpd]);
+    calls.clear();
+    expect(await resolver.resolve(next, 'next-video', server), next);
+    expect(calls, isEmpty);
+  });
+
   test('a video-specific server failure does not blacklist other videos',
       () async {
     var calls = 0;
@@ -917,14 +945,26 @@ void main() {
     });
   }
 
-  for (final status in [401, 403, 429]) {
+  for (final (status, challenge) in [
+    (401, null),
+    (403, null),
+    (407, null),
+    (429, null),
+    (451, null),
+    (400, 'WWW-Authenticate'),
+    (503, 'Proxy-Authenticate'),
+  ]) {
     for (final failedStep in [1, 2, 3]) {
       test('DASH HTTP $status stops fallback at request $failedStep', () async {
         var calls = 0;
         final bodies = <String>[];
         final resolver = DashManifestResolver(MockClient((_) async {
           calls++;
-          if (calls == failedStep) return http.Response('Refused', status);
+          if (calls == failedStep) {
+            return http.Response(
+                status == 400 ? 'No check ID.' : 'Refused', status,
+                headers: {if (challenge != null) challenge: 'Basic'});
+          }
           return calls == 1
               ? http.Response('No check ID.', 400)
               : http.Response(watchPage(recovered), 200);
@@ -939,6 +979,19 @@ void main() {
       });
     }
   }
+
+  test('authentication headers leave successful manifest responses intact',
+      () async {
+    final resolver = DashManifestResolver(MockClient((request) async =>
+        http.Response(staticMpd, 200,
+            request: request, headers: {'WWW-Authenticate': 'Basic'})));
+    final bodies = <String>[];
+    expect(
+        await resolver.resolve(original, videoId, server,
+            onManifest: bodies.add),
+        original);
+    expect(bodies, [staticMpd]);
+  });
 
   for (final retryAfter in ['10', 'invalid', 'Tue, 10 Nov 2026 12:00:10 GMT']) {
     test('DASH cooldown $retryAfter cannot become backend fallback', () async {
@@ -1135,6 +1188,36 @@ void main() {
       '?local=true&check=sig%2bABC%3d&part=1&part=2';
   final companionAccount =
       server.copyWith(mediaCompanionOrigins: ['https://media.example:8443']);
+
+  const tokenizedMpd =
+      'https://media.example:8443/assets/video.mpd?token=sig%2bABC%3d&part=1&part=2';
+  final unsignedApi = signedCompanion.split('&check=').first;
+  for (final (description, location, expected) in [
+    ('keeps a tokenized MPD', tokenizedMpd, tokenizedMpd),
+    ('stops a repeated unsigned API redirect', unsignedApi, null),
+  ]) {
+    test('unsigned Companion recovery $description', () async {
+      final requests = <Uri>[];
+      final resolver = DashManifestResolver(MockClient((request) async {
+        requests.add(request.url);
+        if (request.url.path == '/watch') {
+          return http.Response(watchPage(recovered), 200);
+        }
+        return http.Response('', 302, headers: {'location': location});
+      }));
+      var blocked = false;
+      final result = await resolver.resolve(original, videoId, companionAccount,
+          recoverUnsigned: true,
+          hasNativeCompanionContext: true,
+          onMediaOriginBlocked: () => blocked = true);
+      expect(result, expected);
+      expect(blocked, isFalse);
+      expect(requests, [
+        Uri.parse('${server.url}/watch?v=$videoId&quality=dash&local=true'),
+        Uri.parse(recovered),
+      ]);
+    });
+  }
 
   for (final recoverSignature in [false, true]) {
     test(

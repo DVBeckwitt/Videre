@@ -23,6 +23,7 @@ import 'package:clipious/music/models/music_catalog_search.dart'
     show MusicCatalogSearchPage, MusicCatalogSongHit;
 import 'package:clipious/music/models/music_artist.dart';
 import 'package:clipious/music/models/music_artist_page.dart';
+import 'package:clipious/music/models/music_chart_preferences.dart';
 import 'package:clipious/music/models/music_charts.dart';
 import 'package:clipious/music/models/music_collection.dart';
 import 'package:clipious/music/models/music_library_entry.dart';
@@ -2002,6 +2003,149 @@ void main() {
     expect(arguments.queue, isEmpty);
   });
 
+  testWidgets('An oversized chart credit settles and offers manual search',
+      (tester) async {
+    final entry = MusicChartEntry(
+        title: 'Ensemble recording', artist: 'A' * 241, rank: 1);
+    final preparation =
+        MusicChartPreparation.forProfile(db, db.profileId, catalog);
+    await show(tester,
+        settle: false,
+        screen: MusicRankedChartRows(
+          entries: [entry],
+          database: db,
+          profileId: db.profileId,
+          chartId: 'spotify:US',
+          title: 'Spotify',
+          scrollable: true,
+          isCurrent: () => true,
+        ));
+    await waitForMusicState(tester, () => preparation.resultFor(entry) != null);
+    expect(find.text('No matching recording'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('music-ranked-chart-1')));
+    await tester.pumpAndSettle();
+    expect(find.text('Search Music catalog'), findsOneWidget);
+    expect(catalog.chartRecordingQueries, isEmpty);
+    await tester.tap(find.text('Close'));
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('Incomplete recording checks affect only their own chart row',
+      (tester) async {
+    const incomplete = MusicChartEntry(
+        title: 'Unverified recording', artist: 'Chart artist', rank: 1);
+    const available = MusicChartEntry(
+        title: 'Verified recording', artist: 'Chart artist', rank: 2);
+    final held = Completer<List<MusicTrack>>();
+    final query = musicChartCatalogQuery(incomplete);
+    catalog.chartRecordingHolds[query] = held;
+    catalog.chartRecordingMatches[musicChartCatalogQuery(available)] = [
+      MusicTrack(
+          videoId: 'verified001',
+          title: available.title,
+          artists: [available.artist],
+          isArtTrack: true,
+          isListed: true),
+    ];
+    final preparation =
+        MusicChartPreparation.forProfile(db, db.profileId, catalog);
+    await show(tester,
+        settle: false,
+        screen: MusicRankedChartRows(
+          entries: const [incomplete, available],
+          database: db,
+          profileId: db.profileId,
+          chartId: 'spotify:US',
+          title: 'Spotify',
+          scrollable: true,
+          isCurrent: () => true,
+        ));
+    await waitForMusicState(
+        tester, () => catalog.chartRecordingQueries.contains(query),
+        settle: false);
+    held.completeError(MusicChartCandidatesIncomplete(const []));
+    await waitForMusicState(
+        tester,
+        () =>
+            preparation.resultFor(incomplete) != null &&
+            preparation.resultFor(available) != null);
+    expect(
+        find.descendant(
+            of: find.byKey(const ValueKey('music-ranked-chart-1')),
+            matching: find
+                .text('Could not verify recording availability. Try again.')),
+        findsOneWidget);
+    expect(find.text('Music instance unavailable'), findsNothing);
+    expect(
+        find.descendant(
+            of: find.byKey(const ValueKey('music-ranked-chart-2')),
+            matching: find.text('YouTube Music · Official audio')),
+        findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey('music-ranked-chart-1')));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Couldn’t load a matching recording'),
+        findsOneWidget);
+    expect(find.text('Music instance unavailable'), findsNothing);
+    expect(find.text('Search Music catalog'), findsOneWidget);
+    expect(
+        catalog.chartRecordingQueries.where((q) => q == query), hasLength(2));
+    await tester.tap(find.text('Retry'));
+    await tester.pumpAndSettle();
+    expect(
+        catalog.chartRecordingQueries.where((q) => q == query), hasLength(3));
+    expect(preparation.resultFor(available)?.preferred?.videoId, 'verified001');
+    await tester.tap(find.text('Close'));
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('A failed Versions lookup keeps the prepared song playable',
+      (tester) async {
+    const entry = MusicChartEntry(
+        title: 'Verified recording', artist: 'Chart artist', rank: 1);
+    final query = musicChartCatalogQuery(entry);
+    catalog.chartRecordingMatches[query] = [
+      MusicTrack(
+          videoId: 'verified001',
+          title: entry.title,
+          artists: [entry.artist],
+          isArtTrack: true,
+          isListed: true),
+    ];
+    final preparation =
+        MusicChartPreparation.forProfile(db, db.profileId, catalog);
+    await show(tester,
+        settle: false,
+        screen: MusicRankedChartRows(
+          entries: const [entry],
+          database: db,
+          profileId: db.profileId,
+          chartId: 'spotify:US',
+          title: 'Spotify',
+          scrollable: true,
+          isCurrent: () => true,
+        ));
+    await waitForMusicState(tester, () => preparation.canCheckVersions(entry));
+    final ready = preparation.resultFor(entry);
+    final held = Completer<List<MusicTrack>>();
+    catalog.chartRecordingHolds[query] = held;
+    await tester.tap(find.byTooltip('Versions'));
+    await waitForMusicState(
+        tester, () => catalog.chartRecordingQueries.length == 2,
+        settle: false);
+    held.completeError(TimeoutException('Extra versions timed out'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Close'));
+    await tester.pumpAndSettle();
+    expect(preparation.resultFor(entry), same(ready));
+    expect(preparation.canCheckVersions(entry), isTrue);
+
+    await tester.tap(find.byKey(const ValueKey('music-ranked-chart-1')));
+    await waitForMusicState(tester, () => router.pushed != null);
+    expectSongQueue(['verified001'], 0);
+    expect(catalog.chartRecordingQueries, [query, query]);
+  });
+
   testWidgets('Expired negative chart result waits for another deliberate tap',
       (tester) async {
     const first = MusicChartEntry(
@@ -2544,6 +2688,88 @@ void main() {
 
     expect(catalog.chartRequests, hasLength(2));
     expect(find.byKey(const ValueKey('music-home-chart')), findsOneWidget);
+  });
+
+  testWidgets('Charts retries empty results once per explicit visit',
+      (tester) async {
+    catalog.chartTracks = [];
+    await show(tester);
+    expect(catalog.chartRequests, hasLength(1));
+
+    await selectFilter(tester, 'charts');
+    expect(catalog.chartRequests, hasLength(2));
+    expect(find.text('No results found.'), findsOneWidget);
+    await selectFilter(tester, 'forYou');
+    expect(catalog.chartRequests, hasLength(2));
+
+    catalog.chartTracks = [_discovered];
+    await selectFilter(tester, 'charts');
+    expect(catalog.chartRequests, hasLength(3));
+    expect(find.text(_discovered.title), findsOneWidget);
+  });
+
+  testWidgets('An empty external chart retries only when reopened',
+      (tester) async {
+    final spotify = _RankedChartFixture(MusicChartProvider.spotify, {'US'}, []);
+    await show(tester,
+        chartProviders: MusicChartProviders(providers: [spotify]));
+    await selectFilter(tester, 'charts');
+    await chooseChartSource(tester, MusicChartProvider.spotify);
+    expect(find.text('No results found.'), findsOneWidget);
+    expect(spotify.requests, ['US']);
+
+    await selectFilter(tester, 'forYou');
+    expect(spotify.requests, ['US']);
+    spotify.entries.add(
+        const MusicChartEntry(title: 'Returned song', artist: 'DJ', rank: 3));
+    await selectFilter(tester, 'charts');
+    expect(spotify.requests, ['US', 'US']);
+    expect(find.byKey(const ValueKey('music-ranked-chart-3')), findsOneWidget);
+  });
+
+  testWidgets('Charts resumes a saved genre after preload and interruption',
+      (tester) async {
+    await tester.runAsync(() => const MusicChartPreferences(
+        genres: {MusicChartProvider.youtubeMusic: 'pop'}).save(db));
+    catalog.chartTracks = const [
+      MusicTrack(
+          videoId: 'chartmusic1',
+          title: 'Matched song',
+          artists: ['DJ'],
+          isListed: true),
+    ];
+    final apple = _RankedChartFixture(
+        MusicChartProvider.appleMusic, {'US'}, const [],
+        held: true);
+    await show(tester, chartProviders: MusicChartProviders(providers: [apple]));
+    expect(catalog.chartRequests, hasLength(1));
+    expect(apple.requests, isEmpty);
+
+    Future<void> openCharts() async {
+      final filter = find.byKey(const ValueKey('music-home-filter-charts'));
+      await tester.ensureVisible(filter);
+      await tester.tap(filter);
+      await tester.pump();
+      await tester.pump();
+      expect(find.byKey(const ValueKey('music-home-chart-loading')),
+          findsOneWidget);
+      expect(find.text('No results found.'), findsNothing);
+    }
+
+    await openCharts();
+    final first = apple.replies.single;
+    await selectFilter(tester, 'forYou');
+    expect(apple.active.single(), isFalse);
+    await openCharts();
+    expect(apple.requests, ['US', 'US']);
+    first.complete(const []);
+    apple.replies.last.complete(const [
+      MusicChartEntry(
+          title: 'Matched song', artist: 'DJ', rank: 4, genres: {'pop'}),
+    ]);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('music-ranked-chart-1')), findsOneWidget);
+    expect(catalog.chartRequests, hasLength(1));
   });
 
   testWidgets('opening Charts retries a connection failure during preload',

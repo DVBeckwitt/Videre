@@ -54,6 +54,10 @@ import 'offline_video_home_shelf.dart';
 
 part 'for_you_warm_host.dart';
 
+bool _playerCoversHome(PlayerCubit? player) =>
+    player != null &&
+    (player.state.isPip || (!player.state.isHidden && !player.state.isMini));
+
 /// Flow's HomeScreen/HomeFeedGrid at 565d1f7 is the presentation reference.
 /// This Flutter implementation retains Videre's local state and Invidious
 /// provider. No upstream URL, extractor, image loader or asset is used.
@@ -284,7 +288,7 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
     _interestsRevision = _engine.videoInterestsRevision;
     _feedbackRevision = _engine.videoFeedbackRevision;
     _engine.changes.addListener(_changed);
-    playbackHistoryRevision.addListener(_changed);
+    playbackHistoryRevision.addListener(_historyChanged);
     communityFilters.changes.addListener(_changed);
     recommendationSubscriptionRevision.addListener(_subscriptionsChanged);
     NetworkProxy.instance.addBeforeApply(_resetForProxy);
@@ -681,6 +685,14 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
       _current;
 
   bool get _impressionsActive => _impressionSurface && _rankedViewport;
+
+  void _historyChanged() {
+    // Progress keeps saving while Watch covers Home. Recheck the latest
+    // history on reveal instead of scanning it on every playback tick.
+    if (_discoveryVisible && !_playerCoversHome(context.read<PlayerCubit>())) {
+      _changed();
+    }
+  }
 
   void _setDiscoveryVisible(bool discoveryVisible) {
     if (_discoveryVisible == discoveryVisible) return;
@@ -1648,7 +1660,7 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
     unawaited(_settingsChanges.cancel());
     unawaited(_networkChanges?.cancel());
     _engine.changes.removeListener(_changed);
-    playbackHistoryRevision.removeListener(_changed);
+    playbackHistoryRevision.removeListener(_historyChanged);
     communityFilters.changes.removeListener(_changed);
     recommendationSubscriptionRevision.removeListener(_subscriptionsChanged);
     NetworkProxy.instance.removeBeforeApply(_resetForProxy);
@@ -1972,10 +1984,7 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
     final (playerCoversHome, floatingVideo) =
         context.select((PlayerCubit player) {
       final state = player.state;
-      return (
-        state.isPip || (!state.isHidden && !state.isMini),
-        !state.isHidden && !state.isAudio
-      );
+      return (_playerCoversHome(player), !state.isHidden && !state.isAudio);
     });
     final homeVisible = widget.active &&
         routeVisible &&

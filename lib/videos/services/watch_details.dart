@@ -15,10 +15,12 @@ const _watchOptionalMetadataFields = {
 };
 
 enum _PlaybackMetadataProjection {
+  playbackOnly,
   watch,
   music;
 
   String get fields {
+    if (this == playbackOnly) return Service._playbackMetadataFields;
     const common = '${Service._playbackMetadataFields},author,authorId,'
         'authorUrl,videoThumbnails,isShort,chapters,musicMetadata,authorVerified,'
         'genre,viewCount,published';
@@ -36,6 +38,16 @@ bool _rejectsVideoFieldSelection(InvidiousServiceError error) {
   return (code.contains('field') || code.contains('selection')) &&
       const ['invalid', 'unsupported', 'unknown', 'unrecognized', 'not support']
           .any(code.contains);
+}
+
+extension _VideoRequestFields on ServerRequest {
+  ServerRequest withoutVideoFields() {
+    final query = Map.of(uri.queryParametersAll)..remove('fields');
+    return ServerRequest(
+        uri: uri.replace(queryParameters: query),
+        headers: headers,
+        server: server);
+  }
 }
 
 extension _DeferredWatchDetails on Service {

@@ -25,6 +25,7 @@ import 'package:clipious/player/states/player.dart';
 import 'package:clipious/player/states/tv_player_settings.dart';
 import 'package:clipious/player/states/video_player.dart';
 import 'package:clipious/player/views/components/audio_language_picker.dart';
+import 'package:clipious/player/watch_dash_manifest.dart';
 import 'package:clipious/service.dart';
 import 'package:clipious/settings/models/backend_selector.dart';
 import 'package:clipious/settings/models/db/server.dart';
@@ -875,6 +876,90 @@ void main() {
     expect(nativeAudioSelections, isNotEmpty);
     expect(nativeAudioSelections, everyElement('French'));
   });
+
+  for (final outcome in [
+    'success',
+    'missing check',
+    'refused',
+    'cooldown',
+    'transient',
+    'signed failed',
+    'direct',
+    'direct success',
+    'direct refused',
+    'other video',
+    'other port',
+    'watch refused'
+  ]) {
+    test('unsigned Companion redirect on a custom port: $outcome', () async {
+      mockMediaCompanionTransport();
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      const companion = 'https://media.example:8443';
+      const path = '/api/manifest/dash/id/ABCDEFGHIJK';
+      const unsigned = '$companion/companion$path?local=true';
+      const signed = '$unsigned&check=test%2Bvalue';
+      final selected = (await db.getCurrentlySelectedServer())
+          .copyWith(customHeaders: {'X-Test-Instance': 'frontend'});
+      await db.upsertServer(selected);
+      await db.setMediaCompanionOrigin(selected, companion, enabled: true);
+      final requests = <http.Request>[];
+      service.httpClient.close();
+      service = Service(httpClient: MockClient((request) async {
+        requests.add(request);
+        if (request.url.path == '/watch') {
+          if (outcome == 'watch refused') return http.Response('Denied', 403);
+          final link = switch (outcome) {
+            'other video' => signed.replaceAll('ABCDEFGHIJK', 'ABCDEFGHIJL'),
+            'other port' => signed.replaceAll(':8443', ':9443'),
+            _ => signed,
+          };
+          return http.Response(
+              '<video id="player"><source type="application/dash+xml" src="${link.replaceAll('&', '&amp;')}"></video>',
+              200);
+        }
+        return http.Response('', 302, headers: {'location': unsigned});
+      }));
+      final direct = outcome.startsWith('direct');
+      final refused = outcome.endsWith('refused') && outcome != 'watch refused';
+      final success = outcome.endsWith('success');
+      if (refused) {
+        deniedSources.add(unsigned);
+      } else if (outcome == 'cooldown') {
+        rateLimitedSources.add(unsigned);
+      } else if (outcome == 'transient') {
+        transientSources.add(unsigned);
+      } else if (!success) {
+        failedSources.add(unsigned);
+        if (outcome == 'signed failed') failedSources.add(signed);
+      }
+      final video = create(Video(
+          videoId: 'ABCDEFGHIJK',
+          lengthSeconds: 60,
+          dashUrl: direct ? unsigned : 'https://instance.example$path'));
+      addTearDown(video.close);
+      await video.playVideo(false);
+      await _flush();
+      final probe = !success &&
+          !refused &&
+          !const {'cooldown', 'transient'}.contains(outcome);
+      final recovered = outcome == 'missing check' ||
+          outcome == 'signed failed' ||
+          outcome == 'direct';
+      expect(requests.map((request) => request.url.path),
+          [if (!direct) path, if (probe) '/watch']);
+      expect(
+          requests.every((r) =>
+              r.url.origin == selected.url &&
+              r.headers['X-Test-Instance'] == 'frontend'),
+          isTrue);
+      expect(sources, [unsigned, if (recovered) signed]);
+      for (final item in nativeSources) {
+        expect(item['headers'], isEmpty);
+        expect(item['mediaCompanions']['origins'], [companion]);
+      }
+    });
+  }
 
   test('signed companion handoff clears frontend headers before native setup',
       () async {
@@ -2028,6 +2113,152 @@ void main() {
 
         expect(events, contains(BetterPlayerEventType.pause));
       });
+
+      for (final host in [origin, '$approved:8443/companion']) {
+        test(
+            'indexed-only Watch uses an inline MPD without fetching a synthetic URL from $host',
+            () async {
+          if (host != origin) {
+            await db.setMediaCompanionOrigin(selected, '$approved:8443',
+                enabled: true);
+          }
+          final video = create(Video(
+              videoId: 'ABCDEFGHIJK',
+              lengthSeconds: 60,
+              isListed: true,
+              adaptiveFormats: [
+                adaptive('$host/videoplayback?itag=134', '134', height: 360),
+                adaptive('$host/videoplayback?itag=140', '140'),
+              ]));
+          addTearDown(video.close);
+          await video.playVideo(false);
+          await _flush();
+          expect(manifestRequests, isEmpty);
+          final source = nativeSources.single;
+          final manifest = source['inlineDashManifest'];
+          expect(manifest, contains('$host/videoplayback?itag=134'));
+          expect(manifest, contains('$host/videoplayback?itag=140'));
+          expect(video.canCheckOtherAudioTracks, isFalse);
+          if (host != origin) {
+            expect(source['mediaCompanions']['origins'], ['$approved:8443']);
+          }
+        });
+      }
+
+      test(
+          'indexed-only Watch rejects restricted, incomplete or ambiguous media',
+          () {
+        final v = adaptive(picture, '134', height: 360);
+        final a = adaptive(audio, '140');
+        final entry = Video(
+            videoId: 'ABCDEFGHIJK',
+            isListed: true,
+            lengthSeconds: 60,
+            adaptiveFormats: [v, a]);
+        final granted = selected.copyWith(mediaCompanionOrigins: [approved]);
+        expect(fallbackWatchDashManifest(entry, granted), isNotNull);
+        var blocked = false;
+        expect(
+            fallbackWatchDashManifest(entry, selected,
+                onBlockedMediaOrigin: () => blocked = true),
+            isNull);
+        expect(blocked, isTrue);
+        for (final invalid in [
+          entry.copyWith(isListed: false),
+          entry.copyWith(isListed: null),
+          entry.copyWith(liveNow: true),
+          entry.copyWith(isUpcoming: true),
+          entry.copyWith(paid: true),
+          entry.copyWith(lengthSeconds: 0),
+          entry.copyWith(dashUrl: '$unapproved/dash.mpd'),
+          entry.copyWith(hlsUrl: '$origin/live.m3u8'),
+          entry.copyWith(formatStreams: _video('startup').formatStreams),
+          entry.copyWith(adaptiveFormats: [v]),
+          entry.copyWith(adaptiveFormats: [a]),
+          entry.copyWith(
+              adaptiveFormats: [v, adaptive(audio, '140')..index = '550-999']),
+          entry.copyWith(adaptiveFormats: [
+            v,
+            adaptive('$approved/api/v1/auth/videoplayback', '140')
+          ]),
+          entry.copyWith(adaptiveFormats: [
+            v,
+            adaptive('$approved:8443/videoplayback', '140')
+          ]),
+          entry.copyWith(adaptiveFormats: [
+            v,
+            a,
+            adaptive('$unapproved/videoplayback?itag=141', '141')
+          ]),
+          entry.copyWith(adaptiveFormats: [
+            v,
+            a,
+            adaptive('$approved/videoplayback?itag=141', '141')
+              ..audioTrack = const AudioTrack(id: 'fr.1', displayName: 'French')
+          ]),
+        ]) {
+          expect(fallbackWatchDashManifest(invalid, granted), isNull);
+        }
+        expect(
+            fallbackWatchDashManifest(
+                entry, granted.copyWith(gatewayEnabled: true)),
+            isNull);
+      });
+
+      for (final (combined, rightPort, watchStatus) in [
+        (false, true, 200),
+        (true, true, 200),
+        (false, false, 200),
+        (true, true, 403),
+        (true, true, 429),
+        (true, true, 503),
+      ]) {
+        test(
+            'missing check with Companion indexes, combined=$combined port=$rightPort status=$watchStatus',
+            () async {
+          const companion = '$approved:8443';
+          const audioUrl = '$companion/companion/videoplayback?itag=140';
+          const videoUrl = '$companion/companion/videoplayback?itag=134';
+          await db.setMediaCompanionOrigin(
+              selected, rightPort ? companion : approved,
+              enabled: true);
+          service.httpClient.close();
+          service = Service(httpClient: MockClient((request) async {
+            probes.add(request);
+            if (request.url.path == dashPath) {
+              return http.Response('No check ID.', 400, request: request);
+            }
+            return http.Response(
+                '<video id="player"><source type="application/dash+xml" '
+                'src="$companion/companion$dashQuery"></video>',
+                watchStatus,
+                headers: {if (watchStatus == 503) 'retry-after': '60'},
+                request: request);
+          }));
+          final video = create(_video('startup', heights: combined ? [360] : [])
+              .copyWith(dashUrl: '$origin$dashPath', adaptiveFormats: [
+            adaptive(videoUrl, '134', height: 360),
+            adaptive(audioUrl, '140'),
+          ]));
+          addTearDown(video.close);
+          await video.playVideo(false);
+          await _flush();
+          expect(probes.map((r) => r.url.path), [dashPath, '/watch']);
+          expect(probes.every((r) => r.url.origin == origin), isTrue);
+          if (rightPort && watchStatus == 200) {
+            final source = nativeSources.single;
+            expect(source['uri'], '$origin$dashQuery');
+            expect(source['mediaCompanions']['origins'], [companion]);
+            final manifest = video
+                .videoController!.betterPlayerDataSource!.inlineDashManifest;
+            expect(manifest, contains(videoUrl));
+            expect(manifest, contains(audioUrl));
+          } else {
+            expect(nativeSources, isEmpty);
+            expect(player.state.mediaEvent.state, MediaState.error);
+          }
+        });
+      }
 
       for (final (grant, hasPicture, hasAudio) in [
         (true, true, true),

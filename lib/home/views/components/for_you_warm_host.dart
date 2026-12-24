@@ -115,7 +115,9 @@ class _ForYouWarmHostState extends State<ForYouWarmHost>
       _connection = connection;
       _published = _PublishedForYou();
     }
-    final scope = (epoch, connection, admitted());
+    final (player, covered) = context
+        .select((PlayerCubit? player) => (player, _playerCoversHome(player)));
+    final scope = (epoch, connection, admitted(), player);
     if (scope != _scope) {
       _scope = scope;
       _seed?.engine.changes.removeListener(_sourcesChanged);
@@ -123,6 +125,7 @@ class _ForYouWarmHostState extends State<ForYouWarmHost>
       if (admitted()) {
         final seed = _ForYouSeed(
             owner, server, () => _scope == scope && admitted(),
+            player: player,
             published: _published,
             forceInitialMembership: _followRevision != follows);
         _followRevision = follows;
@@ -132,6 +135,12 @@ class _ForYouWarmHostState extends State<ForYouWarmHost>
           if (seed.current()) unawaited(seed.prepare());
         });
       }
+    } else if (!covered && _seed?._again == true) {
+      // Keep the roster and page. Resume just one pending preparation.
+      final seed = _seed!;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (seed.current() && seed._again) unawaited(seed.prepare());
+      });
     }
     return _ForYouWarmScope(seed: _seed, child: widget.child);
   }
@@ -165,11 +174,14 @@ class _PublishedForYou {
 
 class _ForYouSeed {
   _ForYouSeed(this.owner, this.server, this.current,
-      {required this.forceInitialMembership, required this.published})
+      {required this.player,
+      required this.forceInitialMembership,
+      required this.published})
       : engine = RecommendationService.forProfile(owner, owner.profileId),
         admission = _ForYouAdmission(owner.forProfile(owner.profileId));
 
   final IDbClient owner;
+  final PlayerCubit? player;
   final Server? server;
   final bool Function() current;
   final RecommendationService engine;
@@ -236,12 +248,18 @@ class _ForYouSeed {
     _preparing = true;
     try {
       while (_again &&
+          !_playerCoversHome(player) &&
           current() &&
           engine.learningEnabled(RecommendationDomain.video)) {
         _again = false;
         final generation = engine.generation(RecommendationDomain.video);
         final request = membership();
         final membershipResult = await request;
+        // The player can expand before the host's next build.
+        if (_playerCoversHome(player)) {
+          _again = true;
+          return;
+        }
         final channels = membershipResult.channels;
         if (!current() ||
             !identical(request, _membership) ||
