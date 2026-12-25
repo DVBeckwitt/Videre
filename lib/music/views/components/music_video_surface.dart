@@ -14,6 +14,8 @@ import '../../../player/states/player.dart';
 import '../../../videos/models/video.dart';
 import '../../services/music_video_source.dart';
 
+const _bufferingTimeout = Duration(seconds: 15);
+
 /// Displays a silent video alongside the song's existing audio decoder.
 class MusicVideoSurface extends StatefulWidget {
   final Video? video;
@@ -48,6 +50,23 @@ class _MusicVideoSurfaceState extends State<MusicVideoSurface>
   int _index = 0;
   bool _foreground = true;
   int _foregroundVisit = 0;
+  Timer? _startupDeadline;
+
+  void _opening() {
+    // Include native setup and teardown in a single budget across renditions.
+    // A successful initialization ends the budget, even if playback later
+    // needs to rebuffer.
+    if (_sources.length < 2) return;
+    _startupDeadline ??= Timer(_bufferingTimeout, () {
+      setState(() => _index = _sources.length);
+      widget.onUnavailable();
+    });
+  }
+
+  void _endStartup() {
+    _startupDeadline?.cancel();
+    _startupDeadline = null;
+  }
 
   @override
   void initState() {
@@ -59,6 +78,7 @@ class _MusicVideoSurfaceState extends State<MusicVideoSurface>
   }
 
   void _selectSources() {
+    _endStartup();
     final video = widget.video;
     final uri = Uri.tryParse(widget._localUri ?? '');
     final sources = _sources = video != null
@@ -94,6 +114,7 @@ class _MusicVideoSurfaceState extends State<MusicVideoSurface>
   void didChangeAppLifecycleState(AppLifecycleState state) {
     final foreground = state == AppLifecycleState.resumed;
     if (_foreground == foreground) return;
+    if (!foreground) _endStartup();
     setState(() {
       _foreground = foreground;
       if (foreground) _foregroundVisit++;
@@ -102,6 +123,7 @@ class _MusicVideoSurfaceState extends State<MusicVideoSurface>
 
   @override
   void dispose() {
+    _endStartup();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
@@ -119,6 +141,7 @@ class _MusicVideoSurfaceState extends State<MusicVideoSurface>
         !showing ||
         !TickerMode.of(context) ||
         _index >= _sources.length) {
+      _endStartup();
       return const SizedBox.shrink();
     }
     final source = _sources[_index];
@@ -128,6 +151,11 @@ class _MusicVideoSurfaceState extends State<MusicVideoSurface>
       connection: video?.backendPlayback ?? video?.playbackConnection,
       source: source,
       offset: widget._offset,
+      onOpening: _opening,
+      onReady: _endStartup,
+      startupTimeout: _index + 1 < _sources.length
+          ? _bufferingTimeout ~/ _sources.length
+          : _bufferingTimeout,
       onError: (tryNext) {
         if (!mounted ||
             _index >= _sources.length ||
@@ -135,7 +163,10 @@ class _MusicVideoSurfaceState extends State<MusicVideoSurface>
           return;
         }
         setState(() => _index = tryNext ? _index + 1 : _sources.length);
-        if (_index == _sources.length) widget.onUnavailable();
+        if (_index == _sources.length) {
+          _endStartup();
+          widget.onUnavailable();
+        }
       },
     );
   }
@@ -145,6 +176,9 @@ class _SongVideoTexture extends StatefulWidget {
   final BackendPlayback? connection;
   final river.DataSource source;
   final Duration offset;
+  final VoidCallback onOpening;
+  final VoidCallback onReady;
+  final Duration startupTimeout;
   final ValueChanged<bool> onError;
 
   const _SongVideoTexture({
@@ -152,6 +186,9 @@ class _SongVideoTexture extends StatefulWidget {
     required this.connection,
     required this.source,
     required this.offset,
+    required this.onOpening,
+    required this.onReady,
+    required this.startupTimeout,
     required this.onError,
   });
 
@@ -212,6 +249,7 @@ class _SongVideoTextureState extends State<_SongVideoTexture>
         PlaybackInstanceFallback.revision.addListener(_backupConsentChanged);
       }
     }
+    widget.onOpening();
     unawaited(_open());
   }
 
@@ -283,7 +321,9 @@ class _SongVideoTextureState extends State<_SongVideoTexture>
   }
 
   void _watchBuffering() {
-    _timeout ??= Timer(const Duration(seconds: 15), () => unawaited(_fail()));
+    _timeout ??= Timer(
+        _size == null ? widget.startupTimeout : _bufferingTimeout,
+        () => unawaited(_fail()));
   }
 
   void _event(river.VideoEvent event) {
@@ -299,6 +339,7 @@ class _SongVideoTextureState extends State<_SongVideoTexture>
           return;
         }
         _duration = event.duration;
+        widget.onReady();
         setState(() {
           _size = size;
           _buffering = false;

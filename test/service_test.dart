@@ -4662,6 +4662,37 @@ void main() {
       });
     }
 
+    test('video search retains the original page size when skipping bad rows',
+        () async {
+      var calls = 0;
+      final client = MockClient((_) async {
+        calls++;
+        return http.Response(
+            jsonEncode([
+              for (var i = 0; i < 17; i++)
+                {'type': 'video', 'videoId': 'video-$i'},
+              {
+                'type': 'video',
+                'videoId': 'private',
+                'title': privateVideoString
+              },
+              {'type': 'video', 'videoId': ''},
+              null,
+            ]),
+            200);
+      });
+      addTearDown(client.close);
+      final api = Service(httpClient: client);
+      for (var i = 0; i < 2; i++) {
+        final result = await api.search('query',
+            type: SearchType.video, page: 1, enrichResults: false);
+        expect(result.rawCount, 20);
+        expect(result.videos.map((v) => v.videoId),
+            [for (var n = 0; n < 17; n++) 'video-$n']);
+      }
+      expect(calls, 2, reason: 'Partial responses must remain uncached');
+    });
+
     for (final endpoint in ['popular', 'trending', 'search']) {
       testWidgets(
           'concurrent $endpoint requests share work and decode separately',

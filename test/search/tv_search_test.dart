@@ -232,6 +232,34 @@ void main() {
     await tester.pump(const Duration(seconds: 1));
   });
 
+  testWidgets('TV search can reach the first channel after a full skipped page',
+      (tester) async {
+    fakeService.deferred = true;
+    await showSearch(tester);
+    final requests = fakeService.requests;
+    for (final request in requests) {
+      request.result.complete(SearchResults(
+          rawCount: request.type == SearchType.channel ? searchPageSize : 0));
+    }
+    await tester.pumpAndSettle();
+    final button = find.ancestor(
+      of: find.text('Load more'),
+      matching: find.byType(TvButton),
+    );
+    tester.widget<TvButton>(button).onPressed!(tester.element(button));
+    await tester.pump();
+    expect(requests.last.type, SearchType.channel);
+    expect(requests.last.page, 2);
+    requests.last.result.complete(SearchResults()
+      ..channels.add(Channel('Creator', 'UCabcdefghijklmnopqrstuv', '', null,
+          [], 0, null, null, false, null, '', null, null)));
+    await tester.pumpAndSettle();
+    expect(find.text('Channels'), findsOneWidget);
+    expect(find.text('Creator'), findsOneWidget);
+    expect(find.text('Load more'), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('TV video search can page past locally hidden results',
       (tester) async {
     fakeService.deferred = true;

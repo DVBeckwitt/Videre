@@ -81,10 +81,12 @@ class _App extends AppCubit {
 class _Catalog extends MusicCatalogService {
   final requests = <String>[];
   Completer<MusicCollection>? pending;
+  final delayed = <String, Completer<MusicCollection>>{};
 
   @override
   Future<MusicCollection> getPlaylist(String id) async {
     requests.add(id);
+    if (delayed[id] case final request?) return request.future;
     expect(id, _albumId);
     final request = pending;
     return request == null ? _album : await request.future;
@@ -241,6 +243,54 @@ void main() {
     expect(played.tracks.map((track) => track.indexId), everyElement(isNull));
     expect(played.tracks.last.musicMetadata?.albumPlaylistId, _albumId);
     expect(player.appended, isEmpty);
+  });
+
+  testWidgets('selected online playlists load two at a time in display order',
+      (tester) async {
+    final online = {
+      _album.id: _album,
+      for (final n in [1, 2])
+        'PLotherCollection$n': MusicCollection(
+          id: 'PLotherCollection$n',
+          title: 'Other playlist $n',
+          tracks: [MusicTrack(videoId: 'otherSong0$n', title: 'Song $n')],
+        ),
+    };
+    for (final item in online.values) {
+      catalog.delayed[item.id] = Completer();
+      if (item != _album) {
+        await tester.runAsync(() =>
+            MusicLibraryService.forProfile(db, db.profileId)
+                .save(MusicLibraryEntry.collection(item, album: false)));
+      }
+    }
+    await showPlaylists(tester);
+    await tester.tap(find.byKey(_selectCollections));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Select all'));
+    await tester.pumpAndSettle();
+    await chooseAction(tester, 'Shuffle');
+    expect(catalog.requests, hasLength(2));
+    void finish(String id) => catalog.delayed[id]!.complete(online[id]);
+    finish(catalog.requests[1]);
+    await tester.pump();
+    expect(catalog.requests, hasLength(3));
+    finish(catalog.requests.last);
+    await tester.pump();
+    expect(player.plays, isEmpty);
+    finish(catalog.requests.first);
+    await tester.pumpAndSettle();
+    expect(player.plays.single.shuffle, isTrue);
+    expect(player.plays.single.tracks.map((track) => track.videoId), [
+      ..._playlist.videos.map((v) => v.videoId),
+      for (final id in catalog.requests)
+        ...online[id]!.tracks.map((track) => track.videoId),
+    ]);
+    expect(player.playedSources.single?.map((source) => source?.playlistId), [
+      for (final _ in _playlist.videos) _playlist.playlistId,
+      for (final id in catalog.requests)
+        for (final _ in online[id]!.tracks) id,
+    ]);
   });
 
   testWidgets('appends all selected copies without starting playback',

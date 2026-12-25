@@ -213,11 +213,21 @@ class PlaylistCheckpoint {
         'successors': _successors.map((entry) => entry.toJson()).toList(),
       };
 
-  PlaylistResumeTarget? resolve(List<Video> videos) {
+  PlaylistResumeTarget? resolve(List<Video> videos, {bool complete = true}) {
     final entries = assignPlaylistEntryIds(videos);
     bool playable(Video video) =>
         !video.filtered && !video.filterHide && video.isUpcoming != true;
     final current = _entry.locate(entries, reference);
+    // An early page can contain a saved neighbor or a copy of the same
+    // upload without its stable ID. Wait for the actual occurrence before
+    // allowing a partial list to resume, even after a failed page.
+    if (!complete &&
+        (current < 0 ||
+            (indexId?.isNotEmpty == true &&
+                entries[current].indexId != indexId) ||
+            (!completed && !playable(entries[current])))) {
+      return null;
+    }
     if (current >= 0) {
       if (!completed && playable(entries[current])) {
         return PlaylistResumeTarget(current, entries[current]);

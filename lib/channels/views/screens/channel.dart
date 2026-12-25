@@ -5,12 +5,12 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import '../../../l10n/generated/app_localizations.dart';
 import '../../../router.dart';
 import '../../../utils.dart';
+import '../../../utils/models/sharelink.dart';
 import '../../../utils/motion.dart';
-import '../../../utils/views/components/placeholders.dart';
 import '../../states/channel.dart';
-import '../components/channel_load_error.dart';
 import '../components/channel_search.dart';
 import '../components/info.dart';
+import 'info_tab.dart';
 
 @RoutePage()
 class ChannelScreen extends StatelessWidget {
@@ -21,6 +21,7 @@ class ChannelScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return BlocProvider(
+      key: ValueKey(channelId),
       create: (_) => ChannelCubit(ChannelController(channelId: channelId)),
       child: BlocBuilder<ChannelCubit, ChannelController>(
         buildWhen: (previous, current) =>
@@ -29,15 +30,9 @@ class ChannelScreen extends StatelessWidget {
             previous.hasError != current.hasError,
         builder: (context, state) {
           final channel = state.channel;
-          if (state.hasError) {
-            return Scaffold(
-              appBar: AppBar(),
-              body: ChannelLoadError(
-                  onRetry: context.read<ChannelCubit>().onReady),
-            );
-          }
-          if (channel == null) {
-            return Scaffold(appBar: AppBar(), body: const ChannelPlaceHolder());
+          final id = state.tabChannelId;
+          if (id == null) {
+            return Scaffold(appBar: AppBar(), body: const ChannelInfoTab());
           }
 
           final locals = AppLocalizations.of(context)!;
@@ -45,24 +40,24 @@ class ChannelScreen extends StatelessWidget {
           // Flow ChannelContent.kt and ChannelTabRow.kt at 565d1f7a keep
           // one collapsing header and pin the secondary tabs above the list.
           return AutoTabsRouter.tabBar(
-            key: ValueKey(channel.authorId),
+            key: ValueKey(id),
             animatePageTransition: AppMotion.allowsMovement(context),
             routes: [
-              ChannelInfoRoute(channel: channel),
-              ChannelVideoRoute(channel: channel),
-              ChannelShortsRoute(channel: channel),
-              ChannelStreamRoute(channel: channel),
-              ChannelPlaylistsRoute(channelId: channel.authorId),
+              ChannelInfoRoute(),
+              ChannelVideoRoute(),
+              ChannelShortsRoute(),
+              ChannelStreamRoute(),
+              ChannelPlaylistsRoute(channelId: id),
             ],
             builder: (context, page, controller) => ChannelSearchShell(
-              channelId: channel.authorId,
+              channelId: id,
               builder: (context, openSearch) => Scaffold(
                 body: NestedScrollView(
                   headerSliverBuilder: (context, innerScrolled) => [
                     SliverAppBar(
                       pinned: true,
-                      title: innerScrolled
-                          ? Text(channel.author,
+                      title: channel == null || innerScrolled
+                          ? Text(channel?.author ?? locals.channel,
                               overflow: TextOverflow.ellipsis)
                           : null,
                       actions: [
@@ -74,12 +69,15 @@ class ChannelScreen extends StatelessWidget {
                           ),
                         IconButton(
                           tooltip: locals.share,
-                          onPressed: () => showSharingSheet(context, channel),
+                          onPressed: () =>
+                              showSharingSheet(context, ChannelShareLinks(id)),
                           icon: const Icon(Icons.share_outlined),
                         ),
                       ],
                     ),
-                    SliverToBoxAdapter(child: ChannelHeader(channel: channel)),
+                    if (channel != null)
+                      SliverToBoxAdapter(
+                          child: ChannelHeader(channel: channel)),
                     PinnedHeaderSliver(
                       child: Material(
                         color: colors.surface,

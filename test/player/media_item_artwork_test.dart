@@ -536,11 +536,16 @@ void main() {
       final artwork = Completer<void>();
       final started = Completer<void>();
       var visible = true;
+      Map<Object?, Object?>? nativeItem;
       messenger.setMockMethodCallHandler(platform.handlerChannel, (call) async {
         if (call.method == 'setMediaItem') {
-          started.complete();
-          await artwork.future;
+          final item = call.arguments['mediaItem'] as Map<Object?, Object?>;
+          if (item['id'] == 'song') {
+            started.complete();
+            await artwork.future;
+          }
           // Android updates the bound service's notification before replying.
+          nativeItem = item;
           visible = true;
         } else if (call.method == 'stopService') {
           visible = false;
@@ -554,16 +559,49 @@ void main() {
       await started.future;
       await platform.stopService(const StopServiceRequest());
       expect(visible, isFalse);
+      final clearing = platform.setMediaItem(const SetMediaItemRequest(
+          mediaItem: MediaItemMessage(id: '', title: '')));
+      Future<void>? replacement;
       if (restarted) {
         await platform.setState(SetStateRequest(
             state: PlaybackStateMessage(
                 processingState: AudioProcessingStateMessage.ready)));
+        replacement = platform.setMediaItem(SetMediaItemRequest(
+            mediaItem: MediaItemMessage(
+                id: 'next',
+                title: 'Next',
+                artUri: Uri.parse('content://next'))));
       }
       artwork.complete();
-      await loading;
+      await Future.wait(
+          [loading, clearing, if (replacement != null) replacement]);
       expect(visible, restarted);
+      expect(nativeItem?['title'], restarted ? 'Next' : '');
+      expect(nativeItem?['artUri'], restarted ? 'content://next' : isNull);
     });
   }
+
+  test('an Android artwork failure does not block the next item', () async {
+    final platform = AndroidAudioService();
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final published = <String>[];
+    messenger.setMockMethodCallHandler(platform.handlerChannel, (call) async {
+      final id = call.arguments['mediaItem']['id'] as String;
+      if (id == 'old') throw PlatformException(code: 'artwork');
+      published.add(id);
+      return null;
+    });
+    addTearDown(() =>
+        messenger.setMockMethodCallHandler(platform.handlerChannel, null));
+    final failed = platform.setMediaItem(const SetMediaItemRequest(
+        mediaItem: MediaItemMessage(id: 'old', title: 'Old')));
+    final next = platform.setMediaItem(const SetMediaItemRequest(
+        mediaItem: MediaItemMessage(id: 'next', title: 'Next')));
+    await expectLater(failed, throwsA(isA<PlatformException>()));
+    await next.timeout(const Duration(seconds: 5));
+    expect(published, ['next']);
+  });
 
   test('switching people clears native metadata while the session stays idle',
       () async {

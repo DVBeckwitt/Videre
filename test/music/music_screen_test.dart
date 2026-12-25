@@ -68,6 +68,7 @@ import 'package:clipious/player/views/components/player.dart';
 import 'package:clipious/playlists/models/playlist.dart';
 import 'package:clipious/playlists/models/playlist_reference.dart';
 import 'package:clipious/playlists/services/playlist_load_session.dart';
+import 'package:clipious/playlists/services/playlist_progress.dart';
 import 'package:clipious/playlists/views/components/playlist_information.dart';
 import 'package:clipious/router.dart';
 import 'package:clipious/search/models/search_type.dart';
@@ -83,6 +84,7 @@ import 'package:clipious/utils/sembast_sqflite_database.dart';
 import 'package:clipious/utils/views/components/thumbnail.dart';
 import 'package:clipious/videos/models/adaptive_format.dart';
 import 'package:clipious/videos/models/db/history_video_cache.dart';
+import 'package:clipious/videos/models/db/progress.dart';
 import 'package:clipious/videos/models/music_metadata.dart';
 import 'package:clipious/videos/models/sponsor_segment.dart';
 import 'package:clipious/videos/models/video.dart';
@@ -5779,6 +5781,140 @@ void main() {
   });
 
   testWidgets(
+      'Play all starts on the first playable page and ignores a retired catalog',
+      (tester) async {
+    const upcoming = MusicTrack(
+        videoId: 'upcoming001', title: 'Upcoming song', isUpcoming: true);
+    final request = catalog.pendingPlaylist = Completer<MusicCollection>();
+    await show(tester,
+        screen:
+            const MusicScreen(playlistId: 'PLpublic', publicPlaylist: true));
+    await tester.pump();
+    catalog.playlistProgress!(const MusicCollection(
+        id: 'PLpublic',
+        title: 'Public playlist',
+        tracks: [upcoming],
+        loadingComplete: false));
+    await tester.pumpAndSettle();
+    final playAll = find.byKey(const ValueKey('music-play-all'));
+    expect(tester.widget<FilledButton>(playAll).onPressed, isNull);
+
+    catalog.playlistProgress!(const MusicCollection(
+        id: 'PLpublic',
+        title: 'Public playlist',
+        tracks: [upcoming, first],
+        loadingComplete: false));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(playAll);
+    await tester.tap(playAll);
+    await tester.pumpAndSettle();
+    final call = player.calls.single;
+    expect(call.startIndex, 1);
+    expect(call.startAt, Duration.zero);
+    expect(call.songTap, isFalse);
+    final loader = player.lastPlaylistLoader!..retain();
+    addTearDown(loader.release);
+    expect(loader.loading, isTrue);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    musicCatalogService = _Catalog();
+    request.complete(const MusicCollection(
+        id: 'PLpublic',
+        title: 'Public playlist',
+        tracks: [upcoming, first, second]));
+    await tester.pumpAndSettle();
+    expect(loader.error, isA<StateError>());
+    expect(loader.videos.map((video) => video.videoId),
+        [upcoming.videoId, first.videoId]);
+    expect(catalog.playlistRequests, ['PLpublic']);
+  });
+
+  testWidgets('Play all keeps the cached chart separate from a new ranking',
+      (tester) async {
+    final request = catalog.pendingPlaylist = Completer<MusicCollection>();
+    await show(tester,
+        screen:
+            const MusicScreen(playlistId: 'PLpublic', publicPlaylist: true));
+    await tester.pump();
+    catalog.playlistProgress!(const MusicCollection(
+        id: 'PLpublic',
+        title: 'Top 100',
+        tracks: [first],
+        loadingComplete: false,
+        isCachedSnapshot: true));
+    await tester.pumpAndSettle();
+    final playAll = find.byKey(const ValueKey('music-play-all'));
+    await tester.ensureVisible(playAll);
+    await tester.tap(playAll);
+    await tester.pumpAndSettle();
+    expect(player.calls.single.videos.single.videoId, first.videoId);
+    expect(player.lastPlaylistLoader, isNull);
+    request.complete(const MusicCollection(
+        id: 'PLpublic', title: 'Top 100', tracks: [second]));
+    await tester.pumpAndSettle();
+    expect(player.calls.single.videos.single.videoId, first.videoId);
+  });
+
+  testWidgets(
+      'Resume waits for the saved occurrence and keeps loading after exit',
+      (tester) async {
+    final reference = PlaylistReference(
+        kind: PlaylistSourceKind.public,
+        playlistId: 'PLpublic',
+        profileId: db.profileId);
+    final saved = assignPlaylistEntryIds(
+        [first.toVideo(), first.toVideo(), second.toVideo()]);
+    await tester.runAsync(() async {
+      await db.saveProgress(Progress(.42, first.videoId,
+          positionSeconds: 42, durationSeconds: 100));
+      await PlaylistProgressService.forProfile(db, db.profileId)
+          .save(reference, saved[1], entries: saved);
+    });
+    final request = catalog.pendingPlaylist = Completer<MusicCollection>();
+    await show(tester, screen: const MusicScreen(playlistId: 'PLpublic'));
+    await tester.pump();
+    // The old successor now appears before the saved duplicate.
+    catalog.playlistProgress!(const MusicCollection(
+        id: 'PLpublic',
+        title: 'Public playlist',
+        tracks: [first, second],
+        loadingComplete: false));
+    await tester.pumpAndSettle();
+    final resume = find.byKey(const ValueKey('music-playlist-resume'));
+    expect(resume, findsNothing);
+    expect(find.textContaining('no longer available'), findsNothing);
+
+    catalog.playlistProgress!(const MusicCollection(
+        id: 'PLpublic',
+        title: 'Public playlist',
+        tracks: [first, second, first],
+        loadingComplete: false));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(resume);
+    await tester.tap(resume);
+    await tester.pumpAndSettle();
+    final call = player.calls.single;
+    expect(call.startIndex, 2);
+    expect(call.startAt, const Duration(seconds: 42));
+    expect(call.videos, hasLength(3));
+    final loader = player.lastPlaylistLoader!..retain();
+    addTearDown(loader.release);
+    expect(loader.loading, isTrue);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    request.complete(const MusicCollection(
+        id: 'PLpublic',
+        title: 'Public playlist',
+        tracks: [first, second, first, second]));
+    await tester.pumpAndSettle();
+    expect(loader.complete, isTrue);
+    expect(loader.videos.take(3).map(playbackQueueId),
+        call.videos.map(playbackQueueId));
+    expect(loader.videos.map(playbackQueueId).toSet(), hasLength(4));
+    expect(catalog.playlistRequests, ['PLpublic']);
+  });
+
+  testWidgets(
       'partial playlist playback shares browser retry and keeps loading after exit',
       (tester) async {
     final request = catalog.pendingPlaylist = Completer<MusicCollection>();
@@ -5805,6 +5941,13 @@ void main() {
         tracks: [first],
         loadingComplete: false);
     catalog.playlistProgress!(prefix);
+    await tester.pumpAndSettle();
+    final scrollable = find
+        .descendant(
+            of: find.byType(ListView).last, matching: find.byType(Scrollable))
+        .first;
+    await tester.scrollUntilVisible(find.text(first.title), 150,
+        scrollable: scrollable);
     await tester.pumpAndSettle();
     await tester.tap(find.text(first.title).hitTestable().last);
     await tester.pumpAndSettle();

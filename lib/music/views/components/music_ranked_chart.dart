@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
@@ -336,7 +338,8 @@ class _MusicRankedChartRowsState extends State<MusicRankedChartRows> {
                 context,
                 origin,
                 () => _play(entry, origin,
-                    retry: result?.routeUnavailable == true)),
+                    retry: result?.routeUnavailable == true ||
+                        result == null && preparation.warmRetryDelay != null)),
       );
     }
 
@@ -414,6 +417,8 @@ class _VisibleChartRowState extends State<_VisibleChartRow> {
   bool _visibilityScheduled = false;
   bool _eligible = false;
   bool _completed = false;
+  bool _retried = false;
+  Timer? _retryTimer;
   int _visibilityEpoch = 0;
   Object? _scope;
   Future<MusicChartPreparationResult?>? _attempt;
@@ -422,6 +427,9 @@ class _VisibleChartRowState extends State<_VisibleChartRow> {
 
   void _resetAttempt() {
     _visibilityEpoch++;
+    _retryTimer?.cancel();
+    _retryTimer = null;
+    _retried = false;
     _attempt = null;
     _completed = false;
   }
@@ -434,20 +442,48 @@ class _VisibleChartRowState extends State<_VisibleChartRow> {
       _scope = scope;
       _eligible = eligible;
       _resetAttempt();
+      if (!eligible) {
+        scheduleMicrotask(widget.preparation.discardObsoleteRequests);
+      }
     }
     if (!eligible || _completed || _attempt != null) return;
+    if (_retryTimer != null) {
+      if (widget.preparation.warmRetryDelay != null) return;
+      // A deliberate retry on another row already restored the route.
+      _retryTimer!.cancel();
+      _retryTimer = null;
+    }
 
     final epoch = _visibilityEpoch;
     bool current() =>
         _current() &&
         epoch == _visibilityEpoch &&
         _scope == widget.preparation.warmScope;
+    bool waitForRoute() {
+      final delay = widget.preparation.warmRetryDelay;
+      if (delay == null) return false;
+      if (_retried) {
+        _completed = true;
+        return true;
+      }
+      _retried = true;
+      _retryTimer = Timer(delay, () {
+        _retryTimer = null;
+        if (current()) _warm();
+      });
+      return true;
+    }
+
     final attempt = widget.warm(current);
-    if (attempt == null) return;
+    if (attempt == null) {
+      waitForRoute();
+      return;
+    }
     _attempt = attempt;
     attempt.then((result) {
       if (!current() || !identical(_attempt, attempt)) return;
       _attempt = null;
+      if (result?.instanceUnavailable == true && waitForRoute()) return;
       // A terminal negative result counts for this exposure even when its
       // cache TTL later expires. A retired/preempted request can still resume.
       _completed = result != null;
@@ -496,6 +532,11 @@ class _VisibleChartRowState extends State<_VisibleChartRow> {
 
   @override
   void dispose() {
+    _visible = false;
+    _retryTimer?.cancel();
+    // Other owners of a shared lookup can still be mounted but deactivated
+    // while the chart subtree is unmounting. Check them after this frame.
+    scheduleMicrotask(widget.preparation.discardObsoleteRequests);
     _position?.removeListener(_scheduleVisibility);
     widget.preparation.removeListener(_scheduleVisibility);
     VisibilityDetectorController.instance.forget(_visibilityKey);

@@ -260,6 +260,55 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  testWidgets(
+      'video search pages past skipped rows and refreshes page one before requesting more',
+      (tester) async {
+    fakeService.deferred = true;
+    await showTab(tester, SearchType.video);
+    final requests = fakeService.requests;
+    Iterable<int?> pages() => requests.map((request) => request.page);
+    Future<void> completePage(String title, {bool full = true}) async {
+      requests.last.result.complete(
+          SearchResults(rawCount: full ? searchPageSize : 1)
+            ..videos.add(Video(videoId: title, title: title)));
+      await tester.pumpAndSettle();
+    }
+
+    await completePage('Original');
+    await tester.tap(find.text('Load more'));
+    await tester.pump();
+    await completePage('Older', full: false);
+    expect(pages(), [1, 2]);
+    expect(find.text('Load more'), findsNothing);
+
+    final refresh = tester
+        .widget<RefreshIndicator>(find.byType(RefreshIndicator))
+        .onRefresh();
+    await tester.pump();
+    expect(pages(), [1, 2, 1]);
+    expect(find.text('Original'), findsOneWidget);
+    await completePage('Fresh');
+    expect(pages(), [1, 2, 1]);
+    await refresh;
+    expect(find.text('Original'), findsNothing);
+    expect(find.text('Older'), findsNothing);
+    expect(find.text('Fresh'), findsOneWidget);
+
+    await tester.tap(find.text('Load more'));
+    await tester.pump();
+    requests.last.result.completeError(StateError('Offline'));
+    await tester.pumpAndSettle();
+    expect(find.text('Fresh'), findsOneWidget);
+    await tester.tap(find.text('Retry'));
+    await tester.pump();
+    expect(pages(), [1, 2, 1, 2, 2]);
+    await completePage('Recovered', full: false);
+    expect(find.text('Fresh'), findsOneWidget);
+    expect(find.text('Recovered'), findsOneWidget);
+    expect(find.text('Load more'), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('video search can page past locally hidden results',
       (tester) async {
     fakeService.hideFirstPage = true;

@@ -93,6 +93,7 @@ import 'package:clipious/settings/models/theme_palette.dart';
 import 'package:clipious/settings/models/db/settings.dart';
 import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/settings/models/db/video_filter.dart';
+import 'package:clipious/settings/models/errors/invidious_service_error.dart';
 import 'package:clipious/settings/views/screens/instances.dart';
 import 'package:clipious/utils/models/image_object.dart';
 import 'package:clipious/utils/motion.dart';
@@ -1654,7 +1655,105 @@ void main() {
           ]);
   const videoToggleKey = 'music-player-video-toggle';
   final videoToggle = find.byKey(const ValueKey(videoToggleKey));
+  const videoRetryKey = 'music-player-video-retry';
+  final videoRetry = find.byKey(const ValueKey(videoRetryKey));
   final videoSurface = find.byKey(const ValueKey('music-player-video'));
+
+  testWidgets('music video automatically recovers from a temporary timeout',
+      (tester) async {
+    final catalog = await seedVideoSong(tester);
+    await pump(tester);
+    final first = catalog.requests.single;
+    first.result.completeError(TimeoutException('offline'));
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    expect(catalog.requests, hasLength(1));
+    await tester.pump(const Duration(seconds: 1));
+    expect(catalog.requests, hasLength(2));
+    final retry = catalog.requests.last;
+    expect(retry.song, first.song);
+    retry.result.complete(clipFor(first.song));
+    await tester.pumpAndSettle();
+    expect(videoToggle, findsOneWidget);
+    expect(videoRetry, findsNothing);
+    expect(player.musicPlayRequests, isEmpty);
+  });
+
+  testWidgets('music video automatically retries only once after a cooldown',
+      (tester) async {
+    final catalog = await seedVideoSong(tester);
+    await pump(tester);
+    catalog.requests.single.result.completeError(InvidiousServiceError(
+        'Too many requests',
+        statusCode: 429,
+        retryAfter: const Duration(seconds: 5)));
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 4));
+    expect(tester.widget<IconButton>(videoRetry).onPressed, isNull);
+    expect(catalog.requests, hasLength(1));
+    await tester.pump(const Duration(seconds: 3));
+    expect(catalog.requests, hasLength(2));
+    catalog.requests.last.result.completeError(TimeoutException('offline'));
+    await tester.pump();
+    await tester.pump(const Duration(minutes: 1));
+    expect(catalog.requests, hasLength(2));
+    expect(tester.widget<IconButton>(videoRetry).onPressed, isNotNull);
+  });
+
+  testWidgets('minimizing cancels a scheduled music video retry',
+      (tester) async {
+    final catalog = await seedVideoSong(tester);
+    await pump(tester);
+    catalog.requests.single.result.completeError(TimeoutException('offline'));
+    await tester.pumpAndSettle();
+    expect(videoRetry, findsOneWidget);
+    await player.seed(player.state.copyWith(isMini: true));
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(seconds: 3));
+    expect(catalog.requests, hasLength(1));
+  });
+
+  testWidgets('music video timeout offers an explicit retry on the same song',
+      (tester) async {
+    final catalog = await seedVideoSong(tester);
+    await pump(tester);
+    final first = catalog.requests.single;
+    first.result.completeError(TimeoutException('offline'));
+    await tester.pumpAndSettle();
+    expect(videoToggle, findsNothing);
+    expect(videoRetry, findsOneWidget);
+    expect(catalog.requests, hasLength(1));
+    await tap(tester, videoRetryKey);
+    expect(catalog.requests, hasLength(2));
+    expect(videoRetry, findsNothing);
+    catalog.requests.last.result.complete(clipFor(first.song));
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(seconds: 3));
+    expect(catalog.requests, hasLength(2));
+    expect(videoToggle, findsOneWidget);
+    expect(videoRetry, findsNothing);
+    expect(player.musicPlayRequests, isEmpty);
+  });
+
+  testWidgets('music video retry respects Retry-After and a confirmed no match',
+      (tester) async {
+    final catalog = await seedVideoSong(tester);
+    await pump(tester);
+    catalog.requests.single.result.completeError(InvidiousServiceError(
+        'Too many requests',
+        statusCode: 429,
+        retryAfter: const Duration(seconds: 5)));
+    await tester.pumpAndSettle();
+    expect(tester.widget<IconButton>(videoRetry).onPressed, isNull);
+    await tester.pump(const Duration(seconds: 5));
+    expect(catalog.requests, hasLength(1));
+    await tap(tester, videoRetryKey);
+    expect(catalog.requests, hasLength(2));
+    catalog.requests.last.result.complete(null);
+    await tester.pumpAndSettle();
+    expect(videoToggle, findsNothing);
+    expect(videoRetry, findsNothing);
+  });
 
   for (final television in [false, true]) {
     testWidgets('music video switches only the artwork (TV: $television)',

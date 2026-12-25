@@ -132,7 +132,9 @@ including on a previous visit. Songs remain eligible when choices are limited.
 Open **Music → Discover → Genres** to browse the full genre list. Choose
 **Manage genres** to show, hide or reorder genres for your profile, then select
 **Save**. Open a genre to load up to 50 songs. You can play the first verified
-song while the remaining songs load.
+song while the remaining songs load. If loading is interrupted, **Retry**
+keeps the songs already found and continues checking the remaining results.
+Changing the Music instance, region or filters starts a fresh lookup.
 
 Open **Music → Discover → For you → Recommendation interests** to add an
 artist, genre, or phrase. Choose **Use my subscriptions** to preview verified
@@ -393,11 +395,13 @@ become available when the current catalog response arrives. The preview
 expires or clears if access changes.
 
 Selecting a track in a public or local playlist keeps the playlist in the
-queue, including earlier tracks and repeated occurrences. If you tap a track
-before the rest of a public playlist loads, its remaining tracks join the queue
-in playlist order as the pages arrive, even after you leave the playlist page.
-**Resume playlist** returns to that playlist's last occurrence and exact
-timestamp, independently of the most recently opened Music session. Progress
+queue, including earlier tracks and repeated occurrences. On a public playlist,
+**Play all** becomes available as soon as a playable song arrives. Later tracks
+join the queue in playlist order as pages load, even after you leave the page.
+If you start a cached Top 100 while it refreshes, the queue keeps the ranking
+you chose. Reopen the chart to play the new ranking.
+**Resume playlist** becomes available when your saved occurrence arrives.
+It returns to that position independently of the last Music session. Progress
 indicators use the same per-video resume position as Videos. Each profile keeps
 separate Music and Video histories. Open **Music → Library → Music history** to
 see what you played from Music. Playing a video in audio-only mode keeps it in

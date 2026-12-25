@@ -5397,7 +5397,7 @@ class Service {
     final response = await _get(req, cache: true, beforeRequest: beforeRequest);
     final rows = _handleResponse(response, logRoute: urlSearch);
     if (rows is! List) throw const FormatException('Expected search results');
-    final results = SearchResults();
+    final results = SearchResults(rawCount: rows.length);
     var malformed = false;
     for (final e in rows) {
       if (e is! Map<String, dynamic>) {

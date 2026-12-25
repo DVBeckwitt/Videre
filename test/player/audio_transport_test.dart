@@ -207,7 +207,30 @@ class _TransportPlatform extends JustAudioPlatform {
     final gate = initializationGate;
     initializationGate = null;
     if (gate != null) await gate;
-    return players[request.id] = _TransportPlayer(request.id, loadGates);
+    final player =
+        players[request.id] = _TransportPlayer(request.id, loadGates);
+    if (Platform.isAndroid) {
+      // Online Music on Android starts the prepared rendition through the
+      // per-decoder channel instead of JustAudioPlatform.play.
+      final channel =
+          MethodChannel('com.ryanheise.just_audio.methods.${request.id}');
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        if (call.method != 'playReady') throw MissingPluginException();
+        final revision = (call.arguments as Map)['videreLoadRevision'];
+        if (revision == null ||
+            player.events.isClosed ||
+            player.loads.isEmpty ||
+            player.loads.last.toMap()['videreLoadRevision'] != revision) {
+          return false;
+        }
+        await player.play(PlayRequest());
+        return true;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    }
+    return player;
   }
 
   @override
@@ -2449,7 +2472,13 @@ void main() {
     });
   }, variant: TargetPlatformVariant.only(TargetPlatform.android));
 
-  for (final mode in ['enabled', 'disabled', 'revoked', 'private']) {
+  for (final mode in [
+    'enabled',
+    'disabled',
+    'revoked',
+    'private',
+    'low queue'
+  ]) {
     testWidgets('Music radio admits similar songs only after decoding ($mode)',
         (tester) async {
       await _withRadioPlayer(tester, (player, platform, handler, server) async {
@@ -2524,6 +2553,17 @@ void main() {
           expect(player.state.playQueue, ordinary.map((song) => song.videoId));
           return;
         }
+        if (mode == 'low queue') {
+          for (final track in ordinary.take(2)) {
+            player.removeVideoFromQueue(track.videoId);
+          }
+          await _waitForRadio(
+              () => player.state.playQueue.contains(ordinary.last.videoId),
+              'A low queue releases the ready songs before the optional decode.');
+          expect(player.state.playQueue,
+              ordinary.skip(2).map((song) => song.videoId));
+          expect(lookup.current(), isTrue);
+        }
         proof.complete(true);
         await _waitForRadio(() => player.state.playQueue.contains(good.videoId),
             'The verified suggestion is published while another is pending.');
@@ -2533,6 +2573,14 @@ void main() {
             'Decoded suggestions were interleaved.');
         lookup.result.complete([good, next]);
         expect(decoded, [broken.videoId, good.videoId, next.videoId]);
+        if (mode == 'low queue') {
+          expect(player.state.playQueue, [
+            ...ordinary.skip(2).map((song) => song.videoId),
+            good.videoId,
+            next.videoId,
+          ]);
+          return;
+        }
         expect(player.state.playQueue, [
           ...ordinary.take(3).map((song) => song.videoId),
           good.videoId,

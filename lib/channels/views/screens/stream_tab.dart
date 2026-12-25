@@ -13,11 +13,9 @@ class ChannelStreamTab extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return channel == null
-        ? const SizedBox.shrink()
-        : ChannelVideosView(
-            channel: channel!,
-            getVideos: service.getChannelStreams,
-          );
+    return ChannelVideosView(
+      channel: channel,
+      getVideos: service.getChannelStreams,
+    );
   }
 }

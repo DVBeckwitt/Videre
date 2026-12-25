@@ -11,6 +11,7 @@ import '../../../videos/models/video.dart';
 class MusicPlaylistResume extends StatelessWidget {
   final PlaylistReference reference;
   final List<Video> videos;
+  final bool complete;
   final bool enabled;
   final Future<void> Function(int index, Duration position) onPlay;
 
@@ -19,6 +20,7 @@ class MusicPlaylistResume extends StatelessWidget {
     required this.reference,
     required this.videos,
     required this.onPlay,
+    this.complete = true,
     this.enabled = true,
   });
 
@@ -37,9 +39,9 @@ class MusicPlaylistResume extends StatelessWidget {
           final checkpoint = progress.get(reference);
           if (checkpoint == null) return const SizedBox.shrink();
           final locals = AppLocalizations.of(context)!;
-          final target = checkpoint.resolve(videos);
+          final target = checkpoint.resolve(videos, complete: complete);
           if (target == null) {
-            return checkpoint.completed
+            return !complete || checkpoint.completed
                 ? const SizedBox.shrink()
                 : Text(locals.playlistResumeUnavailable);
           }

@@ -532,6 +532,8 @@ void main() {
     final failed = await pending;
     expect(failed?.routeUnavailable, isTrue);
     expect((await queued)?.instanceUnavailable, isTrue);
+    expect(preparation.resultFor(other), isNull);
+    expect(preparation.warmRetryDelay, isNotNull);
     expect(preparation.canRetryRoute, isTrue);
     expect(preparation.warm(other, isCurrent: () => true), isNull);
     expect(catalog.queries, 1);
@@ -540,6 +542,7 @@ void main() {
     final recovered =
         await preparation.prepare(entry, isCurrent: () => true, retry: true);
     expect(recovered?.preferred?.videoId, track.videoId);
+    expect(preparation.warmRetryDelay, isNull);
     expect(catalog.queries, greaterThan(1));
     expect(preparation.resultFor(other), isNull);
   });
@@ -563,6 +566,7 @@ void main() {
         isTrue);
     now = now.add(const Duration(seconds: 31));
     expect(preparation.canRetryRoute, isFalse);
+    expect(preparation.warmRetryDelay, const Duration(seconds: 89));
     expect(
         (await preparation.prepare(entry, isCurrent: () => true, retry: true))
             ?.routeUnavailable,
@@ -570,6 +574,7 @@ void main() {
     expect(catalog.queries, 1);
     now = now.add(const Duration(minutes: 2));
     expect(preparation.canRetryRoute, isTrue);
+    expect(preparation.warmRetryDelay, isNull);
     await preparation.prepare(entry, isCurrent: () => true, retry: true);
     expect(catalog.queries, 2);
   });

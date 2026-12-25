@@ -1277,10 +1277,26 @@ class PageBasedPaginatedList<T> extends PaginatedList<T> {
   final int maxResults;
   int page = 1;
   bool hasMore = true;
-  final Future<List<T>> Function(int page, int maxResults) getItemsFunc;
+  final Future<({List<T> items, int rawCount})> Function(int page) _getPage;
+  final bool _refreshFirstOnly;
 
   PageBasedPaginatedList(
-      {required this.maxResults, required this.getItemsFunc});
+      {required this.maxResults,
+      required Future<List<T>> Function(int page, int maxResults) getItemsFunc})
+      : _refreshFirstOnly = false,
+        _getPage = ((page) async {
+          final items = await getItemsFunc(page, maxResults);
+          return (items: items, rawCount: items.length);
+        });
+
+  /// Refresh the first page immediately and request later pages as needed.
+  /// The endpoint can return more rows than survive parsing or filtering.
+  PageBasedPaginatedList.onDemand(
+      {required this.maxResults,
+      required Future<({List<T> items, int rawCount})> Function(int page)
+          getPage})
+      : _refreshFirstOnly = true,
+        _getPage = getPage;
 
   @override
   bool getHasMore() {
@@ -1289,9 +1305,9 @@ class PageBasedPaginatedList<T> extends PaginatedList<T> {
 
   @override
   Future<List<T>> getItems() async {
-    var list = await getItemsFunc(page, maxResults);
-    hasMore = list.length == maxResults;
-    return list;
+    final result = await _getPage(page);
+    hasMore = result.rawCount >= maxResults;
+    return result.items;
   }
 
   @override
@@ -1315,13 +1331,15 @@ class PageBasedPaginatedList<T> extends PaginatedList<T> {
     final items = <T>[];
     var refreshedPage = 1;
     var refreshedHasMore = true;
-    // Some endpoints (including search) have a fixed page size. Reload each
-    // visible page rather than assuming they honor a larger result limit.
+    // History refreshes all loaded pages. Search restarts at the top and can
+    // display its new matches without waiting for the previous page range.
     while (true) {
-      final next = await getItemsFunc(refreshedPage, maxResults);
-      items.addAll(next);
-      refreshedHasMore = next.length == maxResults;
-      if (!refreshedHasMore || refreshedPage >= page) break;
+      final next = await _getPage(refreshedPage);
+      items.addAll(next.items);
+      refreshedHasMore = next.rawCount >= maxResults;
+      if (_refreshFirstOnly || !refreshedHasMore || refreshedPage >= page) {
+        break;
+      }
       refreshedPage++;
     }
     // Preserve the old cursor if any of the requests fail.

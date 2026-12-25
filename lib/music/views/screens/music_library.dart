@@ -15,6 +15,7 @@ import 'package:clipious/globals.dart';
 import 'package:clipious/l10n/generated/app_localizations.dart';
 import 'package:clipious/main.dart' show isTv;
 import 'package:clipious/music/models/music_artist_identity.dart';
+import 'package:clipious/music/models/music_collection.dart';
 import 'package:clipious/music/models/music_collection_order.dart';
 import 'package:clipious/music/models/music_download_order.dart';
 import 'package:clipious/music/models/device_playlist_track.dart';
@@ -1235,6 +1236,27 @@ class MusicLibraryPageState extends State<MusicLibraryPage> {
                 false)) {
           await devices.refresh();
         }
+        // Fetch at most two online collections at a time. Keep the ordered
+        // selection as the source of queue entries, including duplicate songs.
+        final online = selected.where((item) => item.playlist == null).iterator;
+        final loaded = <String, MusicCollection>{};
+        var stopped = false;
+        bool current() => !stopped && ownerCurrent();
+        Future<void> loadNext() async {
+          while (current() && online.moveNext()) {
+            final id = online.current.bookmark!.id;
+            loaded[id] = await catalog.getPlaylistProgressively(id,
+                onProgress: (_) {}, isCurrent: current);
+          }
+        }
+
+        try {
+          await Future.wait([loadNext(), loadNext()], eagerError: true);
+        } finally {
+          // An error or cancellation must not start more pages or leave
+          // a partially assembled queue that a second attempt could duplicate.
+          stopped = true;
+        }
         for (final item in selected) {
           if (!ownerCurrent()) return unavailable;
           final source = _playlistReference(item, library.profileId);
@@ -1265,8 +1287,7 @@ class MusicLibraryPageState extends State<MusicLibraryPage> {
               recommendationSources.add(source);
             }
           } else {
-            final collection = await catalog.getPlaylist(item.bookmark!.id);
-            if (!ownerCurrent()) return unavailable;
+            final collection = loaded[item.bookmark!.id]!;
             for (final track in collection.tracks) {
               if (source != null &&
                   visibility.isHiddenInPlaylist(source, track.videoId)) {

@@ -703,6 +703,57 @@ void main() {
     expect(player.state.playQueue.toList(), ['c']);
   });
 
+  test('Watch accepts Previous immediately after Next', () async {
+    final next = player.stream.firstWhere((s) => s.currentQueueId == 'b');
+    player.playNext();
+    await next.timeout(const Duration(seconds: 2));
+    final previous = player.stream.firstWhere((s) => s.currentQueueId == 'a');
+    player.playPrevious();
+    await previous.timeout(const Duration(seconds: 2));
+    expect(player.state.playedVideos, isEmpty);
+    expect(player.state.playQueue, ['b', 'c']);
+  });
+
+  test('Watch reverses a pending skip without losing the opening occurrence',
+      () async {
+    final previousService = service;
+    final pending = _PendingMetadataService();
+    service = pending;
+    addTearDown(() => service = previousService);
+    await player
+        .playVideo([videos.first, const Video(videoId: 'b'), videos.last]);
+    player.playNext();
+    await pending.started.future.timeout(const Duration(seconds: 2));
+    expect(player.state.playedVideos, ['a']);
+    expect(player.state.playQueue, ['c']);
+    final command = player.state.mediaCommand;
+    final reversed = player.stream.firstWhere(
+        (s) => s.currentQueueId == 'a' && !identical(s.mediaCommand, command));
+    player.playPrevious();
+    pending.response.complete(videos[1]);
+    await reversed.timeout(const Duration(seconds: 2));
+    expect(player.state.currentQueueId, 'a');
+    expect(player.state.playedVideos, isEmpty);
+    expect(player.state.playQueue, ['b', 'c']);
+  });
+
+  test('a short Watch successor can autoplay immediately after a manual skip',
+      () async {
+    await player.playVideo([
+      ...videos,
+      const Video(videoId: 'd', formatStreams: [], adaptiveFormats: [])
+    ]);
+    final next = player.stream.firstWhere((s) => s.currentQueueId == 'b');
+    player.playNext();
+    await next.timeout(const Duration(seconds: 2));
+    final last = player.stream.firstWhere((s) => s.currentQueueId == 'c');
+    player.setEvent(const MediaEvent(state: MediaState.completed));
+    player.setEvent(const MediaEvent(state: MediaState.completed));
+    await last.timeout(const Duration(seconds: 2));
+    expect(player.state.playedVideos, ['a', 'b']);
+    expect(player.state.playQueue, ['d']);
+  });
+
   test('TV queue selection advances from the selected occurrence', () async {
     await player.playVideo([videos[0], videos[1], videos[0], videos[2]]);
     final controls =

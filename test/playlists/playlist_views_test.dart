@@ -435,6 +435,36 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('locating a saved entry keeps play from beginning available',
+      (tester) async {
+    await tester.runAsync(() =>
+        PlaylistProgressService.forProfile(db, db.profileId)
+            .save(_reference, _second, entries: _playlist.videos));
+    await pump(tester, const PlaylistPlaybackActions(connected: true),
+        loading: true, loadSession: _SnapshotLoader(complete: false));
+    expect(find.text('Finding where you left off…'), findsOneWidget);
+    expect(find.text('Play from beginning'), findsOneWidget);
+    expect(find.byKey(const ValueKey('playlist-resume')), findsNothing);
+    expect(find.byKey(const ValueKey('playlist-retry')), findsNothing);
+    expect(find.textContaining('no longer available'), findsNothing);
+  });
+
+  testWidgets('failed resume lookup offers one retry without starting playback',
+      (tester) async {
+    await tester.runAsync(() =>
+        PlaylistProgressService.forProfile(db, db.profileId)
+            .save(_reference, _second, entries: _playlist.videos));
+    await pump(tester, const PlaylistPlaybackActions(autofocus: true),
+        error: 'offline', loadSession: _SnapshotLoader(complete: false));
+    expect(find.text('Couldn’t load your saved place.'), findsOneWidget);
+    expect(find.textContaining('no longer available'), findsNothing);
+    await tester.tap(find.byKey(const ValueKey('playlist-retry')));
+    await tester.pump();
+    expect(playlist!.retries, 1);
+    expect(playlist!.resumes, isEmpty);
+    expect(playlist!.starts, isEmpty);
+  });
+
   testWidgets('shared playback actions honor TV callbacks and audio mode',
       (tester) async {
     final starts = <bool?>[];

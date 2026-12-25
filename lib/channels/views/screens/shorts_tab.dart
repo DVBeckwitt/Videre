@@ -14,13 +14,11 @@ class ChannelShortsTab extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return channel == null
-        ? const SizedBox.shrink()
-        : ShortsPreviewScope(
-            child: ChannelVideosView(
-              channel: channel!,
-              getVideos: service.getChannelShorts,
-            ),
-          );
+    return ShortsPreviewScope(
+      child: ChannelVideosView(
+        channel: channel,
+        getVideos: service.getChannelShorts,
+      ),
+    );
   }
 }

@@ -13,6 +13,7 @@ import '../../../player/models/local_music_playback.dart';
 import '../../../player/models/music_startup_priority.dart';
 import '../../../player/states/player.dart';
 import '../../../player/views/components/minimize_on_swipe_down.dart';
+import '../../../settings/models/errors/invidious_service_error.dart';
 import '../../../settings/states/settings.dart';
 import '../../../utils/motion.dart';
 import '../../../videos/models/music_metadata.dart';
@@ -30,6 +31,8 @@ import 'music_video_surface.dart';
 
 typedef MusicVideoSurfaceBuilder = Widget Function(
     Video video, VoidCallback onUnavailable);
+
+enum _VideoLookup { pending, complete, retryable }
 
 typedef _LocalVideoSource = ({
   LocalMusicVideoOwner owner,
@@ -83,7 +86,10 @@ class _MusicPlayerArtworkState extends State<MusicPlayerArtwork>
   Object? _source;
   Object? _request;
   Video? _match;
-  bool _checked = false;
+  _VideoLookup _lookup = _VideoLookup.pending;
+  Timer? _retryCooldown;
+  Timer? _automaticRetry;
+  bool _retried = false;
   bool _showVideo = false;
   Object? _display;
   late bool _foreground;
@@ -119,7 +125,8 @@ class _MusicPlayerArtworkState extends State<MusicPlayerArtwork>
     // audio stream. Retire the pending lookup, preserving any ready match.
     if (MusicStartupPriority.active.value) {
       _request = null;
-    } else if (mounted && !_checked && widget.active) {
+      _automaticRetry?.cancel();
+    } else if (mounted && _lookup == _VideoLookup.pending && widget.active) {
       setState(() {});
     }
   }
@@ -133,6 +140,7 @@ class _MusicPlayerArtworkState extends State<MusicPlayerArtwork>
       _gestureRevision++;
       if (!foreground) {
         _request = null;
+        _automaticRetry?.cancel();
         _display = null;
         _needsFilterCheck = true;
         _localOpen = null;
@@ -147,8 +155,11 @@ class _MusicPlayerArtworkState extends State<MusicPlayerArtwork>
   void _filtersChanged() {
     setState(() {
       _request = null;
+      _automaticRetry?.cancel();
       _needsFilterCheck = true;
-      if (_match == null) _checked = false;
+      if (_match == null && _lookup == _VideoLookup.complete) {
+        _lookup = _VideoLookup.pending;
+      }
     });
   }
 
@@ -164,13 +175,15 @@ class _MusicPlayerArtworkState extends State<MusicPlayerArtwork>
       _match = null;
       _showVideo = false;
       _display = null;
-      _checked = false;
+      if (_lookup == _VideoLookup.complete) _lookup = _VideoLookup.pending;
     }
   }
 
   @override
   void dispose() {
     _feedbackTimer?.cancel();
+    _retryCooldown?.cancel();
+    _automaticRetry?.cancel();
     _lyricsToggleFocus.dispose();
     _filterChanges.removeListener(_filtersChanged);
     LocalMusicLibrary.instance.removeListener(_deviceLibraryChanged);
@@ -186,7 +199,11 @@ class _MusicPlayerArtworkState extends State<MusicPlayerArtwork>
     _source = source;
     _request = null;
     _display = null;
-    _checked = false;
+    _lookup = _VideoLookup.pending;
+    _retryCooldown?.cancel();
+    _retryCooldown = null;
+    _automaticRetry?.cancel();
+    _retried = false;
     _showVideo = false;
     _match = null;
     _needsFilterCheck = true;
@@ -355,16 +372,58 @@ class _MusicPlayerArtworkState extends State<MusicPlayerArtwork>
           setState(() {
             _match = match;
             _recheckFilters();
-            _checked = _songAllowed;
+            _lookup =
+                _songAllowed ? _VideoLookup.complete : _VideoLookup.pending;
           });
         }
-      } catch (_) {
-        // Availability is optional. The original song and its controls stay usable.
-        if (current()) setState(() => _checked = true);
+      } catch (error) {
+        if (!current()) return;
+        setState(() => _lookupFailed(source, song, error));
       } finally {
         if (identical(_request, token)) _request = null;
       }
     });
+  }
+
+  void _lookupFailed(Object source, Video song, Object error) {
+    final failure = error is InvidiousServiceError ? error : null;
+    final connection = song.backendPlayback ?? song.playbackConnection;
+    final delay = failure?.localRetryAfterFor(connection?.server.url);
+    final cooldown = delay != null && delay > Duration.zero;
+    final transient = isMusicBrowseConnectionFailure(error) ||
+        (cooldown &&
+            failure != null &&
+            !failure.isAuthenticationFailure &&
+            !failure.isGatewayAccessFailure);
+    if (!transient && failure?.isRateLimited != true) {
+      _lookup = _VideoLookup.complete;
+      return;
+    }
+    _lookup = _VideoLookup.retryable;
+    if (cooldown) {
+      _retryCooldown = Timer(delay, () {
+        setState(() => _retryCooldown = null);
+      });
+    }
+    // Leave a short window for manual retry after any server cooldown.
+    // Never poll an instance that declined to give a usable retry time.
+    if (_retried || !transient || failure?.retryAfterIsInvalid == true) return;
+    _automaticRetry = Timer(
+        (cooldown ? delay : Duration.zero) + const Duration(seconds: 2),
+        () => _retry(source));
+  }
+
+  void _retry(Object source) {
+    if (_lookup != _VideoLookup.retryable ||
+        _retryCooldown != null ||
+        !_visible ||
+        !_songAllowed ||
+        _currentSource() != source) {
+      return;
+    }
+    _automaticRetry?.cancel();
+    _retried = true;
+    setState(() => _lookup = _VideoLookup.pending);
   }
 
   void _coverCornersChanged() => setState(() {});
@@ -373,6 +432,7 @@ class _MusicPlayerArtworkState extends State<MusicPlayerArtwork>
     final restoreFocus = _lyricsToggleFocus.hasFocus;
     setState(() {
       _inlineLyrics = lyrics;
+      _automaticRetry?.cancel();
       _showVideo = false;
       _display = null;
       _localOpen = null;
@@ -447,12 +507,13 @@ class _MusicPlayerArtworkState extends State<MusicPlayerArtwork>
     }
     if (!active) {
       _request = null;
+      _automaticRetry?.cancel();
       if (!localActive) _display = null;
       _needsFilterCheck = true;
     } else {
       if (_needsFilterCheck) _recheckFilters();
       if (_songAllowed &&
-          !_checked &&
+          _lookup == _VideoLookup.pending &&
           _request == null &&
           !MusicStartupPriority.active.value) {
         _prepare(source, widget.video!);
@@ -752,6 +813,13 @@ class _MusicPlayerArtworkState extends State<MusicPlayerArtwork>
                       icon: Icon(showing
                           ? Icons.album_outlined
                           : Icons.music_video_outlined)),
+              if (active && _songAllowed && _lookup == _VideoLookup.retryable)
+                IconButton.filledTonal(
+                    key: const ValueKey('music-player-video-retry'),
+                    tooltip: '${locals.retry} · ${locals.musicVideoLabel}',
+                    onPressed:
+                        _retryCooldown != null ? null : () => _retry(source),
+                    icon: const Icon(Icons.refresh)),
               if (widget.showLyricsButton)
                 MusicLyricsButton(loader: widget.lyricsLoader),
             ],

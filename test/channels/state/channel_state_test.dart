@@ -43,6 +43,41 @@ void main() {
 
   tearDown(() => service = originalService);
 
+  test('only a canonical channel ID can open uploads before the profile', () {
+    const id = 'UCabcdefghijklmnopqrstuv';
+    expect(const ChannelController(channelId: id).tabChannelId, id);
+    expect(const ChannelController(channelId: '/channel/$id').tabChannelId, id);
+    for (final input in ['@creator', '$id/videos', '/channel/$id?x=1', '']) {
+      expect(ChannelController(channelId: input).tabChannelId, isNull);
+    }
+  });
+
+  test('a mismatched profile cannot redirect the open channel tabs', () async {
+    const id = 'UCabcdefghijklmnopqrstuv';
+    final cubit = ChannelCubit(const ChannelController(channelId: id));
+    addTearDown(cubit.close);
+    final loading = cubit.onReady();
+    channelService.responses.single
+        .complete(_channel()..authorId = 'UCabcdefghijklmnopqrstuw');
+    await loading;
+    expect(cubit.state.channel, isNull);
+    expect(cubit.state.hasError, isTrue);
+    expect(cubit.state.tabChannelId, id);
+  });
+
+  test('a channel handle waits for the profile to supply its upload ID',
+      () async {
+    const id = 'UCabcdefghijklmnopqrstuv';
+    final cubit = ChannelCubit(const ChannelController(channelId: '@creator'));
+    addTearDown(cubit.close);
+    final loading = cubit.onReady();
+    expect(cubit.state.tabChannelId, isNull);
+    channelService.responses.single.complete(_channel()..authorId = id);
+    await loading;
+    expect(cubit.state.tabChannelId, id);
+    expect(cubit.state.hasError, isFalse);
+  });
+
   test('channel loading coalesces requests and preserves changed sorting',
       () async {
     final cubit = ChannelCubit(const ChannelController(channelId: 'channel'));

@@ -30,6 +30,17 @@ MusicCatalogService musicCatalogService = InvidiousMusicCatalogService();
 const musicGenreCollectionLimit = 50;
 const musicPlaylistOverlapCandidateLimit = 6;
 
+/// A single open genre owns its continuation. Never share it across routes.
+/// [onReset] drops earlier previews if their catalog scope changes.
+final class MusicGenreContinuation {
+  MusicGenreContinuation({this.onReset, this.isAdmissionCurrent});
+
+  final void Function()? onReset;
+
+  /// Playback evidence can expire while a partial collection is suspended.
+  final bool Function(MusicTrack)? isAdmissionCurrent;
+}
+
 final _versionRecordingId = RegExp(r'^[A-Za-z0-9_-]{11}$');
 
 bool canFindMusicVersions(Video original) =>
@@ -355,8 +366,10 @@ abstract class MusicCatalogService {
   /// can apply visibility and count equivalent recordings as a single slot.
   /// Results include all retained copies in catalog order, including copies
   /// sharing a slot. [onPartialResults] receives immutable snapshots.
+  /// Reuse [continuation] on interruption or retry to finish the same page.
   Future<List<MusicTrack>> getGenreCollection(String genre,
           {required bool Function() isCurrent,
+          MusicGenreContinuation? continuation,
           Future<List<MusicTrack>> Function(List<MusicTrack>)? filterBatch,
           int Function(Iterable<MusicTrack>)? countSlots,
           void Function(List<MusicTrack>)? onPartialResults}) async =>

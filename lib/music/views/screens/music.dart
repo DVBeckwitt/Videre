@@ -953,6 +953,9 @@ class MusicScreen extends StatefulWidget {
           songTap: songTap,
           collectionDetail: collectionDetail);
 
+  static bool _playableCollectionEntry(Video video) =>
+      !video.filtered && !video.filterHide && video.isUpcoming != true;
+
   static Future<void> playCollectionTracks(
       BuildContext context, List<Video> videos,
       {required String queueTitle,
@@ -964,11 +967,9 @@ class MusicScreen extends StatefulWidget {
       bool Function()? isCurrent,
       bool Function()? isTvQueueCurrent}) async {
     if (isCurrent?.call() == false) return;
-    bool isPlayable(Video video) =>
-        !video.filtered && !video.filterHide && video.isUpcoming != true;
     if (startIndex != null) {
       RangeError.checkValidIndex(startIndex, videos, 'startIndex');
-      if (!isPlayable(videos[startIndex])) return;
+      if (!_playableCollectionEntry(videos[startIndex])) return;
     }
     if (recommendationSources != null &&
         recommendationSources.length != videos.length) {
@@ -977,13 +978,13 @@ class MusicScreen extends StatefulWidget {
     }
     final rows = [
       for (final (index, video) in videos.indexed)
-        if (isPlayable(video))
+        if (_playableCollectionEntry(video))
           (video: _songEntry(video), source: recommendationSources?[index]),
     ];
     if (rows.isEmpty) return;
     final playableStart = startIndex == null
         ? 0
-        : videos.take(startIndex).where(isPlayable).length;
+        : videos.take(startIndex).where(_playableCollectionEntry).length;
     List<Video> tracks() => [for (final row in rows) row.video];
     List<PlaylistReference?>? sources() => recommendationSources == null
         ? null
@@ -4547,10 +4548,13 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
         ? collection.continueMix
         : null;
     final loader = _collectionLoader;
+    final fixedQueue =
+        collection.loadingComplete || collection.isCachedSnapshot;
     final pendingPlaylist =
-        !collection.loadingComplete && loader?.reference == reference
-            ? loader
-            : null;
+        !fixedQueue && loader?.reference == reference ? loader : null;
+    final onlineReady = fixedQueue || pendingPlaylist != null;
+    final firstPlayable =
+        onlineQueue.indexWhere(MusicScreen._playableCollectionEntry);
     final displayIndices = order.orderIndices(videos, sortValue: sortValue);
     final entries = offline.entries;
     final visible = offline.enabled
@@ -4568,6 +4572,9 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
       if (offline.enabled && entries != null)
         for (final index in visible) entries[index]!,
     ];
+    final canPlayAll = offline.enabled
+        ? collection.loadingComplete && queue.isNotEmpty
+        : onlineReady && firstPlayable >= 0;
     Future<void> playOffline(int index,
         {bool shuffle = false, bool songTap = false}) async {
       bool isCurrent() => offline.isCurrent() && _sameSession(session);
@@ -4681,9 +4688,11 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
         MusicPlaylistResume(
             reference: reference,
             videos: onlineQueue,
-            enabled: collection.loadingComplete && !_starting,
+            complete: collection.loadingComplete,
+            enabled: onlineReady && !_starting,
             onPlay: (index, position) => _playVideos(onlineQueue,
                 reference: reference,
+                playlistLoader: pendingPlaylist,
                 continueMix: mixContinuation(),
                 startIndex: index,
                 startAt: position)),
@@ -4753,12 +4762,14 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
           children: [
             FilledButton.icon(
                 key: const ValueKey('music-play-all'),
-                onPressed: !collection.loadingComplete || visible.isEmpty
+                onPressed: !canPlayAll
                     ? null
                     : offline.enabled
                         ? () => playOffline(0)
                         : () => _playVideos(onlineQueue,
                             reference: reference,
+                            playlistLoader: pendingPlaylist,
+                            startIndex: firstPlayable,
                             continueMix: mixContinuation()),
                 icon: const Icon(Icons.play_arrow),
                 label: Text(locals.musicPlayAll)),

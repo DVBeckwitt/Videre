@@ -1,7 +1,6 @@
 import 'package:auto_route/annotations.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
-import 'package:clipious/channels/models/channel_sort_by.dart';
 
 import '../../../globals.dart';
 import '../../models/channel.dart';
@@ -17,36 +16,28 @@ class ChannelVideoTab extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    var cubit = context.read<ChannelCubit>();
-
-    return channel == null
-        ? const SizedBox.shrink()
-        : Builder(builder: (context) {
-            final sortBy = context.select((ChannelCubit c) => c.state.sortBy);
-
-            return Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Padding(
-                  padding: const EdgeInsetsDirectional.only(start: 12),
-                  child: SortDropdownButton(
-                    selectedSortingOption: sortBy,
-                    onChanged: (ChannelSortBy newValue) =>
-                        cubit.onSortByChanged(newValue),
-                  ),
-                ),
-                Expanded(
-                  child: ChannelVideosView(
-                    key: ValueKey(sortBy),
-                    channel: channel!,
-                    getVideos: (String channelId, String? continuation) {
-                      return service.getChannelVideos(channelId, continuation,
-                          sortBy: sortBy, enrichResults: false);
-                    },
-                  ),
-                ),
-              ],
-            );
-          });
+    final sortBy = context.select((ChannelCubit c) => c.state.sortBy);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Padding(
+          padding: const EdgeInsetsDirectional.only(start: 12),
+          child: SortDropdownButton(
+            selectedSortingOption: sortBy,
+            onChanged: context.read<ChannelCubit>().onSortByChanged,
+          ),
+        ),
+        Expanded(
+          child: ChannelVideosView(
+            key: ValueKey(sortBy),
+            channel: channel,
+            getVideos: (String channelId, String? continuation) {
+              return service.getChannelVideos(channelId, continuation,
+                  sortBy: sortBy, enrichResults: false);
+            },
+          ),
+        ),
+      ],
+    );
   }
 }

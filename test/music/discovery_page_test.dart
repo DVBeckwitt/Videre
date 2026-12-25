@@ -345,6 +345,7 @@ class _Catalog extends MusicCatalogService {
   @override
   Future<List<MusicTrack>> getGenreCollection(String genre,
       {required bool Function() isCurrent,
+      MusicGenreContinuation? continuation,
       Future<List<MusicTrack>> Function(List<MusicTrack>)? filterBatch,
       int Function(Iterable<MusicTrack>)? countSlots,
       void Function(List<MusicTrack>)? onPartialResults}) async {
@@ -2182,6 +2183,104 @@ void main() {
     await tester.pumpAndSettle();
   });
 
+  testWidgets('A chart tap bypasses the background lookup interval',
+      (tester) async {
+    const entries = [
+      MusicChartEntry(title: 'First song', artist: 'Artist', rank: 1),
+      MusicChartEntry(title: 'Second song', artist: 'Artist', rank: 2),
+      MusicChartEntry(title: 'Selected song', artist: 'Artist', rank: 3),
+    ];
+    MusicChartPreparation.installClockForTesting(db, tester.binding.clock.now);
+    final preparation =
+        MusicChartPreparation.forProfile(db, db.profileId, catalog);
+    for (final entry in entries) {
+      catalog.chartRecordingMatches[musicChartCatalogQuery(entry)] = [
+        MusicTrack(
+            videoId: 'chartcopy0${entry.rank}',
+            title: entry.title,
+            artists: [entry.artist],
+            isArtTrack: true,
+            isListed: true),
+      ];
+    }
+    await show(tester,
+        settle: false,
+        screen: MusicRankedChartRows(
+          entries: entries,
+          database: db,
+          profileId: db.profileId,
+          chartId: 'spotify:US',
+          title: 'Spotify',
+          scrollable: true,
+          isCurrent: () => true,
+        ));
+    await waitForMusicState(
+        tester, () => preparation.resultFor(entries.first)?.preferred != null,
+        settle: false);
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(
+        catalog.chartRecordingQueries, [musicChartCatalogQuery(entries.first)]);
+    expect(preparation.isPending(entries[1]), isTrue);
+    await tester.tap(find.byKey(const ValueKey('music-ranked-chart-3')));
+    await waitForMusicState(tester, () => router.pushed != null, settle: false);
+    expectSongQueue(['chartcopy03'], 0);
+    expect(catalog.chartRecordingQueries, [
+      musicChartCatalogQuery(entries.first),
+      musicChartCatalogQuery(entries.last)
+    ]);
+    await tester.pump(const Duration(seconds: 1));
+    await waitForMusicState(
+        tester, () => preparation.resultFor(entries[1])?.preferred != null);
+  });
+
+  for (final visible in [false, true]) {
+    testWidgets('Chart cooldown retries once only while visible ($visible)',
+        (tester) async {
+      const limited =
+          MusicChartEntry(title: 'Limited song', artist: 'Artist', rank: 1);
+      const next =
+          MusicChartEntry(title: 'Untried song', artist: 'Artist', rank: 2);
+      MusicChartPreparation.installClockForTesting(
+          db, tester.binding.clock.now);
+      final preparation =
+          MusicChartPreparation.forProfile(db, db.profileId, catalog);
+      final query = musicChartCatalogQuery(limited);
+      final held =
+          catalog.chartRecordingHolds[query] = Completer<List<MusicTrack>>();
+      await show(tester,
+          settle: false,
+          screen: MusicRankedChartRows(
+            entries: const [limited, next],
+            database: db,
+            profileId: db.profileId,
+            chartId: 'spotify:US',
+            title: 'Spotify',
+            scrollable: true,
+            isCurrent: () => true,
+          ));
+      await waitForMusicState(
+          tester, () => catalog.chartRecordingQueries.isNotEmpty,
+          settle: false);
+      held.completeError(InvidiousServiceError('Too many requests',
+          statusCode: 429, retryAfter: const Duration(seconds: 45)));
+      await waitForMusicState(tester, () => preparation.warmRetryDelay != null);
+      expect(preparation.resultFor(next), isNull);
+      expect(find.text('Music instance unavailable'), findsOneWidget);
+      expect(find.text('Find a recording'), findsOneWidget);
+      if (!visible) await tester.pumpWidget(const SizedBox());
+      await tester.pump(const Duration(seconds: 42));
+      expect(catalog.chartRecordingQueries, [query]);
+      await tester.pump(const Duration(seconds: 4));
+      if (visible) {
+        await waitForMusicState(
+            tester, () => catalog.chartRecordingQueries.length == 2);
+      }
+      await tester.pump(const Duration(minutes: 2));
+      expect(catalog.chartRecordingQueries, [query, if (visible) query]);
+      expect(router.pushed, isNull);
+    });
+  }
+
   testWidgets('Incomplete recording checks affect only their own chart row',
       (tester) async {
     const incomplete = MusicChartEntry(
@@ -2220,7 +2319,8 @@ void main() {
         tester,
         () =>
             preparation.resultFor(incomplete) != null &&
-            preparation.resultFor(available) != null);
+            preparation.resultFor(available) != null,
+        step: const Duration(milliseconds: 100));
     expect(
         find.descendant(
             of: find.byKey(const ValueKey('music-ranked-chart-1')),
@@ -2331,6 +2431,7 @@ void main() {
             preparation.resultFor(first) != null &&
             catalog.chartRecordingQueries
                 .contains(musicChartCatalogQuery(second)),
+        step: const Duration(milliseconds: 100),
         settle: false);
     final initialLookups = firstLookups();
     expect(initialLookups, greaterThan(0));

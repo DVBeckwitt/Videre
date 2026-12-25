@@ -34,6 +34,7 @@ class PlaylistCubit extends Cubit<PlaylistState> {
   final PlayerCubit player;
   final PlaylistReference? bookmarkOwner;
   late final IDbClient _database;
+  late final PlaylistProgressService _progress;
   late final PlaylistLoadSession loader;
   late final StreamSubscription<PlaylistLoadSnapshot> _loading;
 
@@ -46,10 +47,13 @@ class PlaylistCubit extends Cubit<PlaylistState> {
                 videos:
                     assignPlaylistEntryIds(initialState.playlist.videos)))) {
     _database = db.forProfile(db.profileId);
+    _progress =
+        PlaylistProgressService.forProfile(_database, _database.profileId);
     loader = loadSession ??
         PlaylistLoadSession(
             playlist: initialState.playlist,
             database: _database,
+            progress: _progress,
             reference: reference);
     _loading = loader.changes.listen((_) => _syncLoader());
     onReady();
@@ -69,18 +73,14 @@ class PlaylistCubit extends Cubit<PlaylistState> {
 
   PlaylistCheckpoint? get checkpoint {
     final source = reference;
-    return source == null
+    return source == null || _database.profileId != db.profileId
         ? null
-        : PlaylistProgressService.forProfile(_database, _database.profileId)
-            .get(source);
+        : _progress.get(source);
   }
 
   PlaylistResumeTarget? get resumeTarget {
     if (!canPlayEntries) return null;
-    final target = checkpoint?.resolve(state.playlist.videos);
-    // A later page may still contain the original item. Do not offer a fallback
-    // until the server has supplied the whole current playlist.
-    return target?.missing == true && !loader.complete ? null : target;
+    return checkpoint?.resolve(loader.videos, complete: loader.complete);
   }
 
   Duration get resumePosition {
@@ -88,8 +88,7 @@ class PlaylistCubit extends Cubit<PlaylistState> {
     final saved = checkpoint;
     return target == null || saved == null
         ? Duration.zero
-        : PlaylistProgressService.forProfile(_database, _database.profileId)
-            .resumePosition(saved, target);
+        : _progress.resumePosition(saved, target);
   }
 
   Future<Video?> prepareWatchEntry(Video video) async {

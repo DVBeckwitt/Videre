@@ -53,6 +53,9 @@ class PlaylistPlaybackActions extends StatelessWidget {
         final canPlay = cubit.reference != null && videos.isNotEmpty;
         final target = cubit.resumeTarget;
         final checkpoint = cubit.checkpoint;
+        final waitingForResume =
+            checkpoint != null && target == null && !cubit.loader.complete;
+        final retryResume = waitingForResume && state.error.isNotEmpty;
         final missingWithoutReplacement = cubit.loader.complete &&
             checkpoint != null &&
             !checkpoint.completed &&
@@ -86,6 +89,15 @@ class PlaylistPlaybackActions extends StatelessWidget {
               );
         final reference = cubit.reference;
         final description = state.playlist.description?.trim() ?? '';
+        final retry = TextButton.icon(
+          key: const ValueKey('playlist-retry'),
+          autofocus: autofocus && retryResume,
+          onPressed: state.loading
+              ? null
+              : () => _runPlaylistAction(context, cubit.getAllVideos),
+          icon: const Icon(Icons.refresh),
+          label: Text(locals.retry),
+        );
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           mainAxisSize: MainAxisSize.min,
@@ -94,6 +106,23 @@ class PlaylistPlaybackActions extends StatelessWidget {
             if (connected && description.isNotEmpty)
               _PlaylistDescription(
                   key: ValueKey(description), description: description),
+            if (waitingForResume && (state.loading || retryResume))
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: Wrap(
+                  spacing: 8,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Semantics(
+                      liveRegion: true,
+                      child: Text(retryResume
+                          ? locals.playlistResumeLoadFailed
+                          : locals.playlistResumeFinding),
+                    ),
+                    if (retryResume) retry,
+                  ],
+                ),
+              ),
             if (missingWithoutReplacement || target?.missing == true)
               Padding(
                 padding: const EdgeInsets.only(bottom: 8),
@@ -112,7 +141,7 @@ class PlaylistPlaybackActions extends StatelessWidget {
               if (resumeAction != null) resumeAction,
               const SizedBox(height: 6),
               _PlaylistPrimaryActions(
-                playLabel: target == null
+                playLabel: target == null && !waitingForResume
                     ? locals.downloadsPlayAll
                     : locals.playlistPlayFromBeginning,
                 onPlay: start,
@@ -148,7 +177,7 @@ class PlaylistPlaybackActions extends StatelessWidget {
                   if (resumeAction != null) resumeAction,
                   OutlinedButton.icon(
                     key: const ValueKey('playlist-play-from-beginning'),
-                    autofocus: autofocus && target == null,
+                    autofocus: autofocus && target == null && !retryResume,
                     onPressed: start,
                     icon: const Icon(Icons.restart_alt),
                     label: Text(locals.playlistPlayFromBeginning),
@@ -172,7 +201,7 @@ class PlaylistPlaybackActions extends StatelessWidget {
                   ),
                 ),
               ),
-            if (state.error.isNotEmpty)
+            if (state.error.isNotEmpty && !retryResume)
               Padding(
                 padding: const EdgeInsets.only(top: 8),
                 child: Wrap(
@@ -180,15 +209,7 @@ class PlaylistPlaybackActions extends StatelessWidget {
                   crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
                     Text(locals.playlistLoadFailed),
-                    TextButton.icon(
-                      key: const ValueKey('playlist-retry'),
-                      onPressed: state.loading
-                          ? null
-                          : () =>
-                              _runPlaylistAction(context, cubit.getAllVideos),
-                      icon: const Icon(Icons.refresh),
-                      label: Text(locals.retry),
-                    ),
+                    retry,
                   ],
                 ),
               ),

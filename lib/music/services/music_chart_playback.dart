@@ -341,6 +341,9 @@ class MusicChartPreparation extends ChangeNotifier {
   static const _readyLifetime = Duration(minutes: 2);
   static const _retryLifetime = Duration(seconds: 30);
   static const _lookupLimit = Duration(seconds: 10);
+  // One chart lookup can fan out into search, details and playback checks.
+  // Space background starts even when a fast server returns immediately.
+  static const _warmSpacing = Duration(seconds: 1);
 
   factory MusicChartPreparation.forProfile(
       IDbClient database, String profileId, MusicCatalogService catalog) {
@@ -367,6 +370,9 @@ class MusicChartPreparation extends ChangeNotifier {
   final _versionsChecked = <_ChartKey>{};
   DateTime? _routeRetryAt;
   bool _routeFailureTransient = false;
+  bool _routeCanResume = false;
+  DateTime? _nextWarmAt;
+  Timer? _warmTimer;
   final _playbackRecoveries =
       <String, ({String videoId, List<Video> equivalents, DateTime until})>{};
   _ChartRequest? _running;
@@ -403,11 +409,14 @@ class MusicChartPreparation extends ChangeNotifier {
 
   void _clear() {
     _cancellation?.cancel();
+    _cancelWarmTimer();
+    _nextWarmAt = null;
     _results.clear();
     _selected.clear();
     _versionsChecked.clear();
     _routeRetryAt = null;
     _routeFailureTransient = false;
+    _routeCanResume = false;
     _playbackRecoveries.clear();
     for (final request in _requests.values) {
       if (!request.completion.isCompleted) request.completion.complete(null);
@@ -434,17 +443,12 @@ class MusicChartPreparation extends ChangeNotifier {
     if (!_refreshScope()) return null;
     final key = _key(entry);
     final cached = _results[key];
-    if (cached == null) {
-      return _routeCoolingDown
-          ? MusicChartPreparationResult(routeUnavailable: true)
-          : null;
-    }
+    // A shared route pause says nothing about rows we have never checked.
+    if (cached == null) return null;
     if (!_now().isBefore(cached.$2)) {
       _results.remove(key);
       _versionsChecked.remove(key);
-      return _routeCoolingDown
-          ? MusicChartPreparationResult(routeUnavailable: true)
-          : null;
+      return null;
     }
     return cached.$1;
   }
@@ -467,12 +471,24 @@ class MusicChartPreparation extends ChangeNotifier {
       pending.attach(isCurrent, selected: false);
       return pending.completion.future;
     }
-    _discardObsoleteRequests();
+    discardObsoleteRequests();
     if (_requests.length >= _maximumQueued || _routeCoolingDown) return null;
     return _enqueue(entry, isCurrent, selected: false);
   }
 
   bool get _routeCoolingDown => _routeRetryAt?.isAfter(_now()) == true;
+
+  /// Visible rows may resume after a transient failure or a server delay.
+  /// Refusals without a retry window require an explicit action.
+  Duration? get warmRetryDelay {
+    final remaining = _routeRetryAt?.difference(_now());
+    if (!_routeCanResume || remaining == null || remaining <= Duration.zero) {
+      return null;
+    }
+    // Timer truncates fractional milliseconds. Round up to avoid waking
+    // before the server window ends and consuming the row's only retry.
+    return Duration(milliseconds: (remaining.inMicroseconds + 999) ~/ 1000);
+  }
 
   /// An explicit retry can test a transient outage. A refusal or server
   /// cooldown continues to block all chart requests.
@@ -549,7 +565,7 @@ class MusicChartPreparation extends ChangeNotifier {
     return isCurrent() && _active && _liveScope == scope ? result : null;
   }
 
-  void _discardObsoleteRequests() {
+  void discardObsoleteRequests() {
     for (final item in _requests.entries.toList()) {
       if (item.value.current) continue;
       _requests.remove(item.key);
@@ -558,6 +574,18 @@ class MusicChartPreparation extends ChangeNotifier {
       }
       if (identical(item.value, _running)) _cancellation?.cancel();
     }
+    if (_requests.isEmpty) _cancelWarmTimer();
+  }
+
+  void _cancelWarmTimer() {
+    _warmTimer?.cancel();
+    _warmTimer = null;
+  }
+
+  void _scheduleDrain() {
+    if (_draining || _warmTimer != null) return;
+    _draining = true;
+    scheduleMicrotask(_drain);
   }
 
   Future<MusicChartPreparationResult?> _enqueue(
@@ -565,7 +593,7 @@ class MusicChartPreparation extends ChangeNotifier {
       {required bool selected,
       bool includeAlternatives = false,
       bool retry = false}) {
-    _discardObsoleteRequests();
+    discardObsoleteRequests();
     final key = _key(entry);
     final newlyQueued = !_requests.containsKey(key);
     final request = _requests.putIfAbsent(key, () => _ChartRequest(entry));
@@ -586,10 +614,8 @@ class MusicChartPreparation extends ChangeNotifier {
       if (!running.completion.isCompleted) running.completion.complete(null);
       _cancellation?.cancel();
     }
-    if (!_draining) {
-      _draining = true;
-      scheduleMicrotask(_drain);
-    }
+    if (selected) _cancelWarmTimer();
+    _scheduleDrain();
     if (newlyQueued && _active) notifyListeners();
     return request.completion.future;
   }
@@ -597,9 +623,20 @@ class MusicChartPreparation extends ChangeNotifier {
   Future<void> _drain() async {
     try {
       while (_refreshScope() && _requests.isNotEmpty) {
+        discardObsoleteRequests();
+        if (_requests.isEmpty) break;
         final request = _requests.values.firstWhere(
             (request) => request.selected && request.current,
             orElse: () => _requests.values.first);
+        final delay = _nextWarmAt?.difference(_now()) ?? Duration.zero;
+        if (!request.selected && !_routeCoolingDown && delay > Duration.zero) {
+          _warmTimer = Timer(delay, () {
+            _warmTimer = null;
+            _nextWarmAt = null;
+            _scheduleDrain();
+          });
+          return;
+        }
         final key = _key(request.entry);
         final scope = _scope;
         final cancellation = HttpRequestCancellation();
@@ -611,12 +648,14 @@ class MusicChartPreparation extends ChangeNotifier {
             identical(_requests[key], request) &&
             request.current;
         MusicChartPreparationResult? result;
+        var refusal = false;
         final deferred =
             _routeCoolingDown && (!request.retry || !canRetryRoute);
         try {
           if (current() && deferred) {
             result = MusicChartPreparationResult(routeUnavailable: true);
           } else if (current()) {
+            _nextWarmAt = _now().add(_warmSpacing);
             // Bound the entire chain of searches, detail requests and probes.
             // Cancel the transport without retiring the row's retry action.
             result = await cancellation
@@ -633,12 +672,17 @@ class MusicChartPreparation extends ChangeNotifier {
           }
         } on InvidiousServiceError catch (error) {
           if (current()) {
+            refusal = error.retryAfterIsInvalid ||
+                const {401, 403}.contains(error.statusCode) ||
+                error.errorCode == 'Invalid scope' ||
+                error.isGatewayAccessFailure && !error.isRateLimited;
             result = MusicChartPreparationResult(
                 routeUnavailable: true,
                 routeFailureTransient: !musicDiscoveryMustStop(error) &&
                     error.retryAfter == null &&
                     isMusicBrowseConnectionFailure(error),
-                routeRetryAfter: error.retryAfter);
+                routeRetryAfter: error.retryAfter ??
+                    (error.isRateLimited ? _retryLifetime : null));
           }
         } on Exception catch (error) {
           if (current()) {
@@ -666,9 +710,12 @@ class MusicChartPreparation extends ChangeNotifier {
             _routeRetryAt =
                 _now().add(delay > _retryLifetime ? delay : _retryLifetime);
             _routeFailureTransient = result.routeFailureTransient;
+            _routeCanResume =
+                !refusal && (_routeFailureTransient || delay > Duration.zero);
           } else if (request.retry && !result.recordingUnavailable) {
             _routeRetryAt = null;
             _routeFailureTransient = false;
+            _routeCanResume = false;
           }
           final old = _results[key];
           if (request.includeAlternatives && old != null) {

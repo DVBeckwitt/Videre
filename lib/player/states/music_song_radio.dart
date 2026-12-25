@@ -16,6 +16,16 @@ class _MusicSongRadio extends _RollingMusicQueue {
   // Flow's MusicRadioPlanner.blendSimilar inserts a suggestion after three
   // regular recordings and puts a remaining suggestion at the end of a short refill.
   static const _regularPerSuggestion = 3;
+  VoidCallback? _releaseIfLow;
+
+  @override
+  void schedule() {
+    super.schedule();
+    // Queue edits are observed just before the new state is installed.
+    // An in-flight refill can already have enough verified songs to help.
+    final release = _releaseIfLow;
+    if (release != null) scheduleMicrotask(release);
+  }
 
   @override
   bool acceptsSnapshot(PlayerState snapshot) =>
@@ -75,6 +85,17 @@ class _MusicSongRadio extends _RollingMusicQueue {
         seed.canRoutePublicly && anchor.canRoutePublicly && mixEnabled();
     var reported = 0;
     final deferred = <Video>[];
+    void releaseIfLow() {
+      if (!isCurrent() || deferred.isEmpty) return;
+      final upcoming =
+          _RollingMusicQueue.upcomingTarget - _deficit(player.state);
+      if (upcoming >= _regularPerSuggestion) return;
+      // A late suggestion can still append. The page deduplicates its regular
+      // songs against these already published recordings.
+      onPartialResults(deferred);
+      deferred.clear();
+    }
+
     void ordinary(List<Video> songs) {
       if (!mix || !mixEnabled()) {
         onPartialResults([...deferred, ...songs]);
@@ -86,11 +107,14 @@ class _MusicSongRadio extends _RollingMusicQueue {
       reported += head.length;
       if (head.isNotEmpty) onPartialResults(head);
       deferred.addAll(songs.skip(head.length));
+      if (deferred.isNotEmpty) {
+        _releaseIfLow = releaseIfLow;
+        releaseIfLow();
+      }
     }
 
-    late final List<Video> ranked;
     try {
-      ranked = await loadMusicSongRadioCandidates(anchor,
+      final ranked = await loadMusicSongRadioCandidates(anchor,
           excludeVideoIds: excluded,
           isCurrent: isCurrent,
           eligible: _recommendations.eligibleMusic,
@@ -100,26 +124,28 @@ class _MusicSongRadio extends _RollingMusicQueue {
           onInstanceFailure: () => rejection ??= const MusicCatalogException(
               'The selected instance declined the radio request.'),
           onInstanceError: (error) => rejection = error);
+      if (!isCurrent()) return const _RollingMusicPage([], hasMore: false);
+      if (ranked.isEmpty &&
+          rejection == null &&
+          playability.waitingForSelectedPlayback) {
+        return const _RollingMusicPage([], hasMore: true);
+      }
+      if (rejection == null) _queried.add(anchor.videoId);
+      final page = mix && rejection == null && mixEnabled()
+          ? await _blendSimilar(anchor, ranked, excluded, revision,
+              () => isCurrent() && mixEnabled(), onPartialResults, onProgress)
+          : ranked;
+      // Accepted rows may open a new lane after this response is admitted. Let
+      // the next pass inspect the live queue if duplicates raced the response.
+      return _RollingMusicPage(page,
+          hasMore: rejection != null || page.isNotEmpty || _nextAnchor != null,
+          error: rejection);
     } catch (_) {
       if (isCurrent() && deferred.isNotEmpty) onPartialResults(deferred);
       rethrow;
+    } finally {
+      if (_releaseIfLow == releaseIfLow) _releaseIfLow = null;
     }
-    if (!isCurrent()) return const _RollingMusicPage([], hasMore: false);
-    if (ranked.isEmpty &&
-        rejection == null &&
-        playability.waitingForSelectedPlayback) {
-      return const _RollingMusicPage([], hasMore: true);
-    }
-    if (rejection == null) _queried.add(anchor.videoId);
-    final page = mix && rejection == null && mixEnabled()
-        ? await _blendSimilar(anchor, ranked, excluded, revision,
-            () => isCurrent() && mixEnabled(), onPartialResults, onProgress)
-        : ranked;
-    // Accepted rows may open a new lane after this response is admitted. Let
-    // the next pass inspect the live queue if duplicates raced the response.
-    return _RollingMusicPage(page,
-        hasMore: rejection != null || page.isNotEmpty || _nextAnchor != null,
-        error: rejection);
   }
 
   Future<List<Video>> _blendSimilar(

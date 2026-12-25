@@ -2957,6 +2957,7 @@ class _FreshSelectionState extends State<_FreshSelection>
   final _checkedReleaseCache = <String>{};
   final _loadedReleases = <String>{};
   List<MusicTrack> _chartTracks = const [];
+  bool _partialChartTracks = false;
   List<MusicChartEntry> _providerChart = const [];
   MusicChartGenreIndex? _genreIndex;
   List<MusicChartEntry>? _classifiedChart;
@@ -3102,12 +3103,20 @@ class _FreshSelectionState extends State<_FreshSelection>
       session.eligible &&
       session.matches(_DiscoverySession(context.read<AppCubit>().state));
 
-  void _chooseChartTracks(List<MusicTrack> tracks) {
+  // A longer partial list can still be missing ranks. Keep a complete
+  // snapshot visible until the new chart is confirmed.
+  bool _canShowPartialChart(List<MusicTrack> tracks) =>
+      tracks.isNotEmpty &&
+      (_chartTracks.isEmpty ||
+          _partialChartTracks && tracks.length >= _chartTracks.length);
+
+  void _chooseChartTracks(List<MusicTrack> tracks, {bool partial = false}) {
     final unique = <String, MusicTrack>{};
     for (final track in tracks) {
       unique.putIfAbsent(track.videoId, () => track);
     }
     _chartTracks = unique.values.toList();
+    _partialChartTracks = partial;
     _classifyChart();
   }
 
@@ -3405,8 +3414,8 @@ class _FreshSelectionState extends State<_FreshSelection>
       final tracks = await Future.sync(() => musicCatalogService
               .getChartSongs(chart.playlistId, isCurrent: current,
                   onPartialResults: (ready) {
-            if (current() && ready.length > _chartTracks.length) {
-              setState(() => _chooseChartTracks(ready));
+            if (current() && _canShowPartialChart(ready)) {
+              setState(() => _chooseChartTracks(ready, partial: true));
             }
           }));
       if (!current()) return;
@@ -3429,8 +3438,8 @@ class _FreshSelectionState extends State<_FreshSelection>
               access?.value == accessRevision && _sameScope(session));
     } catch (error) {
       if (!current()) return;
-      if (error is MusicChartIncomplete && _chartTracks.isEmpty) {
-        _chooseChartTracks(error.tracks);
+      if (error is MusicChartIncomplete && _canShowPartialChart(error.tracks)) {
+        _chooseChartTracks(error.tracks, partial: true);
       }
       _chartFailure = error;
       if (error is InvidiousServiceError && musicDiscoveryMustStop(error)) {

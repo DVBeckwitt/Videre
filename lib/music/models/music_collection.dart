@@ -19,6 +19,10 @@ class MusicCollection {
   final int? videoCount;
   final int? updated;
   final bool loadingComplete;
+
+  /// This complete, cached list can be played while a refresh is in flight.
+  /// The refreshed list replaces it and must not be appended to its queue.
+  final bool isCachedSnapshot;
   final WatchVideoAccount? catalogAccount;
   final bool? isListed;
 
@@ -37,6 +41,7 @@ class MusicCollection {
     this.videoCount,
     this.updated,
     this.loadingComplete = true,
+    this.isCachedSnapshot = false,
     this.catalogAccount,
     this.isListed,
     this.continueMix,

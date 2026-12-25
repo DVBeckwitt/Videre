@@ -741,6 +741,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
   StreamSubscription<SettingsState>? _videoAutoplaySettings;
   _VideoAutoplayOwner? _videoAutoplayOwner;
   int? _videoAutoplayEndedGeneration;
+  int? _videoAutoplayOpeningGeneration;
 
   ValueListenable<VideoAutoplayCountdown?> get videoAutoplayCountdown =>
       _videoAutoplayCountdown;
@@ -1573,6 +1574,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
     int decoderPositionGeneration,
     int transportRevision,
     String? queueId,
+    String? queueTarget,
     bool audio,
     bool? requestedPlaying,
     bool sponsorTimelineAdmitted,
@@ -7822,10 +7824,8 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
     final advance = _videoAutoplayIsCurrent(owner, state);
     _clearVideoAutoplayCountdown();
     if (advance) {
-      // Give this accepted transition a fresh skip cooldown while its source
-      // opens, even if the ending video was shorter than the last cooldown.
-      EasyThrottle.cancel(skipToVideoThrottleName);
       playNext(userInitiated: userInitiated);
+      _videoAutoplayOpeningGeneration = _videoSwitchGeneration;
     }
   }
 
@@ -7982,6 +7982,22 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
         'music-skip-notice', const Duration(seconds: 3), _clearMusicSkipNotice);
   }
 
+  // History and upcoming change before a Watch decoder mounts. A second
+  // skip must move from the requested occurrence, even on a slow connection.
+  String? get _traversalQueueId {
+    final pending = _pendingInstanceSelection;
+    final target = pending?.queueTarget;
+    if (!state.isAudio &&
+        _sessionTransitionPending &&
+        pending?.generation == _videoSwitchGeneration &&
+        target != null &&
+        _queueEntry(target) != null) {
+      return target;
+    }
+    final opening = openingMusicEntry;
+    return opening == null ? state.currentQueueId : playbackQueueId(opening);
+  }
+
   Future<void> _playNextNow(
       {bool userInitiated = false,
       MusicSkipReason? failedSong,
@@ -8065,10 +8081,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
       }
       if (toPlay == null) return;
       _sessionTransitionPending = true;
-      //moving current video to played list
-      final opening = openingMusicEntry;
-      final currentVideoId =
-          opening == null ? state.currentQueueId : playbackQueueId(opening);
+      final currentVideoId = _traversalQueueId;
       if (currentVideoId != null) {
         var newPlayedVideos = List<String>.from(state.playedVideos)
           ..add(currentVideoId);
@@ -8159,6 +8172,13 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
   }
 
   void playNext({bool userInitiated = true}) {
+    // Play now and Next can arrive together as the mini countdown disappears.
+    // Consume that advance once, but allow Previous to reverse it immediately.
+    if (!state.isAudio &&
+        _sessionTransitionPending &&
+        _videoAutoplayOpeningGeneration == _videoSwitchGeneration) {
+      return;
+    }
     if (hasMusicRequestSuccessor &&
         _firstPlayableUpcomingId(state) == null &&
         _musicRequests._transitioning) {
@@ -8172,7 +8192,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
       _cancelMusicSelection();
       if (!keepMediaSessionActive) _clearMusicHandoff();
     }
-    if (_inMusicQueue || keepMediaSessionActive) {
+    if (!state.isAudio || _inMusicQueue || keepMediaSessionActive) {
       if (userInitiated || !_sessionTransitionPending) {
         unawaited(_playNextNow(
             userInitiated: userInitiated,
@@ -8308,10 +8328,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
       if (toPlay != null && !restartsCurrent) {
         unawaited(_finishLearning(skipped: true));
         _sessionTransitionPending = true;
-        // putting back current video in play queue
-        final opening = openingMusicEntry;
-        final currentVideoId =
-            opening == null ? state.currentQueueId : playbackQueueId(opening);
+        final currentVideoId = _traversalQueueId;
         var playQueue = ListQueue<String>.from(state.playQueue);
         if (currentVideoId != null) {
           playQueue.addFirst(currentVideoId);
@@ -8330,7 +8347,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
       }
     }
 
-    if (_inMusicQueue || keepMediaSessionActive) {
+    if (!state.isAudio || _inMusicQueue || keepMediaSessionActive) {
       unawaited(previous());
     } else {
       EasyThrottle.throttle(
@@ -10285,6 +10302,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
       transportRevision:
           retained?.transportRevision ?? _transportIntentRevision,
       queueId: retained == null ? state.currentQueueId : retained.queueId,
+      queueTarget: stagedQueue ? null : queueId,
       audio: retained?.audio ?? state.isAudio,
       requestedPlaying:
           retained == null ? _requestedPlaying : retained.requestedPlaying,

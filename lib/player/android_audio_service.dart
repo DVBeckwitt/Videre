@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:audio_service_platform_interface/audio_service_platform_interface.dart';
 import 'package:audio_service_platform_interface/method_channel_audio_service.dart';
 
@@ -6,6 +8,7 @@ import 'package:audio_service_platform_interface/method_channel_audio_service.da
 /// on the main thread. Cancel that update if the session is still stopped.
 class AndroidAudioService extends MethodChannelAudioService {
   bool _stopped = false;
+  Future<void> _metadataTail = Future.value();
 
   // audio_service caches the platform on first use.
   static void install() =>
@@ -27,7 +30,17 @@ class AndroidAudioService extends MethodChannelAudioService {
 
   @override
   Future<void> setMediaItem(SetMediaItemRequest request) async {
-    await super.setMediaItem(request);
-    if (_stopped) await super.stopService(const StopServiceRequest());
+    // Android gives each update its own worker. Keep the old artwork, the
+    // empty item and a restarted track in order without delaying Stop.
+    final previous = _metadataTail;
+    final done = Completer<void>();
+    _metadataTail = done.future;
+    await previous;
+    try {
+      await super.setMediaItem(request);
+      if (_stopped) await super.stopService(const StopServiceRequest());
+    } finally {
+      done.complete();
+    }
   }
 }

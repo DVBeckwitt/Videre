@@ -52,6 +52,13 @@ enum _GenreLoad { pending, loading, finished, failed }
 class _MusicGenreCollectionState extends State<MusicGenreCollection>
     with WidgetsBindingObserver {
   late List<MusicTrack> _tracks = widget.tracks;
+  late final _continuation = MusicGenreContinuation(
+    onReset: () {
+      if (mounted) setState(() => _tracks = const []);
+    },
+    isAdmissionCurrent: (song) =>
+        widget.playability.isKnownPlayable(song.toVideo()),
+  );
   var _load = _GenreLoad.pending;
   int _request = 0;
   late bool _foreground;
@@ -112,12 +119,11 @@ class _MusicGenreCollectionState extends State<MusicGenreCollection>
     bool current() => request == _request && _visible;
     if (!current()) return;
     // Keep verified previews and earlier partial results usable on a retry.
-    final previous = _eligible(_tracks);
     void publish(List<MusicTrack> found) {
       if (!current()) return;
       final ids = <String>{};
       final candidates = [
-        for (final song in found.followedBy(previous))
+        for (final song in found.followedBy(_tracks))
           if (ids.add(song.videoId)) song,
       ];
       setState(() => _tracks = candidates);
@@ -127,6 +133,7 @@ class _MusicGenreCollectionState extends State<MusicGenreCollection>
       final tracks = await musicCatalogService.getGenreCollection(
         widget.genre,
         isCurrent: current,
+        continuation: _continuation,
         filterBatch: (batch) => MusicStartupPriority.runBackground(
           checkCurrent: () async {
             if (!current()) throw const HttpRequestCancelled();

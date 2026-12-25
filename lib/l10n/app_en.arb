@@ -2660,6 +2660,8 @@
   "playlistLoadingMore": "Loading more playlist videos…",
   "playlistLoadingFailed": "Could not load the rest of this playlist.",
   "playlistResume": "Resume playlist",
+  "playlistResumeFinding": "Finding where you left off…",
+  "playlistResumeLoadFailed": "Couldn’t load your saved place.",
   "playlistPlayFromBeginning": "Play from beginning",
   "playlistContinueNext": "Continue with next available",
   "playlistResumeUnavailable": "The video you last played is no longer available in this playlist.",

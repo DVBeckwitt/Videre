@@ -8,6 +8,7 @@ import 'package:clipious/l10n/generated/app_localizations.dart';
 import 'package:clipious/playlists/models/playlist.dart';
 import 'package:clipious/playlists/views/components/playlist_in_list.dart';
 import 'package:clipious/router.dart';
+import 'package:clipious/search/models/search_results.dart';
 import 'package:clipious/search/models/search_type.dart';
 import 'package:clipious/utils/models/paginated_list.dart';
 import 'package:clipious/utils/views/components/placeholders.dart';
@@ -106,6 +107,25 @@ class TvSearchScreen extends StatelessWidget {
                 builder: (context, _) {
                   final tvCubit = context.read<TvSearchCubit>();
                   final tv = tvCubit.resultsFor(scope);
+                  PageBasedPaginatedList<T> section<T>(
+                          SearchType type,
+                          List<T> Function(SearchResults) select,
+                          void Function(Object, bool) setHeading) =>
+                      PageBasedPaginatedList<T>.onDemand(
+                        maxResults: searchPageSize,
+                        getPage: (page) async {
+                          final results = await service.search(query,
+                              enrichResults: false, page: page, type: type);
+                          final items = select(results);
+                          // A full skipped page can precede the first match.
+                          if ((page == 1 || items.isNotEmpty) &&
+                              searchCubit.isShowingResultsFor(scope)) {
+                            setHeading(scope, items.isNotEmpty);
+                          }
+                          return results.pageOf(items);
+                        },
+                      );
+
                   return Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
@@ -182,33 +202,12 @@ class TvSearchScreen extends StatelessWidget {
                                                 child: TvHorizontalVideoList(
                                                     publicRecordingSource: true,
                                                     paginatedVideoList:
-                                                        PageBasedPaginatedList<
-                                                            Video>(
-                                                      getItemsFunc: (page,
-                                                              maxResults) =>
-                                                          service
-                                                              .search(query,
-                                                                  enrichResults:
-                                                                      false,
-                                                                  page: page,
-                                                                  type:
-                                                                      SearchType
-                                                                          .video)
-                                                              .then((value) {
-                                                        if (page == 1 &&
-                                                            searchCubit
-                                                                .isShowingResultsFor(
-                                                                    scope)) {
-                                                          tvCubit.setHasVideo(
-                                                              scope,
-                                                              value.videos
-                                                                  .isNotEmpty);
-                                                        }
-                                                        return value.videos;
-                                                      }),
-                                                      maxResults:
-                                                          searchPageSize,
-                                                    ))),
+                                                        section<Video>(
+                                                            SearchType.video,
+                                                            (results) =>
+                                                                results.videos,
+                                                            tvCubit
+                                                                .setHasVideo))),
                                             Visibility(
                                                 visible: tv.hasChannels,
                                                 child: Text(
@@ -227,32 +226,11 @@ class TvSearchScreen extends StatelessWidget {
                                                   padding: EdgeInsets.all(8.0),
                                                   child: TvChannelPlaceholder(),
                                                 ),
-                                                paginatedList:
-                                                    PageBasedPaginatedList<
-                                                        Channel>(
-                                                  getItemsFunc: (page,
-                                                          maxResults) =>
-                                                      service
-                                                          .search(query,
-                                                              enrichResults:
-                                                                  false,
-                                                              page: page,
-                                                              type: SearchType
-                                                                  .channel)
-                                                          .then((value) {
-                                                    if (page == 1 &&
-                                                        searchCubit
-                                                            .isShowingResultsFor(
-                                                                scope)) {
-                                                      tvCubit.setHasChannels(
-                                                          scope,
-                                                          value.channels
-                                                              .isNotEmpty);
-                                                    }
-                                                    return value.channels;
-                                                  }),
-                                                  maxResults: searchPageSize,
-                                                ),
+                                                paginatedList: section<Channel>(
+                                                    SearchType.channel,
+                                                    (results) =>
+                                                        results.channels,
+                                                    tvCubit.setHasChannels),
                                                 startItems: const [],
                                                 itemBuilder: (e) => Padding(
                                                   padding:
@@ -295,32 +273,11 @@ class TvSearchScreen extends StatelessWidget {
                                             TvHorizontalItemList<Playlist>(
                                               getPlaceholder: () =>
                                                   const TvPlaylistPlaceHolder(),
-                                              paginatedList:
-                                                  PageBasedPaginatedList<
-                                                      Playlist>(
-                                                getItemsFunc:
-                                                    (page, maxResults) =>
-                                                        service
-                                                            .search(query,
-                                                                enrichResults:
-                                                                    false,
-                                                                page: page,
-                                                                type: SearchType
-                                                                    .playlist)
-                                                            .then((value) {
-                                                  if (page == 1 &&
-                                                      searchCubit
-                                                          .isShowingResultsFor(
-                                                              scope)) {
-                                                    tvCubit.setHasPlaylists(
-                                                        scope,
-                                                        value.playlists
-                                                            .isNotEmpty);
-                                                  }
-                                                  return value.playlists;
-                                                }),
-                                                maxResults: searchPageSize,
-                                              ),
+                                              paginatedList: section<Playlist>(
+                                                  SearchType.playlist,
+                                                  (results) =>
+                                                      results.playlists,
+                                                  tvCubit.setHasPlaylists),
                                               buildItem: (context, index,
                                                       item) =>
                                                   Padding(

@@ -17,6 +17,7 @@ import 'package:clipious/service.dart';
 import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/settings/states/settings.dart';
 import 'package:clipious/videos/models/video.dart';
+import 'package:clipious/videos/views/components/video_preview_duration.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -27,8 +28,11 @@ import '../../test_settings_cubit.dart';
 
 class _ChannelService extends Service {
   final String author;
+  Completer<void>? profile;
   int infoRequests = 0;
   final videoRequests = <(String?, ChannelSortBy)>[];
+  final videoChannels = <String>[];
+  final shortsChannels = <String>[];
 
   _ChannelService({this.author = 'Flow test channel'});
 
@@ -36,6 +40,7 @@ class _ChannelService extends Service {
   Future<Channel> getChannel(String channelId,
       {bool saveLastSeen = true, Server? serverOverride}) async {
     infoRequests++;
+    if (profile != null) await profile!.future;
     return Channel(
         author,
         channelId,
@@ -59,8 +64,22 @@ class _ChannelService extends Service {
 
   @override
   Future<VideosWithContinuation> getChannelShorts(
-          String channelId, String? continuation) async =>
-      VideosWithContinuation([], null);
+      String channelId, String? continuation) async {
+    shortsChannels.add(channelId);
+    return VideosWithContinuation([
+      const Video(
+          videoId: 'short-hidden',
+          title: 'Filtered short',
+          filterHide: true,
+          isShort: true),
+      const Video(
+          videoId: 'short001',
+          title: 'Channel short',
+          author: 'Creator',
+          lengthSeconds: 22,
+          isShort: true),
+    ], null);
+  }
 
   @override
   Future<VideosWithContinuation> getChannelStreams(
@@ -81,6 +100,7 @@ class _ChannelService extends Service {
       Server? serverOverride,
       ChannelSortBy sortBy = ChannelSortBy.newest}) async {
     videoRequests.add((continuation, sortBy));
+    videoChannels.add(channelId);
     return VideosWithContinuation(
       List.generate(
         14,
@@ -141,13 +161,13 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
-  testWidgets('channel tabs share a collapsing header and keep pagination',
-      (tester) async {
+  Future<void> openChannel(
+      WidgetTester tester, _ChannelService api, String id) async {
     tester.view.physicalSize = const Size(400, 720);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
-    final api = _ChannelService();
+    final previousService = service;
     final database = await tester.runAsync(createPlayerTestDatabase);
     db = database!;
     service = api;
@@ -169,6 +189,7 @@ void main() {
           ]),
     ]);
     addTearDown(() async {
+      service = previousService;
       router.dispose();
       await player.close();
       await settings.close();
@@ -183,13 +204,86 @@ void main() {
       ],
       child: MaterialApp.router(
         routerConfig: router.config(
-          deepLinkBuilder: (_) =>
-              DeepLink([ChannelRoute(channelId: 'fixture-channel')]),
+          deepLinkBuilder: (_) => DeepLink([ChannelRoute(channelId: id)]),
         ),
         localizationsDelegates: AppLocalizations.localizationsDelegates,
         supportedLocales: AppLocalizations.supportedLocales,
       ),
     ));
+  }
+
+  const id = 'UCabcdefghijklmnopqrstuv';
+
+  testWidgets('Videos and sorting survive late channel profile arrival',
+      (tester) async {
+    final api = _ChannelService()..profile = Completer<void>();
+    await openChannel(tester, api, '/channel/$id');
+    await tester.pump();
+    expect(api.infoRequests, 1);
+    expect(api.videoRequests, isEmpty);
+    await tester.tap(find.text('Videos'));
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pump();
+    expect(api.videoChannels, [id]);
+    expect(find.text('Channel upload 0'), findsOneWidget);
+    expect(find.byType(ChannelHeader), findsNothing);
+
+    await tester.tap(find.text('Newest'));
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    await tester.tap(find.text('Oldest'));
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pump();
+    expect(api.videoRequests,
+        [(null, ChannelSortBy.newest), (null, ChannelSortBy.oldest)]);
+    api.profile!.complete();
+    await tester.pumpAndSettle();
+    expect(find.byType(ChannelHeader), findsOneWidget);
+    expect(find.text('Oldest'), findsOneWidget);
+    expect(find.text('Channel upload 0'), findsOneWidget);
+    expect(api.videoChannels, [id, id]);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('profile failure leaves Shorts available and Home can retry',
+      (tester) async {
+    final api = _ChannelService()..profile = Completer<void>();
+    await openChannel(tester, api, id);
+    await tester.pump();
+    api.profile!.completeError(StateError('Profile failed'));
+    await tester.pumpAndSettle();
+    expect(find.text('Retry'), findsOneWidget);
+    await tester.tap(find.text('Shorts'));
+    await tester.pumpAndSettle();
+    expect(api.shortsChannels, [id]);
+    expect(find.text('Filtered short'), findsNothing);
+    expect(
+        find.descendant(
+            of: find.byType(ShortsPreviewScope),
+            matching: find.text('Channel short')),
+        findsOneWidget);
+    expect(api.infoRequests, 1);
+
+    await tester.ensureVisible(find.text('Home'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Home'));
+    await tester.pumpAndSettle();
+    api.profile = null;
+    await tester.tap(find.text('Retry'));
+    await tester.pumpAndSettle();
+    expect(api.infoRequests, 2);
+    expect(find.text('Featured video'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('channel tabs share a collapsing header and keep pagination',
+      (tester) async {
+    final api = _ChannelService();
+    await openChannel(tester, api, 'fixture-channel');
     await tester.pumpAndSettle();
     final header = find.byType(ChannelHeader);
     final tabs = find.byType(TabBar);

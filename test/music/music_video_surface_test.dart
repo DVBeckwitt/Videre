@@ -689,6 +689,46 @@ void main() {
     expect(player.state.isPlaying, isTrue);
   });
 
+  testWidgets('stalled music video sources share one startup deadline',
+      (tester) async {
+    await mount(tester,
+        video: _video().copyWith(
+          dashUrl: '${_server.url}/manifest.mpd',
+          hlsUrl: '${_server.url}/manifest.m3u8',
+        ));
+    for (var attempt = 1; attempt <= 3; attempt++) {
+      expect(calls.where((call) => call.method == 'setDataSource'),
+          hasLength(attempt));
+      expect(failures, 0);
+      await tester.pump(const Duration(seconds: 5));
+      await flushNativeShutdown(tester);
+    }
+    expect(failures, 1);
+    expect(calls.where((call) => call.method == 'dispose'), hasLength(3));
+    expect(player.state.isPlaying, isTrue);
+    await tester.pump(const Duration(seconds: 15));
+    expect(failures, 1);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('a ready fallback ends the deadline and keeps its rebuffer time',
+      (tester) async {
+    await mount(tester,
+        video: _video().copyWith(dashUrl: '${_server.url}/manifest.mpd'));
+    await tester.pump(const Duration(seconds: 8));
+    await flushNativeShutdown(tester);
+    expect(calls.where((call) => call.method == 'setDataSource'), hasLength(2));
+    await initialize(tester);
+    await nativeEvent(tester, {'event': 'bufferingStart'});
+    await tester.pump(const Duration(seconds: 10));
+    await nativeEvent(tester, {'event': 'bufferingEnd'});
+    expect(failures, 0);
+    expect(calls.where((call) => call.method == 'dispose'), hasLength(1));
+    expect(player.state.isPlaying, isTrue);
+    await tester.pumpWidget(const SizedBox());
+    await flushNativeShutdown(tester);
+  });
+
   testWidgets('an audio-only manifest falls back to the playable rendition',
       (tester) async {
     await mount(tester,

@@ -25,8 +25,8 @@ class SearchPlaylistTab extends StatelessWidget {
       return FractionallySizedBox(
         child: PlaylistList(
             key: ValueKey((query, sortBy, date, duration)),
-            paginatedList: PageBasedPaginatedList<Playlist>(
-              getItemsFunc: (page, maxResults) => service
+            paginatedList: PageBasedPaginatedList<Playlist>.onDemand(
+              getPage: (page) => service
                   .search(query,
                       enrichResults: false,
                       page: page,
@@ -34,7 +34,7 @@ class SearchPlaylistTab extends StatelessWidget {
                       type: SearchType.playlist,
                       date: date,
                       duration: duration)
-                  .then((value) => value.playlists),
+                  .then((value) => value.pageOf(value.playlists)),
               maxResults: searchPageSize,
             ),
             canDeleteVideos: false),

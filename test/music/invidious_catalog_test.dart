@@ -281,6 +281,15 @@ void main() {
         return collection.tracks;
       }
 
+      Future<List<MusicTrack>> loadIncomplete() async {
+        try {
+          await load();
+          fail('A missing chart duration must not confirm the refresh.');
+        } on MusicChartIncomplete catch (error) {
+          return error.tracks;
+        }
+      }
+
       test('$entry keeps an unknown recording on the original chart account',
           () async {
         respond = (request) async {
@@ -327,7 +336,8 @@ void main() {
         expect(requests, hasLength(1));
       });
 
-      test('$entry skips an invalid row in a complete source page', () async {
+      test('$entry keeps 99 ranked rows partial when one duration is invalid',
+          () async {
         respond = (request) async {
           expect(requestedPage(request), '1');
           return _json(
@@ -341,7 +351,7 @@ void main() {
               request);
         };
 
-        final tracks = await load();
+        final tracks = await loadIncomplete();
         final ranks = List.generate(100, (rank) => rank)..remove(19);
         expect(tracks.map((track) => track.videoId), ranks.map(_discoveryId));
         expect(tracks.map((track) => track.playlistIndex), ranks);
@@ -372,7 +382,7 @@ void main() {
           };
         };
 
-        final tracks = await load();
+        final tracks = await loadIncomplete();
         expect(tracks.map((track) => track.videoId),
             [0, 3, 4, 5].map(_discoveryId));
         expect(tracks.map((track) => track.playlistIndex), [0, 3, 4, 5]);
@@ -396,12 +406,80 @@ void main() {
           return _json(chart(rows, count: 6), request);
         };
 
-        final tracks = await load();
+        final tracks = await loadIncomplete();
         expect(tracks.map((track) => track.videoId),
             [0, 1, 4, 5].map(_discoveryId));
         expect(tracks.map((track) => track.playlistIndex), [0, 1, 4, 5]);
         expect(requests.map((request) => request.url.queryParameters['page']),
             ['1', '2', '3', '4']);
+      });
+
+      test('$entry restores a missing duration from an overlapping page only',
+          () async {
+        respond = (request) async {
+          final rows = switch (requestedPage(request)) {
+            '1' => [
+                {...rankedSong(0), 'lengthSeconds': null},
+                rankedSong(1),
+              ],
+            '2' => [
+                {...rankedSong(0), 'title': 'Duplicate', 'lengthSeconds': 123},
+                rankedSong(2),
+              ],
+            _ => throw StateError('Unexpected extra chart request.'),
+          };
+          return _json(chart(rows, count: 3), request);
+        };
+        final tracks = await load();
+        expect(tracks.map((track) => track.playlistIndex), [0, 1, 2]);
+        expect(tracks.first.title, 'Rank 1');
+        expect(tracks.first.durationSeconds, 123);
+        expect(tracks.first.watchSource?.resolve(db), musicPrimary);
+        expect(requests, hasLength(2));
+      });
+    }
+
+    for (final warm in [false, true]) {
+      final state = warm ? 'warm' : 'cold';
+      test('mixed durations preserve a $state chart cache', () async {
+        final cache = chartCache();
+        const cached =
+            MusicTrack(videoId: _songId, title: 'Cached song', isListed: true);
+        if (warm) {
+          await cache.writeChart(chartId, [cached], isCurrent: () => true);
+        }
+        respond = (request) async {
+          expect(requestedPage(request), '1');
+          return _json(
+              chart([
+                rankedSong(0),
+                {...rankedSong(1), 'lengthSeconds': 0},
+                rankedSong(2),
+              ], count: 3),
+              request);
+        };
+        final snapshots = <MusicCollection>[];
+        await expectLater(
+            catalog.getPublicPlaylistProgressively(chartId,
+                isCurrent: () => true, onProgress: snapshots.add),
+            throwsA(isA<MusicChartIncomplete>().having(
+                (error) => error.tracks.map((track) => track.playlistIndex),
+                'available source ranks',
+                [0, 2])));
+        expect(snapshots.single.loadingComplete, isFalse);
+        expect(snapshots.single.isCachedSnapshot, warm);
+        expect(
+            snapshots.single.catalogAccount?.accountId, musicPrimary.accountId);
+        if (warm) {
+          expect(snapshots.single.tracks.single.videoId, cached.videoId);
+          expect(cache.readChart(chartId)!.single.videoId, cached.videoId);
+        } else {
+          expect(snapshots.single.tracks.map((track) => track.playlistIndex),
+              [0, 2]);
+          expect(snapshots.single.videoCount, 3);
+          expect(cache.readChart(chartId), isNull);
+        }
+        expect(requests, hasLength(1));
       });
     }
 
@@ -3386,6 +3464,34 @@ void main() {
           ['/api/v1/search', '/api/v1/videos/$alternate']);
     });
 
+    for (final playable in [false, true]) {
+      test('temporary video detail failure with later match: $playable',
+          () async {
+        final song = await _playingSong();
+        final first = _discoveryId(1);
+        final second = _discoveryId(2);
+        respond = (request) async {
+          if (request.url.path == '/api/v1/search') {
+            return _json([_musicVideo(first), _musicVideo(second)], request);
+          }
+          if (request.url.pathSegments.last == first) {
+            return http.Response('Unavailable', 503, request: request);
+          }
+          return _json(_musicVideo(second, playable: playable), request);
+        };
+        final lookup = catalog.findMusicVideo(song, isCurrent: () => true);
+        if (playable) {
+          expect((await lookup)?.videoId, second);
+        } else {
+          await expectLater(
+              lookup,
+              throwsA(isA<InvidiousServiceError>()
+                  .having((error) => error.statusCode, 'status', 503)));
+        }
+        expect(requests.last.url.path, '/api/v1/videos/$second');
+      });
+    }
+
     test('rejects lookalikes, lyric videos, static artwork and missing media',
         () async {
       final song = await _playingSong();
@@ -4356,6 +4462,216 @@ void main() {
     expect(snapshots.last, tracks);
     expect(() => snapshots.first.clear(), throwsUnsupportedError);
   });
+
+  for (final interrupted in [false, true]) {
+    test(
+        'selected genre resumes unfinished rows after '
+        '${interrupted ? 'suspension' : 'a failed admission'}', () async {
+      final continuation = MusicGenreContinuation();
+      final pages = <int>[];
+      final admissions = <int>[];
+      final firstAdmitting = Completer<void>();
+      final peer = Completer<void>();
+      var current = true;
+      var opening = true;
+      respond = (request) async {
+        if (request.url.path == '/api/v1/search') {
+          final page = int.parse(request.url.queryParameters['page']!);
+          pages.add(page);
+          return _json(
+              switch (page) {
+                1 => [_discoveryVideo(0)],
+                2 => [
+                    _discoveryVideo(0),
+                    _discoveryVideo(1),
+                    _discoveryVideo(2)
+                  ],
+                3 => [_discoveryVideo(2), _discoveryVideo(3)],
+                _ => [],
+              },
+              request);
+        }
+        final index =
+            int.parse(request.url.pathSegments.last.replaceAll('v', ''));
+        return _json(_discoveryVideo(index), request);
+      };
+      Future<List<MusicTrack>> load() => catalog.getGenreCollection('jazz',
+          continuation: continuation,
+          isCurrent: () => current,
+          filterBatch: (songs) async {
+            final index = int.parse(songs.single.videoId.replaceAll('v', ''));
+            admissions.add(index);
+            if (opening && index == 2) {
+              await firstAdmitting.future.timeout(const Duration(seconds: 5));
+            }
+            if (opening && index == 1) {
+              firstAdmitting.complete();
+              await peer.future.timeout(const Duration(seconds: 5));
+              if (!interrupted) {
+                throw const MusicCatalogException('Failed admission');
+              }
+            }
+            return songs;
+          },
+          onPartialResults: (songs) {
+            if (opening && songs.last.videoId == _discoveryId(2)) {
+              expect(songs.map((song) => song.videoId),
+                  [_discoveryId(0), _discoveryId(2)]);
+              if (interrupted) current = false;
+              peer.complete();
+            }
+          });
+      await expectLater(load(), throwsA(isA<MusicCatalogException>()));
+      expect(peer.isCompleted, isTrue);
+      opening = false;
+      current = true;
+      final tracks = await load();
+      expect(
+          tracks.map((song) => song.videoId), List.generate(4, _discoveryId));
+      expect(pages, [1, 2, 3, 4]);
+      expect(admissions, unorderedEquals([0, 1, 1, 2, 3]));
+      for (final index in [0, 1, 2, 3]) {
+        expect(
+            requests.where((request) =>
+                request.url.pathSegments.last == _discoveryId(index)),
+            hasLength(1));
+      }
+    });
+  }
+
+  for (final suspended in [false, true]) {
+    test(
+        'selected genre renews expired playback evidence after '
+        '${suspended ? 'suspension' : 'a cooldown'} without refetching songs',
+        () async {
+      var now = DateTime.utc(2026);
+      var current = true;
+      final probes = <String>[];
+      usePlayableMusicFixtures(db,
+          clock: () => now,
+          verify: (video) async {
+            final noLongerPlayable = video.videoId == _discoveryId(1) &&
+                probes.contains(video.videoId);
+            probes.add(video.videoId);
+            return !noLongerPlayable;
+          });
+      final policy =
+          MusicRecommendationPlayability.forProfile(db, db.profileId);
+      bool playable(MusicTrack song) => policy.isKnownPlayable(song.toVideo());
+      final continuation = MusicGenreContinuation(isAdmissionCurrent: playable);
+      final pages = <int>[];
+      respond = (request) async {
+        if (request.url.path == '/api/v1/search') {
+          final page = int.parse(request.url.queryParameters['page']!);
+          pages.add(page);
+          if (page == 2 && suspended) {
+            return _json([_discoveryVideo(1)], request);
+          }
+          if (!suspended && pages.length == 2) {
+            return http.Response('Busy', 429, request: request);
+          }
+          return _json(page == 1 ? [_discoveryVideo(0)] : [], request);
+        }
+        final index =
+            int.parse(request.url.pathSegments.last.replaceAll('v', ''));
+        return _json(_discoveryVideo(index), request);
+      };
+      Future<List<MusicTrack>> load() => catalog.getGenreCollection('jazz',
+          isCurrent: () => current,
+          continuation: continuation,
+          filterBatch: (songs) =>
+              policy.filter(songs, toVideo: (song) => song.toVideo()),
+          countSlots: (songs) => songs.where(playable).length,
+          onPartialResults: (songs) {
+            if (suspended && songs.length == 2) current = false;
+          });
+      await expectLater(
+          load(),
+          throwsA(suspended
+              ? isA<MusicCatalogException>()
+              : isA<InvidiousServiceError>()));
+      final ids = [_discoveryId(0), if (suspended) _discoveryId(1)];
+      expect(probes, ids);
+      current = true;
+      now = now.add(const Duration(minutes: 9));
+      final tracks = await load();
+      expect(tracks.single.videoId, _discoveryId(0));
+      expect(playable(tracks.single), isTrue);
+      expect(probes, [...ids, ...ids]);
+      expect(pages, [1, 2, suspended ? 3 : 2]);
+      expect(requests, hasLength(3 + ids.length));
+    });
+  }
+
+  test('selected genre retries the failed page and counts earlier slots',
+      () async {
+    final pages = <int>[];
+    final continuation = MusicGenreContinuation();
+    respond = (request) async {
+      if (request.url.path == '/api/v1/search') {
+        final page = int.parse(request.url.queryParameters['page']!);
+        pages.add(page);
+        if (pages.length == 2) {
+          return http.Response('Busy', 429, request: request);
+        }
+        return _json([
+          for (var i = 0; i < (page == 1 ? 4 : 55); i++) _discoveryVideo(i),
+        ], request);
+      }
+      final index =
+          int.parse(request.url.pathSegments.last.replaceAll('v', ''));
+      return _json(_discoveryVideo(index), request);
+    };
+    Future<List<MusicTrack>> load() => catalog.getGenreCollection('jazz',
+        isCurrent: () => true, continuation: continuation);
+    await expectLater(load(), throwsA(isA<InvidiousServiceError>()));
+    final tracks = await load();
+    expect(tracks.map((song) => song.videoId), List.generate(50, _discoveryId));
+    expect(pages, [1, 2, 2]);
+    expect(requests, hasLength(53));
+  });
+
+  for (final change in ['instance', 'filter', 'region', 'session', 'genre']) {
+    test('a changed $change retires the selected genre continuation', () async {
+      final api = Service(httpClient: client);
+      catalog = InvidiousMusicCatalogService(api: api);
+      var resets = 0;
+      var current = true;
+      var opening = true;
+      final continuation = MusicGenreContinuation(onReset: () => resets++);
+      respond = (request) async {
+        final row = _discoveryVideo(opening ? 0 : 1);
+        if (request.url.path == '/api/v1/search') {
+          return _json(
+              request.url.queryParameters['page'] == '1' ? [row] : [], request);
+        }
+        return _json(row, request);
+      };
+      Future<List<MusicTrack>> load(String genre) =>
+          catalog.getGenreCollection(genre,
+              isCurrent: () => current,
+              continuation: continuation,
+              onPartialResults: (_) {
+                if (opening) current = false;
+              });
+      await expectLater(load('jazz'), throwsA(isA<MusicCatalogException>()));
+      switch (change) {
+        case 'instance':
+          await setMusicSource();
+        case 'filter':
+          await db.saveFilter(VideoFilter(value: 'Unrelated title'));
+        case 'region':
+          await db.saveSetting(SettingsValue(browsingCountry, 'JP'));
+        case 'session':
+          api.clearSessionCaches();
+      }
+      current = true;
+      opening = false;
+      final tracks = await load(change == 'genre' ? 'pop' : 'jazz');
+      expect(resets, 1);
+      expect(tracks.single.videoId, _discoveryId(1));
+    });
+  }
 
   test('selected genre keeps a short result when the backend repeats its page',
       () async {

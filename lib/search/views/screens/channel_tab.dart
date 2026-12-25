@@ -29,8 +29,8 @@ class SearchChannelTab extends StatelessWidget {
       return PaginatedListView<Channel>(
           key: ValueKey((query, sortBy, date, duration)),
           communityMatch: channelCommunityMatches,
-          paginatedList: PageBasedPaginatedList<Channel>(
-            getItemsFunc: (page, maxResults) => service
+          paginatedList: PageBasedPaginatedList<Channel>.onDemand(
+            getPage: (page) => service
                 .search(query,
                     enrichResults: false,
                     page: page,
@@ -38,7 +38,7 @@ class SearchChannelTab extends StatelessWidget {
                     type: SearchType.channel,
                     date: date,
                     duration: duration)
-                .then((value) => value.channels),
+                .then((value) => value.pageOf(value.channels)),
             maxResults: searchPageSize,
           ),
           itemBuilder: (channel) => SearchChannelHeroCard(

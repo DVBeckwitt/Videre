@@ -31,8 +31,8 @@ class SearchVideoTab extends StatelessWidget {
           publicRecordingSource: true,
           layout: compact ? VideoCardLayout.flowRow : VideoCardLayout.flowFeed,
           key: ValueKey((query, sortBy, date, duration)),
-          paginatedVideoList: PageBasedPaginatedList<Video>(
-            getItemsFunc: (page, maxResults) => service
+          paginatedVideoList: PageBasedPaginatedList<Video>.onDemand(
+            getPage: (page) => service
                 .search(query,
                     enrichResults: false,
                     page: page,
@@ -40,7 +40,7 @@ class SearchVideoTab extends StatelessWidget {
                     type: SearchType.video,
                     date: date,
                     duration: duration)
-                .then((value) => value.videos),
+                .then((value) => value.pageOf(value.videos)),
             maxResults: searchPageSize,
           ),
         ),

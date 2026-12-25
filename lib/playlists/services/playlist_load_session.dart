@@ -11,6 +11,7 @@ import '../../videos/models/video.dart';
 import '../../videos/models/watch_video_selection.dart';
 import '../models/playlist.dart';
 import '../models/playlist_reference.dart';
+import 'playlist_progress.dart';
 
 class PlaylistLoadSnapshot {
   final Playlist playlist;
@@ -33,6 +34,7 @@ class PlaylistLoadSession {
   static const maximumPages = 1000;
   final IDbClient _database;
   final Service _service;
+  final PlaylistProgressService? _progress;
   late bool Function() _ownerIsActive;
   final bool _refreshOnOpen;
 
@@ -66,8 +68,10 @@ class PlaylistLoadSession {
     required IDbClient database,
     PlaylistReference? reference,
     Service? playlistService,
+    PlaylistProgressService? progress,
     bool Function()? ownerIsActive,
   })  : _database = database.forProfile(database.profileId),
+        _progress = progress,
         _reference = reference,
         _refreshOnOpen = reference != null,
         _service = playlistService ?? globals.service,
@@ -88,6 +92,7 @@ class PlaylistLoadSession {
     required bool Function() browserIsActive,
     required bool Function() ownerIsActive,
   })  : _database = database.forProfile(database.profileId),
+        _progress = null,
         _reference = reference,
         _refreshOnOpen = false,
         _service = globals.service,
@@ -281,6 +286,7 @@ class PlaylistLoadSession {
   Future<void> _load({bool forceRefresh = false}) async {
     if (_disposed || _loading) return;
     final generation = _generation;
+    final retryPage = _error == null ? null : _nextPage;
     _started = true;
     _loading = true;
     _error = null;
@@ -341,11 +347,36 @@ class PlaylistLoadSession {
         _complete = true;
         return;
       }
+      final saved = _playlist.isLocal ? null : _progress?.get(_reference!);
+      final resumeIndex =
+          saved == null ? null : saved.indexHint + (saved.completed ? 1 : 0);
+      Future<Playlist>? ahead;
       while (_current(generation) && !_complete) {
         if (_nextPage > maximumPages) {
           throw StateError('The playlist exceeded the page limit');
         }
-        final page = await _fetchPage(_nextPage);
+        // Finish each pair (or the failed page on retry) before starting
+        // another. The second response may already contain a rate limit.
+        final startPair = ahead == null && _nextPage != retryPage;
+        final request = ahead ?? _fetchPage(_nextPage);
+        ahead = null;
+        // The saved index only guides fetching. Publish an ordered prefix so
+        // duplicates, filters and the player's append-only queue stay correct.
+        if (startPair &&
+            resumeIndex != null &&
+            _nextPage > 1 &&
+            _nextPage < maximumPages) {
+          final seen = _playlist.videos.length + _filtered;
+          final pageSize = seen ~/ (_nextPage - 1);
+          if (seen + pageSize <= resumeIndex &&
+              seen + pageSize < _playlist.videoCount) {
+            ahead = _fetchPage(_nextPage + 1);
+            // A failed/obsolete earlier page can abandon this future. Awaiting
+            // it on the next iteration still reports failures for retry.
+            ahead.ignore();
+          }
+        }
+        final page = await request;
         if (!_current(generation)) return;
         if (page.playlistId != _reference!.playlistId) {
           throw StateError('The server returned another playlist');
