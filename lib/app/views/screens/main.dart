@@ -101,6 +101,8 @@ class _MainScreenState extends State<MainScreen> {
       final podcasts = player.podcasts;
       final musicSelection = player.musicSelectionFeedback;
       final keyboardInset = MediaQuery.viewInsetsOf(context).bottom;
+      final music = deviceType == DeviceType.phone &&
+          context.select(hasVisibleMusicPlayer);
       final slimMusicNavigation = context.select((SettingsCubit? cubit) =>
           cubit?.state.musicLayout.slimNavigation ?? false);
       // Routed pages sit inside MiniPlayerAware's SafeArea. Their AppBars do
@@ -119,13 +121,27 @@ class _MainScreenState extends State<MainScreen> {
             final openingMusic =
                 musicSelection.value?.showOpeningPlayer == true;
             final docked = deviceType == DeviceType.phone && _musicDock.active;
+            final musicBar = music && !podcasts.active;
+            final padding = MediaQuery.paddingOf(context);
             final miniSuppressed = docked &&
                 keyboardInset > 0 &&
-                constraints.maxHeight -
-                        MediaQuery.paddingOf(context).top -
-                        keyboardInset <
-                    kToolbarHeight + targetHeight + 84;
-            final compact = usesCompactMusicNavigation(context);
+                (musicBar ||
+                    constraints.maxHeight - padding.top - keyboardInset <
+                        kToolbarHeight + targetHeight + 84);
+            // Keep the 48 dp transport targets and the progress line. Give
+            // larger text the original two-line space.
+            final miniHeight =
+                musicBar && MediaQuery.textScalerOf(context).scale(16) <= 18
+                    ? 52.0
+                    : targetHeight;
+            final stackHeight = miniHeight + 2 * phoneNavigationHeight(context);
+            // Two navigation rows plus playback can consume over a quarter
+            // of a small phone. Use the existing icon-only layout there.
+            final compact = usesCompactMusicNavigation(context) ||
+                docked &&
+                    musicBar &&
+                    stackHeight >
+                        (constraints.maxHeight - padding.vertical) / 4;
             final navigationInset = docked && keyboardInset == 0
                 ? phoneNavigationHeight(context, compact: compact) +
                     phoneNavigationHeight(context,
@@ -136,6 +152,8 @@ class _MainScreenState extends State<MainScreen> {
               active: docked,
               keyboardVisible: keyboardInset > 0,
               miniSuppressed: miniSuppressed,
+              compactNavigation: compact,
+              miniHeight: miniHeight,
               child: Container(
                 color: colors.surface,
                 child: Stack(

@@ -1793,6 +1793,74 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  testWidgets('Music browsing keeps playback compact and yields to Search',
+      (tester) async {
+    app_main.darkColorScheme = const ColorScheme.dark();
+    addTearDown(tester.view.resetViewInsets);
+    final playing = PlayerState.init([_navigationSong]).copyWith(
+      currentlyPlaying: _navigationSong,
+      isAudio: true,
+      isHidden: false,
+    );
+    const saved = PlaybackSession(
+        videos: [_navigationSong],
+        currentId: 'musicnav001',
+        seconds: 8,
+        audio: true);
+    late _SuspendedMusicPlayer player;
+    await _pumpHomepage(tester, const Size(360, 680), createPlayer: (settings) {
+      return player = _SuspendedMusicPlayer(playing, settings)..setMusic(saved);
+    });
+    // The widget fixture has no native decoder to deliver the Play event.
+    player.setEvent(
+        const MediaEvent(state: MediaState.playing, type: MediaEventType.play));
+    await tester.pumpAndSettle();
+    expect(player.state.isPlaying, isTrue);
+    await _selectPhoneTab(tester, PhoneNavigationItem.music);
+    final mini = find.byKey(const ValueKey('music-mini-player'));
+    final expand = find.byKey(const ValueKey('music-mini-expand'));
+    final pause = find.byKey(const ValueKey('music-mini-play'));
+    void expectCompactDock() {
+      expect(find.byKey(const ValueKey('suspended-music')), findsNothing);
+      expect(tester.getSize(mini).height, lessThan(targetHeight));
+      expect(tester.getRect(mini).bottom,
+          closeTo(tester.getRect(_musicNavigation).top, 0.01));
+      expect(tester.getSize(_musicNavigation).height, 48);
+      expect(tester.getSize(_phoneNavigation).height, 48);
+      for (final action in [expand, pause]) {
+        expect(action.hitTestable(), findsOneWidget);
+        expect(tester.getSize(action).shortestSide, greaterThanOrEqualTo(48));
+      }
+    }
+
+    expectCompactDock();
+    await _selectMusicSection(tester, MusicDestination.library);
+    expectCompactDock();
+    await _selectMusicSection(tester, MusicDestination.search);
+    tester.view.viewInsets = const FakeViewPadding(bottom: 280);
+    await tester.pumpAndSettle();
+    final field = find.byKey(const ValueKey('music-search'));
+    expect(field.hitTestable(), findsOneWidget);
+    expect(expand.hitTestable(), findsNothing);
+    expect(pause.hitTestable(), findsNothing);
+    expect(tester.getRect(find.byType(MusicScreen)).bottom, closeTo(400, 0.01));
+    tester.testTextInput.hide();
+    tester.view.resetViewInsets();
+    await tester.pumpAndSettle();
+    expectCompactDock();
+    expect(tester.getRect(find.byType(MusicScreen)).bottom,
+        closeTo(tester.getRect(mini).top, 0.01));
+    await _selectPhoneTab(tester, PhoneNavigationItem.history);
+    expect(_musicNavigation.hitTestable(), findsNothing);
+    expect(tester.getSize(_phoneNavigation).height, greaterThan(48));
+    expect(tester.getRect(_phoneNavigation).bottom,
+        closeTo(tester.getRect(mini).top, 0.01));
+    expect(player.state.isPlaying, isTrue);
+    expect(player.state.currentlyPlaying, _navigationSong);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('Music fits playback, navigation and keyboard on a short phone',
       (tester) async {
     app_main.darkColorScheme = const ColorScheme.dark();

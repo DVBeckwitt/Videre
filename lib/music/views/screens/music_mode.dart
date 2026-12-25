@@ -420,7 +420,9 @@ class _MusicModeScreenState extends State<MusicModeScreen> {
                         ]),
                       ),
                     ),
-                  const SuspendedMusicControls(),
+                  if (!keyboardVisible &&
+                      !context.select(hasVisibleMusicPlayer))
+                    const SuspendedMusicControls(),
                   Expanded(
                     child: _musicBody(
                         dock: dock,

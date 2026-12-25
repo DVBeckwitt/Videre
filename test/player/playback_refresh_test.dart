@@ -1119,12 +1119,15 @@ void main() {
         if (command == 'already paused') await handler.pause();
         lowerVolumeToZero();
         if (command == 'pause again') await handler.pause();
-        if (command == 'stop') await handler.stop();
-
-        final pause = player.state.mediaCommand;
-        expect(pause!.type, MediaCommandType.pause);
+        expect(player.state.mediaCommand!.type, MediaCommandType.pause);
+        if (command == 'stop') {
+          await handler.stop();
+          expect(player.state.hasVideo, isFalse);
+          expect(player.state.mediaCommand, isNull);
+        }
+        final commandBeforeRise = player.state.mediaCommand;
         player.handleMediaVolumeChange(0.5);
-        expect(player.state.mediaCommand, same(pause));
+        expect(player.state.mediaCommand, same(commandBeforeRise));
         expect(player.intendsPlayback, isFalse);
       });
     }

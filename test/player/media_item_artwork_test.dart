@@ -3,10 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:audio_service/audio_service.dart';
-// ignore: depend_on_referenced_packages
 import 'package:audio_service_platform_interface/audio_service_platform_interface.dart';
-// ignore: depend_on_referenced_packages
-import 'package:audio_service_platform_interface/method_channel_audio_service.dart';
 import 'package:clipious/app/states/app.dart';
 import 'package:clipious/downloads/models/downloaded_video.dart';
 import 'package:clipious/downloads/services/download_playback_source.dart';
@@ -17,6 +14,7 @@ import 'package:clipious/music/models/device_music_artwork_preferences.dart';
 import 'package:clipious/music/models/music_alternate_upload.dart';
 import 'package:clipious/music/models/music_library_entry.dart';
 import 'package:clipious/music/services/local_music_library.dart';
+import 'package:clipious/player/android_audio_service.dart';
 import 'package:clipious/player/models/backend_playback.dart';
 import 'package:clipious/player/notification_artwork_cache.dart';
 import 'package:clipious/player/models/local_music_playback.dart';
@@ -530,6 +528,43 @@ void main() {
     expect(item.artHeaders, isNull);
   });
 
+  for (final restarted in [false, true]) {
+    test('late Android artwork after Stop (new session: $restarted)', () async {
+      final platform = AndroidAudioService();
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      final artwork = Completer<void>();
+      final started = Completer<void>();
+      var visible = true;
+      messenger.setMockMethodCallHandler(platform.handlerChannel, (call) async {
+        if (call.method == 'setMediaItem') {
+          started.complete();
+          await artwork.future;
+          // Android updates the bound service's notification before replying.
+          visible = true;
+        } else if (call.method == 'stopService') {
+          visible = false;
+        }
+        return null;
+      });
+      addTearDown(() =>
+          messenger.setMockMethodCallHandler(platform.handlerChannel, null));
+      final loading = platform.setMediaItem(const SetMediaItemRequest(
+          mediaItem: MediaItemMessage(id: 'song', title: 'Song')));
+      await started.future;
+      await platform.stopService(const StopServiceRequest());
+      expect(visible, isFalse);
+      if (restarted) {
+        await platform.setState(SetStateRequest(
+            state: PlaybackStateMessage(
+                processingState: AudioProcessingStateMessage.ready)));
+      }
+      artwork.complete();
+      await loading;
+      expect(visible, restarted);
+    });
+  }
+
   test('switching people clears native metadata while the session stays idle',
       () async {
     const client = MethodChannel('com.ryanheise.audio_service.client.methods');
@@ -567,7 +602,7 @@ void main() {
             .timeout(const Duration(seconds: 5));
 
     final controller = createPlayer(const Video(videoId: 'private-video'));
-    AudioServicePlatform.instance = MethodChannelAudioService();
+    AndroidAudioService.install();
     final handler = await AudioService.init(
         builder: () => MediaHandler(controller),
         cacheManager: _UnusedArtworkCache());

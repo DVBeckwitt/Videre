@@ -37,14 +37,15 @@ import 'music_track_swipe.dart';
 
 const _metadataPadding = EdgeInsets.symmetric(horizontal: 8);
 const _artworkBreakpoint = 110.0;
-const _artworkSize = 48.0;
 const _artworkSpacing = 10.0;
 const _errorIconPadding = EdgeInsets.only(left: 4);
 const _errorIconSize = 20.0;
 
 /// Compact presentation for the already-mounted shared audio player.
 class MusicMiniPlayer extends StatelessWidget {
-  const MusicMiniPlayer({super.key});
+  const MusicMiniPlayer({super.key, this.height = targetHeight});
+
+  final double height;
 
   @override
   Widget build(BuildContext context) {
@@ -88,6 +89,7 @@ class MusicMiniPlayer extends StatelessWidget {
     final displayEntry = rendition ?? offline;
     final displayMusic = rendition?.musicMetadata ?? music;
     final displayTitle = labels.savedTitle(displayEntry) ?? displayMusic.title;
+    final artworkSize = height < targetHeight ? 40.0 : 48.0;
     final locals = AppLocalizations.of(context)!;
     final colors = musicPlayerColors(context);
     final surface = colors?.primaryContainer ?? const Color(0xff232323);
@@ -212,7 +214,7 @@ class MusicMiniPlayer extends StatelessWidget {
           color: surface,
           child: SizedBox(
             key: const ValueKey('music-mini-player'),
-            height: targetHeight,
+            height: height,
             child: Column(children: [
               Expanded(
                 child: LayoutBuilder(builder: (context, bounds) {
@@ -235,6 +237,7 @@ class MusicMiniPlayer extends StatelessWidget {
                   return Row(children: [
                     Expanded(
                       child: _MiniPlayerMetadataOverflow(
+                        artworkSize: artworkSize,
                         title: title,
                         artist: artist,
                         artistStyle: supportingStyle,
@@ -289,7 +292,7 @@ class MusicMiniPlayer extends StatelessWidget {
                                       child: SizedBox.square(
                                         key: const ValueKey(
                                             'music-mini-artwork'),
-                                        dimension: _artworkSize,
+                                        dimension: artworkSize,
                                         child: Stack(
                                           fit: StackFit.expand,
                                           children: [
@@ -452,6 +455,7 @@ EdgeInsets _metadataHorizontalPadding(double width, bool showError) =>
 /// Adds a separate action without taking over the metadata's expand gesture.
 class _MiniPlayerMetadataOverflow extends StatelessWidget {
   const _MiniPlayerMetadataOverflow({
+    required this.artworkSize,
     required this.title,
     required this.artist,
     required this.artistStyle,
@@ -463,6 +467,7 @@ class _MiniPlayerMetadataOverflow extends StatelessWidget {
     required this.child,
   });
 
+  final double artworkSize;
   final Text title;
   final String artist;
   final TextStyle? artistStyle;
@@ -482,7 +487,7 @@ class _MiniPlayerMetadataOverflow extends StatelessWidget {
           final showError = failed && !hasArtwork;
           final padding = _metadataHorizontalPadding(width, showError);
           final nonTextWidth = hasArtwork
-              ? _artworkSize + _artworkSpacing
+              ? artworkSize + _artworkSpacing
               : showError
                   ? _errorIconSize + _errorIconPadding.horizontal
                   : 0.0;

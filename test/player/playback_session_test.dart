@@ -2135,7 +2135,9 @@ void main() {
         processingState: AudioProcessingState.ready,
       ));
       await player.playOfflineVideos([first, other, first], fromMusic: true);
-      expect(_mediaActionLabels(handler), ['Like song', 'Save to playlist']);
+      expect(_mediaActionLabels(handler), ['Save to playlist', 'Like song']);
+      expect(handler.playbackState.value.controls.take(5).map((c) => c.label),
+          ['Previous', 'Play', 'Stop', 'Next', 'Save to playlist']);
       expect(
           handler.playbackState.value.androidCompactActionIndices, [0, 1, 3]);
       final like = _mediaAction(handler, 'Like song');
@@ -2211,10 +2213,14 @@ void main() {
           .playVideo([first, second], fromMusic: true, audio: true);
       radioPlayer.reportDecoderPlay();
       expect(_mediaActionLabels(handler), ['Like song', 'Start related radio']);
+      expect(handler.playbackState.value.controls.take(5).map((c) => c.label),
+          ['Previous', 'Pause', 'Stop', 'Next', 'Like song']);
       final firstRadio = _mediaAction(handler, 'Start related radio');
       radioPlayer.pause();
       radioPlayer.reportDecoderPause();
-      expect(_mediaActionLabels(handler), ['Like song', 'Save to playlist']);
+      expect(_mediaActionLabels(handler), ['Save to playlist', 'Like song']);
+      expect(handler.playbackState.value.controls.take(5).map((c) => c.label),
+          ['Previous', 'Play', 'Stop', 'Next', 'Save to playlist']);
       await handler.customAction(firstRadio);
       expect(catalog.requests, isEmpty);
       radioPlayer.play();
@@ -2233,6 +2239,8 @@ void main() {
 
       await radioPlayer.playVideo([second], fromMusic: true, audio: true);
       radioPlayer.reportDecoderPlay();
+      expect(handler.playbackState.value.controls.take(5),
+          contains(MediaControl.stop));
       final secondRadio = _mediaAction(handler, 'Start related radio');
       expect(secondRadio, isNot(firstRadio));
       await handler.customAction(firstRadio);
@@ -4830,6 +4838,54 @@ void main() {
             paused ? AudioProcessingState.idle : playing.processingState);
       });
     }
+
+    for (final audio in [true, false]) {
+      test('notification Stop retires ${audio ? 'Music' : 'video'} immediately',
+          () async {
+        debugDefaultTargetPlatformOverride = TargetPlatform.android;
+        addTearDown(() => debugDefaultTargetPlatformOverride = null);
+        await settings.setMusicTaskRemoval(MusicTaskRemoval.keepPlaying);
+        const video = Video(
+          videoId: 'song',
+          lengthSeconds: 100,
+          musicMetadata: MusicMetadata(title: 'Song', artist: 'Artist'),
+        );
+        player.seedState(player.state.copyWith(
+            currentlyPlaying: video,
+            videos: [video],
+            isAudio: audio,
+            isPlaying: true,
+            isHidden: false,
+            position: const Duration(seconds: 25)));
+        final handler = app_main.mediaHandler = MediaHandler(player);
+        const item = MediaItem(id: 'song', title: 'Song');
+        handler.mediaItem.add(item);
+        handler.queue.add([item]);
+        handler.playbackState.add(PlaybackState(
+            playing: true, processingState: AudioProcessingState.ready));
+
+        await handler.stop();
+
+        expect(handler.playbackState.value.processingState,
+            AudioProcessingState.idle);
+        expect(handler.playbackState.value.playing, isFalse);
+        expect(handler.mediaItem.value, isNull);
+        expect(handler.queue.value, isEmpty);
+        expect(player.savedSession?.seconds, 25);
+        expect(player.requestedPlaying, isFalse);
+      });
+    }
+
+    test('a new track published while clearing idle retains its metadata',
+        () async {
+      final handler = app_main.mediaHandler = MediaHandler(player);
+      handler.mediaItem.add(const MediaItem(id: 'old', title: 'Old'));
+      final clearing = handler.clearSession();
+      const fresh = MediaItem(id: 'new', title: 'New');
+      handler.mediaItem.add(fresh);
+      await clearing.timeout(const Duration(seconds: 2));
+      expect(handler.mediaItem.value, same(fresh));
+    });
 
     test('late task cleanup preserves a reopened player and its audio focus',
         () async {

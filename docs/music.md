@@ -654,9 +654,11 @@ With the phone locked, queue autoplay follows the same order and song
 transition settings. Use the lock-screen media controls to pause, resume
 or skip a song.
 
-On Android 13 and later, the expanded media controls can also like or unlike
-the current song and start related radio for an eligible online song. If the
-card runs out of action slots, pause playback to see **Save to playlist**.
+In the expanded Android media controls, tap the square **Stop** button to
+close the player. On Android 13 and later, the remaining space favors
+**Like** or **Unlike** during playback and **Save to playlist** while paused.
+If **Start related radio** doesn't fit, open **Song actions** in Now Playing
+for an eligible online song.
 
 On **Now Playing**, choose **Other versions** to look for another performance
 of an online song. The list identifies each performer and shows matches as

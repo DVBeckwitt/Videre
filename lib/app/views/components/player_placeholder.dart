@@ -4,6 +4,7 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:clipious/globals.dart';
 import 'package:clipious/player/states/player.dart';
 import 'package:clipious/player/views/components/flow_floating_mini.dart';
+import 'package:clipious/player/views/components/mini_player_aware.dart';
 
 class PlayerPlaceHolder extends StatelessWidget {
   const PlayerPlaceHolder({super.key});
@@ -23,7 +24,9 @@ class PlayerPlaceHolder extends StatelessWidget {
           child: AnimatedContainer(
               duration: AppMotion.fadeDuration(context),
               curve: Curves.easeInOut,
-              height: showPlaceHolder ? targetHeight : 0,
+              height: showPlaceHolder
+                  ? MiniPlayerDock.maybeOf(context)?.miniHeight ?? targetHeight
+                  : 0,
               color: colors.surface,
               padding: const EdgeInsets.symmetric(horizontal: 7),
               child: Container(

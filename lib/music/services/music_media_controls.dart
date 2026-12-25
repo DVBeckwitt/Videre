@@ -57,26 +57,19 @@ class MusicMediaControls {
 
   List<MediaControl> addTo(List<MediaControl> transport,
       {required bool playing}) {
-    // Android reserves one of five slots for Play/Pause. Rewind and fast
-    // forward are custom actions on Android 13+, so order them ahead of Music.
+    // Android 13+ gives Play/Pause and the queue skips their own slots.
+    // Stop, Rewind and Fast Forward compete with Music for the remaining
+    // slots. Keep transport first, including Stop, even on a single track.
     final available = 4 - transport.where(_isSideTransport).length;
     final likeControl = like?.control;
     final radioControl = radio;
     final actions = [
+      if (!playing) save,
       if (likeControl != null) likeControl,
-      if (playing && radioControl != null) radioControl,
-      save,
-      if (!playing && radioControl != null) radioControl,
+      if (radioControl != null) radioControl,
+      if (playing) save,
     ].take(available);
-    return [
-      for (final control in transport)
-        if (control != MediaControl.stop && control != MediaControl.skipToNext)
-          control,
-      ...actions,
-      // Keep Stop available to transport clients and to legacy notifications.
-      if (transport.contains(MediaControl.stop)) MediaControl.stop,
-      if (transport.contains(MediaControl.skipToNext)) MediaControl.skipToNext,
-    ];
+    return [...transport, ...actions];
   }
 }
 

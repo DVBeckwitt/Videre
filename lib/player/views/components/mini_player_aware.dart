@@ -5,7 +5,17 @@ import 'package:clipious/player/states/player.dart';
 import 'package:clipious/player/views/components/flow_floating_mini.dart';
 import 'package:clipious/podcasts/views/podcast_player_controls.dart';
 
+bool hasVisibleMusicPlayer(PlayerCubit? player) {
+  final state = player?.state;
+  return state != null &&
+      state.isAudio &&
+      !state.isHidden &&
+      (state.currentlyPlaying?.musicMetadata != null ||
+          state.offlineCurrentlyPlaying?.musicMetadata != null);
+}
+
 bool usesCompactMusicNavigation(BuildContext context) =>
+    MiniPlayerDock.maybeOf(context)?.compactNavigation ??
     MediaQuery.sizeOf(context).height < 480;
 
 double phoneNavigationHeight(BuildContext context, {bool compact = false}) {
@@ -36,6 +46,8 @@ class MiniPlayerDock extends InheritedWidget {
   final bool active;
   final bool keyboardVisible;
   final bool miniSuppressed;
+  final bool compactNavigation;
+  final double miniHeight;
 
   const MiniPlayerDock({
     super.key,
@@ -43,6 +55,8 @@ class MiniPlayerDock extends InheritedWidget {
     required this.active,
     required this.keyboardVisible,
     required this.miniSuppressed,
+    required this.compactNavigation,
+    required this.miniHeight,
     required super.child,
   });
 
@@ -54,6 +68,8 @@ class MiniPlayerDock extends InheritedWidget {
       active != oldWidget.active ||
       keyboardVisible != oldWidget.keyboardVisible ||
       miniSuppressed != oldWidget.miniSuppressed ||
+      compactNavigation != oldWidget.compactNavigation ||
+      miniHeight != oldWidget.miniHeight ||
       controller != oldWidget.controller;
 }
 
@@ -92,6 +108,7 @@ class _MiniPlayerInsetState extends State<MiniPlayerInset> {
   Widget build(BuildContext context) {
     final moved = _moved;
     _moved = false;
+    final height = MiniPlayerDock.maybeOf(context)?.miniHeight ?? targetHeight;
     final mini = context.select((PlayerCubit cubit) =>
         !cubit.state.isHidden &&
         cubit.state.isMini &&
@@ -108,7 +125,7 @@ class _MiniPlayerInsetState extends State<MiniPlayerInset> {
                 : podcasts.active
                     ? podcastBarHeight
                     : mini
-                        ? targetHeight
+                        ? height
                         : 0),
         duration: moved ? Duration.zero : AppMotion.duration(context),
         curve: Curves.easeInOutQuad,

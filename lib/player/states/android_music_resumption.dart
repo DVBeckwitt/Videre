@@ -132,11 +132,6 @@ extension AndroidMusicResumptionPlayer on PlayerCubit {
     _androidResumeRevision++;
   }
 
-  Future<void> stopFromAndroidTransport() async {
-    hide();
-    await PlayerCubit._sessionWrite;
-  }
-
   /// Revoke only OS-initiated playback. The saved queue remains available
   /// through the app's explicit Resume action and through named queues.
   Future<void> revokeAndroidMusicResumption() async {

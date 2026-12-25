@@ -6547,14 +6547,18 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
     }
   }
 
-  /// Android removed the task from Recents. The cached playback engine can
-  /// outlive its Activity, and TV routes can own separate decoders.
-  static Future<void> stopForTaskRemoval(MediaHandler handler) async {
+  /// The cached engine can outlive its Activity. Stop the decoder and clear
+  /// the native session even when there is no UI to finish a closing animation.
+  /// Only removal from Recents can honor the Music keep-playing preference.
+  static Future<void> stopMediaSession(MediaHandler handler,
+      {required bool taskRemoved}) async {
+    final owner = _sessionOwner;
     final players = _runtimePlayers
         .where((p) => !p.isClosed && !p._isDisposing && !p._switchingProfile)
+        .where((p) => taskRemoved || p == (owner ?? handler.controller))
         .toList();
-    final owner = _sessionOwner;
-    final continuing = owner != null &&
+    final continuing = taskRemoved &&
+            owner != null &&
             players.contains(owner) &&
             owner._keepMusicOnTaskRemoval(handler.playbackState.value)
         ? owner
@@ -6572,6 +6576,8 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
           else
             player._retirePlaybackSession(changingProfile: false),
       ]);
+      // Explicit Stop can leave the history and resume shelves on screen.
+      if (!taskRemoved) playbackHistoryRevision.value++;
     } finally {
       // Publishing idle can destroy the detached Flutter engine. Finish saving
       // and stopping decoders first, and preserve a newly started session.
@@ -6670,6 +6676,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
     _closePodcastVideo?.call();
     musicMediaSave.clear();
     final revoked = revokeAndroidMusicResumption();
+    _playerDragActive = false;
     _pendingOpenedAudio = null;
     _currentOpenedAudio = null;
     _exitFullscreenIfNeeded();

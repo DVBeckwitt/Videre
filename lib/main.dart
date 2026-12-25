@@ -33,6 +33,7 @@ import 'package:clipious/home/views/components/home_feed_warm_host.dart';
 import 'package:clipious/media_handler.dart';
 import 'package:clipious/music/views/components/music_library_actions.dart';
 import 'package:clipious/notifications/notifications.dart';
+import 'package:clipious/player/android_audio_service.dart';
 import 'package:clipious/player/models/media_event.dart';
 import 'package:clipious/player/states/player.dart';
 import 'package:clipious/player/views/components/music_skip_notice.dart';
@@ -83,6 +84,7 @@ Future<void> main() async {
   HttpOverrides.global = MyHttpOverrides();
 
   VidereWidgetsBinding();
+  if (Platform.isAndroid) AndroidAudioService.install();
   VidereRecommendations.registerLicenses();
   registerUpstreamUiLicenses();
 

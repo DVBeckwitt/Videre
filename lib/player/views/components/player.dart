@@ -18,6 +18,7 @@ import 'package:clipious/player/views/components/expanded_player.dart';
 import 'package:clipious/player/views/components/flow_floating_mini.dart';
 import 'package:clipious/player/views/components/flow_watch_side_pane.dart';
 import 'package:clipious/player/views/components/mini_player.dart';
+import 'package:clipious/player/views/components/mini_player_aware.dart';
 import 'package:clipious/player/views/components/minimize_on_swipe_down.dart';
 import 'package:clipious/player/views/components/video_player.dart';
 import 'package:clipious/player/views/tablet/expanded_player.dart';
@@ -335,6 +336,8 @@ class _PlayerState extends State<Player> {
         final notesKeyboardInset =
             notesPanel != null ? MediaQuery.viewInsetsOf(context).bottom : 0.0;
         final navigationInset = widget.navigationInset;
+        final miniHeight =
+            MiniPlayerDock.maybeOf(context)?.miniHeight ?? targetHeight;
         final dockedMini = isMini && !isFullScreen && navigationInset > 0;
         final miniBottom =
             keyboardInset + (dockedMini ? navigationInset + padding.bottom : 0);
@@ -344,9 +347,15 @@ class _PlayerState extends State<Player> {
                 keyboardInset -
                 padding.bottom -
                 navigationInset -
-                targetHeight);
-        final musicMiniViewport =
-            (viewport, padding, keyboardInset, navigationInset, isDragging);
+                miniHeight);
+        final musicMiniViewport = (
+          viewport,
+          padding,
+          keyboardInset,
+          navigationInset,
+          miniHeight,
+          isDragging
+        );
         // SafeArea applies new insets immediately. Move a compact Music bar in
         // the same frame so its fixed-height controls are never squeezed by an
         // old position during keyboard, viewport or mini-drag changes.
@@ -363,7 +372,7 @@ class _PlayerState extends State<Player> {
                     .toDouble()
                 : isMini
                     ? isMusic && showPlayer && !isHidden
-                        ? maxTop + (isClosing ? targetHeight : 0)
+                        ? maxTop + (isClosing ? miniHeight : 0)
                         : null
                     : requestedTop;
 
@@ -461,11 +470,11 @@ class _PlayerState extends State<Player> {
               : dragOffset != null
                   ? -dragOffset
                   : isClosing
-                      ? (dockedMini ? miniBottom : 0) - targetHeight
+                      ? (dockedMini ? miniBottom : 0) - miniHeight
                       : isFullScreen
                           ? 0
                           : isMini && isDragging && top != null
-                              ? maxHeight - top - targetHeight
+                              ? maxHeight - top - miniHeight
                               : cubit.getBottom +
                                   miniBottom +
                                   notesKeyboardInset,
@@ -679,7 +688,7 @@ class _PlayerState extends State<Player> {
                                                           : isMini
                                                               ? miniBounds
                                                                       ?.height ??
-                                                                  targetHeight
+                                                                  miniHeight
                                                               : isMusic
                                                                   ? maxHeight
                                                                   : 500,
@@ -887,7 +896,9 @@ class _PlayerState extends State<Player> {
                                                                     .tight,
                                                                 flex: 2,
                                                                 child: isMusic
-                                                                    ? const MusicMiniPlayer()
+                                                                    ? MusicMiniPlayer(
+                                                                        height:
+                                                                            miniHeight)
                                                                     : MiniPlayer(
                                                                         watchStyle:
                                                                             flowWatch),
