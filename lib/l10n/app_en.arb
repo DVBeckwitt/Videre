@@ -2430,7 +2430,7 @@
       "market": {"type": "String"}
     }
   },
-  "musicChartGenreUnavailable": "Genre matches could not be loaded for this chart.",
+  "musicChartGenreUnavailable": "Couldn’t check all genre matches for this chart.",
   "musicOpenChart": "Open chart",
   "musicChartViewSource": "View chart source",
   "musicChartResolvingRecording": "Finding a recording…",

@@ -1093,6 +1093,49 @@ void main() {
         previews.last.hits.map((hit) => hit.id), [ids.first, ids.last, fourth]);
   });
 
+  for (final failureFirst in [true, false]) {
+    test(
+        'Music-only keeps a verified peer when a row fails '
+        '${failureFirst ? 'first' : 'last'} and reports an incomplete page',
+        () async {
+      final ids = List.generate(failureFirst ? 3 : 2, _discoveryId);
+      final pending = Completer<void>();
+      final release = Completer<void>();
+      final previews = <MusicCatalogSearchPage>[];
+      respond = (request) async {
+        final id = request.url.pathSegments.last;
+        if (id == 'search') {
+          return _json([for (final id in ids) _song(id: id)], request);
+        }
+        if (id == ids[failureFirst ? 1 : 0]) {
+          pending.complete();
+          await release.future;
+        } else {
+          await pending.future;
+        }
+        if (id == ids.first) {
+          return http.Response('{"error":"Extractor failure"}', 500,
+              request: request, headers: {'content-type': 'application/json'});
+        }
+        return _json(_discoveryVideo(1), request);
+      };
+      final result = catalog.searchPageProgressively(
+          'query', MusicCatalogSearchType.songs, 1,
+          verifySongs: true, onProgress: previews.add);
+      final checked = expectLater(
+          result,
+          throwsA(isA<InvidiousServiceError>().having(
+              (error) => error.errorCode, 'error', 'Extractor failure')));
+      await pending.future.timeout(const Duration(seconds: 5));
+      await Future<void>.delayed(Duration.zero);
+      release.complete();
+      await checked;
+      expect(previews.single.hits.single.id, ids[1]);
+      expect(requests.map((request) => request.url.pathSegments.last),
+          unorderedEquals(['search', ids.first, ids[1]]));
+    });
+  }
+
   test('retiring a Music-only page stops publication and further checks',
       () async {
     final ids = List.generate(3, _discoveryId);

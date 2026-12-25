@@ -69,6 +69,7 @@ class _ControlledChartCatalog extends MusicCatalogService {
   Future<List<MusicTrack>> searchRankedChartCandidates(
       String query, bool Function() isCurrent,
       {required bool Function(MusicTrack) isPlausible,
+      MusicChartSearchPage? listings,
       bool Function(MusicTrack)? isPreferred,
       required Comparator<MusicTrack> compare}) async {
     searches.add(query);
@@ -96,6 +97,29 @@ class _ControlledChartCatalog extends MusicCatalogService {
   }
 }
 
+class _FirstPassCatalog extends MusicCatalogService {
+  _FirstPassCatalog(this.listings, this.studio);
+
+  final List<MusicTrack> listings;
+  final MusicTrack studio;
+  final inspected = <List<String>>[];
+
+  @override
+  Future<List<MusicTrack>> searchRankedChartCandidates(
+      String query, bool Function() isCurrent,
+      {required bool Function(MusicTrack) isPlausible,
+      MusicChartSearchPage? listings,
+      bool Function(MusicTrack)? isPreferred,
+      required Comparator<MusicTrack> compare}) async {
+    final candidates = [...this.listings, if (query.endsWith(' Topic')) studio]
+        .where(isPlausible)
+        .toList()
+      ..sort(compare);
+    inspected.add(candidates.map((track) => track.videoId).toList());
+    return candidates;
+  }
+}
+
 class _ProbeBudgetCatalog extends MusicCatalogService {
   int queries = 0;
 
@@ -103,6 +127,7 @@ class _ProbeBudgetCatalog extends MusicCatalogService {
   Future<List<MusicTrack>> searchRankedChartCandidates(
       String query, bool Function() isCurrent,
       {required bool Function(MusicTrack) isPlausible,
+      MusicChartSearchPage? listings,
       bool Function(MusicTrack)? isPreferred,
       required Comparator<MusicTrack> compare}) async {
     queries++;
@@ -131,6 +156,7 @@ class _StudioRemasterCatalog extends MusicCatalogService {
   Future<List<MusicTrack>> searchRankedChartCandidates(
       String query, bool Function() isCurrent,
       {required bool Function(MusicTrack) isPlausible,
+      MusicChartSearchPage? listings,
       bool Function(MusicTrack)? isPreferred,
       required Comparator<MusicTrack> compare}) async {
     queries++;
@@ -156,6 +182,240 @@ MusicTrack _remaster(
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  test('chart artist punctuation preserves complete, ordered credits', () {
+    const song = MusicTrack(
+        videoId: _playable,
+        title: _title,
+        artists: ['A & B', 'C', 'D'],
+        durationSeconds: 212,
+        isArtTrack: true,
+        isListed: true);
+    bool matches(String artist, {int duration = 212, String title = _title}) =>
+        matchesMusicRecording(song,
+            title: title, artist: artist, durationSeconds: duration);
+    expect(matches('A & B, C & D'), isTrue);
+    expect(matches('A & B, C and D'), isTrue);
+    expect(matches('A & B, C, and D'), isTrue);
+    expect(matches('A & B, C, D'), isTrue);
+    expect(matches('A & B, D & C'), isFalse);
+    expect(matches('A & B, D'), isFalse);
+    expect(matches('A, B, C & D'), isFalse);
+    expect(matches('A & B, C, D & E'), isFalse);
+    expect(matches('A & B, C & D', duration: 220), isFalse);
+    expect(matches('A & B, C & D', title: '$_title (Live)'), isFalse);
+  });
+
+  test(
+      'A Topic search can precede unrelated details without losing fallback rows',
+      () async {
+    final database = await SembastSqfDb.createInMemory();
+    globals.db = database;
+    addTearDown(database.close);
+    await NetworkProxy.instance.initialize(saved: '{}', configureNative: false);
+    MusicRecommendationPlayability.installForTesting(database,
+        preflight: (_, __, ___) async => true);
+    const upload = MusicTrack(
+        videoId: _live,
+        title: '$_artist - $_title (Official Video)',
+        uploaderName: _artist,
+        artists: [_artist],
+        verifiedRecordingPublisher: true,
+        durationSeconds: 225,
+        isListed: true);
+    const thirdParty = MusicTrack(
+        videoId: _removed,
+        title: _title,
+        artists: ['Compilation channel'],
+        isListed: true);
+    const studio = MusicTrack(
+        videoId: _playable,
+        title: _title,
+        artists: [_artist],
+        uploaderName: '$_artist - Topic',
+        durationSeconds: 212,
+        isListed: true,
+        isArtTrack: true);
+    expect(likelyChartRelease(upload, _artist, null), isFalse);
+    expect(likelyChartRelease(upload, _artist, 212), isFalse);
+    expect(likelyChartRelease(upload, _artist, 225), isTrue);
+    expect(likelyChartRelease(thirdParty, _artist, null), isFalse);
+    expect(plausibleMusicRecordingAlternate(thirdParty, _title), isTrue);
+    const entry = MusicChartEntry(title: _title, artist: _artist, rank: 1);
+    final catalog = _FirstPassCatalog([upload, thirdParty], studio);
+    final result = await MusicChartPreparation.forProfile(
+            database, database.profileId, catalog)
+        .prepare(entry, isCurrent: () => true);
+    expect(result?.preferred?.videoId, _playable);
+    expect(catalog.inspected, hasLength(2));
+    expect(catalog.inspected.first, isEmpty);
+    expect(catalog.inspected.last.first, _playable);
+    expect(catalog.inspected.last, containsAll([_live, _removed]));
+  });
+
+  for (final shared in [false, true]) {
+    test(
+        'a playable chart copy does not wait for a stalled '
+        '${shared ? 'shared' : 'chart'} probe', () async {
+      final database = await SembastSqfDb.createInMemory();
+      globals.db = database;
+      addTearDown(database.close);
+      await NetworkProxy.instance
+          .initialize(saved: '{}', configureNative: false);
+      final started = Completer<void>();
+      final release = Completer<void>();
+      var cancelled = false;
+      final probes = <String>[];
+      final policy = MusicRecommendationPlayability.installForTesting(database,
+          preflight: (video, _, current) async {
+        probes.add(video.videoId);
+        if (video.videoId == _badMedia) {
+          started.complete();
+          HttpRequestCancellation.current!.onCancel(() => cancelled = true);
+          await release.future;
+          return current();
+        }
+        await started.future;
+        return true;
+      });
+      MusicTrack copy(String id) => MusicTrack(
+          videoId: id,
+          title: _title,
+          artists: const [_artist],
+          isArtTrack: true,
+          isListed: true);
+      final stalled = copy(_badMedia);
+      final pending = shared
+          ? policy.filter([stalled], toVideo: (track) => track.toVideo())
+          : null;
+      if (shared) await started.future;
+      final catalog = _StudioRemasterCatalog([stalled, copy(_playable)]);
+      final preparation = MusicChartPreparation.forProfile(
+          database, database.profileId, catalog);
+      const entry = MusicChartEntry(title: _title, artist: _artist, rank: 1);
+      try {
+        final result = await preparation
+            .prepare(entry, isCurrent: () => true)
+            .timeout(const Duration(seconds: 2));
+        expect(result?.equivalents.single.videoId, _playable);
+        expect(result?.routeUnavailable, isFalse);
+        expect(probes, [_badMedia, _playable]);
+        expect(cancelled, !shared);
+      } finally {
+        release.complete();
+        final other = await pending;
+        if (shared) expect(other, [stalled]);
+      }
+    });
+  }
+
+  test('a later caller can finish a chart probe after the chart has opened',
+      () async {
+    final database = await SembastSqfDb.createInMemory();
+    globals.db = database;
+    addTearDown(database.close);
+    await NetworkProxy.instance.initialize(saved: '{}', configureNative: false);
+    final started = Completer<void>();
+    final joined = Completer<void>();
+    final ready = Completer<void>();
+    final release = Completer<void>();
+    final probes = <String>[];
+    final policy = MusicRecommendationPlayability.installForTesting(database,
+        preflight: (video, _, current) async {
+      probes.add(video.videoId);
+      if (probes.length == 2) started.complete();
+      await (video.videoId == _playable ? ready.future : release.future);
+      return current();
+    });
+    MusicTrack copy(String id) => MusicTrack(
+        videoId: id,
+        title: _title,
+        artists: const [_artist],
+        isArtTrack: true,
+        isListed: true);
+    final backup = copy('chartcopy02');
+    final catalog = _StudioRemasterCatalog([copy(_playable), backup]);
+    final preparation =
+        MusicChartPreparation.forProfile(database, database.profileId, catalog);
+    const entry = MusicChartEntry(title: _title, artist: _artist, rank: 1);
+    final preparing = preparation.prepare(entry, isCurrent: () => true);
+    await started.future;
+    final other = policy.filter([backup],
+        toVideo: (track) => track.toVideo(),
+        onProbeConsidered: (id) {
+          expect(id, backup.videoId);
+          joined.complete();
+        });
+    await joined.future;
+    ready.complete();
+    try {
+      final result = await preparing.timeout(const Duration(seconds: 2));
+      expect(result?.equivalents.single.videoId, _playable);
+    } finally {
+      release.complete();
+    }
+    expect(await other, [backup]);
+    expect(probes, [_playable, backup.videoId]);
+  });
+
+  test('a verified chart copy only probes its backup on explicit Versions',
+      () async {
+    final database = await SembastSqfDb.createInMemory();
+    globals.db = database;
+    addTearDown(database.close);
+    await NetworkProxy.instance.initialize(saved: '{}', configureNative: false);
+    final probes = <String>[];
+    final policy = MusicRecommendationPlayability.installForTesting(database,
+        preflight: (video, _, __) async {
+      probes.add(video.videoId);
+      return true;
+    });
+    MusicTrack copy(String id) => MusicTrack(
+        videoId: id,
+        title: _title,
+        artists: const ['A', 'B', 'C'],
+        isArtTrack: true,
+        isListed: true);
+    final cached = copy(_playable);
+    await policy.filter([cached], toVideo: (track) => track.toVideo());
+    final catalog = _StudioRemasterCatalog([copy(_badMedia), cached]);
+    final preparation =
+        MusicChartPreparation.forProfile(database, database.profileId, catalog);
+    const entry = MusicChartEntry(title: _title, artist: 'A, B & C', rank: 1);
+    final result = await preparation.prepare(entry, isCurrent: () => true);
+    expect(result?.equivalents.single.videoId, _playable);
+    expect(catalog.queries, 1);
+    expect(probes, [_playable]);
+    final versions = await preparation.versions(entry, isCurrent: () => true);
+    expect(versions?.equivalents.map((video) => video.videoId),
+        [_playable, _badMedia]);
+    expect(probes, [_playable, _badMedia]);
+  });
+
+  test('alternative-only chart results check both choices', () async {
+    final database = await SembastSqfDb.createInMemory();
+    globals.db = database;
+    addTearDown(database.close);
+    await NetworkProxy.instance.initialize(saved: '{}', configureNative: false);
+    final policy = MusicRecommendationPlayability.installForTesting(database,
+        preflight: (_, __, ___) async => true);
+    MusicTrack live(String id) => MusicTrack(
+        videoId: id,
+        title: '$_title (Live)',
+        artists: const [_artist],
+        isArtTrack: true,
+        isListed: true);
+    final cached = live(_live);
+    await policy.filter([cached], toVideo: (track) => track.toVideo());
+    final catalog = _StudioRemasterCatalog([cached, live(_playable)]);
+    final preparation =
+        MusicChartPreparation.forProfile(database, database.profileId, catalog);
+    const entry = MusicChartEntry(title: _title, artist: _artist, rank: 1);
+    final result = await preparation.prepare(entry, isCurrent: () => true);
+    expect(result?.preferred, isNull);
+    expect(
+        result?.alternatives.map((video) => video.videoId), [_live, _playable]);
+  });
 
   test('one incomplete recording does not block the next chart row', () async {
     final database = await SembastSqfDb.createInMemory();
@@ -849,6 +1109,9 @@ void main() {
               {_badMedia: 'bytes=0-65535', _playable: 'bytes=0-65535'});
         case _ChartCase.missingFormat:
           expect(chosen, isNull);
+          // The exact and alternate passes share the original search page.
+          // Only the extra Topic query needs another network request.
+          expect(searches, hasLength(2));
           expect(result?.alternatives.single.videoId, _live);
           expect(result?.alternatives.single.musicMetadata?.title,
               '$_title (Live)');
@@ -856,7 +1119,7 @@ void main() {
         case _ChartCase.oversized:
           expect(chosen?.videoId, _playable);
           expect(searches, hasLength(1));
-          expect(details.length, lessThanOrEqualTo(8));
+          expect(details, {'/api/v1/videos/$_playable'});
           expect(byteRanges.keys, [_playable]);
         case _ChartCase.unauthorized:
         case _ChartCase.rateLimited:
@@ -898,6 +1161,7 @@ void main() {
           expect(byteRanges, isEmpty);
         case _ChartCase.cover:
           expect(chosen, isNull);
+          expect(searches, hasLength(2));
           expect(result?.alternatives.single.videoId, _playable);
           expect(result?.alternatives.single.musicMetadata?.title,
               '$_artist - $_title (Cover)');

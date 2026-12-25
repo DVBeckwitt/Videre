@@ -119,6 +119,22 @@ class MusicChartRecordingAmbiguous extends MusicCatalogException {
       : super('Too many possible matches for this chart recording.');
 }
 
+/// Only the raw search listings are reusable between passes for one song.
+/// Each pass still applies its own candidate rules and verifies details.
+final class MusicChartSearchPage {
+  Object? _scope;
+  List<Object?>? _rows;
+
+  Future<List<Object?>> read(
+      Object scope, Future<List<Object?>> Function() load) async {
+    final cached = _rows;
+    if (_scope == scope && cached != null) return cached;
+    final rows = await load();
+    _scope = scope;
+    return _rows = rows;
+  }
+}
+
 /// A ranked recording lookup stopped on an individual metadata failure. Only
 /// the candidates whose full verification completed are available to admit.
 class MusicChartCandidatesIncomplete extends MusicCatalogConnectionFailure {
@@ -271,6 +287,7 @@ abstract class MusicCatalogService {
   Future<List<MusicTrack>> searchRankedChartCandidates(
           String query, bool Function() isCurrent,
           {required bool Function(MusicTrack) isPlausible,
+          MusicChartSearchPage? listings,
           bool Function(MusicTrack)? isPreferred,
           required Comparator<MusicTrack> compare}) =>
       searchChartRecordingCandidates(query, isCurrent,

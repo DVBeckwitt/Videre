@@ -219,8 +219,15 @@ Charts keep the publisher's order. On **Apple Music**, choosing a supported
 genre opens Apple's published ranking for that genre. [Apple Music Top Pop Songs](https://music.apple.com/us/new/top-charts/songs/?genreId=14)
 
 On other sources, a genre filter shows matching songs at their original ranks
-in the overall chart. Videre can use Apple Music's genre tags for matching
-songs in supported markets when the chart source supplies none.
+in the overall chart. When a source has no genre tags, choosing a genre lets
+Videre check Apple Music's overall songs and the published chart for that genre
+where available. Matches appear as each source responds. If the lookup fails,
+**Retry** checks the genre again without reloading the ranking.
+
+Videre keeps up to eight recently opened external charts in memory for ten
+minutes while you browse. **Refresh** requests a fresh ranking and any genre
+matches. On YouTube Music, genre matching includes all 100 positions as the
+playlist loads.
 
 As you browse a Spotify, Apple Music or Amazon Music chart, Videre starts
 looking for matching recordings through your Music instance. It compares the
@@ -238,6 +245,8 @@ Under **Explore by saved artist**, choosing an artist switches to songs already
 found for that artist. The artist search skips songs already saved to your
 profile. Online Songs search checks the instance's Music category when
 **Music only** is enabled.
+If a song lookup fails partway through a search, verified results stay
+available while **Retry** checks the incomplete page again.
 
 **Discover music** shows three rows of three songs per page. Swipe left up
 to four times to browse up to 45 songs. You can tap a song as soon as it appears.

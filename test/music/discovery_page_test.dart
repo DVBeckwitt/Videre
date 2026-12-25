@@ -141,12 +141,14 @@ class _RankedChartFixture implements RankedMusicChartProvider {
 
 class _PublishedAppleChart extends _RankedChartFixture
     implements RankedMusicChartGenreProvider {
-  _PublishedAppleChart()
-      : super(MusicChartProvider.appleMusic, {
-          'US'
-        }, const [
-          MusicChartEntry(title: 'Overall only', artist: 'Artist', rank: 3),
-        ]);
+  _PublishedAppleChart({bool held = false})
+      : super(
+            MusicChartProvider.appleMusic,
+            {'US'},
+            const [
+              MusicChartEntry(title: 'Overall only', artist: 'Artist', rank: 3),
+            ],
+            held: held);
 
   final genres = <String>[];
 
@@ -164,7 +166,11 @@ class _PublishedAppleChart extends _RankedChartFixture
       required bool Function() isCurrent}) async {
     genres.add('$countryCode/$genre');
     return const [
-      MusicChartEntry(title: 'Published Pop row', artist: 'Artist', rank: 1),
+      MusicChartEntry(
+          title: 'Published Pop row',
+          artist: 'Artist',
+          rank: 1,
+          genres: {'pop'}),
     ];
   }
 }
@@ -1741,6 +1747,152 @@ void main() {
     expect(find.text('Pop in Spotify'), findsOneWidget);
     expect(find.byKey(const ValueKey('music-ranked-chart-4')), findsOneWidget);
     expect(apple.requests, ['US']);
+    expect(spotify.requests, ['US']);
+
+    final refresh = find.byKey(const ValueKey('music-home-fresh-refresh'));
+    await tester.ensureVisible(refresh);
+    await tester.tap(refresh);
+    await tester.pumpAndSettle();
+    expect(spotify.requests, ['US', 'US']);
+    expect(apple.requests, ['US', 'US']);
+    expect(find.byKey(const ValueKey('music-ranked-chart-4')), findsOneWidget);
+  });
+
+  testWidgets('Apple overall and Pop are reused across Spotify genre switches',
+      (tester) async {
+    final apple = _PublishedAppleChart();
+    final spotify = _RankedChartFixture(MusicChartProvider.spotify, {
+      'US'
+    }, const [
+      MusicChartEntry(title: 'Published Pop row', artist: 'Artist', rank: 37),
+    ]);
+    await show(tester,
+        chartProviders: MusicChartProviders(providers: [apple, spotify]));
+    await selectFilter(tester, 'charts');
+    await chooseChartSource(tester, MusicChartProvider.appleMusic);
+    await chooseChartSource(tester, MusicChartProvider.spotify);
+    expect(apple.genres, isEmpty);
+    await chooseChartGenre(tester, 'pop');
+    expect(find.byKey(const ValueKey('music-ranked-chart-37')), findsOneWidget);
+    expect(find.byKey(const ValueKey('music-ranked-chart-1')), findsNothing);
+    await chooseChartSource(tester, MusicChartProvider.appleMusic);
+    expect(find.text('Overall only'), findsOneWidget);
+    await chooseChartGenre(tester, 'pop');
+    expect(find.byKey(const ValueKey('music-ranked-chart-1')), findsOneWidget);
+    expect(apple.requests, ['US']);
+    expect(apple.genres, ['US/pop']);
+  });
+
+  testWidgets(
+      'A failed genre lookup can retry without reloading the ranked source',
+      (tester) async {
+    final apple = _RankedChartFixture(MusicChartProvider.appleMusic, {'US'}, [],
+        held: true);
+    final spotify = _RankedChartFixture(MusicChartProvider.spotify, {
+      'US'
+    }, const [
+      MusicChartEntry(title: 'Recovered song', artist: 'Artist', rank: 16),
+    ]);
+    await show(tester,
+        chartProviders: MusicChartProviders(providers: [apple, spotify]));
+    await selectFilter(tester, 'charts');
+    await chooseChartSource(tester, MusicChartProvider.spotify);
+    await chooseChartGenre(tester, 'pop', settle: false);
+    apple.replies.single.complete(const []);
+    await tester.pumpAndSettle();
+    final retry = find.byKey(const ValueKey('music-chart-genre-retry'));
+    await tester.ensureVisible(retry);
+    await tester.tap(retry);
+    await tester.pump();
+    expect(apple.requests, ['US', 'US']);
+    apple.replies.last.complete(const [
+      MusicChartEntry(
+          title: 'Recovered song', artist: 'Artist', rank: 1, genres: {'pop'}),
+    ]);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('music-ranked-chart-16')), findsOneWidget);
+    expect(spotify.requests, ['US']);
+  });
+
+  testWidgets('A second genre response keeps a pending tap on a matching row',
+      (tester) async {
+    final apple = _PublishedAppleChart(held: true);
+    const entry =
+        MusicChartEntry(title: 'Published Pop row', artist: 'Artist', rank: 7);
+    final spotify =
+        _RankedChartFixture(MusicChartProvider.spotify, {'US'}, [entry]);
+    final query = musicChartCatalogQuery(entry);
+    final held =
+        catalog.chartRecordingHolds[query] = Completer<List<MusicTrack>>();
+    usePlayableMusicFixtures(db, verify: (_) async => true);
+    await show(tester,
+        chartProviders: MusicChartProviders(providers: [apple, spotify]));
+    await selectFilter(tester, 'charts');
+    await chooseChartSource(tester, MusicChartProvider.spotify, settle: false);
+    await tester.pump();
+    await chooseChartGenre(tester, 'pop', settle: false);
+    final row = find.byKey(const ValueKey('music-ranked-chart-7'));
+    await waitForMusicState(tester, () => row.evaluate().isNotEmpty,
+        settle: false);
+    await tester.ensureVisible(row);
+    await tester.tap(row);
+    await tester.pump();
+    apple.replies.single.complete(const [
+      MusicChartEntry(
+          title: 'Unrelated',
+          artist: 'Another artist',
+          rank: 1,
+          genres: {'pop'}),
+    ]);
+    await tester.pump();
+    expect(row, findsOneWidget);
+    held.complete(const [
+      MusicTrack(
+          videoId: 'chartmusic1',
+          title: 'Published Pop row',
+          artists: ['Artist'],
+          isArtTrack: true,
+          isListed: true),
+    ]);
+    await waitForMusicState(tester, () => router.pushed != null);
+    expectSongQueue(['chartmusic1'], 0);
+  });
+
+  testWidgets('Filtered YouTube taps use the video even if two ranks collide',
+      (tester) async {
+    catalog.chartTracks = const [
+      MusicTrack(
+          videoId: 'chartmusic1',
+          title: 'First song',
+          artists: ['Artist'],
+          playlistIndex: 1,
+          isListed: true),
+      MusicTrack(
+          videoId: 'chartmusic2',
+          title: 'Second song',
+          artists: ['Artist'],
+          playlistIndex: 1,
+          isListed: true),
+    ];
+    final apple = _RankedChartFixture(MusicChartProvider.appleMusic, {
+      'US'
+    }, const [
+      MusicChartEntry(
+          title: 'First song', artist: 'Artist', rank: 1, genres: {'pop'}),
+      MusicChartEntry(
+          title: 'Second song', artist: 'Artist', rank: 2, genres: {'pop'}),
+    ]);
+    await show(tester, chartProviders: MusicChartProviders(providers: [apple]));
+    await selectFilter(tester, 'charts');
+    await chooseChartGenre(tester, 'pop');
+    expect(
+        find.byKey(const ValueKey('music-ranked-chart-2')), findsNWidgets(2));
+    final row = find.text('First song');
+    await tester.ensureVisible(row);
+    await tester.tap(row);
+    await waitForMusicState(tester, () => router.pushed != null);
+    expectSongQueue(['chartmusic1'], 0);
+    expect(catalog.chartRecordingQueries, isEmpty);
   });
 
   testWidgets('Apple Pop displays its published genre list and ranks',
@@ -2856,6 +3008,60 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text(first.title), findsOneWidget);
     expect(find.text(second.title), findsOneWidget);
+  });
+
+  testWidgets(
+      'Saved YouTube genre matches each partial page even on incomplete charts',
+      (tester) async {
+    await tester.runAsync(() => const MusicChartPreferences(
+        genres: {MusicChartProvider.youtubeMusic: 'pop'}).save(db));
+    const first = MusicTrack(
+        videoId: 'rankedpage1',
+        title: 'First ranked song',
+        artists: ['Artist'],
+        playlistIndex: 5,
+        isListed: true);
+    const second = MusicTrack(
+        videoId: 'rankedpage2',
+        title: 'Second ranked song',
+        artists: ['Artist'],
+        playlistIndex: 94,
+        isListed: true);
+    final complete = catalog.chartResponse = Completer<List<MusicTrack>>();
+    final apple = _RankedChartFixture(MusicChartProvider.appleMusic, {
+      'US'
+    }, const [
+      MusicChartEntry(
+          title: 'First ranked song',
+          artist: 'Artist',
+          rank: 1,
+          genres: {'pop'}),
+      MusicChartEntry(
+          title: 'Second ranked song',
+          artist: 'Artist',
+          rank: 3,
+          genres: {'pop'}),
+    ]);
+    await show(tester, chartProviders: MusicChartProviders(providers: [apple]));
+    await selectFilter(tester, 'charts');
+    expect(apple.requests, isEmpty);
+    catalog.chartPartial!([first]);
+    await waitForMusicState(
+        tester,
+        () => find
+            .byKey(const ValueKey('music-ranked-chart-6'))
+            .evaluate()
+            .isNotEmpty,
+        settle: false);
+    expect(complete.isCompleted, isFalse);
+    catalog.chartPartial!([first, second]);
+    await tester.pump();
+    expect(find.byKey(const ValueKey('music-ranked-chart-95')), findsOneWidget);
+    complete.completeError(const MusicChartIncomplete([first, second]));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('music-ranked-chart-6')), findsOneWidget);
+    expect(find.byKey(const ValueKey('music-ranked-chart-95')), findsOneWidget);
+    expect(apple.requests, ['US']);
   });
 
   for (final warm in [false, true]) {

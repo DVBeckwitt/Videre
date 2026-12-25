@@ -29,7 +29,7 @@ class MusicRankedChartRows extends StatefulWidget {
   final String title;
   final bool Function() isCurrent;
   final bool scrollable;
-  final Map<int, Video> catalogRecordings;
+  final Map<String, Video> catalogRecordings;
 
   const MusicRankedChartRows({
     super.key,
@@ -72,7 +72,7 @@ class _MusicRankedChartRowsState extends State<MusicRankedChartRows> {
         identical(catalog, musicCatalogService);
     setState(() => _opening = entry);
     try {
-      final direct = widget.catalogRecordings[entry.rank];
+      final direct = widget.catalogRecordings[entry.id];
       Video? song;
       if (direct != null) {
         if (musicVideoAllowed(direct)) song = direct;
@@ -254,7 +254,7 @@ class _MusicRankedChartRowsState extends State<MusicRankedChartRows> {
       collectionId: widget.chartId,
       entryId: '${entry.rank}:${entry.id ?? musicChartCatalogQuery(entry)}',
     );
-    final direct = widget.catalogRecordings.containsKey(entry.rank);
+    final direct = widget.catalogRecordings.containsKey(entry.id);
     final playing = watchMusicCardPlaying(context, origin);
     final opening = identical(_opening, entry);
     final locals = AppLocalizations.of(context)!;
@@ -340,7 +340,9 @@ class _MusicRankedChartRowsState extends State<MusicRankedChartRows> {
       );
     }
 
-    if (direct) return row();
+    // Two playlist positions can share a reported rank. Each recording
+    // still owns its row and must open its own video.
+    if (direct) return KeyedSubtree(key: ValueKey(entry.id), child: row());
     return _VisibleChartRow(
       key: ValueKey((
         widget.chartId,
@@ -563,7 +565,7 @@ class MusicRankedChartPage extends StatelessWidget {
                       title: Text(attribution),
                       subtitle: Text(genre == null
                           ? market
-                          : '$market Â· ${musicChartGenreLabel(genre!)}'),
+                          : '$market · ${musicChartGenreLabel(genre!)}'),
                     ),
                     if (genre != null)
                       Padding(

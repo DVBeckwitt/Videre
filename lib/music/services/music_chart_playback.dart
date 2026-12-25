@@ -73,6 +73,7 @@ Future<MusicChartPreparationResult?> _matchRankedMusicChartEntry(
   if (recording == null) return MusicChartPreparationResult();
   final recommendations = RecommendationService.forProfile(database, profileId);
   final query = musicChartCatalogQuery(entry);
+  final baseListings = MusicChartSearchPage();
   final attempted = <String>{};
   final seenTracks = <String, MusicTrack>{};
   final equivalents = <Video>[];
@@ -144,11 +145,15 @@ Future<MusicChartPreparationResult?> _matchRankedMusicChartEntry(
     }
     List<MusicTrack> tracks;
     var incomplete = false;
+    bool likelyRelease(MusicTrack track) =>
+        likelyChartRelease(track, entry.artist, entry.durationSeconds);
     try {
       tracks = await catalog.searchRankedChartCandidates(search, current,
-          isPreferred: exactOnly
+          listings:
+              search == query && !includeAlternatives ? baseListings : null,
+          isPreferred: !includeAlternatives
               ? (track) =>
-                  exact(track) &&
+                  (exactOnly ? exact(track) : equivalent(track)) &&
                   track.toVideo().canRoutePublicly &&
                   musicVideoAllowed(track.toVideo()) &&
                   recommendations.eligibleMusic([track]).isNotEmpty
@@ -158,12 +163,18 @@ Future<MusicChartPreparationResult?> _matchRankedMusicChartEntry(
               !seenTracks.containsKey(track.videoId) &&
               track.toVideo().canRoutePublicly &&
               (exactOnly
-                  ? plausibleMusicRecordingTitle(track, entry.title)
+                  ? plausibleMusicRecordingTitle(track, entry.title) &&
+                      (search != query || likelyRelease(track))
                   : plausibleMusicRecordingAlternate(track, entry.title) ||
                       fit(track, fullMetadata: false).identity.index >=
                           MusicRecoveryMatch.creditedCover.index),
-          compare: (a, b) => _compareFit(
-              fit(a, fullMetadata: false), fit(b, fullMetadata: false)));
+          compare: (a, b) {
+            if (exactOnly && likelyRelease(a) != likelyRelease(b)) {
+              return likelyRelease(a) ? -1 : 1;
+            }
+            return _compareFit(
+                fit(a, fullMetadata: false), fit(b, fullMetadata: false));
+          });
     } on MusicChartCandidatesIncomplete catch (error) {
       tracks = error.tracks;
       incomplete = true;
@@ -199,18 +210,21 @@ Future<MusicChartPreparationResult?> _matchRankedMusicChartEntry(
           .toList();
       if (copies.isEmpty) continue;
       remaining -= copies.length;
-      // Preserve the existing native-decoder preference within a matching
-      // tier. When two equivalent uploads already have evidence, preparing
-      // the primary and runner-up needs no probes of other copies.
+      // Normal playback can use a ready runner-up without waiting for one.
+      // Explicit Versions and alternative-only results need the full choice.
       for (final (destination, matchingCopies) in [
         (equivalents, copies.where(equivalent).toList()),
         (alternatives, copies.where((track) => !equivalent(track)).toList()),
       ]) {
+        final firstPlayable =
+            !includeAlternatives && identical(destination, equivalents);
         while (destination.length < 2 && matchingCopies.isNotEmpty) {
           final playable = await playability.pickPreferred(matchingCopies,
               toVideo: (track) => track.toVideo(),
               isCurrent: current,
-              maximumUnknownProbes: probesRemaining,
+              stopAfterFirstPlayable: firstPlayable,
+              maximumUnknownProbes:
+                  firstPlayable && destination.isNotEmpty ? 0 : probesRemaining,
               onProbeConsidered: (_) => probesRemaining--);
           if (!current()) {
             return isCurrent() && database.profileId == profileId

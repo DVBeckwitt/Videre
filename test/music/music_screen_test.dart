@@ -1383,6 +1383,36 @@ void main() {
       expect(tester.widget<TextField>(field).controller!.text, isEmpty);
     });
 
+    for (final fromSuggestion in [false, true]) {
+      testWidgets(
+          'suggestions honor the primary Retry-After from '
+          '${fromSuggestion ? 'suggestions' : 'search'}', (tester) async {
+        catalog.paginate = true;
+        await show(tester, screen: screen);
+        final error = InvidiousServiceError('Busy',
+            statusCode: 429, retryAfter: const Duration(seconds: 10));
+        if (fromSuggestion) {
+          await tester.enterText(field, 'night');
+          await tester.pump(debounce);
+          catalog.suggestionRequests.single.response.completeError(error);
+        } else {
+          await search(tester, 'night');
+          catalog.pageRequests.single.response.completeError(error);
+        }
+        await tester.pump();
+        await tester.enterText(field, 'night jazz');
+        await tester.pump(debounce);
+        expect(catalog.suggestionRequests, hasLength(fromSuggestion ? 1 : 0));
+
+        await tester.pump(const Duration(seconds: 10));
+        await tester.enterText(field, 'night jazz radio');
+        await tester.pump(debounce);
+        expect(catalog.suggestionRequests.last.query, 'night jazz radio');
+        catalog.suggestionRequests.last.response.complete([]);
+        await tester.pump();
+      });
+    }
+
     testWidgets('a suggestion error leaves manual search usable',
         (tester) async {
       await show(tester, screen: screen);
@@ -2750,6 +2780,31 @@ void main() {
     await tester.pumpAndSettle();
     expect(row, findsOneWidget);
     expect(retry, findsNothing);
+  });
+
+  testWidgets(
+      'a repeated submission retains the pending first page and preview',
+      (tester) async {
+    catalog.paginate = true;
+    await show(tester,
+        screen: const MusicScreen(embedded: true, initialMusicOnly: true));
+    await search(tester, 'verified tracks');
+    final opening = catalog.progressivePageRequests.single;
+    final page = _page(const [MusicCatalogSongHit(first)]);
+    opening.onProgress(page);
+    await tester.pump();
+    await search(tester, ' verified tracks ');
+    expect(catalog.verifiedPageRequests, hasLength(1));
+    expect(opening.cancellation!.isCancelled, isFalse);
+    expect(opening.isCurrent!(), isTrue);
+    expect(find.text(first.title), findsOneWidget);
+    catalog.verifiedPageRequests.single.response.complete(page);
+    await tester.pumpAndSettle();
+
+    await search(tester, 'verified tracks');
+    expect(catalog.verifiedPageRequests.map((request) => request.page), [1, 1]);
+    catalog.verifiedPageRequests.last.response.complete(page);
+    await tester.pumpAndSettle();
   });
 
   testWidgets('Music only can play its first verified row before completion',

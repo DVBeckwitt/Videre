@@ -623,11 +623,13 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
   Future<List<MusicTrack>> searchRankedChartCandidates(
       String query, bool Function() isCurrent,
       {required bool Function(MusicTrack) isPlausible,
+      MusicChartSearchPage? listings,
       bool Function(MusicTrack)? isPreferred,
       required Comparator<MusicTrack> compare}) async {
     final page = await _searchPage(query, MusicCatalogSearchType.songs, 1,
         isCurrent: isCurrent,
         verifySongs: true,
+        chartListings: listings,
         chartCandidate: isPlausible,
         preferredChartCandidate: isPreferred,
         rankChartCandidates: compare);
@@ -667,6 +669,7 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
     void Function(MusicCatalogSearchPage)? onProgress,
     void Function(MusicCatalogSearchPage, Duration validFor)? onCached,
     Server? publicSearchBackup,
+    MusicChartSearchPage? chartListings,
     bool Function(MusicTrack)? chartCandidate,
     bool Function(MusicTrack)? preferredChartCandidate,
     Comparator<MusicTrack>? rankChartCandidates,
@@ -688,8 +691,22 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
     Future<MusicCatalogSearchPage> load(Service api, Server server,
         Future<void> Function() checkSession) async {
       Future<void> check() => _checkDiscovery(checkSession, isCurrent);
-      final rows = await api.searchMusicPage(text, searchType, page,
-          server: server, beforeRequest: check);
+      Future<List<Object?>> fetchRows() =>
+          api.searchMusicPage(text, searchType, page,
+              server: server, beforeRequest: check);
+      final rows = chartListings == null
+          ? await fetchRows()
+          : await chartListings.read((
+              text,
+              searchType,
+              page,
+              db,
+              db.profileId,
+              db.getSettings(browsingCountry)?.value,
+              BackendHealth.connectionFingerprint(server),
+              api.sessionRevision,
+              NetworkProxy.instance.revision,
+            ), fetchRows);
       await check();
       final hits = <String, MusicCatalogSearchHit?>{};
       final rawKeys = <String>[];
@@ -876,13 +893,17 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
       final transport = HttpRequestCancellation();
       final detach =
           HttpRequestCancellation.current?.onCancel(transport.cancel);
-      // Once a verified match is available, give other copies a short
-      // chance to qualify for recovery without waiting for a stalled upload.
-      final finishChart = Completer<void>();
-      Timer? chartTimer;
-      void finishChartSoon() {
-        chartTimer ??=
-            Timer(const Duration(milliseconds: 650), finishChart.complete);
+      // Ranked charts and progressive Music-only searches can use a verified
+      // peer even if another detail request fails. Bound the wait for it.
+      final canUsePartialSongs = rankChartCandidates != null ||
+          (verifySongs &&
+              type == MusicCatalogSearchType.songs &&
+              onProgress != null);
+      final finishVerification = Completer<void>();
+      Timer? verificationTimer;
+      void finishSoon() {
+        verificationTimer ??= Timer(
+            const Duration(milliseconds: 650), finishVerification.complete);
       }
 
       Future<void> verify((String, String, String?) candidate) async {
@@ -904,17 +925,17 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
         hits[key] = result;
         if (result is MusicCatalogSongHit &&
             preferredChartCandidate?.call(result.track) == true) {
-          finishChartSoon();
+          finishSoon();
         }
         publishProgress();
       }
 
       var next = 0;
-      var incompleteChartCandidates = false;
+      (InvidiousServiceError, StackTrace)? incompleteVerification;
       (Object, StackTrace)? verificationFailure;
       Future<void> verifyRemaining() async {
         try {
-          while (!incompleteChartCandidates && next < toVerify.length) {
+          while (incompleteVerification == null && next < toVerify.length) {
             _requireCurrentDiscovery(verificationCurrent);
             await verify(toVerify[next++]);
           }
@@ -922,7 +943,7 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
           // A per-video JSON failure stops dispatch but may race a good
           // recording already in flight. Refusals and cooldowns still abort.
           if (verifying &&
-              rankChartCandidates != null &&
+              canUsePartialSongs &&
               error is InvidiousServiceError &&
               error.statusCode == 500 &&
               !error.responseWasHtml &&
@@ -932,8 +953,8 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
               error.errorCode?.trim().isNotEmpty == true &&
               !isUnavailableBackend(error) &&
               api.musicSpeculationCooldown(server) == null) {
-            incompleteChartCandidates = true;
-            finishChartSoon();
+            incompleteVerification ??= (error, trace);
+            finishSoon();
             return;
           }
           // A late failure stops the other worker before it dispatches again.
@@ -953,13 +974,13 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
               lane++)
             verifyRemaining(),
         ], eagerError: true);
-        if (rankChartCandidates == null) {
+        if (!canUsePartialSongs) {
           await workers;
         } else {
-          await Future.any<void>([workers, finishChart.future]);
+          await Future.any<void>([workers, finishVerification.future]);
         }
       } finally {
-        chartTimer?.cancel();
+        verificationTimer?.cancel();
         // A fatal response ends the page immediately and forbids any remaining
         // verification from retrying or following redirects.
         verifying = false;
@@ -968,7 +989,11 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
       }
       await check();
       final results = hits.values.whereType<MusicCatalogSearchHit>().toList();
-      if (incompleteChartCandidates) {
+      if (incompleteVerification case (final error, final trace)) {
+        // Keep published rows playable but let Retry repeat this page.
+        if (rankChartCandidates == null) {
+          Error.throwWithStackTrace(error, trace);
+        }
         throw MusicChartCandidatesIncomplete(
             results.whereType<MusicCatalogSongHit>().map((hit) => hit.track));
       }

@@ -59,8 +59,16 @@ String _title(String text) => text.replaceFirst(_uploadSuffix, '').trim();
 
 bool _sameCredits(List<String> artists, String expected) {
   final credit = _label(expected);
-  return const [', ', ' & ', ' and ', ' x ']
-      .any((separator) => _label(artists.join(separator)) == credit);
+  if (const [', ', ' & ', ' and ', ' x ']
+      .any((separator) => _label(artists.join(separator)) == credit)) {
+    return true;
+  }
+  // Chart labels often use a conjunction only before the final artist.
+  // Render the ordered credits, never split punctuation within a band name.
+  if (artists.length < 3) return false;
+  final first = artists.take(artists.length - 1).join(', ');
+  return const [' & ', ' and ', ', & ', ', and ']
+      .any((separator) => _label('$first$separator${artists.last}') == credit);
 }
 
 String musicRecordingLabel(String value) => _label(value);
@@ -69,6 +77,27 @@ bool plausibleMusicRecordingTitle(MusicTrack track, String expected) {
   final uploader = track.uploaderName ?? track.artists.singleOrNull ?? '';
   final (title, _) = musicRecordingIdentity(track.title, uploader);
   return _label(title) == _label(_title(expected));
+}
+
+/// Spend the first detail requests on likely artist releases. The same
+/// listing is reconsidered with other publishers and editions on fallback.
+bool likelyChartRelease(MusicTrack track, String artist, int? durationSeconds) {
+  final duration = track.durationSeconds;
+  if (durationSeconds != null &&
+      duration != null &&
+      (duration - durationSeconds).abs() > 3) {
+    return false;
+  }
+  if (track.isArtTrack) return _sameCredits(track.artists, artist);
+  final uploader = track.uploaderName ?? track.artists.singleOrNull ?? '';
+  if (_uploaderKey(uploader) != _uploaderKey(artist)) return false;
+  // Without a chart duration an official video cannot establish the
+  // requested audio edition. A bare artist listing can resolve to a Topic
+  // recording even when the search row doesn't mention Topic.
+  return durationSeconds != null ||
+      !_uploadSuffix.hasMatch(track.title) ||
+      _officialAudio.hasMatch(track.title) ||
+      _topic.hasMatch(uploader);
 }
 
 /// Include a clearly labeled edition in review without accepting it as the

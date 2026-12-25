@@ -397,17 +397,22 @@ void main() {
     expect(providers.appleGenreMarket('GLOBAL', preferredMarket: 'ZZ'), 'US');
     expect(providers.appleGenreMarket('CA', preferredMarket: 'JP'), 'CA');
     expect(providers.appleGenreMarket('ZZ', preferredMarket: 'US'), isNull);
-    expect(
-        await providers.withAppleGenres('GLOBAL', rows, isCurrent: () => true),
-        rows);
+    Future<MusicChartGenreIndex?> load(String market) async {
+      MusicChartGenreIndex? result;
+      await providers.loadAppleGenres(market,
+          isCurrent: () => true, onResults: (index) => result = index);
+      return result;
+    }
+
+    expect(await load('GLOBAL'), isNull);
     expect(requests, 0);
-    final classified =
-        await providers.withAppleGenres('US', rows, isCurrent: () => true);
-    expect(classified.map((row) => row.rank), [11, 14, 16, 22]);
+    final index = (await load('US'))!;
+    final classified = index.matchingRows(rows, 'pop');
+    expect(rows.map((row) => row.rank), [11, 14, 16, 22]);
+    expect(classified.single, same(rows.first));
     expect(classified.first.id, 'spotify-11');
     expect(classified.first.sourceUrl, href);
-    expect(classified.first.genres, {'pop'});
-    expect(classified.skip(1).every((row) => row.genres.isEmpty), isTrue);
+    expect(index.matchingRows(rows, 'rock'), isEmpty);
     const decorated = MusicChartEntry(
         title: 'Example Artist - Match (Live) (Official Video)',
         artist: 'Example Artist',
@@ -415,19 +420,131 @@ void main() {
     (String, String) alias(MusicChartEntry row) => row == decorated
         ? ('Match (Live)', row.artist)
         : (row.title, row.artist);
-    final matchedAlias = await providers.withAppleGenres('US', [decorated],
-        isCurrent: () => true, matchingIdentity: alias);
-    expect(matchedAlias.single.genres, {'pop'});
+    final matchedAlias =
+        index.matchingRows([decorated], 'pop', matchingIdentity: alias);
+    expect(matchedAlias.single, same(decorated));
     expect(matchedAlias.single.title, decorated.title);
     expect(matchedAlias.single.rank, decorated.rank);
-    final ambiguousSource = await providers.withAppleGenres(
-        'US', [decorated, rows.first],
-        isCurrent: () => true, matchingIdentity: alias);
-    expect(ambiguousSource.every((row) => row.genres.isEmpty), isTrue);
-    await providers.withAppleGenres('US', rows, isCurrent: () => true);
+    final ambiguousSource = index
+        .matchingRows([decorated, rows.first], 'pop', matchingIdentity: alias);
+    expect(ambiguousSource, isEmpty);
+    await load('US');
     expect(requests, 1);
     await NetworkProxy.instance.initialize(saved: '{}', configureNative: false);
-    await providers.withAppleGenres('US', rows, isCurrent: () => true);
+    await load('US');
     expect(requests, 2);
+  });
+
+  test('Published genre evidence reaches rank 100 and respects editions', () {
+    final index = MusicChartGenreIndex(const [], const [
+      MusicChartEntry(
+          title: 'We’re Here',
+          artist: 'Artist',
+          rank: 1,
+          durationSeconds: 220,
+          genres: {'pop'}),
+      MusicChartEntry(
+          title: 'Short version',
+          artist: 'Artist',
+          rank: 2,
+          durationSeconds: 150,
+          genres: {'pop'}),
+    ]);
+    final rows = [
+      for (var rank = 1; rank < 99; rank++)
+        MusicChartEntry(title: 'Song $rank', artist: 'Artist', rank: rank),
+      const MusicChartEntry(
+          title: 'Short version',
+          artist: 'Artist',
+          rank: 99,
+          durationSeconds: 171),
+      const MusicChartEntry(
+          title: "We're Here",
+          artist: 'Artist',
+          rank: 100,
+          id: 'youtube-id',
+          durationSeconds: 223),
+    ];
+    final classified = index.matchingRows(rows, 'pop');
+    expect(classified.single, same(rows.last));
+    expect(classified.last.id, 'youtube-id');
+    expect(classified.last.rank, 100);
+    expect(index.matchingRows([...rows, rows.last], 'pop'), isEmpty);
+  });
+
+  test('Chart cache shares an Apple feed, separates genres and expires',
+      () async {
+    var now = DateTime.utc(2026);
+    var requests = 0;
+    final apple = AppleMusicChartProvider(
+        createClient: () => MockClient((request) async {
+              requests++;
+              if (request.url.host == 'music.apple.com') {
+                return _genrePage(request.url, [
+                  _rankedSong('1', 'Genre song', ['Artist']),
+                ]);
+              }
+              return _json(_feed('us', [_track('Overall song', 'Artist')]));
+            }));
+    final providers = MusicChartProviders(providers: [apple], now: () => now);
+    Future<List<MusicChartEntry>> fetch(
+            {String? genre, bool refresh = false}) =>
+        providers.fetchChart(MusicChartProvider.appleMusic, 'us',
+            genre: genre, refresh: refresh, isCurrent: () => true);
+    expect((await fetch()).single.title, 'Overall song');
+    MusicChartGenreIndex? index;
+    await providers.loadAppleGenres('US',
+        genre: 'pop',
+        isCurrent: () => true,
+        onResults: (result) => index = result);
+    expect(
+        index!
+            .matchingRows(const [
+              MusicChartEntry(title: 'Genre song', artist: 'Artist', rank: 33),
+            ], 'pop')
+            .single
+            .rank,
+        33);
+    expect((await fetch(genre: 'pop')).single.title, 'Genre song');
+    expect(requests, 2);
+    await fetch(refresh: true);
+    expect(requests, 3);
+    now = now.add(const Duration(minutes: 10));
+    await fetch();
+    expect(requests, 4);
+    await expectLater(
+        providers.fetchChart(MusicChartProvider.appleMusic, 'US',
+            isCurrent: () => false),
+        throwsA(isA<HttpRequestCancelled>()));
+  });
+
+  test('A slow or broken overall feed preserves published matches', () async {
+    final overall = Completer<http.Response>();
+    final classified = Completer<MusicChartGenreIndex>();
+    final apple = AppleMusicChartProvider(
+        createClient: () => MockClient((request) async {
+              if (request.url.host == 'music.apple.com') {
+                return _genrePage(request.url, [
+                  _rankedSong('1', 'Genre song', ['Artist']),
+                ]);
+              }
+              return overall.future;
+            }));
+    final providers = MusicChartProviders(providers: [apple]);
+    final loading = providers.loadAppleGenres('US',
+        genre: 'pop', isCurrent: () => true, onResults: classified.complete);
+    final index = await classified.future.timeout(const Duration(seconds: 3));
+    expect(
+        index
+            .matchingRows(const [
+              MusicChartEntry(title: 'Genre song', artist: 'Artist', rank: 33),
+            ], 'pop')
+            .single
+            .rank,
+        33);
+    final failed =
+        expectLater(loading, _failure(MusicChartFailure.unavailable));
+    overall.complete(_json({}, status: 503));
+    await failed;
   });
 }

@@ -525,6 +525,7 @@ final class MusicRecommendationPlayability {
     required bool Function() isCurrent,
     bool retryFailedProbes = false,
     int? maximumUnknownProbes,
+    bool stopAfterFirstPlayable = false,
     void Function(String)? onProbeConsidered,
   }) async {
     if (!isCurrent() || !_active) return null;
@@ -554,7 +555,9 @@ final class MusicRecommendationPlayability {
           break;
       }
     }
-    if (verified != null || unknown.isEmpty) return verified;
+    if (verified != null || unknown.isEmpty || maximumUnknownProbes == 0) {
+      return verified;
+    }
     final pending = maximumUnknownProbes == null
         ? unknown
         : unknown
@@ -563,6 +566,7 @@ final class MusicRecommendationPlayability {
             .take(maximumUnknownProbes);
     final playable = await filter(pending,
         toVideo: toVideo,
+        stopAfterFirstPlayable: stopAfterFirstPlayable,
         onProbeConsidered: onProbeConsidered,
         isCurrent: () =>
             isCurrent() &&
@@ -657,12 +661,14 @@ final class MusicRecommendationPlayability {
   /// A small verification window for online candidates in caller order.
   /// Duplicates share the same current probe, including across surfaces.
   /// [onProbeConsidered] reports IDs whose probe starts or is already running.
+  /// [stopAfterFirstPlayable] is for interchangeable copies of one recording.
   Future<List<T>> filter<T>(
     Iterable<T> candidates, {
     required Video Function(T) toVideo,
     bool discovery = false,
     bool Function()? isCurrent,
     bool preferEquivalentVersions = false,
+    bool stopAfterFirstPlayable = false,
     void Function(String)? onProbeConsidered,
     void Function(List<T>)? onProgress,
   }) async {
@@ -684,6 +690,14 @@ final class MusicRecommendationPlayability {
         active() && _routeIsCurrent(connection) && _scope(connection) == scope;
 
     final attempted = <String>{};
+    final started = stopAfterFirstPlayable ? <_PendingProbe>[] : null;
+    final parent = HttpRequestCancellation.current;
+    var listening = true;
+    bool awaitingResult() =>
+        listening &&
+        parent?.isCancelled != true &&
+        elapsed.elapsed < _deadline &&
+        current();
     bool needsProbe(Video video) =>
         _admitted(video, connection) &&
         _recent((scope, video.videoId)) == null &&
@@ -702,6 +716,18 @@ final class MusicRecommendationPlayability {
 
     while (current() && elapsed.elapsed < _deadline) {
       publish();
+      if (started != null && playable().isNotEmpty) {
+        // Preserve the original ranking and backup when both responses
+        // are already queued in this event turn.
+        if (started.any(_inFlight.containsValue)) {
+          await Future<void>.delayed(Duration.zero);
+        }
+        // Another surface may have joined a probe we started.
+        for (final probe in started) {
+          if (_inFlight.containsValue(probe)) probe.cancelIfUnshared();
+        }
+        break;
+      }
       if (waitingForSelectedPlayback) {
         if (!values.map(toVideo).any(needsProbe)) break;
         final remaining = _deadline - elapsed.elapsed;
@@ -729,14 +755,15 @@ final class MusicRecommendationPlayability {
         final video = toVideo(value);
         final key = (scope, video.videoId);
         if (!needsProbe(video)) continue;
-        if (_inFlight.containsKey(key)) {
+        if (_inFlight[key] case final pending?) {
+          pending.waiters
+              ?.add(() => awaitingResult() && _admitted(video, connection));
           attempted.add(video.videoId);
           onProbeConsidered?.call(video.videoId);
         } else if (_inFlight.length < maximumConcurrent) {
           attempted.add(video.videoId);
-          _start(video, connection, key,
-              () => elapsed.elapsed < _deadline && current(),
-              discovery: discovery);
+          _start(video, connection, key, awaitingResult, discovery: discovery);
+          if (_inFlight[key] case final probe?) started?.add(probe);
           onProbeConsidered?.call(video.videoId);
         } else {
           needsSlot = true;
@@ -752,6 +779,7 @@ final class MusicRecommendationPlayability {
       if (waiting.isEmpty || remaining <= Duration.zero) break;
       await Future.any(waiting).timeout(remaining, onTimeout: () {});
     }
+    listening = false;
     if (!current()) return const [];
     if (waitingForSelectedPlayback && values.map(toVideo).any(needsProbe)) {
       _notifyAfterStartup();
@@ -857,15 +885,17 @@ final class MusicRecommendationPlayability {
     MusicRecommendationPreflight? preparedProbe,
     bool discovery = false,
   }) {
-    final request = _PendingProbe();
+    // A prepared opening is tied to the caller's specific rendition and
+    // authorization. Only ordinary catalog probes can outlive their owner.
+    final request = _PendingProbe(shareable: preparedProbe == null);
     final releaseParent =
-        HttpRequestCancellation.current?.onCancel(request.cancel.cancel);
+        HttpRequestCancellation.current?.onCancel(request.cancelIfUnshared);
     _inFlight[key] = request;
     bool admitted() =>
         identical(_inFlight[key], request) &&
         !request.cancel.isCancelled &&
         !waitingForSelectedPlayback &&
-        current();
+        (current() || request.hasWaiters);
     void recheck() {
       if (!admitted()) request.cancel.cancel();
     }
@@ -1045,8 +1075,17 @@ final class MusicRecommendationPlayability {
 }
 
 final class _PendingProbe {
+  _PendingProbe({required bool shareable}) : waiters = shareable ? [] : null;
+
   final cancel = HttpRequestCancellation();
+  final List<bool Function()>? waiters;
   late final Future<void> done;
+
+  bool get hasWaiters => waiters?.any((current) => current()) == true;
+
+  void cancelIfUnshared() {
+    if (!hasWaiters) cancel.cancel();
+  }
 }
 
 final class _PlayabilityChanges extends ChangeNotifier {

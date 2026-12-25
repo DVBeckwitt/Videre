@@ -161,6 +161,7 @@ class _OnlineSearchListing {
   final MusicCatalogSearchType type;
   final bool paginated;
   final bool verifiedSongsOnly;
+  bool submittedByUser = false;
   final Server? backup;
   InstanceActivityPreference? retryBackupPreference;
   List<Server>? eligibleBackups;
@@ -1698,19 +1699,26 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
     }
     final request = _suggestionRequest;
     final session = context.read<AppCubit>().state;
+    final primary = _musicPrimary;
     final database = db;
     final proxy = NetworkProxy.instance;
     final connection = proxy.config;
-    bool current() =>
-        request == _suggestionRequest &&
+    bool connectionCurrent() =>
         _sameSession(session) &&
         identical(database, db) &&
         database.profileId == session.profileId &&
-        _canSuggestOnline &&
-        _onlineSearch.text.trim() == query &&
+        primary == _musicPrimary &&
         !proxy.isChanging &&
         identical(connection, proxy.config);
-    bool canRequest() => current() && _queryFocus.hasFocus;
+    bool current() =>
+        request == _suggestionRequest &&
+        connectionCurrent() &&
+        _canSuggestOnline &&
+        _onlineSearch.text.trim() == query;
+    bool canRequest() =>
+        current() &&
+        _queryFocus.hasFocus &&
+        _onlineCooldownErrorFor(null) == null;
 
     _suggestionTimer = Timer(const Duration(milliseconds: 500), () async {
       if (!canRequest()) return;
@@ -1723,8 +1731,10 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
                 isCurrent: current,
               ));
         }
-      } catch (_) {
-        // Suggestions are optional. The user can still submit the draft.
+      } catch (error) {
+        // Only a server-wide Retry-After affects subsequent searches.
+        _recordOnlineCooldown(error, session,
+            connectionCurrent: connectionCurrent());
       }
     });
   }
@@ -2208,15 +2218,6 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
       if (!current() || action == PastedLinkAction.handled) return;
       if (action == PastedLinkAction.searchAsText) learn = false;
     }
-    // Only an explicit text-field/button submission is a preference signal.
-    // Initial routes, filter changes and retries reuse the query without
-    // treating it as another search by the person.
-    if (learn) {
-      if (_canUseOnlineRecents && MusicOnlineRecents.canSaveQuery(query)) {
-        unawaited(_rememberOnlineSearch(query, session));
-      }
-      unawaited(_learnSearch(query, session, intent));
-    }
     final listing = _OnlineSearchListing(query, _type,
         backup: backup,
         paginated: _canPageOnlineSearch,
@@ -2224,19 +2225,33 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
             _type == MusicCatalogSearchType.songs &&
             _musicOnlySearch);
     final previous = _onlineListing;
+    final sameFirstPage = previous != null &&
+        previous.query == query &&
+        previous.type == _type &&
+        previous.backup == backup &&
+        previous.paginated == listing.paginated &&
+        previous.verifiedSongsOnly == listing.verifiedSongsOnly &&
+        previous.nextPage == 1 &&
+        previous.connectionCurrent;
+    final pending =
+        retryQuery == null && sameFirstPage && previous.pending != null
+            ? previous
+            : null;
+    // A button and IME submission can arrive together. Keep the request and
+    // its previews, and count the first explicit submission just once.
+    if (learn && pending?.submittedByUser != true) {
+      (pending ?? listing).submittedByUser = true;
+      if (_canUseOnlineRecents && MusicOnlineRecents.canSaveQuery(query)) {
+        unawaited(_rememberOnlineSearch(query, session));
+      }
+      unawaited(_learnSearch(query, session, intent));
+    }
+    if (pending != null) return;
     void previewExpired() {
       if (mounted && identical(_onlineListing, listing)) setState(() {});
     }
 
-    if (retryQuery != null &&
-        previous != null &&
-        previous.query == query &&
-        previous.type == _type &&
-        previous.backup == backup &&
-        previous.verifiedSongsOnly == listing.verifiedSongsOnly &&
-        previous.nextPage == 1 &&
-        previous.connectionCurrent &&
-        previous.hasPreview) {
+    if (retryQuery != null && sameFirstPage && previous.hasPreview) {
       listing.publishPreview(previous.preview,
           cacheLifetime: previous.cacheRemaining, onExpiry: previewExpired);
     }

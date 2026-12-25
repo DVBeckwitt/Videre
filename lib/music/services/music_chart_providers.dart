@@ -1,10 +1,9 @@
-import 'package:unorm_dart/unorm_dart.dart' as unicode;
-
 import '../../network/http_request_cancellation.dart';
 import '../../network/network_proxy.dart';
 import '../models/ranked_music_chart.dart';
 import 'amazon_music_chart_provider.dart';
 import 'apple_music_chart_provider.dart';
+import 'music_recording_matcher.dart';
 import 'spotify_music_chart_provider.dart';
 
 export '../models/ranked_music_chart.dart';
@@ -28,15 +27,15 @@ final class MusicChartProviders {
 
   static final appleGenreCategories =
       Set<String>.unmodifiable(AppleMusicChartProvider.genreNames.values);
-  static const _genreLifetime = Duration(minutes: 10);
-  static const _genreCacheLimit = 8;
-  static const _durationTolerance = 3;
-  static final _spaces = RegExp(r'\s+');
+  static const _lifetime = Duration(minutes: 10);
+  static const _cacheLimit = 8;
 
   final Map<MusicChartProvider, RankedMusicChartProvider> _providers;
   final DateTime Function() _now;
-  final _appleGenres =
-      <(String, int), ({DateTime expires, List<MusicChartEntry> entries})>{};
+  final _charts = <(MusicChartProvider, String, String?, int),
+      ({DateTime expires, List<MusicChartEntry> entries})>{};
+
+  void clearCache() => _charts.clear();
 
   /// YouTube Music is loaded by the selected Invidious catalog.
   RankedMusicChartProvider? forProvider(MusicChartProvider provider) =>
@@ -60,79 +59,133 @@ final class MusicChartProviders {
     return supportsAppleGenreLookup('US') ? 'US' : null;
   }
 
-  /// Only invoke after a genre filter is requested on a ranked source.
-  /// Apple supplies classifications, while every row keeps its own provider's
-  /// rank, edition, identity and source URL.
-  Future<List<MusicChartEntry>> withAppleGenres(
-    String countryCode,
-    Iterable<MusicChartEntry> entries, {
+  /// Browsing a chart and using it for classification share the same bounded
+  /// snapshot. Never share a pending request tied to another view's lifetime.
+  Future<List<MusicChartEntry>> fetchChart(
+    MusicChartProvider provider,
+    String countryCode, {
+    String? genre,
+    bool refresh = false,
     required bool Function() isCurrent,
-    (String title, String artist) Function(MusicChartEntry)? matchingIdentity,
   }) async {
-    if (!isCurrent()) throw const HttpRequestCancelled();
-    final rows = entries.take(musicChartMaximumLimit).toList(growable: false);
     final country = countryCode.trim().toUpperCase();
-    final apple = forProvider(MusicChartProvider.appleMusic);
-    if (rows.isEmpty ||
-        rows.every((row) => row.genres.isNotEmpty) ||
-        apple?.supportsMarket(country) != true) {
-      return rows;
+    final source = forProvider(provider);
+    if (source == null || !source.supportsMarket(country)) {
+      throw const MusicChartUnavailable(MusicChartFailure.unsupportedMarket);
     }
     final proxy = NetworkProxy.instance;
     final revision = proxy.revision;
-    final key = (country, revision);
+    final key = (provider, country, genre, revision);
     bool current() =>
         isCurrent() && !proxy.isChanging && proxy.revision == revision;
     if (!current()) throw const HttpRequestCancelled();
-
-    final cached = _appleGenres[key];
-    final source = cached != null && _now().isBefore(cached.expires)
-        ? cached.entries
-        : await apple!
-            .fetch(country, limit: musicChartMaximumLimit, isCurrent: current);
-    if (!current()) throw const HttpRequestCancelled();
-    if (!identical(source, cached?.entries)) {
-      final now = _now();
-      _appleGenres.removeWhere(
-          (key, entry) => key.$2 != revision || !now.isBefore(entry.expires));
-      _appleGenres[key] = (entries: source, expires: now.add(_genreLifetime));
-      if (_appleGenres.length > _genreCacheLimit) {
-        _appleGenres.remove(_appleGenres.keys.first);
-      }
+    final cached = _charts[key];
+    if (!refresh && cached != null && _now().isBefore(cached.expires)) {
+      return cached.entries;
     }
-
-    (String, String) identityFor(MusicChartEntry row) =>
-        _identity(row, alias: matchingIdentity);
-    final classifications = _unique(source, _identity);
-    final distinct = _unique(rows, identityFor);
-    return List.unmodifiable(rows.map((row) {
-      final identity = identityFor(row);
-      final match = classifications[identity];
-      if (row.genres.isNotEmpty ||
-          distinct[identity] == null ||
-          match == null ||
-          !_compatibleDuration(row, match)) {
-        return row;
-      }
-      return MusicChartEntry(
-          title: row.title,
-          artist: row.artist,
-          rank: row.rank,
-          id: row.id,
-          sourceUrl: row.sourceUrl,
-          album: row.album,
-          durationSeconds: row.durationSeconds,
-          genres: match.genres);
-    }));
+    final List<MusicChartEntry> entries;
+    if (genre == null) {
+      entries = await source.fetch(country,
+          limit: musicChartMaximumLimit, isCurrent: current);
+    } else if (source is RankedMusicChartGenreProvider &&
+        source.genresForMarket(country).contains(genre)) {
+      entries = await source.fetchGenre(country, genre,
+          limit: musicChartMaximumLimit, isCurrent: current);
+    } else {
+      throw const MusicChartUnavailable(MusicChartFailure.unsupportedGenre);
+    }
+    if (!current()) throw const HttpRequestCancelled();
+    final now = _now();
+    _charts.removeWhere(
+        (key, entry) => key.$4 != revision || !now.isBefore(entry.expires));
+    _charts.remove(key);
+    if (entries.isEmpty) return const [];
+    final snapshot = List<MusicChartEntry>.unmodifiable(entries);
+    _charts[key] = (entries: snapshot, expires: now.add(_lifetime));
+    if (_charts.length > _cacheLimit) _charts.remove(_charts.keys.first);
+    return snapshot;
   }
 
-  static String _exact(String value) =>
-      unicode.nfc(value.trim().toLowerCase().replaceAll(_spaces, ' '));
+  /// Only start after the user selects a genre. Deliver the first usable
+  /// evidence while the other feed loads, including when one feed fails.
+  Future<void> loadAppleGenres(
+    String market, {
+    String? genre,
+    required bool Function() isCurrent,
+    required void Function(MusicChartGenreIndex) onResults,
+    bool refresh = false,
+  }) async {
+    final apple = forProvider(MusicChartProvider.appleMusic);
+    if (!supportsAppleGenreLookup(market)) return;
+    List<MusicChartEntry> overall = const [], published = const [];
+    Future<void> load(String? category) async {
+      final entries = await fetchChart(MusicChartProvider.appleMusic, market,
+          genre: category, refresh: refresh, isCurrent: isCurrent);
+      if (!isCurrent()) throw const HttpRequestCancelled();
+      if (entries.isEmpty) {
+        throw const MusicChartUnavailable(MusicChartFailure.unavailable);
+      }
+      if (category == null) {
+        overall = entries;
+      } else {
+        published = entries;
+      }
+      onResults(MusicChartGenreIndex(overall, published));
+    }
+
+    await Future.wait([
+      load(null),
+      if (genre != null &&
+          apple is RankedMusicChartGenreProvider &&
+          apple.genresForMarket(market).contains(genre))
+        load(genre),
+    ]);
+  }
+}
+
+/// Keep the evidence separate from the ranked rows. A later YouTube page
+/// can add both new matches and new ambiguities without another Apple request.
+final class MusicChartGenreIndex {
+  MusicChartGenreIndex(
+      List<MusicChartEntry> overall, List<MusicChartEntry> published)
+      : _overall = _unique(overall, _identity),
+        _published = _unique(published, _identity);
+
+  final Map<(String, String), MusicChartEntry?> _overall;
+  final Map<(String, String), MusicChartEntry?> _published;
+
+  /// Keep each source entry intact. In-progress taps still refer to the same
+  /// object when a second response adds other songs to this list.
+  List<MusicChartEntry> matchingRows(
+    List<MusicChartEntry> rows,
+    String genre, {
+    (String title, String artist) Function(MusicChartEntry)? matchingIdentity,
+  }) {
+    (String, String) identityFor(MusicChartEntry row) =>
+        _identity(row, alias: matchingIdentity);
+    final distinct = _unique(rows, identityFor);
+    return List.unmodifiable(rows.where((row) {
+      if (row.genres.isNotEmpty) return row.genres.contains(genre);
+      final identity = identityFor(row);
+      if (distinct[identity] == null) return false;
+      final overall = _overall[identity];
+      final published = _published[identity];
+      if (overall == null && _overall.containsKey(identity)) return false;
+      if (overall != null && overall.genres.contains(genre)) {
+        return _compatibleDuration(row, overall);
+      }
+      return published != null &&
+          published.genres.contains(genre) &&
+          (overall == null ||
+              overall.id != null && overall.id == published.id) &&
+          _compatibleDuration(row, published);
+    }));
+  }
 
   static (String, String) _identity(MusicChartEntry row,
       {(String, String) Function(MusicChartEntry)? alias}) {
     final (title, artist) = alias?.call(row) ?? (row.title, row.artist);
-    return (_exact(title), _exact(artist));
+    return (musicRecordingLabel(title), musicRecordingLabel(artist));
   }
 
   static Map<(String, String), MusicChartEntry?> _unique(
@@ -149,5 +202,5 @@ final class MusicChartProviders {
   static bool _compatibleDuration(MusicChartEntry a, MusicChartEntry b) =>
       a.durationSeconds == null ||
       b.durationSeconds == null ||
-      (a.durationSeconds! - b.durationSeconds!).abs() <= _durationTolerance;
+      (a.durationSeconds! - b.durationSeconds!).abs() <= 3;
 }
