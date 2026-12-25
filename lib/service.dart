@@ -8648,6 +8648,25 @@ class Service {
           beforeRequest: beforeRequest,
           chartRegion: region);
 
+  /// Some instances redirect an editorial playlist to its native mix.
+  /// Keep the response shape explicit. Mixes have no playlist size or
+  /// listing flag, and resume with a video ID instead of a page number.
+  Future<({Playlist page, bool mix})> getMusicEditorialPage(
+      String id, Server server, String region, Future<void> Function() check,
+      {String? continuation}) async {
+    var mix = false;
+    final page = await _getPublicPlaylists(id,
+        page: 1,
+        saveLastSeen: false,
+        serverOverride: server,
+        enrichResults: false,
+        beforeRequest: check,
+        chartRegion: region,
+        onEditorialMix: () => mix = true,
+        mixContinuation: continuation);
+    return (page: page, mix: mix);
+  }
+
   Future<Playlist> _getPublicPlaylists(String playlistId,
       {int? page,
       required bool saveLastSeen,
@@ -8656,14 +8675,20 @@ class Service {
       Future<void> Function()? beforeRequest,
       void Function(List<Video>)? onSourceVideos,
       String? chartRegion,
+      void Function()? onEditorialMix,
+      String? mixContinuation,
       bool markPlaylistOrigins = false}) async {
     if (playlistId.startsWith('local:')) {
       return getUserPlaylist(playlistId, serverOverride: serverOverride);
     }
-    final req = await buildRequest(urlGetPublicPlaylist,
+    final req = await buildRequest(
+        mixContinuation == null ? urlGetPublicPlaylist : urlGetMix,
         pathParams: {':id': playlistId},
         query: {
-          'page': page?.toString(),
+          if (mixContinuation == null)
+            'page': page?.toString()
+          else
+            'continuation': mixContinuation,
           if (chartRegion != null) 'region': chartRegion,
         },
         serverOverride: serverOverride);
@@ -8676,7 +8701,12 @@ class Service {
       if (data is! Map<String, dynamic>) {
         throw const FormatException('Invalid music chart response.');
       }
-      final responseId = data['playlistId'];
+      final mix = onEditorialMix != null &&
+          playlistId.startsWith('RDCLAK5uy_') &&
+          data['playlistId'] == null &&
+          data['mixId'] is String;
+      if (mix) onEditorialMix();
+      final responseId = mix ? data['mixId'] : data['playlistId'];
       if (responseId is String &&
           (data['isListed'] == false || data['type'] == invidiousPlaylist)) {
         return Playlist(
@@ -8693,7 +8723,15 @@ class Service {
       sourceCount = rows.length;
       // Keep the wire row count for pagination. A private placeholder or a
       // malformed video should not make the rest of a public chart disappear.
-      final metadata = Playlist.fromJson({...data, 'videos': const <Object>[]});
+      final metadata = Playlist.fromJson({
+        ...data,
+        if (mix) ...{
+          'playlistId': responseId,
+          'author': '',
+          'videoCount': sourceCount,
+        },
+        'videos': const <Object>[],
+      });
       if (metadata.videoCount < 0 ||
           (metadata.videoCount == 0 && rows.isNotEmpty)) {
         throw const FormatException('Invalid music chart count.');

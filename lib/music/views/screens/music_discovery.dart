@@ -668,6 +668,73 @@ class _DiscoverySession {
 
   MusicRecommendationPlayability get playability =>
       MusicRecommendationPlayability.forProfile(database, app.profileId);
+
+  late final _genreVisibility =
+      MusicVisibility.forProfile(database, app.profileId);
+  late final genreRecommendations =
+      RecommendationService.forProfile(database, app.profileId);
+  late final genreChanges = Listenable.merge([
+    communityFilters.changes,
+    genreRecommendations.changes,
+    musicHistoryPrivacyRevision,
+    playability.changes,
+    _genreVisibility,
+  ]);
+
+  /// Only the selected Music instance supplies recordings here. External
+  /// chart metadata is never used as a proxy for a verified recording.
+  void openGenre(
+      BuildContext context, String genre, bool Function() isCurrent) {
+    final index = musicExploreGenres.indexOf(genre);
+    if (index < 0 || !isCurrent()) return;
+    final token = genreRecommendations.generation(RecommendationDomain.music);
+    final title = musicExploreGenreLabel(genre, AppLocalizations.of(context)!);
+    final previews = context
+        .findAncestorStateOfType<MusicHomePageState>()
+        ?._genres
+        .currentState;
+    final preview = previews?._session?.matches(this) == true ? previews : null;
+    final retryAt = preview?._retryAt;
+    final tracks = preview?._recordings[genre] ?? const <MusicTrack>[];
+    final chartId = musicCatalogService.genreChartsForMarket(country)[genre];
+    final access = chartId == null ? null : cache?.chartAccess(chartId);
+    final revision = access?.value;
+    List<MusicTrack> visible(Iterable<MusicTrack> songs) =>
+        genreRecommendations.eligibleMusic(
+            songs.where((track) => !_genreVisibility.isSnoozed(track.videoId)));
+    Navigator.of(context).push<void>(MaterialPageRoute(
+        builder: (_) => MusicGenreCollection(
+            title: title,
+            genre: genre,
+            playability: playability,
+            retryAt: retryAt,
+            serverUrl: musicServer?.url,
+            collectionId: 'explore:$index',
+            tracks: tracks,
+            chart: chartId == null
+                ? null
+                : (
+                    id: chartId,
+                    invalidate: () async {
+                      await cache?.invalidateChart(chartId,
+                          isCurrent: () =>
+                              isCurrent() && access?.value == revision);
+                    },
+                  ),
+            visiblePlaylistTracks: (songs) => visible(songs.where((track) =>
+                playability.canPreviewDiscovery(
+                    track.toVideo(), musicServer!) &&
+                cache?.availability.recentlyMissing(track.videoId) != true)),
+            isCurrent: () =>
+                isCurrent() &&
+                access?.value == revision &&
+                token ==
+                    genreRecommendations.generation(RecommendationDomain.music),
+            eligible: (tracks) => playability.knownPlayable(visible(tracks),
+                toVideo: (track) => track.toVideo(),
+                preferEquivalentVersions: true),
+            changes: Listenable.merge([genreChanges, access]))));
+  }
 }
 
 typedef _DiscoveryBatch = ({
@@ -2624,7 +2691,13 @@ class _MusicExploreState extends State<_MusicExplore>
     }
     final owner = session.database.forProfile(session.app.profileId);
     final preferences = MusicGenrePreferences.read(owner, musicExploreGenres);
-    _previewGenres = preferences.visible.take(_previewLimit).toList();
+    // The published list is one request on selection. Speculative searches
+    // for those genres can exhaust the instance budget before a tap.
+    final published = musicCatalogService.genreChartsForMarket(session.country);
+    _previewGenres = preferences.visible
+        .take(_previewLimit)
+        .where((genre) => !published.containsKey(genre))
+        .toList();
     if (active) {
       final cache = session.cache;
       for (final genre in _previewGenres.where(_checkedCache.add)) {
@@ -2638,24 +2711,13 @@ class _MusicExploreState extends State<_MusicExplore>
     }
     _prepare(session);
     if (!widget.selected) return const SizedBox.shrink();
-    final recommendations = RecommendationService.forProfile(
-        session.database, session.app.profileId);
-    final visibility =
-        MusicVisibility.forProfile(session.database, session.app.profileId);
-    final changes = Listenable.merge([
-      communityFilters.changes,
-      recommendations.changes,
-      musicHistoryPrivacyRevision,
-      session.playability.changes,
-      visibility,
-    ]);
+    final recommendations = session.genreRecommendations;
     return ListenableBuilder(
-        listenable: changes,
+        listenable: session.genreChanges,
         builder: (context, _) {
           if (preferences.hasCustomOrder ||
               !recommendations.canPrioritizeMusicGenres) {
-            return _tiles(context, session, recommendations, visibility,
-                changes, const []);
+            return _tiles(context, session, recommendations, const []);
           }
           return FutureBuilder<List<String>>(
               key: ValueKey(recommendations),
@@ -2664,28 +2726,14 @@ class _MusicExploreState extends State<_MusicExplore>
                   context,
                   session,
                   recommendations,
-                  visibility,
-                  changes,
                   result.connectionState == ConnectionState.done
                       ? result.data ?? const []
                       : const []));
         });
   }
 
-  Widget _tiles(
-      BuildContext context,
-      _DiscoverySession session,
-      RecommendationService recommendations,
-      MusicVisibility visibility,
-      Listenable changes,
-      List<String> preferredGenres) {
-    List<MusicTrack> eligible(Iterable<MusicTrack> tracks) =>
-        session.playability.knownPlayable(
-            recommendations.eligibleMusic(
-                tracks.where((track) => !visibility.isSnoozed(track.videoId))),
-            toVideo: (track) => track.toVideo(),
-            preferEquivalentVersions: true);
-
+  Widget _tiles(BuildContext context, _DiscoverySession session,
+      RecommendationService recommendations, List<String> preferredGenres) {
     final locals = AppLocalizations.of(context)!;
     final owner = session.database.forProfile(session.app.profileId);
     final preferences = MusicGenrePreferences.read(
@@ -2760,20 +2808,7 @@ class _MusicExploreState extends State<_MusicExplore>
                             },
                             onTap: () {
                               if (!current() || !_visible) return;
-                              Navigator.of(context).push<void>(
-                                  MaterialPageRoute(
-                                      builder: (_) => MusicGenreCollection(
-                                          title: title,
-                                          genre: genre,
-                                          playability: session.playability,
-                                          retryAt: _retryAt,
-                                          serverUrl: session.musicServer?.url,
-                                          collectionId: 'explore:$index',
-                                          tracks:
-                                              _recordings[genre] ?? const [],
-                                          isCurrent: current,
-                                          eligible: eligible,
-                                          changes: changes)));
+                              session.openGenre(context, genre, current);
                             },
                             child: ConstrainedBox(
                               constraints: const BoxConstraints(minHeight: 48),
@@ -3130,11 +3165,26 @@ class _FreshSelectionState extends State<_FreshSelection>
                 : null);
   }
 
-  MusicChart get _chart =>
-      musicCharts
-          .where((chart) => chart.countryCode == widget.session.country)
-          .firstOrNull ??
-      musicCharts.first;
+  Map<String, String> get _catalogGenres =>
+      musicCatalogService.genreChartsForMarket(widget.session.country);
+
+  MusicChart get _chart {
+    if (_chartProvider == MusicChartProvider.youtubeMusic) {
+      final preferred = _chartPreferences.genres[_chartProvider];
+      final id = _catalogGenres[preferred];
+      if (id != null) {
+        return (
+          countryCode: widget.session.country,
+          playlistId: id,
+          type: MusicChartType.musicVideos,
+        );
+      }
+    }
+    return musicCharts
+            .where((chart) => chart.countryCode == widget.session.country)
+            .firstOrNull ??
+        musicCharts.first;
+  }
 
   IDbClient get _chartOwner =>
       widget.session.database.forProfile(widget.session.app.profileId);
@@ -3188,6 +3238,9 @@ class _FreshSelectionState extends State<_FreshSelection>
       _rankedChart.expand((entry) => entry.genres).toSet();
 
   Set<String> get _publishedGenres {
+    if (_chartProvider == MusicChartProvider.youtubeMusic) {
+      return _catalogGenres.keys.toSet();
+    }
     final source = _provider;
     final market = _chartMarket;
     return source is RankedMusicChartGenreProvider && market != null
@@ -3306,6 +3359,7 @@ class _FreshSelectionState extends State<_FreshSelection>
     final genre = _chartGenre;
     if (market == null ||
         genre == null ||
+        _isPublishedGenre(genre) ||
         !_current(session) ||
         widget.filter != _DiscoverFilter.charts ||
         _rankedChart.isEmpty ||
@@ -3712,7 +3766,8 @@ class _FreshSelectionState extends State<_FreshSelection>
     final edition = market == null ? null : _provider?.editionLabel(market);
     final ranked = !stock || genre != null;
     final publishedGenre = _isPublishedGenre(genre);
-    final appleGenreMarket = genre == null ? null : _appleGenreMarket;
+    final appleGenreMarket =
+        genre == null || publishedGenre ? null : _appleGenreMarket;
     final locals = AppLocalizations.of(context)!;
     final recommendations = RecommendationService.forProfile(
         session.database, session.app.profileId);
@@ -3783,6 +3838,35 @@ class _FreshSelectionState extends State<_FreshSelection>
           if (admittedById[entry.id] case final track?)
             track.videoId: track.toVideo(),
     };
+    // Hidden recordings are excluded even if a duration or ambiguous title
+    // prevents classification. Only visible matches occupy a slot.
+    final additional = genre == null || appleGenreMarket == null
+        ? const <MusicChartEntry>[]
+        : _genreIndex?.additionalGenreRows(entries, genre,
+                hidden: stock
+                    ? _rankedChart
+                        .where((row) => !admittedById.containsKey(row.id))
+                    : const [],
+                matchingIdentity: stock ? stockChartRecordingIdentity : null) ??
+            const <MusicChartEntry>[];
+    final apple = _chartProviders.forProvider(MusicChartProvider.appleMusic);
+    final appleTitle = locals.musicChartFilteredTitle(
+        musicChartGenreLabel(genre ?? ''),
+        musicChartProviderLabel(MusicChartProvider.appleMusic));
+    final selection = MusicChartSelection();
+    MusicRankedChartRows appleRows({bool full = false}) => MusicRankedChartRows(
+          key: ValueKey(
+              ('genre-supplement', appleGenreMarket, genre, generation)),
+          entries: full ? additional : additional.take(_shelfSize).toList(),
+          database: session.database,
+          profileId: session.app.profileId,
+          chartId:
+              '${MusicChartProvider.appleMusic.name}:$appleGenreMarket:$genre',
+          title: appleTitle,
+          selection: full ? selection : null,
+          isCurrent: full ? sameSource : current,
+          sliver: full,
+        );
     MusicRankedChartRows rows({bool full = false}) => MusicRankedChartRows(
           key: ValueKey((chartId, genre, generation)),
           entries: full ? entries : entries.take(_shelfSize).toList(),
@@ -3790,9 +3874,10 @@ class _FreshSelectionState extends State<_FreshSelection>
           profileId: session.app.profileId,
           chartId: chartId,
           title: chartTitle,
+          selection: full ? selection : null,
           isCurrent: full ? sameSource : current,
           catalogRecordings: recordings,
-          scrollable: full,
+          sliver: full,
         );
 
     void openRankedChart() {
@@ -3820,6 +3905,12 @@ class _FreshSelectionState extends State<_FreshSelection>
                   _ => null,
                 },
                 rows: rows(full: true),
+                appleRows: additional.isEmpty ? null : appleRows(full: true),
+                appleSourcePage: apple is RankedMusicChartGenreProvider &&
+                        appleGenreMarket != null &&
+                        genre != null
+                    ? apple.genreSourcePage(appleGenreMarket, genre)
+                    : null,
               )));
     }
 
@@ -3844,15 +3935,46 @@ class _FreshSelectionState extends State<_FreshSelection>
           onChooseChart:
               stock ? () => _openCharts(context) : _chooseExternalMarket,
           onChooseGenre: _chooseGenre,
+          onExploreGenre: genre == null ||
+                  _chartCoolingDown ||
+                  !musicExploreGenres.contains(genre)
+              ? null
+              : () {
+                  if (!current()) return;
+                  // Opening a new route suspends any in-flight chart load.
+                  // The independent collection belongs to the Music session.
+                  session.openGenre(
+                      context,
+                      genre,
+                      () =>
+                          _sameScope(session) &&
+                          widget.filter == _DiscoverFilter.charts &&
+                          _chartProvider == provider &&
+                          _chartGenre == genre);
+                },
           onOpenChart: ranked
-              ? (entries.isEmpty || loading || _genreLoading
+              ? (entries.isEmpty && additional.isEmpty ||
+                      loading ||
+                      _genreLoading
                   ? null
                   : openRankedChart)
               : () => _openCharts(context, chart: chart),
           onRefresh: refresh,
         ),
+        if (additional.isNotEmpty && !_genreLoading)
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 8),
+            child: Text(
+              '$sourceName · ${locals.musicTrackCount(entries.length)}\n'
+              '$appleTitle · ${locals.musicTrackCount(additional.length)}',
+              key: const ValueKey('music-chart-genre-counts'),
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+          ),
         if (ranked && entries.isNotEmpty)
           rows()
+        else if (additional.isNotEmpty && !_genreLoading)
+          appleRows()
         else if (!ranked && tracks.isNotEmpty)
           MusicDiscoverySongSelection(
             source: (

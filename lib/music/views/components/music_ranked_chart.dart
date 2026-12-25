@@ -22,6 +22,11 @@ import '../screens/music.dart';
 import 'music_card_playback.dart';
 import 'music_top_chart.dart';
 
+/// All ranked sections on one page share the user's most recent choice.
+final class MusicChartSelection {
+  int _revision = 0;
+}
+
 /// Render the provider's own ranks, including gaps left by its data or a filter.
 class MusicRankedChartRows extends StatefulWidget {
   final List<MusicChartEntry> entries;
@@ -31,6 +36,8 @@ class MusicRankedChartRows extends StatefulWidget {
   final String title;
   final bool Function() isCurrent;
   final bool scrollable;
+  final bool sliver;
+  final MusicChartSelection? selection;
   final Map<String, Video> catalogRecordings;
 
   const MusicRankedChartRows({
@@ -42,6 +49,8 @@ class MusicRankedChartRows extends StatefulWidget {
     required this.title,
     required this.isCurrent,
     this.scrollable = false,
+    this.sliver = false,
+    this.selection,
     this.catalogRecordings = const {},
   });
 
@@ -65,9 +74,12 @@ class _MusicRankedChartRowsState extends State<MusicRankedChartRows> {
     final preparation = _preparation;
     final route = ModalRoute.of(context);
     final revision = ++_revision;
+    final selection = widget.selection;
+    final choice = selection == null ? null : ++selection._revision;
     bool current() =>
         mounted &&
         revision == _revision &&
+        selection?._revision == choice &&
         route?.isCurrent != false &&
         widget.isCurrent() &&
         widget.entries.contains(entry) &&
@@ -373,7 +385,17 @@ class _MusicRankedChartRowsState extends State<MusicRankedChartRows> {
 
   @override
   Widget build(BuildContext context) {
-    if (!widget.isCurrent()) return const SizedBox.shrink();
+    if (!widget.isCurrent()) {
+      return widget.sliver
+          ? const SliverToBoxAdapter()
+          : const SizedBox.shrink();
+    }
+    if (widget.sliver) {
+      return SliverList.builder(
+          itemCount: widget.entries.length,
+          itemBuilder: (_, index) =>
+              Builder(builder: (context) => _row(context, index)));
+    }
     return Shortcuts(
       shortcuts: const {
         SingleActivator(LogicalKeyboardKey.select): ActivateIntent(),
@@ -565,6 +587,8 @@ class MusicRankedChartPage extends StatelessWidget {
   final String? appleGenreMarket;
   final Uri? sourcePage;
   final MusicRankedChartRows rows;
+  final MusicRankedChartRows? appleRows;
+  final Uri? appleSourcePage;
 
   const MusicRankedChartPage({
     super.key,
@@ -575,55 +599,85 @@ class MusicRankedChartPage extends StatelessWidget {
     this.appleGenreMarket,
     this.sourcePage,
     required this.rows,
+    this.appleRows,
+    this.appleSourcePage,
   });
 
   @override
   Widget build(BuildContext context) {
     context.watch<AppCubit>();
     final locals = AppLocalizations.of(context)!;
+    Widget sourceLink(Uri source) => IconButton(
+        tooltip: locals.musicChartViewSource,
+        onPressed: rows.isCurrent()
+            ? () => openExternalLink(context, source, isCurrent: rows.isCurrent)
+            : null,
+        icon: const Icon(Icons.open_in_new));
     return Scaffold(
       appBar: AppBar(title: Text(locals.musicTopCharts), actions: [
         if (sourcePage case final source?
             when source.scheme == 'https' && source.host.isNotEmpty)
-          IconButton(
-            tooltip: locals.musicChartViewSource,
-            onPressed: rows.isCurrent()
-                ? () =>
-                    openExternalLink(context, source, isCurrent: rows.isCurrent)
-                : null,
-            icon: const Icon(Icons.open_in_new),
-          ),
+          sourceLink(source),
       ]),
       body: SafeArea(
         child: ListenableBuilder(
           listenable: NetworkProxy.instance.changes,
           builder: (context, _) => !rows.isCurrent()
               ? const SizedBox.shrink()
-              : Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    ListTile(
-                      title: Text(attribution),
-                      subtitle: Text(genre == null
-                          ? market
-                          : '$market · ${musicChartGenreLabel(genre!)}'),
-                    ),
-                    if (genre != null)
-                      Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 16),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(publishedGenre
-                                ? locals.musicChartPublishedGenre
-                                : locals.musicChartGenreFilter),
+              : Shortcuts(
+                  shortcuts: const {
+                    SingleActivator(LogicalKeyboardKey.select):
+                        ActivateIntent(),
+                  },
+                  child: CustomScrollView(
+                    slivers: [
+                      SliverToBoxAdapter(
+                          child: ListTile(
+                        title: Text(attribution),
+                        subtitle: Text([
+                          market,
+                          if (genre != null) musicChartGenreLabel(genre!),
+                          locals.musicTrackCount(rows.entries.length),
+                        ].join(' · ')),
+                      )),
+                      if (genre != null)
+                        SliverToBoxAdapter(
+                            child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 16),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(publishedGenre
+                                  ? locals.musicChartPublishedGenre
+                                  : locals.musicChartGenreFilter),
+                              if (appleGenreMarket case final storefront?)
+                                Text(locals.musicChartAppleGenres(storefront)),
+                            ],
+                          ),
+                        )),
+                      rows,
+                      if (appleRows case final additional?) ...[
+                        SliverToBoxAdapter(
+                            child: ListTile(
+                          key: const ValueKey('music-chart-apple-section'),
+                          title: Text(additional.title),
+                          subtitle: Text([
                             if (appleGenreMarket case final storefront?)
-                              Text(locals.musicChartAppleGenres(storefront)),
-                          ],
-                        ),
-                      ),
-                    Expanded(child: rows),
-                  ],
+                              storefront,
+                            locals.musicTrackCount(additional.entries.length),
+                          ].join(' · ')),
+                          trailing: switch (appleSourcePage) {
+                            final source?
+                                when source.scheme == 'https' &&
+                                    source.host.isNotEmpty =>
+                              sourceLink(source),
+                            _ => null,
+                          },
+                        )),
+                        additional,
+                      ],
+                    ],
+                  ),
                 ),
         ),
       ),

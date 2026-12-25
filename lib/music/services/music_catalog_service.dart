@@ -361,6 +361,13 @@ abstract class MusicCatalogService {
           void Function(InvidiousServiceError)? onInstanceFailure}) async =>
       throw const MusicCatalogUnsupported();
 
+  /// Public editorial playlist metadata for a selected genre, when supported.
+  /// These rows still need the normal per-profile discovery filters.
+  Future<List<MusicTrack>> getEditorialGenreSongs(String genre,
+          {required bool Function() isCurrent,
+          void Function(List<MusicTrack>)? onPartialResults}) async =>
+      const [];
+
   /// Loads verified songs until the opened genre has 50 slots. [filterBatch]
   /// can require playback proof before a candidate is retained. [countSlots]
   /// can apply visibility and count equivalent recordings as a single slot.
@@ -561,6 +568,9 @@ abstract class MusicCatalogService {
           void Function(List<MusicPlaylist>)? onProgress,
           required bool Function() isCurrent}) async =>
       const [];
+
+  /// Published genre playlists supported by this catalog in this market.
+  Map<String, String> genreChartsForMarket(String market) => const {};
 
   /// Reads a known chart, publishing ranked songs as its public pages arrive.
   Future<List<MusicTrack>> getChartSongs(String playlistId,

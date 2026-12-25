@@ -2431,6 +2431,13 @@
     }
   },
   "musicChartGenreUnavailable": "Couldn’t check all genre matches for this chart.",
+  "musicChartExploreGenre": "Explore up to {count} {genre} songs on your Music instance",
+  "@musicChartExploreGenre": {
+    "placeholders": {
+      "count": {"type": "int"},
+      "genre": {"type": "String"}
+    }
+  },
   "musicOpenChart": "Open chart",
   "musicChartViewSource": "View chart source",
   "musicChartResolvingRecording": "Finding a recording…",
@@ -2446,6 +2453,7 @@
   "musicChartWorldwide": "Worldwide",
   "musicChartTopSongs": "Top 100 songs",
   "musicChartTopVideos": "Top 100 music videos",
+  "musicChartGenreVideos": "Top 50 music videos",
   "musicDiscoverLoading": "Finding music…",
   "musicDiscoverEmpty": "No music found in this selection. Try refreshing later.",
   "musicDiscoverRefreshFailed": "Could not refresh. Showing the previously loaded selection.",

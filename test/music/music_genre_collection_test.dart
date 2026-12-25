@@ -1,0 +1,298 @@
+import 'package:clipious/app/states/app.dart';
+import 'package:clipious/globals.dart';
+import 'package:clipious/home/models/db/home_layout.dart';
+import 'package:clipious/l10n/generated/app_localizations.dart';
+import 'package:clipious/music/models/music_track.dart';
+import 'package:clipious/music/services/music_catalog_service.dart';
+import 'package:clipious/music/services/music_recommendation_playability.dart';
+import 'package:clipious/music/views/components/music_genre_collection.dart';
+import 'package:clipious/network/http_request_cancellation.dart';
+import 'package:clipious/network/network_proxy.dart';
+import 'package:clipious/service.dart';
+import 'package:clipious/settings/models/db/server.dart';
+import 'package:clipious/settings/models/errors/invidious_service_error.dart';
+import 'package:clipious/utils/sembast_sqflite_database.dart';
+import 'package:clipious/videos/models/video.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+const _server = Server(url: 'https://music.example', inUse: true);
+const _song = MusicTrack(videoId: 'abcdefghijk', title: 'Song', isListed: true);
+
+class _App extends Cubit<AppState> implements AppCubit {
+  _App() : super(AppState(0, _server, HomeLayout(), profileId: db.profileId));
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => throw UnimplementedError();
+}
+
+class _Catalog extends MusicCatalogService {
+  final attempts = <MusicGenreContinuation?>[];
+  Object? failure;
+  bool probe = false;
+  int completed = 0;
+  Object? chartFailure;
+  int invalidations = 0;
+  List<MusicTrack> editorial = const [];
+  int playlistReads = 0;
+  int? counted;
+
+  @override
+  Future<List<MusicTrack>> getEditorialGenreSongs(String genre,
+      {required bool Function() isCurrent,
+      void Function(List<MusicTrack>)? onPartialResults}) async {
+    playlistReads++;
+    return editorial;
+  }
+
+  @override
+  Future<List<MusicTrack>> getChartSongs(String playlistId,
+      {bool Function()? isCurrent,
+      void Function(List<MusicTrack>)? onPartialResults}) async {
+    throw chartFailure!;
+  }
+
+  @override
+  Future<List<MusicTrack>> getGenreCollection(String genre,
+      {required bool Function() isCurrent,
+      MusicGenreContinuation? continuation,
+      Future<List<MusicTrack>> Function(List<MusicTrack>)? filterBatch,
+      int Function(Iterable<MusicTrack>)? countSlots,
+      void Function(List<MusicTrack>)? onPartialResults}) async {
+    attempts.add(continuation);
+    if (failure case final error?) throw error;
+    counted = countSlots?.call(const []);
+    if (probe) await filterBatch!([_song]);
+    completed++;
+    return const [];
+  }
+}
+
+class _UnavailableService extends Service {
+  int probes = 0;
+  int status = 503;
+
+  @override
+  Future<Video> getMusicRecommendationMetadata(String videoId,
+      {required Server serverOverride,
+      required bool Function() isCurrent}) async {
+    probes++;
+    throw InvidiousServiceError('Unavailable', statusCode: status);
+  }
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  late _Catalog catalog;
+  late _UnavailableService api;
+  late MusicCatalogService previousCatalog;
+  late Service previousService;
+  final retry = find.byKey(const ValueKey('music-genre-collection-retry'));
+
+  setUp(() async {
+    db = await SembastSqfDb.createInMemory();
+    await NetworkProxy.instance.initialize(saved: '{}', configureNative: false);
+    await db.upsertServer(_server);
+    previousCatalog = musicCatalogService;
+    previousService = service;
+    musicCatalogService = catalog = _Catalog();
+    service = api = _UnavailableService();
+  });
+
+  tearDown(() async {
+    musicCatalogService = previousCatalog;
+    service = previousService;
+    await db.close();
+  });
+
+  Future<void> show(WidgetTester tester,
+      {bool visible = true, List<MusicTrack> previews = const []}) async {
+    final policy = MusicRecommendationPlayability.forProfile(db, db.profileId);
+    await tester.pumpWidget(MaterialApp(
+      localizationsDelegates: AppLocalizations.localizationsDelegates,
+      supportedLocales: AppLocalizations.supportedLocales,
+      home: BlocProvider<AppCubit>(
+          create: (_) => _App(),
+          child: TickerMode(
+            enabled: visible,
+            child: MusicGenreCollection(
+              genre: 'jazz',
+              collectionId: 'explore:1',
+              title: 'Jazz',
+              chart: catalog.chartFailure == null
+                  ? null
+                  : (
+                      id: 'published',
+                      invalidate: () async {
+                        catalog.invalidations++;
+                      },
+                    ),
+              visiblePlaylistTracks: (songs) => songs.toList(),
+              tracks: previews,
+              playability: policy,
+              isCurrent: () => true,
+              eligible: (songs) => songs.toList(),
+              changes: policy.changes,
+              serverUrl: _server.url,
+            ),
+          )),
+    ));
+    await tester.pumpAndSettle();
+  }
+
+  testWidgets('a missing genre playlist still permits instance search',
+      (tester) async {
+    catalog.chartFailure = InvidiousServiceError('Missing', statusCode: 404);
+    await show(tester);
+    expect(catalog.completed, 1);
+    expect(catalog.invalidations, 0);
+  });
+
+  testWidgets('verified previews stay ahead of editorial spares',
+      (tester) async {
+    catalog.editorial = [
+      for (var i = 0; i < 55; i++)
+        MusicTrack(
+            videoId: 'fill${i.toString().padLeft(7, '0')}',
+            title: 'Spare $i',
+            isListed: true),
+    ];
+    await show(tester, previews: const [_song]);
+    expect(find.text('50 songs'), findsOneWidget);
+    expect(find.text(_song.title), findsOneWidget);
+    expect(catalog.attempts, isEmpty);
+  });
+
+  testWidgets('pagination counts the same previews and spares as the list',
+      (tester) async {
+    catalog.editorial = const [
+      _song,
+      MusicTrack(videoId: 'opqrstuvwxy', title: 'Extra', isListed: true),
+    ];
+    await show(tester, previews: const [_song]);
+    expect(find.text('2 songs'), findsOneWidget);
+    expect(catalog.counted, 2);
+  });
+
+  testWidgets('a filtered chart slot fills from the editorial playlist',
+      (tester) async {
+    final tracks = [
+      for (var i = 0; i < 55; i++)
+        MusicTrack(
+            videoId: 'fill${i.toString().padLeft(7, '0')}',
+            title: 'Song $i',
+            isListed: true),
+    ];
+    catalog.chartFailure = MusicChartIncomplete(tracks.take(49).toList());
+    catalog.editorial = tracks.skip(48).toList();
+    await show(tester);
+    expect(find.text('50 songs'), findsOneWidget);
+    expect(catalog.playlistReads, 1);
+    expect(catalog.attempts, isEmpty);
+  });
+
+  testWidgets('a revoked genre playlist clears its chart without searching',
+      (tester) async {
+    catalog.chartFailure = const MusicPlaylistAccessChanged();
+    await show(tester);
+    expect(catalog.attempts, isEmpty);
+    expect(catalog.invalidations, 1);
+    expect(catalog.playlistReads, 0);
+  });
+
+  testWidgets('a genre playlist cooldown cannot trigger the fallback search',
+      (tester) async {
+    catalog.chartFailure = InvidiousServiceError('Unavailable',
+        statusCode: 404, retryAfter: const Duration(seconds: 20));
+    await show(tester);
+    expect(catalog.attempts, isEmpty);
+    expect(tester.widget<TextButton>(retry).onPressed, isNull);
+    await tester.pump(const Duration(seconds: 21));
+    expect(catalog.attempts, isEmpty);
+    expect(catalog.playlistReads, 0);
+  });
+
+  testWidgets('a transient probe preserves its slot for exactly one retry',
+      (tester) async {
+    catalog.probe = true;
+    await show(tester);
+    expect(api.probes, 1);
+    expect(catalog.completed, 0);
+    await tester.pump(const Duration(seconds: 16));
+    await tester.pumpAndSettle();
+    expect(catalog.attempts, hasLength(2));
+    expect(catalog.attempts.last, same(catalog.attempts.first));
+    expect(api.probes, 2);
+    expect(catalog.completed, 0);
+    await tester.pump(const Duration(minutes: 1));
+    expect(catalog.attempts, hasLength(2));
+    expect(retry, findsOneWidget);
+  });
+
+  testWidgets('a valid instance cooldown resumes only after the stated delay',
+      (tester) async {
+    catalog.failure = InvidiousServiceError('Busy',
+        statusCode: 429, retryAfter: const Duration(seconds: 5));
+    await show(tester);
+    expect(tester.widget<TextButton>(retry).onPressed, isNull);
+    catalog.failure = null;
+    await tester.pump(const Duration(seconds: 4));
+    expect(catalog.attempts, hasLength(1));
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pumpAndSettle();
+    expect(catalog.completed, 1);
+    expect(retry, findsNothing);
+  });
+
+  testWidgets('a denied probe waits for Retry and rechecks the same song',
+      (tester) async {
+    api.status = 403;
+    catalog.probe = true;
+    await show(tester);
+    expect(api.probes, 1);
+    expect(catalog.completed, 0);
+    // Retry before the normal 15-second inconclusive evidence expiry.
+    await tester.tap(retry);
+    await tester.pumpAndSettle();
+    expect(api.probes, 2);
+    expect(catalog.completed, 0);
+    await tester.pump(const Duration(minutes: 1));
+    expect(catalog.attempts, hasLength(2));
+  });
+
+  testWidgets('a hidden genre does not retry a connection failure',
+      (tester) async {
+    catalog.failure = const MusicCatalogConnectionFailure('Offline');
+    await show(tester);
+    await show(tester, visible: false);
+    await tester.pump(const Duration(minutes: 1));
+    expect(catalog.attempts, hasLength(1));
+  });
+
+  for (final (name, error) in [
+    ('bare rate limit', InvidiousServiceError('Busy', statusCode: 429)),
+    (
+      'access denial',
+      InvidiousServiceError('Denied',
+          statusCode: 403, retryAfter: const Duration(seconds: 5))
+    ),
+    (
+      'invalid delay',
+      InvidiousServiceError('Invalid',
+          statusCode: 503, retryAfterIsInvalid: true)
+    ),
+    ('cancellation', const HttpRequestCancelled()),
+  ]) {
+    testWidgets('$name requires manual retry', (tester) async {
+      catalog.failure = error;
+      await show(tester);
+      await tester.pump(const Duration(minutes: 1));
+      expect(catalog.attempts, hasLength(1));
+      catalog.failure = null;
+      await tester.tap(retry);
+      await tester.pumpAndSettle();
+      expect(catalog.completed, 1);
+    });
+  }
+}

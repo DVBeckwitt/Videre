@@ -14,6 +14,7 @@ import 'package:clipious/music/models/music_charts.dart';
 import 'package:clipious/music/models/music_collection.dart';
 import 'package:clipious/music/models/music_library_entry.dart';
 import 'package:clipious/music/models/music_playlist.dart';
+import 'package:clipious/music/models/music_search_text.dart';
 import 'package:clipious/music/models/music_track.dart';
 import 'package:clipious/music/models/music_similar_radio_preferences.dart';
 import 'package:clipious/music/services/music_similarity_provider.dart';
@@ -1210,6 +1211,128 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
   }
 
   @override
+  Future<List<MusicTrack>> getEditorialGenreSongs(String genre,
+      {required bool Function() isCurrent,
+      void Function(List<MusicTrack>)? onPartialResults}) async {
+    if (!musicExploreGenres.contains(genre)) return const [];
+    _requireCurrentDiscovery(isCurrent);
+    const publisher = 'UC-9-kyTW8ZkZNDHQJ6FgpwQ';
+    final editorial = RegExp(r'^RDCLAK5uy_[a-zA-Z0-9_-]{33}$');
+    final style = switch (genre) {
+      'hip-hop/rap' => 'hip hop',
+      'r&b/soul' => 'r&b',
+      _ => genre,
+    };
+    String normalized(String value) =>
+        normalizeMusicSearchText(value).replaceAll('’', "'");
+    final label = RegExp(
+        r'(?:^|[^\p{L}\p{N}-])' +
+            RegExp.escape(normalized(style)).replaceAll(' ', r'[ -]+') +
+            r'(?:$|[^\p{L}\p{N}-])',
+        unicode: true);
+    return _inSession((api, server, checkSession) async {
+      String country() => db.getSettings(browsingCountry)?.value ?? 'US';
+      final region = country();
+      Future<void> check() async {
+        await _checkDiscovery(checkSession, isCurrent);
+        if (country() != region) throw const HttpRequestCancelled();
+      }
+
+      final pinned = region == 'US' ? usMusicGenrePlaylists[genre] : null;
+      Future<String?> findPlaylist() async {
+        // Only a known ID or an exact publisher match in this instance's
+        // search results can establish the playlist's origin.
+        if (pinned != null) return pinned.id;
+        // The first page can consist entirely of user playlists. Try
+        // the next page if full, then one more specific query.
+        var fullPage = false;
+        for (final (query, number) in [
+          (style, 1),
+          (style, 2),
+          ('$style essentials', 1),
+        ]) {
+          if (number > 1 && !fullPage) continue;
+          await check();
+          final rows = await api.searchMusicPage(
+              query, SearchType.playlist, number,
+              server: server, beforeRequest: check);
+          await check();
+          fullPage = rows.length >= 20;
+          final matches = <String, int>{};
+          for (final row in rows.whereType<Map<String, Object?>>()) {
+            final id = row['playlistId'];
+            final title = row['title'];
+            final size = row['videoCount'];
+            if (row['type'] == 'playlist' &&
+                row['authorId'] == publisher &&
+                row['isListed'] != false &&
+                id is String &&
+                editorial.hasMatch(id) &&
+                title is String &&
+                label.hasMatch(normalized(title)) &&
+                size is int &&
+                size > 0) {
+              matches[id] = size;
+            }
+          }
+          if (matches.isEmpty) continue;
+          return matches.keys.firstWhere(
+              (id) => matches[id]! >= musicGenreCollectionLimit,
+              orElse: () => matches.keys.first);
+        }
+        return null;
+      }
+
+      return MusicStartupPriority.runBackground(
+          checkCurrent: check,
+          read: () async {
+            final id = await findPlaylist();
+            if (id == null) return const <MusicTrack>[];
+            final covers = _savedCovers(server);
+            final seen = <String>{};
+            final songs = <MusicTrack>[];
+            String? continuation;
+            // A native mix often returns eleven rows including the prior
+            // tail. Bound requests and stop if the server repeats a window.
+            for (var batch = 0; batch < 7; batch++) {
+              await check();
+              final (:page, :mix) = await api.getMusicEditorialPage(
+                  id, server, region, check,
+                  continuation: continuation);
+              await check();
+              final author = _nonBlank(page.authordId);
+              if (page.playlistId != id ||
+                  page.isListed == false ||
+                  !mix && page.isListed != true ||
+                  page.type == invidiousPlaylist ||
+                  (author != null || !editorial.hasMatch(id)) &&
+                      author != (pinned?.publisher ?? publisher) ||
+                  !label.hasMatch(normalized(page.title))) {
+                throw const MusicPlaylistAccessChanged();
+              }
+              final before = songs.length;
+              for (final video in page.videos.take(_maximumChartTracks)) {
+                if (_videoId.hasMatch(video.videoId) &&
+                    video.title?.trim().isNotEmpty == true &&
+                    (video.lengthSeconds ?? 0) > 0 &&
+                    automaticMusicCandidate(video) &&
+                    musicVideoAllowed(video) &&
+                    seen.add(video.videoId)) {
+                  songs.add(_track(video, covers, server,
+                      playlistEntry: true, provisionalPlaylistOrigin: true));
+                }
+              }
+              if (!mix || songs.length == before) break;
+              onPartialResults?.call(List.unmodifiable(songs));
+              if (songs.length >= musicGenreCollectionLimit) break;
+              continuation = songs.last.videoId;
+            }
+            return songs;
+          });
+    }, speculative: true, speculationCurrent: isCurrent);
+  }
+
+  @override
   Future<List<MusicTrack>> getGenreCollection(String genre,
       {required bool Function() isCurrent,
       MusicGenreContinuation? continuation,
@@ -1251,6 +1374,10 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
       }
       final songs = progress.songs;
       final query = musicExploreGenreQuery(genre);
+      final style = query.replaceFirst(RegExp(r' music$'), '');
+      // Some instances return only a short shelf of mixes for "<style> music".
+      // Keep alternatives specific to the selected genre and instance.
+      final queries = [query, '$style songs', '$style official music video'];
       final isAdmissionCurrent = key.isAdmissionCurrent;
       if (isAdmissionCurrent != null && filterBatch != null) {
         // Resume from the same metadata even after playback proof expires.
@@ -1271,31 +1398,29 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
       }
       final retained = progress.retained;
       var accepted = countSlots?.call(retained) ?? retained.length;
-      // Bound the work if a backend keeps returning unrelated pages for a genre.
-      const maximumPages = 20;
-      while (progress.nextPage <= maximumPages &&
+      // One useful song per page should still fill the collection. Leave room
+      // for overlaps, while bounding work even if playable slots keep expiring.
+      const maximumPages = musicGenreCollectionLimit + 10;
+      while (progress.queryIndex < queries.length &&
           accepted < musicGenreCollectionLimit) {
         await check();
         if (progress.page == null) {
+          if (progress.pagesRead >= maximumPages) break;
           final rows = await api.searchMusicPage(
-              query, SearchType.video, progress.nextPage,
+              queries[progress.queryIndex], SearchType.video, progress.nextPage,
               server: server, beforeRequest: check);
           await check();
-          if (rows.isEmpty) break;
-          final signature = rows
-              .whereType<Map<String, Object?>>()
-              .map(_searchIdentity)
-              .nonNulls
-              .map((item) => item.$2)
-              .join(',');
-          if (signature.isNotEmpty && !progress.signatures.add(signature)) {
-            break;
+          progress.pagesRead++;
+          if (rows.isEmpty) {
+            progress.nextQuery();
+            continue;
           }
           final candidates = _discoveryCandidates(rows, server,
               maximumCandidates: rows.length,
               seen: progress.seen,
               genre: genre);
-          progress.page = _GenrePage(candidates.ids, candidates.musicEvidence);
+          progress.page =
+              _GenrePage(candidates.ids, candidates.musicEvidence, accepted);
         }
         final page = progress.page!;
         final ready = page.ready;
@@ -1372,6 +1497,11 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
         songs.addAll(ready.nonNulls);
         progress.page = null;
         progress.nextPage++;
+        // One repeated or fully filtered page can precede fresh recordings.
+        // Judge progress by admitted slots, not raw video IDs or alternate copies.
+        progress.stalledPages =
+            accepted > page.startSlots ? 0 : progress.stalledPages + 1;
+        if (progress.stalledPages >= 2) progress.nextQuery();
       }
       await check();
       return progress.retained;
@@ -3143,10 +3273,15 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
   }
 
   @override
+  Map<String, String> genreChartsForMarket(String market) =>
+      market.toUpperCase() == 'US' ? usMusicGenreCharts : const {};
+
+  @override
   Future<List<MusicTrack>> getChartSongs(String playlistId,
       {bool Function()? isCurrent,
       void Function(List<MusicTrack>)? onPartialResults}) {
-    if (!musicCharts.any((chart) => chart.playlistId == playlistId)) {
+    if (!musicCharts.any((chart) => chart.playlistId == playlistId) &&
+        !usMusicGenreCharts.containsValue(playlistId)) {
       throw const MusicCatalogException('Invalid music chart.');
     }
     _requireCurrentDiscovery(isCurrent);
@@ -3169,6 +3304,7 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
       {void Function(MusicCollection)? onProgress}) async {
     String currentRegion() => db.getSettings(browsingCountry)?.value ?? 'US';
     final region = currentRegion();
+    final genreChart = usMusicGenreCharts.containsValue(playlistId);
     Future<void> check() async {
       await checkSession();
       if (currentRegion() != region) {
@@ -3192,7 +3328,8 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
           return order != 0 ? order : a.$1.compareTo(b.$1);
         });
       }
-      final top = ranked.take(_maximumChartTracks);
+      final top = ranked
+          .take(genreChart ? musicGenreCollectionLimit : _maximumChartTracks);
       final ready = [
         for (final (_, video) in top)
           if ((video.lengthSeconds ?? 0) > 0) video,
@@ -3233,7 +3370,11 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
       if (page.playlistId != playlistId) {
         throw const MusicCatalogException('The server returned another chart.');
       }
-      if (page.isListed == false || page.type == invidiousPlaylist) {
+      if (page.isListed == false ||
+          page.type == invidiousPlaylist ||
+          genreChart &&
+              (page.authordId != musicChartPublisher ||
+                  page.isListed != true)) {
         throw const MusicPlaylistAccessChanged();
       }
       final sourceCount = page.videos.length + page.removedByFilter;
@@ -3329,7 +3470,8 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
       throw const MusicCatalogException('Invalid music playlist.');
     }
     if (knownPublic &&
-        musicCharts.any((chart) => chart.playlistId == playlistId)) {
+        (musicCharts.any((chart) => chart.playlistId == playlistId) ||
+            usMusicGenreCharts.containsValue(playlistId))) {
       _requireCurrentDiscovery(isCurrent);
       return _inSession((api, server, checkSession) async {
         Future<void> check() => _checkDiscovery(checkSession, isCurrent);
@@ -3845,10 +3987,18 @@ class _GenreProgress {
   final Object scope;
   final songs = <MusicTrack>[];
   final seen = <String>{};
-  final signatures = <String>{};
   int attempt = 0;
+  int queryIndex = 0;
+  int pagesRead = 0;
+  int stalledPages = 0;
   int nextPage = 1;
   _GenrePage? page;
+
+  void nextQuery() {
+    queryIndex++;
+    nextPage = 1;
+    stalledPages = 0;
+  }
 
   List<MusicTrack> get retained => [...songs, ...?page?.ready.nonNulls];
 
@@ -3860,7 +4010,7 @@ class _GenreProgress {
 }
 
 class _GenrePage {
-  _GenrePage(List<String> ids, this.musicEvidence)
+  _GenrePage(List<String> ids, this.musicEvidence, this.startSlots)
       : pending = List<String?>.of(ids),
         ready = List<MusicTrack?>.filled(ids.length, null);
 
@@ -3868,6 +4018,7 @@ class _GenrePage {
   // admission, so suspended and failed requests leave their IDs for retry.
   final List<String?> pending;
   final List<MusicTrack?> ready;
+  final int startSlots;
   final awaitingAdmission = <int, List<MusicTrack>>{};
   final bool Function(Video, bool)? musicEvidence;
 }

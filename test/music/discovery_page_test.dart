@@ -151,6 +151,7 @@ class _PublishedAppleChart extends _RankedChartFixture
             held: held);
 
   final genres = <String>[];
+  bool matchAdditional = false;
 
   @override
   Set<String> genresForMarket(String countryCode) =>
@@ -165,12 +166,15 @@ class _PublishedAppleChart extends _RankedChartFixture
       {int limit = musicChartDefaultLimit,
       required bool Function() isCurrent}) async {
     genres.add('$countryCode/$genre');
-    return const [
-      MusicChartEntry(
+    return [
+      const MusicChartEntry(
           title: 'Published Pop row',
           artist: 'Artist',
           rank: 1,
           genres: {'pop'}),
+      if (matchAdditional)
+        const MusicChartEntry(
+            title: 'Matched', artist: 'Artist', rank: 2, genres: {'pop'}),
     ];
   }
 }
@@ -228,6 +232,11 @@ class _FollowedMusic extends Service {
 }
 
 class _Catalog extends MusicCatalogService {
+  bool publishedGenres = false;
+  @override
+  Map<String, String> genreChartsForMarket(String market) =>
+      publishedGenres && market == 'US' ? usMusicGenreCharts : const {};
+
   @override
   Future<List<MusicTrack>> getSubscriptionSongs(Iterable<Video> uploads,
           {required Server expectedServer, bool Function()? isCurrent}) async =>
@@ -878,7 +887,9 @@ void main() {
     await tester.tap(filter);
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 250));
-    await tester.tap(find.byKey(ValueKey('music-chart-genre-$genre')));
+    final choice = find.byKey(ValueKey('music-chart-genre-$genre'));
+    await tester.ensureVisible(choice);
+    await tester.tap(choice);
     if (settle) {
       await tester.pumpAndSettle();
     } else {
@@ -1895,6 +1906,200 @@ void main() {
     expectSongQueue(['chartmusic1'], 0);
     expect(catalog.chartRecordingQueries, isEmpty);
   });
+
+  for (final provider in MusicChartProvider.values) {
+    testWidgets(
+        'Chart genre exploration opens 50 instance songs from ${provider.name}',
+        (tester) async {
+      await tester.runAsync(() =>
+          MusicChartPreferences(provider: provider, genres: {provider: 'pop'})
+              .save(db));
+      final apple = _PublishedAppleChart();
+      final charts = MusicChartProviders(providers: [
+        apple,
+        for (final source in [
+          MusicChartProvider.spotify,
+          MusicChartProvider.amazonMusic
+        ])
+          _RankedChartFixture(source, {
+            'GLOBAL'
+          }, const [
+            MusicChartEntry(title: 'Other genre', artist: 'Artist', rank: 17),
+          ]),
+      ]);
+      catalog.chartTracks = const [
+        MusicTrack(
+            videoId: 'charttrack1',
+            title: 'Other genre',
+            artists: ['Artist'],
+            isListed: true),
+      ];
+      catalog.genreCollection = [
+        for (var i = 0; i < 50; i++)
+          MusicTrack(
+              videoId: 'popsong${i.toString().padLeft(4, '0')}',
+              title: 'Instance song $i',
+              artists: ['Artist $i'],
+              isListed: true),
+      ];
+      await show(tester, chartProviders: charts);
+      await selectFilter(tester, 'charts');
+      expect(catalog.openedGenres, isEmpty);
+      expect(find.text('Open chart'), findsOneWidget);
+      final action =
+          find.text('Explore up to 50 Pop songs on your Music instance');
+      await tester.ensureVisible(action);
+      Focus.of(tester.element(action)).requestFocus();
+      await tester.pump();
+      await tester.sendKeyEvent(LogicalKeyboardKey.select);
+      await waitForMusicState(
+          tester, () => find.text('50 songs').evaluate().isNotEmpty);
+      expect(catalog.openedGenres, ['pop']);
+      expect(find.text('Instance song 0'), findsOneWidget);
+      expect(find.text('Published Pop row'), findsNothing);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(catalog.collectionGuards.single(), isFalse);
+      expect(action, findsOneWidget);
+      expect(MusicChartPreferences.read(db).provider, provider);
+      expect(MusicChartPreferences.read(db).genres[provider], 'pop');
+    });
+  }
+
+  testWidgets(
+      'Chart genre exploration works during loading and retires with the session',
+      (tester) async {
+    tester.view.physicalSize = const Size(320, 580);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await tester.runAsync(() => const MusicChartPreferences(
+        provider: MusicChartProvider.spotify,
+        genres: {MusicChartProvider.spotify: 'pop'}).save(db));
+    final spotify =
+        _RankedChartFixture(MusicChartProvider.spotify, {'US'}, [], held: true);
+    catalog.genreCollection = _genreTracks('pop');
+    await show(tester,
+        textScale: 1.7,
+        chartProviders:
+            MusicChartProviders(providers: [spotify, _PublishedAppleChart()]));
+    await selectFilter(tester, 'charts');
+    expect(spotify.replies.single.isCompleted, isFalse);
+    final action = find.byKey(const ValueKey('music-chart-explore-genre'));
+    await tester.ensureVisible(action);
+    expect(tester.takeException(), isNull);
+    await tester.tap(action);
+    await waitForMusicState(
+        tester, () => find.text('2 songs').evaluate().isNotEmpty);
+    expect(catalog.collectionGuards.single(), isTrue);
+    await app.change(tester, app.state.copyWith(sessionRevision: 1));
+    await tester.pumpAndSettle();
+    expect(catalog.collectionGuards.single(), isFalse);
+    expect(find.text('pop recording 1'), findsNothing);
+    spotify.replies.first.complete(const []);
+  });
+
+  testWidgets('YouTube Jazz opens the published 50 without an Apple lookup',
+      (tester) async {
+    catalog.publishedGenres = true;
+    catalog.chartTracks = [
+      for (var i = 0; i < 50; i++)
+        MusicTrack(
+            videoId: 'jazzrow${i.toString().padLeft(4, '0')}',
+            title: 'Jazz song $i',
+            artists: ['Artist $i'],
+            durationSeconds: 215,
+            playlistIndex: i,
+            isListed: true),
+    ];
+    final apple = _PublishedAppleChart();
+    await show(tester, chartProviders: MusicChartProviders(providers: [apple]));
+    await selectFilter(tester, 'charts');
+    await chooseChartGenre(tester, 'jazz');
+    expect(catalog.chartRequests.last, usMusicGenreCharts['jazz']);
+    expect(apple.requests, isEmpty);
+    expect(find.text('Top 50 music videos'), findsOneWidget);
+    final open = find.byKey(const ValueKey('music-home-open-chart'));
+    await tester.ensureVisible(open);
+    await tester.tap(open);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('50 songs'), findsOneWidget);
+    expect(find.text('Jazz song 0'), findsOneWidget);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    await chooseChartGenre(tester, 'all');
+    expect(catalog.chartRequests.last,
+        musicCharts.firstWhere((row) => row.countryCode == 'US').playlistId);
+  });
+
+  for (final count in [48, 50]) {
+    testWidgets(
+        'selected Jazz fills 50 from $count published songs and verified additions',
+        (tester) async {
+      catalog.publishedGenres = true;
+      catalog.chartTracks = [
+        for (var i = 0; i < count; i++)
+          MusicTrack(
+              videoId: 'jazzrow${i.toString().padLeft(4, '0')}',
+              title: 'Jazz song $i',
+              artists: ['Artist $i'],
+              durationSeconds: 215,
+              playlistIndex: i,
+              isListed: true),
+      ];
+      catalog.genreCollection = [
+        catalog.chartTracks!.first,
+        ..._genreTracks('jazz')
+      ];
+      await show(tester);
+      await selectFilter(tester, 'genres');
+      expect(catalog.genres, isNot(contains('jazz')));
+      final jazz = find.byKey(const ValueKey('music-explore-1'));
+      await tester.ensureVisible(jazz);
+      await tester.tap(jazz);
+      await waitForMusicState(
+          tester, () => find.text('50 songs').evaluate().isNotEmpty);
+      expect(catalog.chartRequests.last, usMusicGenreCharts['jazz']);
+      expect(catalog.openedGenres, count == 50 ? isEmpty : ['jazz']);
+      expect(find.text('Jazz song 0'), findsOneWidget);
+      expect(find.byKey(const ValueKey('music-genre-collection-loading')),
+          findsNothing);
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+    });
+  }
+
+  for (final match in [false, true]) {
+    testWidgets('Sparse chart opens a separate Apple section (match: $match)',
+        (tester) async {
+      final spotify = _RankedChartFixture(MusicChartProvider.spotify, {
+        'US'
+      }, [
+        MusicChartEntry(
+            title: match ? 'Matched' : 'Unrelated', artist: 'Artist', rank: 17),
+      ]);
+      final apple = _PublishedAppleChart();
+      apple.matchAdditional = match;
+      await show(tester,
+          chartProviders: MusicChartProviders(providers: [apple, spotify]));
+      await selectFilter(tester, 'charts');
+      await chooseChartSource(tester, MusicChartProvider.spotify);
+      await chooseChartGenre(tester, 'pop');
+      final open = find.byKey(const ValueKey('music-home-open-chart'));
+      await tester.ensureVisible(open);
+      await tester.tap(open);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('music-chart-apple-section')),
+          findsOneWidget);
+      expect(find.text('Published Pop row'), findsOneWidget);
+      expect(find.text('Unrelated'), findsNothing);
+      expect(find.byKey(const ValueKey('music-ranked-chart-17')),
+          match ? findsOneWidget : findsNothing);
+      expect(apple.genres, ['US/pop']);
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+    });
+  }
 
   testWidgets('Apple Pop displays its published genre list and ranks',
       (tester) async {

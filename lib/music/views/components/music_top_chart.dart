@@ -3,6 +3,8 @@ import 'package:clipious/music/models/music_card_origin.dart';
 import 'package:clipious/music/models/music_chart_preferences.dart';
 import 'package:clipious/music/models/music_charts.dart';
 import 'package:clipious/music/models/music_track.dart';
+import 'package:clipious/music/services/music_catalog_service.dart'
+    show musicGenreCollectionLimit;
 import 'package:clipious/music/services/music_chart_providers.dart';
 import 'package:clipious/utils.dart';
 import 'package:clipious/utils/views/components/thumbnail.dart';
@@ -23,9 +25,11 @@ String musicChartCountryLabel(AppLocalizations locals, String? countryCode) =>
         : getCountryFromCode(countryCode).name;
 
 String musicChartTypeLabel(AppLocalizations locals, MusicChart chart) =>
-    chart.type == MusicChartType.songs
-        ? locals.musicChartTopSongs
-        : locals.musicChartTopVideos;
+    usMusicGenreCharts.containsValue(chart.playlistId)
+        ? locals.musicChartGenreVideos
+        : chart.type == MusicChartType.songs
+            ? locals.musicChartTopSongs
+            : locals.musicChartTopVideos;
 
 class MusicTopChartHeader extends StatelessWidget {
   final MusicChart? chart;
@@ -39,6 +43,7 @@ class MusicTopChartHeader extends StatelessWidget {
   final String? appleGenreMarket;
   final ValueChanged<MusicChartProvider> onChooseProvider;
   final ValueChanged<String?> onChooseGenre;
+  final VoidCallback? onExploreGenre;
   final VoidCallback onChooseChart;
   final VoidCallback? onOpenChart;
   final VoidCallback? onRefresh;
@@ -56,6 +61,7 @@ class MusicTopChartHeader extends StatelessWidget {
     this.appleGenreMarket,
     required this.onChooseProvider,
     required this.onChooseGenre,
+    this.onExploreGenre,
     required this.onChooseChart,
     required this.onOpenChart,
     this.onRefresh,
@@ -159,7 +165,7 @@ class MusicTopChartHeader extends StatelessWidget {
                     key: const ValueKey('music-home-open-chart'),
                     onPressed: onOpenChart,
                     icon: const Icon(Icons.list_rounded, size: 18),
-                    label: Text(chart == null
+                    label: Text(chart == null || genre != null
                         ? locals.musicOpenChart
                         : locals.musicOpenPlaylist),
                   ),
@@ -202,6 +208,15 @@ class MusicTopChartHeader extends StatelessWidget {
                   Text(locals.musicChartAppleGenres(storefront),
                       style: theme.textTheme.bodySmall),
                 if (genreLoading) const LinearProgressIndicator(),
+                if (onExploreGenre != null)
+                  TextButton.icon(
+                    key: const ValueKey('music-chart-explore-genre'),
+                    onPressed: onExploreGenre,
+                    icon: const Icon(Icons.explore_outlined, size: 18),
+                    label: Text(locals.musicChartExploreGenre(
+                        musicGenreCollectionLimit,
+                        musicChartGenreLabel(genre!))),
+                  ),
               ],
             ],
           ),

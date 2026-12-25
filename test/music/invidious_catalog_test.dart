@@ -269,6 +269,298 @@ void main() {
             filters: MusicDiscoverCache.filterFingerprint(db),
             proxy: NetworkProxy.instance.config);
 
+    group('editorial genre playlists', () {
+      const id = 'RDCLAK5uy_mv1P2oVguxLCIDXavV-jcDG1lQyukfSpo';
+      const publisher = 'UC-9-kyTW8ZkZNDHQJ6FgpwQ';
+      const row = {
+        'type': 'playlist',
+        'playlistId': id,
+        'author': 'YouTube Music',
+        'authorId': publisher,
+        'title': 'Classical Essentials',
+        'videoCount': 58,
+      };
+      final lookalikes = [
+        {...row, 'type': 'video'},
+        {...row, 'playlistId': 'PL$id'},
+        {...row, 'playlistId': '${id}x'},
+        {...row, 'authorId': _channelId},
+        {...row, 'authorId': ''},
+        {...row, 'title': 'Neoclassical Essentials'},
+        {...row, 'videoCount': 0},
+      ];
+      Map<String, Object?> page({String author = ''}) => {
+            ...row,
+            'authorId': author,
+            'isListed': true,
+            'videos': [
+              {
+                ...rankedSong(0, id: _discoveryId(100)),
+                'title': '[Private video]'
+              },
+              {
+                ...rankedSong(1, id: _discoveryId(101)),
+                'title': '[Deleted video]'
+              },
+              {...rankedSong(2, id: _discoveryId(0)), 'isListed': true},
+              for (var i = 0; i < 55; i++)
+                {...rankedSong(i + 3, id: _discoveryId(i)), 'isListed': true},
+            ],
+          };
+
+      Future<List<MusicTrack>> load() =>
+          catalog.getEditorialGenreSongs('classical', isCurrent: () => true);
+
+      String? query(http.Request request) {
+        expect(request.url.origin, musicPrimary.url);
+        expect(request.headers['x-activity-account'], 'music');
+        expect(request.url.queryParameters['region'], 'JP');
+        expect(request.url.queryParameters['page'], '1');
+        if (request.url.path == '/api/v1/search') {
+          expect(request.url.queryParameters['type'], 'playlist');
+          return request.url.queryParameters['q'];
+        }
+        expect(request.url.path, '/api/v1/playlists/$id');
+        return null;
+      }
+
+      for (final fallback in [false, true]) {
+        test(
+            'admits 50 distinct public recordings in order (fallback=$fallback)',
+            () async {
+          final calls = <String?>[];
+          respond = (request) async {
+            final search = query(request);
+            calls.add(search);
+            if (search == null) {
+              return _json(page(author: fallback ? publisher : ''), request);
+            }
+            return _json([
+              ...lookalikes,
+              if (!fallback || search == 'classical essentials') row,
+            ], request);
+          };
+          final tracks = await load();
+          expect(tracks.length, greaterThanOrEqualTo(50));
+          expect(tracks.map((track) => track.videoId),
+              List.generate(tracks.length, _discoveryId));
+          expect(
+              calls, ['classical', if (fallback) 'classical essentials', null]);
+        });
+      }
+
+      group('editorial mix continuation', () {
+        final snapshots = <List<MusicTrack>>[];
+        final tails = <String>[];
+        Map<String, Object?> mix(int start) => {
+              'mixId': id,
+              'title': 'Essential Classical',
+              'videos': [
+                for (var i = start; i <= start + 10; i++) rankedSong(i)
+              ],
+            };
+
+        Future<List<MusicTrack>> loadMix(
+            Map<String, Object?> Function(int) next) {
+          snapshots.clear();
+          tails.clear();
+          respond = (request) async {
+            expect(request.method, 'GET');
+            if (!request.url.path.startsWith('/api/v1/mixes/')) {
+              return query(request) == null
+                  ? _json(mix(0), request)
+                  : _json([row], request);
+            }
+            expect(request.url.origin, musicPrimary.url);
+            expect(request.headers['x-activity-account'], 'music');
+            expect(request.url.path, '/api/v1/mixes/$id');
+            expect(request.url.queryParameters['region'], 'JP');
+            tails.add(request.url.queryParameters['continuation']!);
+            return _json(next(tails.length * 10), request);
+          };
+          return catalog.getEditorialGenreSongs('classical',
+              isCurrent: () => true, onPartialResults: snapshots.add);
+        }
+
+        test('five overlapping batches reach 50 ordered songs', () async {
+          final tracks = await loadMix(mix);
+          expect(tracks.length, inInclusiveRange(50, 51));
+          expect(tracks.map((song) => song.videoId),
+              List.generate(tracks.length, _discoveryId));
+          expect(tails, [
+            for (final i in [10, 20, 30, 40]) _discoveryId(i)
+          ]);
+          expect(requests, hasLength(6));
+          expect(snapshots.map((songs) => songs.length),
+              [11, 21, 31, 41, tracks.length]);
+          for (final songs in snapshots) {
+            expect(songs.map((song) => song.videoId),
+                List.generate(songs.length, _discoveryId));
+          }
+        });
+
+        test('a duplicate tail ends the mix without reloading the same page',
+            () async {
+          final tracks = await loadMix((_) => mix(0));
+          expect(tracks.map((song) => song.videoId),
+              List.generate(11, _discoveryId));
+          expect(tails, [_discoveryId(10)]);
+          expect(requests, hasLength(3));
+        });
+
+        for (final (field, value) in <(String, Object)>[
+          ('mixId', 'RDCLAK5uy_mv1P2oVguxLCIDXavV-jcDG1lQyukfSpa'),
+          ('isListed', false),
+        ]) {
+          test('a changed $field on a later batch blocks publication',
+              () async {
+            await expectLater(
+                loadMix(
+                    (start) => {...mix(start), if (start == 20) field: value}),
+                throwsA(isA<MusicPlaylistAccessChanged>()));
+            expect(tails, [_discoveryId(10), _discoveryId(20)]);
+            expect(snapshots.map((songs) => songs.length), [11, 21]);
+            expect(requests, hasLength(4));
+          });
+        }
+      });
+
+      test('never opens a playlist from a lookalike search row', () async {
+        respond = (request) async => _json(lookalikes, request);
+        expect(await load(), isEmpty);
+        expect(requests.map(query), ['classical', 'classical essentials']);
+      });
+
+      test('US Blues can fill 50 without relying on search order', () async {
+        await db.saveSetting(SettingsValue(browsingCountry, 'US'));
+        final blues = usMusicGenrePlaylists['blues']!;
+        respond = (request) async {
+          expect(request.url.path, '/api/v1/playlists/${blues.id}');
+          expect(request.url.queryParameters['region'], 'US');
+          expect(request.url.origin, musicPrimary.url);
+          return _json({
+            ...page(author: blues.publisher),
+            'playlistId': blues.id,
+            'title': 'Blues Music Playlist'
+          }, request);
+        };
+        final songs = await catalog.getEditorialGenreSongs('blues',
+            isCurrent: () => true);
+        expect(songs.length, greaterThanOrEqualTo(50));
+        expect(requests, hasLength(1));
+      });
+
+      test('a public curated playlist must still have its original publisher',
+          () async {
+        await db.saveSetting(SettingsValue(browsingCountry, 'US'));
+        respond = (request) async => _json(
+            {...page(), 'playlistId': usMusicGenrePlaylists['classical']!.id},
+            request);
+        await expectLater(load(), throwsA(isA<MusicPlaylistAccessChanged>()));
+        expect(requests, hasLength(1));
+      });
+
+      test('a full page of user playlists can precede an editorial result',
+          () async {
+        respond = (request) async {
+          if (request.url.queryParameters['page'] == '2') {
+            expect(request.url.queryParameters['q'], 'classical');
+            return _json([row], request);
+          }
+          return query(request) == null
+              ? _json(page(), request)
+              : _json(List.filled(20, lookalikes.first), request);
+        };
+        expect((await load()).length, greaterThanOrEqualTo(50));
+        expect(requests, hasLength(3));
+      });
+
+      for (final (genre, label) in [
+        ('forró', 'Forró Essentials'),
+        ('children’s music', "Children's Music")
+      ]) {
+        test('recognizes a localized $genre title', () async {
+          respond = (request) async => query(request) == null
+              ? _json({...page(), 'title': label}, request)
+              : _json([
+                  {...row, 'title': label}
+                ], request);
+          final songs = await catalog.getEditorialGenreSongs(genre,
+              isCurrent: () => true);
+          expect(songs.length, greaterThanOrEqualTo(50));
+          expect(requests, hasLength(2));
+        });
+      }
+
+      for (final (field, value) in <(String, Object?)>[
+        ('isListed', false),
+        ('isListed', null),
+        ('playlistId', 'RDCLAK5uy_mv1P2oVguxLCIDXavV-jcDG1lQyukfSpa'),
+        ('authorId', _channelId),
+        ('title', 'Neoclassical Essentials'),
+      ]) {
+        test('rejects changed page metadata ($field = $value)', () async {
+          respond = (request) async => query(request) == null
+              ? _json({...page(), field: value}, request)
+              : _json([row], request);
+          await expectLater(load(), throwsA(isA<MusicPlaylistAccessChanged>()));
+          expect(requests, hasLength(2));
+        });
+      }
+
+      for (final onSearch in [false, true]) {
+        test('stops on a cooldown (search=$onSearch)', () async {
+          respond = (request) async {
+            if (query(request) != null && !onSearch) {
+              return _json([row], request);
+            }
+            return http.Response('Busy', 429,
+                request: request, headers: {'retry-after': '60'});
+          };
+          await expectLater(
+              load(),
+              throwsA(isA<InvidiousServiceError>()
+                  .having((e) => e.statusCode, 'status', 429)
+                  .having((e) => e.retryAfter, 'delay',
+                      const Duration(seconds: 60))));
+          expect(requests, hasLength(onSearch ? 1 : 2));
+        });
+      }
+    });
+
+    test('published genre chart reads 50 public songs in one request',
+        () async {
+      expect(catalog.genreChartsForMarket('JP'), isEmpty);
+      final id = catalog.genreChartsForMarket('US')['jazz']!;
+      await db.saveSetting(SettingsValue(browsingCountry, 'US'));
+      respond = (request) async {
+        expect(request.url.origin, musicPrimary.url);
+        expect(request.url.path, '/api/v1/playlists/$id');
+        expect(request.url.queryParameters['region'], 'US');
+        return _json({
+          ...chart(List.generate(50, (i) => rankedSong(i)), count: 50, id: id),
+          'authorId': musicChartPublisher,
+        }, request);
+      };
+      final songs = await catalog.getChartSongs(id);
+      expect(songs.map((s) => s.videoId), List.generate(50, _discoveryId));
+      expect(requests, hasLength(1));
+    });
+
+    for (final invalid in ['owner', 'private', 'unknown']) {
+      test('published genre chart rejects $invalid visibility or owner',
+          () async {
+        final id = catalog.genreChartsForMarket('US')['jazz']!;
+        respond = (request) async => _json({
+              ...chart([rankedSong(0)], count: 1, id: id),
+              'authorId': invalid == 'owner' ? 'other' : musicChartPublisher,
+              'isListed': invalid == 'unknown' ? null : invalid == 'owner',
+            }, request);
+        await expectLater(catalog.getChartSongs(id),
+            throwsA(isA<MusicPlaylistAccessChanged>()));
+      });
+    }
+
     for (final openFullChart in [false, true]) {
       final entry = openFullChart ? 'Full chart' : 'Chart preview';
 
@@ -4528,7 +4820,7 @@ void main() {
       final tracks = await load();
       expect(
           tracks.map((song) => song.videoId), List.generate(4, _discoveryId));
-      expect(pages, [1, 2, 3, 4]);
+      expect(pages, [1, 2, 3, 4, 1, 2, 1, 2]);
       expect(admissions, unorderedEquals([0, 1, 1, 2, 3]));
       for (final index in [0, 1, 2, 3]) {
         expect(
@@ -4598,8 +4890,8 @@ void main() {
       expect(tracks.single.videoId, _discoveryId(0));
       expect(playable(tracks.single), isTrue);
       expect(probes, [...ids, ...ids]);
-      expect(pages, [1, 2, suspended ? 3 : 2]);
-      expect(requests, hasLength(3 + ids.length));
+      expect(pages, [1, 2, suspended ? 3 : 2, 1, 2, 1, 2]);
+      expect(requests, hasLength(7 + ids.length));
     });
   }
 
@@ -4673,6 +4965,91 @@ void main() {
     });
   }
 
+  test('selected genre fills 50 on short pages despite a repeated page',
+      () async {
+    final pages = <int>[];
+    respond = (request) async {
+      if (request.url.path == '/api/v1/search') {
+        expect(request.url.queryParameters['q'], 'jazz music');
+        final page = int.parse(request.url.queryParameters['page']!);
+        pages.add(page);
+        final index = page > 6 ? page - 2 : page - 1;
+        return _json([_discoveryVideo(index)], request);
+      }
+      final index =
+          int.parse(request.url.pathSegments.last.replaceAll('v', ''));
+      return _json(_discoveryVideo(index), request);
+    };
+    final tracks =
+        await catalog.getGenreCollection('jazz', isCurrent: () => true);
+    expect(tracks.map((song) => song.videoId), List.generate(50, _discoveryId));
+    expect(pages, List.generate(51, (index) => index + 1));
+    expect(requests, hasLength(101));
+  });
+
+  test(
+      'selected genre fills only playable slots across related searches '
+      'and retries a refused page on the same instance', () async {
+    await setMusicSource();
+    final continuation = MusicGenreContinuation();
+    final searches = <(String, int)>[];
+    final inspected = <int>[];
+    var refused = false;
+    respond = (request) async {
+      expect(request.url.origin, musicPrimary.url);
+      if (request.url.path == '/api/v1/search') {
+        final query = request.url.queryParameters['q']!;
+        final page = int.parse(request.url.queryParameters['page']!);
+        searches.add((query, page));
+        if (query == 'hip hop songs' && !refused) {
+          refused = true;
+          return http.Response('Busy', 429, request: request);
+        }
+        final ids = switch ((query, page)) {
+          ('hip hop music', 1) => [0, 1, 2],
+          ('hip hop songs', 1) => [0, 1, 2],
+          ('hip hop songs', 2) => [2, 3, 4],
+          ('hip hop official music video', 1) => List.generate(56, (i) => i),
+          _ => <int>[],
+        };
+        return _json([for (final i in ids) _discoveryVideo(i)], request);
+      }
+      final index =
+          int.parse(request.url.pathSegments.last.replaceAll('v', ''));
+      inspected.add(index);
+      return _json(
+          _discoveryVideo(index, genre: index == 3 ? 'Sports' : 'Music'),
+          request);
+    };
+    Future<List<MusicTrack>> load() => catalog.getGenreCollection('hip-hop/rap',
+        continuation: continuation,
+        isCurrent: () => true,
+        filterBatch: (songs) async =>
+            songs.where((song) => song.videoId != _discoveryId(4)).toList(),
+        countSlots: (songs) =>
+            songs.where((song) => song.videoId != _discoveryId(1)).length);
+    await expectLater(
+        load(),
+        throwsA(isA<InvidiousServiceError>()
+            .having((error) => error.statusCode, 'status', 429)));
+    expect(searches, [
+      ('hip hop music', 1),
+      ('hip hop music', 2),
+      ('hip hop songs', 1),
+    ]);
+    final tracks = await load();
+    expect(searches.skip(3), [
+      ('hip hop songs', 1),
+      ('hip hop songs', 2),
+      ('hip hop official music video', 1),
+    ]);
+    expect(tracks.map((song) => song.videoId), [
+      for (var i = 0; i < 53; i++)
+        if (i != 3 && i != 4) _discoveryId(i)
+    ]);
+    expect(inspected, unorderedEquals(List.generate(53, (i) => i)));
+  });
+
   test('selected genre keeps a short result when the backend repeats its page',
       () async {
     respond = (request) async => request.url.path == '/api/v1/search'
@@ -4682,10 +5059,15 @@ void main() {
     final tracks =
         await catalog.getGenreCollection('jazz', isCurrent: () => true);
     expect(tracks.single.videoId, _discoveryId(0));
-    expect(requests.map((r) => r.url.path), [
-      '/api/v1/search',
+    expect(requests.map((r) => r.url.queryParameters['q'] ?? r.url.path), [
+      'jazz music',
       '/api/v1/videos/${_discoveryId(0)}',
-      '/api/v1/search'
+      'jazz music',
+      'jazz music',
+      'jazz songs',
+      'jazz songs',
+      'jazz official music video',
+      'jazz official music video',
     ]);
   });
 

@@ -435,6 +435,39 @@ void main() {
     expect(requests, 2);
   });
 
+  test('genre additions keep Apple rank, skip duplicates and stop at 50', () {
+    final published = [
+      for (var i = 1; i <= 50; i++)
+        MusicChartEntry(
+            rank: i,
+            id: '$i',
+            title: 'Song $i',
+            artist: 'A',
+            genres: const {'pop'}),
+    ];
+    final index = MusicChartGenreIndex(const [], [
+      published.first,
+      ...published,
+    ]);
+    const matches = [
+      MusicChartEntry(rank: 23, title: 'Elsewhere', artist: 'B', id: '2'),
+      MusicChartEntry(rank: 89, title: 'Song 1 (Official Video)', artist: 'A'),
+    ];
+    final extra = index.additionalGenreRows(matches, 'pop',
+        matchingIdentity: (row) => (row.title.split(' (').first, row.artist));
+    expect(extra, hasLength(48));
+    expect(extra.first, same(published[1]));
+    expect(extra.last.rank, 49);
+    expect(index.additionalGenreRows(const [], 'pop'), published);
+    expect(index.additionalGenreRows(matches, 'jazz'), isEmpty);
+    expect(index.additionalGenreRows(published, 'pop'), isEmpty);
+    expect(index.additionalGenreRows(const [], 'pop', hidden: [matches.first]),
+        hasLength(50));
+    expect(
+        index.additionalGenreRows(const [], 'pop', hidden: [published.first]),
+        published.skip(1).toList());
+  });
+
   test('Published genre evidence reaches rank 100 and respects editions', () {
     final index = MusicChartGenreIndex(const [], const [
       MusicChartEntry(

@@ -149,10 +149,34 @@ final class MusicChartGenreIndex {
   MusicChartGenreIndex(
       List<MusicChartEntry> overall, List<MusicChartEntry> published)
       : _overall = _unique(overall, _identity),
+        _genreRows = List.unmodifiable(published),
         _published = _unique(published, _identity);
 
   final Map<(String, String), MusicChartEntry?> _overall;
+  final List<MusicChartEntry> _genreRows;
   final Map<(String, String), MusicChartEntry?> _published;
+
+  /// The published genre feed is already available for classification. Keep
+  /// extra songs in their own Apple section, with the original Apple ranks.
+  List<MusicChartEntry> additionalGenreRows(
+    List<MusicChartEntry> matches,
+    String genre, {
+    Iterable<MusicChartEntry> hidden = const [],
+    (String, String) Function(MusicChartEntry)? matchingIdentity,
+  }) {
+    final remaining = musicChartMaximumLimit - matches.length;
+    if (remaining <= 0 || _genreRows.isEmpty) return const [];
+    final seen = {
+      for (final row in matches.followedBy(hidden))
+        _identity(row, alias: matchingIdentity),
+    };
+    final appleIds = <String>{};
+    return List.unmodifiable(_genreRows.where((row) {
+      if (!row.genres.contains(genre)) return false;
+      if (row.id case final id? when !appleIds.add(id)) return false;
+      return seen.add(_identity(row));
+    }).take(remaining));
+  }
 
   /// Keep each source entry intact. In-progress taps still refer to the same
   /// object when a second response adds other songs to this list.

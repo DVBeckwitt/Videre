@@ -29,6 +29,8 @@ class MusicGenreCollection extends StatefulWidget {
     this.snooze,
     this.retryAt,
     this.serverUrl,
+    this.chart,
+    required this.visiblePlaylistTracks,
   });
 
   final String genre;
@@ -43,6 +45,11 @@ class MusicGenreCollection extends StatefulWidget {
   final DateTime? retryAt;
   final String? serverUrl;
 
+  /// A verified public playlist's rows can be browsed like the catalog's
+  /// other published charts. Search results still require audio evidence.
+  final ({String id, Future<void> Function() invalidate})? chart;
+  final List<MusicTrack> Function(Iterable<MusicTrack>) visiblePlaylistTracks;
+
   @override
   State<MusicGenreCollection> createState() => _MusicGenreCollectionState();
 }
@@ -52,6 +59,9 @@ enum _GenreLoad { pending, loading, finished, failed }
 class _MusicGenreCollectionState extends State<MusicGenreCollection>
     with WidgetsBindingObserver {
   late List<MusicTrack> _tracks = widget.tracks;
+  List<MusicTrack>? _ranked;
+  List<MusicTrack>? _editorial;
+  List<MusicTrack>? _partial;
   late final _continuation = MusicGenreContinuation(
     onReset: () {
       if (mounted) setState(() => _tracks = const []);
@@ -63,6 +73,8 @@ class _MusicGenreCollectionState extends State<MusicGenreCollection>
   int _request = 0;
   late bool _foreground;
   Timer? _cooldown;
+  Timer? _resume;
+  bool _resumed = false;
 
   @override
   void initState() {
@@ -81,6 +93,35 @@ class _MusicGenreCollectionState extends State<MusicGenreCollection>
     });
   }
 
+  void _recover(Object error) {
+    final instance = error is InvidiousServiceError ? error : null;
+    final delay = instance?.localRetryAfterFor(widget.serverUrl);
+    _waitForRetry(delay);
+    if (_resumed || isMusicGatewayAccessFailure(error)) return;
+    if (instance != null &&
+        (instance.isGatewayResponse ||
+            instance.retryAfterIsInvalid ||
+            instance.errorCode == 'Invalid scope' ||
+            instance.message == 'Invalid scope')) {
+      return;
+    }
+    final timed = delay != null && delay > Duration.zero;
+    final retryAfter = timed &&
+        (instance?.isRateLimited == true ||
+            instance?.statusCode == 500 ||
+            error is MusicDiscoveryBackoff);
+    if (!retryAfter && !isMusicBrowseConnectionFailure(error)) return;
+    // A connection loss still permits an immediate manual Retry. A server
+    // delay also locks that button until the instance allows another request.
+    _resume = Timer(timed ? delay : const Duration(seconds: 10), () {
+      if (!_visible || _load != _GenreLoad.failed) return;
+      setState(() {
+        _resumed = true;
+        _load = _GenreLoad.pending;
+      });
+    });
+  }
+
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     final foreground = state == AppLifecycleState.resumed;
@@ -93,6 +134,7 @@ class _MusicGenreCollectionState extends State<MusicGenreCollection>
   }
 
   void _suspend() {
+    _resume?.cancel();
     if (_load != _GenreLoad.loading) return;
     _request++;
     _load = _GenreLoad.pending;
@@ -100,6 +142,7 @@ class _MusicGenreCollectionState extends State<MusicGenreCollection>
 
   @override
   void dispose() {
+    _resume?.cancel();
     _cooldown?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
@@ -112,24 +155,116 @@ class _MusicGenreCollectionState extends State<MusicGenreCollection>
       TickerMode.of(context) &&
       ModalRoute.isCurrentOf(context) != false;
 
-  List<MusicTrack> _eligible(Iterable<MusicTrack> tracks) =>
-      widget.eligible(tracks).take(musicGenreCollectionLimit).toList();
+  List<MusicTrack> _eligible(Iterable<MusicTrack> tracks) {
+    final approved = widget.eligible(tracks);
+    if (_ranked == null && _editorial == null && _partial == null) {
+      return approved.take(musicGenreCollectionLimit).toList();
+    }
+    // Keep the published order and the verified songs already on screen.
+    // Editorial rows are spares, including when a visible song is hidden.
+    final ranked = widget.visiblePlaylistTracks(_ranked ?? const []);
+    final extra =
+        widget.visiblePlaylistTracks(_editorial ?? _partial ?? const []);
+    final seen = <String>{};
+    final unique = ranked
+        .followedBy(approved)
+        .followedBy(extra)
+        .where((song) => seen.add(song.videoId));
+    return widget.playability
+        .preferKnownCopies(unique, toVideo: (song) => song.toVideo())
+        .take(musicGenreCollectionLimit)
+        .toList();
+  }
+
+  Future<List<MusicTrack>> _optionalPlaylist(
+      Future<List<MusicTrack>> Function() read) async {
+    try {
+      return await read();
+    } on InvidiousServiceError catch (error) {
+      // A missing public playlist need not disable the catalog's search.
+      // Never continue past an access refusal or a server cooldown.
+      if (!const {404, 405, 410, 501}.contains(error.statusCode) ||
+          error.blocksFurtherFeedRequests ||
+          error.isGatewayResponse ||
+          error.responseWasHtml ||
+          error.retryAfter != null) {
+        rethrow;
+      }
+      return const [];
+    } on MusicCatalogUnsupported {
+      return const [];
+    }
+  }
 
   Future<void> _fetch(int request) async {
     bool current() => request == _request && _visible;
     if (!current()) return;
     // Keep verified previews and earlier partial results usable on a retry.
-    void publish(List<MusicTrack> found) {
-      if (!current()) return;
+    List<MusicTrack> merged(Iterable<MusicTrack> found) {
       final ids = <String>{};
-      final candidates = [
+      return [
         for (final song in found.followedBy(_tracks))
           if (ids.add(song.videoId)) song,
       ];
-      setState(() => _tracks = candidates);
+    }
+
+    void publish(List<MusicTrack> found) {
+      if (!current()) return;
+      setState(() => _tracks = merged(found));
     }
 
     try {
+      if (widget.chart case final chart? when _ranked == null) {
+        List<MusicTrack> ranked;
+        try {
+          ranked = await _optionalPlaylist(() =>
+              musicCatalogService.getChartSongs(chart.id, isCurrent: current));
+        } on MusicChartIncomplete catch (error) {
+          ranked = error.tracks;
+        } on MusicPlaylistAccessChanged {
+          await chart.invalidate();
+          rethrow;
+        }
+        if (!current()) return;
+        setState(() => _ranked = ranked);
+      }
+      if (_editorial == null) {
+        if (_eligible(_tracks).length < musicGenreCollectionLimit) {
+          final List<MusicTrack> extra;
+          try {
+            extra = await _optionalPlaylist(() => musicCatalogService
+                    .getEditorialGenreSongs(widget.genre, isCurrent: current,
+                        onPartialResults: (tracks) {
+                  if (current()) setState(() => _partial = tracks);
+                }));
+          } on MusicPlaylistAccessChanged {
+            if (current()) setState(() => _partial = null);
+            rethrow;
+          }
+          if (!current()) return;
+          setState(() => _editorial = extra);
+        }
+        if (_eligible(_tracks).length >= musicGenreCollectionLimit) {
+          setState(() => _load = _GenreLoad.finished);
+          return;
+        }
+      }
+      final proof = widget.playability;
+      final route = proof.routeFailureRevision;
+      bool sameRoute() => proof.routeFailureRevision == route;
+      void checkRoute() {
+        if (sameRoute()) return;
+        // Do not let an interrupted probe consume the catalog's pending slot.
+        // A refusal can also carry a delay, but requires a manual retry.
+        if (proof.routeFailureTransient) {
+          throw MusicDiscoveryBackoff(
+              MusicRecommendationPlayability.unknownLifetime);
+        }
+        throw InvidiousServiceError(
+            'The Music connection could not verify an opening.',
+            retryAfter: proof.routeFailureRetryAfter);
+      }
+
       final tracks = await musicCatalogService.getGenreCollection(
         widget.genre,
         isCurrent: current,
@@ -137,19 +272,23 @@ class _MusicGenreCollectionState extends State<MusicGenreCollection>
         filterBatch: (batch) => MusicStartupPriority.runBackground(
           checkCurrent: () async {
             if (!current()) throw const HttpRequestCancelled();
+            checkRoute();
           },
           read: () async {
             final cancellation = HttpRequestCancellation.current;
-            final playable = await widget.playability.filter(batch,
+            final playable = await proof.filter(batch,
                 toVideo: (song) => song.toVideo(),
                 isCurrent: () =>
-                    current() && cancellation?.isCancelled != true);
+                    current() &&
+                    sameRoute() &&
+                    cancellation?.isCancelled != true);
             // A preempted filter can return an empty result on cancellation.
             cancellation?.throwIfCancelled();
+            checkRoute();
             return playable;
           },
         ),
-        countSlots: (candidates) => widget.eligible(candidates).length,
+        countSlots: (candidates) => _eligible(merged(candidates)).length,
         onPartialResults: publish,
       );
       if (!current()) return;
@@ -157,9 +296,7 @@ class _MusicGenreCollectionState extends State<MusicGenreCollection>
       setState(() => _load = _GenreLoad.finished);
     } catch (error) {
       if (!current()) return;
-      if (error is InvidiousServiceError) {
-        _waitForRetry(error.localRetryAfterFor(widget.serverUrl));
-      }
+      _recover(error);
       setState(() => _load = _GenreLoad.failed);
     }
   }
@@ -185,7 +322,11 @@ class _MusicGenreCollectionState extends State<MusicGenreCollection>
             key: const ValueKey('music-genre-collection-retry'),
             onPressed: _cooldown != null
                 ? null
-                : () => setState(() => _load = _GenreLoad.pending),
+                : () => setState(() {
+                      _resume?.cancel();
+                      _resumed = false;
+                      _load = _GenreLoad.pending;
+                    }),
             child: Text(locals.retry)),
       ]);
     } else if (_load != _GenreLoad.finished) {

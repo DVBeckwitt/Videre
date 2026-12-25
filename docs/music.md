@@ -131,9 +131,11 @@ including on a previous visit. Songs remain eligible when choices are limited.
 
 Open **Music → Discover → Genres** to browse the full genre list. Choose
 **Manage genres** to show, hide or reorder genres for your profile, then select
-**Save**. Open a genre to load up to 50 songs. You can play the first verified
-song while the remaining songs load. If loading is interrupted, **Retry**
-keeps the songs already found and continues checking the remaining results.
+**Save**. Open a genre to load up to 50 songs. In the US, supported genres
+start with the published YouTube Music genre playlist. You can browse those
+songs while Videre checks other recordings to fill any gaps. If loading is
+interrupted, **Retry** keeps the songs already found and continues checking
+the remaining results.
 Changing the Music instance, region or filters starts a fresh lookup.
 
 Open **Music → Discover → For you → Recommendation interests** to add an
@@ -210,7 +212,9 @@ source. The four logos come from the services’ app listings.
 
 - **YouTube Music** offers public Top 100 Songs and Music Videos playlists for
   Worldwide and supported countries. The picker puts your browsing country
-  first when it has a chart. Videre loads the playlist through your Invidious
+  first when it has a chart. US listeners can also open Top 50 Music Videos
+  for Pop, Jazz, Rock, Latin, Hip-Hop/Rap, Dance & Electronic, Hard Rock &
+  Metal, and Country & Americana. Videre loads the playlist through your Invidious
   instance. [YouTube Music Global Charts](https://www.youtube.com/channel/UCrKZcyOJVWnJ60zM1XWllNw)
 - **Spotify** offers its public Top 50 for Global and supported countries.
 - **Apple Music** offers Top Songs for supported countries and regions.
@@ -220,16 +224,18 @@ source. The four logos come from the services’ app listings.
 Charts keep the publisher's order. On **Apple Music**, choosing a supported
 genre opens Apple's published ranking for that genre. [Apple Music Top Pop Songs](https://music.apple.com/us/new/top-charts/songs/?genreId=14)
 
-On other sources, a genre filter shows matching songs at their original ranks
-in the overall chart. When a source has no genre tags, choosing a genre lets
-Videre check Apple Music's overall songs and the published chart for that genre
-where available. Matches appear as each source responds. If the lookup fails,
-**Retry** checks the genre again without reloading the ranking.
+When there is no dedicated genre chart, a genre filter shows matching songs
+at their original ranks in the overall chart. For sources without genre tags,
+Videre checks Apple's overall and genre charts where available. If fewer than
+50 songs match, **Open chart** can also show more songs from the Apple Music
+genre chart in a separate section. Each section shows its own source, count
+and ranks. **Retry** checks failed genre lookups without reloading the ranking.
+To search your Music instance directly, use **Explore** below the genre picker.
 
 Videre keeps up to eight recently opened external charts in memory for ten
 minutes while you browse. **Refresh** requests a fresh ranking and any genre
-matches. On YouTube Music, genre matching includes all 100 positions as the
-playlist loads.
+matches. When filtering a YouTube Music Top 100 chart, genre matching includes
+all 100 positions as the playlist loads.
 
 As you browse a Spotify, Apple Music or Amazon Music chart, Videre starts
 looking for matching recordings through your Music instance. It compares the
@@ -287,10 +293,19 @@ of charts, genres and other artists. The grid can be shorter if the instance
 asks Videre to wait, two consecutive pages add no eligible songs, or the
 selection reaches 15 search pages.
 
-Explore warms small previews for up to four visible genres. Selecting a genre
-starts a paged search on your Music instance. Songs appear as their checks
-finish. A genre can have fewer than 50 results when the instance runs out of
-eligible recordings.
+Explore warms small previews for up to four visible genres, skipping those
+with a dedicated YouTube Music chart. If there is no chart or it has fewer
+than 50 eligible songs, Videre looks for a public genre playlist through your
+Music instance. In the US this includes selections by Deutsche Grammophon
+for Classical and Redlist for Blues. These are unranked Discover selections.
+Videre checks the publisher, playlist ID, genre and visibility. When a Music
+instance returns a mix, songs appear in batches as they arrive. Repeated
+pages stop the lookup. When more songs are needed, Videre searches
+the same instance for individual recordings. Search results appear as their audio
+checks finish. An empty page or two consecutive pages with no new eligible
+songs can trigger a different search for the same genre. Videre tries up to
+three searches and reads at most 60 pages in total. Availability, filters and
+instance limits can still leave a genre with fewer than 50 songs.
 Same-route metadata retries can add requests when the instance fails. On onion
 or SOCKS connections, candidate checks run one at a time. On other connections,
 the Discover grid starts with two detail requests at a time and can adjust

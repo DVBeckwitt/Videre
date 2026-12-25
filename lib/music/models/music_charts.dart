@@ -6,6 +6,40 @@ typedef MusicChart = ({
   MusicChartType type,
 });
 
+// The publisher also maintains US Top 50 Music Videos by genre. The
+// combined charts cover Dance & Electronic, Hard Rock & Metal and Country
+// & Americana. Never infer the publisher from a playlist's title.
+const musicChartPublisher = 'UCrKZcyOJVWnJ60zM1XWllNw';
+const usMusicGenreCharts = {
+  'rock': 'PL4fGSI1pDJn5LOptOQixqnzXNGjNXAgYY',
+  'pop': 'PL4fGSI1pDJn77aK7sAW2AT0oOzo5inWY8',
+  'metal': 'PL4fGSI1pDJn4w4wTTgOmP_S80PoCtbGrL',
+  'hard rock': 'PL4fGSI1pDJn4w4wTTgOmP_S80PoCtbGrL',
+  'latin': 'PL4fGSI1pDJn5O8siDeZuI_4hbk6JWtTX1',
+  'jazz': 'PL4fGSI1pDJn7Wkr6Ll6ds1AhA42rT8uaU',
+  'hip-hop/rap': 'PL4fGSI1pDJn4fmCoF1vKHLtivI0f9yHiF',
+  'dance': 'PL4fGSI1pDJn4rBU0RHnR6-b1_uE20CzRH',
+  'electronic': 'PL4fGSI1pDJn4rBU0RHnR6-b1_uE20CzRH',
+  'country': 'PL4fGSI1pDJn4EBsWVeFpcSAVOFMfhyipg',
+};
+
+// Public playlists for Explore only. A fixed playlist avoids mix endpoints
+// that repeat the last video instead of continuing the collection.
+const usMusicGenrePlaylists = {
+  'pop': (
+    id: 'RDCLAK5uy_mvPJO7smbmUuPjfFs5gEW0e0sIAJ1ngDo',
+    publisher: 'UC-9-kyTW8ZkZNDHQJ6FgpwQ'
+  ), // YouTube Music
+  'classical': (
+    id: 'PLcSkPXginhQfHUDRAQDukt8fnmbp5JdiH',
+    publisher: 'UC34DbNyD_0t8tnOc5V38Big'
+  ), // Deutsche Grammophon
+  'blues': (
+    id: 'PLjzeyhEA84sQKuXp-rpM1dFuL2aQM_a3S',
+    publisher: 'UCFQ7UIzqJtDMYU3r54PAyyg'
+  ), // Redlist - Universal Music
+};
+
 // Public playlists from YouTube Music Global Charts (UCrKZcyOJVWnJ60zM1XWllNw).
 // Only the IDs are bundled. The selected Invidious instance supplies each
 // playlist's current tracks using its ordinary public playlist route.
