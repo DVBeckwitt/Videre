@@ -485,6 +485,15 @@ void main() {
     await tester.pumpAndSettle();
     expect(player.chronologicalQueues.last.ids, ['a', 'a']);
     expect(player.chronologicalQueues.last.startIndex, 1);
+
+    await tester.enterText(query, '   ');
+    await tester.pumpAndSettle();
+    expect(songB, findsOneWidget);
+    await tester.enterText(query, '  ARTIST   alpha ');
+    await tester.pumpAndSettle();
+    expect(songB, findsNothing);
+    expect(newerA, findsOneWidget);
+    expect(olderA, findsOneWidget);
   });
 
   testWidgets('Every listen removes only confirmed occurrences of a song',

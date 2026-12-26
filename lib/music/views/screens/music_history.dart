@@ -801,7 +801,7 @@ class _MusicHistoryScreenState extends State<MusicHistoryScreen> {
     final visible = [
       if (valid)
         for (final row in (_everyListen ? _listens : _rows).values)
-          if (terms.every(row.searchText.contains)) row,
+          if (terms.isEmpty || terms.every(row.searchText.contains)) row,
     ];
     final positions = {
       for (final (index, row) in visible.indexed) ValueKey(row.event.id): index,
