@@ -51,11 +51,37 @@ class PodcastLibraryService {
   String get profileId => _database.profileId;
   Listenable get changes => _changes;
 
-  List<PodcastFeed> get feeds {
-    final stored = _database.getSettings(podcastLibrarySettingName)?.value;
+  List<PodcastFeed> get feeds =>
+      _feedsFor(_database.getSettings(podcastLibrarySettingName)?.value);
+
+  List<PodcastFeed> _feedsFor(String? stored) {
     if (_changes.stored == stored) return _changes.feeds;
     _changes.stored = stored;
     return _changes.feeds = _decode(stored);
+  }
+
+  /// Cold scheduling can run just after the first frame. Validate a large
+  /// snapshot off the UI isolate and share the same decoded feeds with the UI.
+  Future<bool> hasAutomaticRefresh() async {
+    while (true) {
+      final stored = _database.getSettings(podcastLibrarySettingName)?.value;
+      if (_changes.stored == stored ||
+          stored == null ||
+          stored.length < 128 * 1024 ||
+          stored.length > podcastLibraryMaximumBytes) {
+        return _feedsFor(stored).any((feed) => feed.refreshIntervalMinutes > 0);
+      }
+      final decoded = await compute(_decode, stored);
+      // A manual edit or profile deletion may have committed while decoding.
+      if (_database.getSettings(podcastLibrarySettingName)?.value != stored) {
+        continue;
+      }
+      if (_changes.stored != stored) {
+        _changes.stored = stored;
+        _changes.feeds = decoded;
+      }
+      return _changes.feeds.any((feed) => feed.refreshIntervalMinutes > 0);
+    }
   }
 
   Future<void> reload() async {

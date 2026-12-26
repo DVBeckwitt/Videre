@@ -1,3 +1,6 @@
+import 'dart:convert';
+
+import 'package:clipious/settings/models/db/settings.dart';
 import 'package:clipious/podcasts/models/podcast.dart';
 import 'package:clipious/podcasts/services/podcast_background_refresh.dart';
 import 'package:clipious/podcasts/services/podcast_feed_service.dart';
@@ -155,6 +158,67 @@ void main() {
         expect(delegate.lastOptions?.singleInstance, !independent);
       }
     });
+  });
+
+  test(
+      'cold large RSS libraries apply the same validated schedule and profile ownership',
+      () async {
+    final original = WorkmanagerPlatform.instance;
+    final scheduler = _Scheduler();
+    WorkmanagerPlatform.instance = scheduler;
+    addTearDown(() => WorkmanagerPlatform.instance = original);
+
+    final profile = await database.createProfile('Other');
+    final owner = database.forProfile(profile.id);
+    final library = PodcastLibraryService.forProfile(database, profile.id);
+    final id = 'a' * 64;
+    final manual = {
+      'id': id,
+      'title': 'Manual',
+      'feedUrl': 'https://publisher.example/manual',
+      'episodes': [],
+      'refreshIntervalMinutes': 0,
+    };
+    final automatic = {...manual, 'refreshIntervalMinutes': 60};
+    Future<void> save(List<Object> rows) => owner.saveSetting(SettingsValue(
+        podcastLibrarySettingName,
+        jsonEncode(
+            {'version': 1, 'feeds': rows, 'padding': 'x' * (256 * 1024)})));
+
+    // Duplicate IDs retain the first valid feed. A malformed feed with a
+    // positive interval must never enable background refresh.
+    await save([
+      manual,
+      automatic,
+      {...automatic, 'id': 'invalid'}
+    ]);
+    await syncPodcastRefreshSchedule(database);
+    expect(scheduler.cancelled, [podcastRefreshTaskName]);
+    expect(library.feeds.single.refreshIntervalMinutes, 0);
+
+    await save([automatic]);
+    await syncPodcastRefreshSchedule(database);
+    expect(scheduler.registered, [podcastRefreshTaskName]);
+    expect(library.feeds.single.refreshIntervalMinutes, 60);
+
+    // A just-started decode cannot publish an earlier setting over an edit.
+    await save([
+      {...automatic, 'title': 'Before edit'}
+    ]);
+    final pending = library.hasAutomaticRefresh();
+    await save([manual]);
+    await pending;
+    expect(await library.hasAutomaticRefresh(), isFalse);
+    expect(library.feeds.single.title, 'Manual');
+
+    await save([automatic]);
+    final retiring = library.hasAutomaticRefresh();
+    await database.deleteProfile(profile.id);
+    await retiring;
+    await syncPodcastRefreshSchedule(database);
+    expect(scheduler.registered, hasLength(1));
+    expect(scheduler.cancelled, hasLength(2));
+    expect(publisher.calls, isEmpty);
   });
 
   test('one RSS job covers enabled feeds in every local profile', () async {

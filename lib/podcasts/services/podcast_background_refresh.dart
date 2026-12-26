@@ -55,10 +55,15 @@ Future<void> _reconcileSchedule() {
 @visibleForTesting
 Future<void> syncPodcastRefreshSchedule(SembastSqfDb database) async {
   final profiles = await database.readExistingProfiles();
-  final enabled = profiles.any((profile) =>
-      PodcastLibraryService.forProfile(database, profile.id)
-          .feeds
-          .any((feed) => feed.refreshIntervalMinutes > 0));
+  var enabled = false;
+  for (final profile in profiles) {
+    final library = PodcastLibraryService.forProfile(database, profile.id);
+    if (await library.hasAutomaticRefresh() &&
+        database.profileExists(profile.id)) {
+      enabled = true;
+      break;
+    }
+  }
   final scheduler = Workmanager();
   if (!enabled) {
     await scheduler.cancelByUniqueName(podcastRefreshTaskName);
