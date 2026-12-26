@@ -1529,6 +1529,34 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
           _GenreSearch(phrase),
       ];
       final isAdmissionCurrent = key.isAdmissionCurrent;
+      Future<List<MusicTrack>> admit(
+          List<MusicTrack> tracks, Future<void> Function() check) async {
+        final admitted = await filterBatch!(tracks);
+        await check();
+        if (admitted is MusicGenreAdmissionInconclusive) {
+          progress.inconclusive.addAll(tracks);
+          return tracks;
+        }
+        progress.inconclusive.removeAll(tracks);
+        return admitted;
+      }
+
+      Future<bool> renew(MusicTrack track) async {
+        await check();
+        final renewed = await admit([track], check);
+        if (renewed.isEmpty) progress.remove(track);
+        return renewed.isNotEmpty && !progress.inconclusive.contains(track);
+      }
+
+      final warmAdmissions = <MusicTrack>[];
+      final pendingAdmissions = <MusicTrack>[];
+      for (final track in progress.inconclusive) {
+        if (isAdmissionCurrent?.call(track) == true) {
+          warmAdmissions.add(track);
+        } else {
+          pendingAdmissions.add(track);
+        }
+      }
       if (isAdmissionCurrent != null && filterBatch != null) {
         // Resume from the same metadata even after playback proof expires.
         // Keep probes bounded just like the workers handling new recordings.
@@ -1537,17 +1565,31 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
             .toList();
         final width = _verificationConcurrency(server);
         for (var i = 0; i < expired.length; i += width) {
-          await check();
-          final batch = expired.sublist(i, min(i + width, expired.length));
-          final renewed = await filterBatch(batch);
-          await check();
-          for (final track in batch) {
-            if (!renewed.contains(track)) progress.remove(track);
-          }
+          MusicDiscoveryBackoff? backoff;
+          await Future.wait(
+              expired.skip(i).take(width).map((track) async {
+                try {
+                  await renew(track);
+                } on MusicDiscoveryBackoff catch (error) {
+                  backoff ??= error;
+                }
+              }),
+              eagerError: true);
+          if (backoff case final error?) throw error;
         }
       }
-      final retained = progress.retained;
-      var accepted = countSlots?.call(retained) ?? retained.length;
+      int slotCount(Iterable<MusicTrack> rows) =>
+          countSlots?.call(rows) ?? rows.length;
+      var accepted = slotCount(progress.retained);
+      if (filterBatch != null) {
+        for (final track in warmAdmissions.followedBy(pendingAdmissions)) {
+          if (accepted >= musicGenreCollectionLimit) break;
+          if (!await renew(track)) continue;
+          final snapshot = List<MusicTrack>.unmodifiable(progress.retained);
+          accepted = slotCount(snapshot);
+          onPartialResults?.call(snapshot);
+        }
+      }
       // One useful song per page should still fill the collection. Leave room
       // for overlaps, while bounding work even if playable slots keep expiring.
       const maximumPages = musicGenreCollectionLimit + 10;
@@ -1596,11 +1638,13 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
             detailFailures == 0 &&
             (page.gained + inFlight) * 4 <= next;
         (Object, StackTrace)? failure;
+        Object? recoverableFailure;
         bool current() => failure == null && active();
         Future<void> checkWorker() => _checkDiscovery(checkSession, current);
         Future<void> loadRecordings() async {
           while (next < page.pending.length &&
               current() &&
+              recoverableFailure == null &&
               !yieldTurn() &&
               accepted + inFlight < musicGenreCollectionLimit) {
             final index = next++;
@@ -1638,13 +1682,17 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
                 // If playback admission is interrupted, the metadata lookup
                 // still belongs to this page and need not be repeated.
                 page.awaitingAdmission[index] = verified;
-                admitted = await filterBatch(verified);
-                await checkWorker();
+                if (recoverableFailure != null) return;
+                admitted = await admit(verified, checkWorker);
                 page.awaitingAdmission.remove(index);
               }
               page.pending[index] = null;
               if (admitted.isEmpty) continue;
               final track = admitted.single;
+              if (progress.inconclusive.contains(track)) {
+                ready[index] = track;
+                continue;
+              }
               if (countSlots == null) {
                 final video = track.toVideo();
                 if (progress.retained.any((other) => sameDiscoveryRecording(
@@ -1657,13 +1705,17 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
                 }
               }
               ready[index] = track;
-              final snapshot =
-                  List<MusicTrack>.unmodifiable([...songs, ...ready.nonNulls]);
-              final slots = countSlots?.call(snapshot) ?? snapshot.length;
+              final snapshot = List<MusicTrack>.unmodifiable(progress.retained);
+              final slots = slotCount(snapshot);
               page.gained += slots - accepted;
               accepted = slots;
               onPartialResults?.call(snapshot);
             } catch (error, stack) {
+              if (error is MusicDiscoveryBackoff ||
+                  error is MusicCatalogConnectionFailure) {
+                recoverableFailure ??= error;
+                return;
+              }
               final (cause, trace) = failure ??= (error, stack);
               Error.throwWithStackTrace(cause, trace);
             } finally {
@@ -1679,6 +1731,7 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
             loadRecordings(),
         ], eagerError: true);
         await check();
+        if (recoverableFailure case final error?) throw error;
         if (accepted >= musicGenreCollectionLimit) break;
         songs.addAll(ready.getRange(page.offset, next).nonNulls);
         if (next < page.pending.length) {
@@ -1702,7 +1755,7 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
         }
       }
       await check();
-      return progress.retained;
+      return progress.retained.toList();
     });
   }
 
@@ -4342,13 +4395,18 @@ class _GenreProgress {
 
   final Object scope;
   final songs = <MusicTrack>[];
+  final inconclusive = <MusicTrack>{};
   final seen = <String>{};
   int attempt = 0;
   List<_GenreSearch>? sources;
   int pagesRead = 0;
   _GenrePage? get page => sources?.firstOrNull?.page;
 
-  List<MusicTrack> get retained => [...songs, ...?page?.ready.nonNulls];
+  Iterable<MusicTrack> get rows =>
+      songs.followedBy(page?.ready.nonNulls ?? const []);
+  Iterable<MusicTrack> get retained => inconclusive.isEmpty
+      ? rows
+      : rows.where((track) => !inconclusive.contains(track));
 
   void remove(MusicTrack track) {
     if (songs.remove(track)) return;

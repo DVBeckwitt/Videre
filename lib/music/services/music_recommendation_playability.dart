@@ -429,7 +429,7 @@ final class MusicRecommendationPlayability {
     ];
   }
 
-  bool isKnownPlayable(Video candidate) => _known(candidate) == true;
+  bool isKnownPlayable(Video candidate) => _known(candidate)?.playable == true;
 
   /// Never create evidence during playback. A hint can only promote a
   /// rendition advertised again on this exact admitted Music connection.
@@ -462,7 +462,13 @@ final class MusicRecommendationPlayability {
     );
   }
 
-  bool isKnownUnplayable(Video candidate) => _known(candidate) == false;
+  bool isKnownUnplayable(Video candidate) =>
+      _known(candidate)?.playable == false;
+
+  bool hasInconclusiveEvidence(Video candidate) {
+    final observation = _known(candidate);
+    return observation != null && observation.playable == null;
+  }
 
   /// Project only the currently admitted copies. Apply eligibility (including
   /// feedback and account visibility) before comparing equivalent recordings.
@@ -499,14 +505,14 @@ final class MusicRecommendationPlayability {
         : supplied;
   }
 
-  bool? _known(Video candidate) {
+  _Observation? _known(Video candidate) {
     final primary = _primary;
     if (primary == null ||
         !_routeIsCurrent(primary) ||
         !_admitted(candidate, primary)) {
       return null;
     }
-    return _recent((_scope(primary), candidate.videoId))?.playable;
+    return _recent((_scope(primary), candidate.videoId));
   }
 
   /// Caller has already established recording identity and admitted the route.
@@ -833,7 +839,8 @@ final class MusicRecommendationPlayability {
         active() && _routeIsCurrent(connection) && _scope(connection) == scope;
 
     final attempted = <String>{};
-    final started = stopAfterFirstPlayable ? <_PendingProbe>[] : null;
+    final started =
+        stopAfterFirstPlayable || discovery ? <_PendingProbe>[] : null;
     final monitored = onMetadataServerError == null ? null : <_PendingProbe>[];
     final parent = HttpRequestCancellation.current;
     var listening = true;
@@ -862,7 +869,7 @@ final class MusicRecommendationPlayability {
 
     while (current() && elapsed.elapsed < _deadline) {
       publish();
-      if (started != null && playable().isNotEmpty) {
+      if (stopAfterFirstPlayable && started != null && playable().isNotEmpty) {
         // Preserve the original ranking and backup when both responses
         // are already queued in this event turn.
         if (started.any(_inFlight.containsValue)) {
@@ -938,6 +945,15 @@ final class MusicRecommendationPlayability {
       final remaining = _deadline - elapsed.elapsed;
       if (waiting.isEmpty || remaining <= Duration.zero) break;
       await Future.any(waiting).timeout(remaining, onTimeout: () {});
+    }
+    if (elapsed.elapsed >= _deadline &&
+        started?.any(
+                (probe) => probe.deferredRevision == _routeFailureRevision) ==
+            true &&
+        parent?.isCancelled != true &&
+        !waitingForSelectedPlayback &&
+        current()) {
+      _recordRouteFailure(connection, transient: true);
     }
     listening = false;
     if (!current()) return const [];
@@ -1058,7 +1074,8 @@ final class MusicRecommendationPlayability {
   }) {
     // A prepared opening is tied to the caller's specific rendition and
     // authorization. Only ordinary catalog probes can outlive their owner.
-    final request = _PendingProbe(shareable: preparedProbe == null);
+    final request =
+        _PendingProbe(shareable: preparedProbe == null, discovery: discovery);
     final releaseParent =
         HttpRequestCancellation.current?.onCancel(request.cancelIfUnshared);
     _inFlight[key] = request;
@@ -1110,6 +1127,7 @@ final class MusicRecommendationPlayability {
           _deadline,
           onTimeout: () {
             if (request.awaitingMetadata) request.metadataServerError = true;
+            request.finishMetadata();
             request.cancel.cancel();
             return null;
           },
@@ -1180,11 +1198,34 @@ final class MusicRecommendationPlayability {
       final blocked = instance?.blocksFurtherFeedRequests == true ||
           isMusicGatewayAccessFailure(error);
       if (blocked || isMusicBrowseConnectionFailure(error)) {
+        final transient = !blocked && instance?.retryAfter == null;
+        // A transient verdict retires the other read. Let a refusal win
+        // before that read opens media or the genre schedules a retry.
+        if (transient && request.discovery) {
+          request.readingMetadata = false;
+          final scope = _scope(server);
+          final peer = _inFlight.entries
+              .where((entry) =>
+                  entry.key.$1 == scope &&
+                  entry.value.discovery &&
+                  entry.value.awaitingMetadata)
+              .firstOrNull
+              ?.value;
+          if (peer != null) {
+            request.deferredRevision = _routeFailureRevision;
+            peer.afterMetadata = () {
+              if (_routeFailureRevision == request.deferredRevision &&
+                  isCurrent()) {
+                _recordRouteFailure(server, transient: true);
+              }
+            };
+            await peer.done;
+            return null;
+          }
+        }
         _recordRouteFailure(server,
             rateLimited: isMusicRateLimit(error),
-            transient: !blocked &&
-                instance?.retryAfter == null &&
-                isMusicBrowseConnectionFailure(error),
+            transient: transient,
             retryAfter: instance?.retryAfter);
         return null;
       }
@@ -1207,7 +1248,7 @@ final class MusicRecommendationPlayability {
       }
       return null;
     } finally {
-      request.readingMetadata = false;
+      request.finishMetadata();
     }
     if (!isCurrent() ||
         detail.videoId != candidate.videoId ||
@@ -1286,16 +1327,26 @@ final class MusicRecommendationPlayability {
 }
 
 final class _PendingProbe {
-  _PendingProbe({required bool shareable}) : waiters = shareable ? [] : null;
+  _PendingProbe({required bool shareable, required this.discovery})
+      : waiters = shareable ? [] : null;
 
   final cancel = HttpRequestCancellation();
+  final bool discovery;
   bool metadataServerError = false;
   bool readingMetadata = false;
+  int? deferredRevision;
+  VoidCallback? afterMetadata;
   bool get awaitingMetadata => readingMetadata && !cancel.isCancelled;
   bool? collection;
   bool metadataOnly = false;
   final List<({bool discovery, bool Function() current})>? waiters;
   late final Future<void> done;
+
+  void finishMetadata() {
+    readingMetadata = false;
+    afterMetadata?.call();
+    afterMetadata = null;
+  }
 
   bool hasWaiters({bool ordinaryOnly = false}) =>
       waiters?.any((waiter) =>

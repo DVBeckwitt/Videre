@@ -587,6 +587,69 @@ void main() {
     ]);
   });
 
+  for (final (first, second, retire) in [
+    (503, 403, false),
+    (403, 503, false),
+    (503, 500, false),
+    (503, 503, false),
+    (503, null, false),
+    (503, 403, true),
+  ]) {
+    test(
+        'parallel discovery metadata $first then ${second ?? 'timeout'} (switch account: $retire)',
+        () async {
+      final database = await SembastSqfDb.createInMemory();
+      await database.upsertServer(_primary);
+      await database.useServer(_primary);
+      final previousService = globals.service;
+      final bothStarted = Completer<void>();
+      final responses = <Completer<int>>[];
+      final client = MockClient((request) async {
+        final reply = Completer<int>();
+        responses.add(reply);
+        if (responses.length == 2) bothStarted.complete();
+        return http.Response('{"error":"Unavailable"}', await reply.future,
+            request: request);
+      });
+      globals.db = database;
+      globals.service = Service(httpClient: client);
+      addTearDown(() async {
+        globals.service = previousService;
+        client.close();
+        await database.close();
+      });
+      final policy = MusicRecommendationPlayability.forProfile(
+          database, database.profileId);
+      final route = policy.routeFailureRevision;
+      final checks = Future.wait([
+        for (final song in [_song, _other])
+          policy.filter([song],
+              toVideo: (v) => v,
+              discovery: true,
+              isCurrent: () => policy.routeFailureRevision == route)
+      ]);
+      await bothStarted.future;
+      responses.first.complete(first);
+      await Future<void>.delayed(Duration.zero);
+      if (retire) {
+        await database
+            .useServer(const Server(id: 'other', url: 'https://other.example'));
+      }
+      if (second != null) responses.last.complete(second);
+      await checks;
+      if (second == null) {
+        responses.last.complete(403);
+        await Future<void>.delayed(Duration.zero);
+      }
+      expect(policy.routeFailureRevision, retire ? route : route + 1);
+      expect(policy.routeFailureTransient, second == 500 || second == null);
+      if (first == 503 && second == 503) {
+        expect(policy.routeFailureRetryAfter, greaterThan(Duration.zero));
+      }
+      expect(responses, hasLength(2));
+    });
+  }
+
   for (final join in ['none', 'ordinary', 'discovery']) {
     test('collection metadata skips only discovery openings (waiter: $join)',
         () async {
@@ -843,8 +906,13 @@ void main() {
       expect(policy.isKnownPlayable(_song), isTrue);
       expect(policy.isKnownPlayable(_other), isFalse);
       expect(policy.isKnownUnplayable(_other), isFalse);
+      expect(policy.hasInconclusiveEvidence(_song), isFalse);
+      expect(policy.hasInconclusiveEvidence(_other), isTrue);
+      expect(policy.hasInconclusiveEvidence(_third), isFalse);
       expect(await filter([_song, _other]), [_song]);
       expect(reads, 2);
+      clock = clock.add(MusicRecommendationPlayability.unknownLifetime);
+      expect(policy.hasInconclusiveEvidence(_other), isFalse);
 
       await NetworkProxy.instance
           .initialize(saved: '{}', configureNative: false);

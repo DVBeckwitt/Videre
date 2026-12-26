@@ -282,7 +282,8 @@ class _MusicGenreCollectionState extends State<MusicGenreCollection>
   }
 
   Future<void> _fetch(int request) async {
-    bool current() => request == _request && _visible;
+    bool current() =>
+        request == _request && _load == _GenreLoad.loading && _visible;
     if (!current()) return;
     // Keep verified previews and earlier partial results usable on a retry.
     List<MusicTrack> merged(Iterable<MusicTrack> found) {
@@ -342,6 +343,19 @@ class _MusicGenreCollectionState extends State<MusicGenreCollection>
       final inspected = <String>{};
       var metadataFailures = 0;
       const failureLimit = 3;
+      void recordMetadata(bool failed) {
+        if (metadataFailures < failureLimit) {
+          metadataFailures = failed ? metadataFailures + 1 : 0;
+        }
+      }
+
+      void checkMetadataFailures() {
+        if (metadataFailures >= failureLimit) {
+          throw MusicDiscoveryBackoff(
+              MusicRecommendationPlayability.unknownLifetime);
+        }
+      }
+
       // Visibility and equivalent-copy checks can only reduce this bound.
       // Recount live rows once the previews, confirmed IDs and pending
       // openings could fill the collection.
@@ -375,9 +389,8 @@ class _MusicGenreCollectionState extends State<MusicGenreCollection>
         final pending = candidates.iterator;
         // Reserve one slot per check, and refill each lane independently.
         // _eligible reads confirmed IDs in publisher order.
-        bool checking() => current() && _load == _GenreLoad.loading;
         Future<void> worker() async {
-          while (checking() && metadataFailures < failureLimit) {
+          while (current() && metadataFailures < failureLimit) {
             checkRoute();
             if (full(inFlight.length) || !pending.moveNext()) {
               return;
@@ -393,11 +406,9 @@ class _MusicGenreCollectionState extends State<MusicGenreCollection>
                   .isNotEmpty;
               inFlight.remove(song.videoId);
             }
-            if (!checking()) return;
+            if (!current()) return;
             inspected.add(song.videoId);
-            if (metadataFailures < failureLimit) {
-              metadataFailures = failed ? metadataFailures + 1 : 0;
-            }
+            recordMetadata(failed);
             if (proof.isCollectionUpload(video)) {
               if (_confirmed.contains(song.videoId)) {
                 setState(() => _confirmed.remove(song.videoId));
@@ -412,13 +423,10 @@ class _MusicGenreCollectionState extends State<MusicGenreCollection>
             widget.serverUrl);
         await Future.wait([for (var i = 0; i < width; i++) worker()],
             eagerError: true);
-        if (checking() && _warm.isNotEmpty) setState(() => _warm = const {});
+        if (current() && _warm.isNotEmpty) setState(() => _warm = const {});
         // Let the other lane report any access refusal before scheduling
         // a retry for inconclusive errors on this collection alone.
-        if (metadataFailures >= failureLimit) {
-          throw MusicDiscoveryBackoff(
-              MusicRecommendationPlayability.unknownLifetime);
-        }
+        checkMetadataFailures();
       }
 
       if (widget.chart case final chart? when _ranked == null) {
@@ -476,7 +484,21 @@ class _MusicGenreCollectionState extends State<MusicGenreCollection>
         widget.genre,
         isCurrent: current,
         continuation: _continuation,
-        filterBatch: verify,
+        filterBatch: (batch) async {
+          checkMetadataFailures();
+          var failed = false;
+          final playable =
+              await verify(batch, onMetadataServerError: () => failed = true);
+          recordMetadata(failed && playable.isEmpty);
+          checkMetadataFailures();
+          if (playable.isEmpty &&
+              batch.length == 1 &&
+              (failed ||
+                  proof.hasInconclusiveEvidence(batch.single.toVideo()))) {
+            return MusicGenreAdmissionInconclusive();
+          }
+          return playable;
+        },
         countSlots: (candidates) => _eligible(merged(candidates)).length,
         onPartialResults: publish,
       );

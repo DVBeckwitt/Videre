@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:io';
 
 import 'package:clipious/music/models/music_album.dart';
@@ -118,6 +119,12 @@ final class MusicDiscoveryBackoff extends InvidiousServiceError {
   MusicDiscoveryBackoff(Duration delay)
       : super('Music discovery is waiting for the connection to recover.',
             retryAfter: delay);
+}
+
+/// The current search admission lacks metadata and can be retried later.
+final class MusicGenreAdmissionInconclusive
+    extends UnmodifiableListView<MusicTrack> {
+  MusicGenreAdmissionInconclusive() : super(const []);
 }
 
 class MusicCatalogUnsupported extends MusicCatalogException {
@@ -397,7 +404,9 @@ abstract class MusicCatalogService {
       const [];
 
   /// Loads verified songs until the opened genre has 50 slots. [filterBatch]
-  /// can require playback proof before a candidate is retained. [countSlots]
+  /// can require playback proof before a candidate is retained. For a single
+  /// candidate, [MusicGenreAdmissionInconclusive] leaves it out of the result
+  /// and preserves its metadata for the next attempt. [countSlots]
   /// can apply visibility and count equivalent recordings as a single slot.
   /// Results include all retained copies in catalog order, including copies
   /// sharing a slot. [onPartialResults] receives immutable snapshots.
