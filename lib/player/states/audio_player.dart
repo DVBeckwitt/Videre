@@ -481,6 +481,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
   int? _seekAwayFromEofRevision;
   int _stallRevision = 0;
   final _stallDetector = AudioStallDetector();
+  NativePlaybackProgress? _lastMusicProgress;
   int? _stallRecoverySourceRevision;
   int? _reportedProgressRevision;
   Timer? _stallTimer;
@@ -1739,6 +1740,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
     _startupProgressTimer = null;
     _stallRevision++;
     _stallDetector.reset(forgetProgress: forgetProgress);
+    if (forgetProgress) _lastMusicProgress = null;
   }
 
   /// Native song time for the separate, silent Music video renderer.
@@ -1895,7 +1897,10 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
     final advanced = playing &&
         _selectedSourceIsMusic &&
         _stallDetector.confirmsPlayback(sample);
-    if (advanced) _playabilitySeekPending = false;
+    if (advanced) {
+      _playabilitySeekPending = false;
+      _lastMusicProgress = sample;
+    }
     if (advanced && _reportedProgressRevision != _sourceLoadRevision) {
       _reportedProgressRevision = _sourceLoadRevision;
       _startupProgressTimer?.cancel();
@@ -2162,6 +2167,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
   }
 
   void _reportMusicAbRepeatSeek(Duration position) {
+    _lastMusicProgress = null;
     resetPlaybackSamples();
     emit(state.copyWith(audioPosition: position));
     player.setEvent(DecoderSeekEvent(position));
@@ -2313,6 +2319,13 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
                   (measured.isPlaying || measured.position > Duration.zero)
               ? measured
               : null,
+          missingMusicSample: _selectedSourceIsMusic &&
+              _sourceAdmitted &&
+              sample != null &&
+              sample.sample == null &&
+              sample.revision == _sourceLoadRevision &&
+              _wantsToPlay &&
+              current.playing,
           stalledAt: stalledAt,
           firstError: error,
           preserveCrossfade: true,
@@ -2905,6 +2918,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
       required Duration? startAt,
       NativePlaybackProgress? stalledAt,
       NativePlaybackProgress? outgoingMusicSample,
+      bool missingMusicSample = false,
       BackendPlayback? selectionRoute,
       ({Video video, bool Function() isCurrent})? cachedQuality,
       ({String? trackId})? watchSelection,
@@ -2938,8 +2952,12 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
       // Choosing a rendition after completion is not a Play command.
       _wantsToPlay = false;
     }
-    var outgoingProgress = stalledAt ?? outgoingMusicSample;
-    var awaitingOutgoingSource = outgoingProgress != null ||
+    final outgoingRevision = _sourceLoadRevision;
+    var outgoingProgress = stalledAt ??
+        outgoingMusicSample ??
+        (missingMusicSample ? _lastMusicProgress : null);
+    var awaitingOutgoingSource = missingMusicSample ||
+        outgoingProgress != null ||
         captureCurrentPosition &&
             _sourceAdmitted &&
             current.processingState != ProcessingState.completed;
@@ -3570,7 +3588,8 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
               // The old stream can resume while its replacement is fetching
               // metadata. Read its paused playhead before replacing it.
               final outgoing = outgoingProgress;
-              if (outgoing != null && _pendingSeek == null) {
+              if ((outgoing != null || missingMusicSample) &&
+                  _pendingSeek == null) {
                 final finalSample = await current
                     .getNativePlaybackProgress()
                     .timeout(const Duration(milliseconds: 350),
@@ -3578,8 +3597,15 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
                     .catchError((Object _) => null);
                 if (!active() || finishOutgoingSource()) return false;
                 if (finalSample != null &&
-                    finalSample.sourceRevision == outgoing.sourceRevision &&
-                    finalSample.sampledAtMillis > outgoing.sampledAtMillis &&
+                    _sourceLoadRevision == outgoingRevision &&
+                    player.state.currentQueueId == queueId &&
+                    finalSample.processingState != ProcessingState.idle &&
+                    finalSample.processingState != ProcessingState.loading &&
+                    (outgoing == null ||
+                        finalSample.sourceRevision == outgoing.sourceRevision &&
+                            finalSample.sampledAtMillis >
+                                outgoing.sampledAtMillis) &&
+                    !finalSample.position.isNegative &&
                     !finalSample.seekPending &&
                     !finalSample.hasError) {
                   if (finishOutgoingSource(
@@ -3587,13 +3613,17 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
                           ProcessingState.completed)) {
                     return false;
                   }
-                  if (finalSample.position > outgoing.position) {
+                  // After a missing first read, startAt is extrapolated. The
+                  // paused native clock can legitimately be behind that guess.
+                  if (outgoing == null ||
+                      finalSample.position >= outgoing.position) {
                     startAt = finalSample.position;
                   }
                 }
               }
               awaitingOutgoingSource = false;
               outgoingProgress = null;
+              missingMusicSample = false;
               final previousRevision = _sourceLoadRevision++;
               resetPlaybackSamples();
               _pendingMusicReliability = null;

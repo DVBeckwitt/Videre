@@ -3626,6 +3626,79 @@ void main() {
     });
   }
 
+  for (final (scenario, expected) in [
+    ('advancing', 19),
+    ('no earlier observation', 19),
+    ('idle without an earlier observation', 11),
+    ('loading without an earlier observation', 11),
+    ('missing twice', 11),
+    ('stale revision', 11),
+    ('regressed native clock', 11),
+    ('stale timestamp', 11),
+    ('seek during read', 3),
+    ('replacement during read', 2),
+    ('new seek', 3),
+    ('extrapolated ahead', 19),
+  ]) {
+    test('Music refresh with a missing first native playhead: $scenario',
+        () async {
+      final native = _NativeAudio();
+      final song = _video('song', preferred).copyWith(
+          musicMetadata: const MusicMetadata(title: 'Song', artist: 'Artist'));
+      final audio = create(native, video: song);
+      await audio.playVideo(false);
+      if (!scenario.endsWith('earlier observation')) {
+        for (final sample in [_progress(8, 8), _progress(10, 10)]) {
+          native.progressSamples.add(sample);
+          await audio.checkForStalledPlayback();
+        }
+      }
+      native.nativePosition =
+          Duration(seconds: scenario == 'extrapolated ahead' ? 24 : 11);
+      player.refreshGate = Completer<void>();
+      player.refreshStarted = Completer<void>();
+      player.refreshedVideo = song.copyWith(playbackSourceId: Object());
+      native.progressSamples.add(null);
+      audio.onPlaybackError(_retryable());
+      final duringRead = scenario.endsWith('during read');
+      final pausedRead = Completer<void>();
+      try {
+        await player.refreshStarted!.future.timeout(const Duration(seconds: 3));
+        expect(native.nativePlaying, isTrue);
+        if (scenario.contains('without an earlier observation')) {
+          native.progressSamples.add(_progress(20, 0,
+              processing: scenario.startsWith('idle')
+                  ? ProcessingState.idle
+                  : ProcessingState.loading));
+        } else if (scenario != 'missing twice') {
+          native.progressSamples.add(_progress(
+              scenario == 'stale timestamp' ? 5 : 20,
+              scenario == 'regressed native clock' ? 9 : 19,
+              revision: scenario == 'stale revision' ? 2 : 1));
+        }
+        if (duringRead) native.progressGate = pausedRead;
+        if (scenario == 'new seek') audio.seek(const Duration(seconds: 3));
+      } finally {
+        player.refreshGate!.complete();
+      }
+      if (duringRead) {
+        await _flush();
+        expect(native.progressSamples, isEmpty);
+        if (scenario == 'seek during read') {
+          audio.seek(const Duration(seconds: 3));
+        } else {
+          final replacement = _video('replacement', preferred)
+              .copyWith(musicMetadata: song.musicMetadata);
+          player.emit(player.state.copyWith(currentlyPlaying: replacement));
+          audio.switchVideo(replacement, startAt: const Duration(seconds: 2));
+        }
+        pausedRead.complete();
+      }
+      await _flush();
+      expect(native.sourcePositions.last, Duration(seconds: expected));
+    });
+  }
+
   test('stall recovery preserves audio played while refreshing the stream',
       () async {
     final native = _NativeAudio();
