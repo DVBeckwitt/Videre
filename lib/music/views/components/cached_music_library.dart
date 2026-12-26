@@ -43,7 +43,10 @@ class CachedMusicLibrary extends StatefulWidget {
 class _CachedMusicLibraryState extends State<CachedMusicLibrary>
     with WidgetsBindingObserver {
   final _selection = MusicSongSelection<(String, String)>();
-  List<CachedMusicSong>? _songs;
+  ({
+    List<CachedMusicSong> songs,
+    Map<(String, String), int> positions
+  })? _listing;
   int _request = 0;
   bool _checking = false;
   bool _keeping = false;
@@ -90,7 +93,7 @@ class _CachedMusicLibraryState extends State<CachedMusicLibrary>
     _visible = visible;
     final request = ++_request;
     _selection.clear();
-    _songs = null;
+    _listing = null;
     _checking = false;
     _failed = false;
     _songEvicted = false;
@@ -254,7 +257,7 @@ class _CachedMusicLibraryState extends State<CachedMusicLibrary>
       if (selectionCurrent != null) rethrow;
       if (current()) {
         setState(() {
-          _songs = null;
+          _listing = null;
           _selection.clear();
           _checking = false;
           _failed = true;
@@ -263,12 +266,14 @@ class _CachedMusicLibraryState extends State<CachedMusicLibrary>
       return;
     }
     if (!current()) return;
-    final byId = {for (final song in songs) _songId(song): song};
+    final positions = {
+      for (final (index, song) in songs.indexed) _songId(song): index,
+    };
     final queue = playInOrder == null
         ? songs
         : [
             for (final song in playInOrder)
-              if (byId[_songId(song)] case final current?) current,
+              if (positions[_songId(song)] case final index?) songs[index],
           ];
     final index = selected == null ||
             (playInOrder != null && queue.length != playInOrder.length)
@@ -276,9 +281,9 @@ class _CachedMusicLibraryState extends State<CachedMusicLibrary>
         : queue.indexWhere((song) => _songId(song) == _songId(selected));
     if (!submittedAfterPop()) {
       setState(() {
-        _songs = songs;
-        _selection.retain(byId.keys);
-        if (remove.isNotEmpty && !byId.keys.any(_selection.contains)) {
+        _listing = (songs: songs, positions: positions);
+        _selection.retain(positions.keys);
+        if (remove.isNotEmpty && !positions.keys.any(_selection.contains)) {
           _selection.clear();
         }
         _checking = index >= 0 && selectionCurrent == null;
@@ -432,7 +437,7 @@ class _CachedMusicLibraryState extends State<CachedMusicLibrary>
     }
     final manager = context.read<DownloadManagerCubit?>();
     final viewIsCurrent = _captureCurrentView(server);
-    final songs = _songs;
+    final listing = _listing;
     final selecting = _selection.active;
     return PopScope(
       canPop: !selecting,
@@ -442,7 +447,8 @@ class _CachedMusicLibraryState extends State<CachedMusicLibrary>
       child: Column(
         children: [
           if (selecting)
-            _selectionBar(songs ?? const [], server, locals, viewIsCurrent)
+            _selectionBar(
+                listing?.songs ?? const [], server, locals, viewIsCurrent)
           else
             Padding(
               padding: const EdgeInsetsDirectional.only(start: 16, end: 6),
@@ -464,19 +470,18 @@ class _CachedMusicLibraryState extends State<CachedMusicLibrary>
               child: Text(locals.musicCachedSongEvicted),
             ),
           Expanded(
-            child: switch (songs) {
+            child: switch (listing) {
               null when _failed =>
                 Center(child: Text(locals.musicCachedSongsError)),
               null => const Center(child: CircularProgressIndicator()),
-              [] => Center(child: Text(locals.musicCachedSongsEmpty)),
-              _ => ListView.builder(
+              (songs: [], positions: _) =>
+                Center(child: Text(locals.musicCachedSongsEmpty)),
+              (:final songs, :final positions) => ListView.builder(
                   itemCount: songs.length,
-                  findChildIndexCallback: (key) {
-                    final index = songs.indexWhere(
-                      (song) => ValueKey((song.videoId, song.rendition)) == key,
-                    );
-                    return index < 0 ? null : index;
-                  },
+                  findChildIndexCallback: (key) =>
+                      key is ValueKey<(String, String)>
+                          ? positions[key.value]
+                          : null,
                   itemBuilder: (context, index) {
                     final song = songs[index];
                     final id = _songId(song);

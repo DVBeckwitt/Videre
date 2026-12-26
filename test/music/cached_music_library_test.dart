@@ -380,6 +380,53 @@ void main() {
         findsOneWidget);
   }, variant: android);
 
+  for (final replaced in [false, true]) {
+    testWidgets(
+        'cached selection follows exact renditions after reorder (replaced: $replaced)',
+        (tester) async {
+      final first = _song('aaaaaaaaaaa', 'First song', 'a');
+      final second = _song('bbbbbbbbbbb', 'Second song', 'b');
+      var rows = [first, second];
+      messenger.setMockMethodCallHandler(_channel, (call) async {
+        expect(call.method, 'cachedMusicSongs');
+        return rows;
+      });
+
+      await open(tester);
+      await tester.pumpAndSettle();
+      await openSongMenu(tester, second);
+      await tester.tap(find.text('Select song'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('First song'));
+      await tester.pumpAndSettle();
+      final firstRow = find.byKey(ValueKey(('aaaaaaaaaaa', 'a' * 64)));
+      final original = tester.element(firstRow);
+      rows = [
+        if (replaced) _song('bbbbbbbbbbb', 'New version', 'c') else second,
+        first,
+      ];
+      await tester.tap(find.byTooltip('Actions for selected songs'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Play'));
+      await tester.pumpAndSettle();
+
+      expect(tester.element(firstRow), same(original));
+      expect(
+          tester.getTopLeft(find.text('First song')).dy,
+          greaterThan(tester
+              .getTopLeft(find.text(replaced ? 'New version' : 'Second song'))
+              .dy));
+      if (replaced) {
+        expect(player.selections, isEmpty);
+        expect(find.text('This song is no longer in the playback cache.'),
+            findsOneWidget);
+      } else {
+        expect(player.selections.single.renditions, ['a' * 64, 'b' * 64]);
+        expect(player.selections.single.startIndex, 0);
+      }
+    }, variant: android);
+  }
+
   testWidgets('Cached songs recheck eviction and play the current cache order',
       (tester) async {
     final first = _song('aaaaaaaaaaa', 'First song', 'a');
