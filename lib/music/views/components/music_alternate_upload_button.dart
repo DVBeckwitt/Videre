@@ -7,7 +7,7 @@ import '../../../player/views/components/player_modal_back_handler.dart';
 import '../../../playlists/models/playlist_reference.dart';
 import '../../../videos/models/video.dart';
 import '../../models/music_alternate_upload.dart';
-import 'music_duration_label.dart';
+import 'package:clipious/utils/media_duration.dart';
 
 class MusicAlternateUploadButton extends StatelessWidget {
   final PlayerCubit player;
@@ -149,7 +149,7 @@ Widget _uploadDialog(BuildContext context, List<Video> choices) {
             subtitle: Text([
               if (video.author case final author?) author,
               if (video.lengthSeconds case final seconds?)
-                formatMusicDuration(seconds),
+                formatMediaDuration(seconds),
             ].join(' · ')),
             onTap: () => Navigator.pop(context, video),
           )

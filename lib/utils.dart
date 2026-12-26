@@ -24,6 +24,8 @@ import 'package:share_plus/share_plus.dart';
 import 'utils/models/country.dart';
 import 'videos/models/video.dart';
 
+export 'utils/media_duration.dart' show prettyDurationCustom;
+
 const phoneMax = 600;
 
 var log = Logger('Utils');
@@ -57,21 +59,6 @@ bool isOk(LogicalKeyboardKey key, {PhysicalKeyboardKey? physicalKeyboardKey}) {
   return selectKeys.any((element) => element == key) ||
       selectPhysicalKeys
           .any((element) => element == physicalKeyboardKey?.usbHidUsage);
-}
-
-String prettyDurationCustom(Duration duration) {
-  var components = <String>[];
-
-  var hours = duration.inHours % 24;
-  if (hours != 0) {
-    components.add('$hours:');
-  }
-  var minutes = duration.inMinutes % 60;
-  components.add('${minutes.toString().padLeft(2, '0')}:');
-
-  var seconds = duration.inSeconds % 60;
-  components.add(seconds.toString().padLeft(2, '0'));
-  return components.join();
 }
 
 NumberFormat compactCurrency = NumberFormat.compactCurrency(

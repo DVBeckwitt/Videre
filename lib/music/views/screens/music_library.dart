@@ -44,7 +44,7 @@ import 'package:clipious/music/views/components/music_details_dialog.dart';
 import 'package:clipious/music/views/components/music_home_playlists.dart';
 import 'package:clipious/music/views/components/music_download_removal.dart';
 import 'package:clipious/music/views/components/music_download_storage_summary.dart';
-import 'package:clipious/music/views/components/music_duration_label.dart';
+import 'package:clipious/utils/media_duration.dart';
 import 'package:clipious/music/views/components/music_fast_scroll.dart';
 import 'package:clipious/music/views/components/music_library_actions.dart';
 import 'package:clipious/music/views/components/music_song_row_swipe.dart';
@@ -3726,7 +3726,7 @@ class MusicLibraryPageState extends State<MusicLibraryPage> {
         Widget content() {
           if (_findFilter != _LibraryFilter.downloads) {
             if (videos.isEmpty && selection == null) return _empty();
-            final duration = musicDurationLabel(
+            final duration = mediaDurationLabel(
                 locals,
                 videos
                     .where(_downloadReady)

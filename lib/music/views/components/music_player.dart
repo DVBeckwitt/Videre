@@ -46,7 +46,7 @@ import 'package:clipious/player/views/components/playlist_loading_notice.dart';
 import 'package:clipious/player/views/components/sponsor_skip_notice.dart';
 import 'package:clipious/settings/states/settings.dart';
 import 'package:clipious/settings/models/db/settings.dart';
-import 'package:clipious/utils.dart';
+import 'package:clipious/utils/media_duration.dart';
 import 'package:clipious/utils/motion.dart';
 import 'package:clipious/videos/models/music_metadata.dart';
 import 'package:clipious/videos/models/ided_video.dart';
@@ -63,7 +63,6 @@ import 'music_ab_repeat_control.dart';
 import 'music_alternate_upload_button.dart';
 import 'music_performance_picker.dart';
 import 'music_audio_quality_button.dart';
-import 'music_duration_label.dart';
 import 'music_library_actions.dart';
 import 'music_lyrics_button.dart';
 import 'music_player_artwork.dart';
@@ -3003,7 +3002,7 @@ class _MusicQueueState extends State<MusicQueue> {
           DownloadedVideo(:final lengthSeconds) => lengthSeconds,
           _ => null,
         });
-    return musicDurationLabel(locals, lengths, complete: complete) ??
+    return mediaDurationLabel(locals, lengths, complete: complete) ??
         (complete
             ? locals.playlistTotalDuration('00:00')
             : locals.playlistDurationUnknown);

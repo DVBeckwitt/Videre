@@ -291,6 +291,14 @@ void main() {
   ];
 
   for (final (name, card) in shortCardLayouts) {
+    testWidgets('$name duration badges keep hours past the first day',
+        (tester) async {
+      await show(
+          tester, card(const Video(videoId: 'long', lengthSeconds: 90123)));
+      expectThumbnailDuration(tester, '25:02:03');
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+
     testWidgets('$name Shorts previews use exact duration badges',
         (tester) async {
       final previous = service;

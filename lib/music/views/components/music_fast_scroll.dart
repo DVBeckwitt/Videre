@@ -10,7 +10,7 @@ import '../../../utils.dart' show selectKeyShortcuts;
 import '../../models/local_music_browse.dart';
 import '../../models/local_music_track.dart';
 import '../../models/music_fast_scroll_sections.dart';
-import 'music_duration_label.dart';
+import 'package:clipious/utils/media_duration.dart';
 
 /// Builds section labels from the primary values of the current display sort.
 /// A collection in source order can omit [sortValue] to show position ranges.
@@ -64,7 +64,7 @@ List<MusicFastScrollSection> musicDeviceCategoryFastScrollSections<T>(
   final labels = AppLocalizations.of(context)!;
   String? durationLabel(T row) {
     final duration = LocalMusicTotals.fromTracks(tracks(row)).durationMs;
-    return duration == null ? null : formatMusicDuration(duration ~/ 1000);
+    return duration == null ? null : formatMediaDuration(duration ~/ 1000);
   }
 
   return _localizedSections<T>(

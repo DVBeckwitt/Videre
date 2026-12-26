@@ -12,7 +12,7 @@ import '../../../videos/models/video.dart';
 import '../../models/music_collection.dart';
 import '../../services/music_catalog_service.dart';
 import '../../services/music_playlist_repair.dart';
-import 'music_duration_label.dart';
+import 'package:clipious/utils/media_duration.dart';
 import 'music_library_actions.dart';
 
 Future<void> showMusicPlaylistRepair(
@@ -183,7 +183,7 @@ class _ReviewState extends State<_Review> {
           video.musicMetadata!.artist,
         if (video.musicMetadata!.album case final album?) album,
         if (video.lengthSeconds case final seconds? when seconds > 0)
-          formatMusicDuration(seconds),
+          formatMediaDuration(seconds),
       ].where((part) => part.isNotEmpty).join(' · ');
 
   Widget _row(MapEntry<int, Video?> result) {

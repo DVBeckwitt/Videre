@@ -14,7 +14,7 @@ import '../../../settings/models/instance_activity_preferences.dart';
 import '../../../videos/models/video.dart';
 import '../../models/music_alternate_upload.dart';
 import '../../services/music_catalog_service.dart';
-import 'music_duration_label.dart';
+import 'package:clipious/utils/media_duration.dart';
 
 Future<void> showMusicPerformances(
     BuildContext context, PlayerCubit player, Video original) async {
@@ -197,7 +197,7 @@ class _MusicPerformanceDialogState extends State<_MusicPerformanceDialog>
                   song.musicMetadata?.artist ?? song.author ?? '',
                   if (song.musicMetadata?.album case final album?) album,
                   if (song.lengthSeconds case final seconds? when seconds > 0)
-                    formatMusicDuration(seconds),
+                    formatMediaDuration(seconds),
                 ].where((part) => part.trim().isNotEmpty).join(' · ')),
                 onTap: () {
                   if (_active && _choices.contains(song)) {

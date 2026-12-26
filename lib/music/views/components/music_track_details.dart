@@ -22,7 +22,7 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:intl/intl.dart';
 import 'package:path/path.dart' as path;
 
-import 'music_duration_label.dart';
+import 'package:clipious/utils/media_duration.dart';
 
 /// Inspects the selected song or file without fetching catalog metadata.
 Future<void> showMusicTrackDetails(
@@ -125,7 +125,7 @@ Future<void> showMusicTrackDetails(
           (
             locals.searchDuration,
             duration > Duration.zero
-                ? formatMusicDuration(duration.inSeconds)
+                ? formatMediaDuration(duration.inSeconds)
                 : null,
           ),
           if (device != null) ...[

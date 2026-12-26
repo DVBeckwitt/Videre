@@ -10,7 +10,7 @@ import 'package:clipious/videos/models/video.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 
-import 'music_duration_label.dart';
+import 'package:clipious/utils/media_duration.dart';
 
 Future<void> showMusicPlaylistEntryReplacement(
   BuildContext context, {
@@ -202,7 +202,7 @@ class _ReplacementDialogState extends State<_ReplacementDialog> {
         if (music.artist.isNotEmpty) music.artist,
         if (music.album case final album? when album.isNotEmpty) album,
         if (video.lengthSeconds case final length? when length > 0)
-          formatMusicDuration(length),
+          formatMediaDuration(length),
       ].join(' · ')),
     );
   }

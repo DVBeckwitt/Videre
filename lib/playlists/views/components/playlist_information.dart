@@ -3,6 +3,7 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 
 import '../../../l10n/generated/app_localizations.dart';
 import '../../../player/models/local_music_playback.dart';
+import '../../../utils/media_duration.dart';
 import '../../models/playlist.dart';
 import '../../models/playlist_reference.dart';
 import '../../states/playlist.dart';
@@ -29,24 +30,16 @@ class PlaylistInformation extends StatelessWidget {
     final cubit = this.playlist == null ? context.watch<PlaylistCubit>() : null;
     final playlist = this.playlist ?? cubit!.state.playlist;
     final reference = this.reference ?? cubit?.reference;
-    final loaded = cubit?.loader.complete ?? this.complete;
+    final loaded = cubit?.loader.complete ?? complete;
     final locals = AppLocalizations.of(context)!;
-    final durations = playlist.videos
-        .where((video) => video.liveNow != true && video.isUpcoming != true)
-        .map((video) => video.lengthSeconds)
-        .whereType<int>()
-        .where((duration) => duration > 0)
-        .toList();
-    final complete = loaded &&
-        playlist.videos.length == playlist.videoCount &&
-        durations.length == playlist.videos.length;
-    final elapsed = Duration(
-        seconds: durations.fold<int>(0, (total, value) => total + value));
-    final minutes = (elapsed.inMinutes % 60).toString().padLeft(2, '0');
-    final seconds = (elapsed.inSeconds % 60).toString().padLeft(2, '0');
-    final duration = elapsed.inHours > 0
-        ? '${elapsed.inHours}:$minutes:$seconds'
-        : '$minutes:$seconds';
+    final duration = mediaDurationLabel(
+      locals,
+      playlist.videos.map((video) =>
+          video.liveNow == true || video.isUpcoming == true
+              ? null
+              : video.lengthSeconds),
+      complete: loaded && playlist.videos.length == playlist.videoCount,
+    );
     final updated = playlist.updated;
     final date = updated != null && updated > 0 && updated < 8640000000000
         ? MaterialLocalizations.of(context).formatMediumDate(
@@ -55,12 +48,12 @@ class PlaylistInformation extends StatelessWidget {
     final details = [
       if (compact && playlist.author.trim().isNotEmpty) playlist.author,
       locals.nVideos(playlist.videoCount),
-      if (durations.isEmpty && playlist.videoCount > 0)
-        locals.playlistDurationUnknown
-      else if (complete)
-        locals.playlistTotalDuration(duration)
-      else
-        locals.playlistKnownDuration(duration),
+      duration ??
+          (playlist.videoCount > 0
+              ? locals.playlistDurationUnknown
+              : loaded
+                  ? locals.playlistTotalDuration('00:00')
+                  : locals.playlistKnownDuration('00:00')),
       if (date == null)
         locals.playlistUpdatedUnknown
       else

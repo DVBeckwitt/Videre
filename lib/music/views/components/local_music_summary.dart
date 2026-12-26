@@ -3,7 +3,7 @@ import 'package:flutter/material.dart';
 import '../../../l10n/generated/app_localizations.dart';
 import '../../../utils/pretty_bytes.dart';
 import '../../models/local_music_browse.dart';
-import 'music_duration_label.dart';
+import 'package:clipious/utils/media_duration.dart';
 
 class LocalMusicSummary extends StatelessWidget {
   const LocalMusicSummary({super.key, required this.totals});
@@ -21,7 +21,7 @@ class LocalMusicSummary extends StatelessWidget {
         : (totals.durationComplete
             ? locals.playlistTotalDuration
             : locals.playlistKnownDuration)(
-            formatMusicDuration(duration ~/ 1000),
+            formatMediaDuration(duration ~/ 1000),
           );
     final sizeLabel = size == null
         ? locals.localMusicSizeUnknown
