@@ -1681,7 +1681,7 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
         continue;
       }
       if (!automaticMusicCandidate(video) ||
-          (genre != null && isGenreRecordingCollection(video)) ||
+          isGenreRecordingCollection(video) ||
           filters.any((filter) => filter.filterVideo(video))) {
         continue;
       }
@@ -1861,6 +1861,9 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
             resultLimit: resultLimit,
             knownPublic: true,
             allowIsolatedFailures: choco,
+            accept: genre == null
+                ? (video) => !isGenreRecordingCollection(video)
+                : null,
             requireRecording: genre != null,
             hasMusicEvidence: page.musicEvidence,
             publishEachRecording: true,

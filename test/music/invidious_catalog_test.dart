@@ -5402,6 +5402,57 @@ void main() {
     }
   });
 
+  for (final interest in [true, false]) {
+    test(
+        '${interest ? 'interest' : 'discovery'} suggestions skip collections and fill from the same page',
+        () async {
+      final compilation = {..._discoveryVideo(0), 'title': 'Jazz Compilation'};
+      final session = {
+        ..._discoveryVideo(1),
+        'title': 'Evening Session',
+        'lengthSeconds': 1800,
+      };
+      final single = {
+        ..._discoveryVideo(2),
+        'title': 'River Crossing (Extended Mix)',
+        'lengthSeconds': 600,
+      };
+      respond = (request) async {
+        if (request.url.path == '/api/v1/search') {
+          return _json([compilation, session, single], request);
+        }
+        final id = request.url.pathSegments.last;
+        if (id == _discoveryId(0)) return _json(_discoveryVideo(0), request);
+        if (id == _discoveryId(1)) {
+          return _json({
+            ...session,
+            'description': 'Tracklist:\n0:00 Paper Lantern\n4:00 Glass River',
+          }, request);
+        }
+        expect(id, _discoveryId(2));
+        return _json(single, request);
+      };
+
+      final snapshots = <List<MusicTrack>>[];
+      final tracks = interest
+          ? await catalog.getInterestSongs('jazz',
+              gridSlotsNeeded: (rows) => 1 - rows.length,
+              onPartialResults: snapshots.add)
+          : await catalog.getDiscoverySongs(onPartialResults: snapshots.add);
+
+      expect(tracks.map((song) => song.videoId), [_discoveryId(2)]);
+      expect(snapshots, isNotEmpty);
+      expect(
+          snapshots.expand((rows) => rows).map((song) => song.videoId).toSet(),
+          {_discoveryId(2)});
+      expect(requests.map((request) => request.url.path), [
+        '/api/v1/search',
+        '/api/v1/videos/${_discoveryId(1)}',
+        '/api/v1/videos/${_discoveryId(2)}',
+      ]);
+    });
+  }
+
   for (final isGenre in [false, true]) {
     test('${isGenre ? 'genre' : 'discovery'} search skips malformed mixed rows',
         () async {
