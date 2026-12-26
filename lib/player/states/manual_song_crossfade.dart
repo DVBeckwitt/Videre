@@ -347,6 +347,9 @@ extension _ManualCrossfadePlayback on _SongTransitionPlayback {
         !fade.advancing.isCompleted &&
         !fade.silentRetry &&
         now >= const Duration(seconds: 2)) {
+      // Let the pending, timeout-bounded read report progress before
+      // muting a song that may already be playing.
+      if (fade.reading) return;
       unawaited(_restoreDuringStartup(fade));
     }
     if (fade.adjustingCut) return;
@@ -481,11 +484,14 @@ extension _ManualCrossfadePlayback on _SongTransitionPlayback {
     fade.reading = false;
     if (!identical(manualFade, fade) || fade.adjustingCut) return;
     final previous = fade.lastSample;
-    fade.lastSample = sample;
     if (sample == null) {
+      // A missing reply contributes no progress. For a direct cut, the
+      // next native timestamp still bounds the gap to the last valid read.
+      if (!fade.immediate) fade.lastSample = null;
       fade.detector.reset();
       return;
     }
+    fade.lastSample = sample;
     if (fade.cutoff case final cutoff?
         when sample.sourceRevision != cutoff.sourceRevision) {
       _failManual(fade, StateError('Selected audio source changed'));

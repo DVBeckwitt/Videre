@@ -840,6 +840,8 @@ void main() {
   for (final (scenario, gap, movement, accepts) in [
     ('400ms', 400, 400, true),
     ('700ms', 700, 700, true),
+    ('missed reply', 340, 276, true),
+    ('missed reply before long gap', 2100, 1800, false),
     ('position jump', 600, 4000, false),
     ('stale time', 2100, 2100, false),
     ('unchanged position', 500, 0, false),
@@ -857,10 +859,12 @@ void main() {
       await _until(() => player.isMusicStandbyBuffered!(next), 'Standby ready');
       final incoming = loaded('next').single;
       final beforePauses = incoming.pauses;
+      final missing = scenario.startsWith('missed reply');
       var samples = 0;
       incoming.progressOverride = () {
         if (!incoming.playing) return {};
         final second = samples++ > 0;
+        if (missing && samples == 2) return null;
         return {
           'sampledAtMillis': 1000 + (second ? gap : 0),
           'positionMillis': second ? movement : 0,
@@ -876,9 +880,10 @@ void main() {
           .prepareMusicSelection(next, Duration.zero, () => true)
           .then((value) => admitted = value);
       try {
-        // Only the first two reports can prove movement. The third repeats
-        // the second record and cannot turn a rejected pair into a pass.
-        await _until(() => admitted != null || samples >= 3, 'Pair evaluated');
+        // Only two valid reports can prove movement. All later replies
+        // repeat the second value and cannot rescue a rejected pair.
+        await _until(() => admitted != null || samples >= (missing ? 4 : 3),
+            'Pair evaluated');
         expect(admitted == true, accepts);
         expect(incoming.seeks, isEmpty);
         if (accepts) {
