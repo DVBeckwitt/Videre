@@ -10,6 +10,7 @@ import 'package:clipious/playlists/models/playlist.dart';
 import 'package:clipious/playlists/models/playlist_reference.dart';
 import 'package:clipious/playlists/models/saved_playlist.dart';
 import 'package:clipious/playlists/services/playlist_library_service.dart';
+import 'package:clipious/playlists/states/playlist_list.dart';
 import 'package:clipious/playlists/views/components/playlist_bookmark_button.dart';
 import 'package:clipious/playlists/views/components/playlist_in_list.dart';
 import 'package:clipious/playlists/views/components/playlist_list.dart';
@@ -500,6 +501,84 @@ void main() {
       expect(tester.takeException(), isNull);
     });
   }
+
+  testWidgets('long TV playlist grids construct cards on demand',
+      (tester) async {
+    var response = Completer<List<Playlist>>();
+    await tester.pumpWidget(host(TvPlaylistGridScreen(
+      playlistList: SingleEndpointList(() => response.future),
+    )));
+    GridView grid() => tester.widget<GridView>(find.byType(GridView));
+    expect(grid().childrenDelegate.estimatedChildCount, 10);
+
+    final rows = List.generate(
+        2000, (i) => source.copyWith(playlistId: 'PL$i', title: 'Playlist $i'));
+    response.complete(rows);
+    await tester.pumpAndSettle();
+    final delegate = grid().childrenDelegate;
+    expect(delegate, isA<SliverChildBuilderDelegate>());
+    expect(delegate.estimatedChildCount, rows.length);
+    expect(find.text('Playlist 0'), findsOneWidget);
+    expect(find.text('Playlist 1999'), findsNothing);
+
+    response = Completer<List<Playlist>>();
+    final cubit =
+        tester.element(find.byType(GridView)).read<PlaylistListCubit>();
+    final refresh = cubit.refreshPlaylists();
+    await tester.pump();
+    await tester.pump();
+    expect(grid().childrenDelegate.estimatedChildCount, rows.length + 10);
+    expect(find.text('Playlist 0'), findsOneWidget);
+    response.complete(rows);
+    await refresh;
+    await tester.pumpAndSettle();
+    expect(grid().childrenDelegate.estimatedChildCount, rows.length);
+    final controller = grid().controller!;
+    controller.jumpTo(controller.position.maxScrollExtent);
+    await tester.pumpAndSettle();
+    expect(find.text('Playlist 1999'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('TV library refresh preserves focused bookmark through reorder',
+      (tester) async {
+    const server = Server(url: 'https://instance.example', id: 'owner');
+    app.setServer(server);
+    final router = _Router();
+    addTearDown(router.dispose);
+    final bookmark = source.copyWith(type: invidiousPlaylist);
+    final other =
+        source.copyWith(playlistId: 'PLother', title: 'Another playlist');
+    var rows = [bookmark, other];
+    await tester.pumpWidget(host(StackRouterScope(
+      controller: router,
+      stateHash: 0,
+      child: TvPlaylistGridScreen(
+          includeSavedPlaylists: true,
+          playlistList: SingleEndpointList(() async => rows)),
+    )));
+    await tester.pumpAndSettle();
+    final title = find.text(source.title);
+    final focus = Focus.of(tester.element(title));
+    focus.requestFocus();
+    await tester.pumpAndSettle();
+    final previous = tester.getCenter(title);
+    rows = [other, bookmark];
+    final cubit = tester.element(title).read<PlaylistListCubit>();
+    await cubit.refreshPlaylists();
+    await tester.pumpAndSettle();
+    expect(tester.getCenter(title).dx, greaterThan(previous.dx));
+    expect(Focus.of(tester.element(title)), same(focus));
+    expect(focus.hasPrimaryFocus, isTrue);
+    await tester.sendKeyEvent(LogicalKeyboardKey.select);
+    final args = router.pushed!.args as TvPlaylistRouteArgs;
+    expect(args.reference, reference);
+    expect(args.bookmarkOwner?.accountId, server.accountId);
+    expect(args.canDeleteVideos, isFalse);
+    router.returned.complete();
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+  });
 
   testWidgets('narrow TV grid shows and opens the empty Watch Later card',
       (tester) async {

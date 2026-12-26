@@ -43,20 +43,6 @@ class PlaylistList extends StatelessWidget {
       final refresh =
           state.paginatedList.hasRefresh() ? cubit.refreshPlaylists : null;
       final emptyFailure = items.isEmpty && state.error.isNotEmpty;
-      Widget card(PlaylistLibraryItem item, {bool tablet = false}) =>
-          PlaylistInList(
-            key: ValueKey(item.key),
-            playlist: item.playlist,
-            reference: item.reference,
-            bookmarkOwner: item.bookmarkOwner,
-            saved: item.saved,
-            canDeleteVideos: canDeleteVideos &&
-                !item.saved &&
-                item.reference?.kind != PlaylistSourceKind.public,
-            small: small,
-            isTablet: tablet,
-            thumbnailsHeight: tablet ? 160 : 95,
-          );
       final list = Column(
         children: [
           Expanded(
@@ -92,7 +78,9 @@ class PlaylistList extends StatelessWidget {
                               itemCount: items.length + (state.loading ? 7 : 0),
                               itemBuilder: (context, index) =>
                                   index < items.length
-                                      ? card(items[index])
+                                      ? playlistLibraryCard(items[index],
+                                          canDeleteVideos: canDeleteVideos,
+                                          small: small)
                                       : PlaylistPlaceHolder(small: small),
                             ),
                             tablet: GridView.builder(
@@ -106,7 +94,10 @@ class PlaylistList extends StatelessWidget {
                                 crossAxisCount: getGridCount(context),
                               ),
                               itemBuilder: (context, index) =>
-                                  card(items[index], tablet: true),
+                                  playlistLibraryCard(items[index],
+                                      canDeleteVideos: canDeleteVideos,
+                                      small: small,
+                                      tablet: true),
                             ),
                           ),
                         ),
@@ -131,6 +122,26 @@ class PlaylistList extends StatelessWidget {
     });
   }
 }
+
+PlaylistInList playlistLibraryCard(PlaylistLibraryItem item,
+        {bool canDeleteVideos = false,
+        bool small = false,
+        bool tablet = false,
+        bool tv = false}) =>
+    PlaylistInList(
+      key: ValueKey(item.key),
+      playlist: item.playlist,
+      reference: item.reference,
+      bookmarkOwner: item.bookmarkOwner,
+      saved: item.saved,
+      canDeleteVideos: canDeleteVideos &&
+          !item.saved &&
+          item.reference?.kind != PlaylistSourceKind.public,
+      small: small,
+      isTablet: tablet,
+      isTv: tv,
+      thumbnailsHeight: tablet ? 160 : 95,
+    );
 
 Widget buildPlaylistList(
     BuildContext context, PaginatedList<Playlist> paginatedList,
