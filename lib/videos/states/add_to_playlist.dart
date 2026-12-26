@@ -1,7 +1,6 @@
 import 'package:bloc/bloc.dart';
 import 'package:clipious/videos/models/video.dart';
 import 'package:freezed_annotation/freezed_annotation.dart';
-import 'package:clipious/extensions.dart';
 import 'package:logging/logging.dart';
 import 'package:clipious/recommendations/recommendation_service.dart';
 
@@ -18,6 +17,7 @@ class AddToPlaylistCubit extends Cubit<AddToPlaylistController> {
   bool accountListUnavailable = false;
   bool Function()? listOwnerCurrent;
   int _load = 0;
+  bool _liking = false;
 
   AddToPlaylistCubit(super.initialState, {this.video}) {
     onReady();
@@ -55,99 +55,108 @@ class AddToPlaylistCubit extends Cubit<AddToPlaylistController> {
     }
   }
 
-  Future<void> onReady() async {
-    if (isClosed) return;
-    await getAllPlaylists();
-    await countPlaylistsForVideo();
-    await checkVideoLikeStatus();
+  Future<List<Playlist>?> _playlists() async {
+    try {
+      return await service.getUserPlaylists(postProcessing: false);
+    } catch (_) {
+      return null;
+    }
   }
 
-  Future<void> getAllPlaylists() async {
+  bool Function()? _ownerCheck(AccountPlaylistPage? page) {
+    if (page == null) return null;
+    return () {
+      try {
+        return page.isCurrent();
+      } on StateError {
+        // A fixed-profile database throws if the profile was deleted.
+        return false;
+      }
+    };
+  }
+
+  void _publish(List<Playlist>? rows) {
+    final page = rows is AccountPlaylistPage ? rows : null;
+    if (rows != null) listOwnerCurrent = _ownerCheck(page);
+    final current = rows != null && listOwnerCurrent?.call() != false;
+    accountListUnavailable = !current || page?.unavailable == true;
+    final playlists = current ? rows : const <Playlist>[];
+    var count = 0;
+    bool? liked;
+    for (final playlist in playlists) {
+      final contains =
+          playlist.videos.any((item) => item.videoId == state.videoId);
+      if (contains) count++;
+      // Only the first matching playlist owns the Like button.
+      if (playlist.title == likePlaylistName) liked ??= contains;
+    }
+    emit(state.copyWith(
+        playlists: playlists,
+        playListCount: count,
+        isVideoLiked: liked ?? false,
+        loading: false));
+  }
+
+  Future<void> onReady() async {
+    if (isClosed || _liking) return;
     final load = ++_load;
     emit(state.copyWith(loading: true));
-    try {
-      final playlists = await service.getUserPlaylists(postProcessing: false);
-      if (isClosed || load != _load) return;
-      final page = playlists is AccountPlaylistPage ? playlists : null;
-      listOwnerCurrent = page?.isCurrent;
-      accountListUnavailable =
-          page?.unavailable == true || page?.isCurrent() == false;
-      emit(state.copyWith(
-          playlists: page?.isCurrent() == false ? [] : playlists,
-          loading: false));
-    } catch (_) {
-      if (isClosed || load != _load) return;
-      accountListUnavailable = true;
-      emit(state.copyWith(playlists: [], loading: false));
-    }
-  }
-
-  Future<Playlist?> likePlaylist() async {
-    Playlist? pl =
-        state.playlists.firstWhereOrNull((pl) => pl.title == likePlaylistName);
-
-    return pl;
-  }
-
-  Future<void> checkVideoLikeStatus() async {
-    Playlist? p = await likePlaylist();
-    Video? video = p?.videos
-        .firstWhereOrNull((element) => element.videoId == state.videoId);
-
-    bool isVideoLiked = video != null;
-
-    if (!isClosed) {
-      emit(state.copyWith(isVideoLiked: isVideoLiked));
-      log.fine('video is currently liked ? $state.isVideoLiked');
-    }
-  }
-
-  Future<Playlist?> createPlayList() async {
-    await service.createPlayList(likePlaylistName, 'local');
-    await onReady();
-    return likePlaylist();
-  }
-
-  Future<void> countPlaylistsForVideo() async {
-    int playListCount = state.playlists
-        .where((list) =>
-            list.videos.indexWhere((video) => video.videoId == state.videoId) >=
-            0)
-        .length;
-    log.fine('playlist count ${state.playListCount}');
-    if (!isClosed) {
-      emit(state.copyWith(playListCount: playListCount));
-    }
+    final rows = await _playlists();
+    if (!isClosed && load == _load) _publish(rows);
   }
 
   Future<void> toggleLike() async {
-    final owner = RecommendationService.forProfile(db, db.profileId);
-    final generation = owner.generation(_recommendationDomain);
-    emit(state.copyWith(loading: true));
-
-    await onReady();
-    if (isClosed || listOwnerCurrent?.call() == false) return;
-    Playlist? p = await likePlaylist();
-    if (accountListUnavailable && p == null) return;
-    p ??= await createPlayList();
-
-    if (p != null) {
-      if (state.isVideoLiked) {
-        log.fine('Video is liked, unliking it');
-        Video? v = p.videos
-            .firstWhereOrNull((element) => element.videoId == state.videoId);
-        final indexId = p.isLocal ? v?.videoId : v?.indexId;
-        if (indexId != null) {
-          await service.deleteUserPlaylistVideo(p.playlistId, indexId);
-        }
-      } else {
-        log.fine('Video is not liked yet, we add it to the like playlist');
-        await service.addVideoToPlaylist(p.playlistId, state.videoId,
-            video: video);
-        await _recordPreference(owner, RecommendationFeedback.like, generation);
-      }
+    if (isClosed || state.loading) return;
+    final originalOwner = listOwnerCurrent;
+    if (originalOwner?.call() == false) {
+      _publish(null);
+      return;
     }
-    if (!isClosed) await onReady();
+    final database = db;
+    final owner =
+        RecommendationService.forProfile(database, database.profileId);
+    final generation = owner.generation(_recommendationDomain);
+    bool Function()? pageCurrent;
+    bool current() =>
+        !isClosed &&
+        identical(database, db) &&
+        database.profileId == owner.profileId &&
+        originalOwner?.call() != false &&
+        pageCurrent?.call() != false;
+
+    _liking = true;
+    emit(state.copyWith(loading: true));
+    List<Playlist>? rows;
+    try {
+      rows = await _playlists();
+      if (rows == null) return;
+      final page = rows is AccountPlaylistPage ? rows : null;
+      pageCurrent = _ownerCheck(page);
+      if (!current()) return;
+      final likes = rows.where((p) => p.title == likePlaylistName).firstOrNull;
+      if (likes == null && page?.unavailable == true) return;
+      final occurrence = likes?.videos
+          .where((item) => item.videoId == state.videoId)
+          .firstOrNull;
+      if (likes != null && occurrence != null) {
+        final id = likes.isLocal ? occurrence.videoId : occurrence.indexId;
+        if (id == null) return;
+        await service.deleteUserPlaylistVideo(likes.playlistId, id);
+      } else {
+        final id = likes?.playlistId ??
+            await service.createPlayList(likePlaylistName, 'local');
+        if (id == null || !current()) return;
+        await service.addVideoToPlaylist(id, state.videoId, video: video);
+        if (current()) {
+          await _recordPreference(
+              owner, RecommendationFeedback.like, generation);
+        }
+      }
+      if (current()) rows = await _playlists();
+    } finally {
+      _liking = false;
+      if (!isClosed) _publish(current() ? rows : null);
+    }
   }
 
   Future<void> saveVideoToPlaylist(String selectedPlaylistId) async {
