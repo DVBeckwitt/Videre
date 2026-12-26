@@ -852,24 +852,29 @@ class SubscriptionVideoList extends PaginatedList<Video> {
           ...followIds,
         }.where((id) => _accountChannelCursors[id] != _done).toList();
         var dispatched = 0;
-        var unavailable = 0;
+        var unproductive = 0;
         var foundUploads = false;
-        // A fast, unavailable or empty channel must release its slot for
-        // another follow. Bound the requests on a wholly unavailable instance
-        // and keep timed-out slots occupied until the next user action.
+        // Keep hidden rows for later filter changes, but don't let them
+        // end the search for a visible upload. They share the failed-channel
+        // budget so a watched-only roster cannot trigger a full scan.
         Future<void> loadNextFollow() async {
           while (dispatched < order.length &&
               !foundUploads &&
               !blockedChannelAccounts.contains(source.accountId) &&
-              unavailable < 2 * _maximumConcurrentChannels &&
+              unproductive < 2 * _maximumConcurrentChannels &&
               !operation.workExpired) {
             final id = order[dispatched++];
             final released = await loadChannel(id, source, followed: true);
             final uploads = followedUploads[id];
             if (uploads == null) {
-              unavailable++;
+              unproductive++;
             } else if (uploads.isNotEmpty) {
-              foundUploads = true;
+              if (visibleItems(uploads).any((row) =>
+                  !row.filterHide && !_seenVideoIds.contains(row.videoId))) {
+                foundUploads = true;
+              } else {
+                unproductive++;
+              }
             }
             if (!released) return;
           }

@@ -982,6 +982,80 @@ void main() {
     expect(fakeService.continuations, [null, null]);
   });
 
+  Future<List<String>> followsWithLastUploadUnwatched(int count) async {
+    await signIntoPlayback();
+    await db.deleteOfflineSubscription('UC123');
+    await db.saveSetting(
+        SettingsValue(hideWatchedSubscriptionsSettingName, 'true'));
+    final ids = [
+      for (var i = 0; i < count; i++) 'UC${i.toString().padLeft(22, '0')}'
+    ];
+    fakeService.follows = ids;
+    for (final id in ids) {
+      fakeService.suppliedUploads[(id, null)] =
+          VideosWithContinuation([upload('item-$id', id, 1)], null);
+      if (id != ids.last) await db.saveProgress(Progress(1, 'item-$id'));
+    }
+    return ids;
+  }
+
+  test('fallback publishes an unwatched upload while a follow is stalled',
+      () async {
+    final ids = await followsWithLastUploadUnwatched(5);
+    final account = fakeService.pendingFeeds[playback.accountId] =
+        _PendingResponse<UserFeed>();
+    final slow = fakeService.pendingChannels[ids.first] =
+        _PendingResponse<VideosWithContinuation>();
+    final list = SubscriptionVideoList(
+      sourceTimeout: const Duration(milliseconds: 600),
+      batchTimeout: const Duration(seconds: 3),
+    ).fork(isVisible: () => false);
+    final cubit = ItemListCubit<Video>(ItemListState(itemList: list));
+    addTearDown(cubit.close);
+    await account.started.future;
+    final first = cubit.stream
+        .firstWhere((state) => state.items.isNotEmpty || !state.loading);
+    account.response.completeError(TimeoutException('Account feed stalled'));
+    await slow.started.future;
+    final preview = await first.timeout(const Duration(seconds: 3));
+    expect(preview.items.map((v) => v.videoId), ['item-${ids.last}']);
+    expect(preview.loading, isTrue);
+    expect(slow.response.isCompleted, isFalse);
+    final settled = cubit.stream.firstWhere((state) => !state.loading);
+    slow.response.complete(VideosWithContinuation([], null));
+    expect((await settled).items.single.videoId, 'item-${ids.last}');
+    expect(fakeService.feedPages, [1]);
+    expect(fakeService.channelRequests.map((request) => request.$1),
+        unorderedEquals(ids));
+    await db.saveSetting(
+        SettingsValue(hideWatchedSubscriptionsSettingName, 'false'));
+    playbackHistoryRevision.value++;
+    expect(cubit.state.items, hasLength(4));
+  });
+
+  test('fallback bounds watched-only channels and resumes on load more',
+      () async {
+    final ids = await followsWithLastUploadUnwatched(16);
+    final list = SubscriptionVideoList();
+    Future<List<Video>> fallback(Future<List<Video>> Function() load) async {
+      final pending = fakeService.pendingFeeds[playback.accountId] =
+          _PendingResponse<UserFeed>();
+      final result = load();
+      await pending.started.future;
+      pending.response.completeError(TimeoutException('Account feed stalled'));
+      return result;
+    }
+
+    final hidden = await fallback(list.getItems);
+    expect(list.visibleItems(hidden), isEmpty);
+    expect(hidden.length, inInclusiveRange(8, 11));
+    expect(list.getHasMore(), isTrue);
+    final remaining = await fallback(list.getMoreItems);
+    expect(list.visibleItems(remaining).single.authorId, ids.last);
+    expect(fakeService.channelRequests.map((request) => request.$1),
+        unorderedEquals(ids));
+  });
+
   test('a stalled unrelated channel cannot block a filtered healthy feed',
       () async {
     await signIntoPlayback();
