@@ -34,6 +34,73 @@ List<TimedComment> _index(
     );
 
 void main() {
+  test('appends, edits, renumbering and replacement keep fresh row identities',
+      () {
+    final cache = TimedCommentCache();
+    final first = _comment('1', '0:14');
+    final duplicate = _comment(' 1 ', '0:05');
+    final miss = _comment('2', 'plain');
+    final rows = [first, duplicate, miss, _comment('', '0:14')];
+
+    void check() {
+      final actual = TimedComment.index(rows,
+          videoId: _videoId, duration: _duration, cache: cache);
+      expect(
+        actual.map((entry) => (entry.comment, entry.timestamp)),
+        _index(rows).map((entry) => (entry.comment, entry.timestamp)),
+      );
+    }
+
+    check();
+    rows.addAll([_comment('2', '0:04'), _comment('', '0:14')]);
+    check();
+    first.commentId = '3';
+    miss.content = '0:02';
+    check();
+    first.content = 'no time';
+    duplicate.commentId = '2';
+    check();
+    rows.setAll(0, rows.reversed.toList());
+    check();
+    rows
+      ..clear()
+      ..add(_comment('2', '0:14'));
+    check();
+  });
+
+  test('timestamp hits and misses are scoped to video, duration and server URL',
+      () {
+    final cache = TimedCommentCache();
+    final rows = [
+      _comment('local', 'https://instance.example/iv/watch?v=$_videoId&t=25'),
+      _comment('other', 'https://youtu.be/9bZkp7q19f0?t=17'),
+      _comment('clock', '0:30'),
+    ];
+    final server = Server(url: 'https://instance.example/iv');
+    List<String> ids(
+            {String videoId = _videoId,
+            Duration duration = _duration,
+            Server? provider}) =>
+        TimedComment.index(rows,
+                videoId: videoId,
+                duration: duration,
+                server: provider,
+                cache: cache)
+            .map((entry) => entry.comment.commentId)
+            .toList();
+
+    expect(ids(), ['clock']);
+    expect(ids(provider: server), ['local', 'clock']);
+    expect(ids(provider: server, duration: const Duration(seconds: 30)),
+        ['local']);
+    expect(ids(provider: server, duration: Duration.zero), isEmpty);
+    expect(ids(provider: server), ['local', 'clock']);
+    expect(ids(provider: server, videoId: '9bZkp7q19f0'), ['other', 'clock']);
+    expect(ids(provider: server), ['local', 'clock']);
+    expect(
+        ids(provider: Server(url: 'https://instance.example/v2')), ['clock']);
+  });
+
   test('orders loaded pages by the earliest valid time in each comment', () {
     final firstPage = [
       _comment('longer', '(1:02:03)'),

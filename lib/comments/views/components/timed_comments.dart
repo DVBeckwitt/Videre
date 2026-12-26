@@ -49,6 +49,7 @@ class _TimedComments extends StatefulWidget {
 class _TimedCommentsState extends State<_TimedComments> {
   final _scroll = ScrollController(keepScrollOffset: false);
   final _rows = Map<Comment, GlobalKey>.identity();
+  final _cache = TimedCommentCache();
   late List<TimedComment> _entries;
   bool _following = false;
   int? _lastAnchor;
@@ -63,6 +64,9 @@ class _TimedCommentsState extends State<_TimedComments> {
   void didUpdateWidget(_TimedComments oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.state.comments != widget.state.comments ||
+        oldWidget.state.video.videoId != widget.state.video.videoId ||
+        oldWidget.state.video.lengthSeconds !=
+            widget.state.video.lengthSeconds ||
         oldWidget.server?.url != widget.server?.url) {
       _indexComments();
     }
@@ -75,6 +79,7 @@ class _TimedCommentsState extends State<_TimedComments> {
       duration: Duration(seconds: video.lengthSeconds ?? 0),
       videoId: video.videoId,
       server: widget.server,
+      cache: _cache,
     );
     _lastAnchor = null;
     final comments = _entries.map((entry) => entry.comment).toSet();
