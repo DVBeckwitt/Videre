@@ -3661,6 +3661,7 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
         final library = _library;
         final available = <DownloadedVideo>[];
         final inaccessible = <DownloadedVideo, PlatformException>{};
+        final paths = PrivateDownloadPaths(library.profileId);
         var changed = false;
         try {
           for (final snapshot in requested) {
@@ -3677,7 +3678,7 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
             final bool playable;
             if (uri == null) {
               try {
-                final stat = await File(await video.effectivePath).stat();
+                final stat = await File(await paths.path(video)).stat();
                 playable =
                     stat.type == FileSystemEntityType.file && stat.size > 0;
               } on Exception catch (error) {

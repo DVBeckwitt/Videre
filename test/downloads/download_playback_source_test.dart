@@ -819,6 +819,29 @@ void main() {
             document('unowned').copyWith(folderUri: null),
           ]),
           [video, shared]);
+      expect(pathCalls, 1);
+    });
+
+    test('a failed folder lookup can recover within the same shelf', () async {
+      messenger.setMockMethodCallHandler(pathProvider, (_) async {
+        if (++pathCalls == 1) throw PlatformException(code: 'unavailable');
+        return documents.path;
+      });
+      final later = video.copyWith(videoId: 'later');
+      messenger.setMockMethodCallHandler(storageChannel, (call) async {
+        final files = (call.arguments['files'] as List).cast<Map>();
+        expect(files.map((file) => file['key']), ['later', 'legacy']);
+        return {
+          for (final file in files)
+            file['key']: {'identity': 'a' * 64, 'byteLength': 3}
+        };
+      });
+
+      expect(
+          await storage.probeVideoFiles(video.profileId,
+              [video.copyWith(videoId: 'unavailable'), later, video]),
+          [later, video]);
+      expect(pathCalls, 2);
     });
 
     test('fills the bounded shelf past missing and filtered rows', () async {

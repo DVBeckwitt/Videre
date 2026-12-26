@@ -4,8 +4,6 @@ import 'dart:io';
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
-import 'package:path/path.dart' as p;
-import 'package:path_provider/path_provider.dart';
 
 import '../../music/models/music_file_audio_format.dart';
 import '../models/downloaded_video.dart';
@@ -133,15 +131,6 @@ class DownloadStorage {
       !file.audioOnly &&
       (file.storageUri == null) == (file.folderUri == null);
 
-  static Future<String> _privateMusicFolder(String profileId) async =>
-      p.joinAll([
-        (await getApplicationDocumentsDirectory()).path,
-        ...privateDownloadFolderSegments(profileId),
-      ]);
-
-  static String _privateMusicUri(String folder, DownloadedVideo file) =>
-      Uri.file(p.join(folder, '${file.videoId}.${file.extension}')).toString();
-
   Future<String?> musicFileProof(DownloadedVideo file,
           {bool verifyCompletion = false}) async =>
       _readyMusicFile(file, file.profileId)
@@ -156,8 +145,6 @@ class DownloadStorage {
       return null;
     }
     final proofs = await _probeFiles(file.profileId, [file],
-        privateUri: (file) async =>
-            Uri.file(await file.effectivePath).toString(),
         expectedSha256: verifyCompletion
             ? file.verifiedEditedSha256 ?? file.playbackProvenance?.sha256
             : null);
@@ -167,19 +154,13 @@ class DownloadStorage {
   /// Checks that completed owned files are still readable and captures an
   /// opaque native descriptor identity without reading their audio bytes.
   Future<List<MusicFileProbe>> probeMusicFiles(
-      String profileId, Iterable<DownloadedVideo> downloads,
-      {bool includeFileDates = false}) {
-    String? privateFolder;
-    return _probeFiles(
-      profileId,
-      downloads.where((file) => _readyMusicFile(file, profileId)),
-      includeFileDates: includeFileDates,
-      privateUri: (file) async {
-        privateFolder ??= await _privateMusicFolder(profileId);
-        return _privateMusicUri(privateFolder!, file);
-      },
-    );
-  }
+          String profileId, Iterable<DownloadedVideo> downloads,
+          {bool includeFileDates = false}) =>
+      _probeFiles(
+        profileId,
+        downloads.where((file) => _readyMusicFile(file, profileId)),
+        includeFileDates: includeFileDates,
+      );
 
   /// Probes completed video files through the same owned storage descriptors.
   Future<List<DownloadedVideo>> probeVideoFiles(
@@ -187,7 +168,6 @@ class DownloadStorage {
     final probes = await _probeFiles(
       profileId,
       downloads.where((file) => isReadyVideoFile(file, profileId)),
-      privateUri: (file) async => Uri.file(await file.effectivePath).toString(),
     );
     return probes.map((probe) => probe.download).toList();
   }
@@ -216,7 +196,7 @@ class DownloadStorage {
 
     try {
       final uri = file.storageUri ??
-          _privateMusicUri(await _privateMusicFolder(profileId), file);
+          await PrivateDownloadPaths(profileId, createFolder: false).uri(file);
       final expectedLength = file.playbackProvenance?.byteLength;
       final available = await _channel.invokeMapMethod<String, Object?>(
         'probeMusicFiles',
@@ -290,10 +270,9 @@ class DownloadStorage {
 
   Future<List<DownloadFileProbe>> _probeFiles(
       String profileId, Iterable<DownloadedVideo> downloads,
-      {required Future<String> Function(DownloadedVideo) privateUri,
-      bool includeFileDates = false,
-      String? expectedSha256}) async {
+      {bool includeFileDates = false, String? expectedSha256}) async {
     if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return [];
+    final paths = PrivateDownloadPaths(profileId, createFolder: false);
     final files = downloads.toList(growable: false);
     final result = <DownloadFileProbe>[];
     for (var start = 0; start < files.length; start += 64) {
@@ -301,7 +280,7 @@ class DownloadStorage {
       for (final file in files.skip(start).take(64)) {
         try {
           if ((file.storageUri == null) != (file.folderUri == null)) continue;
-          final uri = file.storageUri ?? await privateUri(file);
+          final uri = file.storageUri ?? await paths.uri(file);
           batch[file.videoId] = (file: file, uri: uri);
         } on Exception {
           // A missing private destination does not affect other downloads.
@@ -393,7 +372,8 @@ class DownloadStorage {
     }
     try {
       final uri = file.storageUri ??
-          _privateMusicUri(await _privateMusicFolder(file.profileId), file);
+          await PrivateDownloadPaths(file.profileId, createFolder: false)
+              .uri(file);
       if (!isCurrent()) return null;
       return {
         'profileId': file.profileId,

@@ -4024,6 +4024,11 @@ void main() {
         if (interrupted) throw StateError('Selection interrupted');
       }
 
+      var lookups = 0;
+      messenger.setMockMethodCallHandler(pathProvider, (_) async {
+        lookups++;
+        return documentsDirectory.path;
+      });
       final result = manager.availableForPlayback(requested());
       if (interrupted) {
         await expectLater(result, throwsStateError);
@@ -4032,6 +4037,7 @@ void main() {
       }
       await Future<void>.delayed(Duration.zero);
       expect(updates, [2]);
+      expect(lookups, 1);
       expect(
           manager.state.videos
               .singleWhere((row) => row.videoId == 'ready')

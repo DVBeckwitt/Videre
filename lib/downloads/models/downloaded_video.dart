@@ -435,11 +435,8 @@ sealed class DownloadedVideo with _$DownloadedVideo implements IdedVideo {
     return videoId;
   }
 
-  Future<String> _privatePath(String extension) async {
-    final id = _fileId;
-    final dir = await _getDownloadFolder();
-    return p.join(dir.path, '$id.$extension');
-  }
+  Future<String> _privatePath(String extension) =>
+      PrivateDownloadPaths(profileId)._path(this, extension);
 
   @JsonKey(includeFromJson: false, includeToJson: false)
   Future<String> get downloadPath => _privatePath(extension);
@@ -459,14 +456,8 @@ sealed class DownloadedVideo with _$DownloadedVideo implements IdedVideo {
 
   /// Older video downloads can have an MP4 file without a saved container.
   @JsonKey(includeFromJson: false, includeToJson: false)
-  Future<String> get effectivePath async {
-    if (storageUri != null) return storageUri!;
-    final path = await downloadPath;
-    if (container == null && !audioOnly && !await File(path).exists()) {
-      return _privatePath('mp4');
-    }
-    return path;
-  }
+  Future<String> get effectivePath async =>
+      storageUri ?? await PrivateDownloadPaths(profileId).path(this);
 
   String get fileName {
     final id = _fileId;
@@ -534,15 +525,43 @@ sealed class DownloadedVideo with _$DownloadedVideo implements IdedVideo {
   /// Retained captions let the Flutter player show subtitles while offline.
   @JsonKey(includeFromJson: false, includeToJson: false)
   Future<String> get subtitlePath => _privatePath('vtt');
+}
 
-  Future<Directory> _getDownloadFolder() async {
-    final documents = await getApplicationDocumentsDirectory();
-    final dir = Directory(p.joinAll(
-        [documents.path, ...privateDownloadFolderSegments(profileId)]));
-    if (!(await dir.exists())) {
-      await dir.create(recursive: true);
+/// Reuse a successful directory lookup within one profile's file scan.
+class PrivateDownloadPaths {
+  final String profileId;
+  final bool createFolder;
+  String? _folder;
+
+  PrivateDownloadPaths(this.profileId, {this.createFolder = true});
+
+  Future<String> _path(DownloadedVideo file, String extension) async {
+    if (file.profileId != profileId) {
+      throw const FormatException('Mismatched download profile');
     }
-
-    return dir;
+    final id = file._fileId;
+    final folder = _folder ??= await _resolveFolder();
+    return p.join(folder, '$id.$extension');
   }
+
+  Future<String> _resolveFolder() async {
+    final segments = privateDownloadFolderSegments(profileId);
+    final documents = await getApplicationDocumentsDirectory();
+    final dir = Directory(p.joinAll([documents.path, ...segments]));
+    if (createFolder && !await dir.exists()) await dir.create(recursive: true);
+    return dir.path;
+  }
+
+  Future<String> path(DownloadedVideo file) async {
+    final path = await _path(file, file.extension);
+    if (file.container == null &&
+        !file.audioOnly &&
+        !await File(path).exists()) {
+      return p.setExtension(path, '.mp4');
+    }
+    return path;
+  }
+
+  Future<String> uri(DownloadedVideo file) async =>
+      Uri.file(await path(file)).toString();
 }
