@@ -6,6 +6,7 @@ import 'package:clipious/l10n/generated/app_localizations.dart';
 import 'package:clipious/videos/states/add_to_playlist.dart';
 import 'package:clipious/videos/models/video.dart';
 
+import '../../../app/states/app.dart';
 import 'add_to_playlist_dialog.dart';
 
 enum AddToPlayListButtonType {
@@ -30,7 +31,7 @@ class AddToPlayListButton extends StatelessWidget {
       this.afterAdd,
       this.inPlayer = false});
 
-  showAddToPlaylistDialog(BuildContext context) async {
+  Future<void> showAddToPlaylistDialog(BuildContext context) async {
     var cubit = context.read<AddToPlaylistCubit>();
     final added = await AddToPlaylistDialog.showForVideo(context, cubit,
         inPlayer: inPlayer);
@@ -43,7 +44,10 @@ class AddToPlayListButton extends StatelessWidget {
     var textTheme = Theme.of(context).textTheme;
     var locals = AppLocalizations.of(context)!;
 
+    final session =
+        context.select((AppCubit? app) => app?.state.sessionRevision);
     return BlocProvider(
+      key: ValueKey((session, videoId)),
       create: (BuildContext context) =>
           AddToPlaylistCubit(AddToPlaylistController(videoId), video: video),
       child: BlocBuilder<AddToPlaylistCubit, AddToPlaylistController>(
@@ -82,7 +86,10 @@ class AddToPlayListButton extends StatelessWidget {
           (AddToPlayListButtonType.appBar) => Row(
               children: [
                 IconButton(
-                  onPressed: state.loading ? () {} : cubit.toggleLike,
+                  onPressed: state.loading
+                      ? () {}
+                      : () => AddToPlaylistDialog.toggleLike(context, cubit,
+                          inPlayer: inPlayer),
                   icon: state.isVideoLiked
                       ? const Icon(Icons.favorite)
                       : const Icon(Icons.favorite_border),

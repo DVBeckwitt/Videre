@@ -3,9 +3,7 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:intl/intl.dart';
 
 import '../../../app/states/app.dart';
-import '../../../globals.dart';
 import '../../../l10n/generated/app_localizations.dart';
-import '../../../player/states/player.dart';
 import '../../../utils.dart';
 import '../../models/video.dart';
 import '../../states/add_to_playlist.dart';
@@ -51,39 +49,6 @@ class WatchVideoActions extends StatelessWidget {
     this.onCloseNotes,
   });
 
-  void _openSave(BuildContext context, AddToPlaylistCubit cubit) {
-    final database = db;
-    final profile = database.profileId;
-    final app = context.read<AppCubit?>();
-    final session = app?.state;
-    final player = inPlayer ? context.read<PlayerCubit>() : null;
-    final occurrence = player?.playbackOccurrenceRevision;
-    final queueId = player?.state.currentQueueId;
-
-    bool isCurrent() =>
-        context.mounted &&
-        !cubit.isClosed &&
-        identical(db, database) &&
-        database.profileId == profile &&
-        (app == null ||
-            (!app.isClosed &&
-                !app.state.globalLoading &&
-                !app.state.sessionRecoveryRequired &&
-                app.state.profileId == session?.profileId &&
-                app.state.sessionRevision == session?.sessionRevision &&
-                app.state.server == session?.server)) &&
-        (player == null ||
-            (!player.isClosed &&
-                player.playbackOccurrenceRevision == occurrence &&
-                player.state.currentQueueId == queueId &&
-                player.state.currentlyPlaying?.videoId == video.videoId));
-
-    if (isCurrent()) {
-      AddToPlaylistDialog.showForVideo(context, cubit,
-          inPlayer: inPlayer, isCurrent: isCurrent);
-    }
-  }
-
   @override
   Widget build(BuildContext context) {
     final session =
@@ -118,7 +83,10 @@ class WatchVideoActions extends StatelessWidget {
               : likeCount;
           final likeDescription =
               likeMetric == null ? likeLabel : '$likeLabel, $likeMetric';
-          final toggleLike = state.loading ? null : cubit.toggleLike;
+          final toggleLike = state.loading
+              ? null
+              : () => AddToPlaylistDialog.toggleLike(context, cubit,
+                  inPlayer: inPlayer);
           final dislikeLabel = dislikeCount == null
               ? locals.watchDislikes
               : '${locals.watchDislikes}, $dislikeCount';
@@ -205,8 +173,10 @@ class WatchVideoActions extends StatelessWidget {
                 key: const ValueKey('watch-save'),
                 tooltip: locals.musicSaveToPlaylist,
                 style: controlsStyle,
-                onPressed:
-                    state.loading ? null : () => _openSave(context, cubit),
+                onPressed: state.loading
+                    ? null
+                    : () => AddToPlaylistDialog.showForVideo(context, cubit,
+                        inPlayer: inPlayer),
                 icon: const Icon(Icons.bookmark_border_rounded),
               ),
               share: IconButton(

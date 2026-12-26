@@ -11,6 +11,7 @@ import 'package:clipious/player/models/backend_playback.dart';
 import 'package:clipious/player/states/player.dart';
 import 'package:clipious/player/views/components/expanded_player.dart';
 import 'package:clipious/player/views/tablet/expanded_player.dart';
+import 'package:clipious/playlists/models/playlist.dart';
 import 'package:clipious/service.dart';
 import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/settings/models/db/settings.dart';
@@ -19,7 +20,10 @@ import 'package:clipious/utils.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
 import 'package:clipious/videos/models/dislike.dart';
 import 'package:clipious/videos/models/video.dart';
+import 'package:clipious/videos/states/add_to_playlist.dart';
 import 'package:clipious/videos/states/video.dart';
+import 'package:clipious/videos/views/components/add_to_playlist_button.dart';
+import 'package:clipious/videos/views/components/watch_video_actions.dart';
 import 'package:clipious/videos/views/components/info.dart';
 import 'package:clipious/videos/views/components/video_dislike_metrics.dart';
 import 'package:clipious/videos/views/screens/info_tab.dart';
@@ -58,6 +62,32 @@ class _DislikeService extends Service {
           VideoLoadObserver? loadObserver,
           void Function(BackendPlayback request)? onBackendRequest}) async =>
       _video;
+}
+
+class _LikeService extends Service {
+  final firstWrite = Completer<void>();
+  final writes = <String>[];
+  bool current = true;
+  final saved = <Video>[];
+
+  @override
+  Future<List<Playlist>> getUserPlaylists({bool postProcessing = true}) async =>
+      AccountPlaylistPage([
+        Playlist(
+            playlistId: 'local:likes',
+            title: likePlaylistName,
+            author: '',
+            videoCount: saved.length,
+            videos: saved.toList()),
+      ], source: null, isCurrent: () => current);
+
+  @override
+  Future<void> addVideoToPlaylist(String playListId, String videoId,
+      {Video? video}) async {
+    writes.add(videoId);
+    if (writes.length == 1) await firstWrite.future;
+    saved.add(video!);
+  }
 }
 
 class _Downloads extends DownloadManagerCubit {
@@ -139,6 +169,90 @@ void main() {
 
   Future<void> optInToDislikes(WidgetTester tester) async {
     await tester.runAsync(() => settings.setUseReturnYoutubeDislike(true));
+  }
+
+  Widget likeButton({bool watch = false, Video video = _video}) =>
+      BlocProvider<AppCubit>.value(
+        value: app,
+        child: watch
+            ? WatchVideoActions(
+                video: video, inPlayer: true, layout: (slots) => slots.ratings)
+            : AddToPlayListButton(videoId: video.videoId, video: video),
+      );
+
+  Future<void> retryLike(WidgetTester tester, Finder button) async {
+    // Recommendation feedback completes a database transaction before the
+    // refreshed playlist is published.
+    final cubit = tester.element(button).read<AddToPlaylistCubit>();
+    await tester.runAsync(() async {
+      final saved = cubit.stream.firstWhere((state) => !state.loading);
+      await tester.tap(button);
+      await saved.timeout(const Duration(seconds: 5));
+    });
+    await tester.pumpAndSettle();
+  }
+
+  for (final watch in [true, false]) {
+    final site = watch ? 'Watch' : 'app bar';
+    testWidgets(
+        '$site Like write failure shows a localized message and allows retry',
+        (tester) async {
+      final backend = _LikeService();
+      service = backend;
+      await show(tester, likeButton(watch: watch));
+      final button = watch
+          ? find.byKey(const ValueKey('watch-like'))
+          : find.byIcon(Icons.favorite_border);
+      final message =
+          AppLocalizations.of(tester.element(button))!.playlistExportSaveFailed;
+      await tester.tap(button);
+      await tester.pump();
+      backend.firstWrite.completeError(StateError('write rejected'));
+      await tester.pumpAndSettle();
+      expect(find.text(message), findsOneWidget);
+      await retryLike(tester, button);
+      expect(backend.writes, ['first', 'first']);
+      expect(
+          find.byIcon(watch ? Icons.thumb_up : Icons.favorite), findsOneWidget);
+    });
+  }
+
+  testWidgets(
+      'app bar Like button follows a replacement video and ignores the old failure',
+      (tester) async {
+    final backend = _LikeService();
+    service = backend;
+    await show(tester, likeButton());
+    final button = find.byIcon(Icons.favorite_border);
+    await tester.tap(button);
+    await tester.pump();
+    await show(tester, likeButton(video: const Video(videoId: 'second')));
+    backend.firstWrite.completeError(StateError('old video'));
+    await tester.pumpAndSettle();
+    await retryLike(tester, button);
+    expect(backend.writes, ['first', 'second']);
+    expect(find.byType(SnackBar), findsNothing);
+  });
+
+  for (final retireAccount in [false, true]) {
+    final change = retireAccount ? 'account retirement' : 'session switch';
+    testWidgets('Watch Like write failure stays silent after $change',
+        (tester) async {
+      final backend = _LikeService();
+      service = backend;
+      await show(tester, likeButton(watch: true));
+      await tester.tap(find.byKey(const ValueKey('watch-like')));
+      await tester.pump();
+      if (retireAccount) {
+        backend.current = false;
+      } else {
+        app.setGlobalLoading(true);
+      }
+      backend.firstWrite.completeError(StateError('old account'));
+      await tester.pumpAndSettle();
+      expect(backend.writes, ['first']);
+      expect(find.byType(SnackBar), findsNothing);
+    });
   }
 
   testWidgets('video title and channel support selection and channel taps',

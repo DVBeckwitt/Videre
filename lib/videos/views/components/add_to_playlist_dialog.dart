@@ -5,6 +5,9 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:clipious/l10n/generated/app_localizations.dart';
 import 'package:logging/logging.dart';
 
+import '../../../app/states/app.dart';
+import '../../../globals.dart' show db;
+import '../../../player/states/player.dart';
 import '../../../player/views/components/player_modal_back_handler.dart';
 import '../../../playlists/models/playlist.dart';
 import '../../../playlists/views/components/add_to_playlist_list.dart';
@@ -29,20 +32,68 @@ class AddToPlaylistDialog extends StatefulWidget {
       this.retry,
       this.isCurrent});
 
+  static bool Function() _requestCurrent(
+      BuildContext context, AddToPlaylistCubit cubit, bool inPlayer) {
+    final originalOwner = cubit.listOwnerCurrent;
+    final database = db;
+    final profile = database.profileId;
+    final app = context.read<AppCubit?>();
+    final session = app?.state;
+    final player = inPlayer ? context.read<PlayerCubit>() : null;
+    final occurrence = player?.playbackOccurrenceRevision;
+    final queueId = player?.state.currentQueueId;
+
+    return () =>
+        context.mounted &&
+        !cubit.isClosed &&
+        identical(db, database) &&
+        database.profileId == profile &&
+        originalOwner?.call() != false &&
+        (app == null ||
+            (!app.isClosed &&
+                !app.state.globalLoading &&
+                !app.state.sessionRecoveryRequired &&
+                app.state.profileId == session?.profileId &&
+                app.state.sessionRevision == session?.sessionRevision &&
+                app.state.server == session?.server)) &&
+        (player == null ||
+            (!player.isClosed &&
+                player.playbackOccurrenceRevision == occurrence &&
+                player.state.currentQueueId == queueId &&
+                player.state.currentlyPlaying?.videoId == cubit.state.videoId));
+  }
+
+  static Future<void> toggleLike(BuildContext context, AddToPlaylistCubit cubit,
+      {required bool inPlayer}) async {
+    if (!context.mounted || cubit.isClosed) return;
+    final current = _requestCurrent(context, cubit, inPlayer);
+    if (!current()) return;
+    try {
+      await cubit.toggleLike();
+    } catch (_) {
+      if (!context.mounted ||
+          !current() ||
+          ModalRoute.of(context)?.isCurrent == false) {
+        return;
+      }
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content:
+              Text(AppLocalizations.of(context)!.playlistExportSaveFailed)));
+    }
+  }
+
   static Future<bool?> showForVideo(
       BuildContext context, AddToPlaylistCubit cubit,
       {required bool inPlayer, bool Function()? isCurrent}) {
-    final originalOwner = cubit.listOwnerCurrent;
+    final current = _requestCurrent(context, cubit, inPlayer);
+    if (!current()) return Future.value();
     return showAddToPlaylistDialog(context,
         videoId: cubit.state.videoId,
         playlists: cubit.state.playlists,
         onAdd: cubit.saveVideoToPlaylist,
         inPlayer: inPlayer,
         cubit: cubit,
-        isCurrent: () =>
-            !cubit.isClosed &&
-            originalOwner?.call() != false &&
-            isCurrent?.call() != false);
+        isCurrent: () => current() && isCurrent?.call() != false);
   }
 
   static Future<bool?> showAddToPlaylistDialog(BuildContext context,
