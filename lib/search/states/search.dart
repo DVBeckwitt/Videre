@@ -26,6 +26,7 @@ class SearchCubit<T extends SearchState> extends Cubit<SearchState> {
   final compactResults = ValueNotifier<bool>(
       db.getSettings(_compactResultsSetting)?.value == 'true');
   Timer? _suggestionTimer;
+  late final StreamSubscription<SettingsState> _settingsChanges;
   late String _query;
   String _submittedQuery = '';
   Object _resultScope = Object();
@@ -49,6 +50,14 @@ class SearchCubit<T extends SearchState> extends Cubit<SearchState> {
     _query = state.queryController.text;
     if (state.showResults) _submittedQuery = _query.trim();
     state.queryController.addListener(getSuggestions);
+    _settingsChanges = settings.stream.listen((updated) {
+      if (!updated.distractionFreeMode || isClosed) return;
+      _suggestionTimer?.cancel();
+      _suggestionTimer = null;
+      if (state.suggestions.isNotEmpty) {
+        emit(state.copyWith(suggestions: const []));
+      }
+    });
     getHistory();
     if (state.searchNow) {
       // A search route already specifies the action. Its query can contain a
@@ -60,6 +69,7 @@ class SearchCubit<T extends SearchState> extends Cubit<SearchState> {
   @override
   Future<void> close() {
     _suggestionTimer?.cancel();
+    unawaited(_settingsChanges.cancel());
     compactResults.dispose();
     state.queryController.dispose();
     return super.close();
@@ -126,10 +136,18 @@ class SearchCubit<T extends SearchState> extends Cubit<SearchState> {
       return;
     }
 
+    // Clearing the timer also retires an in-flight reply across an off/on
+    // cycle, without cancelling an unrelated pasted-link confirmation.
+    bool current() =>
+        !isClosed &&
+        request == _suggestionRequest &&
+        _suggestionTimer != null &&
+        !settings.state.distractionFreeMode;
     _suggestionTimer = Timer(const Duration(milliseconds: 500), () async {
+      if (!current()) return;
       try {
         final result = await service.getSearchSuggestion(query);
-        if (!isClosed && request == _suggestionRequest) {
+        if (current()) {
           emit(state.copyWith(suggestions: result.suggestions));
         }
       } catch (_) {

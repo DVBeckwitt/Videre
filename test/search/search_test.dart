@@ -192,6 +192,35 @@ void main() {
     expect(search.state.showResults, isTrue);
   });
 
+  testWidgets('Distraction Free cancels suggestions before the debounce fires',
+      (tester) async {
+    search.state.queryController.text = 'dogs';
+    await tester.pump(const Duration(milliseconds: 250));
+    await tester.runAsync(() => settings.setDistractionFreeMode(true));
+    await tester.pump(const Duration(milliseconds: 250));
+    expect(suggestions.requests, isEmpty);
+  });
+
+  testWidgets('a suggestion started before Distraction Free stays retired',
+      (tester) async {
+    search.state.queryController.text = 'dogs';
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(suggestions.requests, hasLength(1));
+    await tester.runAsync(() => settings.setDistractionFreeMode(true));
+    await tester.pump();
+    await tester.runAsync(() => settings.setDistractionFreeMode(false));
+    await tester.pump();
+    suggestions.complete(0);
+    await tester.pump();
+    expect(search.state.suggestions, isEmpty);
+    expect(suggestions.requests, hasLength(1));
+    search.state.queryController.text = 'birds';
+    await tester.pump(const Duration(milliseconds: 500));
+    suggestions.complete(1);
+    await tester.pump();
+    expect(search.state.suggestions, ['birds suggestion']);
+  });
+
   testWidgets('closing cancels suggestions that have not started',
       (tester) async {
     search.state.queryController.text = 'dogs';
@@ -253,6 +282,24 @@ void main() {
     ));
     await tester.pumpAndSettle();
   }
+
+  testWidgets('turning on Distraction Free removes visible remote suggestions',
+      (tester) async {
+    await tester.runAsync(
+        () => db.addToSearchHistory(SearchHistoryItem('dogs history', 1)));
+    await mountSearch(tester);
+    await tester.enterText(find.byType(TextField), 'dogs');
+    await tester.pump(const Duration(milliseconds: 500));
+    suggestions.complete(0);
+    await tester.pumpAndSettle();
+    expect(find.text('dogs suggestion'), findsOneWidget);
+    await tester.runAsync(() => settings.setDistractionFreeMode(true));
+    await tester.pumpAndSettle();
+    expect(find.text('dogs suggestion'), findsNothing);
+    expect(find.text('dogs history'), findsOneWidget);
+    expect(find.widgetWithText(TextField, 'dogs'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
 
   testWidgets('phone history follows edits when suggestions are disabled',
       (tester) async {
