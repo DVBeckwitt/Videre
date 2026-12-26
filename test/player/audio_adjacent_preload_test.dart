@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io' show sleep;
 
 import 'package:audio_session/audio_session.dart';
@@ -28,6 +29,7 @@ import 'package:clipious/player/models/sleep_timer.dart';
 import 'package:clipious/player/states/audio_player.dart';
 import 'package:clipious/player/states/player.dart';
 import 'package:clipious/player/states/runtime_audio_player.dart';
+import 'package:clipious/service.dart';
 import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/settings/models/db/settings.dart';
 import 'package:clipious/settings/models/instance_activity_preferences.dart';
@@ -40,6 +42,8 @@ import 'package:clipious/videos/models/video.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:just_audio/just_audio.dart'
     show
         AndroidMediaFailure,
@@ -1852,24 +1856,156 @@ void main() {
     audio.switchVideo(next, startAt: startAt);
   }
 
-  test('an Android Files item plays from its grant without saving a session',
-      () async {
-    final uri = Uri.parse('content://files/document/temporary.mp3');
-    final saved = player.savedSession;
-    await player.playOpenedAudio(
-        (uri: uri, title: 'Temporary', indexedTrack: null),
-        isCurrent: () => true);
+  for (final seekable in [false, true]) {
+    test(
+        'an Android Files item plays from its grant without saving a session, '
+        'seekable=$seekable', () async {
+      final uri = Uri.parse('content://files/document/temporary.mp3');
+      final saved = player.savedSession;
+      await player.playOpenedAudio((
+        uri: uri,
+        title: 'Temporary',
+        indexedTrack: null,
+        seekable: seekable
+      ), isCurrent: () => true);
 
-    final entry = player.state.offlineCurrentlyPlaying!;
-    expect(entry.storageUri, uri.toString());
-    expect(isOpenedAudioPlaybackId(entry.videoId), isTrue);
+      final entry = player.state.offlineCurrentlyPlaying!;
+      expect(entry.storageUri, uri.toString());
+      expect(isOpenedAudioPlaybackId(entry.videoId), isTrue);
+      audio.handleCommand(player.state.mediaCommand!);
+      await _until(
+          () => loaded('temporary.mp3')
+              .any((decoder) => decoder.playedTracks.contains('temporary.mp3')),
+          'The audio decoder plays the temporary content URI');
+      expect(player.savedSession, saved);
+      expect(LocalMusicLibrary.instance.trackById(entry.videoId), isNull);
+      expect(player.canSeekCurrentMedia, seekable);
+      final seeks = loaded('temporary.mp3').expand((decoder) => decoder.seeks);
+      const target = Duration(seconds: 12);
+      if (!seekable) {
+        final position = player.state.position;
+        player.seek(target);
+        expect(player.state.position, position);
+      }
+      audio.seek(target);
+      if (seekable) {
+        await _until(() => seeks.contains(target),
+            'The seekable Files item accepts a seek');
+        final files = loaded('temporary.mp3');
+        for (final decoder in files.where((d) => !d.disposed)) {
+          await decoder.report(
+              ProcessingStateMessage.completed, decoder.nativeDuration);
+        }
+        await _until(
+            () =>
+                audio.audioPlayer!.processingState == ProcessingState.completed,
+            'The seekable Files item reaches EOF');
+        final loads = files.expand((d) => d.loads).length;
+        player.play();
+        audio.handleCommand(player.state.mediaCommand!);
+        await _until(() => seeks.last == Duration.zero,
+            'Play rewinds the existing seekable decoder');
+        expect(files.expand((d) => d.loads), hasLength(loads));
+        expect(player.state.mediaEvent.state, MediaState.playing);
+      } else {
+        await Future<void>.delayed(Duration.zero);
+        expect(seeks, isEmpty);
+        final files = loaded('temporary.mp3');
+        final beforeRetry = files.expand((d) => d.loads).length;
+        await player.onProgress(target);
+        await player.retryCurrentVideo();
+        final retry = player.state.mediaCommand!;
+        expect(retry.type, MediaCommandType.switchToOfflineVideo);
+        audio.handleCommand(retry);
+        await _until(
+            () =>
+                files.expand((d) => d.loads).length > beforeRetry &&
+                !audio.state.loading,
+            'Retry reopens a sequential Files item');
+        expect(
+            files.expand((d) => d.loadPositions), everyElement(Duration.zero));
+        await settings.setRepeatMode(PlayerRepeat.repeatOne);
+        for (final decoder in files.where((d) => !d.disposed)) {
+          await decoder.report(
+              ProcessingStateMessage.completed, decoder.nativeDuration);
+        }
+        await _until(
+            () =>
+                audio.audioPlayer!.processingState == ProcessingState.completed,
+            'The sequential Files item reaches EOF');
+        final loads = files.expand((d) => d.loads).length;
+        player.playNext(userInitiated: false);
+        await _until(
+            () => player.state.mediaCommand?.type == MediaCommandType.play,
+            'Repeat One dispatches Play after EOF');
+        audio.handleCommand(player.state.mediaCommand!);
+        await _until(() => files.expand((d) => d.loads).length > loads,
+            'Replay reopens a sequential Files item at the beginning');
+        expect(
+            files.expand((d) => d.loadPositions), everyElement(Duration.zero));
+      }
+    });
+  }
+
+  test('Play during replacement metadata cannot reopen a completed Files item',
+      () async {
+    final uri = Uri.parse('content://files/document/retired.mp3');
+    await player.playOpenedAudio(
+        (uri: uri, title: 'Retired', indexedTrack: null, seekable: false),
+        isCurrent: () => true);
     audio.handleCommand(player.state.mediaCommand!);
+    final files = loaded('retired.mp3');
+    await _until(() => files.any((d) => d.playedTracks.contains('retired.mp3')),
+        'The outgoing Files item is playing');
+    for (final decoder in files.where((d) => !d.disposed)) {
+      await decoder.report(
+          ProcessingStateMessage.completed, decoder.nativeDuration);
+    }
     await _until(
-        () => loaded('temporary.mp3')
-            .any((decoder) => decoder.playedTracks.contains('temporary.mp3')),
-        'The audio decoder plays the temporary content URI');
-    expect(player.savedSession, saved);
-    expect(LocalMusicLibrary.instance.trackById(entry.videoId), isNull);
+        () => audio.audioPlayer!.processingState == ProcessingState.completed,
+        'The outgoing Files item reaches EOF');
+    final oldGeneration = audio.parentPlaybackGeneration;
+    final loads = files.expand((d) => d.loads).length;
+    audio.handleCommand(
+        MediaCommand(MediaCommandType.play, canExecute: () => false));
+    await Future<void>.delayed(Duration.zero);
+    expect(files.expand((d) => d.loads), hasLength(loads));
+    final requested = Completer<void>();
+    final details = Completer<http.Response>();
+    final previous = service;
+    final client = MockClient((request) async {
+      if (!request.url.path.endsWith('/replacement')) {
+        return http.Response('', 404);
+      }
+      if (!requested.isCompleted) requested.complete();
+      return details.future;
+    });
+    service = Service(httpClient: client);
+    addTearDown(() {
+      service = previous;
+      client.close();
+    });
+    final switching = player.switchToVideo(const Video(videoId: 'replacement'));
+    try {
+      await _until(
+          () => requested.isCompleted, 'Replacement metadata is pending');
+      expect(player.backendPlaybackGeneration, isNot(oldGeneration));
+      player.play();
+      final play = player.state.mediaCommand!;
+      expect(play.type, MediaCommandType.play);
+      expect(play.canExecute, isNull);
+      expect(player.state.mediaEvent.state, MediaState.loading);
+      audio.handleCommand(play);
+      await Future<void>.delayed(Duration.zero);
+      expect(audio.parentPlaybackGeneration, oldGeneration);
+      expect(files.expand((d) => d.loads), hasLength(loads));
+      expect(player.state.mediaEvent.state, MediaState.loading);
+    } finally {
+      details.complete(
+          http.Response(jsonEncode(_song('replacement').toJson()), 200));
+      await switching;
+    }
+    expect(player.state.currentlyPlaying?.videoId, 'replacement');
   });
 
   Future<List<LocalMusicTrack>> scanDeviceMusic(
@@ -1948,14 +2084,19 @@ void main() {
   test('closing an Android Files page only retires its own queue', () async {
     final tracks = await scanDeviceMusic();
     final track = tracks.first;
-    final file =
-        (uri: Uri.parse(track.uri), title: track.title, indexedTrack: track);
+    final file = (
+      uri: Uri.parse(track.uri),
+      title: track.title,
+      indexedTrack: track,
+      seekable: false
+    );
     player.manualMusicPreparer = null;
 
     final retire = await player.playOpenedAudio(file, isCurrent: () => true);
     expect(retire, isNotNull);
     final occurrence = player.state.currentQueueId;
     expect(occurrence, track.playbackId);
+    expect(player.canSeekCurrentMedia, isTrue);
 
     await player.playLocalMusic(tracks);
     expect(player.state.currentQueueId, occurrence);

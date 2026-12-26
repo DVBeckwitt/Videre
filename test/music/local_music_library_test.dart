@@ -413,20 +413,33 @@ void main() {
     expect(tagged.replayGain?.albumPeak, isNull);
   });
 
-  test('opening a granted file does not enable or populate the library',
-      () async {
-    final opened = Uri.parse('content://files/document/file%3A1');
-    resolveAudio = (call) async {
-      expect(call.arguments, {'uri': opened.toString(), 'allowIndexed': false});
-      return {'uri': opened.toString(), 'title': 'File.flac'};
-    };
-    final file =
-        await library.resolveOpenedAudio(opened, isCurrent: () => true);
-    expect(file, (uri: opened, title: 'File.flac', indexedTrack: null));
-    expect(library.enabled, isFalse);
-    expect(library.tracks, isEmpty);
-    expect(calls, ['getFolder', 'resolveOpenedAudio']);
-  });
+  for (final seekable in [null, false, true]) {
+    test(
+        'opening a granted file does not enable or populate the library, '
+        'seekable=$seekable', () async {
+      final opened = Uri.parse('content://files/document/file%3A1');
+      resolveAudio = (call) async {
+        expect(
+            call.arguments, {'uri': opened.toString(), 'allowIndexed': false});
+        return {
+          'uri': opened.toString(),
+          'title': 'File.flac',
+          if (seekable != null) 'seekable': seekable
+        };
+      };
+      final file =
+          await library.resolveOpenedAudio(opened, isCurrent: () => true);
+      expect(file, (
+        uri: opened,
+        title: 'File.flac',
+        indexedTrack: null,
+        seekable: seekable == true
+      ));
+      expect(library.enabled, isFalse);
+      expect(library.tracks, isEmpty);
+      expect(calls, ['getFolder', 'resolveOpenedAudio']);
+    });
+  }
 
   test('opening an indexed alias uses the catalog row and its playback ID',
       () async {

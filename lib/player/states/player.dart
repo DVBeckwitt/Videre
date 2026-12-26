@@ -637,8 +637,8 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
   static Future<MediaHandler>? _sharedMediaInitialization;
   ({String id, bool music, bool live})? _tuningSource;
   int _nextLocalOccurrence = 1;
-  ({String id, LocalMusicTrack track})? _pendingOpenedAudio;
-  ({String id, LocalMusicTrack track})? _currentOpenedAudio;
+  ({String id, LocalMusicTrack track, bool seekable})? _pendingOpenedAudio;
+  ({String id, LocalMusicTrack track, bool seekable})? _currentOpenedAudio;
   String? _queuedDeviceSelectionId;
   static Future<void> get _sessionWrite =>
       PlaybackSessionPersistence.pendingWrites;
@@ -1250,6 +1250,10 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
       return false;
     }
     if (entry == null || !isLocalMusicPlaybackId(entry.videoId)) return true;
+    if (isOpenedAudioPlaybackId(entry.videoId)) {
+      final opened = _currentOpenedAudio;
+      return opened != null && opened.id == entry.videoId && opened.seekable;
+    }
     final track = _authorizedLocalTrack(entry.videoId);
     if (track == null) return false;
     if (!track.isDocumentProvider) return true;
@@ -11887,7 +11891,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
       final id = 'device:open:${_nextLocalOccurrence++}';
       final track =
           LocalMusicTrack(uri: file.uri.toString(), title: file.title);
-      _pendingOpenedAudio = (id: id, track: track);
+      _pendingOpenedAudio = (id: id, track: track, seekable: file.seekable);
       try {
         await _playVideos([
           localMusicPlaybackEntry(track, _profileDatabase.profileId,

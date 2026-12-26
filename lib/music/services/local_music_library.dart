@@ -28,7 +28,8 @@ typedef _Selection = ({List<LocalMusicRoot> roots, String? id});
 typedef OpenedMusicFile = ({
   Uri uri,
   String title,
-  LocalMusicTrack? indexedTrack
+  LocalMusicTrack? indexedTrack,
+  bool seekable
 });
 
 class _LocalMusicScan {
@@ -620,6 +621,7 @@ class LocalMusicLibrary extends ChangeNotifier with WidgetsBindingObserver {
       }
       final title = (result['title'] as String).trim();
       if (title.isEmpty) return null;
+      final seekable = result['seekable'] == true;
       if (result['indexedUri'] case final String indexedUri) {
         if (!catalogAvailable) return null;
         LocalMusicTrack? indexed() => _representativeByUri[indexedUri];
@@ -634,9 +636,9 @@ class LocalMusicLibrary extends ChangeNotifier with WidgetsBindingObserver {
             visibleTrackById(row.playbackId)?.uri != indexedUri) {
           return null;
         }
-        return (uri: uri, title: title, indexedTrack: row);
+        return (uri: uri, title: title, indexedTrack: row, seekable: seekable);
       }
-      return (uri: uri, title: title, indexedTrack: null);
+      return (uri: uri, title: title, indexedTrack: null, seekable: seekable);
     } on PlatformException {
       return null;
     } on MissingPluginException {

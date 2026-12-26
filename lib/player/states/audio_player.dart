@@ -3402,8 +3402,8 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
           if (!active()) return false;
           final provider =
               providerMusicTrackForPlayback((offlineVideo ?? video)?.videoId);
-          final providerCanSeek = provider == null
-              ? null
+          final sourceCanSeek = provider == null
+              ? !isOpenedAudioPlaybackId(entry?.videoId) || _canSeekAudio
               : manual?.providerCanSeek ??
                   await LocalMusicLibrary.instance
                       .canSeekProviderTrack(provider);
@@ -3670,8 +3670,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
               _setupPlaybackError = null;
               final recoveringStalledSong =
                   establishedMusicStall && _pendingSeek == null;
-              final start =
-                  providerCanSeek == false ? null : _pendingSeek ?? startAt;
+              final start = sourceCanSeek ? _pendingSeek ?? startAt : null;
               checkFallbackRoute();
               player.beginDecoderPlaybackSource();
               final shared = _crossProfileRoute(playbackRoute);
@@ -3679,7 +3678,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
                   shared == null ? null : (route: shared, startAt: start);
               if (prepared && index == firstIndex) {
                 final target = start ?? Duration.zero;
-                if (providerCanSeek != false &&
+                if (sourceCanSeek &&
                     !continuing &&
                     !(resumeInPlace && _pendingSeek == null) &&
                     current.position != target) {
@@ -3941,7 +3940,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
               if (_crossProfileSource case final shared?) {
                 _crossProfileSource = (route: shared.route, startAt: position);
               }
-              if (providerCanSeek != false && current.position != position) {
+              if (sourceCanSeek && current.position != position) {
                 await current.seek(position);
               }
               if (!active()) return;
@@ -4102,7 +4101,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
             if (provider != null && queueId != null) {
               player.reportProviderSeekability(
                   queueId, parentGeneration, provider.uri,
-                  canSeek: providerCanSeek == true);
+                  canSeek: sourceCanSeek);
             }
             player.setEvent(MediaEvent<Duration>(
                 state: MediaState.ready,
@@ -4739,10 +4738,12 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
       return;
     }
     if (command.type == MediaCommandType.play &&
-        (_terminalErrorSent || _loadingGeneration == _playbackGeneration)) {
-      // The base handler announces Play immediately after dispatch. A failed
-      // decoder must reload first, and publish Play only after source admission.
-      play();
+        (_terminalErrorSent ||
+            _loadingGeneration == _playbackGeneration ||
+            (audioPlayer?.processingState == ProcessingState.completed &&
+                !_canSeekAudio))) {
+      // An opening or replay reports Play only after its decoder accepts it.
+      if (command.canExecute?.call() != false) play();
       return;
     }
     super.handleCommand(command);
@@ -4779,12 +4780,18 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
     final current = audioPlayer;
 
     if (current?.processingState == ProcessingState.completed &&
-        !_canSeekAudio &&
-        providerMusicTrackForPlayback(
-                (state.offlineVideo ?? state.video)?.videoId) !=
-            null) {
-      unawaited(playVideo(state.offlineVideo != null));
-      return;
+        !_canSeekAudio) {
+      final entry = state.offlineVideo ?? state.video;
+      if (!_ownsParentPlayback ||
+          entry == null ||
+          playbackQueueId(entry) != player.state.currentQueueId) {
+        return;
+      }
+      if (isOpenedAudioPlaybackId(entry.videoId) ||
+          providerMusicTrackForPlayback(entry.videoId) != null) {
+        unawaited(playVideo(state.offlineVideo != null));
+        return;
+      }
     }
     if (current != null &&
         current.processingState == ProcessingState.completed &&
