@@ -3868,6 +3868,31 @@ void main() {
         'Preferred plain text');
   });
 
+  testWidgets(
+      'preview puts the chapter rail above the comment and keeps it tappable',
+      (tester) async {
+    final service = globals.service as _TestService;
+    service.videos[0] = service.videos[0].copyWith(
+      lengthSeconds: 95,
+      description: '0:00 Opening frame\n0:32 Camera setup\n1:15 Final frame',
+    );
+    service.comments = [
+      Comment('Viewer', [], 'viewer', '', false, 'Camera question', 'Today', 0,
+          'preview', false, null, null),
+    ];
+    await _pumpVideo(tester, const Size(390, 844));
+    final rail = find.byKey(const ValueKey('watch-chapter-rail'));
+    final comments = find.byKey(const ValueKey('watch-open-comments'));
+    expect(tester.getBottomLeft(rail).dy,
+        lessThanOrEqualTo(tester.getTopLeft(comments).dy));
+    await tester.ensureVisible(comments);
+    await tester.pumpAndSettle();
+    await tester.tap(comments);
+    await tester.pumpAndSettle();
+    expect(find.widgetWithText(ChoiceChip, 'Top'), findsOneWidget);
+    expect(service.commentSorts, ['top']);
+  });
+
   testWidgets('phone video preview keeps details and comments on one page',
       (tester) async {
     final service = globals.service as _TestService;

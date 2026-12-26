@@ -33,7 +33,6 @@ class WatchChaptersSection extends StatelessWidget {
       return const SizedBox.shrink();
     }
     return WatchChaptersSection(
-      key: ValueKey(video.videoId),
       videoId: video.videoId,
       chapters: video.chaptersFor(Duration(seconds: video.lengthSeconds ?? 0)),
       onStartAt: start,
