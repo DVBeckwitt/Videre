@@ -3041,6 +3041,8 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
       }
       final occurrence = occurrences.update(video.videoId, (value) => value + 1,
           ifAbsent: () => 0);
+      final id = playbackQueueId(video);
+      if (_playlistEntries.containsKey(id)) continue;
       final candidates = byVideo[video.videoId] ?? const <Video>[];
       final stableId = video.indexId;
       final stable = stableId == null
@@ -3054,8 +3056,6 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
       if (stable != null ||
           (ordinal != null && (stableId == null || ordinal.indexId == null)))
         continue;
-      final id = playbackQueueId(video);
-      if (_playlistEntries.containsKey(id)) continue;
       _playlistEntries[id] = video;
       if (!video.filtered &&
           !video.filterHide &&

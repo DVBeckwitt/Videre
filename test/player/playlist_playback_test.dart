@@ -1277,6 +1277,35 @@ void main() {
         [...previousQueue, playbackQueueId(ordered.last)]);
   });
 
+  test('known rows count toward shifted duplicate occurrence matching',
+      () async {
+    const first = Video(videoId: 'repeat', indexId: 'first', title: 'Original');
+    final initial = assignPlaylistEntryIds([
+      first,
+      const Video(videoId: 'repeat', index: 1),
+    ]);
+    await player.playPlaylist(initial, reference: reference);
+    player.removeVideoFromQueue(playbackQueueId(initial[1]));
+    final retained = player.state.videos.single;
+    // The refreshed page gives the removed second occurrence a stable ID.
+    final refreshed = assignPlaylistEntryIds([
+      first.copyWith(title: 'Updated'),
+      first.copyWith(indexId: 'formerly-unindexed'),
+      first.copyWith(indexId: 'new'),
+    ]);
+    for (var attempt = 0; attempt < 2; attempt++) {
+      expect(
+          player.appendPlaylistVideos(refreshed,
+              reference: reference, generation: player.playlistGeneration),
+          isTrue);
+      expect(player.state.videos.first, same(retained));
+      expect(player.state.videos.map(playbackQueueId),
+          [playbackQueueId(initial.first), playbackQueueId(refreshed.last)]);
+      expect(
+          player.state.playQueue.toList(), [playbackQueueId(refreshed.last)]);
+    }
+  });
+
   test('restored paging preserves removals and manually queued entries',
       () async {
     final ordered = assignPlaylistEntryIds(entries);
