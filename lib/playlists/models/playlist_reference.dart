@@ -195,21 +195,32 @@ String? playlistSourceEntryId(Video video) {
   return null;
 }
 
-/// Run on the cumulative ordered list when source entries have no index data.
-List<Video> assignPlaylistEntryIds(Iterable<Video> videos) {
-  final counts = <String, int>{};
-  final used = <String>{};
-  return videos.map((video) {
+List<Video> assignPlaylistEntryIds(Iterable<Video> videos) =>
+    videos.map(PlaylistEntryIds()._assign).toList();
+
+class PlaylistEntryIds {
+  final _counts = <String, int>{};
+  final _used = <String>{};
+  final _sources = <String>{};
+
+  Video? addFromPage(Video video) {
+    final source = playlistSourceEntryId(video);
+    if (source != null && !_sources.add(source)) return null;
+    return _assign(video, source);
+  }
+
+  Video _assign(Video video, [String? source]) {
     final occurrence =
-        counts.update(video.videoId, (value) => value + 1, ifAbsent: () => 0);
+        _counts.update(video.videoId, (value) => value + 1, ifAbsent: () => 0);
     final proposed = video.queueEntryId ??
+        source ??
         playlistSourceEntryId(video) ??
         'playlist:${jsonEncode(['video', video.videoId, occurrence])}';
     var id = proposed;
     var collision = 0;
-    while (!used.add(id)) {
+    while (!_used.add(id)) {
       id = '$proposed#${++collision}';
     }
     return video.queueEntryId == id ? video : video.copyWith(queueEntryId: id);
-  }).toList();
+  }
 }

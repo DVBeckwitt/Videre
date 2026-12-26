@@ -375,6 +375,12 @@ class PlaylistLoadSession {
       final saved = _playlist.isLocal ? null : _progress?.get(_reference!);
       final resumeIndex =
           saved == null ? null : saved.indexHint + (saved.completed ? 1 : 0);
+      final entryIds = PlaylistEntryIds();
+      if (_nextPage > 1) {
+        for (final video in _playlist.videos) {
+          entryIds.addFromPage(video);
+        }
+      }
       Future<Playlist>? ahead;
       while (_current(generation) && !_complete) {
         if (_nextPage > maximumPages) {
@@ -423,16 +429,13 @@ class PlaylistLoadSession {
         if (page.removedByFilter > 0 && consecutiveFiltered > page.videoCount) {
           throw StateError('The server did not advance the playlist');
         }
-        var merged = _nextPage == 1 ? <Video>[] : [..._playlist.videos];
-        final identities =
-            merged.map(playlistSourceEntryId).whereType<String>().toSet();
+        final merged = _nextPage == 1 ? <Video>[] : [..._playlist.videos];
         for (final video in page.videos) {
-          final identity = playlistSourceEntryId(video);
-          if (identity == null || identities.add(identity)) {
-            merged.add(_bindWatchEntry(page, video, fromCapturedOrigin: true));
+          final entry = entryIds.addFromPage(video);
+          if (entry != null) {
+            merged.add(_bindWatchEntry(page, entry, fromCapturedOrigin: true));
           }
         }
-        merged = assignPlaylistEntryIds(merged);
         // A filtered window can contain only earlier visible occurrences.
         // The signature check above still rejects repeated pages.
         if (_nextPage > 1 &&

@@ -569,6 +569,50 @@ void main() {
     expect(cubit.loader.complete, isTrue);
   });
 
+  test('page retries preserve occurrence IDs and refresh starts a new list',
+      () async {
+    const repeat = Video(videoId: 'saved');
+    const first = Video(videoId: 'saved', indexId: 'a', queueEntryId: 'q');
+    const second = Video(videoId: 'saved', indexId: 'b', queueEntryId: 'q');
+    const third = Video(videoId: 'saved', indexId: 'c', queueEntryId: 'q#1');
+    final listing = playlist.copyWith(videoCount: 6, videos: []);
+    await replacePlaylist(listing);
+    await waitForPages(1);
+    playlists.pages.first.complete(listing.copyWith(videos: [first, repeat]));
+    await waitForPages(2);
+    final prefix = cubit.loader.videos;
+    playlists.pages[1]
+        .complete(listing.copyWith(videos: [first, third, repeat]));
+    await waitForPages(3);
+    final failure = cubit.loader.changes.firstWhere((s) => s.error != null);
+    playlists.pages[2].completeError(StateError('offline'));
+    await failure;
+    final retry = cubit.getAllVideos();
+    await waitForPages(4);
+    playlists.pages.last
+        .complete(listing.copyWith(videos: [third, second, repeat]));
+    await retry;
+    expect(playlists.requestedPages, [1, 2, 3, 3]);
+    expect(prefix, hasLength(2));
+    expect(cubit.loader.videos.take(2), prefix);
+    expect(cubit.loader.videos.map((e) => e.queueEntryId), [
+      'q',
+      'playlist:["video","saved",1]',
+      'q#1',
+      'playlist:["video","saved",3]',
+      'q#2',
+      'playlist:["video","saved",5]',
+    ]);
+
+    final refresh = cubit.loader.refresh();
+    await waitForPages(5);
+    playlists.pages.last
+        .complete(listing.copyWith(videoCount: 2, videos: [second, repeat]));
+    await refresh;
+    expect(cubit.loader.videos.map((e) => e.queueEntryId),
+        ['q', 'playlist:["video","saved",1]']);
+  });
+
   test('a failed lookahead waits for retry before offering a missing successor',
       () async {
     final entries = assignPlaylistEntryIds([
