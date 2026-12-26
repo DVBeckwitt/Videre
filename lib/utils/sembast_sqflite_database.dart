@@ -21,7 +21,6 @@ import 'package:clipious/videos/models/db/history_video_cache.dart';
 import 'package:clipious/videos/models/db/progress.dart';
 import 'package:clipious/videos/models/music_metadata.dart';
 import 'package:clipious/videos/models/video_chapter.dart';
-import 'package:logging/logging.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:sembast/sembast_memory.dart';
@@ -64,7 +63,6 @@ class SembastSqfDb extends IDbClient {
   static const _playlistOnlyField = 'playlistOnly';
   static const _authoredMusicLyrics = 'authoredMusicLyrics';
 
-  final log = Logger('SembastSqfLDB');
   final Database _database;
   sqflite.Database? _workerConnection;
   final String? _fixedProfileId;
@@ -94,6 +92,8 @@ class SembastSqfDb extends IDbClient {
   StoreRef<String, Map<String, Object?>> get searchHistoryStore =>
       stringMapStoreFactory.store(_storeName('searchHistory'));
   final appLogsStore = stringMapStoreFactory.store('appLogs');
+  // All profile views of one database share its log store and cleanup.
+  static final _logCleanup = Expando<Timer>();
   StoreRef<String, Map<String, Object?>> get serversStore =>
       stringMapStoreFactory.store(_storeName('serviers'));
   StoreRef<String, Map<String, Object?>> get _companionDecisions =>
@@ -478,14 +478,13 @@ class SembastSqfDb extends IDbClient {
   }
 
   @override
-  Future<void> cleanOldLogs() async {
-    final count = appLogsStore.countSync(db);
-    final excess = count - maxLogs;
-    if (excess <= 0) return;
-    await appLogsStore.delete(db,
-        finder: Finder(sortOrders: [SortOrder("time")], limit: excess));
-    log.fine("clearing $excess logs out of $count");
-  }
+  Future<void> cleanOldLogs() => _database.transaction((txn) async {
+        final excess = appLogsStore.countSync(txn) - maxLogs;
+        if (excess > 0) {
+          await appLogsStore.delete(txn,
+              finder: Finder(sortOrders: [SortOrder('time')], limit: excess));
+        }
+      });
 
   @override
   Future<void> clearExcessSearchHistory() => _updateSearchHistory();
@@ -526,6 +525,8 @@ class SembastSqfDb extends IDbClient {
   @override
   close() async {
     if (_fixedProfileId != null) return;
+    _logCleanup[_database]?.cancel();
+    _logCleanup[_database] = null;
     for (final pending in _pendingHistory.toList()) {
       pending.cancel();
     }
@@ -2021,9 +2022,14 @@ class SembastSqfDb extends IDbClient {
 
   @override
   Future<void> insertLogs(AppLog log) async {
-    log.uuid = const Uuid().v4();
-    await appLogsStore.add(db, log.toJson());
-    super.insertLogs(log);
+    log.uuid = await appLogsStore.add(db, log.toJson());
+    if (_logCleanup[_database] == null &&
+        appLogsStore.countSync(_database) > maxLogs) {
+      _logCleanup[_database] = Timer(const Duration(seconds: 5), () {
+        _logCleanup[_database] = null;
+        unawaited(cleanOldLogs());
+      });
+    }
   }
 
   @override

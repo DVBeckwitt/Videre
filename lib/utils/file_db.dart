@@ -814,9 +814,7 @@ class FileDB extends IDbClient {
   }
 
   @override
-  Future<void> insertLogs(AppLog log) async {
-    await super.insertLogs(log);
-  }
+  Future<void> insertLogs(AppLog log) => _appOnly();
 
   @override
   upsertServer(Server server) async {

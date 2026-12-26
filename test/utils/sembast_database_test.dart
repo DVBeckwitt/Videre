@@ -128,7 +128,7 @@ void main() {
       }
     });
 
-    await database.cleanOldLogs();
+    await Future.wait([database.cleanOldLogs(), database.cleanOldLogs()]);
 
     expect(database.getAppLogs(), hasLength(maxLogs));
     expect(database.getAppLogs().map((log) => log.message),

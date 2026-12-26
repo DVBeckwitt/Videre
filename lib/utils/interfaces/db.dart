@@ -1,4 +1,3 @@
-import 'package:easy_debounce/easy_debounce.dart';
 import 'package:freezed_annotation/freezed_annotation.dart';
 import 'package:clipious/offline_subscriptions/models/offline_subscription.dart';
 
@@ -253,14 +252,7 @@ abstract class IDbClient {
 
   Future<void> clearSearchHistory();
 
-  /// Call super at the end
-  @mustCallSuper
-  @mustBeOverridden
-  Future<void> insertLogs(AppLog log) async {
-    EasyDebounce.debounce('log-cleaning', const Duration(seconds: 5), () {
-      cleanOldLogs();
-    });
-  }
+  Future<void> insertLogs(AppLog log);
 
   Future<void> cleanOldLogs();
 

@@ -11,7 +11,8 @@ class AppLogsCubit extends Cubit<AppLogsState> {
   AppLogsCubit(super.initialState);
 
   void selectLog(String id, bool? add) {
-    var selected = List<String>.from(state.selected);
+    if (state.selected.contains(id) == (add ?? false)) return;
+    final selected = List<String>.from(state.selected);
     if (add ?? false) {
       selected.add(id);
     } else {
@@ -21,14 +22,11 @@ class AppLogsCubit extends Cubit<AppLogsState> {
   }
 
   void copySelectedLogsToClipboard() {
-    var selected = List<String>.from(state.selected);
-    selected.sort();
-    String toClipboard = state.logs
+    final selected = state.selected.toSet();
+    final toClipboard = state.logs.reversed
         .where((element) => selected.contains(element.uuid))
         .map((e) =>
             '[${e.level}] [${e.logger}] - ${e.time} - ${e.message} ${e.stacktrace != null ? '\n${e.stacktrace}' : ''}')
-        .toList()
-        .reversed
         .join("\n");
 
     Clipboard.setData(ClipboardData(text: toClipboard));
@@ -37,7 +35,6 @@ class AppLogsCubit extends Cubit<AppLogsState> {
   }
 
   void selectAll() {
-    var state = this.state.copyWith();
     if (state.selected.isEmpty) {
       emit(state.copyWith(selected: state.logs.map((e) => e.uuid).toList()));
     } else {
