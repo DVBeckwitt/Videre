@@ -10,6 +10,7 @@ import '../../../player/models/music_startup_priority.dart';
 import '../../../settings/models/errors/invidious_service_error.dart';
 import '../../models/music_track.dart';
 import '../../services/music_catalog_service.dart';
+import '../../services/music_genre_recording.dart';
 import '../../services/music_recommendation_playability.dart';
 import '../../services/music_visibility.dart';
 import 'music_recommendation_collection.dart';
@@ -45,8 +46,8 @@ class MusicGenreCollection extends StatefulWidget {
   final DateTime? retryAt;
   final String? serverUrl;
 
-  /// A verified public playlist's rows can be browsed like the catalog's
-  /// other published charts. Search results still require audio evidence.
+  /// The chart supplies candidates in publisher order. Each recording must
+  /// pass the current Music connection's opening check before it counts.
   final ({String id, Future<void> Function() invalidate})? chart;
   final List<MusicTrack> Function(Iterable<MusicTrack>) visiblePlaylistTracks;
 
@@ -61,7 +62,10 @@ class _MusicGenreCollectionState extends State<MusicGenreCollection>
   late List<MusicTrack> _tracks = widget.tracks;
   List<MusicTrack>? _ranked;
   List<MusicTrack>? _editorial;
+  // Retain raw metadata for retries, separate from verified collection rows.
+  final _confirmed = <String>{};
   List<MusicTrack>? _partial;
+  int _completedCount = 0;
   late final _continuation = MusicGenreContinuation(
     onReset: () {
       if (mounted) setState(() => _tracks = const []);
@@ -83,6 +87,29 @@ class _MusicGenreCollectionState extends State<MusicGenreCollection>
     _foreground = lifecycle == null || lifecycle == AppLifecycleState.resumed;
     _waitForRetry(widget.retryAt?.difference(DateTime.now()));
     WidgetsBinding.instance.addObserver(this);
+    widget.changes.addListener(_refill);
+  }
+
+  @override
+  void didUpdateWidget(MusicGenreCollection oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.changes != widget.changes) {
+      oldWidget.changes.removeListener(_refill);
+      widget.changes.addListener(_refill);
+    }
+  }
+
+  void _refill() {
+    if (!mounted || _completedCount == 0 || _load != _GenreLoad.finished)
+      return;
+    // A decoder failure, a hidden row or expiring evidence can free a slot.
+    // Recheck on return from a covered route, never on a retired connection.
+    if (widget.isCurrent() && _eligible(_tracks).length < _completedCount) {
+      setState(() {
+        _completedCount = 0;
+        _load = _GenreLoad.pending;
+      });
+    }
   }
 
   void _waitForRetry(Duration? delay) {
@@ -144,6 +171,7 @@ class _MusicGenreCollectionState extends State<MusicGenreCollection>
   void dispose() {
     _resume?.cancel();
     _cooldown?.cancel();
+    widget.changes.removeListener(_refill);
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
@@ -156,22 +184,22 @@ class _MusicGenreCollectionState extends State<MusicGenreCollection>
       ModalRoute.isCurrentOf(context) != false;
 
   List<MusicTrack> _eligible(Iterable<MusicTrack> tracks) {
-    final approved = widget.eligible(tracks);
-    if (_ranked == null && _editorial == null && _partial == null) {
+    final approved = widget.eligible(tracks.where(
+        (song) => !widget.playability.isCollectionUpload(song.toVideo())));
+    if (_confirmed.isEmpty) {
       return approved.take(musicGenreCollectionLimit).toList();
     }
-    // Keep the published order and the verified songs already on screen.
-    // Editorial rows are spares, including when a visible song is hidden.
-    final ranked = widget.visiblePlaylistTracks(_ranked ?? const []);
-    final extra =
-        widget.visiblePlaylistTracks(_editorial ?? _partial ?? const []);
+    Iterable<MusicTrack> checked(List<MusicTrack>? source) =>
+        widget.visiblePlaylistTracks((source ?? const <MusicTrack>[])
+            .where((track) => _confirmed.contains(track.videoId)));
     final seen = <String>{};
-    final unique = ranked
+    final ordered = checked(_ranked)
         .followedBy(approved)
-        .followedBy(extra)
+        .followedBy(checked(_editorial ?? _partial))
         .where((song) => seen.add(song.videoId));
     return widget.playability
-        .preferKnownCopies(unique, toVideo: (song) => song.toVideo())
+        .knownPlayable(ordered,
+            toVideo: (song) => song.toVideo(), preferEquivalentVersions: true)
         .take(musicGenreCollectionLimit)
         .toList();
   }
@@ -214,41 +242,6 @@ class _MusicGenreCollectionState extends State<MusicGenreCollection>
     }
 
     try {
-      if (widget.chart case final chart? when _ranked == null) {
-        List<MusicTrack> ranked;
-        try {
-          ranked = await _optionalPlaylist(() =>
-              musicCatalogService.getChartSongs(chart.id, isCurrent: current));
-        } on MusicChartIncomplete catch (error) {
-          ranked = error.tracks;
-        } on MusicPlaylistAccessChanged {
-          await chart.invalidate();
-          rethrow;
-        }
-        if (!current()) return;
-        setState(() => _ranked = ranked);
-      }
-      if (_editorial == null) {
-        if (_eligible(_tracks).length < musicGenreCollectionLimit) {
-          final List<MusicTrack> extra;
-          try {
-            extra = await _optionalPlaylist(() => musicCatalogService
-                    .getEditorialGenreSongs(widget.genre, isCurrent: current,
-                        onPartialResults: (tracks) {
-                  if (current()) setState(() => _partial = tracks);
-                }));
-          } on MusicPlaylistAccessChanged {
-            if (current()) setState(() => _partial = null);
-            rethrow;
-          }
-          if (!current()) return;
-          setState(() => _editorial = extra);
-        }
-        if (_eligible(_tracks).length >= musicGenreCollectionLimit) {
-          setState(() => _load = _GenreLoad.finished);
-          return;
-        }
-      }
       final proof = widget.playability;
       final route = proof.routeFailureRevision;
       bool sameRoute() => proof.routeFailureRevision == route;
@@ -265,35 +258,113 @@ class _MusicGenreCollectionState extends State<MusicGenreCollection>
             retryAfter: proof.routeFailureRetryAfter);
       }
 
+      Future<List<MusicTrack>> verify(List<MusicTrack> batch) =>
+          MusicStartupPriority.runBackground(
+            checkCurrent: () async {
+              if (!current()) throw const HttpRequestCancelled();
+              checkRoute();
+            },
+            read: () async {
+              final cancellation = HttpRequestCancellation.current;
+              final playable = await proof.filter(batch,
+                  discovery: true,
+                  toVideo: (song) => song.toVideo(),
+                  isCurrent: () =>
+                      current() &&
+                      sameRoute() &&
+                      cancellation?.isCancelled != true);
+              // A preempted filter can return an empty result on cancellation.
+              cancellation?.throwIfCancelled();
+              checkRoute();
+              return playable;
+            },
+          );
+
+      final inspected = <String>{};
+      Future<void> admit(List<MusicTrack>? source) async {
+        if (source == null || !current()) return;
+        final candidates = widget.visiblePlaylistTracks(source).where((song) =>
+            inspected.add(song.videoId) &&
+            isGenreRecording(song.toVideo(), trustedGenreList: true));
+        final pending = candidates.iterator;
+        while (current()) {
+          final needed = musicGenreCollectionLimit - _eligible(_tracks).length;
+          if (needed <= 0) break;
+          final batch = <MusicTrack>[];
+          while (batch.length < needed &&
+              batch.length < MusicRecommendationPlayability.maximumConcurrent &&
+              pending.moveNext()) {
+            batch.add(pending.current);
+          }
+          if (batch.isEmpty) break;
+          final playable = await verify(batch);
+          if (!current()) return;
+          if (playable.isNotEmpty) {
+            setState(() => _confirmed.addAll(playable
+                .where((track) => !proof.isCollectionUpload(track.toVideo()))
+                .map((t) => t.videoId)));
+          }
+        }
+      }
+
+      if (widget.chart case final chart? when _ranked == null) {
+        try {
+          _ranked = await _optionalPlaylist(() =>
+              musicCatalogService.getChartSongs(chart.id, isCurrent: current));
+        } on MusicChartIncomplete catch (error) {
+          _ranked = error.tracks;
+        } on MusicPlaylistAccessChanged {
+          await chart.invalidate();
+          rethrow;
+        }
+      }
+      if (!current()) return;
+      await admit(_ranked);
+      if (!current()) return;
+      if (_eligible(_tracks).length < musicGenreCollectionLimit) {
+        if (_editorial == null) {
+          try {
+            final rows = await _optionalPlaylist(() => musicCatalogService
+                    .getEditorialGenreSongs(widget.genre, isCurrent: current,
+                        hasEnoughRecordings: (snapshot) async {
+                  if (!current()) throw const HttpRequestCancelled();
+                  _partial = snapshot;
+                  await admit(snapshot);
+                  if (!current()) throw const HttpRequestCancelled();
+                  return _eligible(_tracks).length >= musicGenreCollectionLimit;
+                }));
+            if (!current()) return;
+            _editorial = rows;
+            _partial = null;
+          } on MusicPlaylistAccessChanged {
+            if (current()) setState(() => _partial = null);
+            rethrow;
+          }
+        }
+        await admit(_editorial);
+        if (!current()) return;
+      }
+      if (_eligible(_tracks).length >= musicGenreCollectionLimit) {
+        setState(() {
+          _completedCount = musicGenreCollectionLimit;
+          _load = _GenreLoad.finished;
+        });
+        return;
+      }
       final tracks = await musicCatalogService.getGenreCollection(
         widget.genre,
         isCurrent: current,
         continuation: _continuation,
-        filterBatch: (batch) => MusicStartupPriority.runBackground(
-          checkCurrent: () async {
-            if (!current()) throw const HttpRequestCancelled();
-            checkRoute();
-          },
-          read: () async {
-            final cancellation = HttpRequestCancellation.current;
-            final playable = await proof.filter(batch,
-                toVideo: (song) => song.toVideo(),
-                isCurrent: () =>
-                    current() &&
-                    sameRoute() &&
-                    cancellation?.isCancelled != true);
-            // A preempted filter can return an empty result on cancellation.
-            cancellation?.throwIfCancelled();
-            checkRoute();
-            return playable;
-          },
-        ),
+        filterBatch: verify,
         countSlots: (candidates) => _eligible(merged(candidates)).length,
         onPartialResults: publish,
       );
       if (!current()) return;
       publish(tracks);
-      setState(() => _load = _GenreLoad.finished);
+      setState(() {
+        _completedCount = _eligible(_tracks).length;
+        _load = _GenreLoad.finished;
+      });
     } catch (error) {
       if (!current()) return;
       _recover(error);

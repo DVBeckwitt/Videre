@@ -362,9 +362,11 @@ abstract class MusicCatalogService {
       throw const MusicCatalogUnsupported();
 
   /// Public editorial playlist metadata for a selected genre, when supported.
-  /// These rows still need the normal per-profile discovery filters.
+  /// When opening a genre, await [hasEnoughRecordings] after each growing
+  /// snapshot. Only admitted recordings count toward that caller's limit.
   Future<List<MusicTrack>> getEditorialGenreSongs(String genre,
           {required bool Function() isCurrent,
+          Future<bool> Function(List<MusicTrack>)? hasEnoughRecordings,
           void Function(List<MusicTrack>)? onPartialResults}) async =>
       const [];
 

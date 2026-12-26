@@ -241,6 +241,7 @@ enum _MetadataRetry { sameRoute, preferAlternate, none }
 typedef _SelectedMetadataFailover = ({
   bool Function() canAdvance,
   Duration? Function() softDeadline,
+  Duration? Function() coldHeaderDeadline,
   void Function() recordOutage,
   bool monitorWithoutSoftTimeout,
   _WatchMetadataHedge? watchHedge,
@@ -2239,6 +2240,8 @@ class Service {
                     softDeadline: () => selectedWatch && watchHedge == null
                         ? null
                         : attempt.metadataSoftDeadline,
+                    coldHeaderDeadline: () =>
+                        selectedMusic ? attempt.coldMusicHeaderDeadline : null,
                     recordOutage: attempt.recordMetadataOutage,
                     monitorWithoutSoftTimeout: selectedMusic,
                     watchHedge: watchHedge,
@@ -3149,6 +3152,8 @@ class Service {
           route: musicPlaybackRoute(route));
     }
     final cancellable = metadataFailover?.softDeadline() != null ||
+        (metadataFailover?.canAdvance() == true &&
+            metadataFailover!.coldHeaderDeadline() != null) ||
         browseLookup != null ||
         handoff != null ||
         observer.admissionChanges != null ||
@@ -3297,9 +3302,12 @@ class Service {
     var provisionalGatewayReply = false;
     Object Function()? incompleteRefusal;
     Video? ready;
-    final softDeadline = metadataFailover?.canAdvance() == true
-        ? metadataFailover!.softDeadline()
+    final admitted = metadataFailover?.canAdvance() == true;
+    final adaptiveDeadline = admitted ? metadataFailover!.softDeadline() : null;
+    final coldHeaderDeadline = admitted && adaptiveDeadline == null
+        ? metadataFailover!.coldHeaderDeadline()
         : null;
+    final softDeadline = adaptiveDeadline ?? coldHeaderDeadline;
     final monitorReply = handoff != null ||
         softDeadline != null ||
         metadataFailover?.monitorWithoutSoftTimeout == true;
@@ -3343,6 +3351,10 @@ class Service {
     }
 
     void beforeBody(http.BaseResponse head, bool provisional) {
+      if (coldHeaderDeadline != null) {
+        softTimer?.cancel();
+        softTimer = null;
+      }
       final status = head.statusCode;
       verifyingErrorReply = status >= 400;
       // An access response may arrive after the hedge begins. Preserve the
@@ -3434,7 +3446,8 @@ class Service {
         softTimer = Timer(wait, () async {
           try {
             await checkCurrent();
-            final currentDeadline = metadataFailover?.softDeadline();
+            final currentDeadline = metadataFailover?.softDeadline() ??
+                metadataFailover?.coldHeaderDeadline();
             if (softTimer == null ||
                 checkingFreshReply ||
                 blocksHandoff ||

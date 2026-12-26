@@ -547,6 +547,36 @@ void main() {
     expect(preparation.resultFor(other), isNull);
   });
 
+  test('visible rows get one prompt route probe before sustained backoff',
+      () async {
+    final database = await SembastSqfDb.createInMemory();
+    globals.db = database;
+    addTearDown(database.close);
+    await NetworkProxy.instance.initialize(saved: '{}', configureNative: false);
+    var now = DateTime.utc(2026, 12, 21);
+    MusicChartPreparation.installClockForTesting(database, () => now);
+    final catalog = _StudioRemasterCatalog([])
+      ..error = const SocketException('Connection lost');
+    final preparation =
+        MusicChartPreparation.forProfile(database, database.profileId, catalog);
+    const entry = MusicChartEntry(title: _title, artist: _artist, rank: 1);
+    const other =
+        MusicChartEntry(title: 'Another song', artist: _artist, rank: 2);
+    await preparation.prepare(entry, isCurrent: () => true);
+    expect(preparation.warmRetryDelay, const Duration(seconds: 2));
+    now = now.add(const Duration(seconds: 2));
+    expect(preparation.resultFor(entry), isNull);
+    expect(
+        (await preparation.warm(other, isCurrent: () => true))
+            ?.instanceUnavailable,
+        isTrue);
+    expect(catalog.queries, 2);
+    expect(preparation.warmRetryDelay, const Duration(seconds: 30));
+    expect(preparation.canRetryRoute, isFalse);
+    await preparation.prepare(entry, isCurrent: () => true, retry: true);
+    expect(catalog.queries, 2);
+  });
+
   test('explicit chart retry honors a catalog Retry-After', () async {
     final database = await SembastSqfDb.createInMemory();
     globals.db = database;

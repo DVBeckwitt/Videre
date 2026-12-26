@@ -571,6 +571,85 @@ void main() {
     }
   });
 
+  for (final (scenario, hasAlternate, sendsHeaders) in [
+    ('silent primary with alternate', true, false),
+    ('primary sending a successful body', true, true),
+    ('silent primary without alternate', false, false),
+  ]) {
+    test('cold Music selection with $scenario', () async {
+      final db = globals.db = await SembastSqfDb.createInMemory();
+      addTearDown(db.close);
+      await db.upsertServer(hasAlternate
+          ? preferred
+          : const Server(url: 'https://single.example'));
+      final routes = <String?>[];
+      final waiting = Completer<void>();
+      final releaseHeaders = Completer<void>();
+      final body = StreamController<List<int>>();
+      final readingBody = Completer<void>();
+      body.onListen = readingBody.complete;
+      var aborted = false;
+      late http.Response primaryReply;
+      final client = MockClient.streaming((incoming, _) async {
+        final request = incoming as http.Request;
+        routes.add(requestCookieValue(request.headers, 'ROUTE'));
+        final reply = recording(request);
+        if (routes.length == 1) {
+          primaryReply = reply;
+          final transport = HttpRequestCancellation.current;
+          if (hasAlternate) expect(transport, isNotNull);
+          transport?.onCancel(() {
+            aborted = true;
+            if (!releaseHeaders.isCompleted) releaseHeaders.complete();
+          });
+          waiting.complete();
+          if (!sendsHeaders) await releaseHeaders.future;
+        } else {
+          expect(aborted, isTrue);
+        }
+        return http.StreamedResponse(
+            sendsHeaders ? body.stream : Stream.value(reply.bodyBytes), 200,
+            request: request, headers: reply.headers);
+      });
+      addTearDown(client.close);
+      final api = Service(httpClient: client, now: () => now);
+      Timer? deadline;
+      void Function()? expire;
+      final load = runZoned(
+          () => selected(
+              () => api.getMusicVideo('ABCDEFGHIJK', loadObserver: observer)),
+          zoneSpecification: ZoneSpecification(
+              createTimer: (self, parent, zone, duration, callback) {
+        final timer = parent.createTimer(zone, duration, callback);
+        if (duration == const Duration(seconds: 6)) {
+          deadline = timer;
+          expire = () {
+            timer.cancel();
+            zone.run(callback);
+          };
+        }
+        return timer;
+      }));
+      await waiting.future;
+      expect(deadline != null, hasAlternate);
+      if (sendsHeaders) {
+        await readingBody.future;
+        expect(deadline!.isActive, isFalse);
+        body.add(primaryReply.bodyBytes);
+        await body.close();
+      } else if (hasAlternate) {
+        expire!();
+      } else {
+        releaseHeaders.complete();
+      }
+      await load;
+      expect(
+          routes, hasAlternate ? (sendsHeaders ? ['a'] : ['a', 'b']) : [null]);
+      expect(aborted, hasAlternate && !sendsHeaders);
+      if (!sendsHeaders) unawaited(body.close());
+    });
+  }
+
   test('warm Music timeout retires the stalled read before its alternate',
       () async {
     final db = globals.db = await SembastSqfDb.createInMemory();
@@ -1338,6 +1417,7 @@ void main() {
         reliabilityOwner: db,
         metadataActivity: InstanceActivity.music);
     expect(start().metadataSoftDeadline, isNull);
+    expect(start().coldMusicHeaderDeadline, const Duration(seconds: 6));
     start().recordMetadataOutage();
     expect(start().metadataSoftDeadline, isNull);
     start().recordMetadataOutage();
@@ -1352,6 +1432,10 @@ void main() {
     final savedProxy = jsonEncode(NetworkProxy.instance.config.toJson());
     await NetworkProxy.instance
         .initialize(saved: savedProxy, configureNative: false);
+    expect(old.coldMusicHeaderDeadline, isNull);
+    expect(start().coldMusicHeaderDeadline, const Duration(seconds: 6));
+    start().recordSuccess(metadataLatency: const Duration(seconds: 4));
+    expect(start().coldMusicHeaderDeadline, isNull);
     expect(old.metadataSoftDeadline, isNull);
     expect(start().metadataSoftDeadline, isNull);
   });

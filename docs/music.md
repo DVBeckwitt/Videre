@@ -131,11 +131,13 @@ including on a previous visit. Songs remain eligible when choices are limited.
 
 Open **Music → Discover → Genres** to browse the full genre list. Choose
 **Manage genres** to show, hide or reorder genres for your profile, then select
-**Save**. Open a genre to load up to 50 songs. In the US, supported genres
-start with the published YouTube Music genre playlist. You can browse those
-songs while Videre checks other recordings to fill any gaps. If loading is
-interrupted, **Retry** keeps the songs already found and continues checking
-the remaining results.
+**Save**. Open a genre to find up to 50 individual songs. In the US, supported
+genres start with the published YouTube Music genre chart. Verified songs
+appear while Videre checks the rest of the list for playable audio through
+your Music instance. It skips recognizable DJ sets, continuous mixes and
+full albums. An individual track can still be a remix or an extended mix.
+If loading is interrupted, **Retry** keeps the verified songs and continues
+checking the remaining results.
 Changing the Music instance, region or filters starts a fresh lookup.
 
 Open **Music → Discover → For you → Recommendation interests** to add an
@@ -254,7 +256,18 @@ found for that artist. The artist search skips songs already saved to your
 profile. Online Songs search checks the instance's Music category when
 **Music only** is enabled.
 If a song lookup fails partway through a search, verified results stay
-available while **Retry** checks the incomplete page again.
+available while **Retry** checks the incomplete page again. Clearing your
+query clears the results. When editing a search, dismiss the suggestions to
+return to your previous results.
+
+If a Topic channel has no uploads, try **Search music by artist name**.
+You can choose **Search all videos for this artist** to widen the search.
+Artist mixes and radio can also use the artist's own uploads when the
+popular songs list is unavailable.
+
+**Albums** checks one more page automatically if the first page contains
+only other kinds of results. When **No albums on this page** appears, you
+can still choose **Load more**.
 
 **Discover music** shows three rows of three songs per page. Swipe left up
 to four times to browse up to 45 songs. You can tap a song as soon as it appears.
@@ -296,14 +309,16 @@ selection reaches 15 search pages.
 Explore warms small previews for up to four visible genres, skipping those
 with a dedicated YouTube Music chart. If there is no chart or it has fewer
 than 50 eligible songs, Videre looks for a public genre playlist through your
-Music instance. In the US this includes selections by Deutsche Grammophon
-for Classical and Redlist for Blues. These are unranked Discover selections.
-Videre checks the publisher, playlist ID, genre and visibility. When a Music
-instance returns a mix, songs appear in batches as they arrive. Repeated
-pages stop the lookup. When more songs are needed, Videre searches
-the same instance for individual recordings. Search results appear as their audio
-checks finish. An empty page or two consecutive pages with no new eligible
-songs can trigger a different search for the same genre. Videre tries up to
+Music instance. US sources include YouTube Music lists for House, Lo-Fi,
+Salsa and Bluegrass, The Ambient Zone for Ambient, Vevo for Afrobeats,
+Deutsche Grammophon for Classical and Redlist for Blues. These are unranked
+Discover selections. Videre checks the publisher, playlist ID, genre and
+visibility. It can try additional lists if the first one falls short.
+
+Repeated pages stop a playlist lookup. If more songs are needed, Videre
+searches the same instance for individual recordings. It favors official
+audio and credited tracks. If a page yields few new songs, Videre can try
+another search phrase sooner. It tries up to
 three searches and reads at most 60 pages in total. Availability, filters and
 instance limits can still leave a genre with fewer than 50 songs.
 Same-route metadata retries can add requests when the instance fails. On onion

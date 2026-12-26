@@ -197,7 +197,7 @@ class _OnlineSearchListing {
   int nextPage = 1;
   int _unidentifiedPages = 0;
   int emptyVisiblePages = 0;
-  static const int maxEmptyVisiblePages = 3;
+  int get maxEmptyVisiblePages => type == MusicCatalogSearchType.albums ? 2 : 3;
   bool hasMore = true;
   Object? failure;
   HttpRequestCancellation? pending;
@@ -1402,6 +1402,7 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
   bool _voiceSearchAvailable = false;
   bool _voiceSearchPending = false;
   bool _onlineVoiceDraftPending = false;
+  String _lastOnlineQuery = '';
   int _searchIntentRevision = 0;
   int _searchSessionRevision = 0;
   int _onlineResultRevision = 0;
@@ -1678,20 +1679,31 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
       text: value.text,
       composing: value.isComposingRangeValid && !value.composing.isCollapsed,
     );
-    if (draft == _suggestionDraft) return;
-    final oldQuery = _suggestionDraft.text.trim();
-    _suggestionDraft = draft;
-    _clearOnlineSuggestions();
     final query = draft.text.trim();
     final listing = _onlineListing;
-    if (listing != null &&
-        query != oldQuery &&
-        (listing.query == query || listing.query == oldQuery)) {
+    final queryChanged = query != _lastOnlineQuery;
+    _lastOnlineQuery = query;
+    if (queryChanged &&
+        listing != null &&
+        query != listing.query &&
+        !_browseRequest &&
+        !_hasBrowsePage) {
       setState(() {
         listing.cancelPending();
-        if (query != listing.query) listing.discardPreview();
+        listing.discardPreview();
+        _generation++;
+        if (query.isEmpty || listing.hits.isEmpty) _onlineListing = null;
+        _loading = false;
+        _failure = null;
+        _retry = null;
       });
     }
+    if (queryChanged && listing != null && query == listing.query) {
+      setState(() {});
+    }
+    if (draft == _suggestionDraft) return;
+    _suggestionDraft = draft;
+    _clearOnlineSuggestions();
     if (draft.composing ||
         query.isEmpty ||
         ContentLink.completeWebAddress(query) != null ||
@@ -1754,6 +1766,26 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
       _queryFocus.requestFocus();
     }
   }
+
+  bool get _editingListedQuery =>
+      !_browseRequest &&
+      !_hasBrowsePage &&
+      _onlineListing != null &&
+      _onlineListing!.query != _onlineSearch.text.trim();
+
+  void _dismissOnlineSuggestions() {
+    _clearOnlineSuggestions();
+    if (_canRestoreListedQuery) {
+      _fillOnlineQuery(_onlineListing!.query);
+    }
+    _queryFocus.unfocus();
+  }
+
+  bool get _canRestoreListedQuery =>
+      !_searchingLibrary &&
+      _editingListedQuery &&
+      !_onlineVoiceDraftPending &&
+      ContentLink.completeWebAddress(_onlineSearch.text.trim()) == null;
 
   // Stored queries stay local until the next edit or an explicit submission.
   void _fillOnlineQuery(String query, {bool refreshSuggestions = false}) {
@@ -1930,8 +1962,9 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
         (MediaQuery.maybeViewInsetsOf(context)?.bottom ?? 0) > 0;
     final keyboardClosed = _androidKeyboardVisible && !keyboardVisible;
     _androidKeyboardVisible = keyboardVisible;
-    if (keyboardClosed && !_searchingLibrary) _queryFocus.unfocus();
-    if (keyboardClosed || !isPastedLinkSourceActive(context)) {
+    if (keyboardClosed && !_searchingLibrary) {
+      _dismissOnlineSuggestions();
+    } else if (!isPastedLinkSourceActive(context)) {
       _clearOnlineSuggestions();
     }
   }
@@ -2342,6 +2375,11 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
         await _submit(retryQuery: query, backup: listing.retryBackup);
       }
     });
+    if (listing.type == MusicCatalogSearchType.albums &&
+        listing.nextPage == 2 &&
+        listing.hits.isEmpty) {
+      await _loadMore(listing, automatic: true);
+    }
   }
 
   Future<void> _refreshSearchBackups(
@@ -2539,8 +2577,7 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
           _onlineCooldownErrorFor(listing.backup) == null &&
           listing.hasMore &&
           listing.emptyVisiblePages > 0 &&
-          listing.emptyVisiblePages <
-              _OnlineSearchListing.maxEmptyVisiblePages);
+          listing.emptyVisiblePages < listing.maxEmptyVisiblePages);
     } on HttpRequestCancelled {
       // A retired page cannot change the visible results or retry controls.
     } catch (error) {
@@ -4016,14 +4053,15 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
   Widget _onlineResultsWithSuggestions(MusicLayout layout) {
     final suggestions = _onlineSuggestions;
     final showSuggestions = suggestions != null && suggestions.isCurrent();
+    final hideResults = showSuggestions || _editingListedQuery;
     // Cover results while editing and retain their scroll position for Back.
     return Stack(fit: StackFit.expand, children: [
       Offstage(
-        offstage: showSuggestions,
+        offstage: hideResults,
         child: ExcludeFocus(
-          excluding: showSuggestions,
+          excluding: hideResults,
           child: TickerMode(
-            enabled: !showSuggestions,
+            enabled: !hideResults,
             child: KeyedSubtree(
               key: const ValueKey('music-search-online-viewport'),
               child: ListenableBuilder(
@@ -4034,6 +4072,8 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
           ),
         ),
       ),
+      if (!showSuggestions && hideResults)
+        _onlineSearchPrompt(AppLocalizations.of(context)!),
       if (showSuggestions)
         ListView.builder(
           key: const ValueKey('music-search-suggestions'),
@@ -4136,18 +4176,7 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
           child: _artistResults(artistPage, layout));
     }
     if (listing == null) {
-      return Center(
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.all(24),
-          child: Column(mainAxisSize: MainAxisSize.min, children: [
-            Text(locals.musicInvidiousSearchStart, textAlign: TextAlign.center),
-            const SizedBox(height: 12),
-            Text(locals.musicInvidiousConnection,
-                textAlign: TextAlign.center,
-                style: Theme.of(context).textTheme.bodySmall),
-          ]),
-        ),
-      );
+      return _onlineSearchPrompt(locals);
     }
     final scrollKey = PageStorageKey((
       _searchScrollScope,
@@ -4163,6 +4192,21 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
     return backup == null
         ? results
         : ServerScope(server: backup, child: results);
+  }
+
+  Widget _onlineSearchPrompt(AppLocalizations locals) {
+    return Center(
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.all(24),
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          Text(locals.musicInvidiousSearchStart, textAlign: TextAlign.center),
+          const SizedBox(height: 12),
+          Text(locals.musicInvidiousConnection,
+              textAlign: TextAlign.center,
+              style: Theme.of(context).textTheme.bodySmall),
+        ]),
+      ),
+    );
   }
 
   void _onlineFilterChanged() {
@@ -4248,6 +4292,7 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
         !_songSelection.active) {
       return Center(child: Text(locals.musicNoResults));
     }
+    final albumPage = listing.type == MusicCatalogSearchType.albums;
     final headers = <Widget>[
       if (songs.hidden > 0)
         CommunityHiddenNotice(
@@ -4263,13 +4308,18 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
             header: true, child: _sectionTitle(locals.musicSearchTopResult)),
       if (visible.isEmpty &&
           songs.hidden == 0 &&
-          !(listing.verifiedSongsOnly && listing.failure != null))
+          !((listing.verifiedSongsOnly || albumPage) &&
+              listing.failure != null))
         Padding(
           padding: const EdgeInsets.all(16),
           child: Text(
-              listing.verifiedSongsOnly && canContinue
-                  ? locals.musicSearchNoMatchesOnPage
-                  : locals.musicNoResults,
+              switch (listing.type) {
+                MusicCatalogSearchType.albums when canContinue =>
+                  locals.musicSearchNoAlbumsOnPage,
+                _ when listing.verifiedSongsOnly && canContinue =>
+                  locals.musicSearchNoMatchesOnPage,
+                _ => locals.musicNoResults,
+              },
               textAlign: TextAlign.center),
         ),
     ];
@@ -5766,14 +5816,15 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
             ? null
             : _libraryPreferences(librarySession)?.categories) ??
         MusicLibrarySearchType.categories;
-    final showingSuggestions = _onlineSuggestions?.isCurrent() == true;
+    final canDismissDraft =
+        _onlineSuggestions?.isCurrent() == true || _canRestoreListedQuery;
     final searchOutline = OutlineInputBorder(
         borderRadius: BorderRadius.circular(32), borderSide: BorderSide.none);
     return PopScope(
       canPop: !TickerMode.of(context) ||
           (!_songSelection.active &&
               !_findingPlaylist &&
-              !showingSuggestions &&
+              !canDismissDraft &&
               _shortcutBack == null &&
               (!_hasBrowsePage || _returnToOrigin || _returningToOrigin)),
       onPopInvokedWithResult: (didPop, _) {
@@ -5782,9 +5833,8 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
           _closeSongSelection();
         } else if (_findingPlaylist) {
           _closePlaylistFind();
-        } else if (showingSuggestions) {
-          _clearOnlineSuggestions();
-          _queryFocus.unfocus();
+        } else if (canDismissDraft) {
+          _dismissOnlineSuggestions();
         } else if (_hasBrowsePage && !_returnToOrigin) {
           _backToSearch();
         } else {
@@ -5985,6 +6035,17 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
                             ),
                             Text(locals.musicSearchInvidiousSource,
                                 style: Theme.of(context).textTheme.bodySmall),
+                            if (!widget.embedded &&
+                                widget.initialMusicOnly &&
+                                _musicOnlySearch &&
+                                _onlineListing?.query == widget.initialQuery &&
+                                _onlineSearch.text.trim() ==
+                                    widget.initialQuery)
+                              TextButton(
+                                onPressed: () => _selectMusicOnly(false),
+                                child:
+                                    Text(locals.musicSearchAllVideosForArtist),
+                              ),
                           ],
                         ),
                       ),

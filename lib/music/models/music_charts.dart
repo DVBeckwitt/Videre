@@ -25,7 +25,59 @@ const usMusicGenreCharts = {
 
 // Public playlists for Explore only. A fixed playlist avoids mix endpoints
 // that repeat the last video instead of continuing the collection.
+const youtubeMusicPublisher = 'UC-9-kyTW8ZkZNDHQJ6FgpwQ';
+
+// Search terms are market-local requests to the selected instance. An alias
+// only identifies a style after the publisher and playlist ID are verified.
+const musicGenreEditorialAliases = <String, List<String>>{
+  'lo-fi': ['lofi', 'lo fi'],
+  'afrobeats': ['afro beats', 'afro-beats'],
+  'hip-hop/rap': ['hip hop', 'hip-hop', 'rap'],
+  'r&b/soul': ['r&b', 'rnb', 'rhythm and blues'],
+};
+
+const musicGenreEditorialQueries = <String, List<String>>{
+  'house': ['house hits'],
+  'lo-fi': ['lofi beats'],
+  'afrobeats': ['afropop', 'afro beats'],
+  'ambient': ['ambient essentials', 'ambient soundscapes'],
+};
+
+// The audited mix detail can omit the publisher. Pin the observed title as
+// well as the ID in that case.
+const usMusicGenreEditorialTitles = {
+  'house': 'Huge House Anthems',
+  'lo-fi': 'Lofi Loft',
+  'salsa': 'Classic Salsa Hits',
+  'bluegrass': 'Essential Bluegrass',
+};
+
 const usMusicGenrePlaylists = {
+  'ambient': (
+    id: 'PLNYc1--mkywgpYGAbjz9lELqoThHpx12a',
+    publisher: 'UCCiy_iUaAjvgt0wOLQMJZ6w'
+  ), // The Ambient Zone
+  'afrobeats': (
+    id: 'PL9tY0BWXOZFufJOabZGuV93QVdZzouWyc',
+    publisher: 'UC2pmfLm7iq6Ov1UwYrWYkZA'
+  ), // Vevo
+
+  'house': (
+    id: 'RDCLAK5uy_nBrLYLD4uLur0yOG-Ayla-Ig64ZzZcy7A',
+    publisher: youtubeMusicPublisher
+  ),
+  'lo-fi': (
+    id: 'RDCLAK5uy_kb7EBi6y3GrtJri4_ZH56Ms786DFEimbM',
+    publisher: youtubeMusicPublisher
+  ),
+  'salsa': (
+    id: 'RDCLAK5uy_lRQbFalJOe45Qa-ERq9tTVUIv6WZFW_WA',
+    publisher: youtubeMusicPublisher
+  ),
+  'bluegrass': (
+    id: 'RDCLAK5uy_lGQ-0FFaPuWq8QI-KDIg8SaADWGUEPTjo',
+    publisher: youtubeMusicPublisher
+  ),
   'pop': (
     id: 'RDCLAK5uy_mvPJO7smbmUuPjfFs5gEW0e0sIAJ1ngDo',
     publisher: 'UC-9-kyTW8ZkZNDHQJ6FgpwQ'

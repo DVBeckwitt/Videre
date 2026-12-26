@@ -1291,6 +1291,34 @@ void main() {
       expect(find.text('Café live'), findsOneWidget);
     });
 
+    testWidgets(
+        'keyboard dismissal preserves the submitted link for its chooser',
+        (tester) async {
+      addTearDown(tester.view.resetViewInsets);
+      const server = Server(url: 'https://instance.example', inUse: true);
+      await tester.runAsync(() => db.upsertServer(server));
+      app.setServer(server);
+      await show(tester, screen: screen);
+      await search(tester, 'old songs');
+      catalog.responses.single.complete([first]);
+      await tester.pumpAndSettle();
+
+      tester.view.viewInsets = const FakeViewPadding(bottom: 200);
+      await tester.pump();
+      const address = 'https://other.example/watch?v=firstsong01';
+      await search(tester, address);
+      tester.testTextInput.hide();
+      tester.view.resetViewInsets();
+      await tester.pumpAndSettle();
+      expect(tester.widget<TextField>(field).controller!.text, address);
+      await tester.tap(find.text('Search as text'));
+      await tester.pump();
+      expect(catalog.searches, ['old songs', address]);
+      catalog.responses.last.complete([second]);
+      await tester.pumpAndSettle();
+      expect(find.text(second.title), findsOneWidget);
+    }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
     testWidgets('dismissing suggestions restores the same Online viewport',
         (tester) async {
       addTearDown(tester.view.resetViewInsets);
@@ -1313,6 +1341,14 @@ void main() {
       final offset = scroll.position.pixels;
       expect(offset, greaterThan(180));
 
+      await tester.enterText(field, 'before debounce');
+      await tester.pump();
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(
+          tester.widget<TextField>(field).controller!.text, 'existing results');
+      expect(scroll.position.pixels, closeTo(offset, 1));
+
       tester.view.viewInsets = const FakeViewPadding(bottom: 200);
       await tester.pump();
       await tester.enterText(field, 'music offer');
@@ -1334,6 +1370,8 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Hidden keyboard result'), findsNothing);
       expect(tester.widget<TextField>(field).focusNode!.hasFocus, isFalse);
+      expect(
+          tester.widget<TextField>(field).controller!.text, 'existing results');
       expect(tester.state<ScrollableState>(scrollable), same(scroll));
       expect(scroll.position.pixels, closeTo(offset, 1));
 
@@ -1345,6 +1383,8 @@ void main() {
       await tester.binding.handlePopRoute();
       await tester.pumpAndSettle();
       expect(find.text('Hardware result'), findsNothing);
+      expect(
+          tester.widget<TextField>(field).controller!.text, 'existing results');
       expect(scroll.position.pixels, closeTo(offset, 1));
     }, variant: TargetPlatformVariant.only(TargetPlatform.android));
 
@@ -1916,6 +1956,24 @@ void main() {
     expect(find.text('First song'), findsNothing);
   });
 
+  for (final draft in ['', 'another artist']) {
+    testWidgets('editing a submitted artist query to "$draft" retires its rows',
+        (tester) async {
+      await show(tester);
+      await tester.tap(find.text('Artists'));
+      await search(tester, 'artist');
+      await tester.pumpAndSettle();
+      expect(find.text('Artist'), findsOneWidget);
+
+      await tester.enterText(find.byKey(const ValueKey('music-search')), draft);
+      await tester.pumpAndSettle();
+      expect(find.text('Artist'), findsNothing);
+      expect(find.text('Search for a song, album, artist, or public playlist.'),
+          findsOneWidget);
+      expect(catalog.artistSearches, ['artist']);
+    });
+  }
+
   testWidgets('clearing a mounted route removes completed results and query',
       (tester) async {
     await show(tester, screen: const MusicScreen(initialQuery: 'jazz music'));
@@ -2064,6 +2122,47 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('No results found.'), findsOneWidget);
   });
+
+  for (final findsAlbum in [true, false]) {
+    testWidgets(
+        'Albums tries one filtered page automatically, match=$findsAlbum',
+        (tester) async {
+      catalog.paginate = true;
+      await show(tester, screen: const MusicScreen(embedded: true));
+      final albums = find.widgetWithText(ChoiceChip, 'Albums');
+      await tester.ensureVisible(albums);
+      await tester.tap(albums);
+      await tester.pump();
+      await search(tester, 'artist');
+      catalog.pageRequests.single.response
+          .complete(_page(const [], rawKeys: ['playlists:first']));
+      await tester.pump();
+      final next = catalog.pageRequests.last;
+      expect(next.type, MusicCatalogSearchType.albums);
+      expect(next.page, 2);
+      const hit = MusicCatalogAlbumHit(
+          MusicAlbum(id: 'OLAK5uy_hit', title: 'Real album'));
+      next.response.complete(findsAlbum
+          ? _page(const [hit])
+          : _page(const [], rawKeys: ['playlists:second']));
+      await tester.pumpAndSettle();
+      expect(catalog.pageRequests, hasLength(2));
+      expect(find.text('No results found.'), findsNothing);
+      if (findsAlbum) {
+        expect(find.text('Real album'), findsOneWidget);
+      } else {
+        expect(find.text('No albums on this page.'), findsOneWidget);
+        final more = find.widgetWithText(TextButton, 'Load more');
+        await tester.ensureVisible(more);
+        await tester.tap(more);
+        await tester.pump();
+        expect(catalog.pageRequests.last.page, 3);
+        catalog.pageRequests.last.response.complete(_page(const []));
+        await tester.pumpAndSettle();
+        expect(find.text('No results found.'), findsOneWidget);
+      }
+    });
+  }
 
   testWidgets('historical song album labels do not offer album navigation',
       (tester) async {
@@ -6402,6 +6501,7 @@ void main() {
   testWidgets(
       'unavailable Topic uploads offer song search and preserve the profile on Back',
       (tester) async {
+    catalog.paginate = true;
     const topic = MusicArtist(
         id: 'UCONGElgDdV3FXSX-x7gBN4A', name: 'Daniel Rosenfeld - Topic');
     const release = MusicCollection(id: 'OLAK5uy_release', title: 'A release');
@@ -6445,6 +6545,17 @@ void main() {
     next.response.complete(_page(const [MusicCatalogSongHit(first)]));
     await tester.pumpAndSettle();
     expect(find.text(first.title), findsOneWidget);
+    final broaden = find.text('Search all videos for this artist');
+    await tester.ensureVisible(broaden);
+    await tester.tap(broaden);
+    await tester.pump();
+    final broad = catalog.pageRequests.single;
+    expect((broad.query, broad.page), ('Daniel Rosenfeld', 1));
+    expect(tester.widget<FilterChip>(musicOnly).selected, isFalse);
+    broad.response.complete(_page(const [MusicCatalogSongHit(second)]));
+    await tester.pumpAndSettle();
+    expect(find.text(second.title), findsOneWidget);
+    expect(find.text(first.title), findsNothing);
     await tester.pageBack();
     await tester.pumpAndSettle();
     expect(catalog.artistOverviewRequests, [(topic.id, null)]);

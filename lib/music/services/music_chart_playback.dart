@@ -340,6 +340,7 @@ class MusicChartPreparation extends ChangeNotifier {
   static const _maximumPlaybackRecoveries = 32;
   static const _readyLifetime = Duration(minutes: 2);
   static const _retryLifetime = Duration(seconds: 30);
+  static const _transientProbeDelay = Duration(seconds: 2);
   static const _lookupLimit = Duration(seconds: 10);
   // One chart lookup can fan out into search, details and playback checks.
   // Space background starts even when a fast server returns immediately.
@@ -707,12 +708,19 @@ class MusicChartPreparation extends ChangeNotifier {
         } else if (result != null && !deferred) {
           if (result.instanceUnavailable) {
             final delay = result.routeRetryAfter ?? Duration.zero;
-            _routeRetryAt =
-                _now().add(delay > _retryLifetime ? delay : _retryLifetime);
-            _routeFailureTransient = result.routeFailureTransient;
-            _routeCanResume =
-                !refusal && (_routeFailureTransient || delay > Duration.zero);
-          } else if (request.retry && !result.recordingUnavailable) {
+            // Give one worker a prompt route probe. Repeated failures and
+            // server-directed pauses retain the normal shared backoff.
+            final transient = result.routeFailureTransient &&
+                result.routeRetryAfter == null &&
+                !refusal;
+            final firstTransient = transient && _routeRetryAt == null;
+            final minimum =
+                firstTransient ? _transientProbeDelay : _retryLifetime;
+            _routeRetryAt = _now().add(delay > minimum ? delay : minimum);
+            _routeFailureTransient = firstTransient;
+            _routeCanResume = !refusal && (transient || delay > Duration.zero);
+          } else if (!result.recordingUnavailable && _routeRetryAt != null) {
+            _results.removeWhere((_, cached) => cached.$1.instanceUnavailable);
             _routeRetryAt = null;
             _routeFailureTransient = false;
             _routeCanResume = false;
@@ -759,8 +767,11 @@ class MusicChartPreparation extends ChangeNotifier {
           if (!keepPrepared) {
             _results[key] = (
               result,
-              _now().add(
-                  result.preferred != null ? _readyLifetime : _retryLifetime)
+              result.instanceUnavailable && _routeRetryAt != null
+                  ? _routeRetryAt!
+                  : _now().add(result.preferred != null
+                      ? _readyLifetime
+                      : _retryLifetime)
             );
           }
           if (_results.length > _maximumResults) {

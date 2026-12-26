@@ -29,6 +29,7 @@ import 'music_catalog_service.dart'
         musicDiscoveryMustStop,
         isMusicGatewayAccessFailure,
         isMusicBrowseConnectionFailure;
+import 'music_genre_recording.dart';
 import 'music_playability_probe.dart';
 import 'music_video_match.dart';
 
@@ -53,6 +54,7 @@ typedef _Recording = (_Scope, String);
 typedef _Observation = ({
   bool? playable,
   bool excludedFromDiscovery,
+  bool collection,
   DateTime until,
   int? historyRevision,
   ({MusicAudioQuality quality, DateTime at})? opening,
@@ -300,6 +302,18 @@ final class MusicRecommendationPlayability {
     final server = _primary;
     return server != null &&
         _recent((_scope(server), song.videoId))?.excludedFromDiscovery == true;
+  }
+
+  // A playlist snippet may lack a track list that its full details supply.
+  // A playable set remains usable elsewhere, but cannot fill a genre slot.
+  bool isCollectionUpload(Video candidate) {
+    if (isGenreRecordingCollection(candidate)) return true;
+    final primary = _primary;
+    if (primary == null || !_routeIsCurrent(primary)) return false;
+    final response = _evidence[(_scope(primary), candidate.videoId)];
+    return response != null &&
+        response.collection &&
+        _clock().isBefore(response.until);
   }
 
   bool isKnownPlayable(Video candidate) => _known(candidate) == true;
@@ -597,6 +611,7 @@ final class MusicRecommendationPlayability {
   void _store(_Recording key, bool? playable, Duration lifetime,
       {bool fromDecoder = false,
       MusicAudioQuality? opening,
+      bool collection = false,
       bool excludedFromDiscovery = false}) {
     final wasPlayable = _recent(key)?.playable == true;
     final now = _clock();
@@ -610,6 +625,7 @@ final class MusicRecommendationPlayability {
     observations[key] = (
       playable: playable,
       excludedFromDiscovery: excludedFromDiscovery,
+      collection: collection,
       until: now.add(lifetime),
       historyRevision: fromDecoder ? musicHistoryPrivacyRevision.value : null,
       opening: playable == true && opening != null
@@ -912,6 +928,7 @@ final class MusicRecommendationPlayability {
     }
     MusicAudioQuality? opening;
     var excluded = false;
+    var collection = false;
     final probe = preparedProbe ?? _testPreflight;
     request.done = () async {
       try {
@@ -925,7 +942,8 @@ final class MusicRecommendationPlayability {
                     primary,
                     admitted,
                     (quality) => opening = quality,
-                    discovery ? () => excluded = true : null),
+                    discovery ? () => excluded = true : null,
+                    () => collection = true),
           ),
         )
             .timeout(
@@ -946,6 +964,7 @@ final class MusicRecommendationPlayability {
                     : unknownLifetime,
             opening: opening,
             excludedFromDiscovery: excluded,
+            collection: collection,
           );
         }
       } on Exception {
@@ -971,6 +990,7 @@ final class MusicRecommendationPlayability {
     bool Function() isCurrent,
     void Function(MusicAudioQuality) onAudioOpening,
     void Function()? excludeFromDiscovery,
+    void Function() markCollection,
   ) async {
     final api = globals.service;
     if (!isCurrent()) return null;
@@ -1015,6 +1035,7 @@ final class MusicRecommendationPlayability {
         !automaticMusicCandidate(detail)) {
       return false;
     }
+    if (isGenreRecordingCollection(detail)) markCollection();
     // Search may omit the category or shorten the description. A conflict
     // removes the card without reporting an audio or decoder failure.
     if (excludeFromDiscovery != null) {

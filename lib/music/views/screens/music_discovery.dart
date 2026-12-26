@@ -2705,7 +2705,10 @@ class _MusicExploreState extends State<_MusicExplore>
         final songs = own ?? cache?.readGenre(genre);
         if (songs == null) continue;
         if (own == null && songs.isNotEmpty) _portableGenres.add(genre);
-        _recordings[genre] = songs;
+        _recordings[genre] = songs
+            .where((song) =>
+                !session.playability.isCollectionUpload(song.toVideo()))
+            .toList();
         _refreshGenres.add(genre);
       }
     }

@@ -551,6 +551,22 @@ class BackendPlayback {
       ? _budget.health!._metadataSoftDeadline(_metadataRoute)
       : null;
 
+  /// Only the first foreground Music attempt can use a cold deadline. Even
+  /// one recent timing is enough to leave that route its normal request budget
+  /// until there are enough samples for an adaptive deadline.
+  Duration? get coldMusicHeaderDeadline {
+    if (!observesMetadataLatency ||
+        retryIndex != 0 ||
+        _budget.metadataActivity != InstanceActivity.music) return null;
+    final health = _budget.health!;
+    if (health._byProxy == null) return null;
+    health._metadataLatencyBand(_metadataRoute);
+    if (health._metadataLatencies[_metadataRoute]?.isNotEmpty == true) {
+      return null;
+    }
+    return const Duration(seconds: 6);
+  }
+
   void recordMetadataOutage() {
     if (observesMetadataLatency) {
       _budget.health!._recordMetadataOutage(_metadataRoute);

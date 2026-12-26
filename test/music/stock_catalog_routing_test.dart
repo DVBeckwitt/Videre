@@ -16,6 +16,7 @@ import 'package:clipious/settings/models/db/video_filter.dart';
 import 'package:clipious/settings/models/errors/invidious_service_error.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
 import 'package:clipious/videos/models/music_metadata.dart';
+import 'package:clipious/videos/models/video.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -420,6 +421,8 @@ void main() {
             }),
           '/api/v1/search' => json(request, [topic]),
           '/api/v1/channels/$topicId/videos' => json(request, {'videos': []}),
+          '/api/v1/videos/$videoId' =>
+            json(request, {...song, 'authorId': topicId, 'genre': 'Music'}),
           _ => throw StateError('Unexpected URL'),
         };
     final music = InvidiousMusicCatalogService(api: api);
@@ -428,7 +431,60 @@ void main() {
     expect(
         overview.topicRecentUploads!.map((track) => track.videoId), [videoId]);
     expect((await music.getArtist(topicId)).songs.single.videoId, videoId);
+    expect((await music.getArtistMixSongs([topicId])).single.videoId, videoId);
+    final radio = await music.getSongRadioArtistSongs(topicId,
+        seed: const Video(videoId: 'seedvideo01', isListed: true),
+        excludeVideoIds: {},
+        isCurrent: () => true,
+        onInstanceFailure: () => fail('Unexpected radio failure'));
+    expect(radio.single.videoId, videoId);
     expect(calls.every((uri) => uri.origin == instance), isTrue);
+  });
+
+  test('artist mix recovers owned public playlist rows after a missing tab',
+      () async {
+    final uploads = 'UU${topicId.substring(2)}';
+    const changed = 'another0001';
+    respond = (request) async => switch (request.url.path) {
+          '/api/v1/channels/$topicId' => json(request, emptyTopic),
+          '/api/v1/channels/$topicId/videos' =>
+            json(request, {'error': 'Missing tab'}, status: 404),
+          final path when path == '/api/v1/playlists/$uploads' =>
+            json(request, {
+              ...playlist,
+              'playlistId': uploads,
+              'authorId': topicId,
+              'videos': [
+                {...song, 'authorId': topicId},
+                {...song, 'authorId': topicId, 'videoId': changed},
+                {
+                  ...song,
+                  'authorId': topicId,
+                  'videoId': 'unlisted001',
+                  'isListed': false,
+                },
+                {...song, 'authorId': otherChannelId, 'videoId': 'foreign0001'},
+              ],
+            }),
+          '/api/v1/videos/$videoId' =>
+            json(request, {...song, 'authorId': topicId, 'genre': 'Music'}),
+          '/api/v1/videos/$changed' => json(request, {
+              ...song,
+              'videoId': changed,
+              'authorId': otherChannelId,
+              'genre': 'Music',
+            }),
+          _ => throw StateError('Unexpected URL'),
+        };
+    final music = InvidiousMusicCatalogService(api: api);
+    expect((await music.getArtistMixSongs([topicId])).single.videoId, videoId);
+    expect(calls.map((uri) => uri.path), [
+      '/api/v1/channels/$topicId',
+      '/api/v1/channels/$topicId/videos',
+      '/api/v1/playlists/$uploads',
+      '/api/v1/videos/$videoId',
+      '/api/v1/videos/$changed',
+    ]);
   });
 
   test('a full Topic search confirms a channel missing from the artist search',
@@ -1068,6 +1124,10 @@ void main() {
     now = now.add(const Duration(seconds: 59));
     await expectLater(
         music.getArtistUploadsPage(channelId),
+        throwsA(isA<InvidiousServiceError>().having((error) => error.retryAfter,
+            'remaining delay', const Duration(seconds: 1))));
+    await expectLater(
+        music.getArtistMixSongs([channelId]),
         throwsA(isA<InvidiousServiceError>().having((error) => error.retryAfter,
             'remaining delay', const Duration(seconds: 1))));
     expect(calls, hasLength(1));

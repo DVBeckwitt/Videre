@@ -18,7 +18,11 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 const _server = Server(url: 'https://music.example', inUse: true);
-const _song = MusicTrack(videoId: 'abcdefghijk', title: 'Song', isListed: true);
+const _song = MusicTrack(
+    videoId: 'abcdefghijk',
+    title: 'Song',
+    durationSeconds: 210,
+    isListed: true);
 
 class _App extends Cubit<AppState> implements AppCubit {
   _App() : super(AppState(0, _server, HomeLayout(), profileId: db.profileId));
@@ -28,6 +32,8 @@ class _App extends Cubit<AppState> implements AppCubit {
 }
 
 class _Catalog extends MusicCatalogService {
+  final inspected = <String>[];
+  final unavailable = <String>{};
   final attempts = <MusicGenreContinuation?>[];
   Object? failure;
   bool probe = false;
@@ -36,13 +42,19 @@ class _Catalog extends MusicCatalogService {
   int invalidations = 0;
   List<MusicTrack> editorial = const [];
   int playlistReads = 0;
+  Object? nextPageError;
   int? counted;
 
   @override
   Future<List<MusicTrack>> getEditorialGenreSongs(String genre,
       {required bool Function() isCurrent,
+      Future<bool> Function(List<MusicTrack>)? hasEnoughRecordings,
       void Function(List<MusicTrack>)? onPartialResults}) async {
     playlistReads++;
+    if (nextPageError case final failure?) {
+      await hasEnoughRecordings?.call(editorial);
+      throw failure;
+    }
     return editorial;
   }
 
@@ -108,7 +120,16 @@ void main() {
 
   Future<void> show(WidgetTester tester,
       {bool visible = true, List<MusicTrack> previews = const []}) async {
-    final policy = MusicRecommendationPlayability.forProfile(db, db.profileId);
+    final policy = catalog.probe
+        ? MusicRecommendationPlayability.forProfile(db, db.profileId)
+        : MusicRecommendationPlayability.installForTesting(db, primary: _server,
+            preflight: (video, _, current) async {
+            catalog.inspected.add(video.videoId);
+            return current() && !catalog.unavailable.contains(video.videoId);
+          });
+    if (previews.isNotEmpty) {
+      await policy.filter(previews, toVideo: (song) => song.toVideo());
+    }
     await tester.pumpWidget(MaterialApp(
       localizationsDelegates: AppLocalizations.localizationsDelegates,
       supportedLocales: AppLocalizations.supportedLocales,
@@ -141,6 +162,43 @@ void main() {
     await tester.pumpAndSettle();
   }
 
+  testWidgets('only verified individual recordings count toward 50 genre slots',
+      (tester) async {
+    final rows = [
+      for (var i = 0; i < 54; i++)
+        MusicTrack(
+            videoId: 'slot${i.toString().padLeft(7, '0')}',
+            title: i == 0 ? 'House Mix 2026 - DJ Set' : 'Single $i',
+            artists: ['Artist $i'],
+            durationSeconds: i == 0 ? 7200 : 191,
+            isListed: true),
+    ];
+    catalog.chartFailure = MusicChartIncomplete(rows.take(50).toList());
+    catalog.editorial = rows.skip(49).toList();
+    catalog.unavailable.add(rows[1].videoId);
+    await show(tester);
+    expect(find.text('50 songs'), findsOneWidget);
+    expect(find.text('Single 2'), findsOneWidget);
+    expect(find.text('Single 1'), findsNothing);
+    expect(catalog.inspected, rows.skip(1).take(51).map((e) => e.videoId));
+    expect(catalog.attempts, isEmpty);
+  });
+
+  testWidgets('an interrupted second playlist page keeps verified songs',
+      (tester) async {
+    catalog.editorial = const [_song];
+    catalog.nextPageError = InvidiousServiceError('Busy', statusCode: 429);
+    await show(tester);
+    expect(find.text('Song'), findsOneWidget);
+    expect(retry, findsOneWidget);
+    expect(catalog.attempts, isEmpty);
+    catalog.nextPageError = const MusicPlaylistAccessChanged();
+    await tester.tap(retry);
+    await tester.pumpAndSettle();
+    expect(find.text('Song'), findsNothing);
+    expect(catalog.attempts, isEmpty);
+  });
+
   testWidgets('a missing genre playlist still permits instance search',
       (tester) async {
     catalog.chartFailure = InvidiousServiceError('Missing', statusCode: 404);
@@ -156,6 +214,7 @@ void main() {
         MusicTrack(
             videoId: 'fill${i.toString().padLeft(7, '0')}',
             title: 'Spare $i',
+            durationSeconds: 193,
             isListed: true),
     ];
     await show(tester, previews: const [_song]);
@@ -168,7 +227,11 @@ void main() {
       (tester) async {
     catalog.editorial = const [
       _song,
-      MusicTrack(videoId: 'opqrstuvwxy', title: 'Extra', isListed: true),
+      MusicTrack(
+          videoId: 'opqrstuvwxy',
+          title: 'Extra',
+          durationSeconds: 197,
+          isListed: true),
     ];
     await show(tester, previews: const [_song]);
     expect(find.text('2 songs'), findsOneWidget);
@@ -182,6 +245,7 @@ void main() {
         MusicTrack(
             videoId: 'fill${i.toString().padLeft(7, '0')}',
             title: 'Song $i',
+            durationSeconds: 193,
             isListed: true),
     ];
     catalog.chartFailure = MusicChartIncomplete(tracks.take(49).toList());
