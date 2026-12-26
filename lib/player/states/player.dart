@@ -5384,19 +5384,8 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
   }
 
   // Android receives the event before the matching PlayerState is emitted.
-  Duration _bufferAfter(MediaEvent event) {
-    if (event.state == MediaState.loading ||
-        event.state == MediaState.idle ||
-        event.state == MediaState.error ||
-        event.state == MediaState.completed) {
-      return Duration.zero;
-    }
-    if (event.type == MediaEventType.bufferChanged) {
-      final end = event.value;
-      return end is Duration && !end.isNegative ? end : Duration.zero;
-    }
-    return state.bufferedPosition;
-  }
+  Duration _bufferAfter(MediaEvent event) =>
+      event.bufferedPositionAfter(state.bufferedPosition);
 
   void _clearMetadataRetry() {
     if (state.mediaEvent.type == MediaEventType.metadataRetry) {

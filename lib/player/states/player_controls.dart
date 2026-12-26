@@ -50,12 +50,10 @@ class PlayerControlsCubit extends Cubit<PlayerControlsState>
   void onStreamEvent(MediaEvent event) {
     if (_scrubOwner != null && _scrubOwner != _currentOwner) cancelScrub();
     log.fine('Event: ${event.state}, ${event.type}');
+    final buffer = event.bufferedPositionAfter(state.buffer);
     switch (event.state) {
-      case MediaState.buffering:
-        setBuffer(event.value ?? Duration.zero);
-        break;
       case MediaState.loading:
-        emit(state.copyWith(buffering: true, buffer: Duration.zero));
+        emit(state.copyWith(buffering: true, buffer: buffer));
         break;
       case MediaState.ready:
         // A paused decoder need not emit progress after loading completes.
@@ -64,12 +62,13 @@ class PlayerControlsCubit extends Cubit<PlayerControlsState>
         break;
       case MediaState.error:
         hideControls();
-        setErrored();
+        emit(state.copyWith(errored: true, buffer: buffer));
         break;
       default:
         break;
     }
 
+    if (buffer != state.buffer) emit(state.copyWith(buffer: buffer));
     switch (event.type) {
       case MediaEventType.miniDisplayChanged:
         cancelScrub();
@@ -96,9 +95,6 @@ class PlayerControlsCubit extends Cubit<PlayerControlsState>
       case MediaEventType.durationChanged:
         setDuration(event.value);
         break;
-      case MediaEventType.bufferChanged:
-        setBuffer(event.value);
-        break;
       case MediaEventType.pause:
       case MediaEventType.play:
         emit(state.copyWith());
@@ -106,10 +102,6 @@ class PlayerControlsCubit extends Cubit<PlayerControlsState>
       default:
         break;
     }
-  }
-
-  void setErrored() {
-    emit(state.copyWith(errored: true));
   }
 
   void _debounce(String name, Duration delay, VoidCallback callback) {
@@ -235,10 +227,6 @@ class PlayerControlsCubit extends Cubit<PlayerControlsState>
 
   void setMuted(bool muted) {
     emit(state.copyWith(muted: muted));
-  }
-
-  void setBuffer(Duration buffer) {
-    emit(state.copyWith(buffer: buffer));
   }
 
   void doubleTapFastForward() {

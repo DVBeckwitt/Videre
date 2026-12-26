@@ -4,6 +4,18 @@ class MediaEvent<T> {
   final T? value;
 
   const MediaEvent({this.type, required this.state, this.value});
+
+  Duration bufferedPositionAfter(Duration previous) {
+    if (state == MediaState.loading ||
+        state == MediaState.idle ||
+        state == MediaState.error ||
+        state == MediaState.completed) {
+      return Duration.zero;
+    }
+    if (type != MediaEventType.bufferChanged) return previous;
+    final end = value;
+    return end is Duration && !end.isNegative ? end : Duration.zero;
+  }
 }
 
 /// A seek performed by the decoder without a corresponding player command.

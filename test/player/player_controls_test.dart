@@ -2339,6 +2339,96 @@ void main() {
     return tester.element(find.byType(Slider)).read<PlayerControlsCubit>();
   }
 
+  testWidgets(
+      'Watch seekbar preserves its buffered range when a seek starts buffering',
+      (tester) async {
+    final controls = await mountSeekbar(tester, fullscreen: false);
+    final slider = find.byKey(const ValueKey('flow-watch-seekbar'));
+    Future<void> observe(MediaEvent event, int expectedSeconds) async {
+      player.setEvent(event);
+      await tester.pump();
+      await tester.pump();
+      expect(player.state.bufferedPosition, Duration(seconds: expectedSeconds));
+      expect(controls.state.buffer, player.state.bufferedPosition);
+      expect(tester.widget<Slider>(slider).secondaryTrackValue,
+          expectedSeconds * 1000.0);
+    }
+
+    const range = MediaEvent<Duration>(
+        state: MediaState.playing,
+        type: MediaEventType.bufferChanged,
+        value: Duration(seconds: 33));
+    await observe(range, 33);
+    await observe(const MediaEvent(state: MediaState.buffering), 33);
+    await observe(const MediaEvent(state: MediaState.ready), 33);
+    await observe(
+        const MediaEvent<Duration>(
+            state: MediaState.playing,
+            type: MediaEventType.bufferChanged,
+            value: Duration.zero),
+        0);
+    await observe(range, 33);
+    player.replaceOccurrence();
+    await observe(const MediaEvent(state: MediaState.loading), 0);
+    await observe(
+        const MediaEvent<Duration>(
+            state: MediaState.ready,
+            type: MediaEventType.durationChanged,
+            value: Duration(seconds: 20)),
+        0);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(Duration.zero);
+  });
+
+  testWidgets(
+      'mounted and reopened Watch controls agree after terminal and invalid buffer updates',
+      (tester) async {
+    final video = await createPlayingVideo(tester);
+    Future<void> mount() async {
+      await tester.pumpWidget(hostControls(SizedBox(
+          width: 390,
+          height: 220,
+          child: PlayerControls(key: UniqueKey(), mediaPlayerCubit: video))));
+      await tester.pumpAndSettle();
+    }
+
+    await mount();
+    final slider = find.byKey(const ValueKey('flow-watch-seekbar'));
+    final clears = [
+      for (final state in [
+        MediaState.idle,
+        MediaState.completed,
+        MediaState.error
+      ])
+        MediaEvent(state: state),
+      const MediaEvent<Duration>(
+          state: MediaState.playing,
+          type: MediaEventType.bufferChanged,
+          value: Duration(seconds: -1)),
+      const MediaEvent(
+          state: MediaState.playing, type: MediaEventType.bufferChanged),
+    ];
+    for (final clear in clears) {
+      player.setEvent(const MediaEvent<Duration>(
+          state: MediaState.playing,
+          type: MediaEventType.bufferChanged,
+          value: Duration(seconds: 33)));
+      await tester.pumpAndSettle();
+      expect(tester.widget<Slider>(slider).secondaryTrackValue, 33000);
+      final mounted = tester.element(slider).read<PlayerControlsCubit>();
+      player.setEvent(clear);
+      await tester.pumpAndSettle();
+      expect(player.state.bufferedPosition, Duration.zero);
+      expect(mounted.state.buffer, Duration.zero);
+      player.setEvent(const MediaEvent(state: MediaState.ready));
+      await mount();
+      expect(tester.element(slider).read<PlayerControlsCubit>(),
+          isNot(same(mounted)));
+      expect(tester.widget<Slider>(slider).secondaryTrackValue, 0);
+    }
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   for (final fullscreen in [false, true]) {
     testWidgets(
         'diagonal timeline drag seeks only on release (fullscreen=$fullscreen)',
