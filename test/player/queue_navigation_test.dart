@@ -106,6 +106,12 @@ import 'package:clipious/player/models/music_startup_priority.dart';
 
 import 'held_music_preparer.dart';
 
+class _LookupPlayer extends TestPlayerCubit {
+  _LookupPlayer(super.initialState, super.settings);
+
+  void replace(List<Video> rows) => emit(state.copyWith(videos: rows));
+}
+
 class _ArtworkFailurePlayer extends TestPlayerCubit {
   _ArtworkFailurePlayer(super.initialState, super.settings);
 
@@ -823,6 +829,79 @@ void main() {
     player.playNext();
     await next.timeout(const Duration(seconds: 2));
     expect(player.state.playQueue.toList(), ['c']);
+  });
+
+  group('Next occurrence lookup', () {
+    const labels = MusicMetadata(title: 'Song', artist: 'Artist');
+    for (final automatic in [false, true]) {
+      for (final missing in [0, 500]) {
+        test(
+            'bounds visits with $missing unavailable copies (automatic=$automatic)',
+            () async {
+          const count = 1000;
+          final rows = List.generate(
+              count,
+              (index) => Video(
+                    videoId: 'song-$index',
+                    musicMetadata: labels,
+                    explicitMusicDownload:
+                        index >= count - 1 - missing && index < count - 1
+                            ? 'a' * 64
+                            : null,
+                  ));
+          final source = CountingVideoQueue(rows);
+          final fixture = _LookupPlayer(
+              PlayerState.init(null).copyWith(
+                videos: source,
+                currentlyPlaying: rows.first,
+                isHidden: false,
+                isAudio: true,
+                playQueue: ListQueue.of(
+                    rows.skip(count - 1 - missing).map(playbackQueueId)),
+              ),
+              settings);
+          addTearDown(fixture.close);
+          source.visits = 0;
+          for (var pass = 0; pass < 3; pass++) {
+            expect(
+                fixture.adjacentMusicEntry(
+                    previous: false, automatic: automatic),
+                same(rows.last));
+          }
+          debugPrint(
+              'Next: $missing missing, automatic=$automatic, ${source.visits} source visits');
+          expect(source.visits, lessThanOrEqualTo(count));
+        });
+      }
+    }
+
+    test(
+        'invalidates a missing or changed duplicate occurrence after a queue edit',
+        () async {
+      const now = Video(videoId: 'now', musicMetadata: labels);
+      const first = Video(videoId: 'copy', musicMetadata: labels);
+      const second =
+          Video(videoId: 'copy', queueEntryId: 'copy#1', musicMetadata: labels);
+      final fixture = _LookupPlayer(
+          PlayerState.init(null).copyWith(
+            videos: [now, first],
+            currentlyPlaying: now,
+            isHidden: false,
+            isAudio: true,
+            playQueue: ListQueue.of(['copy#1', 'copy']),
+          ),
+          settings);
+      addTearDown(fixture.close);
+      Object? next() => fixture.adjacentMusicEntry(previous: false);
+      expect(next(), same(first));
+      fixture.replace([now, first, second]);
+      expect(next(), same(second));
+      final replacement = second.copyWith(title: 'Updated');
+      fixture.replace([now, first, replacement]);
+      expect(next(), same(replacement));
+      fixture.replace([now, first]);
+      expect(next(), same(first));
+    });
   });
 
   group('Previous history lookup', () {

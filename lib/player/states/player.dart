@@ -3154,12 +3154,13 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
     super.onChange(change);
     final before = change.currentState;
     final after = change.nextState;
+    final entriesChanged = before.videos != after.videos ||
+        before.offlineVideos != after.offlineVideos;
     final tap = _musicTap;
     final selectedId = tap?.occurrence.id;
     if (selectedId is String &&
         tap?.occurrence.source == (this, _playlistGeneration) &&
-        (before.videos != after.videos ||
-            before.offlineVideos != after.offlineVideos)) {
+        entriesChanged) {
       if (_queueEntry(selectedId, before) != null &&
           _queueEntry(selectedId, after) == null) {
         cancelPendingMusicSelection();
@@ -3210,8 +3211,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
     }
     if ((_musicShuffleAnchors.isNotEmpty ||
             _unavailableMusicOccurrences.isNotEmpty) &&
-        (before.videos != after.videos ||
-            before.offlineVideos != after.offlineVideos)) {
+        entriesChanged) {
       final entries =
           after.videos.isNotEmpty ? after.videos : after.offlineVideos;
       final ids = entries.map(playbackQueueId).toSet();
@@ -3243,8 +3243,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
     if (before.currentQueueId != after.currentQueueId && after.isAudio) {
       _adjacentMusic.recentlyPlayed = before.currentlyPlaying;
     }
-    final queueChanged = before.offlineVideos != after.offlineVideos ||
-        before.videos != after.videos ||
+    final queueChanged = entriesChanged ||
         before.playQueue != after.playQueue ||
         before.playedVideos != after.playedVideos ||
         before.musicQueueShuffled != after.musicQueueShuffled;
@@ -3292,8 +3291,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
             before.offlineCurrentlyPlaying != after.offlineCurrentlyPlaying)) {
       _claimPlaybackSession();
     }
-    if (before.videos != after.videos ||
-        before.offlineVideos != after.offlineVideos ||
+    if (entriesChanged ||
         before.currentlyPlaying != after.currentlyPlaying ||
         before.offlineCurrentlyPlaying != after.offlineCurrentlyPlaying ||
         before.playQueue != after.playQueue ||
@@ -3311,6 +3309,10 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
         before.musicQueueShuffled != after.musicQueueShuffled ||
         before.position.inSeconds ~/ 5 != after.position.inSeconds ~/ 5) {
       unawaited(_saveSession(after));
+    }
+    if (entriesChanged) {
+      _indexedEntries.clear();
+      _indexedPrefix = 0;
     }
   }
 
@@ -7416,29 +7418,36 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
 
   ({int index, IdedVideo entry})? _previousPlayableEntry() {
     final history = state.playedVideos;
-    Map<String, IdedVideo>? byId;
     for (var i = history.length - 1; i >= 0; i--) {
-      final id = history[i];
-      final entry = byId == null ? _queueEntry(id) : byId[id];
+      final entry = _queueEntry(history[i]);
       if (entry != null && _canOpenQueueEntry(entry)) {
         return (index: i, entry: entry);
-      }
-      // Usually the newest occurrence is playable. Index only on a miss so
-      // a string of unavailable files doesn't rescan the queue for each one.
-      if (i > 0 && byId == null) {
-        final entries =
-            state.videos.isNotEmpty ? state.videos : state.offlineVideos;
-        byId = {for (final row in entries.reversed) playbackQueueId(row): row};
       }
     }
     return null;
   }
 
+  // Index only the prefix reached so far in the current source list.
+  // Queue order and file availability are still checked on each traversal.
+  final _indexedEntries = <String, IdedVideo>{};
+  int _indexedPrefix = 0;
+
   IdedVideo? _queueEntry(String id, [PlayerState? snapshot]) {
     final queue = snapshot ?? state;
     final entries =
         queue.videos.isNotEmpty ? queue.videos : queue.offlineVideos;
-    return entries.where((entry) => playbackQueueId(entry) == id).firstOrNull;
+    // During onChange, state is still the outgoing queue.
+    if (!identical(queue, state)) {
+      return entries.where((entry) => playbackQueueId(entry) == id).firstOrNull;
+    }
+    if (_indexedEntries[id] case final cached?) return cached;
+    while (_indexedPrefix < entries.length) {
+      final entry = entries[_indexedPrefix++];
+      final key = playbackQueueId(entry);
+      _indexedEntries[key] ??= entry;
+      if (key == id) return entry;
+    }
+    return null;
   }
 
   PlayerRepeat get _queueRepeatMode => hasMusicRequestSuccessor
