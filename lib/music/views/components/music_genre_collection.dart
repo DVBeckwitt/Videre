@@ -243,13 +243,20 @@ class _MusicGenreCollectionState extends State<MusicGenreCollection>
 
   List<MusicTrack> _eligible(Iterable<MusicTrack> tracks) {
     final singles = widget.playability.individualGenreSongs;
-    final approved = widget.eligible(singles(tracks));
+    // Each visibility filter reads the profile's recommendation snapshot.
+    final candidates = singles(tracks);
+    final approved =
+        candidates.isEmpty ? candidates : widget.eligible(candidates);
     if (_confirmed.isEmpty) {
       return _distinct(approved);
     }
-    Iterable<MusicTrack> checked(List<MusicTrack>? source) =>
-        widget.visiblePlaylistTracks(singles((source ?? const <MusicTrack>[])
-            .where((track) => _confirmed.contains(track.videoId))));
+    Iterable<MusicTrack> checked(List<MusicTrack>? source) {
+      if (source == null) return const [];
+      final rows =
+          singles(source.where((track) => _confirmed.contains(track.videoId)));
+      return rows.isEmpty ? rows : widget.visiblePlaylistTracks(rows);
+    }
+
     final seen = <String>{};
     final ordered = checked(_ranked)
         .followedBy(approved)

@@ -51,6 +51,13 @@ class _Catalog extends MusicCatalogService {
   int visibleRows = 0;
   Object? nextPageError;
   int? counted;
+  int emptyFilters = 0;
+
+  List<MusicTrack> filterRows(Iterable<MusicTrack> songs) {
+    final rows = songs.toList();
+    if (rows.isEmpty) emptyFilters++;
+    return rows;
+  }
 
   @override
   Future<List<MusicTrack>> getEditorialGenreSongs(String genre,
@@ -162,14 +169,14 @@ void main() {
                       },
                     ),
               visiblePlaylistTracks: (songs) {
-                final rows = songs.toList();
+                final rows = catalog.filterRows(songs);
                 catalog.visibleRows += rows.length;
                 return rows;
               },
               tracks: previews,
               playability: policy,
               isCurrent: () => true,
-              eligible: (songs) => songs.toList(),
+              eligible: catalog.filterRows,
               changes: policy.changes,
               serverUrl: _server.url,
             ),
@@ -286,6 +293,13 @@ void main() {
         find.byType(MusicRecommendationCollection));
     return collection.eligible(collection.tracks).map((track) => track.videoId);
   }
+
+  testWidgets('empty genre sources skip profile filters', (tester) async {
+    catalog.editorial = singles(50);
+    await show(tester);
+    expect(displayedIds(tester), catalog.editorial.map((song) => song.videoId));
+    expect(catalog.emptyFilters, 0);
+  });
 
   MusicTrack version(String id, String label,
           {String? release = 'OLAK5uy_first', bool video = false}) =>
