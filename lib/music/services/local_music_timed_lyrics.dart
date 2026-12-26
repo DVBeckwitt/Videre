@@ -10,7 +10,7 @@ MusicLyrics? decodeLocalTimedLyrics(Object? value, {required String source}) {
   if (value is! List || value.isEmpty) return null;
   final cues = <MusicLyricCue>[];
   final wordsByCue = <int, List<MusicLyricWord>>{};
-  final metadataByCue = <int, MusicLyricCueMetadata>{};
+  final metadata = <MusicLyricCueMetadata>[];
   for (final item in value) {
     if (item is! Map || item['startMs'] is! int || item['text'] is! String) {
       return null;
@@ -28,20 +28,20 @@ MusicLyrics? decodeLocalTimedLyrics(Object? value, {required String source}) {
 
     final words = _decodeWords(item['words'], text, start);
     if (words.isNotEmpty) wordsByCue[cues.length] = words;
-    metadataByCue[cues.length] = MusicLyricCueMetadata(
+    metadata.add(MusicLyricCueMetadata(
       end: end is int ? Duration(milliseconds: end) : null,
       language: _nonemptyString(item['language']),
       voice: _nonemptyString(item['voice']),
       role: _nonemptyString(item['role']),
       translations: _decodeTranslations(item['translations']),
-    );
+    ));
     cues.add((start: start, text: text));
   }
   return MusicLyrics.synced(
     cues,
     source: source,
     wordsByCue: wordsByCue,
-    metadataByCue: metadataByCue,
+    metadataByCue: MusicCueTimeline(metadata),
   );
 }
 

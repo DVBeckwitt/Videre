@@ -1,3 +1,5 @@
+import 'dart:collection';
+
 import 'package:clipious/videos/models/music_metadata.dart';
 
 typedef MusicLyricCue = ({Duration start, String text});
@@ -24,6 +26,26 @@ class MusicLyricCueMetadata {
 
   bool get hasDetails =>
       voice != null || isBackgroundVocal || translations.isNotEmpty;
+}
+
+class MusicCueTimeline extends UnmodifiableMapView<int, MusicLyricCueMetadata> {
+  final List<int> _previous;
+
+  MusicCueTimeline(List<MusicLyricCueMetadata> cues)
+      : _previous = List.filled(cues.length, -1),
+        super(List.of(cues, growable: false).asMap()) {
+    Duration end(int i) => cues[i].end ?? Duration.zero;
+    for (var i = 1; i < cues.length; i++) {
+      var earlier = i - 1;
+      while (earlier >= 0 && end(earlier) <= end(i)) {
+        earlier = _previous[earlier];
+      }
+      _previous[i] = earlier;
+    }
+  }
+
+  /// After this cue expires, only a line ending later can still be active.
+  int previousOverlap(int index) => _previous[index];
 }
 
 /// A timed segment in a cue, using UTF-16 offsets into the displayed text.

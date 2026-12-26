@@ -2,9 +2,21 @@ import 'dart:async';
 
 import 'package:clipious/music/models/music_current_cue.dart';
 import 'package:clipious/music/models/music_lyrics.dart';
+import 'package:clipious/music/services/local_music_timed_lyrics.dart';
 import 'package:clipious/music/services/music_lyrics_widget.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+class _CountedMetadata extends MusicCueTimeline {
+  _CountedMetadata(super.cues);
+  int reads = 0;
+
+  @override
+  MusicLyricCueMetadata? operator [](Object? key) {
+    reads++;
+    return super[key];
+  }
+}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -143,6 +155,88 @@ void main() {
     expect(at(2), (index: 1, text: 'Shorter part'));
     expect(at(3), (index: 0, text: 'Longer part'));
     expect(at(5), (index: 1, text: null));
+  });
+
+  test('changing an explicit end on a caller-owned map invalidates a gap', () {
+    final metadata = {
+      0: const MusicLyricCueMetadata(end: Duration(seconds: 1)),
+      1: const MusicLyricCueMetadata(end: Duration(seconds: 3)),
+    };
+    final song = MusicLyrics.synced(const [
+      (start: Duration.zero, text: 'A'),
+      (start: Duration(seconds: 2), text: 'B'),
+    ], metadataByCue: metadata);
+    MusicCurrentCue? atGap() =>
+        currentMusicCueAt(song, const Duration(seconds: 4), Duration.zero);
+    expect(atGap(), (index: 1, text: null));
+    metadata[0] = const MusicLyricCueMetadata(end: Duration(seconds: 6));
+    expect(atGap(), (index: 0, text: 'A'));
+  });
+
+  for (final sustained in [false, true]) {
+    test('backward scrubbing skips expired cues with sustained line=$sustained',
+        () {
+      const count = 4096;
+      final metadata = _CountedMetadata([
+        for (var i = 0; i < count; i++)
+          MusicLyricCueMetadata(
+              end: sustained && i == 0
+                  ? const Duration(seconds: count)
+                  : Duration(milliseconds: i * 1000 + 500)),
+      ]);
+      final song = MusicLyrics.synced([
+        for (var i = 0; i < count; i++)
+          (start: Duration(seconds: i), text: 'Cue $i'),
+      ], metadataByCue: metadata);
+      for (var i = count - 1; i >= count ~/ 2; i--) {
+        final gap = Duration(milliseconds: i * 1000 + 500);
+        expect(currentMusicCueAt(song, gap, Duration.zero),
+            sustained ? (index: 0, text: 'Cue 0') : (index: i, text: null));
+      }
+      expect(metadata.reads, lessThanOrEqualTo(count * 2));
+    });
+  }
+
+  test('timed sidecars resume simultaneous vocals in source order', () {
+    final song = decodeLocalTimedLyrics([
+      {'startMs': 0, 'endMs': 4000, 'text': 'A'},
+      {'startMs': 0, 'endMs': 5000, 'text': 'B'},
+      {'startMs': 1000, 'endMs': 2000, 'text': 'C'},
+    ], source: 'test')!;
+    expect(song.metadataByCue, isA<MusicCueTimeline>());
+    MusicCurrentCue? at(int t) =>
+        currentMusicCueAt(song, Duration(seconds: t), Duration.zero);
+    expect(at(2), (index: 0, text: 'A'));
+    expect(at(4), (index: 1, text: 'B'));
+    expect(at(5), (index: 2, text: null));
+  });
+
+  test('scrubbing respects simultaneous ends, breaks and changed track timing',
+      () {
+    const cues = [
+      (start: Duration.zero, text: 'Cue A'),
+      (start: Duration.zero, text: 'Cue B'),
+      (start: Duration(seconds: 2), text: 'Cue C'),
+      (start: Duration(seconds: 3), text: 'Cue D'),
+    ];
+    MusicLyrics track(int secondEnd) => MusicLyrics.synced(cues,
+        metadataByCue: MusicCueTimeline([
+          const MusicLyricCueMetadata(end: Duration(seconds: 1)),
+          MusicLyricCueMetadata(end: Duration(seconds: secondEnd)),
+          const MusicLyricCueMetadata(end: Duration(seconds: 3)),
+          const MusicLyricCueMetadata(end: Duration(seconds: 4)),
+        ]),
+        breakStarts: const [Duration(seconds: 6)]);
+    final short = track(4);
+    final long = track(7);
+    MusicCurrentCue? at(MusicLyrics song, int second) =>
+        currentMusicCueAt(song, Duration(seconds: second), Duration.zero);
+    expect(at(short, 4), (index: 3, text: null));
+    expect(at(long, 6), (index: 3, text: null));
+    expect(at(long, 4), (index: 1, text: 'Cue B'));
+    expect(at(long, 3), (index: 3, text: 'Cue D'));
+    expect(at(long, 0), (index: 0, text: 'Cue A'));
+    expect(at(short, 4), (index: 3, text: null));
   });
 
   test('updates only on cue changes and seeks the line originally displayed',

@@ -21,6 +21,7 @@ MusicCurrentCue? currentMusicCueAt(
   final pause =
       _firstAfter(lyrics.breakStarts, (time) => time <= lyricTime) - 1;
   final pauseStart = pause < 0 ? null : lyrics.breakStarts[pause];
+  final metadata = lyrics.metadataByCue;
   var first = index;
   while (first >= 0) {
     final start = lyrics.cues[first].start;
@@ -28,18 +29,21 @@ MusicCurrentCue? currentMusicCueAt(
     for (var i = first;
         i < lyrics.cues.length && lyrics.cues[i].start == start;
         i++) {
-      final end = lyrics.metadataByCue[i]?.end;
+      final end = metadata[i]?.end;
       if (end == null ? first == index : lyricTime < end) {
         final text = lyrics.cues[i].text.trim();
         return (index: i, text: text.isEmpty ? null : text);
       }
     }
     // A longer SRT/TTML cue can still be playing when a shorter part ends.
-    if (first == 0) break;
-    final earlier = lyrics.cues[first - 1].start;
-    do {
+    first = metadata is MusicCueTimeline
+        ? metadata.previousOverlap(first)
+        : first - 1;
+    if (first < 0) break;
+    final earlier = lyrics.cues[first].start;
+    while (first > 0 && lyrics.cues[first - 1].start == earlier) {
       first--;
-    } while (first > 0 && lyrics.cues[first - 1].start == earlier);
+    }
   }
   return (index: index, text: null);
 }
