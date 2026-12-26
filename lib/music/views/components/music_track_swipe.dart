@@ -97,10 +97,13 @@ class _TrackSwipeGesture extends StatefulWidget {
 class _TrackSwipeGestureState extends State<_TrackSwipeGesture> {
   double _distance = 0;
   bool _dragging = false;
+  ({IdedVideo entry, Widget child})? _preview;
 
   @override
   void didUpdateWidget(_TrackSwipeGesture oldWidget) {
     super.didUpdateWidget(oldWidget);
+    // The parent can change the cover or its styling for the same occurrence.
+    _preview = null;
     if (oldWidget.enabled && !widget.enabled) {
       _distance = 0;
       _dragging = false;
@@ -225,18 +228,25 @@ class _TrackSwipeGestureState extends State<_TrackSwipeGesture> {
                 curve: Curves.easeOutCubic,
                 child: widget.child,
                 builder: (context, offset, child) {
-                  final neighbor = _neighbor(offset);
+                  // Only move the visible cover during drag and snap-back.
+                  final neighbor = offset == 0 ? null : _neighbor(offset);
+                  if (neighbor == null || widget.buildPreview == null) {
+                    _preview = null;
+                  } else if (!identical(neighbor, _preview?.entry)) {
+                    _preview = (
+                      entry: neighbor,
+                      child: widget.buildPreview!(neighbor),
+                    );
+                  }
                   return Stack(fit: StackFit.passthrough, children: [
-                    if (offset != 0 &&
-                        neighbor != null &&
-                        widget.buildPreview != null)
+                    if (_preview case final preview?)
                       Positioned.fill(
                         child: ExcludeSemantics(
                             child: IgnorePointer(
                           child: Transform.translate(
                             offset:
                                 Offset(offset - offset.sign * (width + 12), 0),
-                            child: widget.buildPreview!(neighbor),
+                            child: preview.child,
                           ),
                         )),
                       ),

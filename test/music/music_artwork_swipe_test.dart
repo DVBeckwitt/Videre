@@ -186,6 +186,65 @@ void main() {
     expect(steps, isEmpty);
   });
 
+  testWidgets('reuse the adjacent artwork during drag and snap-back',
+      (tester) async {
+    await pump(tester);
+    final cover = find.byType(MusicTrackSwipe);
+    final preview = find.byWidgetPredicate(
+        (widget) => widget is MusicPlaybackArtwork && widget.video == next);
+    final previews = Set<MusicPlaybackArtwork>.identity();
+    final gesture = await tester.startGesture(tester.getCenter(cover));
+    await gesture.moveBy(const Offset(-40, 0));
+    for (var frame = 0; frame < 8; frame++) {
+      await gesture.moveBy(const Offset(-2, 0));
+      await tester.pump(const Duration(milliseconds: 16));
+      previews.add(tester.widget(preview));
+    }
+    await gesture.cancel();
+    await tester.pump();
+    for (var frame = 0; frame < 24 && preview.evaluate().isNotEmpty; frame++) {
+      previews.add(tester.widget(preview));
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+    expect(preview, findsNothing);
+    expect(previews, hasLength(1));
+    expect(player.skips, 0);
+
+    final again = await tester.startGesture(tester.getCenter(cover));
+    await again.moveBy(const Offset(-40, 0));
+    await tester.pump();
+    expect(tester.widget(preview), isNot(same(previews.single)));
+    await again.cancel();
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('a held preview follows playback updates and RTL drag reversals',
+      (tester) async {
+    final previous = song.copyWith(videoId: 'previous');
+    await player.seed(player.state.copyWith(
+        videos: [previous, song, next], playedVideos: [previous.videoId]));
+    await pump(tester, direction: TextDirection.rtl);
+    final cover = find.byType(MusicTrackSwipe);
+    Finder drawing(Video video) => find.byWidgetPredicate(
+        (widget) => widget is MusicPlaybackArtwork && widget.video == video);
+    final gesture = await tester.startGesture(tester.getCenter(cover));
+    await gesture.moveBy(const Offset(60, 0));
+    await tester.pump();
+    final paused = tester.getRect(drawing(next));
+    await player.seed(player.state.copyWith(isPlaying: true));
+    await tester.pumpAndSettle();
+    expect(tester.getRect(drawing(next)).width, greaterThan(paused.width));
+
+    await gesture.moveBy(const Offset(-120, 0));
+    await tester.pump();
+    expect(drawing(next), findsNothing);
+    expect(drawing(previous), findsOneWidget);
+    await gesture.cancel();
+    await tester.pumpAndSettle();
+    expect(drawing(previous), findsNothing);
+    expect(player.skips, 0);
+  });
+
   for (final compact in [false, true]) {
     testWidgets(
         'cancel an accepted ${compact ? 'compact' : 'cover'} drag past its skip threshold',
