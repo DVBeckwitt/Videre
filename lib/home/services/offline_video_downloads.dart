@@ -21,14 +21,16 @@ Future<List<DownloadedVideo>> readableHomeDownloads({
   bool eligible(DownloadedVideo video) =>
       DownloadStorage.isReadyVideoFile(video, profileId) &&
       (include?.call(video) ?? true);
-  bool stillSaved(DownloadedVideo video) =>
-      video.hasSameSavedData(owner.getDownloadByVideoId(video.videoId)) &&
-      eligible(video);
+  DownloadedVideo? stillSaved(DownloadedVideo video) {
+    final latest =
+        video.reconcileSavedChapters(owner.getDownloadByVideoId(video.videoId));
+    return latest != null && eligible(latest) ? latest : null;
+  }
 
   final candidates = selection == null
       ? (owner.getAllDownloads().where(eligible).toList()
         ..sort((a, b) => a.videoId.compareTo(b.videoId)))
-      : [if (stillSaved(selection)) selection];
+      : [if (stillSaved(selection) case final saved?) saved];
   final ready = <DownloadedVideo>[];
   var start = 0;
   while (start < candidates.length && ready.length < capacity) {
@@ -36,8 +38,10 @@ Future<List<DownloadedVideo>> readableHomeDownloads({
     start += batch.length;
     final probes = await storage.probeVideoFiles(profileId, batch);
     if (!stillCurrent()) return [];
-    ready.addAll(probes.where(stillSaved));
+    ready.addAll(probes.map(stillSaved).nonNulls);
+    if (selection != null) return ready;
   }
 
-  return stillCurrent() ? ready.where(stillSaved).toList() : [];
+  // A later batch may have outlived one of the earlier results.
+  return stillCurrent() ? ready.map(stillSaved).nonNulls.toList() : [];
 }

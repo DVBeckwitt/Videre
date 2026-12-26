@@ -516,6 +516,25 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  testWidgets('offline Home opens the same download after Watch found chapters',
+      (tester) async {
+    final platform = _OfflinePlatform();
+    final download = _download('saved000001', 'Saved video');
+    platform.files.add(download.videoId);
+    await tester.runAsync(() => db.upsertDownload(download));
+    await show(tester);
+    const chapters = [VideoChapter(title: 'Intro', start: Duration.zero)];
+    await tester
+        .runAsync(() => db.backfillDownloadChapters(download, chapters));
+    await tester.tap(_downloadCard(download.videoId));
+    await tester.pumpAndSettle();
+    final opened = player.playedDownloads.single;
+    expect(opened.videoId, download.videoId);
+    expect(opened.chapters?.single.title, 'Intro');
+    expect(opened.chapters?.single.start, Duration.zero);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('offline Home recovers from an unknown connectivity snapshot',
       (tester) async {
     final platform = _OfflinePlatform(online: null);

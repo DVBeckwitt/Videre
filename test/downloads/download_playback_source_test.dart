@@ -846,6 +846,41 @@ void main() {
       expect(probes, ['a', 'b', 'd']);
     });
 
+    test(
+        'opens a legacy card with chapters added before or during the file check',
+        () async {
+      final saved = document('saved');
+      final updated = saved.copyWith(chapters: const [
+        VideoChapter(title: 'Opening', start: Duration.zero),
+      ]);
+      for (final initial in [updated, saved]) {
+        database.reads = 0;
+        database.downloads = [initial];
+        messenger.setMockMethodCallHandler(storageChannel, (_) async {
+          database.downloads = [updated];
+          return {
+            'saved': {'identity': 'a' * 64, 'byteLength': 3}
+          };
+        });
+        final ready = await readableHomeDownloads(
+            owner: database,
+            storage: storage,
+            isCurrent: () => current,
+            selection: saved);
+        expect(ready, [updated]);
+        expect(database.reads, 2);
+      }
+
+      database.downloads = [updated.copyWith(chapters: const [])];
+      expect(
+          await readableHomeDownloads(
+              owner: database,
+              storage: storage,
+              isCurrent: () => current,
+              selection: updated),
+          isEmpty);
+    });
+
     test('rejects taps when the file, session or owning row changes', () async {
       final saved = document('saved');
       for (final change in ['missing', 'session', 'profile', 'replacement']) {
