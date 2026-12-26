@@ -248,6 +248,7 @@ void main() {
     PaintingBinding.instance.imageCache.clearLiveImages();
     await downloads.close();
     await app.close();
+    RecommendationService.forgetProfile(db, db.profileId);
     await db.close();
     service = originalService;
   });
