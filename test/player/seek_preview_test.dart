@@ -22,6 +22,7 @@ import 'package:clipious/utils/invidious_image.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
 import 'package:clipious/videos/models/storyboard.dart';
 import 'package:clipious/videos/models/video.dart';
+import 'package:clipious/videos/models/watch_video_selection.dart';
 import 'package:file/memory.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
@@ -302,6 +303,63 @@ void main() {
     await expectTiles(tester, [null, red, green]);
     expect(cacheManager.requests.map((entry) => entry.url),
         [_firstSheetUrl, _secondSheetUrl]);
+  });
+
+  const detailUrl = 'https://instance.example/sb/i/id/detail.png';
+  final partialDetailVideo = twoSheetVideo.copyWith(storyboards: [
+    Storyboard.fromJson({
+      ...board.toJson(),
+      'templateUrl': detailUrl,
+      'width': 32,
+      'height': 18,
+      'count': 3,
+      'interval': 15000,
+    }),
+    ...twoSheetVideo.storyboards,
+  ]);
+
+  testWidgets(
+      'a pending detail sheet uses only cached overview frames at the current time',
+      (tester) async {
+    final pending = cacheManager.pendingSheets[detailUrl] = Completer();
+    await showPreview(tester, partialDetailVideo, 50, duration: 60);
+    await expectTiles(tester, [red, green, null]);
+    await showPreview(tester, partialDetailVideo, 40, duration: 60);
+    expect(find.text('00:40'), findsOneWidget);
+    await expectTiles(tester, [null, red, green]);
+    await showPreview(tester, partialDetailVideo, 30, duration: 60);
+    expect(find.byType(RawImage), findsNothing);
+    await showPreview(tester, partialDetailVideo, 40, duration: 60);
+    await expectTiles(tester, [null, red, green]);
+    pending.complete();
+    await settleImage(tester);
+    await expectTiles(tester, [green, blue, null]);
+    expect(
+        cacheManager.requests.map((r) => r.url), [_secondSheetUrl, detailUrl]);
+  });
+
+  testWidgets(
+      'a pending preview never borrows an overview from another account on the same server',
+      (tester) async {
+    final other = server.copyWith(id: 'second');
+    await tester.runAsync(() => db.upsertServer(other));
+    await showPreview(tester, partialDetailVideo, 50, duration: 60);
+    await expectTiles(tester, [red, green, null]);
+    final pending = cacheManager.pendingSheets[detailUrl] = Completer();
+    await showPreview(
+        tester,
+        partialDetailVideo.copyWith(
+            watchSource: WatchVideoAccount.fromServer(other)),
+        40,
+        duration: 60);
+    expect(find.byType(RawImage), findsNothing);
+    expect(cacheManager.requests.map((r) => r.key), [
+      invidiousImageCacheKey(_secondSheetUrl, server),
+      invidiousImageCacheKey(detailUrl, other),
+    ]);
+    pending.complete();
+    await settleImage(tester);
+    await expectTiles(tester, [green, blue, null]);
   });
 
   testWidgets(

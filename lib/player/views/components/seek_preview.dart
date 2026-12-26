@@ -168,7 +168,7 @@ class _StoryboardStripState extends State<_StoryboardStrip> {
     return RepaintBoundary(child: _strip!);
   }
 
-  Widget _level(int start) {
+  Widget _level(int start, {bool cachedOnly = false}) {
     for (var i = start; i < _levels.length; i++) {
       if (_indices[i] == null) continue;
       final board = _levels[i];
@@ -178,13 +178,13 @@ class _StoryboardStripState extends State<_StoryboardStrip> {
       if (url == null || url.isEmpty || _failedSheets.contains((board, url))) {
         continue;
       }
-      return _filmstrip(center, url, () => _level(i + 1));
+      return _filmstrip(center, url, i + 1, cachedOnly: cachedOnly);
     }
     return const SizedBox.shrink();
   }
 
-  Widget _filmstrip(
-      StoryboardFrame center, String url, Widget Function() fallback) {
+  Widget _filmstrip(StoryboardFrame center, String url, int next,
+      {required bool cachedOnly}) {
     final board = center.storyboard;
     final before = board.frameAt(widget.position, widget.duration, offset: -1);
     final after = board.frameAt(widget.position, widget.duration, offset: 1);
@@ -200,7 +200,7 @@ class _StoryboardStripState extends State<_StoryboardStrip> {
           if (_containsRow(frame, centerSheet)) {
             crop = _tile(frame, sideWidth, centerSheet);
           }
-        } else {
+        } else if (!cachedOnly) {
           final neighborUrl = invidiousImageUrl(frame.url, widget.server);
           if (neighborUrl != null &&
               neighborUrl.isNotEmpty &&
@@ -229,15 +229,21 @@ class _StoryboardStripState extends State<_StoryboardStrip> {
               ),
               neighbor(after, sheet),
             ]),
-        missing: fallback,
-        loading: SizedBox(
+        cachedOnly: cachedOnly,
+        missing: () => _level(next, cachedOnly: cachedOnly),
+        loading: () => SizedBox(
             width: width + 2 * (_gap + sideWidth),
-            height: width * board.height / board.width));
+            height: width * board.height / board.width,
+            child: next < _levels.length
+                ? FittedBox(child: _level(next, cachedOnly: true))
+                : null));
   }
 
   Widget _sheet(StoryboardFrame frame, String url, int decodeWidth,
       Widget Function(Widget) decoded,
-      {Widget Function()? missing, Widget loading = const SizedBox.shrink()}) {
+      {Widget Function()? missing,
+      Widget Function()? loading,
+      bool cachedOnly = false}) {
     if (!widget.permitsSheet()) return const SizedBox.shrink();
     final server = widget.server;
     final board = frame.storyboard;
@@ -245,16 +251,16 @@ class _StoryboardStripState extends State<_StoryboardStrip> {
     Widget unavailable() => missing?.call() ?? const SizedBox.shrink();
     return Image(
       key: ValueKey(key),
-      image: ResizeImage(
+      image: _StoryboardImage(
           CachedNetworkImageProvider(url,
               cacheKey: key, headers: server.headersForUrl(url)),
+          cachedOnly: cachedOnly,
           width: decodeWidth,
           height: (decodeWidth *
                   board.rows *
                   board.height /
                   (board.columns * board.width))
-              .ceil(),
-          policy: ResizeImagePolicy.fit),
+              .ceil()),
       alignment: Alignment.topLeft,
       fit: BoxFit.fitWidth,
       excludeFromSemantics: true,
@@ -268,10 +274,12 @@ class _StoryboardStripState extends State<_StoryboardStrip> {
         return unavailable();
       },
       frameBuilder: (_, sheet, imageFrame, __) {
-        if (imageFrame == null) return loading;
         // Permission may change while the central sheet decodes. Check again
         // before displaying it or starting a neighboring request.
         if (!widget.permitsSheet()) return const SizedBox.shrink();
+        if (imageFrame == null) {
+          return loading?.call() ?? const SizedBox.shrink();
+        }
         return _containsRow(frame, sheet) ? decoded(sheet) : unavailable();
       },
     );
@@ -308,5 +316,23 @@ class _StoryboardStripState extends State<_StoryboardStrip> {
         ),
       ),
     );
+  }
+}
+
+class _StoryboardImage extends ResizeImage {
+  _StoryboardImage(super.imageProvider,
+      {required super.width, required super.height, required this.cachedOnly})
+      : super(policy: ResizeImagePolicy.fit);
+
+  final bool cachedOnly;
+
+  @override
+  void resolveStreamForKey(ImageConfiguration configuration, ImageStream stream,
+      ResizeImageKey key, ImageErrorListener handleError) {
+    if (cachedOnly &&
+        !PaintingBinding.instance.imageCache.statusForKey(key).keepAlive) {
+      return;
+    }
+    super.resolveStreamForKey(configuration, stream, key, handleError);
   }
 }
