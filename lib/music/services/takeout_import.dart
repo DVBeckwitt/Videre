@@ -154,10 +154,9 @@ class TakeoutImport {
       }
     }
     if (header == null) return null;
-    final songs = <String, MusicLibraryEntry>{};
+    final songs = <String, ({String title, String artist, String album})>{};
     var skipped = 0;
     var duplicates = 0;
-    var metadataMissing = false;
     while (records.moveNext()) {
       final row = records.current;
       if (row.every((field) => field.trim().isEmpty)) continue;
@@ -169,32 +168,38 @@ class TakeoutImport {
         skipped++;
         continue;
       }
-      if (songs.containsKey(id)) {
-        duplicates++;
-        continue;
-      }
-      final title = _text(header.field(row, header.title));
-      final artist = _text(header.field(row, header.artist));
-      final album = _text(header.field(row, header.album));
-      metadataMissing |= title.isEmpty || artist.isEmpty;
-      songs[id] = MusicLibraryEntry(
-          kind: MusicLibraryKind.song,
-          id: id,
-          title: title.isEmpty ? id : title,
-          subtitle: artist,
-          album: album.isEmpty ? null : album);
+      final previous = songs[id];
+      if (previous != null) duplicates++;
+      String firstLabel(String? existing, int column) =>
+          existing != null && existing.isNotEmpty
+              ? existing
+              : _text(header!.field(row, column));
+      songs[id] = (
+        title: firstLabel(previous?.title, header.title),
+        artist: firstLabel(previous?.artist, header.artist),
+        album: firstLabel(previous?.album, header.album),
+      );
       if (songs.length > musicLibraryMaximumEntries) {
         throw const FormatException(
             'A collection contains more than 10,000 songs.');
       }
     }
-    final entries = songs.values.toList(growable: false);
+    final entries = [
+      for (final MapEntry(:key, :value) in songs.entries)
+        MusicLibraryEntry(
+            kind: MusicLibraryKind.song,
+            id: key,
+            title: value.title.isEmpty ? key : value.title,
+            subtitle: value.artist,
+            album: value.album.isEmpty ? null : value.album),
+    ];
     return TakeoutCollection(
         name: name,
         songs: List.unmodifiable(entries),
         skippedRows: skipped,
         duplicateRows: duplicates,
-        metadataMissing: metadataMissing,
+        metadataMissing: songs.values
+            .any((song) => song.title.isEmpty || song.artist.isEmpty),
         kind: kind == TakeoutCollectionKind.playlist ? _kind(name) : kind);
   }
 

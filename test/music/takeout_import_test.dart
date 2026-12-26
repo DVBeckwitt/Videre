@@ -82,6 +82,33 @@ void main() {
     expect(result.duplicateRows, 1);
   });
 
+  test('later duplicate labels fill gaps for the library and liked playlist',
+      () {
+    final collections = TakeoutImport.parse([
+      const TakeoutFile(
+          name: 'music-library-songs.csv',
+          text: 'Video ID,Song Title,Artist Name,Album Title\n'
+              'abcdefghijk,,First artist,\n'
+              'zyxwvutsrqp,Next,Next artist,Next album\n'
+              'bad-id,Invalid,Bad,Bad\n'
+              'abcdefghijk,Title,Other artist,\n'
+              'abcdefghijk,Other title,,Album\n'),
+      const TakeoutFile(
+          name: 'Liked Music.csv', text: 'Video ID,Time Added\nabcdefghijk,\n'),
+    ]);
+    final library = collections.first;
+    expect(
+        library.songs.map((song) => song.id), ['abcdefghijk', 'zyxwvutsrqp']);
+    expect(library.duplicateRows, 2);
+    expect(library.skippedRows, 1);
+    for (final collection in collections) {
+      final first = collection.songs.first;
+      expect((first.title, first.subtitle, first.album),
+          ('Title', 'First artist', 'Album'));
+      expect(collection.metadataMissing, isFalse);
+    }
+  });
+
   test('does not mistake disliked or user-named playlists for built-in likes',
       () {
     const csv = 'Video ID,Time Added\nabcdefghijk,2026-01-01\n';

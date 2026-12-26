@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:crypto/crypto.dart';
 import 'package:xml/xml.dart';
 
 /// A row is an occurrence, even when the provider reuses its track ID.
@@ -44,15 +45,20 @@ List<PlaylistExport> _spotify(String text) {
 
 PlaylistExportTrack _spotifyTrack(Map<Object?, Object?> item) {
   final track = _map(item['track']);
-  final local = _map(item['localTrack']);
+  final isLocal = track.isEmpty;
+  final source = isLocal ? _map(item['localTrack']) : track;
+  final uri = _string(source['trackUri']);
   return (
-    title: _string(track['trackName']) ??
-        _string(local['trackName']) ??
-        _string(item['localTrack']),
-    artist: _string(track['artistName']) ?? _string(local['artistName']),
-    album: _string(track['albumName']) ?? _string(local['albumName']),
-    durationSeconds: _seconds(track['durationMs'] ?? track['duration_ms']),
-    sourceId: _string(track['trackUri']),
+    title: _string(source['trackName']) ??
+        (isLocal ? _string(item['localTrack']) : null),
+    artist: _string(source['artistName']),
+    album: _string(source['albumName']),
+    durationSeconds: _seconds(source['durationMs'] ?? source['duration_ms']),
+    // Local URIs can contain personal names and paths. Only their identity
+    // is needed to distinguish repeated rows within the export.
+    sourceId: isLocal && uri != null
+        ? 'local:${sha256.convert(utf8.encode(uri))}'
+        : uri,
   );
 }
 
@@ -83,6 +89,16 @@ PlaylistExport _applePlaylist(
 
 PlaylistExportTrack _appleTrack(String? id, Map<String, XmlElement> tracks) {
   final track = _dictionary(tracks[id]);
+  if (track['Podcast']?.name.local == 'true') {
+    // Keep the episode's place in the playlist without searching for a song.
+    return (
+      title: _string(track['Name']?.innerText),
+      artist: null,
+      album: null,
+      durationSeconds: null,
+      sourceId: _string(track['Persistent ID']?.innerText) ?? id,
+    );
+  }
   return (
     title: _string(track['Name']?.innerText),
     artist: _string(track['Artist']?.innerText),
