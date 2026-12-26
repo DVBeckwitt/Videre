@@ -62,6 +62,9 @@ class _Player extends Cubit<PlayerState> implements PlayerCubit {
   int get playlistGeneration => 0;
 
   @override
+  int musicSelectionRequestRevision = 0;
+
+  @override
   bool canAddMusicRequest(IdedVideo entry) => false;
 
   @override
@@ -132,10 +135,15 @@ class _Downloads extends Cubit<DownloadManagerState>
   @override
   Future<bool> verifyPlaybackFile(DownloadedVideo video) async => true;
 
+  Completer<List<DownloadedVideo>>? validation;
+  List<DownloadedVideo>? validating;
+
   @override
   Future<List<DownloadedVideo>> availableForPlayback(
-          Iterable<DownloadedVideo> rows) async =>
-      rows.toList();
+      Iterable<DownloadedVideo> rows) {
+    validating = rows.toList();
+    return validation?.future ?? Future.value(validating!);
+  }
 
   @override
   bool isMusicDownloadRequiredByPlaylist(String videoId) => false;
@@ -401,28 +409,18 @@ void main() {
     expect(find.text(locals.noDownloadedVideos), findsOneWidget);
   });
 
-  testWidgets(
-      'Holding a downloaded song opens actions, explicit selection exits with Back and confirmation '
-      'deletes only the chosen songs in display order', (tester) async {
+  Future<(_Player, AppLocalizations)> openDownloads(
+      WidgetTester tester, List<DownloadedVideo> songs) async {
     final app = _App();
     final player = _Player();
     addTearDown(app.close);
     addTearDown(player.close);
-
-    DownloadedVideo song(String id, String title) => _song.copyWith(
-          videoId: id,
-          title: title,
-          musicMetadata: MusicMetadata(title: title, artist: 'Artist'),
-        );
-    final first = song('firstsong01', 'First song');
-    final middle = song('middlesong1', 'Middle song');
-    final last = song('lastsong001', 'Last song');
     await tester.runAsync(() async {
-      for (final row in [first, middle, last]) {
+      for (final row in songs) {
         await db.upsertDownload(row);
       }
     });
-    downloads.setPending(DownloadManagerState(videos: [first, middle, last]));
+    downloads.setPending(DownloadManagerState(videos: songs));
 
     await tester.pumpWidget(
       MultiBlocProvider(
@@ -455,6 +453,96 @@ void main() {
     final locals = AppLocalizations.of(
       tester.element(find.byType(DownloadManagerScreen)),
     )!;
+    return (player, locals);
+  }
+
+  DownloadedVideo song(String id, String title) => _song.copyWith(
+        videoId: id,
+        title: title,
+        musicMetadata: MusicMetadata(title: title, artist: 'Artist'),
+      );
+
+  for (final outcome in [
+    'partial',
+    'missing',
+    'cancel',
+    'edit',
+    'replace',
+    'different job',
+    'new playback'
+  ]) {
+    testWidgets('Downloads selected playback after file validation ($outcome)',
+        (tester) async {
+      final first = song('firstsong01', 'First song').copyWith(
+          storageUri: 'content://media/external/audio/media/7',
+          completedAt: DateTime.utc(2026),
+          notificationTicket: 'original');
+      final last = song('lastsong001', 'Last song');
+      final (player, locals) = await openDownloads(tester, [first, last]);
+      final validation =
+          downloads.validation = Completer<List<DownloadedVideo>>();
+      for (final label in [
+        locals.musicQueueSelect,
+        locals.musicQueueSelectAll,
+        locals.musicPlaylistSelectionActions,
+      ]) {
+        await tester.tap(find.byTooltip(label));
+        await tester.pumpAndSettle();
+      }
+      await tester.tap(find.text(locals.musicPlay));
+      await tester.pumpAndSettle();
+      final validating = downloads.validating!;
+      expect(
+          validating.map((row) => row.videoId), [first.videoId, last.videoId]);
+
+      if (outcome == 'cancel') {
+        await tester.binding.handlePopRoute();
+      } else if (outcome == 'edit') {
+        await tester.tap(find.text(first.title));
+      } else if (outcome == 'new playback') {
+        player.musicSelectionRequestRevision++;
+      }
+      DownloadedVideo missing(DownloadedVideo file) => file.copyWith(
+          downloadComplete: false,
+          downloadFailed: true,
+          storageUri: null,
+          completedAt: null);
+      final rows = [
+        outcome == 'different job'
+            ? missing(first).copyWith(notificationTicket: 'changed')
+            : missing(first),
+        switch (outcome) {
+          'missing' => missing(last),
+          'replace' => last.copyWith(accountId: 'replacement'),
+          _ => last,
+        },
+      ];
+      await tester.runAsync(() async {
+        for (final row in rows) {
+          await db.upsertDownload(row);
+        }
+      });
+      downloads.setPending(DownloadManagerState(videos: rows));
+      await tester.pumpAndSettle();
+      validation.complete(
+          [if (outcome != 'missing' && outcome != 'replace') validating.last]);
+      await tester.pumpAndSettle();
+
+      expect(player.plays, [
+        if (outcome == 'partial') [validating.last]
+      ]);
+      expect(find.byType(SnackBar),
+          outcome == 'missing' ? findsOneWidget : findsNothing);
+    });
+  }
+
+  testWidgets(
+      'Holding a downloaded song opens actions, explicit selection exits with Back and confirmation '
+      'deletes only the chosen songs in display order', (tester) async {
+    final first = song('firstsong01', 'First song');
+    final middle = song('middlesong1', 'Middle song');
+    final last = song('lastsong001', 'Last song');
+    final (player, locals) = await openDownloads(tester, [first, middle, last]);
 
     Future<void> openDelete() async {
       await tester.tap(find.byTooltip(locals.musicPlaylistSelectionActions));

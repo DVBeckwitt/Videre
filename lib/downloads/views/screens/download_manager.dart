@@ -65,6 +65,7 @@ class _DownloadManagerView extends StatefulWidget {
 
 class _DownloadManagerViewState extends State<_DownloadManagerView> {
   final _selection = MusicSongSelection<String>();
+  int _selectionRevision = 0;
   final _selectFocus = FocusNode();
   final _closeFocus = FocusNode();
   bool _clearing = false;
@@ -105,9 +106,16 @@ class _DownloadManagerViewState extends State<_DownloadManagerView> {
     });
   }
 
+  void _editSelection(VoidCallback edit) {
+    setState(() {
+      _selectionRevision++;
+      edit();
+    });
+  }
+
   void _start([String? fileId]) {
     if (_clearing) return;
-    setState(() {
+    _editSelection(() {
       if (fileId == null) {
         _selection.begin();
       } else {
@@ -118,7 +126,7 @@ class _DownloadManagerViewState extends State<_DownloadManagerView> {
   }
 
   void _close() {
-    setState(_selection.clear);
+    _editSelection(_selection.clear);
     _focus(_selectFocus);
   }
 
@@ -200,6 +208,7 @@ class _DownloadManagerViewState extends State<_DownloadManagerView> {
   }
 
   Widget _selectionBar(Map<DownloadedVideo, String> songIds) {
+    final revision = _selectionRevision;
     final selected = _selection.selectedRows(
       songIds.keys,
       (file) => songIds[file]!,
@@ -221,13 +230,43 @@ class _DownloadManagerViewState extends State<_DownloadManagerView> {
           _songDownloads(manager.state),
           musicDownloadFingerprint,
         );
-    bool isCurrent() =>
-        ownerCurrent() &&
-        _selection.active &&
-        listEquals(
-          selectedIds,
-          liveSelection().map(musicDownloadFingerprint).toList(),
-        );
+    var checkingPlayback = false;
+    bool isCurrent() {
+      if (!ownerCurrent() ||
+          !_selection.active ||
+          revision != _selectionRevision) {
+        return false;
+      }
+      final liveIds = liveSelection().map(musicDownloadFingerprint).toList();
+      if (!checkingPlayback || liveIds.length >= selectedIds.length) {
+        return listEquals(selectedIds, liveIds);
+      }
+      // File checks can retire a missing file's URI, proof and dates, and
+      // recover its legacy folder. Keep every other saved field pinned.
+      final failed = {
+        for (final file in manager.state.videos)
+          if (file.downloadFailed) file.videoId: file,
+      };
+      bool missing(DownloadedVideo file) {
+        final saved = failed[file.videoId];
+        return saved != null &&
+            file
+                .copyWith(
+                  downloadFailed: true,
+                  downloadComplete: false,
+                  folderUri: file.folderUri ?? saved.folderUri,
+                  storageUri: saved.storageUri == null ? null : file.storageUri,
+                  playbackProvenance: null,
+                  completedAt: null,
+                )
+                .hasSameSavedData(saved);
+      }
+
+      return listEquals([
+        for (final file in selected)
+          if (!missing(file)) songIds[file]!,
+      ], liveIds);
+    }
 
     List<DownloadedVideo>? resolveDownloads(List<Video> tracks) {
       if (!isCurrent()) return null;
@@ -266,7 +305,7 @@ class _DownloadManagerViewState extends State<_DownloadManagerView> {
       allSelected: _selection.allSelected(songIds.values),
       onToggleAll: songIds.isEmpty
           ? null
-          : () => setState(() => _selection.toggleAll(songIds.values)),
+          : () => _editSelection(() => _selection.toggleAll(songIds.values)),
       onClose: _close,
       closeFocus: _closeFocus,
       isCurrent: isCurrent,
@@ -276,9 +315,17 @@ class _DownloadManagerViewState extends State<_DownloadManagerView> {
         final files = resolveDownloads(tracks);
         final player = context.read<PlayerCubit?>();
         if (files == null || files.isEmpty || player == null) return;
+        final request = player.musicSelectionRequestRevision;
+        bool current() =>
+            isCurrent() &&
+            route?.isCurrent != false &&
+            identical(context.read<PlayerCubit?>(), player) &&
+            !player.isClosed &&
+            player.musicSelectionRequestRevision == request;
+        checkingPlayback = true;
         final ready =
-            await playableDownloads(context, files, isCurrent: isCurrent);
-        if (ready.isNotEmpty && isCurrent()) {
+            await playableDownloads(context, files, isCurrent: current);
+        if (ready.isNotEmpty && current()) {
           await player.playOfflineVideos(ready, fromMusic: true);
         }
       },
@@ -406,8 +453,8 @@ class _DownloadManagerViewState extends State<_DownloadManagerView> {
                               onSelect: id == null
                                   ? null
                                   : selecting
-                                      ? () =>
-                                          setState(() => _selection.toggle(id))
+                                      ? () => _editSelection(
+                                          () => _selection.toggle(id))
                                       : () => _start(id),
                             );
                           },
