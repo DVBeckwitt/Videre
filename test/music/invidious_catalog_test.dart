@@ -1838,6 +1838,59 @@ void main() {
     });
   }
 
+  testWidgets('Music-only bounds recovery while both workers are stalled',
+      (tester) async {
+    final ids = List.generate(5, _discoveryId);
+    final failRow = Completer<void>();
+    final release = Completer<void>();
+    final previews = <MusicCatalogSearchPage>[];
+    respond = (request) async {
+      final id = request.url.pathSegments.last;
+      if (id == 'search') {
+        return _json([for (final id in ids) _song(id: id)], request);
+      }
+      if (id == ids[1]) {
+        await failRow.future;
+        return http.Response('{"error":"Extractor failure"}', 500,
+            request: request, headers: {'content-type': 'application/json'});
+      }
+      if (id != ids.first) await release.future;
+      return _json(_discoveryVideo(ids.indexOf(id)), request);
+    };
+    Object? failure;
+    final result = catalog
+        .searchPageProgressively('query', MusicCatalogSearchType.songs, 1,
+            verifySongs: true, onProgress: previews.add)
+        .then<void>((_) => fail('Expected an incomplete page'),
+            onError: (Object error) {
+      failure = error;
+    });
+    try {
+      await tester.pump();
+      expect(previews.single.hits.single.id, ids.first);
+      expect(requests, hasLength(4));
+      failRow.complete();
+      await tester.pump();
+      expect(requests, hasLength(5));
+      await tester.pump(const Duration(milliseconds: 649));
+      expect(failure, isNull);
+      await tester.pump(const Duration(milliseconds: 1));
+      expect(
+          failure,
+          isA<InvidiousServiceError>().having(
+              (error) => error.errorCode, 'error', 'Extractor failure'));
+    } finally {
+      if (!failRow.isCompleted) failRow.complete();
+      release.complete();
+      // Expire the first song's prepared metadata on the test clock.
+      await tester.pump(const Duration(seconds: 30));
+    }
+    await result;
+    expect(previews.single.hits.single.id, ids.first);
+    expect(requests.map((request) => request.url.pathSegments.last),
+        unorderedEquals(['search', ...ids.take(4)]));
+  });
+
   test('Music-only stops recovery after a second item fails', () async {
     final ids = List.generate(6, _discoveryId);
     final releasePeer = Completer<void>();

@@ -970,9 +970,11 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
                 dispatchLimit = next + 2;
               }
               incompleteVerification ??= (error, trace);
+              // Start the grace period before dispatching recovery lookups.
+              // Both workers can stall while a verified preview is visible.
+              finishSoon();
             }
           }
-          if (incompleteVerification != null) finishSoon();
         } catch (error, trace) {
           // A late failure stops the other worker before it dispatches again.
           // Its resulting cancellation must not replace the original failure.
