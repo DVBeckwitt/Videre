@@ -312,7 +312,8 @@ class _MusicGenreCollectionState extends State<MusicGenreCollection>
             retryAfter: proof.routeFailureRetryAfter);
       }
 
-      Future<List<MusicTrack>> verify(List<MusicTrack> batch) =>
+      Future<List<MusicTrack>> verify(List<MusicTrack> batch,
+              {VoidCallback? onMetadataServerError}) =>
           MusicStartupPriority.runBackground(
             checkCurrent: () async {
               if (!current()) throw const HttpRequestCancelled();
@@ -322,6 +323,7 @@ class _MusicGenreCollectionState extends State<MusicGenreCollection>
               final cancellation = HttpRequestCancellation.current;
               final playable = await proof.filter(batch,
                   discovery: true,
+                  onMetadataServerError: onMetadataServerError,
                   toVideo: (song) => song.toVideo(),
                   isCurrent: () =>
                       current() &&
@@ -335,6 +337,8 @@ class _MusicGenreCollectionState extends State<MusicGenreCollection>
           );
 
       final inspected = <String>{};
+      var metadataFailures = 0;
+      const failureLimit = 3;
       // Visibility and equivalent-copy checks can only reduce this bound.
       // Recount live rows once the previews, confirmed IDs and pending
       // openings could fill the collection.
@@ -354,16 +358,21 @@ class _MusicGenreCollectionState extends State<MusicGenreCollection>
         var inFlight = 0;
         bool checking() => current() && _load == _GenreLoad.loading;
         Future<void> worker() async {
-          while (checking()) {
+          while (checking() && metadataFailures < failureLimit) {
             checkRoute();
             if (full(inFlight) || !pending.moveNext()) {
               return;
             }
             final song = pending.current;
             inFlight++;
-            final playable = await verify([song]);
+            var failed = false;
+            final playable = await verify([song],
+                onMetadataServerError: () => failed = true);
             inFlight--;
             if (!checking()) return;
+            if (metadataFailures < failureLimit) {
+              metadataFailures = failed ? metadataFailures + 1 : 0;
+            }
             if (proof.isCollectionUpload(song.toVideo())) {
               if (_confirmed.contains(song.videoId)) {
                 setState(() => _confirmed.remove(song.videoId));
@@ -377,6 +386,12 @@ class _MusicGenreCollectionState extends State<MusicGenreCollection>
         const width = MusicRecommendationPlayability.maximumConcurrent;
         await Future.wait([for (var i = 0; i < width; i++) worker()],
             eagerError: true);
+        // Let the other lane report any access refusal before scheduling
+        // a retry for inconclusive errors on this collection alone.
+        if (metadataFailures >= failureLimit) {
+          throw MusicDiscoveryBackoff(
+              MusicRecommendationPlayability.unknownLifetime);
+        }
       }
 
       if (widget.chart case final chart? when _ranked == null) {

@@ -782,6 +782,7 @@ final class MusicRecommendationPlayability {
     bool preferEquivalentVersions = false,
     bool stopAfterFirstPlayable = false,
     void Function(String)? onProbeConsidered,
+    VoidCallback? onMetadataServerError,
     void Function(List<T>)? onProgress,
   }) async {
     bool active() => isCurrent?.call() != false && _active;
@@ -803,6 +804,7 @@ final class MusicRecommendationPlayability {
 
     final attempted = <String>{};
     final started = stopAfterFirstPlayable ? <_PendingProbe>[] : null;
+    final monitored = onMetadataServerError == null ? null : <_PendingProbe>[];
     final parent = HttpRequestCancellation.current;
     var listening = true;
     bool awaitingResult() =>
@@ -868,6 +870,7 @@ final class MusicRecommendationPlayability {
         final key = (scope, video.videoId);
         if (!needsProbe(video)) continue;
         if (_inFlight[key] case final pending?) {
+          monitored?.add(pending);
           pending.waiters
               ?.add(() => awaitingResult() && _admitted(video, connection));
           attempted.add(video.videoId);
@@ -875,7 +878,10 @@ final class MusicRecommendationPlayability {
         } else if (_inFlight.length < maximumConcurrent) {
           attempted.add(video.videoId);
           _start(video, connection, key, awaitingResult, discovery: discovery);
-          if (_inFlight[key] case final probe?) started?.add(probe);
+          if (_inFlight[key] case final probe?) {
+            started?.add(probe);
+            monitored?.add(probe);
+          }
           onProbeConsidered?.call(video.videoId);
         } else {
           needsSlot = true;
@@ -893,6 +899,9 @@ final class MusicRecommendationPlayability {
     }
     listening = false;
     if (!current()) return const [];
+    if (monitored?.any((probe) => probe.metadataServerError) == true) {
+      onMetadataServerError?.call();
+    }
     if (waitingForSelectedPlayback && values.map(toVideo).any(needsProbe)) {
       _notifyAfterStartup();
     }
@@ -1047,6 +1056,7 @@ final class MusicRecommendationPlayability {
                     admitted,
                     (quality) => opening = quality,
                     discovery ? () => excluded = true : null,
+                    () => request.metadataServerError = true,
                     (value) => collection = value),
           ),
         )
@@ -1095,6 +1105,7 @@ final class MusicRecommendationPlayability {
     bool Function() isCurrent,
     void Function(MusicAudioQuality) onAudioOpening,
     void Function()? excludeFromDiscovery,
+    VoidCallback onMetadataServerError,
     void Function(bool) classifyCollection,
   ) async {
     final api = globals.service;
@@ -1127,6 +1138,15 @@ final class MusicRecommendationPlayability {
       if (isUnavailableMusicVideo(error) ||
           isPrivateRecordingPlaceholder(error)) {
         return false;
+      }
+      // A single unexplained 500 is inconclusive for this recording. Let
+      // a list detect a run of them without blocking unrelated requests.
+      if (error is InvidiousServiceError &&
+          error.statusCode == 500 &&
+          !error.isGatewayResponse &&
+          !error.responseWasHtml &&
+          !error.blocksFurtherFeedRequests) {
+        onMetadataServerError();
       }
       if (error is Error &&
           error is! StateError &&
@@ -1204,6 +1224,7 @@ final class _PendingProbe {
   _PendingProbe({required bool shareable}) : waiters = shareable ? [] : null;
 
   final cancel = HttpRequestCancellation();
+  bool metadataServerError = false;
   final List<bool Function()>? waiters;
   late final Future<void> done;
 

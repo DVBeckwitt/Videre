@@ -547,6 +547,80 @@ void main() {
     expect(catalog.playlistReads, 0);
   });
 
+  testWidgets('repeated metadata 500s pause only the selected genre',
+      (tester) async {
+    catalog.probe = true;
+    catalog.editorial = singles(50);
+    api.status = 500;
+    final policy = MusicRecommendationPlayability.forProfile(db, db.profileId);
+    final route = policy.routeFailureRevision;
+    await show(tester);
+    // Two lanes can have one more lookup outstanding when the third fails.
+    expect(api.probes, inInclusiveRange(3, 4));
+    expect(catalog.attempts, isEmpty);
+    expect(tester.widget<TextButton>(retry).onPressed, isNull);
+    final first = api.probes;
+    await tester.pump(const Duration(seconds: 16));
+    await tester.pumpAndSettle();
+    expect(api.probes - first, inInclusiveRange(3, 4));
+    final resumed = api.probes;
+    await tester.pump(const Duration(minutes: 1));
+    expect(api.probes, resumed);
+    expect(tester.widget<TextButton>(retry).onPressed, isNotNull);
+    expect(policy.routeFailureRevision, route);
+  });
+
+  testWidgets('only consecutive ordinary metadata 500s pause a genre',
+      (tester) async {
+    catalog.probe = true;
+    catalog.chartFailure = MusicChartIncomplete(singles(9));
+    api.status = 500;
+    api.onProbe = (index) async {
+      if (index == 3) {
+        throw InvidiousServiceError('Missing',
+            statusCode: 500, errorCode: 'This video is unavailable');
+      }
+      if (index == 6) {
+        throw InvidiousServiceError('HTML',
+            statusCode: 500, responseWasHtml: true);
+      }
+      if (index == 9) {
+        throw InvidiousServiceError('Gateway',
+            statusCode: 500, isGatewayResponse: true);
+      }
+    };
+    await show(tester);
+    expect(api.probes, 10);
+    expect(catalog.completed, 1);
+    expect(retry, findsNothing);
+  });
+
+  testWidgets('a pending denial overrides repeated metadata 500s',
+      (tester) async {
+    catalog.probe = true;
+    catalog.editorial = singles(8);
+    api.status = 500;
+    final denial = Completer<void>();
+    api.onProbe = (index) async {
+      if (index == 3) {
+        await denial.future;
+        throw InvidiousServiceError('Denied', statusCode: 403);
+      }
+    };
+    try {
+      await show(tester);
+      expect(api.probes, 4);
+      expect(retry, findsNothing);
+    } finally {
+      denial.complete();
+    }
+    await tester.pumpAndSettle();
+    expect(tester.widget<TextButton>(retry).onPressed, isNotNull);
+    await tester.pump(const Duration(minutes: 1));
+    await tester.pumpAndSettle();
+    expect(api.probes, 4);
+  });
+
   testWidgets('a transient probe preserves its slot for exactly one retry',
       (tester) async {
     catalog.probe = true;
