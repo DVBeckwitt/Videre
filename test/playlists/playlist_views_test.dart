@@ -136,6 +136,11 @@ class _Playlist extends PlaylistCubit {
       {this.target, this.readyToPlay = true, super.loadSession})
       : super(reference: _reference);
 
+  Completer<void>? deleting;
+
+  @override
+  Future<void> deletePlaylist() => deleting?.future ?? super.deletePlaylist();
+
   @override
   void onReady() {}
 
@@ -207,6 +212,7 @@ class _Downloads extends Cubit<DownloadManagerState>
   final queued = <List<String>>[];
   Map<String, DownloadSourcePlan> queuedSourcePlans = {};
   MusicOfflinePolicy? queuedAudioPolicy;
+  bool Function()? batchCurrent;
 
   _Downloads() : super(const DownloadManagerState());
 
@@ -224,6 +230,7 @@ class _Downloads extends Cubit<DownloadManagerState>
       bool publicContent = false,
       Server? originatingAccount,
       bool Function()? stillRequested}) async {
+    batchCurrent = stillRequested;
     queued.add(videoIds.toList());
     queuedSourcePlans = sourcePlansById;
     if (audioOnly) queuedAudioPolicy = musicPolicy;
@@ -818,6 +825,104 @@ void main() {
       await tester.pump();
       expect(downloads.queued, isEmpty);
       expect(tester.takeException(), isNull);
+    });
+  }
+
+  for (final nested in [false, true]) {
+    testWidgets(
+        'pending playlist download keeps a newer dialog in front (nested: $nested)',
+        (tester) async {
+      await tester.runAsync(() => db.upsertServer(_origin));
+      late BuildContext context;
+      final origin = Builder(builder: (value) {
+        context = value;
+        return const SizedBox.shrink();
+      });
+      await pump(
+          tester,
+          nested
+              ? Navigator(
+                  onGenerateRoute: (_) =>
+                      MaterialPageRoute<void>(builder: (_) => origin))
+              : origin,
+          loadSession: _SnapshotLoader(complete: true));
+      const screen =
+          PlaylistViewScreen(playlist: _playlist, canDeleteVideos: false);
+      final download = screen.downloadPlaylist(context);
+      unawaited(showDialog<void>(
+          context: context,
+          builder: (_) => const AlertDialog(title: Text('Newer dialog'))));
+      await tester.pumpAndSettle();
+      expect(find.byType(BottomSheet), findsNothing);
+      expect(find.text('Newer dialog').hitTestable(), findsOneWidget);
+      expect(downloads.queued, isEmpty);
+      await download;
+    });
+  }
+
+  testWidgets('two playlist download requests present only one options sheet',
+      (tester) async {
+    await tester.runAsync(() => db.upsertServer(_origin));
+    late BuildContext context;
+    await pump(tester, Builder(builder: (value) {
+      context = value;
+      return const SizedBox.shrink();
+    }), loadSession: _SnapshotLoader(complete: true));
+    const screen =
+        PlaylistViewScreen(playlist: _playlist, canDeleteVideos: false);
+    final requests = [
+      screen.downloadPlaylist(context),
+      screen.downloadPlaylist(context)
+    ];
+    await tester.pumpAndSettle();
+    expect(find.byType(BottomSheet, skipOffstage: false), findsOneWidget);
+    Navigator.pop(tester.element(find.byType(BottomSheet)));
+    await tester.pumpAndSettle();
+    await Future.wait(requests);
+    expect(downloads.queued, isEmpty);
+    // Cancelling a picker permits a fresh request. Once confirmed, covering
+    // the playlist must not revoke the callback used between batch entries.
+    final confirmed = screen.downloadPlaylist(context);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Download'));
+    await tester.pumpAndSettle();
+    await confirmed;
+    unawaited(showDialog<void>(
+        context: context,
+        builder: (_) => const AlertDialog(title: Text('Later dialog'))));
+    await tester.pumpAndSettle();
+    expect(downloads.batchCurrent!(), isTrue);
+    expect(downloads.queued, hasLength(1));
+  });
+
+  for (final fails in [false, true]) {
+    testWidgets(
+        'late playlist deletion preserves a newer dialog (failure: $fails)',
+        (tester) async {
+      late BuildContext context;
+      await pump(tester, Builder(builder: (value) {
+        context = value;
+        return const SizedBox.shrink();
+      }), loadSession: _SnapshotLoader(complete: true));
+      final deleting = playlist!.deleting = Completer<void>();
+      const PlaylistViewScreen(playlist: _playlist, canDeleteVideos: true)
+          .deletePlayList(context);
+      await tester.pumpAndSettle();
+      final ok = AppLocalizations.of(context)!.ok;
+      await tester.tap(find.widgetWithText(TextButton, ok));
+      await tester.pumpAndSettle();
+      unawaited(showDialog<void>(
+          context: context,
+          builder: (_) => const AlertDialog(title: Text('Newer dialog'))));
+      await tester.pumpAndSettle();
+      if (fails) {
+        deleting.completeError(StateError('Failed'));
+      } else {
+        deleting.complete();
+      }
+      await tester.pumpAndSettle();
+      expect(find.byType(AlertDialog), findsOneWidget);
+      expect(find.text('Newer dialog').hitTestable(), findsOneWidget);
     });
   }
 
