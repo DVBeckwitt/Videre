@@ -278,6 +278,7 @@ class _MusicCatalogArtistSearchState extends State<MusicCatalogArtistSearch> {
 
   void _search(String query) {
     if (!_available || query.isEmpty) return;
+    if (query == _query && _songsLoading && _songPage == 1) return;
     setState(() => _reviseQuery(query));
     unawaited(_loadSongs());
     if (_needsFirstReleasePage) unawaited(_loadReleases());
@@ -295,6 +296,7 @@ class _MusicCatalogArtistSearchState extends State<MusicCatalogArtistSearch> {
     final revision = _revision;
     bool current() => _current(revision);
     if (!current()) return;
+    final route = ModalRoute.of(context);
     setState(() {
       _songsLoading = true;
       _songsFailure = null;
@@ -333,7 +335,7 @@ class _MusicCatalogArtistSearchState extends State<MusicCatalogArtistSearch> {
           _emptySongPages > 0 &&
           _emptySongPages < _emptyPageLimit &&
           _cooldown == null &&
-          ModalRoute.of(context)?.isCurrent != false);
+          route?.isCurrent != false);
     } on MusicCatalogUnsupported {
       if (current()) {
         setState(() => _moreSongs = false);
@@ -362,6 +364,7 @@ class _MusicCatalogArtistSearchState extends State<MusicCatalogArtistSearch> {
     final revision = _revision;
     bool current() => _current(revision);
     if (!current()) return;
+    final route = ModalRoute.of(context);
     setState(() {
       _releasesLoading = true;
       _releaseFailure = null;
@@ -403,7 +406,7 @@ class _MusicCatalogArtistSearchState extends State<MusicCatalogArtistSearch> {
           _emptyReleasePages > 0 &&
           _emptyReleasePages < _emptyPageLimit &&
           _cooldown == null &&
-          ModalRoute.of(context)?.isCurrent != false);
+          route?.isCurrent != false);
     } on MusicCatalogUnsupported {
       if (current()) {
         setState(() {

@@ -7131,6 +7131,37 @@ void main() {
     expect(player.calls, isEmpty);
   });
 
+  testWidgets('artist search keeps the pending first page on repeated submit',
+      (tester) async {
+    await show(tester, screen: const MusicScreen(artistId: 'UCartist'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('music-catalog-artist-search')));
+    await tester.pumpAndSettle();
+    final query = find.byKey(const ValueKey('music-artist-search-query'));
+    final submit = find.byKey(const ValueKey('music-artist-search-submit'));
+    await tester.enterText(query, 'same');
+    await tester.testTextInput.receiveAction(TextInputAction.search);
+    await tester.pump();
+    final pending = catalog.artistSongRequests.single;
+    await tester.tap(submit);
+    await tester.pump();
+    expect(catalog.artistSongRequests, hasLength(1));
+    expect(pending.isCurrent!(), isTrue);
+    pending.response.complete(const MusicArtistSongSearchPage(songs: [first]));
+    await tester.pumpAndSettle();
+    expect(find.text(first.title), findsOneWidget);
+
+    await tester.tap(submit);
+    await tester.pump();
+    expect(catalog.artistSongRequests, hasLength(2));
+    final refresh = catalog.artistSongRequests.last;
+    expect((refresh.query, refresh.page), ('same', 1));
+    refresh.response.complete(const MusicArtistSongSearchPage(songs: [second]));
+    await tester.pumpAndSettle();
+    expect(find.text(first.title), findsNothing);
+    expect(find.text(second.title), findsOneWidget);
+  });
+
   testWidgets('artist search cancels stale drafts and has an offline state',
       (tester) async {
     await show(tester, screen: const MusicScreen(artistId: 'UCartist'));
