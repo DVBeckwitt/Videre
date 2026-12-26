@@ -13,6 +13,7 @@ import 'package:logging/logging.dart';
 import '../../settings/states/settings.dart';
 import '../../settings/models/db/settings.dart';
 import '../../network/content_link.dart';
+import '../../network/http_request_cancellation.dart';
 
 part 'search.freezed.dart';
 
@@ -26,12 +27,13 @@ class SearchCubit<T extends SearchState> extends Cubit<SearchState> {
   final compactResults = ValueNotifier<bool>(
       db.getSettings(_compactResultsSetting)?.value == 'true');
   Timer? _suggestionTimer;
+  HttpRequestCancellation? _suggestionTransport;
   late final StreamSubscription<SettingsState> _settingsChanges;
   late String _query;
   String _submittedQuery = '';
   Object _resultScope = Object();
   String? _resultCountry;
-  int _suggestionRequest = 0;
+  int _queryRevision = 0;
 
   String get submittedQuery => _submittedQuery;
   Object resultScopeFor(String country) {
@@ -63,8 +65,7 @@ class SearchCubit<T extends SearchState> extends Cubit<SearchState> {
     state.queryController.addListener(getSuggestions);
     _settingsChanges = settings.stream.listen((updated) {
       if (!updated.distractionFreeMode || isClosed) return;
-      _suggestionTimer?.cancel();
-      _suggestionTimer = null;
+      _cancelSuggestions();
       if (state.suggestions.isNotEmpty) {
         emit(state.copyWith(suggestions: const []));
       }
@@ -77,9 +78,18 @@ class SearchCubit<T extends SearchState> extends Cubit<SearchState> {
     }
   }
 
+  // Retire pending HTTP retries too. Distraction Free can cancel suggestions
+  // without invalidating a pasted-link confirmation for the same query.
+  void _cancelSuggestions() {
+    _suggestionTimer?.cancel();
+    _suggestionTimer = null;
+    _suggestionTransport?.cancel();
+    _suggestionTransport = null;
+  }
+
   @override
   Future<void> close() {
-    _suggestionTimer?.cancel();
+    _cancelSuggestions();
     unawaited(_settingsChanges.cancel());
     compactResults.dispose();
     state.queryController.dispose();
@@ -112,8 +122,8 @@ class SearchCubit<T extends SearchState> extends Cubit<SearchState> {
   }
 
   void _setQueryWithoutSuggestions(String query) {
-    _suggestionTimer?.cancel();
-    _suggestionRequest++;
+    _cancelSuggestions();
+    _queryRevision++;
     _query = query;
     if (state.queryController.text != query) {
       state.queryController.value = TextEditingValue(
@@ -138,8 +148,8 @@ class SearchCubit<T extends SearchState> extends Cubit<SearchState> {
     // Moving the cursor should not dismiss the results.
     if (query == _query) return;
     _query = query;
-    final request = ++_suggestionRequest;
-    _suggestionTimer?.cancel();
+    _queryRevision++;
+    _cancelSuggestions();
     emit(state.copyWith(showResults: !hideResult, suggestions: []));
     if (query.isEmpty ||
         settings.state.distractionFreeMode ||
@@ -147,17 +157,16 @@ class SearchCubit<T extends SearchState> extends Cubit<SearchState> {
       return;
     }
 
-    // Clearing the timer also retires an in-flight reply across an off/on
-    // cycle, without cancelling an unrelated pasted-link confirmation.
+    final transport = _suggestionTransport = HttpRequestCancellation();
     bool current() =>
         !isClosed &&
-        request == _suggestionRequest &&
-        _suggestionTimer != null &&
+        !transport.isCancelled &&
         !settings.state.distractionFreeMode;
     _suggestionTimer = Timer(const Duration(milliseconds: 500), () async {
       if (!current()) return;
       try {
-        final result = await service.getSearchSuggestion(query);
+        final result =
+            await transport.run(() => service.getSearchSuggestion(query));
         if (current()) {
           emit(state.copyWith(suggestions: result.suggestions));
         }
@@ -184,10 +193,10 @@ class SearchCubit<T extends SearchState> extends Cubit<SearchState> {
       // Ignore a second IME submission while the choice dialog has focus.
       if (isLinkSourceActive?.call() == false) return;
       _setQueryWithoutSuggestions(query);
-      final request = _suggestionRequest;
+      final request = _queryRevision;
       bool current() =>
           !isClosed &&
-          request == _suggestionRequest &&
+          request == _queryRevision &&
           (isLinkSourceActive?.call() ?? true);
       if (state.suggestions.isNotEmpty) {
         emit(state.copyWith(suggestions: const []));

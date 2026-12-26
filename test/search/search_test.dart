@@ -23,6 +23,8 @@ import 'package:clipious/utils/sembast_sqflite_database.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 
 import '../test_app_cubit.dart';
 import '../test_settings_cubit.dart';
@@ -220,6 +222,57 @@ void main() {
     await tester.pump();
     expect(search.state.suggestions, ['birds suggestion']);
   });
+
+  for (final action in [
+    'current',
+    'clear',
+    'edit',
+    'submit',
+    'close',
+    'Distraction Free'
+  ]) {
+    testWidgets('suggestion retry honors the current draft ($action)',
+        (tester) async {
+      await tester.runAsync(() => db
+          .upsertServer(const Server(url: 'https://inv.example', inUse: true)));
+      final queries = <String>[];
+      final client = MockClient((request) async {
+        final query = request.url.queryParameters['q']!;
+        queries.add(query);
+        if (queries.length == 1) {
+          return http.Response('', 429, headers: {'retry-after': '1'});
+        }
+        return http.Response(
+            '{"query":"$query","suggestions":["$query suggestion"]}', 200);
+      });
+      addTearDown(client.close);
+      service = Service(httpClient: client);
+      search.state.queryController.text = 'dogs';
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(queries, ['dogs']);
+      switch (action) {
+        case 'clear':
+          search.searchCleared();
+        case 'edit':
+          search.state.queryController.text = 'birds';
+        case 'submit':
+          await tester.runAsync(() => search.search('dogs'));
+        case 'close':
+          await search.close();
+        case 'Distraction Free':
+          await tester.runAsync(() => settings.setDistractionFreeMode(true));
+      }
+      await tester.pump(const Duration(seconds: 1));
+      final expected = switch (action) {
+        'current' => 'dogs',
+        'edit' => 'birds',
+        _ => null,
+      };
+      expect(queries, ['dogs', if (expected != null) expected]);
+      expect(search.state.suggestions,
+          [if (expected != null) '$expected suggestion']);
+    });
+  }
 
   testWidgets('closing cancels suggestions that have not started',
       (tester) async {
