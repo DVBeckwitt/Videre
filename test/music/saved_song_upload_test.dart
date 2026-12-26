@@ -177,6 +177,114 @@ void main() {
     expect(requests, hasLength(1));
   });
 
+  test('an unavailable exact copy keeps the saved page for later performances',
+      () async {
+    rows.addAll([
+      _audio(_first),
+      _audio(_second),
+      _audio(_third, title: 'Midnight (Acoustic)')
+    ]);
+    final result = await prepare(song.copyWith(
+        author: 'Rivers',
+        authorId: _artist,
+        isListed: true,
+        lengthSeconds: 205));
+    expect(result.automatic?.videoId, _first);
+    final second = await result.remainingCandidates!.next(() => true);
+    expect(second.automatic?.videoId, _second);
+    expect(second.sameRecording, isTrue);
+    expect(second.remainingCandidates, isNotNull);
+    final performance = await second.remainingCandidates!.next(() => true);
+    expect(performance.automatic?.videoId, _third);
+    expect(performance.sameRecording, isFalse);
+    expect(requests.map((uri) => uri.path), [
+      '/api/v1/search',
+      '/api/v1/videos/$_first',
+      '/api/v1/videos/$_second',
+      '/api/v1/videos/$_third',
+    ]);
+  });
+
+  test('saved song recovery skips a matching upload with a full tracklist',
+      () async {
+    rows.addAll([_audio(_first), _audio(_second)]);
+    details[_first] = {
+      ...rows.first,
+      'lengthSeconds': 3600,
+      'description': 'Tracklist:\n00:00 Iris – Blue Room\n'
+          '06:17 Coast – Sundown\n11:02 Birch – Wind',
+    };
+    final result = await prepare(
+        song.copyWith(author: 'Rivers', authorId: _artist, isListed: true));
+    expect(result.automatic?.videoId, _second);
+    expect(requests.map((uri) => uri.path), [
+      '/api/v1/search',
+      '/api/v1/videos/$_first',
+      '/api/v1/videos/$_second',
+    ]);
+  });
+
+  test('a deferred duration estimate can resolve to the exact recording',
+      () async {
+    rows.addAll([
+      _audio(_first),
+      {..._audio(_second), 'lengthSeconds': 215}
+    ]);
+    details[_second] = _audio(_second);
+    final result = await prepare(song.copyWith(
+        author: 'Rivers',
+        authorId: _artist,
+        isListed: true,
+        lengthSeconds: 205));
+    expect(result.automatic?.videoId, _first);
+    final next = await result.remainingCandidates!.next(() => true);
+    expect(next.automatic?.videoId, _second);
+    expect(next.sameRecording, isTrue);
+    expect(requests.map((uri) => uri.path), [
+      '/api/v1/search',
+      '/api/v1/videos/$_first',
+      '/api/v1/videos/$_second',
+    ]);
+  });
+
+  for (final saved in [false, true]) {
+    test('temporary failure keeps only exact copies, saved lookup=$saved',
+        () async {
+      rows.addAll([
+        _audio(_third, title: 'Midnight (Acoustic)'),
+        _audio(_first),
+        _audio(_second)
+      ]);
+      final original = song.copyWith(
+          author: 'Rivers',
+          authorId: _artist,
+          isListed: true,
+          lengthSeconds: 205);
+      final result = saved
+          ? await prepare(original)
+          : await catalog.prepareSameRecordingUpload(original,
+              expectedServer: server, isCurrent: () => true);
+      expect(result.sameRecording, isTrue);
+      expect(result.automatic?.videoId, _first);
+      expect(result.automatic?.canRoutePublicly, isTrue);
+      final next = await result.remainingCandidates!
+          .next(() => true, allowOtherPerformances: false);
+      expect(next.automatic?.videoId, _second);
+      if (saved) {
+        final exhausted = await next.remainingCandidates!
+            .next(() => true, allowOtherPerformances: false);
+        expect(exhausted.status, MusicAlternateUploadStatus.exhausted);
+      } else {
+        expect(next.remainingCandidates, isNull);
+      }
+      expect(requests.map((uri) => uri.path), [
+        '/api/v1/search',
+        '/api/v1/videos/$_first',
+        '/api/v1/videos/$_second',
+      ]);
+    });
+  }
+
   test('a cursor stays on the ranked page under its own admission', () async {
     rows.addAll([_audio(_first), _audio(_second), _audio(_third)]);
     details[_second] = {..._audio(_second), 'adaptiveFormats': []};
@@ -196,6 +304,26 @@ void main() {
       '/api/v1/videos/$_second',
       '/api/v1/videos/$_third',
     ]);
+  });
+
+  test(
+      'a temporary failure leaves known other performances unopened on a recovery page',
+      () async {
+    rows.addAll(
+        [_audio(_first), _audio(_second, title: 'Midnight (Acoustic)')]);
+    final original = song.copyWith(
+        author: 'Rivers',
+        authorId: _artist,
+        isListed: true,
+        lengthSeconds: 205);
+    final result = await catalog.prepareAlternateUpload(original,
+        expectedServer: server, isCurrent: () => true);
+    expect(result.automatic?.videoId, _first);
+    final next = await result.remainingCandidates!
+        .next(() => true, allowOtherPerformances: false);
+    expect(next.status, MusicAlternateUploadStatus.exhausted);
+    expect(requests.map((uri) => uri.path),
+        ['/api/v1/search', '/api/v1/videos/$_first']);
   });
 
   test('the three-detail limit survives incomplete or mismatched responses',

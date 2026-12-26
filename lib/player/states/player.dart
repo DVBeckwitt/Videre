@@ -1403,13 +1403,18 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
           !musicVideoAllowed(resolved)) {
         return null;
       }
-      final remaining = MusicAlternateUploadCursor((stillCurrent) =>
-          musicCatalogService.prepareAlternateUpload(failed,
-              expectedServer: activity.primary,
-              isCurrent: () =>
-                  stillCurrent() &&
-                  activity.hasCurrentPreference &&
-                  activity.isCurrentPrimary()));
+      final remaining = MusicAlternateUploadCursor.onFailure(
+          (stillCurrent, allowOtherPerformances) {
+        bool admitted() =>
+            stillCurrent() &&
+            activity.hasCurrentPreference &&
+            activity.isCurrentPrimary();
+        return allowOtherPerformances
+            ? musicCatalogService.prepareAlternateUpload(failed,
+                expectedServer: activity.primary, isCurrent: admitted)
+            : musicCatalogService.prepareSameRecordingUpload(failed,
+                expectedServer: activity.primary, isCurrent: admitted);
+      });
       return MusicAlternateUpload(resolved,
               confident: true, remainingCandidates: remaining)
           .playbackFor(failed);

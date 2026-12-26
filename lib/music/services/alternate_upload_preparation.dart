@@ -42,6 +42,7 @@ extension on InvidiousMusicCatalogService {
     bool Function() isCurrent, {
     bool manualSearch = false,
     bool savedSong = false,
+    bool exactOnly = false,
   }) async {
     const exhausted = MusicAlternateUploadResult(
       MusicAlternateUploadStatus.exhausted,
@@ -51,13 +52,15 @@ extension on InvidiousMusicCatalogService {
     );
     if (!isCurrent()) return cancelled;
     final allowVersions = !manualSearch &&
+        !exactOnly &&
         original.canRoutePublicly &&
         !MusicStartupBudget.speculative;
     var includeVersions = !savedSong && allowVersions;
-    final publicCopies = savedSong || includeVersions;
+    final publicCopies = savedSong || includeVersions || exactOnly;
     final recording = MusicVideoRecording.fromSong(original,
         allowMissingDuration: manualSearch || publicCopies);
     if (recording == null ||
+        (exactOnly && !original.canRoutePublicly) ||
         (savedSong &&
             (original.musicMetadata?.versionOrigin?.manual == true ||
                 original.watchSource?.isProvisionalPlaylistOrigin == true)) ||
@@ -203,7 +206,7 @@ extension on InvidiousMusicCatalogService {
                     : video,
                 route);
         MusicRecoveryMatch match(Video row, {required bool fullMetadata}) {
-          if (publicCopies) {
+          if (publicCopies && !exactOnly) {
             return recording.matchRecovery(row, fullMetadata: fullMetadata);
           }
           return switch (
@@ -216,7 +219,7 @@ extension on InvidiousMusicCatalogService {
 
         final ranked = <({String id, MusicRecoveryMatch estimate})>[];
         final seen = <String>{};
-        List<Video>? savedPage;
+        List<Video>? deferredVersions = savedSong && allowVersions ? [] : null;
         void rankPage(List<Video> page, {bool coversOnly = false}) {
           final candidates = page
               .where((row) =>
@@ -246,7 +249,7 @@ extension on InvidiousMusicCatalogService {
               : eligible;
           final counts = <MusicRecoveryMatch, int>{};
           for (final row in recording.rankAudioSearchRows(ordered,
-              includeRecoveryVersions: publicCopies,
+              includeRecoveryVersions: publicCopies && !exactOnly,
               preferredPlayback: (row) => evidence[row.videoId]!.index)) {
             if (seen.contains(row.videoId)) continue;
             final estimate = match(row, fullMetadata: false);
@@ -254,6 +257,7 @@ extension on InvidiousMusicCatalogService {
                 !includeVersions &&
                 (estimate == MusicRecoveryMatch.artistVersion ||
                     estimate == MusicRecoveryMatch.creditedCover)) {
+              deferredVersions?.add(row);
               continue;
             }
             if (coversOnly && estimate != MusicRecoveryMatch.creditedCover) {
@@ -284,7 +288,6 @@ extension on InvidiousMusicCatalogService {
               () => api.searchMusic(query, SearchType.video, server, check)));
           await check();
           final page = results.videos.take(12).toList();
-          if (savedSong && !includeVersions && allowVersions) savedPage = page;
           rankPage(page, coversOnly: coversOnly);
         }
 
@@ -294,16 +297,36 @@ extension on InvidiousMusicCatalogService {
         final prepared = <({Video video, MusicRecoveryMatch match})>[];
         var blocked = false;
         var index = 0;
-        Future<MusicAlternateUploadResult> inspect(
-            bool Function() current) async {
+        bool sameRecording(MusicRecoveryMatch match) =>
+            match == MusicRecoveryMatch.preferred ||
+            savedSong && !includeVersions && match == MusicRecoveryMatch.exact;
+        Future<MusicAlternateUploadResult> inspect(bool Function() current,
+            {bool? allowOtherPerformances}) async {
           Future<void> check() => checkWith(current);
+          // A successful open discards this cursor. Only an upload-specific
+          // failure may unlock the saved page's other performances.
+          MusicAlternateUploadCursor remaining() =>
+              MusicAlternateUploadCursor.onFailure((active, allowOthers) {
+                Future<MusicAlternateUploadResult> resume() => guarded(active,
+                    () => inspect(active, allowOtherPerformances: allowOthers));
+                return budget == null ? resume() : budget.run(resume);
+              });
           await check();
+          if (allowOtherPerformances == false) {
+            prepared.removeWhere((item) => !sameRecording(item.match));
+          }
           while (index < ranked.length) {
             if (prepared.isNotEmpty &&
                 prepared.first.match.index >= ranked[index].estimate.index) {
               break;
             }
-            final id = ranked[index++].id;
+            final candidate = ranked[index++];
+            if (allowOtherPerformances == false &&
+                (candidate.estimate == MusicRecoveryMatch.artistVersion ||
+                    candidate.estimate == MusicRecoveryMatch.creditedCover)) {
+              continue;
+            }
+            final id = candidate.id;
             await check();
             final Video detail;
             try {
@@ -324,6 +347,7 @@ extension on InvidiousMusicCatalogService {
             await check();
             if (detail.videoId != id ||
                 !musicVideoAllowed(detail) ||
+                (!manualSearch && isGenreRecordingCollection(detail)) ||
                 (savedSong && (detail.lengthSeconds ?? 0) <= 0) ||
                 (publicCopies &&
                     !detail.hasPublicWatchOrigin(fromPublicListing: true))) {
@@ -331,10 +355,10 @@ extension on InvidiousMusicCatalogService {
             }
             final verified = match(detail, fullMetadata: true);
             if (verified == MusicRecoveryMatch.rejected ||
-                (savedSong &&
-                    !includeVersions &&
-                    verified != MusicRecoveryMatch.preferred &&
-                    verified != MusicRecoveryMatch.exact) ||
+                ((savedSong && !includeVersions ||
+                        allowOtherPerformances == false ||
+                        exactOnly) &&
+                    !sameRecording(verified)) ||
                 (!maySearchCovers &&
                     includeVersions &&
                     verified != MusicRecoveryMatch.creditedCover)) {
@@ -363,26 +387,22 @@ extension on InvidiousMusicCatalogService {
           }
           await check();
           if (prepared.isNotEmpty) {
-            savedPage = null;
+            if (deferredVersions?.isEmpty == true) deferredVersions = null;
             final best = prepared.removeAt(0);
             return MusicAlternateUploadResult(
               MusicAlternateUploadStatus.ready,
               automatic: best.video,
-              sameRecording: (savedSong && !includeVersions) ||
-                  best.match == MusicRecoveryMatch.preferred,
+              sameRecording: sameRecording(best.match),
               remainingCandidates: index == ranked.length &&
                       prepared.isEmpty &&
                       choices.isEmpty &&
+                      deferredVersions == null &&
                       (!maySearchCovers || blocked)
                   ? null
-                  : MusicAlternateUploadCursor((active) {
-                      Future<MusicAlternateUploadResult> resume() =>
-                          guarded(active, () => inspect(active));
-                      return budget == null ? resume() : budget.run(resume);
-                    }),
+                  : remaining(),
             );
           }
-          if (maySearchCovers && !blocked) {
+          if (allowOtherPerformances != false && maySearchCovers && !blocked) {
             // On a selected public song, try one targeted query only after
             // the original page has yielded no further playable rendition.
             maySearchCovers = false;
@@ -403,21 +423,17 @@ extension on InvidiousMusicCatalogService {
           }
           // Only the player can authorize performance recovery, after the
           // requested upload actually fails. Keep the same page and seen IDs.
-          final page = savedPage;
-          if (page == null) return exhausted;
-          savedPage = null;
-          return MusicAlternateUploadResult(
-              MusicAlternateUploadStatus.exhausted,
-              remainingCandidates: MusicAlternateUploadCursor((active) {
-            Future<MusicAlternateUploadResult> resume() =>
-                guarded(active, () async {
-                  await checkWith(active);
-                  includeVersions = maySearchCovers = true;
-                  rankPage(page);
-                  return inspect(active);
-                });
-            return budget == null ? resume() : budget.run(resume);
-          }));
+          final page = deferredVersions;
+          if (page == null || allowOtherPerformances == false) return exhausted;
+          if (allowOtherPerformances == null) {
+            return MusicAlternateUploadResult(
+                MusicAlternateUploadStatus.exhausted,
+                remainingCandidates: remaining());
+          }
+          deferredVersions = null;
+          includeVersions = maySearchCovers = true;
+          rankPage(page);
+          return inspect(current, allowOtherPerformances: true);
         }
 
         return inspect(isCurrent);

@@ -49,6 +49,8 @@ import 'package:clipious/videos/models/video_chapter.dart';
 import 'package:clipious/videos/models/watch_video_selection.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:just_audio/just_audio.dart'
+    show AndroidMediaFailure, PlayerException;
 
 import '../player/held_music_preparer.dart';
 import '../test_app_cubit.dart';
@@ -183,6 +185,7 @@ class _CandidatePreparer extends HeldMusicPreparer {
 
 class _Catalog extends MusicCatalogService {
   final requests = <Video>[];
+  final exactRequests = <Video>[];
   final chartCopies = <MusicTrack>[];
   final savedRequests = <(String, Server)>[];
   FutureOr<Video?> Function()? preferred;
@@ -213,6 +216,14 @@ class _Catalog extends MusicCatalogService {
   Future<MusicAlternateUploadResult> prepareAlternateUpload(Video original,
       {required bool Function() isCurrent, Server? expectedServer}) async {
     requests.add(original);
+    return result;
+  }
+
+  @override
+  Future<MusicAlternateUploadResult> prepareSameRecordingUpload(Video original,
+      {required bool Function() isCurrent,
+      required Server expectedServer}) async {
+    exactRequests.add(original);
     return result;
   }
 }
@@ -847,6 +858,38 @@ void main() {
     });
   }
 
+  test('temporary failure of the restored original uses the exact-copy lookup',
+      () async {
+    final original = _song.copyWith(isListed: true);
+    final legacy = original.copyWith(
+        videoId: _otherId,
+        musicMetadata: original.musicMetadata!.withVersionOrigin(
+            MusicVersionOrigin.automatic(original.videoId,
+                publiclyListed: true)));
+    final server = await db.getCurrentlySelectedServer();
+    api.loadedFor[original.videoId] = original.copyWith(
+        playbackConnection: BackendPlayback(server),
+        adaptiveFormats: alternate.adaptiveFormats,
+        formatStreams: [],
+        playbackSourceId: Object());
+    await player.playVideo([legacy], audio: true, fromMusic: true);
+    final restored = player.state.currentlyPlaying!;
+    expect(musicTimelineId(restored), original.videoId);
+    expect(catalog.requests, isEmpty);
+    player.setEvent(
+        const MediaEvent(state: MediaState.playing, type: MediaEventType.play));
+    catalog.result =
+        const MusicAlternateUploadResult(MusicAlternateUploadStatus.exhausted);
+    final invalid = PlayerException(1, 'Invalid progressive media', 0,
+        androidMediaFailure: AndroidMediaFailure.invalidProgressiveMedia);
+    expect(
+        await player.recoverMusicUpload(restored, invalid,
+            isCurrent: () => true),
+        isFalse);
+    expect(catalog.exactRequests.map((song) => song.videoId), [_otherId]);
+    expect(catalog.requests, isEmpty);
+  });
+
   for (final pinned in [true, false]) {
     test(
         'manual and foreign original identities stay protected: pinned=$pinned',
@@ -1232,6 +1275,35 @@ void main() {
       expect(library.savedSong(cover.videoId), isNull);
     });
   }
+
+  test('temporary invalid audio cannot select a different performance',
+      () async {
+    final original = _song.copyWith(
+        isListed: true,
+        playbackSourceId: Object(),
+        playbackConnection:
+            BackendPlayback(await db.getCurrentlySelectedServer()),
+        formatStreams: [],
+        adaptiveFormats: []);
+    await player.playVideo([original], audio: true, fromMusic: true);
+    player.setEvent(
+        const MediaEvent(state: MediaState.playing, type: MediaEventType.play));
+    final mounted = player.state.currentlyPlaying!;
+    catalog.result = MusicAlternateUploadResult(
+        MusicAlternateUploadStatus.ready,
+        automatic:
+            alternate.copyWith(isListed: true, title: 'First light (Acoustic)'),
+        sameRecording: false);
+    final invalid = PlayerException(1, 'Invalid progressive media', 0,
+        androidMediaFailure: AndroidMediaFailure.invalidProgressiveMedia);
+    expect(
+        await player.recoverMusicUpload(mounted, invalid,
+            isCurrent: () => true),
+        isFalse);
+    expect(catalog.exactRequests, hasLength(1));
+    expect(catalog.requests, isEmpty);
+    expect(musicTimelineId(player.state.currentlyPlaying!), original.videoId);
+  });
 
   test('an exhausted candidate search identifies an unavailable recording',
       () async {

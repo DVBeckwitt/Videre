@@ -2605,6 +2605,12 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
       _prepareAlternate(original, expectedServer, isCurrent);
 
   @override
+  Future<MusicAlternateUploadResult> prepareSameRecordingUpload(Video original,
+          {required bool Function() isCurrent,
+          required Server expectedServer}) =>
+      _prepareAlternate(original, expectedServer, isCurrent, exactOnly: true);
+
+  @override
   Future<MusicAlternateUploadResult> prepareSavedSong(Video original,
           {required Server expectedServer,
           required bool Function() isCurrent}) =>

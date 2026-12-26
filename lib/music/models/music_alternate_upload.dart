@@ -21,20 +21,25 @@ enum MusicAlternateUploadStatus {
 /// The remainder of one ranked page, reserved synchronously before another
 /// decoder or a duplicate failure notification can consume the same candidate.
 class MusicAlternateUploadCursor {
-  Future<MusicAlternateUploadResult> Function(bool Function())? _next;
+  Future<MusicAlternateUploadResult> Function(bool Function(), bool)? _next;
 
-  MusicAlternateUploadCursor(this._next);
+  MusicAlternateUploadCursor(
+      Future<MusicAlternateUploadResult> Function(bool Function()) next)
+      : _next = ((active, _) => next(active));
+
+  MusicAlternateUploadCursor.onFailure(this._next);
 
   bool get hasNext => _next != null;
 
-  Future<MusicAlternateUploadResult> next(bool Function() isCurrent) {
+  Future<MusicAlternateUploadResult> next(bool Function() isCurrent,
+      {bool allowOtherPerformances = true}) {
     final next = _next;
     discard();
     if (next == null || !isCurrent()) {
       return Future.value(const MusicAlternateUploadResult(
           MusicAlternateUploadStatus.cancelled));
     }
-    return next(isCurrent);
+    return next(isCurrent, allowOtherPerformances);
   }
 
   void discard() => _next = null;

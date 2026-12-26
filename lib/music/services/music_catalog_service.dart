@@ -492,6 +492,14 @@ abstract class MusicCatalogService {
           {required bool Function() isCurrent, Server? expectedServer}) async =>
       const MusicAlternateUploadResult(MusicAlternateUploadStatus.exhausted);
 
+  /// A rendition failure can justify another copy of the requested recording.
+  /// The player verifies sameRecording before switching sources.
+  Future<MusicAlternateUploadResult> prepareSameRecordingUpload(Video original,
+          {required bool Function() isCurrent,
+          required Server expectedServer}) =>
+      prepareAlternateUpload(original,
+          expectedServer: expectedServer, isCurrent: isCurrent);
+
   /// A fresh, same-recording transport for a saved Music row. Keep the
   /// row's identity and any explicit recording choice in local storage.
   Future<MusicAlternateUploadResult> prepareSavedSong(Video original,

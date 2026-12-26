@@ -494,7 +494,7 @@ extension _MusicUploadRecovery on PlayerCubit {
         throw const MusicAlternateUploadResult(
             MusicAlternateUploadStatus.exhausted);
       }
-      result = await cursor.next(current);
+      result = await cursor.next(current, allowOtherPerformances: !temporary);
     } else {
       final chartEquivalents = MusicChartPreparation.forProfile(
               db, settings.appCubit.state.profileId, musicCatalogService)
@@ -542,13 +542,19 @@ extension _MusicUploadRecovery on PlayerCubit {
         final restored = await _recoverOriginalMusicVersion(
             original, error, expectedServer ?? route?.preferredServer, current);
         if (restored != null || !current()) return restored;
-        result = recoveryPage != null
-            ? await recoveryPage.next(current)
-            : await musicCatalogService.prepareAlternateUpload(requested,
-                expectedServer: temporary
-                    ? failedRoute!.server
-                    : expectedServer ?? route?.preferredServer,
-                isCurrent: current);
+        if (recoveryPage != null) {
+          result = await recoveryPage.next(current,
+              allowOtherPerformances: !temporary);
+        } else if (temporary) {
+          result = await musicCatalogService.prepareSameRecordingUpload(
+              requested,
+              expectedServer: failedRoute!.server,
+              isCurrent: current);
+        } else {
+          result = await musicCatalogService.prepareAlternateUpload(requested,
+              expectedServer: expectedServer ?? route?.preferredServer,
+              isCurrent: current);
+        }
       }
     }
     if (!inScope()) return null;
@@ -567,6 +573,7 @@ extension _MusicUploadRecovery on PlayerCubit {
       final connection =
           alternate?.playbackConnection ?? alternate?.backendPlayback;
       if (result.status != MusicAlternateUploadStatus.ready ||
+          !result.sameRecording ||
           alternate == null ||
           !isKnownPublicRecording(alternate) ||
           connection == null ||
