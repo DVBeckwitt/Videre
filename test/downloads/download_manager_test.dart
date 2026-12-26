@@ -1973,6 +1973,7 @@ void main() {
     final previousDestinations = <String?>[];
     final written = <int>[];
     final removed = <String>[];
+    var checkedPending = false;
     var failWrite = true;
     messenger.setMockMethodCallHandler(storageChannel, (call) async {
       switch (call.method) {
@@ -1985,11 +1986,19 @@ void main() {
           previousDestinations.add(call.arguments['existing'] as String?);
           return row;
         case 'writeDocument':
+          expect(call.arguments['pendingOnly'], isTrue);
           if (failWrite) throw PlatformException(code: 'DOWNLOAD_STORAGE');
           written.addAll(
               await File(call.arguments['source'] as String).readAsBytes());
           return null;
         case 'exportExists':
+          if (written.isEmpty) {
+            checkedPending = true;
+            if (call.arguments['provisional'] != true) {
+              throw PlatformException(code: 'DOWNLOAD_STORAGE');
+            }
+            return false;
+          }
           return true;
         case 'deleteDocument':
           removed.add(call.arguments['uri'] as String);
@@ -2018,6 +2027,7 @@ void main() {
         [true, true]);
     expect(await manager.exportMusic(original), isTrue);
     expect(previousDestinations, [null, row]);
+    expect(checkedPending, isTrue);
     expect(encodings, [MusicDownloadFormat.mp3, MusicDownloadFormat.mp3]);
     expect(written, [0, 9, 8]);
     expect(await file.readAsBytes(), [9, 8]);
@@ -2025,6 +2035,59 @@ void main() {
     await manager.deleteVideo(original);
     expect(removed, isEmpty);
   });
+
+  for (final action in ['retry', 'delete', 'change format']) {
+    test('interrupted export keeps a published song on $action', () async {
+      const shared = 'content://media/external_primary/audio/media';
+      const row = '$shared/41';
+      const next = '$shared/42';
+      final change = action == 'change format';
+      final written = <String>[];
+      final removed = <String>[];
+      messenger.setMockMethodCallHandler(storageChannel, (call) async {
+        switch (call.method) {
+          case 'sharedMusicFolder':
+            return shared;
+          case 'exportExists':
+            expect(call.arguments['uri'], row);
+            return true;
+          case 'deleteDocument':
+            if (call.arguments['pendingOnly'] != true) {
+              removed.add(call.arguments['uri'] as String);
+            }
+            return null;
+          case 'prepareDocument':
+            expect(call.arguments['existing'], isNull);
+            return next;
+          case 'writeDocument':
+            written.add(call.arguments['uri'] as String);
+            return null;
+          default:
+            fail('Unexpected ${call.method}');
+        }
+      });
+      await openAndroidStorageManager();
+      final original = video.copyWith(
+          audioOnly: true,
+          downloadComplete: true,
+          musicFormat: MusicDownloadFormat.mp3,
+          musicMetadata: const MusicMetadata(title: 'Song', artist: 'Artist'),
+          exportedMusic: ExportedMusicCopy(shared, row,
+              change ? MusicDownloadFormat.m4a : MusicDownloadFormat.mp3));
+      await db.upsertDownload(original);
+      await File(await original.effectivePath).writeAsBytes([1, 2]);
+      if (action == 'delete') {
+        expect(await manager.deleteVideo(original), isTrue);
+      } else {
+        expect(await manager.exportMusic(original), isTrue);
+        final copy = db.getDownloadByVideoId(original.videoId)!.exportedMusic!;
+        expect(copy.complete, isTrue);
+        expect(copy.uri, change ? next : row);
+      }
+      expect(written, [if (change) next]);
+      expect(removed, isEmpty);
+    });
+  }
 
   test('export retries only create a copy after confirming it is missing',
       () async {
@@ -2392,6 +2455,39 @@ void main() {
       expect(await File(stageInput!).exists(), isFalse);
     });
   }
+
+  test('deleting a source can clean up a still pending Android edit', () async {
+    const shared = 'content://media/external_primary/audio/media';
+    const edited = '$shared/13';
+    final removed = <String>[];
+    messenger.setMockMethodCallHandler(storageChannel, (call) async {
+      switch (call.method) {
+        case 'inspectDocument':
+          throw PlatformException(code: 'DOWNLOAD_STORAGE');
+        case 'exportExists':
+          if (call.arguments['provisional'] == true) return false;
+          throw PlatformException(code: 'DOWNLOAD_STORAGE');
+        case 'deleteDocument':
+          removed.add(call.arguments['uri'] as String);
+          return null;
+        default:
+          fail('Unexpected ${call.method}');
+      }
+    });
+    await openAndroidStorageManager();
+    final original = video.copyWith(
+        audioOnly: true,
+        downloadComplete: true,
+        musicFormat: MusicDownloadFormat.mp3,
+        musicMetadata: const MusicMetadata(title: 'Song', artist: 'Artist'),
+        pendingEditedMusicExport: ExportedMusicCopy(
+            shared, edited, MusicDownloadFormat.mp3,
+            editSignature: 'saved-recipe',
+            outputSha256: sha256.convert([1, 2]).toString()));
+    await db.upsertDownload(original);
+    expect(await manager.deleteVideo(original), isTrue);
+    expect(removed, [edited]);
+  });
 
   test('deleting a source preserves an already published provisional edit',
       () async {

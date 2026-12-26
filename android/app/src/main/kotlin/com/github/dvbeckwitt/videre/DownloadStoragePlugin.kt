@@ -103,6 +103,7 @@ class DownloadStoragePlugin : FlutterPlugin, ActivityAware, PluginRegistry.Activ
                     when (SharedMusicDownload.pending(context, uri, operation.signal)) {
                         null -> throw IOException()
                         false -> {
+                            if (call.argument<Boolean>("pendingOnly") == true) throw IOException()
                             operation.checkCurrent()
                             setPending(uri, true)
                         }
@@ -176,7 +177,7 @@ class DownloadStoragePlugin : FlutterPlugin, ActivityAware, PluginRegistry.Activ
                 val uri = Uri.parse(call.argument<String>("uri")!!)
                 val folderValue = call.argument<String>("folderUri")!!
                 if (folderValue == SharedMusicDownload.COLLECTION) {
-                    SharedMusicDownload.exportExists(context, uri)
+                    SharedMusicDownload.exportExists(context, uri, call.argument<Boolean>("provisional") == true)
                 } else {
                     document(uri.toString(), writable = false)
                     require(Uri.parse(folderValue) == DocumentsContract.buildTreeDocumentUri(uri.authority, DocumentsContract.getTreeDocumentId(uri)))
@@ -206,7 +207,7 @@ class DownloadStoragePlugin : FlutterPlugin, ActivityAware, PluginRegistry.Activ
             "deleteDocument" -> run(result) {
                 val uri = Uri.parse(call.argument<String>("uri")!!)
                 if (SharedMusicDownload.isItem(uri.toString())) {
-                    SharedMusicDownload.deleteAtDestination(context, uri)
+                    SharedMusicDownload.deleteAtDestination(context, uri, call.argument<Boolean>("pendingOnly") == true)
                 } else if (exists(document(uri.toString())) &&
                     !DocumentsContract.deleteDocument(context.contentResolver, uri)) throw IOException()
                 null

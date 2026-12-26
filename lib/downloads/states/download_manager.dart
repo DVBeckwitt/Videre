@@ -3610,7 +3610,7 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
           // Once it begins, finish the same record under the deletion lock.
           if (cancelToken?.isCancelled == true) return false;
           if (video.exportedMusic case final copy? when !copy.complete) {
-            await storage.deleteDocument(copy.uri);
+            await storage.deleteDocument(copy.uri, pendingOnly: true);
           }
           if (removeEdit) {
             await storage.deleteDocument(pendingEdit.uri);
@@ -3791,7 +3791,10 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
     } on PlatformException {
       // A temporary read failure cannot authorize deleting a visible export.
       if (cancelToken?.cancelError case final error?) throw error;
-      if (!await storage.exportExists(copy.uri, copy.folder)) return false;
+      if (!await storage.exportExists(copy.uri, copy.folder,
+          provisional: true)) {
+        return false;
+      }
       rethrow;
     }
   }
@@ -3850,10 +3853,23 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
         uri == previous?.uri;
     final sameDestination =
         previous?.folder == folder && previous?.format == format;
-    if (!edited && sameDestination && previous!.complete) {
-      // Only confirmed absence warrants another copy. A temporary provider
-      // failure leaves the original record intact so a later retry can find it.
-      if (await storage.exportExists(previous.uri, folder)) return current();
+    // Android may have published the row just before the final receipt was
+    // saved. A SAF document's existence alone cannot prove the write finished.
+    if (!edited &&
+        sameDestination &&
+        (previous!.complete || folder == await storage.sharedMusicFolder())) {
+      final published = await storage.exportExists(previous.uri, folder,
+          provisional: !previous.complete);
+      if (!current()) return false;
+      if (published) {
+        if (!previous.complete) {
+          await library.saveDownloadExport(saved.videoId,
+              ExportedMusicCopy(folder, previous.uri, format, complete: true),
+              expectedSource: saved);
+          setVideos();
+        }
+        return true;
+      }
     }
     final outputSong = saved.copyWith(musicFormat: format);
     final staging = await saved.stagingPath;
@@ -3988,7 +4004,7 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
         await storage.deleteDocument(pendingEdit.uri);
         if (!current()) return false;
       } else if (previous != null && !previous.complete && !sameTarget) {
-        await storage.deleteDocument(previous.uri);
+        await storage.deleteDocument(previous.uri, pendingOnly: true);
         if (!current()) return false;
       }
       final name = signature == null
@@ -4009,6 +4025,7 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
       }
       var hasReceipt = false;
       var complete = false;
+      var invalidEdit = false;
       try {
         if (!current()) return false;
         await library.saveDownloadExport(
@@ -4018,12 +4035,13 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
             expectedSource: edited ? saved : null);
         hasReceipt = true;
         if (!current()) return false;
-        await storage.writeDocument(input, uri, token);
+        await storage.writeDocument(input, uri, token, pendingOnly: true);
         if (!current()) return false;
         if (editedOutput != null) {
           final published =
               await storage.inspectDocument(uri, folder, cancelToken: token);
           if (published != editedOutput) {
+            invalidEdit = true;
             throw const FormatException('The published edit did not verify');
           }
           if (!current()) return false;
@@ -4044,7 +4062,7 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
         // a missing document, which a later retry handles without overwriting.
         if (!complete && (edited || !hasReceipt)) {
           try {
-            await storage.deleteDocument(uri);
+            await storage.deleteDocument(uri, pendingOnly: !invalidEdit);
           } catch (error, trace) {
             log.warning(
                 'Could not remove an incomplete Music export', error, trace);

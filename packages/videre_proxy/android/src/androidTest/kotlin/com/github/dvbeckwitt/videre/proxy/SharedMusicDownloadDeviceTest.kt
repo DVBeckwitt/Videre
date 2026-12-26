@@ -6,6 +6,7 @@ import android.os.Build
 import android.provider.MediaStore
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import java.io.IOException
 import java.util.UUID
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -36,7 +37,18 @@ class SharedMusicDownloadDeviceTest {
         var removed = false
         var failure: Throwable? = null
         try {
+            val abandoned = checkNotNull(resolver.insert(Uri.parse(SharedMusicDownload.COLLECTION), ContentValues(values).apply {
+                put(MediaStore.MediaColumns.DISPLAY_NAME, "videre-test-${UUID.randomUUID()}.m4a")
+            }))
+            try {
+                SharedMusicDownload.deleteAtDestination(context, abandoned, pendingOnly = true)
+                assertNull(SharedMusicDownload.pending(context, abandoned))
+            } finally {
+                SharedMusicDownload.deleteAtDestination(context, abandoned, pendingOnly = true)
+            }
             checkNotNull(resolver.openOutputStream(uri)).close()
+            assertThrows(IOException::class.java) { SharedMusicDownload.exportExists(context, uri) }
+            assertFalse(SharedMusicDownload.exportExists(context, uri, provisional = true))
             assertEquals(0L, SharedMusicDownload.documentSize(context, uri))
             checkNotNull(resolver.openOutputStream(uri)).use { it.write(bytes) }
             assertEquals(bytes.size.toLong(), SharedMusicDownload.documentSize(context, uri))
@@ -47,6 +59,9 @@ class SharedMusicDownloadDeviceTest {
             values.put(MediaStore.MediaColumns.IS_PENDING, 0)
             assertEquals(1, resolver.update(uri, values, null, null))
             assertTrue(SharedMusicDownload.exportExists(context, uri))
+            assertTrue(SharedMusicDownload.exportExists(context, uri, provisional = true))
+            SharedMusicDownload.deleteAtDestination(context, uri, pendingOnly = true)
+            assertArrayEquals(bytes, checkNotNull(resolver.openInputStream(uri)).use { it.readBytes() })
             assertEquals(bytes.size.toLong(), SharedMusicDownload.documentSize(context, uri))
             val identity = DownloadDocumentIntegrity.probe(
                 context, uri.toString(), SharedMusicDownload.COLLECTION, "default", "fixture")

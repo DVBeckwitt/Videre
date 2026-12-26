@@ -62,9 +62,9 @@ object SharedMusicDownload {
         Row.PUBLISHED -> false
     }
 
-    fun exportExists(context: Context, uri: Uri): Boolean = when (row(context, uri)) {
+    fun exportExists(context: Context, uri: Uri, provisional: Boolean = false): Boolean = when (row(context, uri)) {
         Row.MISSING, Row.MOVED -> false
-        Row.PENDING -> throw IOException()
+        Row.PENDING -> if (provisional) false else throw IOException()
         Row.PUBLISHED -> true
     }
 
@@ -91,18 +91,17 @@ object SharedMusicDownload {
     }
 
     /** Moving a song releases it from Downloads. Keep the location check atomic with deletion. */
-    fun deleteAtDestination(context: Context, uri: Uri) {
-        when (row(context, uri)) {
-            Row.MISSING, Row.MOVED -> return
-            else -> {
-                val selection = "${MediaStore.MediaColumns.OWNER_PACKAGE_NAME} = ? AND ${MediaStore.MediaColumns.RELATIVE_PATH} = ?"
-                if (context.contentResolver.delete(uri, selection, arrayOf(context.packageName, DIRECTORY)) == 1) return
-            }
+    fun deleteAtDestination(context: Context, uri: Uri, pendingOnly: Boolean = false) {
+        fun removable() = when (row(context, uri)) {
+            Row.MISSING, Row.MOVED -> false
+            Row.PENDING -> true
+            Row.PUBLISHED -> !pendingOnly
         }
-        // A file manager can move or delete the row between the metadata query and the delete.
-        when (row(context, uri)) {
-            Row.MISSING, Row.MOVED -> return
-            else -> throw IOException()
-        }
+        if (!removable()) return
+        // Publication may have finished just before the app lost its receipt.
+        val selection = "${MediaStore.MediaColumns.OWNER_PACKAGE_NAME} = ? AND ${MediaStore.MediaColumns.RELATIVE_PATH} = ?" +
+            if (pendingOnly) " AND ${MediaStore.MediaColumns.IS_PENDING} = 1" else ""
+        if (context.contentResolver.delete(uri, selection, arrayOf(context.packageName, DIRECTORY)) != 1 &&
+            removable()) throw IOException()
     }
 }

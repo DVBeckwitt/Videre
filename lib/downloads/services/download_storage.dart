@@ -448,8 +448,16 @@ class DownloadStorage {
     return uri;
   }
 
-  Future<void> writeDocument(String source, String uri, CancelToken token) =>
-      _transfer<void>('writeDocument', {'source': source, 'uri': uri}, token);
+  Future<void> writeDocument(String source, String uri, CancelToken token,
+          {bool pendingOnly = false}) =>
+      _transfer<void>(
+          'writeDocument',
+          {
+            'source': source,
+            'uri': uri,
+            if (pendingOnly) 'pendingOnly': true,
+          },
+          token);
 
   Future<void> readDocument(
           String uri, String folder, String destination, CancelToken token) =>
@@ -457,7 +465,7 @@ class DownloadStorage {
           {'uri': uri, 'folderUri': folder, 'destination': destination}, token);
 
   Future<T?> _transfer<T>(
-      String method, Map<String, String> arguments, CancelToken token) async {
+      String method, Map<String, Object> arguments, CancelToken token) async {
     final id = '${++_nextWrite}';
     if (token.isCancelled) throw token.cancelError!;
     var finished = false;
@@ -487,8 +495,9 @@ class DownloadStorage {
     }
   }
 
-  Future<void> deleteDocument(String uri) =>
-      _channel.invokeMethod<void>('deleteDocument', {'uri': uri});
+  Future<void> deleteDocument(String uri, {bool pendingOnly = false}) =>
+      _channel.invokeMethod<void>(
+          'deleteDocument', {'uri': uri, if (pendingOnly) 'pendingOnly': true});
 
   /// Metadata only. Zero includes confirmed absence. An inaccessible document
   /// or a provider without a size is unknown.
@@ -498,10 +507,14 @@ class DownloadStorage {
     return size is int && size >= 0 ? size : null;
   }
 
-  /// False only when the exported file is confirmed absent from this destination.
-  Future<bool> exportExists(String uri, String folderUri) async {
-    final exists = await _channel.invokeMethod<bool>(
-        'exportExists', {'uri': uri, 'folderUri': folderUri});
+  /// A provisional MediaStore receipt also returns false for an owned pending row.
+  Future<bool> exportExists(String uri, String folderUri,
+      {bool provisional = false}) async {
+    final exists = await _channel.invokeMethod<bool>('exportExists', {
+      'uri': uri,
+      'folderUri': folderUri,
+      if (provisional) 'provisional': true,
+    });
     if (exists == null) throw PlatformException(code: 'DOWNLOAD_STORAGE');
     return exists;
   }
