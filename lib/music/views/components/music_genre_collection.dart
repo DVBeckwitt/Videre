@@ -7,6 +7,7 @@ import '../../../app/states/app.dart';
 import '../../../l10n/generated/app_localizations.dart';
 import '../../../network/http_request_cancellation.dart';
 import '../../../player/models/music_startup_priority.dart';
+import '../../../recommendations/recommendation_service.dart';
 import '../../../settings/models/errors/invidious_service_error.dart';
 import '../../models/music_track.dart';
 import '../../services/music_catalog_service.dart';
@@ -51,6 +52,12 @@ class MusicGenreCollection extends StatefulWidget {
   /// pass the current Music connection's opening check before it counts.
   final ({String id, Future<void> Function() invalidate})? chart;
   final List<MusicTrack> Function(Iterable<MusicTrack>) visiblePlaylistTracks;
+
+  static List<MusicTrack> visibleSongs(
+      RecommendationService recommendations, Iterable<MusicTrack> songs) {
+    final rows = songs.toList(growable: false);
+    return recommendations.eligibleMusic(rows, limit: rows.length);
+  }
 
   @override
   State<MusicGenreCollection> createState() => _MusicGenreCollectionState();

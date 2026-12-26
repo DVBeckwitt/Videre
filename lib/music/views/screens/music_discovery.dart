@@ -711,7 +711,7 @@ class _DiscoverySession {
     final access = chartId == null ? null : cache?.chartAccess(chartId);
     final revision = access?.value;
     List<MusicTrack> visible(Iterable<MusicTrack> songs) =>
-        genreRecommendations.eligibleMusic(
+        MusicGenreCollection.visibleSongs(genreRecommendations,
             songs.where((track) => !_genreVisibility.isSnoozed(track.videoId)));
     Navigator.of(context).push<void>(MaterialPageRoute(
         builder: (_) => MusicGenreCollection(
@@ -3264,13 +3264,6 @@ class _FreshSelectionState extends State<_FreshSelection>
       session.eligible &&
       session.matches(_DiscoverySession(context.read<AppCubit>().state));
 
-  // A longer partial list can still be missing ranks. Keep a complete
-  // snapshot visible until the new chart is confirmed.
-  bool _canShowPartialChart(List<MusicTrack> tracks) =>
-      tracks.isNotEmpty &&
-      (_chartTracks.isEmpty ||
-          _partialChartTracks && tracks.length >= _chartTracks.length);
-
   void _chooseChartTracks(List<MusicTrack> tracks, {bool partial = false}) {
     final unique = <String, MusicTrack>{};
     for (final track in tracks) {
@@ -3608,6 +3601,21 @@ class _FreshSelectionState extends State<_FreshSelection>
     final accessRevision = access?.value;
     bool current() =>
         generation == _chartGeneration && _wantsChart && _current(session);
+    var published = false;
+    var finished = false;
+    void publishPartial(List<MusicTrack> tracks) {
+      if (finished || !current()) return;
+      // Keep a complete preview. Once this read supplies the preview, later
+      // pages can also revoke ranks, including the last remaining song.
+      if (!_partialChartTracks && _chartTracks.isNotEmpty) return;
+      if (!published &&
+          (tracks.isEmpty || tracks.length < _chartTracks.length)) {
+        return;
+      }
+      published = true;
+      setState(() => _chooseChartTracks(tracks, partial: true));
+    }
+
     setState(() => _chartFailure = null);
     if (refresh) {
       if (_storeLoading) _genreRevision++;
@@ -3646,13 +3654,10 @@ class _FreshSelectionState extends State<_FreshSelection>
         _classifyChart();
         return;
       }
-      final tracks = await Future.sync(() => musicCatalogService
-              .getChartSongs(chart.playlistId, isCurrent: current,
-                  onPartialResults: (ready) {
-            if (current() && _canShowPartialChart(ready)) {
-              setState(() => _chooseChartTracks(ready, partial: true));
-            }
-          }));
+      final tracks = await Future.sync(() => musicCatalogService.getChartSongs(
+          chart.playlistId,
+          isCurrent: current,
+          onPartialResults: publishPartial));
       if (!current()) return;
       _chooseChartTracks(tracks);
       // Keep a successful empty result until the next explicit Charts visit.
@@ -3673,9 +3678,7 @@ class _FreshSelectionState extends State<_FreshSelection>
               access?.value == accessRevision && _sameScope(session));
     } catch (error) {
       if (!current()) return;
-      if (error is MusicChartIncomplete && _canShowPartialChart(error.tracks)) {
-        _chooseChartTracks(error.tracks, partial: true);
-      }
+      if (error is MusicChartIncomplete) publishPartial(error.tracks);
       _chartFailure = error;
       if (error is InvidiousServiceError && musicDiscoveryMustStop(error)) {
         final delay = error.localRetryAfterFor(session.musicServer?.url);
@@ -3687,6 +3690,7 @@ class _FreshSelectionState extends State<_FreshSelection>
         }
       }
     } finally {
+      finished = true;
       if (mounted && generation == _chartGeneration) {
         final settled = current();
         setState(() {
@@ -4325,6 +4329,8 @@ class _FreshSelectionState extends State<_FreshSelection>
                 );
                 Future<void> open() async {
                   if (!current() ||
+                      !_chartTracks
+                          .any((row) => row.videoId == track.videoId) ||
                       session.playability.isCollectionUpload(track.toVideo()) ||
                       recommendations.eligibleMusic([track]).isEmpty) {
                     return;

@@ -1552,6 +1552,68 @@ void main() {
         expect(requests, hasLength(3));
       });
 
+      test('$entry checks split tracklist evidence across overlapping ranks',
+          () async {
+        const list = 'Tracklist:\n0:00 Paper Lantern\n0:45 Glass River';
+        const movements = 'Tracklist:\n0:00 I. Allegro\n0:45 II. Adagio';
+        Map<String, Object?> unmeasured(int rank, String description,
+                {int? id, int? seconds}) =>
+            {
+              ...rankedSong(rank, id: _discoveryId(id ?? rank)),
+              'lengthSeconds': seconds,
+              'description': description,
+            };
+
+        respond = (request) async {
+          final rows = switch (requestedPage(request)) {
+            '1' => [
+                unmeasured(0, list),
+                rankedSong(1),
+                unmeasured(2, movements),
+                unmeasured(3, ''),
+                unmeasured(4, list, id: 3, seconds: 0),
+              ],
+            '2' => [
+                rankedSong(0),
+                unmeasured(5, list, id: 1),
+                rankedSong(2),
+                rankedSong(3),
+                rankedSong(6),
+              ],
+            _ => throw StateError('Unexpected extra chart request.'),
+          };
+          return _json(chart(rows, count: 7), request);
+        };
+        final tracks = await load();
+        expect(tracks.map((song) => song.playlistIndex), [2, 6]);
+        expect(tracks.first.durationSeconds, 212);
+        expect(requests, hasLength(2));
+      });
+
+      test('$entry checks missing evidence against the final ranked duration',
+          () async {
+        Map<String, Object?> copy(int rank, int id, int seconds) => {
+              ...rankedSong(rank, id: _discoveryId(id)),
+              'lengthSeconds': seconds,
+              if (seconds == 0)
+                'description':
+                    'Tracklist:\n0:00 Paper Lantern\n0:45 Glass River',
+            };
+        respond = (request) async {
+          final rows = switch (requestedPage(request)) {
+            '1' => [copy(2, 0, 0), copy(3, 1, 0)],
+            '2' => [copy(4, 0, 30), copy(5, 1, 123)],
+            '3' => [copy(0, 0, 123), copy(1, 1, 30)],
+            _ => throw StateError('Unexpected extra chart request.'),
+          };
+          return _json(chart(rows, count: 6), request);
+        };
+        final tracks = await load();
+        expect(tracks.map((song) => song.playlistIndex), [1]);
+        expect(tracks.single.durationSeconds, 30);
+        expect(requests, hasLength(3));
+      });
+
       test('$entry restores a missing duration from an overlapping page only',
           () async {
         respond = (request) async {
@@ -1618,6 +1680,97 @@ void main() {
           expect(cache.readChart(chartId), isNull);
         }
         expect(requests, hasLength(1));
+      });
+    }
+
+    for (final removeBoth in [false, true]) {
+      test('repeated chart evidence revises the preview (empty=$removeBoth)',
+          () async {
+        respond = (request) async {
+          final repeated = requestedPage(request) == '2';
+          return _json(
+              chart([
+                for (final rank in [0, 1])
+                  {
+                    ...rankedSong(rank),
+                    if (repeated && (rank == 0 || removeBoth)) ...{
+                      'lengthSeconds': 0,
+                      'description':
+                          'Tracklist:\n0:00 Paper Lantern\n0:45 Glass River',
+                    },
+                  }
+              ], count: 3),
+              request);
+        };
+        final previews = <List<MusicTrack>>[];
+        final remaining = [if (!removeBoth) 1];
+        await expectLater(
+            catalog.getChartSongs(chartId, onPartialResults: previews.add),
+            throwsA(isA<MusicChartIncomplete>().having(
+                (error) => error.tracks.map((song) => song.playlistIndex),
+                'remaining ranks',
+                remaining)));
+        expect(previews.map((rows) => rows.map((song) => song.playlistIndex)), [
+          [0, 1],
+          remaining
+        ]);
+        expect(requests, hasLength(2));
+      });
+    }
+
+    test('a repeated chart page cannot add rows or promote a repaired rank',
+        () async {
+      respond = (request) async {
+        final first = requestedPage(request) == '1';
+        return _json(
+            chart([
+              {...rankedSong(0), if (first) 'lengthSeconds': null},
+              {...rankedSong(1), if (first) 'liveNow': true},
+              rankedSong(2),
+            ], count: 4),
+            request);
+      };
+      final previews = <List<MusicTrack>>[];
+      await expectLater(
+          catalog.getChartSongs(chartId, onPartialResults: previews.add),
+          throwsA(isA<MusicChartIncomplete>().having(
+              (error) => error.tracks.single.playlistIndex, 'rank', 2)));
+      expect(previews.single.single.playlistIndex, 2);
+      expect(requests, hasLength(2));
+    });
+
+    for (final shorterFirst in [false, true]) {
+      test(
+          'best chart duration donor is independent of arrival order '
+          '(shorter first=$shorterFirst)', () async {
+        respond = (request) async {
+          final shorter = {
+            ...rankedSong(3, id: _discoveryId(0)),
+            'lengthSeconds': 30
+          };
+          final longer = {
+            ...rankedSong(1, id: _discoveryId(0)),
+            'lengthSeconds': 123
+          };
+          final rows = switch (requestedPage(request)) {
+            '1' => [
+                {
+                  ...rankedSong(0),
+                  'lengthSeconds': null,
+                  'description':
+                      'Tracklist:\n0:00 Paper Lantern\n0:45 Glass River',
+                },
+                rankedSong(2),
+              ],
+            '2' => [shorterFirst ? shorter : longer],
+            '3' => [shorterFirst ? longer : shorter],
+            _ => throw StateError('Unexpected extra chart request.'),
+          };
+          return _json(chart(rows, count: 4), request);
+        };
+        final tracks = await catalog.getChartSongs(chartId);
+        expect(tracks.map((track) => track.playlistIndex), [2]);
+        expect(requests, hasLength(3));
       });
     }
 

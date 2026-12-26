@@ -19,6 +19,7 @@ import 'package:clipious/network/nerdvpn_access.dart';
 import 'package:clipious/network/network_proxy.dart';
 import 'package:clipious/player/models/backend_playback.dart';
 import 'package:clipious/player/models/music_startup_priority.dart';
+import 'package:clipious/recommendations/recommendation_service.dart';
 import 'package:clipious/service.dart';
 import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/settings/models/errors/invidious_service_error.dart';
@@ -152,6 +153,7 @@ void main() {
   Future<void> show(WidgetTester tester,
       {bool visible = true,
       bool requirePlayable = false,
+      List<MusicTrack> Function(Iterable<MusicTrack>)? visibleTracks,
       List<MusicTrack> previews = const [],
       Server server = _server}) async {
     final policy = catalog.probe
@@ -184,17 +186,20 @@ void main() {
                         catalog.invalidations++;
                       },
                     ),
-              visiblePlaylistTracks: (songs) {
-                final rows = catalog.filterRows(songs);
-                catalog.visibleRows += rows.length;
-                return rows;
-              },
+              visiblePlaylistTracks: visibleTracks ??
+                  (songs) {
+                    final rows = catalog.filterRows(songs);
+                    catalog.visibleRows += rows.length;
+                    return rows;
+                  },
               tracks: previews,
               playability: policy,
               isCurrent: () => true,
               eligible: requirePlayable
-                  ? (songs) => policy.knownPlayable(catalog.filterRows(songs),
-                      toVideo: (song) => song.toVideo())
+                  ? (songs) => policy.knownPlayable(
+                      visibleTracks?.call(songs) ?? catalog.filterRows(songs),
+                      toVideo: (song) => song.toVideo(),
+                      preferEquivalentVersions: visibleTracks != null)
                   : catalog.filterRows,
               changes: policy.changes,
               serverUrl: server.url,
@@ -1386,6 +1391,91 @@ void main() {
     await tester.pump(const Duration(minutes: 1));
     await tester.pumpAndSettle();
     expect(calls.where((key) => key == rows.first.videoId), hasLength(1));
+  });
+
+  testWidgets('search counts recordings beyond the first 100 uploads',
+      (tester) async {
+    final rows = [
+      for (var i = 0; i < 102; i++)
+        MusicTrack(
+            videoId: 'searchid${i.toString().padLeft(3, '0')}',
+            title: 'Single ${i < 100 ? i % 49 : i}',
+            artists: const ['Test artist'],
+            isListed: true,
+            durationSeconds: 191),
+    ];
+    final calls = serveSearchPage(rows);
+    final recommendations = RecommendationService.forProfile(db, db.profileId);
+    addTearDown(recommendations.dispose);
+    expect(recommendations.eligibleMusic(rows), hasLength(100));
+    await show(tester,
+        requirePlayable: true,
+        visibleTracks: (songs) =>
+            MusicGenreCollection.visibleSongs(recommendations, songs));
+    expect(displayedIds(tester), [
+      ...rows.take(49).map((song) => song.videoId),
+      rows[100].videoId,
+    ]);
+    await tester.pump(const Duration(minutes: 1));
+    expect(calls.where((key) => key == 'video'), hasLength(1));
+    expect(catalog.inspected, rows.take(101).map((song) => song.videoId));
+  });
+
+  testWidgets('editorial admissions reach past the recommendation window',
+      (tester) async {
+    await NetworkProxy.instance
+        .initialize(saved: '{"enabled":true}', configureNative: false);
+    final rows = [
+      ...singles(100),
+      const MusicTrack(
+          videoId: 'lasttrack01',
+          title: 'Last track',
+          artists: ['Last artist'],
+          durationSeconds: 194),
+      const MusicTrack(
+          videoId: 'hiddensong1',
+          title: 'Hidden',
+          artists: ['Hidden artist'],
+          durationSeconds: 208),
+      const MusicTrack(
+          videoId: 'lastspare01',
+          title: 'Spare',
+          artists: ['Another artist'],
+          durationSeconds: 205),
+    ];
+    final calls = serveEditorialPage(rows);
+    final recommendations = RecommendationService.forProfile(db, db.profileId);
+    addTearDown(recommendations.dispose);
+    catalog.probe = true;
+    final policy = MusicRecommendationPlayability.installForTesting(db,
+        primary: _server, preflight: null, clock: tester.binding.clock.now);
+    final playable = [for (var i = 2; i <= 100; i += 2) rows[i]];
+    for (final song in playable) {
+      policy.recordPlayback(song.toVideo(), BackendPlayback(_server),
+          MusicPlayabilityOutcome.played);
+    }
+    api.onProbe = (_) async => throw TimeoutException('Metadata timed out');
+    await show(tester,
+        requirePlayable: true,
+        visibleTracks: (songs) => MusicGenreCollection.visibleSongs(
+            recommendations,
+            policy
+                .discoveryCandidates(songs,
+                    previewOn: _server, toVideo: (song) => song.toVideo())
+                .where((song) => song.videoId != 'hiddensong1')));
+    expect(displayedIds(tester), playable.map((song) => song.videoId));
+    expect(api.probes, 51);
+    policy.recordPlayback(rows.last.toVideo(), BackendPlayback(_server),
+        MusicPlayabilityOutcome.played);
+    policy.recordPlayback(playable.first.toVideo(), BackendPlayback(_server),
+        MusicPlayabilityOutcome.decoderFailure);
+    await tester.pumpAndSettle();
+    expect(displayedIds(tester), [
+      ...playable.skip(1).map((song) => song.videoId),
+      rows.last.videoId,
+    ]);
+    expect(api.probes, 51);
+    expect(calls, ['playlist', '/api/v1/playlists/$editorialId']);
   });
 
   testWidgets('editorial replay retries both openings interrupted by startup',

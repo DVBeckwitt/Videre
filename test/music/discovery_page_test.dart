@@ -3950,6 +3950,59 @@ void main() {
     expect(find.text(second.title), findsOneWidget);
   });
 
+  testWidgets('Charts withdraws stale rows as the current partial shrinks',
+      (tester) async {
+    const first = MusicTrack(
+        videoId: 'rankedpage1',
+        title: 'First ranked song',
+        playlistIndex: 0,
+        isListed: true);
+    const second = MusicTrack(
+        videoId: 'rankedpage2',
+        title: 'Second ranked song',
+        playlistIndex: 4,
+        isListed: true);
+    final complete = catalog.chartResponse = Completer<List<MusicTrack>>();
+    await show(tester);
+    await selectFilter(tester, 'charts');
+    final publish = catalog.chartPartial!;
+    publish([first, second]);
+    await tester.pump();
+    final rows = find.byType(MusicTopChartTrack);
+    final stale = tester.widgetList<MusicTopChartTrack>(rows).first;
+    publish([second]);
+    await tester.pump();
+    expect(find.text(first.title), findsNothing);
+    expect(tester.widget<MusicTopChartTrack>(rows).rank, 5);
+    stale.onOpen();
+    await tester.pump();
+    expect(router.pushed, isNull);
+    complete.completeError(const MusicChartIncomplete([]));
+    await tester.pumpAndSettle();
+    expect(rows, findsNothing);
+    publish([first, second]);
+    await tester.pump();
+    expect(rows, findsNothing);
+  });
+
+  testWidgets('Charts clears an empty replacement before the next page fails',
+      (tester) async {
+    final complete = catalog.chartResponse = Completer<List<MusicTrack>>();
+    await show(tester);
+    await selectFilter(tester, 'charts');
+    catalog.chartPartial!([_discovered]);
+    await tester.pump();
+    expect(find.text(_discovered.title), findsOneWidget);
+    catalog.chartPartial!(const []);
+    await tester.pump();
+    expect(find.text(_discovered.title), findsNothing);
+    complete.completeError(TimeoutException('Next page unavailable'));
+    await tester.pumpAndSettle();
+    expect(find.text(_discovered.title), findsNothing);
+    expect(
+        find.byKey(const ValueKey('music-home-fresh-retry')), findsOneWidget);
+  });
+
   testWidgets(
       'Saved YouTube genre matches each partial page even on incomplete charts',
       (tester) async {

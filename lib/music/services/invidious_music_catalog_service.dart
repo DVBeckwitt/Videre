@@ -3643,8 +3643,32 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
 
     Playlist? first;
     final positions = _PlaylistSourcePositions.chart();
-    final recordings = <String, Video>{};
+    final recordings = <String, ({Video ranked, Video? timed})>{};
+    final awaitingDuration = <String, List<Video>>{};
     final collections = <String>{};
+    Video higherRanked(Video video, Video? previous) {
+      if (previous == null) return video;
+      final rank = video.index;
+      final previousRank = previous.index;
+      final better = rank != null &&
+          rank >= 0 &&
+          (previousRank == null || previousRank < 0 || rank < previousRank);
+      return better ? video : previous;
+    }
+
+    final candidates = recordings.values.map((entry) {
+      final (:ranked, :timed) = entry;
+      return timed == null || identical(timed, ranked)
+          ? ranked
+          : ranked.copyWith(lengthSeconds: timed.lengthSeconds);
+    }).where((video) {
+      final seconds = video.lengthSeconds;
+      if (seconds == null || seconds <= 0) return true;
+      final fragments = awaitingDuration[video.videoId];
+      return fragments == null ||
+          !fragments.any((row) =>
+              isGenreRecordingCollection(row.copyWith(lengthSeconds: seconds)));
+    });
     final covers = _savedCovers(server);
     final account = WatchVideoAccount.fromServer(server);
 
@@ -3652,10 +3676,10 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
       final conflicts = positions.conflicts;
       // Some instances stamp every row with zero. Keep those songs as an
       // unranked partial list. Otherwise omit only the disputed positions.
+      final ranked = candidates.indexed.toList();
       final unranked = conflicts.contains(0) &&
-          recordings.length > 1 &&
-          recordings.values.every((video) => video.index == 0);
-      final ranked = recordings.values.indexed.toList();
+          ranked.length > 1 &&
+          ranked.every((row) => row.$2.index == 0);
       if (conflicts.isNotEmpty && !unranked) {
         ranked.removeWhere((row) => conflicts.contains(row.$2.index));
       }
@@ -3701,6 +3725,7 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
       );
     }
 
+    var published = const <MusicTrack>[];
     for (var pageNumber = 1; pageNumber <= _maximumChartPages; pageNumber++) {
       await check();
       List<Video> source = const [];
@@ -3720,9 +3745,7 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
       }
       final sourceCount = page.videos.length + page.removedByFilter;
       first ??= page;
-      if (!positions.add(source, sourceCount)) {
-        throw MusicChartIncomplete(collection(first, complete: false).tracks);
-      }
+      final repeated = !positions.add(source, sourceCount);
       for (final video in page.videos) {
         if (!_videoId.hasMatch(video.videoId) ||
             video.title?.trim().isNotEmpty != true ||
@@ -3732,37 +3755,32 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
         }
         // Playlist projection drops chapters and descriptions. Inspect them
         // before taking the first 50 songs, even on an overlapping page.
-        if (collections.contains(video.videoId)) continue;
+        final previous = recordings[video.videoId];
+        if (collections.contains(video.videoId) ||
+            repeated && previous == null) {
+          continue;
+        }
         if (isGenreRecordingCollection(video)) {
           collections.add(video.videoId);
           recordings.remove(video.videoId);
+          awaitingDuration.remove(video.videoId);
           continue;
         }
-        if ((video.lengthSeconds ?? 0) <= 0 && !musicVideoAllowed(video)) {
-          continue;
+        final measured = (video.lengthSeconds ?? 0) > 0;
+        if (!measured) {
+          if (!musicVideoAllowed(video)) continue;
+          (awaitingDuration[video.videoId] ??= []).add(video);
         }
-        final previous = recordings[video.videoId];
-        if (previous == null) {
-          recordings[video.videoId] = video;
-          continue;
-        }
-        // An overlapping page may fill a duration. Keep the highest-ranked
-        // occurrence's metadata and only reuse a duration for this exact ID.
-        final rank = video.index;
-        final previousRank = previous.index;
-        final betterRank = rank != null &&
-            rank >= 0 &&
-            (previousRank == null || previousRank < 0 || rank < previousRank);
-        final (best, other) =
-            betterRank ? (video, previous) : (previous, video);
-        recordings[video.videoId] =
-            (best.lengthSeconds ?? 0) <= 0 && (other.lengthSeconds ?? 0) > 0
-                ? best.copyWith(lengthSeconds: other.lengthSeconds)
-                : best;
+        if (repeated) continue;
+        recordings[video.videoId] = (
+          ranked: higherRanked(video, previous?.ranked),
+          timed:
+              measured ? higherRanked(video, previous?.timed) : previous?.timed,
+        );
       }
       final expected = first.videoCount.clamp(0, _maximumChartTracks);
       final lastPage = positions.received >= expected;
-      final snapshot = collection(first, complete: lastPage);
+      final snapshot = collection(first, complete: !repeated && lastPage);
       if (snapshot.loadingComplete) return snapshot;
       // For You only needs songs. A complete single page with a placeholder
       // index can supply them without ever confirming a ranked chart.
@@ -3772,12 +3790,19 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
           source.length == sourceCount &&
           source.every((video) => video.index == 0) &&
           positions.conflicts.contains(0) &&
-          snapshot.tracks.length == recordings.length) {
+          snapshot.tracks.length == candidates.length) {
         return snapshot;
       }
       if (sourceCount == 0) throw MusicChartIncomplete(snapshot.tracks);
-      if (snapshot.tracks.isNotEmpty) onProgress?.call(snapshot);
-      if (lastPage || pageNumber == _maximumChartPages) {
+      final tracks = snapshot.tracks;
+      if (tracks.length != published.length ||
+          !repeated && tracks.isNotEmpty ||
+          published.indexed
+              .any((row) => row.$2.videoId != tracks[row.$1].videoId)) {
+        onProgress?.call(snapshot);
+        published = tracks;
+      }
+      if (repeated || lastPage || pageNumber == _maximumChartPages) {
         throw MusicChartIncomplete(snapshot.tracks);
       }
     }

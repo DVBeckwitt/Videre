@@ -514,9 +514,11 @@ class RecommendationService extends ChangeNotifier {
 
   List<MusicTrack> eligibleMusic(Iterable<MusicTrack> tracks,
           {bool includeCommunityHidden = false,
+          int limit = recommendationMaximumCandidates,
           Iterable<String> hiddenArtists = const []}) =>
       _eligible(RecommendationDomain.music, tracks,
           RecommendationCandidate.music, (track) => track.toVideo(),
+          limit: limit,
           hiddenArtists: hiddenArtists,
           includeCommunityHidden: includeCommunityHidden);
 
