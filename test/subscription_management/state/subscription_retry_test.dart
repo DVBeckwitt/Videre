@@ -1,9 +1,11 @@
 import 'dart:async';
 
+import 'package:auto_route/auto_route.dart';
 import 'package:clipious/channels/models/channel.dart';
 import 'package:clipious/globals.dart';
 import 'package:clipious/l10n/generated/app_localizations.dart';
 import 'package:clipious/offline_subscriptions/models/offline_subscription.dart';
+import 'package:clipious/router.dart';
 import 'package:clipious/service.dart';
 import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/settings/models/db/settings.dart';
@@ -270,6 +272,56 @@ void main() {
     expect(find.text('Local channel'), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
   });
+
+  for (final onDevice in [false, true]) {
+    final tab = onDevice ? 'On device' : 'Invidious account';
+    testWidgets('$tab opens its channel and refreshes on return',
+        (tester) async {
+      fakeService.loggedIn = true;
+      fakeService.accountRows = [Subscription('Account channel', 'remote')];
+      await tester.runAsync(() => db.addOfflineSubscription(
+          const OfflineSubscription(
+              channelId: 'local', channelName: 'Local channel')));
+      final router = RootStackRouter.build(routes: [
+        AutoRoute(page: ManageSubscriptionsRoute.page, path: '/'),
+        AutoRoute(
+          path: '/channel/:channelId',
+          page: PageInfo(ChannelRoute.name, builder: (data) {
+            final id = data.argsAs<ChannelRouteArgs>().channelId;
+            return Scaffold(appBar: AppBar(), body: Text('Opened $id'));
+          }),
+        ),
+      ]);
+      addTearDown(router.dispose);
+      await tester.pumpWidget(MaterialApp.router(
+        routerConfig: router.config(),
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        locale: const Locale('en'),
+      ));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(tab));
+      await tester.pumpAndSettle();
+      final oldName = onDevice ? 'Local channel' : 'Account channel';
+      await tester.tap(find.text(oldName));
+      await tester.pumpAndSettle();
+      expect(find.text(onDevice ? 'Opened local' : 'Opened remote'),
+          findsOneWidget);
+
+      if (onDevice) {
+        await tester.runAsync(() => db.addOfflineSubscription(
+            const OfflineSubscription(
+                channelId: 'local', channelName: 'Renamed')));
+      } else {
+        fakeService.accountRows = [Subscription('Renamed', 'remote')];
+      }
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(find.text('Renamed'), findsOneWidget);
+      expect(find.text(oldName), findsNothing);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
 
   testWidgets('choosing a subscription account keeps the playback selection',
       (tester) async {
