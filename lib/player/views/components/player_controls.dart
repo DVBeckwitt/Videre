@@ -65,6 +65,20 @@ class PlayerControls extends StatefulWidget {
 }
 
 class _PlayerControlsState extends State<PlayerControls> {
+  static const _skipFeedbackGradient = Positioned.fill(
+    child: IgnorePointer(
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          gradient: LinearGradient(
+            begin: Alignment.bottomCenter,
+            end: Alignment.topCenter,
+            colors: [Colors.black, Colors.transparent],
+          ),
+        ),
+      ),
+    ),
+  );
+
   bool _touchLocked = false;
 
   MediaPlayerCubit? get mediaPlayerCubit => widget.mediaPlayerCubit;
@@ -651,6 +665,7 @@ class _PlayerControlsState extends State<PlayerControls> {
                 !playerState.draggingPositionSlider;
             final showLegacyTimeline = !flowWatch &&
                 (playerState.displayControls ||
+                    playerState.draggingPositionSlider ||
                     playerState.justDoubleTappedSkip) &&
                 !(currentlyPlaying?.liveNow ?? false);
             final captionInsets = fullscreenVideo
@@ -1291,23 +1306,11 @@ class _PlayerControlsState extends State<PlayerControls> {
                                             ),
                                           ),
                                         if (showLegacyTimeline)
-                                          Container(
-                                            decoration: playerState
-                                                    .justDoubleTappedSkip
-                                                ? BoxDecoration(
-                                                    gradient: LinearGradient(
-                                                        begin: Alignment
-                                                            .bottomCenter,
-                                                        end:
-                                                            Alignment.topCenter,
-                                                        colors: [
-                                                        Colors.black.withValues(
-                                                            alpha: 1),
-                                                        Colors.black.withValues(
-                                                            alpha: 0)
-                                                      ]))
-                                                : null,
-                                            child: Padding(
+                                          Stack(children: [
+                                            if (playerState
+                                                .justDoubleTappedSkip)
+                                              _skipFeedbackGradient,
+                                            Padding(
                                                 padding: const EdgeInsets.only(
                                                     top: 16.0, right: 8),
                                                 child: Row(
@@ -1339,7 +1342,7 @@ class _PlayerControlsState extends State<PlayerControls> {
                                                     ),
                                                   ],
                                                 )),
-                                          ),
+                                          ]),
                                       ],
                                     ),
                                 ],
@@ -1701,6 +1704,7 @@ class _WatchSeekbar extends StatelessWidget {
   Widget build(BuildContext context) {
     final state = controls.state;
     final duration = max(0, state.duration.inMilliseconds).toDouble();
+    final theme = SliderTheme.of(context);
     final slider = Slider(
       key: const ValueKey('watch-seekbar'),
       value: state.position.inMilliseconds.clamp(0, duration).toDouble(),
@@ -1717,14 +1721,14 @@ class _WatchSeekbar extends StatelessWidget {
     );
     return Listener(
       onPointerCancel: (_) => controls.cancelScrub(),
-      child: chapters.isEmpty
-          ? slider
-          : SliderTheme(
-              data: SliderTheme.of(context).copyWith(
+      child: SliderTheme(
+        data: chapters.isEmpty
+            ? theme
+            : theme.copyWith(
                 trackShape: WatchChapterSliderTrack(chapters, state.duration),
               ),
-              child: slider,
-            ),
+        child: slider,
+      ),
     );
   }
 }

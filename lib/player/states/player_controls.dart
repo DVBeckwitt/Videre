@@ -227,6 +227,8 @@ class PlayerControlsCubit extends Cubit<PlayerControlsState>
   }
 
   void setFullScreenState(FullScreenState fsState) {
+    if (state.fullScreenState == fsState) return;
+    cancelScrub();
     emit(state.copyWith(fullScreenState: fsState));
   }
 

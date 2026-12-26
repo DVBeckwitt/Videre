@@ -2243,6 +2243,123 @@ void main() {
     });
   }
 
+  Future<PlayerControlsCubit> mountSeekbar(WidgetTester tester,
+      {bool fullscreen = true}) async {
+    final video = await createPlayingVideo(tester,
+        source: const Video(videoId: 'description-chapters', lengthSeconds: 60),
+        playing: false);
+    if (fullscreen) player.setFullScreen(FullScreenState.fullScreen);
+    await tester.pumpWidget(hostControls(SizedBox(
+      width: 640,
+      height: 360,
+      child: PlayerControls(mediaPlayerCubit: video),
+    )));
+    await tester.pumpAndSettle();
+    return tester.element(find.byType(Slider)).read<PlayerControlsCubit>();
+  }
+
+  const scrubStep = Offset(40, 0);
+  Future<TestGesture> startScrub(
+      WidgetTester tester, PlayerControlsCubit controls) async {
+    final drag =
+        await tester.startGesture(tester.getCenter(find.byType(Slider)));
+    await drag.moveBy(scrubStep);
+    await tester.pump();
+    expect(controls.state.draggingPositionSlider, isTrue);
+    return drag;
+  }
+
+  Future<void> finishScrub(WidgetTester tester, PlayerControlsCubit controls,
+      TestGesture drag) async {
+    final before = controls.state.position;
+    final playingAt = player.state.position;
+    await drag.moveBy(scrubStep);
+    await tester.pump();
+    final target =
+        tester.widget<SeekPreview>(find.byType(SeekPreview)).position;
+    expect(player.state.position, playingAt);
+    await drag.up();
+    await tester.pumpAndSettle();
+    expect(controls.state.draggingPositionSlider, isFalse);
+    expect(find.byType(SeekPreview), findsNothing);
+    expect(target, greaterThan(before));
+    expect(player.state.position, target);
+    expect(player.state.isPlaying, isFalse);
+  }
+
+  testWidgets('a fullscreen seek survives chapters arriving mid-drag',
+      (tester) async {
+    final controls = await mountSeekbar(tester);
+    final drag = await startScrub(tester, controls);
+    final preview = find.byType(SeekPreview);
+    expect(tester.widget<SeekPreview>(preview).chapterTitle, isNull);
+    expect(player.state.position, Duration.zero);
+    player.replaceWithChapteredVideo();
+    await tester.pumpAndSettle();
+    expect(tester.widget<SeekPreview>(preview).chapterTitle, 'Setup');
+    expect(player.state.position, Duration.zero);
+    await finishScrub(tester, controls, drag);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  for (final entering in [true, false]) {
+    testWidgets(
+        '${entering ? "entering" : "leaving"} fullscreen cancels a seek mid-drag',
+        (tester) async {
+      final controls = await mountSeekbar(tester, fullscreen: !entering);
+      final slider = find.byType(Slider);
+      final drag = await startScrub(tester, controls);
+      expect(find.byType(SeekPreview), findsOneWidget);
+      player.setFullScreen(entering
+          ? FullScreenState.fullScreen
+          : FullScreenState.notFullScreen);
+      await tester.pumpAndSettle();
+      expect(controls.state.draggingPositionSlider, isFalse);
+      await drag.up();
+      await tester.pumpAndSettle();
+      expect(controls.state.draggingPositionSlider, isFalse);
+      expect(find.byType(SeekPreview), findsNothing);
+      expect(player.state.position, Duration.zero);
+      expect(controls.state.position, player.state.position);
+      await tester.tap(slider);
+      await tester.pumpAndSettle();
+      expect(player.state.position, greaterThan(Duration.zero));
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
+  for (final hidden in [true, false]) {
+    testWidgets(
+        'fullscreen double-tap feedback expires mid-drag (controls hidden: $hidden)',
+        (tester) async {
+      final controls = await mountSeekbar(tester);
+      if (hidden) {
+        controls.hideControls();
+        await tester.pumpAndSettle();
+      }
+      final bounds = tester.getRect(find.byType(PlayerControls));
+      final right =
+          bounds.topLeft + Offset(bounds.width * .85, bounds.height * .3);
+      await tester.tapAt(right);
+      await tester.pump(kDoubleTapMinTime);
+      await tester.tapAt(right);
+      await tester.pumpAndSettle();
+      expect(controls.state.justDoubleTappedSkip, isTrue);
+      expect(controls.state.displayControls, !hidden);
+      final skipped = player.state.position;
+      expect(skipped, greaterThan(Duration.zero));
+      final slider = find.byKey(const ValueKey('watch-seekbar'));
+      final drag = await startScrub(tester, controls);
+      await tester.pump(const Duration(seconds: 2));
+      expect(controls.state.justDoubleTappedSkip, isFalse);
+      expect(slider, findsOneWidget);
+      expect(player.state.position, skipped);
+      await finishScrub(tester, controls, drag);
+      expect(slider, hidden ? findsNothing : findsOneWidget);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
   testWidgets('fullscreen chapter controls and gestures seek while paused',
       (tester) async {
     final videoPlayer = await createPlayingVideo(
