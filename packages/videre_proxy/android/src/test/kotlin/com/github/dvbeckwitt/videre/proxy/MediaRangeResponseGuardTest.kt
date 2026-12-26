@@ -162,6 +162,23 @@ class MediaRangeResponseGuardTest {
         }
     }
 
+    @Test fun applicationContainerMimesCannotReplayEarlierBytesAfterASeek() {
+        val request = request.newBuilder().url("https://media.example/videoplayback?clen=12").build()
+        val resumed = listOf("application/mp4", "application/webm").associateWith { mime ->
+            val fixture = Fixture(200 to null, 200 to null).apply {
+                contentType = mime
+                bodyFor = { i -> (if (i == 0) "89ab0123" else "0123456789ab").toResponseBody(mime.toMediaType()) }
+            }
+            fixture.client.newCall(request).execute().use {
+                // Media3 skips the requested offset itself when the server answers HTTP 200.
+                val source = it.body!!.source()
+                source.skip(4)
+                source.readUtf8(4)
+            }
+        }
+        assertEquals(mapOf("application/mp4" to "4567", "application/webm" to "4567"), resumed)
+    }
+
     @Test fun companionRedirectCanDeclareTheWholeLengthOmittedByTheFrontend() {
         for ((source, target) in listOf(
             "/videoplayback" to "/signed-audio?clen=12",

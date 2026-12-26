@@ -6,6 +6,7 @@ import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import java.io.ByteArrayOutputStream
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Response
@@ -39,10 +40,12 @@ class MediaRangePlaybackDeviceTest {
 
     @Test(timeout = 15000)
     fun media3DoesNotReplayEarlierBytesFromAnOpaqueHeaderlessResponse() {
-        for ((frontend, signed) in listOf(
-            "/videoplayback?clen=12" to "/signed-audio?ticket=fixture",
-            "/videoplayback" to "/signed-audio?ticket=fixture&clen=12",
-            "/audio" to "/videoplayback/mime/audio/mp4/clen/12",
+        for ((frontend, signed, mime) in listOf(
+            Triple("/videoplayback?clen=12", "/signed-audio?ticket=fixture", null),
+            Triple("/videoplayback", "/signed-audio?ticket=fixture&clen=12", null),
+            Triple("/audio", "/videoplayback/mime/audio/mp4/clen/12", null),
+            Triple("/videoplayback?clen=12", "/signed-audio", "application/mp4"),
+            Triple("/videoplayback", "/signed-audio?clen=12", "application/webm"),
         )) {
             val ranges = mutableListOf<String?>()
             val retries = mutableListOf<Boolean>()
@@ -54,7 +57,9 @@ class MediaRangePlaybackDeviceTest {
                     retries.add(retry)
                     val target = request.newBuilder().url("https://companion.example$signed").build()
                     Response.Builder().request(target).protocol(Protocol.HTTP_1_1).message("fixture")
-                        .code(200).body((if (retry) "0123456789ab" else "89ab0123").toResponseBody()).build()
+                        .code(200)
+                        .body((if (retry) "0123456789ab" else "89ab0123").toResponseBody(mime?.toMediaType()))
+                        .build()
                 }.build()
             val full = Uri.parse("https://instance.example$frontend")
             assertEquals("4567", read(client, DataSpec.Builder().setUri(full).setPosition(4).setLength(4).build()))

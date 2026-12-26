@@ -255,7 +255,7 @@ internal class MediaRangeResponseGuard(
         // Signed media endpoints may omit Content-Type even when their path is opaque.
         val type = response.body?.contentType() ?: return true
         return type.type == "audio" || type.type == "video" ||
-            (type.type == "application" && type.subtype in setOf("octet-stream", "binary", "x-binary"))
+            (type.type == "application" && type.subtype in applicationMediaTypes)
     }
 
     private data class PlaybackSlice(val bytes: LongRange, val recordingLength: Long?) {
@@ -433,6 +433,7 @@ internal class MediaRangeResponseGuard(
     }
 
     private companion object {
+        val applicationMediaTypes = setOf("mp4", "webm", "octet-stream", "binary", "x-binary")
         private const val MAX_SLICE_LOOKAHEAD = 64L * 1024
         private const val MAX_SLICE_SPOOL = 64L * 1024 * 1024
         private const val MIN_FREE_SCRATCH_BYTES = 64L * 1024 * 1024
