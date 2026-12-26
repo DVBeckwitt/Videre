@@ -78,8 +78,10 @@ class PaginatedListCubit<T> extends Cubit<PaginatedListViewController<T>> {
   }
 
   void getMore() {
+    _loadMoreTimer?.cancel();
     if (isClosed ||
         _loading ||
+        _failedLoad != null ||
         !scrollController.hasClients ||
         (state.paginatedList is SubscriptionVideoList &&
             (state.paginatedList as SubscriptionVideoList).isNamedGroup) ||
@@ -88,7 +90,6 @@ class PaginatedListCubit<T> extends Cubit<PaginatedListViewController<T>> {
     }
     if (scrollController.offset >=
         scrollController.position.maxScrollExtent * 0.9) {
-      _loadMoreTimer?.cancel();
       _loadMoreTimer = Timer(const Duration(milliseconds: 250), getMoreItems);
     }
   }

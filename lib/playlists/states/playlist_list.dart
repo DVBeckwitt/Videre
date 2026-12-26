@@ -43,6 +43,7 @@ class PlaylistListCubit extends Cubit<PlaylistListState> {
   }
 
   void onScrollEvent([ScrollMetrics? metrics]) {
+    _loadMoreTimer?.cancel();
     if (isClosed ||
         _loading ||
         _failedLoad != null ||
@@ -53,7 +54,6 @@ class PlaylistListCubit extends Cubit<PlaylistListState> {
         (scrollController.hasClients ? scrollController.position : null);
     if (position == null) return;
     if (position.pixels >= position.maxScrollExtent * 0.9) {
-      _loadMoreTimer?.cancel();
       _loadMoreTimer =
           Timer(const Duration(milliseconds: 500), getMorePlaylists);
     }

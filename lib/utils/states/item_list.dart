@@ -137,8 +137,10 @@ class ItemListCubit<T> extends Cubit<ItemListState<T>> {
   }
 
   void onScrollEvent([ScrollMetrics? metrics]) {
+    _loadMoreTimer?.cancel();
     if (!isClosed &&
         !_loading &&
+        _failedLoad == null &&
         !_sourceReloadPending &&
         _subscriptionList?.isNamedGroup != true &&
         state.itemList.getHasMore()) {
@@ -146,7 +148,6 @@ class ItemListCubit<T> extends Cubit<ItemListState<T>> {
           (scrollController.hasClients ? scrollController.position : null);
       if (position == null) return;
       if (position.maxScrollExtent * 0.9 < position.pixels) {
-        _loadMoreTimer?.cancel();
         _loadMoreTimer = Timer(const Duration(milliseconds: 500), getMoreItems);
       }
     }
