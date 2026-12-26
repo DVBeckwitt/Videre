@@ -243,6 +243,10 @@ void main() {
     expect(retained.refreshFailures, 1);
     expect(saved.episodesByMediaType(video: false).single.episode.title,
         'Available offline');
+    entries = item('Invalid link', 'https:///audio.mp3');
+    await expectLater(saved.refresh(original.id), throwsFormatException);
+    expect(saved.feeds.single.episodes.single.id, id);
+    expect(saved.feeds.single.refreshFailures, 2);
     entries = item('Recovered episode', 'updated.mp3');
     final recovered = await saved.refresh(original.id);
     expect(recovered.episodes.single.id, id);

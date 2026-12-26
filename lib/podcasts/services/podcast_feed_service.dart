@@ -188,7 +188,8 @@ class PodcastFeedParser {
       if (episodes.length >= podcastFeedMaximumEpisodes) break;
       _Enclosure? selected;
       Uri? legacyAudioUrl;
-      for (final (element, url) in _mediaSources(item, base)) {
+      for (final (element, resolved) in _mediaSources(item, base)) {
+        final url = _recordingUrl(resolved);
         if (url == null) {
           final type = element.getAttribute('type') ?? '';
           final medium = element.getAttribute('medium')?.trim().toLowerCase();
@@ -241,10 +242,10 @@ class PodcastFeedParser {
                       }))));
     }
     if (episodes.isEmpty && missingRecordingUrl) {
-      // A publisher may temporarily omit its enclosure URLs. Preserve the
+      // Enclosure URLs can temporarily be missing or invalid. Preserve the
       // cached library through the same failure path as an incomplete document.
       throw const FormatException(
-          'The podcast feed is missing its recording URLs.');
+          'The podcast feed has no usable recording URLs.');
     }
     return PodcastFeed(
         id: feedId,
@@ -314,13 +315,16 @@ class PodcastFeedParser {
     return base?.resolveUri(uri);
   }
 
-  static _Enclosure? _enclosure(XmlElement element, Uri resolved) {
-    final Uri url;
+  static Uri? _recordingUrl(Uri? resolved) {
+    if (resolved == null) return null;
     try {
-      url = PodcastUrlPolicy.validate(resolved);
+      return PodcastUrlPolicy.validate(resolved);
     } catch (_) {
       return null;
     }
+  }
+
+  static _Enclosure? _enclosure(XmlElement element, Uri url) {
     var mime = (element.getAttribute('type') ?? '')
         .split(';')
         .first
