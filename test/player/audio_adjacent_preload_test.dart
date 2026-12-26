@@ -197,6 +197,7 @@ class _Decoder {
   bool advanceNativePosition = true;
   int nativeProgressReads = 0;
   String? sourceId;
+  int? loadRevision;
   int idleReads = 0;
   Completer<void>? nextNativeProgressRead;
   int lastNativePositionMs = 0;
@@ -285,11 +286,20 @@ void main() {
             configuration?['androidLoadControl'] as Map<Object?, Object?>?);
         decoder.musicGain =
             (call.arguments['androidMusicGain'] as num?)?.toDouble() ?? 1;
+        final options = call.arguments['androidMusicPlayerOptions'] as Map?;
+        if (options != null) {
+          decoder.volumes.add(options['volume'] as double);
+          decoder.speed = options['speed'] as double;
+          decoder.pitch = options['pitch'] as double;
+        }
         decoders.add(decoder);
         messenger.setMockMethodCallHandler(decoder.events, (_) async => null);
         messenger.setMockMethodCallHandler(decoder.data, (_) async => null);
         messenger.setMockMethodCallHandler(decoder.channel, (method) async {
           if (method.method == 'load') {
+            decoder.loadRevision =
+                method.arguments['videreLoadRevision'] as int?;
+            decoder.nativeState = ProcessingStateMessage.loading;
             final playlist = method.arguments['audioSource'] as Map;
             final child = (playlist['children'] as List).single as Map;
             decoder.sourceId = child['id'] as String;
@@ -326,7 +336,17 @@ void main() {
             }
             return {'duration': duration.inMicroseconds};
           }
-          if (method.method == 'play') {
+          final playReady = method.method == 'playReady';
+          if (playReady &&
+              (decoder.loadRevision == null ||
+                  method.arguments['videreLoadRevision'] !=
+                      decoder.loadRevision ||
+                  (decoder.nativeState != ProcessingStateMessage.ready &&
+                      decoder.nativeState !=
+                          ProcessingStateMessage.buffering))) {
+            return false;
+          }
+          if (method.method == 'play' || playReady) {
             decoder.playing = true;
             decoder.playClock
               ..reset()
@@ -335,6 +355,7 @@ void main() {
             decoder.playMusicGains.add(decoder.musicGain);
             decoder.playPositions.add(decoder.position);
             decoder.playedTracks.add(decoder.loads.last);
+            if (playReady) return true;
           }
           if (method.method == 'pause') {
             await decoder.pauseGate?.future;
