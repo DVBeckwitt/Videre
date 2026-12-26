@@ -3360,12 +3360,15 @@ class _FreshSelectionState extends State<_FreshSelection>
             ]
           : _providerChart;
 
-  Set<String> get _nativeGenres =>
-      _rankedChart.expand((entry) => entry.genres).toSet();
+  // YouTube publishes genres as separate playlists, never as row tags.
+  Iterable<String> get _nativeGenres =>
+      _chartProvider == MusicChartProvider.youtubeMusic
+          ? const []
+          : _providerChart.expand((entry) => entry.genres);
 
-  Set<String> get _publishedGenres {
+  Iterable<String> get _publishedGenres {
     if (_chartProvider == MusicChartProvider.youtubeMusic) {
-      return _catalogGenres.keys.toSet();
+      return _catalogGenres.keys;
     }
     final source = _provider;
     final market = _chartMarket;
@@ -3396,14 +3399,17 @@ class _FreshSelectionState extends State<_FreshSelection>
         preferredMarket: widget.session.country);
   }
 
-  bool get _supportsAppleGenres => _appleGenreMarket != null;
+  // Only the picker needs a sorted list. Row callbacks can stop at a match.
+  Iterable<String> get _availableGenres sync* {
+    yield* _publishedGenres;
+    yield* _nativeGenres;
+    if (_appleGenreMarket != null) {
+      yield* MusicChartProviders.appleGenreCategories;
+    }
+  }
 
   List<String> get _chartGenres {
-    return {
-      if (_supportsAppleGenres) ...MusicChartProviders.appleGenreCategories,
-      ..._publishedGenres,
-      ..._nativeGenres,
-    }.toList()
+    return _availableGenres.toSet().toList()
       ..sort((left, right) {
         if (left == 'pop') return -1;
         if (right == 'pop') return 1;
@@ -3413,7 +3419,7 @@ class _FreshSelectionState extends State<_FreshSelection>
 
   String? get _chartGenre {
     final preferred = _chartPreferences.genres[_chartProvider];
-    if (preferred == null || !_chartGenres.contains(preferred)) return null;
+    if (preferred == null || !_availableGenres.contains(preferred)) return null;
     return preferred;
   }
 
@@ -3495,9 +3501,10 @@ class _FreshSelectionState extends State<_FreshSelection>
   }
 
   void _chooseGenre(String? genre) {
-    if (genre != null && !_chartGenres.contains(genre)) return;
-    if (genre == _chartGenre) return;
-    final reload = _isPublishedGenre(_chartGenre) || _isPublishedGenre(genre);
+    if (genre != null && !_availableGenres.contains(genre)) return;
+    final previous = _chartGenre;
+    if (genre == previous) return;
+    final reload = _isPublishedGenre(previous) || _isPublishedGenre(genre);
     if (!reload) _resetGenreClassification();
     _setChartPreferences(_chartPreferences.chooseGenre(genre), reload: reload);
     if (!reload && genre != null) unawaited(_loadAppleGenres());
@@ -3963,6 +3970,7 @@ class _FreshSelectionState extends State<_FreshSelection>
     final stock = provider == MusicChartProvider.youtubeMusic;
     final edition = market == null ? null : _provider?.editionLabel(market);
     final ranked = !stock || genre != null;
+    final rankedRows = _rankedChart;
     final publishedGenre = _isPublishedGenre(genre);
     final singles = session.playability.individualGenreSongs(_chartTracks);
     final publishedGap =
@@ -3989,7 +3997,7 @@ class _FreshSelectionState extends State<_FreshSelection>
     final entries = [
       for (final entry in appleGenreMarket != null && !publishedGenre
           ? _classifiedChart ?? const <MusicChartEntry>[]
-          : _rankedChart)
+          : rankedRows)
         if ((genre == null || isGenreChartRecording(entry)) &&
             (!stock || admittedById.containsKey(entry.id)) &&
             (genre == null ||
@@ -4037,7 +4045,7 @@ class _FreshSelectionState extends State<_FreshSelection>
         _classifiedChart == null &&
         !_genreLoading &&
         !_genreFailed &&
-        (_rankedChart.isNotEmpty || publishedGap) &&
+        (rankedRows.isNotEmpty || publishedGap) &&
         _supplementVisible;
     if (resumeGenre) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -4053,7 +4061,7 @@ class _FreshSelectionState extends State<_FreshSelection>
     // Personal exclusions apply to matching Apple recordings. A tracklist
     // belongs to the specific YouTube upload that supplied it.
     final hidden = stock
-        ? _rankedChart.where((row) => !eligibleIds.contains(row.id))
+        ? rankedRows.where((row) => !eligibleIds.contains(row.id))
         : const <MusicChartEntry>[];
     final additional = genre == null || appleGenreMarket == null
         ? const <MusicChartEntry>[]
@@ -4378,10 +4386,10 @@ class _FreshSelectionState extends State<_FreshSelection>
                     key: ValueKey('music-home-fresh-browse-offline')),
             ],
           ),
-        ] else if (!_genreFailed || _rankedChart.isEmpty && !publishedGap)
+        ] else if (!_genreFailed || rankedRows.isEmpty && !publishedGap)
           Text(locals.musicNoResults),
         if (_genreFailed &&
-            (_rankedChart.isNotEmpty || publishedGap) &&
+            (rankedRows.isNotEmpty || publishedGap) &&
             !loading) ...[
           Text(locals.musicChartGenreUnavailable),
           TextButton(

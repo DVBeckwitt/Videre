@@ -102,6 +102,24 @@ const _discovered = MusicTrack(
 const _genres = ['pop', 'jazz', 'classical', 'electronic'];
 const _genreLabels = ['Pop', 'Jazz', 'Classical', 'Electronic'];
 
+class _JazzTrack extends MusicTrack {
+  _JazzTrack(int index)
+      : super(
+            videoId: 'jazzrow${index.toString().padLeft(4, '0')}',
+            title: 'Jazz song $index',
+            artists: ['Artist $index'],
+            durationSeconds: 215,
+            playlistIndex: index,
+            isListed: true);
+
+  int artistReads = 0;
+  @override
+  List<String> get artists {
+    artistReads++;
+    return super.artists;
+  }
+}
+
 class _RankedChartFixture implements RankedMusicChartProvider {
   _RankedChartFixture(this.provider, this.markets, this.entries,
       {this.held = false, this.edition});
@@ -2266,16 +2284,8 @@ void main() {
   testWidgets('YouTube Jazz opens the published 50 without an Apple lookup',
       (tester) async {
     catalog.publishedGenres = true;
-    catalog.chartTracks = [
-      for (var i = 0; i < 50; i++)
-        MusicTrack(
-            videoId: 'jazzrow${i.toString().padLeft(4, '0')}',
-            title: 'Jazz song $i',
-            artists: ['Artist $i'],
-            durationSeconds: 215,
-            playlistIndex: i,
-            isListed: true),
-    ];
+    final tracks = List.generate(50, _JazzTrack.new);
+    catalog.chartTracks = tracks;
     final apple = _PublishedAppleChart();
     await show(tester, chartProviders: MusicChartProviders(providers: [apple]));
     await selectFilter(tester, 'charts');
@@ -2289,9 +2299,24 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.textContaining('50 songs'), findsOneWidget);
     expect(find.text('Jazz song 0'), findsOneWidget);
-    await tester.pageBack();
+    final chart = find.byType(MusicRankedChartPage);
+    final page = tester.widget<MusicRankedChartPage>(chart);
+    int reads() => tracks.fold(0, (sum, track) => sum + track.artistReads);
+    final before = reads();
+    for (var i = 0; i < 20; i++) {
+      expect(page.rows.isCurrent(), isTrue);
+    }
+    expect(reads() - before, 0);
+    tester.platformDispatcher.localesTestValue = [const Locale('ar')];
+    addTearDown(tester.platformDispatcher.clearLocalesTestValue);
+    await tester.pumpAndSettle();
+    expect(Localizations.localeOf(tester.element(chart)).languageCode, 'ar');
+    expect(page.rows.isCurrent(), isTrue);
+    expect(find.text('Jazz song 0'), findsOneWidget);
+    await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
     await chooseChartGenre(tester, 'all');
+    expect(page.rows.isCurrent(), isFalse);
     expect(catalog.chartRequests.last,
         musicCharts.firstWhere((row) => row.countryCode == 'US').playlistId);
   });
