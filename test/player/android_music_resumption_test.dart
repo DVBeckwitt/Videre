@@ -11,6 +11,7 @@ import 'package:clipious/media_handler.dart';
 import 'package:clipious/player/models/android_music_resumption.dart';
 import 'package:clipious/player/models/media_event.dart';
 import 'package:clipious/player/models/playback_session.dart';
+import 'package:clipious/player/models/playback_session_persistence.dart';
 import 'package:clipious/player/states/player.dart';
 import 'package:clipious/service.dart';
 import 'package:clipious/settings/models/db/server.dart';
@@ -29,7 +30,6 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:just_audio_platform_interface/just_audio_platform_interface.dart';
 import 'package:package_info_plus/package_info_plus.dart';
-import 'package:sembast/sembast.dart';
 
 import '../test_app_cubit.dart';
 import '../test_settings_cubit.dart';
@@ -577,16 +577,12 @@ void main() {
 
       final request = _onlineSession().videos.first;
       expect(controller.addMusicRequest(request), isTrue);
-      final raw = await database.settingsStore
-          .record(playbackSessionSetting)
-          .onSnapshot(database.db)
-          .map((snapshot) => snapshot?.value['value'] as String?)
-          .firstWhere((value) => value?.contains('"musicRequests"') == true)
-          .timeout(const Duration(seconds: 5));
+      await PlaybackSessionPersistence.pendingWrites;
+      final raw = database.getSettings(playbackSessionSetting)!.value;
       final checkpoint = PlaybackSession.decode(raw)!;
       expect(checkpoint.currentId, 'saved#2');
       expect(checkpoint.androidResumption?.occurrence, 'saved#2');
-      final pending = jsonDecode(raw!)['musicRequests']['pending'] as List;
+      final pending = jsonDecode(raw)['musicRequests']['pending'] as List;
       expect(PlaybackSession.decode(pending.single)?.videos.single.videoId,
           request.videoId);
     });

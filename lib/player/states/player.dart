@@ -3405,16 +3405,13 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
       {String? namedQueueId, bool pinMusicDownloads = false}) {
     final id = snapshot.currentlyPlaying?.videoId ??
         snapshot.offlineCurrentlyPlaying?.videoId;
+    final queueId = snapshot.currentQueueId;
     if (id == null ||
+        queueId == null ||
         snapshot.offlineVideos
-            .any((entry) => isOpenedAudioPlaybackId(entry.videoId)) ||
-        ![
-          ...snapshot.videos,
-          ...snapshot.offlineVideos
-        ].any((video) => playbackQueueId(video) == snapshot.currentQueueId)) {
+            .any((entry) => isOpenedAudioPlaybackId(entry.videoId))) {
       return null;
     }
-    final queueId = snapshot.currentQueueId!;
     final localTrack = localMusicTrackForPlayback(id);
     if (isLocalMusicPlaybackId(id) && localTrack == null) {
       final library = LocalMusicLibrary.instance;
@@ -3424,21 +3421,39 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
         return null;
       }
     }
+    // Keep history and recommendation keys only for occurrences still queued.
+    final history = <String>{};
+    final sources = <String, String>{};
+    var found = false;
+    String captureId(IdedVideo entry) {
+      final key = playbackQueueId(entry);
+      if (key == queueId) found = true;
+      if (_musicHistoryEntries.contains(key)) history.add(key);
+      if (_musicRecommendationSources[key] case final source?) {
+        sources[key] = source;
+      }
+      return key;
+    }
+
+    final videos = snapshot.videos.map((entry) {
+      final key = captureId(entry);
+      // Cold playback may pin a download for the running decoder.
+      // Keep the queue entry's original policy and playlist position.
+      final video = key == queueId
+          ? (snapshot.currentlyPlaying ?? entry).copyWith(
+              index: entry.index,
+              indexId: entry.indexId,
+              explicitMusicDownload: entry.explicitMusicDownload)
+          : entry;
+      return _playlistKeepsPlaybackOnOrigin(key)
+          ? _playlistLoader!.watchEntry(video)
+          : video;
+    }).toList();
+    final offlineIds = snapshot.offlineVideos.map(captureId).toList();
+    if (!found) return null;
     return PlaybackSession(
-      videos: snapshot.videos
-          .map((v) => playbackQueueId(v) == queueId
-              ? (snapshot.currentlyPlaying ?? v).copyWith(
-                  index: v.index,
-                  indexId: v.indexId,
-                  // Cold playback may pin an opportunistic download for the
-                  // running decoder. Keep the queue entry's original policy.
-                  explicitMusicDownload: v.explicitMusicDownload)
-              : v)
-          .map((v) => _playlistKeepsPlaybackOnOrigin(playbackQueueId(v))
-              ? _playlistLoader!.watchEntry(v)
-              : v)
-          .toList(),
-      offlineIds: snapshot.offlineVideos.map(playbackQueueId).toList(),
+      videos: videos,
+      offlineIds: offlineIds,
       offlineFingerprints: {
         for (final entry in snapshot.offlineVideos)
           if (entry.explicitMusicDownload case final fingerprint?)
@@ -3461,18 +3476,9 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
       ownerProfileId: _profileDatabase.profileId,
       audio: snapshot.isAudio,
       musicQueueShuffled: snapshot.musicQueueShuffled,
-      musicHistoryEntries: {
-        for (final entry in [...snapshot.videos, ...snapshot.offlineVideos])
-          if (_musicHistoryEntries.contains(playbackQueueId(entry)))
-            playbackQueueId(entry),
-      },
+      musicHistoryEntries: history,
       musicHistoryPlaylist: _musicHistoryPlaylist,
-      musicRecommendationSources: {
-        for (final entry in [...snapshot.videos, ...snapshot.offlineVideos])
-          if (_musicRecommendationSources[playbackQueueId(entry)]
-              case final source?)
-            playbackQueueId(entry): source,
-      },
+      musicRecommendationSources: sources,
       played: snapshot.playedVideos,
       next: snapshot.playQueue.toList(),
       playlistReference: _playlistReference,

@@ -115,7 +115,8 @@ class PlaybackSession {
     if (offlineFingerprints.isNotEmpty ||
         (offlineIds.any(isLocalMusicPlaybackId) &&
             offlineIds.any((id) => !isLocalMusicPlaybackId(id))) ||
-        [...videos, ...playlistEntries]
+        videos
+            .followedBy(playlistEntries)
             .any((v) => devicePlaylistFileProof(v.videoId) != null) ||
         videos.any((v) => v.explicitMusicDownload != null)) {
       return 4;
