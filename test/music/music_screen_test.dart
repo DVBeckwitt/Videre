@@ -20,6 +20,8 @@ import 'package:clipious/main.dart' show isTv;
 import 'package:clipious/network/gateway_session_bridge.dart';
 import 'package:clipious/network/http_request_cancellation.dart';
 import 'package:clipious/network/nerdvpn_access.dart';
+import 'package:clipious/network/network_proxy.dart';
+import 'package:clipious/network/socks_proxy.dart';
 import 'package:clipious/music/models/music_album.dart';
 import 'package:clipious/music/models/music_card_origin.dart';
 import 'package:clipious/music/models/local_music_track.dart';
@@ -3295,6 +3297,142 @@ void main() {
     expect(loadMore, findsOneWidget);
   });
 
+  for (final change in ['country', 'proxy']) {
+    testWidgets('Online Search clears retired rows on a $change change',
+        (tester) async {
+      catalog.paginate = true;
+      await show(tester, screen: const MusicScreen(embedded: true));
+      const query = 'retained query';
+      await search(tester, query);
+      catalog.pageRequests.single.response
+          .complete(_page(const [MusicCatalogSongHit(first)]));
+      await tester.pumpAndSettle();
+      expect(find.text(first.title), findsOneWidget);
+      await tester.tap(find.widgetWithText(TextButton, 'Load more'));
+      await tester.pump();
+      final oldPage = catalog.pageRequests.last;
+      expect(oldPage.page, 2);
+
+      if (change == 'country') {
+        await tester.runAsync(() => settings.selectCountry('Germany'));
+      } else {
+        final proxy = NetworkProxy.instance;
+        final previous = proxy.config;
+        const channel = MethodChannel('videre/proxy');
+        final messenger =
+            TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+        messenger.setMockMethodCallHandler(channel, (_) async => null);
+        addTearDown(() async {
+          try {
+            await proxy.apply(previous);
+          } finally {
+            messenger.setMockMethodCallHandler(channel, null);
+          }
+        });
+        await tester.runAsync(
+            () => proxy.apply(SocksProxyConfig(enabled: true, port: 15432)));
+      }
+      await tester.pump();
+      expect(oldPage.isCurrent!(), isFalse);
+      oldPage.response.complete(_page(const [MusicCatalogSongHit(second)]));
+      await tester.pumpAndSettle();
+      expect(find.text(first.title), findsNothing);
+      expect(find.text(second.title), findsNothing);
+      expect(find.widgetWithText(TextButton, 'Load more'), findsNothing);
+      final field = find.byKey(const ValueKey('music-search'));
+      expect(tester.widget<TextField>(field).controller!.text, query);
+      expect(catalog.pageRequests, hasLength(2));
+
+      await search(tester, query);
+      expect(catalog.pageRequests.map((request) => request.page), [1, 2, 1]);
+      catalog.pageRequests.last.response
+          .complete(_page(const [MusicCatalogSongHit(second)]));
+      await tester.pumpAndSettle();
+      expect(find.text(second.title), findsOneWidget);
+    });
+  }
+
+  testWidgets('Online Search retires a pending first page on country change',
+      (tester) async {
+    catalog.paginate = true;
+    await show(tester, screen: const MusicScreen(embedded: true));
+    await search(tester, 'in flight');
+    final pending = catalog.pageRequests.single;
+    final preview = catalog.progressivePageRequests.single;
+    preview.onProgress(_page(const [MusicCatalogSongHit(first)]));
+    await tester.pump();
+    expect(find.text(first.title), findsOneWidget);
+    await tester.runAsync(() => settings.selectCountry('Germany'));
+    await tester.pump();
+    expect(find.text(first.title), findsNothing);
+    expect(find.byType(CircularProgressIndicator), findsNothing);
+    expect(pending.isCurrent!(), isFalse);
+    expect(preview.cancellation!.isCancelled, isTrue);
+    preview.onProgress(_page(const [MusicCatalogSongHit(second)]));
+    pending.response.completeError(StateError('retired source'));
+    await tester.pumpAndSettle();
+    expect(find.text(second.title), findsNothing);
+    expect(find.text('Retry'), findsNothing);
+    expect(catalog.pageRequests, hasLength(1));
+  });
+
+  testWidgets('Online Search retains its first page across Music sections',
+      (tester) async {
+    catalog.paginate = true;
+    final key = GlobalKey<MusicScreenState>();
+    final active = ValueNotifier(true);
+    addTearDown(active.dispose);
+    await show(tester,
+        screen: ValueListenableBuilder<bool>(
+            valueListenable: active,
+            child: MusicScreen(key: key, embedded: true),
+            builder: (_, visible, child) => Offstage(
+                offstage: !visible,
+                child: TickerMode(enabled: visible, child: child!))));
+    await search(tester, 'pending');
+    key.currentState!.leaveSearch();
+    active.value = false;
+    await tester.pump();
+    catalog.pageRequests.single.response
+        .complete(_page(const [MusicCatalogSongHit(first)]));
+    await tester.pump();
+    active.value = true;
+    await tester.pumpAndSettle();
+    expect(find.text(first.title), findsOneWidget);
+    expect(catalog.pageRequests, hasLength(1));
+
+    await tester.tap(find.widgetWithText(TextButton, 'Load more'));
+    await tester.pump();
+    final append = catalog.pageRequests.last;
+    expect(append.page, 2);
+    key.currentState!.leaveSearch();
+    active.value = false;
+    await tester.pump();
+    expect(append.isCurrent!(), isFalse);
+    append.response.complete(_page(const [MusicCatalogSongHit(second)]));
+    active.value = true;
+    await tester.pumpAndSettle();
+    expect(find.text(first.title), findsOneWidget);
+    expect(find.text(second.title), findsNothing);
+    expect(catalog.pageRequests, hasLength(2));
+  });
+
+  testWidgets('Online Search stops automatic album paging when leaving',
+      (tester) async {
+    catalog.paginate = true;
+    final key = GlobalKey<MusicScreenState>();
+    await show(tester, screen: MusicScreen(key: key, embedded: true));
+    await tester.tap(find.widgetWithText(ChoiceChip, 'Albums'));
+    await search(tester, 'album');
+    final opening = catalog.pageRequests.single;
+    // The section changed before the pager rebuilt its inherited TickerMode.
+    key.currentState!.leaveSearch();
+    opening.response.complete(_page([], rawKeys: ['playlists:unrelated']));
+    await tester.pump();
+    expect(catalog.pageRequests, hasLength(1));
+    expect(find.widgetWithText(TextButton, 'Load more'), findsOneWidget);
+  });
+
   testWidgets('near-end search bounds filtered pages and retains the queue',
       (tester) async {
     catalog.paginate = true;
@@ -5182,6 +5320,17 @@ void main() {
     expect(find.byType(MusicScreen), findsOneWidget);
     expect(find.text('First song'), findsOneWidget);
     expect(find.text('Artist description'), findsNothing);
+    await tester.tap(find.text('Artist'));
+    await tester.pumpAndSettle();
+    await tester.runAsync(() => settings.selectCountry('Germany'));
+    await tester.pumpAndSettle();
+    expect(find.text('Artist description'), findsOneWidget);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    final field = find.byKey(const ValueKey('music-search'));
+    expect(tester.widget<TextField>(field).controller!.text, 'song');
+    expect(find.text('First song'), findsNothing);
+    expect(catalog.searches, ['song']);
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
     expect(find.text('Origin'), findsOneWidget);

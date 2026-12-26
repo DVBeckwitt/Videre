@@ -200,10 +200,12 @@ class _OnlineSearchListing {
   int emptyVisiblePages = 0;
   int get maxEmptyVisiblePages => type == MusicCatalogSearchType.albums ? 2 : 3;
   bool hasMore = true;
+  bool retired = false;
   Object? failure;
   HttpRequestCancellation? pending;
 
   bool get connectionCurrent =>
+      !retired &&
       country == _searchCountry &&
       !NetworkProxy.instance.isChanging &&
       identical(proxy, NetworkProxy.instance.config);
@@ -225,6 +227,13 @@ class _OnlineSearchListing {
   void cancelPending() {
     pending?.cancel();
     pending = null;
+  }
+
+  void leaveViewport() {
+    // A submitted query belongs to the retained Search page. Only an append
+    // depends on the viewport still being active.
+    if (nextPage > 1) cancelPending();
+    discardPreview();
   }
 
   void discardPreview() {
@@ -1497,12 +1506,7 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
       _searchSource = source;
       if (source == _MusicSearchSource.library) {
         _visitedLibrarySearch = true;
-        // The submitted first page still belongs to the retained Online tab.
-        // A scroll-triggered page no longer has an active viewport.
-        if (_onlineListing case final listing? when listing.nextPage > 1) {
-          listing.cancelPending();
-        }
-        _onlineListing?.discardPreview();
+        _onlineListing?.leaveViewport();
       }
     });
   }
@@ -1867,8 +1871,7 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
       setState(() {
         _clearSongSelection();
         _shortcutBack = null;
-        _onlineListing?.cancelPending();
-        _onlineListing?.discardPreview();
+        _onlineListing?.leaveViewport();
       });
     }
   }
@@ -2376,7 +2379,8 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
         await _submit(retryQuery: query, backup: listing.retryBackup);
       }
     });
-    if (listing.type == MusicCatalogSearchType.albums &&
+    if (intent == _searchIntentRevision &&
+        listing.type == MusicCatalogSearchType.albums &&
         listing.nextPage == 2 &&
         listing.hits.isEmpty) {
       await _loadMore(listing, automatic: true);
@@ -2459,6 +2463,7 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
     _clearOnlineCooldown();
     if (!_searchingLibrary && _songSelection.active) _closeSongSelection();
     _clearOnlineSuggestions();
+    _retireOnlineSearch();
     final id = _pendingPlaylistId ?? _collection?.id;
     if (id != null || _browseHistory.any((page) => page.collection != null)) {
       setState(() {
@@ -2475,16 +2480,27 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
         }
       });
     }
-    await _retireOnlinePagination();
   }
 
-  Future<void> _retireOnlinePagination() async {
+  void _retireOnlineSearch() {
     final listing = _onlineListing;
-    if (!mounted || listing == null) return;
+    if (!mounted || listing == null || listing.retired) return;
     setState(() {
       listing.discardPreview();
-      listing.hasMore = false;
       listing.cancelPending();
+      if (_browseRequest || _hasBrowsePage) {
+        // Back from an open detail still leads to Search, including on a
+        // direct-link route where the user subsequently submitted a query.
+        listing.retired = true;
+        listing.hits.clear();
+        return;
+      }
+      _onlineListing = null;
+      _generation++;
+      if (!_searchingLibrary) _clearSongSelection();
+      _loading = false;
+      _failure = null;
+      _retry = null;
     });
   }
 
@@ -2550,7 +2566,7 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
       return;
     }
     if (!listing.connectionCurrent) {
-      await _retireOnlinePagination();
+      _retireOnlineSearch();
       return;
     }
     final primary = _effectiveMusicPrimary(session);
@@ -3531,6 +3547,7 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
         _collectionLoader = null;
         _artistPage = null;
         _artistReleases = null;
+        if (_onlineListing?.retired == true) _onlineListing = null;
         _retry = null;
       }
       _clearCatalogPagePreview();
@@ -4173,7 +4190,7 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
       return MusicPaginationScrollRegion(
           child: _artistResults(artistPage, layout));
     }
-    if (listing == null) {
+    if (listing == null || listing.retired) {
       return _onlineSearchPrompt(locals);
     }
     final scrollKey = PageStorageKey((
@@ -5666,7 +5683,7 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
             listener: (context, state) {
               if (state.distractionFreeMode) _clearOnlineSuggestions();
               if (_onlineListing?.country != _searchCountry) {
-                unawaited(_retireOnlinePagination());
+                _retireOnlineSearch();
               }
             },
           ),
