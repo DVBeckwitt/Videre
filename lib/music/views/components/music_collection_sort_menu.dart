@@ -1,5 +1,3 @@
-import 'dart:async';
-
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 
@@ -11,6 +9,7 @@ import '../../../settings/states/settings.dart';
 import '../../models/music_collection_order.dart';
 import '../../services/music_listening_history.dart';
 import 'music_library_actions.dart';
+import 'music_sort_popup.dart';
 
 class MusicPlaylistOrderBuilder extends StatelessWidget {
   const MusicPlaylistOrderBuilder({
@@ -122,11 +121,15 @@ class MusicCollectionSortMenu extends StatelessWidget {
           MusicCollectionSortField.listeningTime =>
             locals.musicListeningTimeOrder,
         };
-    return PopupMenuButton<Future<void> Function()>(
+    return musicSortPopup<MusicCollectionSortField>(
+      context,
       enabled: settings != null,
-      tooltip: locals.searchSortBy,
-      onSelected: (change) => unawaited(change()),
-      itemBuilder: (_) {
+      compact: compact,
+      fields: fields,
+      field: order.field,
+      descending: order.descending,
+      label: label,
+      onOpen: () {
         final session = MusicLibrarySession(context.read<AppCubit>());
         bool canApply() =>
             context.mounted &&
@@ -135,12 +138,15 @@ class MusicCollectionSortMenu extends StatelessWidget {
             identical(context.read<SettingsCubit?>(), settings) &&
             settings?.isClosed == false;
 
-        Future<void> change(
-            {MusicCollectionSortField? field, bool? descending}) async {
+        return ({field, descending}) async {
           if (!canApply()) return;
           try {
             await settings!.updateMusicCollectionOrder(settingName,
-                field: field, descending: descending);
+                field: field,
+                descending: field == MusicCollectionSortField.listeningTime &&
+                        field != order.field
+                    ? true
+                    : descending);
             if (canApply()) onChanged?.call();
           } catch (_) {
             if (context.mounted && canApply()) {
@@ -148,51 +154,8 @@ class MusicCollectionSortMenu extends StatelessWidget {
                   SnackBar(content: Text(locals.musicLibraryActionError)));
             }
           }
-        }
-
-        return [
-          for (final field in fields)
-            CheckedPopupMenuItem(
-              checked: field == order.field,
-              value: () => change(
-                  field: field,
-                  descending: field == MusicCollectionSortField.listeningTime &&
-                          field != order.field
-                      ? true
-                      : null),
-              child: Text(label(field)),
-            ),
-          const PopupMenuDivider(),
-          for (final descending in [false, true])
-            CheckedPopupMenuItem(
-              checked: descending == order.descending,
-              value: () => change(descending: descending),
-              child: Text(descending
-                  ? locals.localMusicDescending
-                  : locals.localMusicAscending),
-            ),
-        ];
+        };
       },
-      icon: compact ? const Icon(Icons.sort) : null,
-      child: compact
-          ? null
-          : Padding(
-              padding: const EdgeInsets.symmetric(vertical: 12),
-              child: Row(mainAxisSize: MainAxisSize.min, children: [
-                Flexible(
-                  child: Text(label(order.field),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: Theme.of(context).textTheme.titleSmall),
-                ),
-                const SizedBox(width: 8),
-                Icon(
-                    order.descending
-                        ? Icons.arrow_downward_rounded
-                        : Icons.arrow_upward_rounded,
-                    size: 16),
-              ]),
-            ),
     );
   }
 }

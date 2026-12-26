@@ -39,6 +39,7 @@ import 'package:clipious/music/views/components/music_alternate_upload_button.da
 import 'package:clipious/music/views/components/music_collection_panes.dart';
 import 'package:clipious/music/views/components/music_collection_selection_bar.dart';
 import 'package:clipious/music/views/components/music_collection_sort_menu.dart';
+import 'package:clipious/music/views/components/music_sort_popup.dart';
 import 'package:clipious/music/views/components/music_details_dialog.dart';
 import 'package:clipious/music/views/components/music_home_playlists.dart';
 import 'package:clipious/music/views/components/music_download_removal.dart';
@@ -3660,17 +3661,18 @@ class MusicLibraryPageState extends State<MusicLibraryPage> {
           MusicDownloadSortField.album => locals.localMusicSortAlbum,
           MusicDownloadSortField.duration => locals.searchDuration,
         };
-    return PopupMenuButton<Future<void> Function()>(
+    return musicSortPopup<MusicDownloadSortField>(
+      context,
       key: const ValueKey('music-downloads-sort'),
       enabled: settings != null,
-      tooltip: locals.searchSortBy,
-      onSelected: (command) => unawaited(command()),
-      itemBuilder: (_) {
+      compact: compact,
+      fields: MusicDownloadSortField.values,
+      field: order.field,
+      descending: order.descending,
+      label: label,
+      onOpen: () {
         final session = MusicLibrarySession(context.read<AppCubit>());
-        Future<void> change({
-          MusicDownloadSortField? field,
-          bool? descending,
-        }) async {
+        return ({field, descending}) async {
           if (!mounted ||
               !session.isCurrent ||
               _filter != _LibraryFilter.downloads ||
@@ -3694,46 +3696,8 @@ class MusicLibraryPageState extends State<MusicLibraryPage> {
                   SnackBar(content: Text(locals.musicLibraryActionError)));
             }
           }
-        }
-
-        return [
-          for (final field in MusicDownloadSortField.values)
-            CheckedPopupMenuItem(
-              checked: field == order.field,
-              value: () => change(field: field),
-              child: Text(label(field)),
-            ),
-          const PopupMenuDivider(),
-          for (final descending in [false, true])
-            CheckedPopupMenuItem(
-              checked: descending == order.descending,
-              value: () => change(descending: descending),
-              child: Text(descending
-                  ? locals.localMusicDescending
-                  : locals.localMusicAscending),
-            ),
-        ];
+        };
       },
-      icon: compact ? const Icon(Icons.sort) : null,
-      child: compact
-          ? null
-          : Padding(
-              padding: const EdgeInsets.symmetric(vertical: 12),
-              child: Row(mainAxisSize: MainAxisSize.min, children: [
-                Flexible(
-                  child: Text(label(order.field),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: Theme.of(context).textTheme.titleSmall),
-                ),
-                const SizedBox(width: 8),
-                Icon(
-                    order.descending
-                        ? Icons.arrow_downward_rounded
-                        : Icons.arrow_upward_rounded,
-                    size: 16),
-              ]),
-            ),
     );
   }
 
