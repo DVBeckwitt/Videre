@@ -12,6 +12,7 @@ import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/settings/states/settings.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -143,6 +144,90 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byKey(_queryField), findsNothing);
     expect(uploads.offset, 450);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('a duplicate channel page reports no progress and can continue',
+      (tester) async {
+    final requests = <(String, String)>[];
+    service = Service(httpClient: MockClient((request) async {
+      final query = request.url.queryParameters['q']!;
+      final page = request.url.queryParameters['page']!;
+      requests.add((query, page));
+      if (page == '3') {
+        if (requests.where((row) => row == (query, page)).length == 1) {
+          return http.Response('Page unavailable', 400);
+        }
+        return _page([
+          {..._video('Later video'), 'videoId': 'search00002'}
+        ]);
+      }
+      return _page([_video('First video')]);
+    }));
+    final uploads = ScrollController();
+    addTearDown(uploads.dispose);
+    await open(tester, uploads);
+    await submit(tester, 'first');
+    await tester.pumpAndSettle();
+    expect(find.text('No new videos found.'), findsNothing);
+
+    await tester.tap(find.text('Load more'));
+    await tester.pumpAndSettle();
+    expect(requests, [('first', '1'), ('first', '2')]);
+    expect(find.text('First video'), findsOneWidget);
+    expect(find.text('No new videos found.'), findsOneWidget);
+    final more = find.text('Load more');
+    await tester.ensureVisible(more);
+    Focus.of(tester.element(more)).requestFocus();
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(find.text('Retry'), findsOneWidget);
+    expect(find.text('No new videos found.'), findsNothing);
+    await tester.tap(find.text('Retry'));
+    await tester.pumpAndSettle();
+    expect(find.text('No new videos found.'), findsNothing);
+    expect(find.text('First video'), findsOneWidget);
+    expect(find.text('Later video'), findsOneWidget);
+    expect(requests,
+        [('first', '1'), ('first', '2'), ('first', '3'), ('first', '3')]);
+
+    await submit(tester, 'second');
+    await tester.pumpAndSettle();
+    expect(requests.last, ('second', '1'));
+    expect(find.text('Later video'), findsNothing);
+    expect(find.text('No new videos found.'), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('repeated pages stay manual and stop at the channel search limit',
+      (tester) async {
+    final pages = <String?>[];
+    service = Service(httpClient: MockClient((request) async {
+      pages.add(request.url.queryParameters['page']);
+      return _page([_video('Repeated video')]);
+    }));
+    final uploads = ScrollController();
+    addTearDown(uploads.dispose);
+    await open(tester, uploads);
+    await submit(tester, 'repeat');
+    await tester.pumpAndSettle();
+    for (var page = 2; page <= Service.channelSearchMaximumPage; page++) {
+      expect(pages.length, page - 1);
+      await tester.tap(find.text('Load more'));
+      await tester.pumpAndSettle();
+      expect(pages.last, '$page');
+    }
+    expect(pages.length, Service.channelSearchMaximumPage);
+    expect(find.text('Repeated video'), findsOneWidget);
+    expect(find.text('No new videos found.'), findsOneWidget);
+    expect(find.text('Load more'), findsNothing);
+
+    await submit(tester, 'fresh');
+    await tester.pumpAndSettle();
+    expect(pages.last, '1');
+    expect(find.text('No new videos found.'), findsNothing);
+    expect(find.text('Load more'), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
