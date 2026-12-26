@@ -154,6 +154,9 @@ void main() {
                 const MusicMetadata(title: 'Song', artist: 'Artist'));
         expect(await policy.filter([song], toVideo: (row) => row), isEmpty);
         expect(policy.isKnownUnplayable(song), isFalse);
+        if (id == 'abcdefghijk') {
+          expect(policy.routeFailureRateLimited, isTrue);
+        }
       }
     }, createHttpClient: (_) => createDirectHttpClient());
     expect(lookups, 1);

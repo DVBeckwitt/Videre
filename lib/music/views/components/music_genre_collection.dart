@@ -93,6 +93,7 @@ class _MusicGenreCollectionState extends State<MusicGenreCollection>
   List<MusicTrack>? _editorial;
   // Retain raw metadata for retries, separate from verified collection rows.
   final _confirmed = <String>{};
+  Set<String> _warm = const {};
   List<MusicTrack>? _partial;
   int _completedCount = 0;
   late final _continuation = MusicGenreContinuation(
@@ -108,6 +109,7 @@ class _MusicGenreCollectionState extends State<MusicGenreCollection>
   Timer? _cooldown;
   Timer? _resume;
   bool _resumed = false;
+  bool _rateLimited = false;
 
   @override
   void initState() {
@@ -241,19 +243,20 @@ class _MusicGenreCollectionState extends State<MusicGenreCollection>
     return slots;
   }
 
-  List<MusicTrack> _eligible(Iterable<MusicTrack> tracks) {
+  List<MusicTrack> _eligible(Iterable<MusicTrack> tracks,
+      {Set<String> warm = const {}}) {
     final singles = widget.playability.individualGenreSongs;
     // Each visibility filter reads the profile's recommendation snapshot.
     final candidates = singles(tracks);
     final approved =
         candidates.isEmpty ? candidates : widget.eligible(candidates);
-    if (_confirmed.isEmpty) {
+    if (_confirmed.isEmpty && warm.isEmpty) {
       return _distinct(approved);
     }
     Iterable<MusicTrack> checked(List<MusicTrack>? source) {
       if (source == null) return const [];
-      final rows =
-          singles(source.where((track) => _confirmed.contains(track.videoId)));
+      final rows = singles(source.where((track) =>
+          _confirmed.contains(track.videoId) || warm.contains(track.videoId)));
       return rows.isEmpty ? rows : widget.visiblePlaylistTracks(rows);
     }
 
@@ -295,10 +298,10 @@ class _MusicGenreCollectionState extends State<MusicGenreCollection>
       setState(() => _tracks = merged(found));
     }
 
+    final proof = widget.playability;
+    final route = proof.routeFailureRevision;
+    bool sameRoute() => proof.routeFailureRevision == route;
     try {
-      final proof = widget.playability;
-      final route = proof.routeFailureRevision;
-      bool sameRoute() => proof.routeFailureRevision == route;
       void checkRoute() {
         if (sameRoute()) return;
         // Do not let an interrupted probe consume the catalog's pending slot.
@@ -349,7 +352,22 @@ class _MusicGenreCollectionState extends State<MusicGenreCollection>
 
       Future<void> admit(List<MusicTrack>? source) async {
         if (source == null || source.isEmpty || !current()) return;
-        final candidates = widget.visiblePlaylistTracks(source).where((song) =>
+        final visible = widget.visiblePlaylistTracks(source);
+        // Show fresh proof behind slow openings immediately. Only the workers
+        // advance the publisher order and count rows towards the final 50.
+        final warm = proof.knownPlayable(
+            visible
+                .where((song) => !inspected.contains(song.videoId))
+                .take(musicGenreCollectionLimit),
+            toVideo: (song) => song.toVideo());
+        if (warm.isNotEmpty || _warm.isNotEmpty) {
+          setState(() => _warm = {
+                for (final song in warm)
+                  if (isGenreRecording(song.toVideo(), trustedGenreList: true))
+                    song.videoId,
+              });
+        }
+        final candidates = visible.where((song) =>
             inspected.add(song.videoId) &&
             isGenreRecording(song.toVideo(), trustedGenreList: true));
         final pending = candidates.iterator;
@@ -364,20 +382,25 @@ class _MusicGenreCollectionState extends State<MusicGenreCollection>
               return;
             }
             final song = pending.current;
-            inFlight++;
+            final video = song.toVideo();
             var failed = false;
-            final playable = await verify([song],
-                onMetadataServerError: () => failed = true);
-            inFlight--;
+            var playable = proof.isKnownPlayable(video);
+            if (!playable) {
+              inFlight++;
+              playable = (await verify([song],
+                      onMetadataServerError: () => failed = true))
+                  .isNotEmpty;
+              inFlight--;
+            }
             if (!checking()) return;
             if (metadataFailures < failureLimit) {
               metadataFailures = failed ? metadataFailures + 1 : 0;
             }
-            if (proof.isCollectionUpload(song.toVideo())) {
+            if (proof.isCollectionUpload(video)) {
               if (_confirmed.contains(song.videoId)) {
                 setState(() => _confirmed.remove(song.videoId));
               }
-            } else if (playable.isNotEmpty) {
+            } else if (playable) {
               setState(() => _confirmed.add(song.videoId));
             }
           }
@@ -386,6 +409,7 @@ class _MusicGenreCollectionState extends State<MusicGenreCollection>
         const width = MusicRecommendationPlayability.maximumConcurrent;
         await Future.wait([for (var i = 0; i < width; i++) worker()],
             eagerError: true);
+        if (checking() && _warm.isNotEmpty) setState(() => _warm = const {});
         // Let the other lane report any access refusal before scheduling
         // a retry for inconclusive errors on this collection alone.
         if (metadataFailures >= failureLimit) {
@@ -460,6 +484,8 @@ class _MusicGenreCollectionState extends State<MusicGenreCollection>
       });
     } catch (error) {
       if (!current()) return;
+      _rateLimited = error is InvidiousServiceError && error.isRateLimited ||
+          !sameRoute() && proof.routeFailureRateLimited;
       _recover(error);
       setState(() => _load = _GenreLoad.failed);
     }
@@ -481,7 +507,9 @@ class _MusicGenreCollectionState extends State<MusicGenreCollection>
       status = Text(locals.musicSourceUnavailable);
     } else if (_load == _GenreLoad.failed || _cooldown != null) {
       status = Column(children: [
-        Text(locals.musicLoadError),
+        Text(_rateLimited
+            ? locals.instanceRateLimitedHelp
+            : locals.musicLoadError),
         TextButton(
             key: const ValueKey('music-genre-collection-retry'),
             onPressed: _cooldown != null
@@ -503,7 +531,7 @@ class _MusicGenreCollectionState extends State<MusicGenreCollection>
       title: widget.title,
       collectionId: widget.collectionId,
       tracks: _tracks,
-      eligible: _eligible,
+      eligible: (tracks) => _eligible(tracks, warm: _warm),
       isCurrent: widget.isCurrent,
       changes: widget.changes,
       snooze: widget.snooze,

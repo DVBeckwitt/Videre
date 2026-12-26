@@ -294,6 +294,56 @@ void main() {
     return collection.eligible(collection.tracks).map((track) => track.videoId);
   }
 
+  for (final chart in [true, false]) {
+    testWidgets(
+        'warm ${chart ? 'chart' : 'editorial'} songs appear behind two held probes',
+        (tester) async {
+      final rows = singles(52);
+      if (chart) {
+        catalog.chartFailure = MusicChartIncomplete(rows.take(50).toList());
+      } else {
+        catalog.editorial = rows;
+      }
+      catalog.probe = true;
+      final release = Completer<void>();
+      final policy = MusicRecommendationPlayability.installForTesting(db,
+          primary: _server, preflight: (video, _, current) async {
+        catalog.inspected.add(video.videoId);
+        await release.future;
+        return current();
+      });
+      final route = BackendPlayback(_server);
+      for (final song in rows.skip(2)) {
+        policy.recordPlayback(
+            song.toVideo(), route, MusicPlayabilityOutcome.played);
+      }
+      // Two previews can fill the display but must not stop earlier checks.
+      final previews = chart ? rows.skip(50).toList() : <MusicTrack>[];
+      if (!chart) {
+        await policy.filter([rows.last], toVideo: (song) => song.toVideo());
+      }
+      final first = rows.take(50).map((song) => song.videoId);
+      try {
+        await show(tester, previews: previews);
+        expect(catalog.inspected, first.take(2));
+        expect(displayedIds(tester),
+            [...first.skip(2), ...previews.map((song) => song.videoId)]);
+        expect(find.text(chart ? '50 songs' : '48 songs'), findsOneWidget);
+        if (chart) {
+          musicHistoryPrivacyRevision.value++;
+          await tester.pumpAndSettle();
+          expect(displayedIds(tester), isEmpty);
+        }
+      } finally {
+        release.complete();
+        await tester.pumpAndSettle();
+      }
+      expect(displayedIds(tester), first);
+      expect(catalog.inspected, chart ? first : first.take(2));
+      expect(catalog.attempts, isEmpty);
+    });
+  }
+
   // Cover transport timeouts both before and after the opening deadline.
   for (final seconds in [1, 15]) {
     testWidgets(
@@ -479,11 +529,13 @@ void main() {
     await show(tester);
     expect(find.text('Song'), findsOneWidget);
     expect(retry, findsOneWidget);
+    expect(find.textContaining('too many requests'), findsOneWidget);
     expect(catalog.attempts, isEmpty);
     catalog.nextPageError = const MusicPlaylistAccessChanged();
     await tester.tap(retry);
     await tester.pumpAndSettle();
     expect(find.text('Song'), findsNothing);
+    expect(find.textContaining('too many requests'), findsNothing);
     expect(catalog.attempts, isEmpty);
   });
 
@@ -728,6 +780,40 @@ void main() {
     await tester.pumpAndSettle();
     expect(catalog.completed, 1);
     expect(retry, findsNothing);
+  });
+
+  testWidgets(
+      'a metadata rate limit explains the stop and retains verified rows',
+      (tester) async {
+    final rows = singles(50);
+    catalog.probe = true;
+    catalog.editorial = rows;
+    final policy = MusicRecommendationPlayability.forProfile(db, db.profileId);
+    final route = BackendPlayback(_server);
+    for (final track in rows.take(41)) {
+      policy.recordPlayback(
+          track.toVideo(), route, MusicPlayabilityOutcome.played);
+    }
+    api.status = 429;
+    await show(tester);
+    expect(displayedIds(tester), rows.take(41).map((r) => r.videoId));
+    expect(find.textContaining('too many requests'), findsOneWidget);
+    final calls = api.probes;
+    expect(calls,
+        inInclusiveRange(1, MusicRecommendationPlayability.maximumConcurrent));
+    await tester.pump(const Duration(minutes: 1));
+    await tester.pumpAndSettle();
+    expect(api.probes, calls);
+    expect(catalog.attempts, isEmpty);
+    expect(tester.widget<TextButton>(retry).onPressed, isNotNull);
+
+    // A later permission error must not inherit the rate-limit explanation.
+    api.status = 403;
+    await tester.tap(retry);
+    await tester.pumpAndSettle();
+    expect(api.probes, greaterThan(calls));
+    expect(find.textContaining('too many requests'), findsNothing);
+    expect(displayedIds(tester), rows.take(41).map((r) => r.videoId));
   });
 
   testWidgets('a denied probe waits for Retry and rechecks the same song',

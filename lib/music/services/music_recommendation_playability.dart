@@ -159,22 +159,27 @@ final class MusicRecommendationPlayability {
   bool _waitingToNotify = false;
   int _routeFailureRevision = 0;
   bool _routeFailureTransient = false;
+  bool _routeFailureRateLimited = false;
   Duration? _routeFailureRetryAfter;
 
   /// Active fallback requests stop if a preflight observes a route-wide
   /// failure. An inconclusive sample from one recording leaves this unchanged.
   int get routeFailureRevision => _routeFailureRevision;
   bool get routeFailureTransient => _routeFailureTransient;
+  bool get routeFailureRateLimited => _routeFailureRateLimited;
   Duration? get routeFailureRetryAfter => _routeFailureRetryAfter;
 
   void _recordRouteFailure(Server server,
-      {required bool transient, Duration? retryAfter}) {
+      {required bool transient,
+      bool rateLimited = false,
+      Duration? retryAfter}) {
     final cooldown = globals.service.musicSpeculationCooldown(server);
     _routeFailureRetryAfter =
         retryAfter != null && retryAfter > (cooldown ?? Duration.zero)
             ? retryAfter
             : cooldown;
     _routeFailureTransient = transient && _routeFailureRetryAfter == null;
+    _routeFailureRateLimited = rateLimited;
     _routeFailureRevision++;
   }
 
@@ -1144,6 +1149,7 @@ final class MusicRecommendationPlayability {
           (error is! TimeoutException &&
               isMusicBrowseConnectionFailure(error))) {
         _recordRouteFailure(server,
+            rateLimited: instance?.isRateLimited == true,
             transient: !blocked &&
                 instance?.retryAfter == null &&
                 isMusicBrowseConnectionFailure(error),
@@ -1196,47 +1202,53 @@ final class MusicRecommendationPlayability {
   }
 
   Future<bool?> _probePrepared(
-          Video detail, Server server, bool Function() isCurrent,
-          {void Function(String url)? onDecodedRendition,
-          void Function(MusicAudioQuality)? onAudioOpening,
-          MusicProbeRoute? clients}) =>
-      probeMusicRenditions(
-        detail,
-        server,
-        quality: MusicStreamingQuality.forDatabase(_owner),
-        isCurrent: isCurrent,
-        onDecodedRendition: onDecodedRendition,
-        sharedOpening: clients == null
-            ? null
-            : (url) => BrowseMusicOpening.instance.verification(
-                globals.service
-                    .musicOpeningSource(detail.videoId, response: detail),
-                url),
-        advice: clients == null ? null : _openingAdvice(server, detail.videoId),
-        onAudioOpening: onAudioOpening,
-        onSlowOpening: clients == null
-            ? null
-            : () {
-                if (isCurrent()) {
-                  _slowOpening = (scope: _scope(server), at: _clock());
-                }
-              },
-        clients: clients,
-        onInstanceRetryAfter: (status, header) {
-          // Keep the instance's delay across Discover refreshes. A companion
-          // response cannot reach this callback.
-          if (!isCurrent()) return;
-          final api = globals.service;
-          final delay = api.retryAfterDelay(header) ??
-              (status == 429 ? const Duration(seconds: 30) : null);
-          if (delay != null && delay > Duration.zero) {
-            api.rememberMusicMediaCooldown(server, delay);
-          }
-        },
-        onRouteFailureReason: (transient) {
-          if (isCurrent()) _recordRouteFailure(server, transient: transient);
-        },
-      );
+      Video detail, Server server, bool Function() isCurrent,
+      {void Function(String url)? onDecodedRendition,
+      void Function(MusicAudioQuality)? onAudioOpening,
+      MusicProbeRoute? clients}) {
+    var rateLimited = false;
+    return probeMusicRenditions(
+      detail,
+      server,
+      quality: MusicStreamingQuality.forDatabase(_owner),
+      isCurrent: isCurrent,
+      onDecodedRendition: onDecodedRendition,
+      sharedOpening: clients == null
+          ? null
+          : (url) => BrowseMusicOpening.instance.verification(
+              globals.service
+                  .musicOpeningSource(detail.videoId, response: detail),
+              url),
+      advice: clients == null ? null : _openingAdvice(server, detail.videoId),
+      onAudioOpening: onAudioOpening,
+      onSlowOpening: clients == null
+          ? null
+          : () {
+              if (isCurrent()) {
+                _slowOpening = (scope: _scope(server), at: _clock());
+              }
+            },
+      clients: clients,
+      onInstanceRetryAfter: (status, header) {
+        // Keep the instance's delay across Discover refreshes. A companion
+        // response cannot reach this callback.
+        if (!isCurrent()) return;
+        rateLimited = status == 429;
+        final api = globals.service;
+        final delay = api.retryAfterDelay(header) ??
+            (status == 429 ? const Duration(seconds: 30) : null);
+        if (delay != null && delay > Duration.zero) {
+          api.rememberMusicMediaCooldown(server, delay);
+        }
+      },
+      onRouteFailureReason: (transient) {
+        if (isCurrent()) {
+          _recordRouteFailure(server,
+              transient: transient, rateLimited: rateLimited);
+        }
+      },
+    );
+  }
 }
 
 final class _PendingProbe {
