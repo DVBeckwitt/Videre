@@ -58,6 +58,7 @@ class BetterPlayerController {
 
   ///List of files to delete once player disposes.
   final List<File> _tempFiles = [];
+  static int _nextTempFileId = 0;
 
   ///Stream controller which emits stream when control visibility changes.
   final StreamController<bool> _controlsVisibilityStreamController =
@@ -906,52 +907,32 @@ class BetterPlayerController {
         }
         break;
       case BetterPlayerDataSourceType.file:
-        final file = File(betterPlayerDataSource.url);
-        if (!file.existsSync()) {
-          BetterPlayerUtils.log(
-              "File ${file.path} doesn't exists. This may be because "
-              "you're acessing file from native path and Flutter doesn't "
-              "recognize this path.");
-        }
-
-        await videoPlayerController?.setFileDataSource(
-            File(betterPlayerDataSource.url),
-            showNotification: _betterPlayerDataSource
-                ?.notificationConfiguration?.showNotification,
-            title: _betterPlayerDataSource?.notificationConfiguration?.title,
-            author: _betterPlayerDataSource?.notificationConfiguration?.author,
-            imageUrl:
-                _betterPlayerDataSource?.notificationConfiguration?.imageUrl,
-            notificationChannelName: _betterPlayerDataSource
-                ?.notificationConfiguration?.notificationChannelName,
-            overriddenDuration: _betterPlayerDataSource!.overriddenDuration,
-            activityName: _betterPlayerDataSource
-                ?.notificationConfiguration?.activityName,
-            clearKey: _betterPlayerDataSource?.drmConfiguration?.clearKey);
-        break;
       case BetterPlayerDataSourceType.memory:
-        final file = await _createFile(_betterPlayerDataSource!.bytes!,
-            extension: _betterPlayerDataSource!.videoExtension);
-
-        if (file.existsSync()) {
-          await videoPlayerController?.setFileDataSource(file,
-              showNotification: _betterPlayerDataSource
-                  ?.notificationConfiguration?.showNotification,
-              title: _betterPlayerDataSource?.notificationConfiguration?.title,
-              author:
-                  _betterPlayerDataSource?.notificationConfiguration?.author,
-              imageUrl:
-                  _betterPlayerDataSource?.notificationConfiguration?.imageUrl,
-              notificationChannelName: _betterPlayerDataSource
-                  ?.notificationConfiguration?.notificationChannelName,
-              overriddenDuration: _betterPlayerDataSource!.overriddenDuration,
-              activityName: _betterPlayerDataSource
-                  ?.notificationConfiguration?.activityName,
-              clearKey: _betterPlayerDataSource?.drmConfiguration?.clearKey);
+        final File file;
+        if (betterPlayerDataSource.type == BetterPlayerDataSourceType.memory) {
+          file = await _createFile(betterPlayerDataSource.bytes!,
+              extension: betterPlayerDataSource.videoExtension);
+          if (_disposed || sourceGeneration != _sourceGeneration) {
+            await file.delete();
+            return;
+          }
           _tempFiles.add(file);
         } else {
-          throw ArgumentError("Couldn't create file from memory.");
+          file = File(betterPlayerDataSource.url);
+          if (!file.existsSync()) {
+            BetterPlayerUtils.log("File ${file.path} does not exist.");
+          }
         }
+        final notification = betterPlayerDataSource.notificationConfiguration;
+        await videoPlayerController?.setFileDataSource(file,
+            showNotification: notification?.showNotification,
+            title: notification?.title,
+            author: notification?.author,
+            imageUrl: notification?.imageUrl,
+            notificationChannelName: notification?.notificationChannelName,
+            overriddenDuration: betterPlayerDataSource.overriddenDuration,
+            activityName: notification?.activityName,
+            clearKey: betterPlayerDataSource.drmConfiguration?.clearKey);
         break;
     }
     if (_disposed || sourceGeneration != _sourceGeneration) return;
@@ -967,7 +948,7 @@ class BetterPlayerController {
       {String? extension = "temp"}) async {
     final String dir = (await getTemporaryDirectory()).path;
     final File temp = File(
-        '$dir/better_player_${DateTime.now().millisecondsSinceEpoch}.$extension');
+        '$dir/better_player_${DateTime.now().millisecondsSinceEpoch}_${_nextTempFileId++}.$extension');
     await temp.writeAsBytes(bytes);
     return temp;
   }

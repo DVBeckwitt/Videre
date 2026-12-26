@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:ui' show AppLifecycleState;
 
 import 'package:flutter/foundation.dart';
@@ -147,6 +148,44 @@ void main() {
   VideoPlayerPlatform.instance = platform;
   setUp(platform.reset);
   tearDown(platform.disposeRemainingTextures);
+
+  test('delayed memory staging cannot replace the current decoder source',
+      () async {
+    final controller =
+        BetterPlayerController(const BetterPlayerConfiguration());
+    final cache = await Directory.systemTemp.createTemp('river-memory-');
+    final requested = Completer<void>();
+    final directory = Completer<String>();
+    const channel = MethodChannel('plugins.flutter.io/path_provider');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method != 'getTemporaryDirectory')
+        throw MissingPluginException();
+      requested.complete();
+      return directory.future;
+    });
+    try {
+      final stale = controller.setupDataSource(BetterPlayerDataSource.memory(
+        const [1, 2, 3],
+        videoExtension: 'mp4',
+      ));
+      await requested.future.timeout(const Duration(seconds: 3));
+      const current = 'file:///local/current.mp4';
+      await controller.setupDataSource(
+          BetterPlayerDataSource(BetterPlayerDataSourceType.podcast, current));
+      directory.complete(cache.path);
+      await stale;
+      expect(platform.sources.map((load) => load.source.uri), [current]);
+      expect(cache.listSync(), isEmpty);
+    } finally {
+      if (!directory.isCompleted) directory.complete(cache.path);
+      messenger.setMockMethodCallHandler(channel, null);
+      controller.dispose();
+      await Future<void>.delayed(Duration.zero);
+      await cache.delete(recursive: true);
+    }
+  });
 
   test('publisher video opens only as a progressive podcast source', () async {
     final controller =
