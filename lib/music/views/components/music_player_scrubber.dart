@@ -83,6 +83,8 @@ class _MusicPlayerScrubberState extends State<MusicPlayerScrubber> {
 
   void _finish(double value) {
     if (!_current || _preview == null) return;
+    // Slider also ends a held tap when a parent scroll takes the gesture.
+    if (_pointer != null) return _cancel();
     if (!_pointerScrub && widget.lyricAt != null) {
       // A keyboard or accessibility step starts and finishes in one frame.
       // Keep its hint readable while the slider resumes following playback.

@@ -12,6 +12,43 @@ void main() {
   final hint = find.byKey(const ValueKey('music-player-scrub-preview'));
   final cue = find.byKey(const ValueKey('music-player-scrub-lyric'));
 
+  testWidgets('scrolling the player from a held preview does not seek',
+      (tester) async {
+    final commits = <double>[];
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: ListView(children: [
+          const SizedBox(height: 150),
+          MusicPlayerScrubber(
+            style: MusicScrubberStyle.gapped,
+            semanticLabel: 'Playback position',
+            position: 10000,
+            maxPosition: 750000,
+            onChangeEnd: commits.add,
+            lyricAt: (_) => 'Preview',
+          ),
+          const SizedBox(height: 700),
+        ]),
+      ),
+    ));
+    final start = tester.getCenter(progress);
+    final drag = await tester.startGesture(start);
+    await tester.pump(const Duration(milliseconds: 150));
+    expect(hint, findsOneWidget);
+    await drag.moveBy(const Offset(8, -28));
+    await drag.moveBy(const Offset(8, -60));
+    await tester.pump();
+    expect(tester.getCenter(progress).dy, lessThan(start.dy));
+    expect(commits, isEmpty);
+    expect(hint, findsNothing);
+    await drag.up();
+    await tester.pumpAndSettle();
+    expect(commits, isEmpty);
+    await tester.tap(progress);
+    await tester.pumpAndSettle();
+    expect(commits, [375000]);
+  });
+
   for (final style in MusicScrubberStyle.values) {
     testWidgets(
         '${style.name} shows precise time and only the current lyric while dragging',
