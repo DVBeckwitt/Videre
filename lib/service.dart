@@ -8686,15 +8686,6 @@ class Service {
         videoId: videoId, deleteRemote: deleteRemote);
   }
 
-  Future<void> addToUserHistory(String videoId) async {
-    var req = await buildRequest(urlAddDeleteHistory,
-        pathParams: {':id': videoId}, authenticated: true, forceJson: true);
-
-    final response =
-        await _sameOriginClient.post(req.uri, headers: req.headers);
-    handleResponse(response);
-  }
-
   Future<Server?> _historyAccount(IDbClient owner) async {
     try {
       return await _authenticatedAccount(owner);

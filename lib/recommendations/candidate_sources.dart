@@ -15,7 +15,6 @@ import 'package:clipious/playlists/models/playlist.dart';
 import 'package:clipious/service.dart';
 import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/settings/models/db/settings.dart';
-import 'package:clipious/settings/models/errors/no_server_selected.dart';
 import 'package:clipious/subscription_management/services/subscription_account.dart';
 import 'package:clipious/utils/interfaces/db.dart';
 import 'package:clipious/utils/models/image_object.dart';
@@ -78,26 +77,6 @@ class RecommendationCandidates {
   void clearVideoDiscovery() {
     _videoSearches.clear();
     _onlineSubscriptionCreators.clear();
-  }
-
-  Future<bool> hasVideoDiscoverySubscriptions() async {
-    if (!_current) return false;
-    try {
-      final account = await SubscriptionAccount.resolve(_database);
-      if (!_current) return false;
-      if (account != null) return true;
-      final offline = await _database.getOfflineSubscriptions();
-      return _current &&
-          offline.any((channel) => _channelId.hasMatch(channel.channelId));
-    } on Exception {
-      return false;
-    } on NoServerSelected {
-      return false;
-    } on UnsupportedError {
-      return false;
-    } on StateError {
-      return false;
-    }
   }
 
   static const maximumLocalCandidates = 80;
