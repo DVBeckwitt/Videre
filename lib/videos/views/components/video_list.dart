@@ -381,12 +381,9 @@ class VideoList<T extends IdedVideo> extends StatelessWidget {
               return namedFeed == null
                   ? buildRows((action) => action)
                   : SubscriptionGroupPageProgress(
-                      loading: state.loading,
+                      feed: namedFeed,
+                      state: state,
                       visibleCount: items.length,
-                      canLoad: namedFeed.getHasMore(),
-                      failed: state.error != ItemListErrors.none ||
-                          namedFeed.groupAccountFailed ||
-                          namedFeed.groupFailedChannelCount > 0,
                       builder: (_, __, track) => buildRows(track));
             },
           );

@@ -263,12 +263,26 @@ class SubscriptionVideoList extends PaginatedList<Video> {
   bool groupHadHiddenVideos = false;
 
   bool get isNamedGroup => namedGroupChannelIds != null;
+  bool get _membersFailed =>
+      _failedLocal.isNotEmpty || _failedFollowed.isNotEmpty;
+  bool get hasGroupFailures => groupAccountFailed || _membersFailed;
+
+  // A channel followed locally and on another server still counts once.
+  static int _channelCount(Set<String> a, Set<String> b) {
+    if (a.length > b.length) return _channelCount(b, a);
+    var count = b.length;
+    for (final id in a) {
+      if (!b.contains(id)) count++;
+    }
+    return count;
+  }
+
   int get groupFailedChannelCount =>
-      {..._failedLocal, ..._failedFollowed}.length;
+      _channelCount(_failedLocal, _failedFollowed);
   int get groupStalledChannelCount => _stalled.length;
   int? get groupEligibleChannelCount => _groupAccountMembers == null
       ? null
-      : {..._groupLocalMembers, ..._groupAccountMembers!}.length;
+      : _channelCount(_groupLocalMembers, _groupAccountMembers!);
   bool get groupFallbackPending =>
       isNamedGroup &&
       !hasMoreOnline &&
@@ -612,7 +626,7 @@ class SubscriptionVideoList extends PaginatedList<Video> {
       final preferred = filter == null || filter.exclude
           ? const <String>{}
           : filter.channelIds;
-      final retryMembers = isNamedGroup && groupFailedChannelCount > 0;
+      final retryMembers = isNamedGroup && _membersFailed;
       final retryAccount = isNamedGroup && groupAccountFailed;
       final retryGroup = retryMembers || retryAccount;
       final queued = {
@@ -1137,8 +1151,7 @@ class SubscriptionVideoList extends PaginatedList<Video> {
     final previousPage = page;
     if (hasMoreOnline &&
         !_retryOnlinePage &&
-        (!isNamedGroup ||
-            (groupFailedChannelCount == 0 && !groupAccountFailed))) {
+        (!isNamedGroup || !hasGroupFailures)) {
       page = page + 1;
     }
     try {
@@ -1217,13 +1230,14 @@ class SubscriptionVideoList extends PaginatedList<Video> {
   @override
   bool getHasMore() {
     if (isNamedGroup &&
-        (namedGroupChannelIds!.isEmpty || groupEligibleChannelCount == 0)) {
+        (namedGroupChannelIds!.isEmpty ||
+            (_groupLocalMembers.isEmpty &&
+                _groupAccountMembers?.isEmpty == true))) {
       return false;
     }
     return hasMoreOnline ||
         groupFallbackPending ||
-        groupAccountFailed ||
-        groupFailedChannelCount > 0 ||
+        hasGroupFailures ||
         continuations.values.any((v) => v != _done);
   }
 

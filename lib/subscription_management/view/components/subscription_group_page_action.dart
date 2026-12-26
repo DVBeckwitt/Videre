@@ -122,13 +122,15 @@ class SubscriptionGroupPageProgress extends StatefulWidget {
   final Widget Function(BuildContext context, int? focusIndex,
       VoidCallback Function(VoidCallback) onPage) builder;
 
-  const SubscriptionGroupPageProgress(
+  SubscriptionGroupPageProgress(
       {super.key,
-      required this.loading,
+      required ItemListState<Object?> state,
+      required SubscriptionVideoList feed,
       required this.visibleCount,
-      required this.failed,
-      required this.canLoad,
-      required this.builder});
+      required this.builder})
+      : loading = state.loading,
+        failed = state.error != ItemListErrors.none || feed.hasGroupFailures,
+        canLoad = feed.getHasMore();
 
   @override
   State<SubscriptionGroupPageProgress> createState() =>

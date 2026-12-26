@@ -163,7 +163,7 @@ void main() {
     await db.close();
   });
 
-  Future<FileDB> openAccountMarkers() async {
+  Future<void> useTemporaryDocuments() async {
     TestWidgetsFlutterBinding.ensureInitialized();
     const pathProvider = MethodChannel('plugins.flutter.io/path_provider');
     final messenger =
@@ -176,6 +176,10 @@ void main() {
       messenger.setMockMethodCallHandler(pathProvider, null);
       await directory.delete(recursive: true);
     });
+  }
+
+  Future<FileDB> openAccountMarkers() async {
+    await useTemporaryDocuments();
     await signIntoPlayback();
     final server = await db.getCurrentlySelectedServer();
     await fileDb.useServer(server);
@@ -439,9 +443,11 @@ void main() {
 
     expect((await list.getItems()).single.videoId, 'local');
     expect(list.groupAccountFailed, isTrue);
+    expect(list.hasGroupFailures, isTrue);
     expect(list.getHasMore(), isTrue);
     expect((await list.getMoreItems()).single.videoId, 'account');
     expect(list.groupAccountFailed, isFalse);
+    expect(list.hasGroupFailures, isFalse);
     expect(fakeService.feedPages, [1, 1]);
     expect(fakeService.channelRequests, [(firstMember, null)]);
     expect(list.continuations[firstMember], 'older');
@@ -468,10 +474,12 @@ void main() {
     expect(list.visibleItems(await list.getMoreItems()).length, 1);
     expect(timedOut.started.isCompleted, isTrue);
     expect(list.groupFailedChannelCount, 1);
+    expect(list.hasGroupFailures, isTrue);
     timedOut.response.complete(
         VideosWithContinuation([upload('late', secondMember, 80)], null));
     expect(list.visibleItems(await list.getMoreItems()).single.videoId, 'b');
     expect(list.groupFailedChannelCount, 0);
+    expect(list.hasGroupFailures, isFalse);
     expect(
         fakeService.channelRequests
             .where((entry) => entry.$1 == firstMember)
@@ -538,11 +546,35 @@ void main() {
     expect(list.getHasMore(), isFalse);
   });
 
+  test('group counts a channel followed locally and on another server once',
+      () async {
+    await useTemporaryDocuments();
+    const other = Server(
+        id: 'separate', url: 'https://other.example', authToken: 'fixture');
+    await db.upsertServer(other);
+    await SubscriptionAccount.save(db, other.accountId);
+    if (Platform.isAndroid) {
+      final mirror = await fileDb.forProfile(db.profileId).getGenericSettings();
+      expect(mirror.subscriptionNotificationAccountId, other.accountId);
+    }
+    await db.addOfflineSubscription(const OfflineSubscription(
+        channelId: firstMember, channelName: 'Local member'));
+    fakeService.follows = [firstMember, secondMember];
+    fakeService.suppliedFeeds[1] = UserFeed([], []);
+    final list = named();
+    await list.getItems();
+    expect(fakeService.feedAccounts, [other.accountId]);
+    expect(fakeService.uploadAccounts, [playback.accountId]);
+    expect(list.groupEligibleChannelCount, 2);
+  });
+
   test('a group with no currently followed members has no older action',
       () async {
     await setUpNamedAccount();
     fakeService.suppliedFeeds[1] = UserFeed([], []);
     final list = SubscriptionVideoList(namedGroupChannelIds: {'not-followed'});
+    expect(list.groupEligibleChannelCount, isNull);
+    expect(list.getHasMore(), isTrue);
     expect(list.visibleItems(await list.getItems()), isEmpty);
     expect(list.groupEligibleChannelCount, 0);
     expect(list.getHasMore(), isFalse);
