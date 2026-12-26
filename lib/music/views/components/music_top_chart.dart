@@ -269,7 +269,7 @@ class _ChartSourceButton extends StatelessWidget {
           label: name,
           child: ClipRRect(
             borderRadius: BorderRadius.circular(6),
-            child: Image.asset('assets/chart_providers/$asset.png',
+            child: Image.asset('assets/chart_providers/$asset.webp',
                 width: 28, height: 28, excludeFromSemantics: true),
           ),
         ),
