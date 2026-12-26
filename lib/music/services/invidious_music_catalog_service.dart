@@ -3525,6 +3525,7 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
     Playlist? first;
     final positions = _PlaylistSourcePositions.chart();
     final recordings = <String, Video>{};
+    final collections = <String>{};
     final covers = _savedCovers(server);
     final account = WatchVideoAccount.fromServer(server);
 
@@ -3608,6 +3609,14 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
             video.title?.trim().isNotEmpty != true ||
             video.hasRestrictedDownloadVisibility ||
             !musicVideoAvailable(video)) {
+          continue;
+        }
+        // Playlist projection drops chapters and descriptions. Inspect them
+        // before taking the first 50 songs, even on an overlapping page.
+        if (collections.contains(video.videoId)) continue;
+        if (isGenreRecordingCollection(video)) {
+          collections.add(video.videoId);
+          recordings.remove(video.videoId);
           continue;
         }
         if ((video.lengthSeconds ?? 0) <= 0 && !musicVideoAllowed(video)) {

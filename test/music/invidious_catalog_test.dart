@@ -946,6 +946,64 @@ void main() {
       expect(requests, hasLength(1));
     });
 
+    for (final genre in [true, false]) {
+      final name = genre ? 'genre' : 'top';
+      test('published $name chart excludes tracklists before projecting songs',
+          () async {
+        final id =
+            genre ? catalog.genreChartsForMarket('US')['jazz']! : chartId;
+        final rows = [
+          {
+            ...rankedSong(0),
+            'title': 'Late Shift',
+            'lengthSeconds': 1201,
+            'description': 'Tracklist:\n0:00 Paper Lantern\n4:00 Glass River',
+          },
+          {
+            ...rankedSong(1),
+            'title': 'Concert Hall (Original Mix)',
+            'lengthSeconds': 1201,
+          },
+          {...rankedSong(2), 'title': 'Jazz DJ Set'},
+          for (var i = 3; i < 52; i++) rankedSong(i),
+        ];
+        respond = (request) async => _json({
+              ...chart(rows, count: rows.length, id: id),
+              'authorId': musicChartPublisher,
+            }, request);
+        final tracks = await catalog.getChartSongs(id);
+        expect(tracks.map((song) => song.playlistIndex),
+            [1, for (var i = 3; i < 52; i++) i]);
+        expect(requests, hasLength(1));
+      });
+    }
+
+    test('overlapping chart details disqualify a collection for the whole read',
+        () async {
+      respond = (request) async {
+        final first = requestedPage(request) == '1';
+        return _json(
+            chart([
+              if (first) ...[
+                rankedSong(0),
+                rankedSong(1)
+              ] else ...[
+                {
+                  ...rankedSong(1),
+                  'description':
+                      'Tracklist:\n0:00 Paper Lantern\n0:45 Glass River',
+                },
+                rankedSong(2),
+                rankedSong(3, id: _discoveryId(1)),
+              ]
+            ], count: 4),
+            request);
+      };
+      final tracks = await catalog.getChartSongs(chartId);
+      expect(tracks.map((song) => song.playlistIndex), [0, 2]);
+      expect(requests, hasLength(2));
+    });
+
     for (final invalid in ['owner', 'private', 'unknown']) {
       test('published genre chart rejects $invalid visibility or owner',
           () async {
