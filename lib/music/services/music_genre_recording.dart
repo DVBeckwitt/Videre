@@ -43,9 +43,10 @@ final _mixChannel = RegExp(r'\bmixes\b', caseSensitive: false);
 // Subtitles advertising the whole release, e.g. "At the festival | Full Show".
 // The same words in the name of a song do not establish that it is a set.
 const _completeLabel =
-    r'\s*(?:full live set|full show|[áa]lbum completo|concert int[ée]gral)\s*';
+    r'\s*(?:full live set|full show|[áa]lbum completo|concert int[ée]gral|'
+    r'フルアルバム|полный концерт|经典歌曲合集)\s*';
 final _completeRelease = RegExp(
-    '(?:\\($_completeLabel\\)|\\[$_completeLabel\\]|\\|$_completeLabel)'
+    '(?:\\($_completeLabel\\)|\\[$_completeLabel\\]|【$_completeLabel】|（$_completeLabel）|\\|$_completeLabel)'
     r'\s*$',
     caseSensitive: false);
 final _countedRecordings = RegExp(

@@ -84,6 +84,10 @@ void main() {
       'Harbor Quartet – Live at Riverside [Full Show]',
       'Isla Norte — Mareas (Álbum completo)',
       'Quatuor des îles – Paris [Concert intégral]',
+      '蒼い街【フルアルバム】',
+      'Северный свет (Полный концерт)',
+      '星河电台【经典歌曲合集】',
+      '星河电台（经典歌曲合集）',
     ]) {
       expect(hasGenreCollectionLabel(title, null, 2470), isTrue, reason: title);
       expect(hasGenreCollectionLabel(title, null, 240), isFalse, reason: title);
@@ -93,6 +97,11 @@ void main() {
       'Harbor Quartet – Full Show (Official Audio)',
       'The Full Show Must Go On',
       'Selene – After Midnight (Live at Riverside Festival)',
+      '蒼い街【ロングリミックス】',
+      'Северный свет (Концертная версия)',
+      '星河（现场版）',
+      '蒼い街【第2楽章】',
+      '星河电台【经典歌曲合集）',
     ]) {
       expect(hasGenreCollectionLabel(title, null, 4500), isFalse,
           reason: title);
