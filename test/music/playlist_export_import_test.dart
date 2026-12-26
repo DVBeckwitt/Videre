@@ -157,6 +157,7 @@ void main() {
     final reissue = _track('reissuecopy', album: 'Collected Singles');
     final probes = <String>[];
     late _Catalog catalog;
+    late PlaylistImportMatcher matcher;
 
     Future<PlaylistImportMatch> match(List<MusicTrack> Function(String) lookup,
         {PlaylistExportTrack? requested}) async {
@@ -168,7 +169,8 @@ void main() {
         return true;
       });
       catalog = _Catalog.byQuery(lookup);
-      return _matcher(db, catalog).match(requested ?? row);
+      matcher = _matcher(db, catalog);
+      return matcher.match(requested ?? row);
     }
 
     test('a declared remaster keeps its year across import title separators',
@@ -346,6 +348,28 @@ void main() {
       expect(result.status, PlaylistMatchStatus.review);
       expect(result.alternates, [concert]);
       expect(probes, isEmpty);
+    });
+
+    test('a live deluxe release stays a manual import choice', () async {
+      final concert =
+          _track('livedeluxe1', album: 'Record (Live) [Deluxe Edition]');
+      final wrong = await match((_) => [concert]);
+      expect(wrong.status, PlaylistMatchStatus.review);
+      expect(wrong.selected, isNull);
+      expect(wrong.alternates, [concert]);
+      expect(probes, isEmpty);
+      final chosen = await matcher.choose(wrong.alternates.single);
+      expect(chosen?.videoId, concert.videoId);
+      expect(chosen?.musicMetadata?.versionOrigin?.manual, isTrue);
+
+      final exact =
+          await match((query) => query == byAlbum ? [_studio] : [concert]);
+      expect(exact.selected?.videoId, _studio.videoId);
+      expect(probes, [_studio.videoId]);
+
+      final deluxe = _track('deluxestud1', album: 'Record [Deluxe Edition]');
+      final reissue = await match((_) => [deluxe]);
+      expect(reissue.selected?.videoId, deluxe.videoId);
     });
 
     test('a crowded search cannot be resolved by a different album', () async {

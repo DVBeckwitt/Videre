@@ -490,6 +490,8 @@ void main() {
       'Night (Demo)',
       'Night (En vivo)',
       'Night（ライブ盤）',
+      'Night (Live) [Deluxe Edition]',
+      'Night [Instrumentals] (Deluxe Edition)',
       'Instrumentals',
       'En vivo',
     ]) {
@@ -505,6 +507,8 @@ void main() {
     for (final album in [
       'Collected Singles',
       'Night (Deluxe Edition)',
+      'Live Forever [Deluxe Edition]',
+      'Night (Live Forever) [Deluxe Edition]',
       'Demo Day',
       'En vivo para ti',
       'The Night of Demos',

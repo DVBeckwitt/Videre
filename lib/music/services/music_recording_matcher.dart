@@ -31,6 +31,7 @@ final _albumEnd =
         '\\s*\\[($_albumOnly)\\]|\\s*（($_albumOnly)）)\$');
 final _albumEdition = RegExp(
     '^(?:mtv unplugged\\b|$_albumOnly\$|($_qualifier)(?:\$| (?:album|record|version|edition)\$| (?:at|from|in) .+))');
+final _deluxeEdition = RegExp(r'\s*(?:\(deluxe edition\)|\[deluxe edition\])$');
 
 ({String base, String edition})? _titledEdition(String label,
     {bool album = false}) {
@@ -43,9 +44,15 @@ final _albumEdition = RegExp(
   );
 }
 
-String? _releaseEdition(String album) =>
-    _titledEdition(album, album: true)?.edition ??
-    (_albumEdition.hasMatch(album) ? album : null);
+String? _releaseEdition(String album) {
+  final release = album.replaceFirst(_deluxeEdition, '');
+  final edition = _titledEdition(release, album: true)?.edition;
+  if (edition != null &&
+      (release == album || _albumEdition.hasMatch(edition))) {
+    return edition;
+  }
+  return _albumEdition.hasMatch(release) ? release : null;
+}
 
 String _label(String text) => unicode.nfc(
     text.trim().replaceAll(_spaces, ' ').replaceAll('’', "'").toLowerCase());
