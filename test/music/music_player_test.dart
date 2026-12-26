@@ -127,6 +127,18 @@ import '../test_player_cubit.dart';
 import '../test_settings_cubit.dart';
 import 'music_recommendation_playability_fixture.dart';
 
+class _CountingQueueMetadata extends MusicMetadata {
+  _CountingQueueMetadata() : super(title: 'Song', artist: 'Singer');
+
+  int titleReads = 0;
+
+  @override
+  String get title {
+    titleReads++;
+    return super.title;
+  }
+}
+
 class _ArtistCatalog extends MusicCatalogService {
   final searches = <String>[];
   final opened = <String>[];
@@ -8773,11 +8785,13 @@ void main() {
     });
   }
 
-  testWidgets('queue Find keeps its search results through playback progress',
+  testWidgets('queue Find reuses row labels while typing and during playback',
       (tester) async {
+    final metadata = _CountingQueueMetadata();
     final songs = [
-      song,
-      ...List.generate(600, (i) => next.copyWith(videoId: 'queue-filler-$i')),
+      song.copyWith(musicMetadata: metadata),
+      for (var i = 0; i < 600; i++)
+        next.copyWith(videoId: 'queue-filler-$i', musicMetadata: metadata),
     ];
     await player.seed(player.state.copyWith(
       videos: songs,
@@ -8789,8 +8803,17 @@ void main() {
     await tap(tester, 'music-queue-find');
     await tester.pumpAndSettle();
     final query = find.byKey(const ValueKey('music-queue-find-query'));
-    await tester.enterText(query, 'Song');
-    await tester.pumpAndSettle();
+    metadata.titleReads = 0;
+    for (final input in ['S', 'So', 'Son', 'Song']) {
+      await tester.enterText(query, input);
+      await tester.pumpAndSettle();
+    }
+    expect(metadata.titleReads, 0);
+    expect(
+        tester
+            .widget<ListView>(find.byKey(const ValueKey('Song')))
+            .semanticChildCount,
+        songs.length);
     var field = tester.widget<TextField>(query);
     var rebuilds = 0;
     for (var i = 1; i <= 6; i++) {

@@ -4315,6 +4315,14 @@ class _MusicQueueFindDialog extends StatefulWidget {
   State<_MusicQueueFindDialog> createState() => _MusicQueueFindDialogState();
 }
 
+typedef _QueueFindRow = ({
+  int position,
+  String id,
+  String title,
+  String artist,
+  String searchable,
+});
+
 class _MusicQueueFindDialogState extends State<_MusicQueueFindDialog> {
   final _query = TextEditingController();
 
@@ -4329,24 +4337,31 @@ class _MusicQueueFindDialogState extends State<_MusicQueueFindDialog> {
       MusicPlaybackTitles(builder: _buildDialog);
 
   Widget _buildDialog(BuildContext context, MusicPlaybackLabels labels) {
-    final locals = AppLocalizations.of(context)!;
-    final material = MaterialLocalizations.of(context);
-    final terms = musicSearchTerms(_query.text);
-    final matches =
-        <({int position, String id, String title, String artist})>[];
-    for (final (index, entry) in widget.entries.indexed) {
+    final rows = widget.entries.indexed.map((item) {
+      final (index, entry) = item;
       final (:title, :artist) = _queueDisplayLabels(entry, labels);
-      if (terms.isNotEmpty &&
-          !terms.every(normalizeMusicSearchText('$title $artist').contains)) {
-        continue;
-      }
-      matches.add((
+      return (
         position: index + 1,
         id: playbackQueueId(entry),
         title: title,
         artist: artist,
-      ));
-    }
+        searchable: normalizeMusicSearchText('$title $artist'),
+      );
+    }).toList();
+    // Queue and library changes rebuild the rows. Typing only filters them.
+    return StatefulBuilder(
+        builder: (context, updateQuery) =>
+            _results(context, rows, updateQuery));
+  }
+
+  Widget _results(
+      BuildContext context, List<_QueueFindRow> rows, StateSetter updateQuery) {
+    final locals = AppLocalizations.of(context)!;
+    final material = MaterialLocalizations.of(context);
+    final terms = musicSearchTerms(_query.text);
+    final matches = terms.isEmpty
+        ? rows
+        : rows.where((row) => terms.every(row.searchable.contains)).toList();
 
     return Dialog(
       insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
@@ -4363,7 +4378,7 @@ class _MusicQueueFindDialogState extends State<_MusicQueueFindDialog> {
                   controller: _query,
                   autofocus: true,
                   textInputAction: TextInputAction.search,
-                  onChanged: (_) => setState(() {}),
+                  onChanged: (_) => updateQuery(() {}),
                   decoration: InputDecoration(
                     labelText: locals.musicQueueFind,
                     suffixIcon: _query.text.isEmpty
@@ -4371,7 +4386,7 @@ class _MusicQueueFindDialogState extends State<_MusicQueueFindDialog> {
                         : IconButton(
                             tooltip: material.clearButtonTooltip,
                             icon: const Icon(Icons.clear),
-                            onPressed: () => setState(_query.clear),
+                            onPressed: () => updateQuery(_query.clear),
                           ),
                   ),
                 ),
@@ -4393,7 +4408,8 @@ class _MusicQueueFindDialogState extends State<_MusicQueueFindDialog> {
                         ScrollViewKeyboardDismissBehavior.onDrag,
                     itemCount: matches.length,
                     itemBuilder: (context, index) {
-                      final (:position, :id, :title, :artist) = matches[index];
+                      final (:position, :id, :title, :artist, searchable: _) =
+                          matches[index];
                       return ListTile(
                         key: ValueKey('music-queue-find-result-$id'),
                         leading: Text(
