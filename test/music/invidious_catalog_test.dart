@@ -975,7 +975,7 @@ void main() {
       Future<List<MusicTrack>> loadIncomplete() async {
         try {
           await load();
-          fail('A missing chart duration must not confirm the refresh.');
+          fail('An incomplete chart must not confirm the refresh.');
         } on MusicChartIncomplete catch (error) {
           return error.tracks;
         }
@@ -1107,6 +1107,7 @@ void main() {
 
       for (final mode in [
         'private overlap',
+        'rotated private overlap',
         'unindexed private overlap',
         'malformed overlap',
         'revoked tail',
@@ -1116,6 +1117,8 @@ void main() {
           final overlap = mode != 'distinct private';
           Map<String, Object?> hidden(int rank) => {
                 ...rankedSong(rank),
+                if (mode == 'rotated private overlap')
+                  'indexId': 'hidden-${requests.length}',
                 if (mode == 'unindexed private overlap') 'index': null,
                 'title': mode == 'malformed overlap'
                     ? <String>[]
@@ -1152,6 +1155,80 @@ void main() {
           expect(requests, hasLength(overlap ? 3 : 2));
         });
       }
+
+      for (final conflict in [false, true]) {
+        test(
+            '$entry follows overlapping chart slots to rank four '
+            '(conflict=$conflict)', () async {
+          final cache = chartCache();
+          if (conflict) {
+            await cache.writeChart(
+                chartId,
+                const [
+                  MusicTrack(videoId: _songId, title: 'Cached', isListed: true),
+                ],
+                isCurrent: () => true);
+          }
+          respond = (request) async {
+            final rows = switch (requestedPage(request)) {
+              '1' => [
+                  rankedSong(0),
+                  {...rankedSong(1), 'indexId': 'first'},
+                ],
+              '2' => [
+                  {
+                    ...rankedSong(1, id: conflict ? _discoveryId(9) : null),
+                    'indexId': 'replacement',
+                  },
+                  rankedSong(2),
+                ],
+              '3' => [rankedSong(3)],
+              _ => throw StateError('Unexpected extra chart request.'),
+            };
+            return _json(chart(rows, count: 4), request);
+          };
+
+          final tracks = conflict ? await loadIncomplete() : await load();
+          final ranks = [0, if (!conflict) 1, 2, 3];
+          expect(tracks.map((track) => track.playlistIndex), ranks);
+          expect(tracks.map((track) => track.videoId), ranks.map(_discoveryId));
+          expect(requests, hasLength(3));
+          if (conflict) {
+            expect(cache.readChart(chartId)!.single.videoId, _songId);
+          }
+        });
+      }
+
+      test('$entry keeps a constant zero index unranked and partial', () async {
+        respond = (request) async => _json(
+            chart([rankedSong(0), rankedSong(0, id: _discoveryId(1))],
+                count: 2),
+            request);
+        final tracks = await loadIncomplete();
+        expect(tracks.map((track) => track.videoId), [0, 1].map(_discoveryId));
+        expect(tracks.map((track) => track.playlistIndex), [null, null]);
+        expect(requests, hasLength(2));
+      });
+
+      test('$entry counts an overlapping chart entry once if its index drops',
+          () async {
+        final repeated = {...rankedSong(1), 'indexId': 'same'};
+        respond = (request) async {
+          final rows = switch (requestedPage(request)) {
+            '1' => [rankedSong(0), repeated],
+            '2' => [
+                {...repeated, 'index': null},
+                rankedSong(2)
+              ],
+            '3' => [rankedSong(3)],
+            _ => throw StateError('Unexpected extra chart request.'),
+          };
+          return _json(chart(rows, count: 4), request);
+        };
+        final tracks = await load();
+        expect(tracks.map((track) => track.playlistIndex), [0, 1, 2, 3]);
+        expect(requests, hasLength(3));
+      });
 
       test('$entry restores a missing duration from an overlapping page only',
           () async {
@@ -5169,6 +5246,17 @@ void main() {
       test('For You uses same-instance charts after search HTTP $status',
           () async {
         final chartId = musicCharts.first.playlistId;
+        final cache = MusicDiscoverCache.forProfile(db, db.profileId,
+            source: db.getAccount(instance.accountId)!,
+            country: db.getSettings(browsingCountry)?.value ?? 'US',
+            filters: MusicDiscoverCache.filterFingerprint(db),
+            proxy: NetworkProxy.instance.config);
+        await cache.writeChart(
+            chartId,
+            const [
+              MusicTrack(videoId: _songId, title: 'Cached', isListed: true),
+            ],
+            isCurrent: () => true);
         respond = (request) async {
           expect(request.url.origin, instance.url);
           if (request.url.path == '/api/v1/search') {
@@ -5194,6 +5282,8 @@ void main() {
             await catalog.getDiscoverySongs(excludeVideoIds: {_discoveryId(0)});
 
         expect(tracks.single.videoId, _discoveryId(1));
+        expect(tracks.single.playlistIndex, isNull);
+        expect(cache.readChart(chartId)!.single.videoId, _songId);
         expect(requests.map((request) => request.url.path),
             ['/api/v1/search', '/api/v1/playlists/$chartId']);
       });

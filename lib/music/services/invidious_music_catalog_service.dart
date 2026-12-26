@@ -3510,7 +3510,8 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
 
   Future<MusicCollection> _chartCollection(Service api, Server server,
       String playlistId, Future<void> Function() checkSession,
-      {void Function(MusicCollection)? onProgress}) async {
+      {void Function(MusicCollection)? onProgress,
+      bool allowUnrankedFallback = false}) async {
     String currentRegion() => db.getSettings(browsingCountry)?.value ?? 'US';
     final region = currentRegion();
     final genreChart = usMusicGenreCharts.containsValue(playlistId);
@@ -3522,13 +3523,22 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
     }
 
     Playlist? first;
-    final positions = _PlaylistSourcePositions();
+    final positions = _PlaylistSourcePositions.chart();
     final recordings = <String, Video>{};
     final covers = _savedCovers(server);
     final account = WatchVideoAccount.fromServer(server);
 
     MusicCollection collection(Playlist playlist, {required bool complete}) {
+      final conflicts = positions.conflicts;
+      // Some instances stamp every row with zero. Keep those songs as an
+      // unranked partial list. Otherwise omit only the disputed positions.
+      final unranked = conflicts.contains(0) &&
+          recordings.length > 1 &&
+          recordings.values.every((video) => video.index == 0);
       final ranked = recordings.values.indexed.toList();
+      if (conflicts.isNotEmpty && !unranked) {
+        ranked.removeWhere((row) => conflicts.contains(row.$2.index));
+      }
       if (ranked.every((row) => (row.$2.index ?? -1) >= 0)) {
         ranked.sort((a, b) {
           final order = a.$2.index!.compareTo(b.$2.index!);
@@ -3539,11 +3549,13 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
           .take(genreChart ? musicGenreCollectionLimit : _maximumChartTracks);
       final ready = [
         for (final (_, video) in top)
-          if ((video.lengthSeconds ?? 0) > 0) video,
+          if ((video.lengthSeconds ?? 0) > 0)
+            unranked ? video.copyWith(index: null) : video,
       ];
       // Keep gaps in the source ranking. An eligible row without a duration
       // cannot confirm a complete chart, even if other rows are usable.
-      final finished = complete && ready.length == top.length;
+      final finished =
+          complete && conflicts.isEmpty && ready.length == top.length;
       final tracks = [
         for (final video in ready)
           _track(video, covers, server,
@@ -3624,6 +3636,17 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
       final lastPage = positions.received >= expected;
       final snapshot = collection(first, complete: lastPage);
       if (snapshot.loadingComplete) return snapshot;
+      // For You only needs songs. A complete single page with a placeholder
+      // index can supply them without ever confirming a ranked chart.
+      if (allowUnrankedFallback &&
+          pageNumber == 1 &&
+          source.length == first.videoCount &&
+          source.length == sourceCount &&
+          source.every((video) => video.index == 0) &&
+          positions.conflicts.contains(0) &&
+          snapshot.tracks.length == recordings.length) {
+        return snapshot;
+      }
       if (sourceCount == 0) throw MusicChartIncomplete(snapshot.tracks);
       if (snapshot.tracks.isNotEmpty) onProgress?.call(snapshot);
       if (lastPage || pageNumber == _maximumChartPages) {
@@ -3720,7 +3743,10 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
         final MusicCollection collection;
         try {
           collection = await _chartCollection(
-              api, server, playlistId, checkChart, onProgress: (snapshot) {
+              api, server, playlistId, checkChart,
+              allowUnrankedFallback: expectedServer != null &&
+                  playlistId == musicCharts.first.playlistId &&
+                  !reverifyDiscover, onProgress: (snapshot) {
             if (accessCurrent() && (cached == null || cached.isEmpty)) {
               onProgress?.call(snapshot);
             }
@@ -3733,6 +3759,7 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
           }
           rethrow;
         }
+        if (!collection.loadingComplete) return collection;
         final cacheWrite = cache.writeChart(playlistId, collection.tracks,
             isCurrent: () =>
                 isCurrent?.call() != false &&
@@ -4184,6 +4211,11 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
 
 /// Counts positions before filtering, without publishing hidden rows.
 class _PlaylistSourcePositions {
+  _PlaylistSourcePositions() : _chartSlots = null;
+  _PlaylistSourcePositions.chart() : _chartSlots = {};
+
+  final Map<int, String>? _chartSlots;
+  final conflicts = <int>{};
   final _windows = <String>{};
   final _occurrences = <String>{};
   int _known = 0;
@@ -4200,12 +4232,26 @@ class _PlaylistSourcePositions {
     ]);
     if (source.isNotEmpty && !_windows.add(window)) return false;
     for (final video in source) {
+      // Keep occurrence IDs even on repeated slots. A later window may omit
+      // the rank and carry only the entry ID.
       final occurrence = playlistSourceEntryId(video);
+      final fresh = occurrence == null || _occurrences.add(occurrence);
+      // On a chart, a published position counts once even if the server
+      // rotates its entry ID. Different occupants make that rank unreliable.
+      final rank = video.index;
+      if (_chartSlots != null && rank != null && rank >= 0) {
+        final occupant = _chartSlots[rank];
+        if (occupant != null) {
+          if (occupant != video.videoId) conflicts.add(rank);
+          continue;
+        }
+        _chartSlots[rank] = video.videoId;
+      }
       if (occurrence == null &&
           (video.title == Video.privatePlaceholderTitle ||
               !InvidiousMusicCatalogService._videoId.hasMatch(video.videoId))) {
         unknown++;
-      } else if (occurrence == null || _occurrences.add(occurrence)) {
+      } else if (fresh) {
         _known++;
       }
     }
