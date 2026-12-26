@@ -1476,6 +1476,56 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('TV card refresh keeps focus and uses the displayed Watch source',
+      (tester) async {
+    final player = _Player();
+    addTearDown(player.close);
+    final selected = <Video>[];
+    const original =
+        Video(videoId: 'same-id', title: 'First listing', isListed: true);
+    final updated = WatchVideoSelection.bind(
+        original.copyWith(title: 'Updated listing'),
+        const Server(url: 'https://instance.example'));
+    Future<void> showCard(Video video) async {
+      await tester.pumpWidget(BlocProvider<PlayerCubit>.value(
+          value: player,
+          child: tightCard(video,
+              onSelect: (_, row) => selected.add(row),
+              playbackInstanceVideo: (_, row) => row)));
+      await settle(tester);
+    }
+
+    await showCard(original);
+    final focus = Focus.of(cardContext(tester, original.videoId));
+    expect(find.text('Hold Select for playback options'), findsOneWidget);
+    await showCard(updated);
+    expect(find.text(updated.title!), findsOneWidget);
+    expect(focus.hasFocus, isTrue);
+    await tester.sendKeyEvent(LogicalKeyboardKey.select);
+    await settle(tester);
+    expect(selected.single.watchSource, updated.watchSource);
+    expect(selected.single.title, updated.title);
+    expect(find.text('Hold Select for playback options'), findsNothing);
+    await tester.sendKeyEvent(LogicalKeyboardKey.contextMenu);
+    await settle(tester);
+    expect(player.instanceRequests, isEmpty);
+
+    // A newly masked row must first be revealed. Subsequent metadata changes
+    // for that occurrence should keep the reveal, not the stale recording.
+    await showCard(updated.copyWith(filtered: true));
+    expect(find.text(updated.title!), findsNothing);
+    await focusCard(tester, updated.videoId);
+    await tester.sendKeyEvent(LogicalKeyboardKey.select);
+    await settle(tester);
+    expect(selected, hasLength(1));
+    expect(find.text(updated.title!), findsOneWidget);
+    await showCard(updated.copyWith(filtered: true, title: 'Latest title'));
+    await tester.sendKeyEvent(LogicalKeyboardKey.select);
+    await settle(tester);
+    expect(selected.last.title, 'Latest title');
+    expect(selected.last.filtered, isFalse);
+  });
+
   testWidgets('TV card hides the chooser for an account-bound recording',
       (tester) async {
     final player = _Player();
