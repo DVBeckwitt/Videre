@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 
 import 'package:clipious/player/models/media_event.dart';
 import 'package:clipious/player/models/music_selection_feedback.dart';
@@ -7,6 +8,7 @@ import 'package:clipious/player/states/player.dart';
 import 'package:clipious/settings/models/db/settings.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
 import 'package:clipious/videos/models/ided_video.dart';
+import 'package:clipious/videos/models/video.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart' show Route;
 import 'package:flutter_bloc/flutter_bloc.dart';
@@ -18,6 +20,26 @@ Future<SembastSqfDb> createPlayerTestDatabase() async {
   await database.saveSetting(SettingsValue(
       namedMusicQueuesSetting, NamedMusicQueue.encodeAll(const [])));
   return database;
+}
+
+class CountingVideoQueue extends ListBase<Video> {
+  CountingVideoQueue(this.entries);
+  final List<Video> entries;
+  int visits = 0;
+
+  @override
+  int get length => entries.length;
+  @override
+  set length(int value) => throw UnsupportedError('Read only');
+  @override
+  Video operator [](int index) {
+    visits++;
+    return entries[index];
+  }
+
+  @override
+  void operator []=(int index, Video value) =>
+      throw UnsupportedError('Read only');
 }
 
 class TestPlayerCubit extends PlayerCubit {

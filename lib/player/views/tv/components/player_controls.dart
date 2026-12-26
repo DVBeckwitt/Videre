@@ -16,7 +16,7 @@ import 'package:clipious/settings/views/screens/add_server.dart';
 import 'package:clipious/player/views/tv/components/player_settings.dart';
 import 'package:clipious/utils/views/components/channel_avatar.dart';
 import 'package:clipious/utils/views/tv/components/tv_button.dart';
-import 'package:clipious/utils/views/tv/components/tv_horizontal_item_list.dart';
+import 'package:clipious/videos/views/tv/components/video_item.dart';
 import 'package:clipious/utils/views/tv/components/tv_overscan.dart';
 import 'package:clipious/videos/models/video.dart';
 import 'package:clipious/videos/views/components/video_thumbnail.dart';
@@ -27,7 +27,7 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:clipious/l10n/generated/app_localizations.dart';
 
 import '../../../../utils.dart';
-import '../../../../utils/models/paginated_list.dart';
+import '../../../models/playback_queue.dart';
 import '../../../states/player.dart';
 import '../../../states/video_player.dart';
 import '../../components/playback_instance_control.dart';
@@ -58,11 +58,6 @@ class _TvPlayerControlsState extends State<TvPlayerControls> {
     super.dispose();
   }
 
-  void onVideoQueueSelected(
-      BuildContext context, TvPlayerControlsCubit cubit, Video video) {
-    cubit.playFromQueue(video);
-  }
-
   @override
   Widget build(BuildContext context) {
     TextTheme textTheme = Theme.of(context).textTheme;
@@ -76,8 +71,8 @@ class _TvPlayerControlsState extends State<TvPlayerControls> {
           var cubit = context.read<TvPlayerControlsCubit>();
           var currentlyPlaying = context
               .select((PlayerCubit value) => value.state.currentlyPlaying);
-          var videos =
-              context.select((PlayerCubit value) => value.state.videos);
+          final showSkip = context
+              .select((PlayerCubit value) => value.state.videos.length > 1);
           var isPlaying =
               context.select((PlayerCubit value) => value.state.isPlaying);
           var position =
@@ -318,7 +313,7 @@ class _TvPlayerControlsState extends State<TvPlayerControls> {
                                             }
                                           : null,
                                       isPlaying: isPlaying,
-                                      showSkip: videos.length > 1,
+                                      showSkip: showSkip,
                                     ),
                                   )
                                 : const SizedBox.shrink(),
@@ -434,13 +429,7 @@ class _TvPlayerControlsState extends State<TvPlayerControls> {
                                         locals.videoQueue,
                                         style: textTheme.titleLarge,
                                       ),
-                                      TvHorizontalVideoList(
-                                          communityBrowse: false,
-                                          onSelect: (ctx, video) =>
-                                              onVideoQueueSelected(
-                                                  ctx, cubit, video),
-                                          paginatedVideoList:
-                                              FixedItemList(videos)),
+                                      const _TvQueueVideos(),
                                       const PlaylistLoadingNotice(),
                                     ],
                                   ),
@@ -763,4 +752,43 @@ class _TvTransportControls extends StatelessWidget {
       ),
     );
   }
+}
+
+/// The TV queue is already loaded and may change while it has focus.
+class _TvQueueVideos extends StatelessWidget {
+  const _TvQueueVideos();
+
+  @override
+  Widget build(BuildContext context) =>
+      BlocSelector<PlayerCubit, PlayerState, List<Video>>(
+        selector: (state) => state.videos,
+        builder: (context, videos) {
+          final visible = filteredVideos(videos);
+          if (visible.isEmpty) return const SizedBox.shrink();
+          return SizedBox(
+            height: 250,
+            child: ListView.builder(
+              scrollDirection: Axis.horizontal,
+              itemCount: visible.length,
+              findChildIndexCallback: (key) {
+                if (key is! ValueKey<String>) return null;
+                final index = visible
+                    .indexWhere((video) => playbackQueueId(video) == key.value);
+                return index < 0 ? null : index;
+              },
+              itemBuilder: (context, index) {
+                final video = visible[index];
+                return TvVideoItem(
+                  key: ValueKey(playbackQueueId(video)),
+                  video: video,
+                  autoFocus: index == 0,
+                  onSelect: (context, selected) => context
+                      .read<TvPlayerControlsCubit>()
+                      .playFromQueue(selected),
+                );
+              },
+            ),
+          );
+        },
+      );
 }

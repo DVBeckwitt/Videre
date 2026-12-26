@@ -106,26 +106,6 @@ import 'package:clipious/player/models/music_startup_priority.dart';
 
 import 'held_music_preparer.dart';
 
-class _CountingQueue extends ListBase<Video> {
-  _CountingQueue(this.entries);
-  final List<Video> entries;
-  int visits = 0;
-
-  @override
-  int get length => entries.length;
-  @override
-  set length(int value) => throw UnsupportedError('Read only');
-  @override
-  Video operator [](int index) {
-    visits++;
-    return entries[index];
-  }
-
-  @override
-  void operator []=(int index, Video value) =>
-      throw UnsupportedError('Read only');
-}
-
 class _ArtworkFailurePlayer extends TestPlayerCubit {
   _ArtworkFailurePlayer(super.initialState, super.settings);
 
@@ -864,7 +844,7 @@ void main() {
                 musicMetadata: labels,
                 explicitMusicDownload:
                     i > targetIndex && i < count - 1 ? 'a' * 64 : null));
-        final queue = _CountingQueue(rows);
+        final queue = CountingVideoQueue(rows);
         final fixture = TestPlayerCubit(
             PlayerState.init(null).copyWith(
                 videos: queue,

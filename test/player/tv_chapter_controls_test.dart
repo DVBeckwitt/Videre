@@ -23,6 +23,13 @@ import '../test_settings_cubit.dart';
 class _TvTestPlayer extends TestPlayerCubit {
   _TvTestPlayer(super.initialState, super.settings);
 
+  int? selected;
+
+  @override
+  Future<void> skipToVideo(int index) async {
+    selected = index;
+  }
+
   void setVideo(Video video) => emit(state.copyWith(currentlyPlaying: video));
 
   void setQueue(List<Video> videos) => emit(state.copyWith(videos: videos));
@@ -142,13 +149,7 @@ void main() {
     }
   });
 
-  testWidgets('TV D-pad seeks by chapter with the video paused',
-      (tester) async {
-    tester.view.physicalSize = const Size(720, 400);
-    tester.view.devicePixelRatio = 1;
-    addTearDown(tester.view.resetPhysicalSize);
-    addTearDown(tester.view.resetDevicePixelRatio);
-
+  Future<void> showPlayer(WidgetTester tester) async {
     await tester.pumpWidget(
       BlocProvider<PlayerCubit>.value(
         value: player,
@@ -162,6 +163,80 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
+  }
+
+  testWidgets('TV progress does not scan a hidden video queue', (tester) async {
+    final videos = CountingVideoQueue(
+        List.generate(1000, (index) => Video(videoId: 'entry-$index')));
+    try {
+      player.setQueue(videos);
+      await showPlayer(tester);
+      videos.visits = 0;
+      for (var second = 3; second < 9; second++) {
+        player.tick(Duration(seconds: second));
+        await tester.pump();
+      }
+      expect(videos.visits, 0);
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.runAsync(player.close);
+    }
+  });
+
+  testWidgets(
+      'TV queue shows replacements and keeps the focused entry on append',
+      (tester) async {
+    const first = Video(videoId: 'first', title: 'Start');
+    const second = Video(videoId: 'two', title: 'Second');
+    const replacement =
+        Video(videoId: 'first', queueEntryId: 'first#1', title: 'Replacement');
+    const hidden = Video(videoId: 'hidden', title: 'Hidden', filterHide: true);
+    try {
+      player.setQueue([first, second]);
+      await showPlayer(tester);
+      final overlay = tester
+          .element(find.byType(
+              BlocBuilder<TvPlayerControlsCubit, TvPlayerControlsState>))
+          .read<TvPlayerControlsCubit>();
+      overlay.displayQueue();
+      await tester.pumpAndSettle();
+      expect(find.text('Second'), findsOneWidget);
+      player.setQueue([first, replacement]);
+      await tester.pumpAndSettle();
+      expect(find.text('Replacement'), findsOneWidget);
+      expect(find.text('Second'), findsNothing);
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await tester.pumpAndSettle();
+      final focus = Focus.of(tester.element(find.text('Replacement')));
+      expect(focus.hasPrimaryFocus, isTrue);
+      final queue = CountingVideoQueue([first, hidden, replacement, second]);
+      player.setQueue(queue);
+      await tester.pumpAndSettle();
+      expect(find.text('Second'), findsOneWidget);
+      expect(find.text('Hidden'), findsNothing);
+      expect(focus.hasPrimaryFocus, isTrue);
+      queue.visits = 0;
+      player.tick(const Duration(seconds: 4));
+      await tester.pumpAndSettle();
+      expect(queue.visits, 0);
+      await tester.sendKeyEvent(LogicalKeyboardKey.select);
+      await tester.pumpAndSettle();
+      expect(player.selected, 2);
+      expect(overlay.state.showQueue, isFalse);
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.runAsync(player.close);
+    }
+  });
+
+  testWidgets('TV D-pad seeks by chapter with the video paused',
+      (tester) async {
+    tester.view.physicalSize = const Size(720, 400);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    await showPlayer(tester);
 
     Future<void> press(LogicalKeyboardKey key) async {
       await tester.sendKeyEvent(key);
