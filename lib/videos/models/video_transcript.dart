@@ -1,3 +1,5 @@
+import '../../utils/timeline.dart';
+
 enum VideoTranscriptLineType { heading, regular }
 
 class VideoTranscriptLine {
@@ -34,17 +36,8 @@ class TranscriptLineIndex {
   /// Keep the latest spoken line until the next start, even if its provider
   /// supplied a placeholder end time. At equal starts the last source row wins.
   int? at(int positionMs) {
-    var low = 0;
-    var high = _cues.length;
-    while (low < high) {
-      final mid = low + ((high - low) ~/ 2);
-      if (_cues[mid].startMs <= positionMs) {
-        low = mid + 1;
-      } else {
-        high = mid;
-      }
-    }
-    return low == 0 ? null : _cues[low - 1].row;
+    final index = activeTimelineIndex(_cues, positionMs, (cue) => cue.startMs);
+    return index < 0 ? null : _cues[index].row;
   }
 }
 

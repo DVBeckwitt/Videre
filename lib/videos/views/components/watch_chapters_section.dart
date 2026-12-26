@@ -73,8 +73,7 @@ class WatchChaptersSection extends StatelessWidget {
           occurrence: player.playbackOccurrenceRevision,
           queueId: state.currentQueueId,
           active: visible
-              ? chapters
-                  .lastIndexWhere((chapter) => chapter.start <= state.position)
+              ? VideoChapter.activeIndexAt(chapters, state.position)
               : -1,
         );
       },

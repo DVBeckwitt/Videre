@@ -1,5 +1,6 @@
 import 'package:clipious/network/content_link.dart';
 import 'package:clipious/settings/models/db/server.dart';
+import 'package:clipious/utils/timeline.dart';
 
 import 'comment.dart';
 
@@ -57,19 +58,9 @@ class TimedComment {
   }
 
   /// Index of the last comment at or before [position], or -1 before the first.
-  static int activeIndexAt(List<TimedComment> index, Duration position) {
-    var low = 0;
-    var high = index.length;
-    while (low < high) {
-      final middle = low + (high - low) ~/ 2;
-      if (index[middle].timestamp <= position) {
-        low = middle + 1;
-      } else {
-        high = middle;
-      }
-    }
-    return low - 1;
-  }
+  static int activeIndexAt(List<TimedComment> index, Duration position) =>
+      activeTimelineIndex(index, position.inMicroseconds,
+          (item) => item.timestamp.inMicroseconds);
 
   static Iterable<Duration> _timestampsIn(
     String text,

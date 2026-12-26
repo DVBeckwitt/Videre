@@ -110,8 +110,7 @@ class WatchChapterList extends StatelessWidget {
         return (
           enabled: enabled,
           active: enabled
-              ? chapters
-                  .lastIndexWhere((chapter) => chapter.start <= state.position)
+              ? VideoChapter.activeIndexAt(chapters, state.position)
               : -1,
         );
       },

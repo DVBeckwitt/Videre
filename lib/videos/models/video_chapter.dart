@@ -1,11 +1,17 @@
 import 'dart:convert';
 
+import '../../utils/timeline.dart';
+
 /// A named point on the video's playback timeline.
 class VideoChapter {
   final String title;
   final Duration start;
 
   const VideoChapter({required this.title, required this.start});
+
+  static int activeIndexAt(List<VideoChapter> chapters, Duration position) =>
+      activeTimelineIndex(chapters, position.inMicroseconds,
+          (chapter) => chapter.start.inMicroseconds);
 
   // Duration stores signed 64-bit microseconds.
   static const _maxStartMilliseconds =

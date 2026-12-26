@@ -15591,8 +15591,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
 
     final chapters = watchChapters;
     final position = state.position;
-    final current =
-        chapters.lastIndexWhere((chapter) => chapter.start <= position);
+    final current = VideoChapter.activeIndexAt(chapters, position);
     // Match Flow: after three seconds, Previous restarts the current chapter.
     final previous = current <= 0 ||
             position - chapters[current].start > const Duration(seconds: 3)
