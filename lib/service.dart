@@ -8776,7 +8776,8 @@ class Service {
   /// listing flag, and resume with a video ID instead of a page number.
   Future<({Playlist page, bool mix})> getMusicEditorialPage(
       String id, Server server, String region, Future<void> Function() check,
-      {String? continuation}) async {
+      {String? continuation,
+      void Function(List<Video>)? onSourceVideos}) async {
     var mix = false;
     final page = await _getPublicPlaylists(id,
         page: 1,
@@ -8785,6 +8786,7 @@ class Service {
         enrichResults: false,
         beforeRequest: check,
         chartRegion: region,
+        onSourceVideos: onSourceVideos,
         onEditorialMix: () => mix = true,
         mixContinuation: continuation);
     return (page: page, mix: mix);

@@ -471,6 +471,7 @@ void main() {
           () async {
         final alternate = id.replaceRange(id.length - 1, id.length, 'b');
         respond = (request) async {
+          expect(request.url.queryParameters['page'], '1');
           final route = request.url.path;
           if (route == '/api/v1/search') {
             expect(request.url.queryParameters['q'], 'lofi beats');
@@ -634,6 +635,77 @@ void main() {
           }
           expect(pages, ['1', '2']);
           expect(requests, hasLength(2));
+        });
+      }
+
+      // Source ranges are half-open. The shared ranks 98 and 99 are private.
+      const overlapping = [(0, 100), (98, 198), (198, 199)];
+      for (final (mode, total, ranges, expected) in [
+        ('short pages', 50, [(0, 40), (40, 50)], [40, 50]),
+        ('private overlap', 199, overlapping, [40, 49, 50]),
+        (
+          'repeated tail',
+          201,
+          [(0, 100), (100, 200), (200, 201)],
+          [40, 49, 50]
+        ),
+        ('revoked tail', 199, overlapping, [40, 49]),
+        ('repeated window', 201, [(0, 100), (0, 100)], [40]),
+        ('three page limit', 50, [(0, 10), (10, 20), (20, 30)], [10, 20, 30]),
+        ('short complete', 40, [(0, 40)], [40]),
+      ]) {
+        test('numbered genre pages respect source positions ($mode)', () async {
+          await db.saveSetting(SettingsValue(browsingCountry, 'US'));
+          final source = usMusicGenrePlaylists['blues']!;
+          final pages = <int>[];
+          respond = (request) async {
+            if (request.url.path == '/api/v1/search') {
+              return _json([], request);
+            }
+            expect(request.url.path, '/api/v1/playlists/${source.id}');
+            expect(request.url.queryParameters['region'], 'US');
+            final number = int.parse(request.url.queryParameters['page']!);
+            pages.add(number);
+            final (start, end) = ranges[number - 1];
+            return _json({
+              ...page(author: source.publisher),
+              'playlistId': source.id,
+              'title': 'Blues Music Playlist',
+              'isListed': mode != 'revoked tail' || number != 3,
+              'videoCount': total,
+              'videos': [
+                for (var i = start; i < end; i++)
+                  if (total <= 50 ||
+                      i < 40 ||
+                      (i >= 100 && i < 109) ||
+                      i == total - 1)
+                    rankedSong(i)
+                  else if (total == 199 && i >= 98 && i < 100)
+                    {...rankedSong(i), 'title': Video.privatePlaceholderTitle}
+                  else
+                    {
+                      ...rankedSong(i, id: i == 199 ? _discoveryId(99) : null),
+                      'title': 'Full Album $i',
+                    },
+              ],
+            }, request);
+          };
+          final snapshots = <int>[];
+          final result = catalog.getEditorialGenreSongs('blues',
+              isCurrent: () => true,
+              onPartialResults: (tracks) => snapshots.add(tracks.length));
+          if (mode == 'revoked tail') {
+            await expectLater(
+                result, throwsA(isA<MusicPlaylistAccessChanged>()));
+          } else {
+            final songs = await result;
+            expect(songs, hasLength(expected.last));
+            final lastRank =
+                mode == 'repeated window' ? 39 : ranges.last.$2 - 1;
+            expect(songs.last.videoId, _discoveryId(lastRank));
+          }
+          expect(snapshots, expected);
+          expect(pages, [for (var i = 1; i <= ranges.length; i++) i]);
         });
       }
 
