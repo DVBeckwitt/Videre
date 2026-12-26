@@ -194,7 +194,7 @@ class PodcastLibraryService {
       if (items[i].refreshIntervalMinutes == minutes) return false;
       items[i] = items[i].withRefreshSchedule(minutes: minutes);
       return true;
-    });
+    }, scheduleOnly: true);
     if (changed) await reconcileRefreshSchedule();
   }
 
@@ -218,7 +218,7 @@ class PodcastLibraryService {
           failures: current.refreshFailures,
           token: token);
       return current;
-    });
+    }, scheduleOnly: true);
     if (feed == null) return null;
     late PodcastFeed fresh;
     try {
@@ -244,7 +244,7 @@ class PodcastLibraryService {
               retryAfter: minutes == 0
                   ? null
                   : _clock().toUtc().add(Duration(minutes: minutes)));
-        });
+        }, scheduleOnly: true);
       }
       rethrow;
     }
@@ -284,15 +284,16 @@ class PodcastLibraryService {
     }
   }
 
-  Future<T> _write<T>(T Function(List<PodcastFeed>) change) async {
-    final (result, changed) = await _database
-        .updateSettingAtomically<(T, bool)>(podcastLibrarySettingName,
-            (stored) {
+  Future<T> _write<T>(T Function(List<PodcastFeed>) change,
+      {bool scheduleOnly = false}) async {
+    final (result, committed, snapshot) = await _database
+        .updateSettingAtomically<(T, String?, List<PodcastFeed>)>(
+            podcastLibrarySettingName, (stored) {
       final previous =
           _changes.stored == stored ? _changes.feeds : _decode(stored);
       final items = List.of(previous);
       final result = change(items);
-      if (listEquals(items, previous)) return (stored, (result, false));
+      if (listEquals(items, previous)) return (stored, (result, null, items));
       final value = jsonEncode({
         'version': 1,
         'feeds': items.map((feed) => feed.toJson()).toList(),
@@ -302,9 +303,19 @@ class PodcastLibraryService {
         throw StateError(
             'The podcast library is full. Remove a subscription first.');
       }
-      return (value, (result, true));
+      return (value, (result, value, items));
     });
-    if (changed) _changes.changed();
+    if (committed != null) {
+      // Schedule changes keep every previously validated episode. Reuse them
+      // only after commit and only if another writer hasn't superseded it.
+      if (scheduleOnly &&
+          _database.getSettings(podcastLibrarySettingName)?.value ==
+              committed) {
+        _changes.stored = committed;
+        _changes.feeds = List.unmodifiable(snapshot);
+      }
+      _changes.changed();
+    }
     return result;
   }
 }

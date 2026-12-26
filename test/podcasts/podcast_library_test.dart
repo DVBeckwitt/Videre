@@ -200,6 +200,39 @@ void main() {
     expect(other.feeds.single.feedUrl, 'https://other.example/rss');
   });
 
+  test('refresh bookkeeping reuses validated episodes until a feed changes',
+      () async {
+    final items = List.generate(
+        500,
+        (index) =>
+            '<item><guid>$index</guid><enclosure type="audio/mpeg" url="/$index.mp3"/></item>');
+    source.response = (link) async => PodcastFeedParser.parse(
+        '<rss><channel><title>Show</title>${items.join()}</channel></rss>',
+        feedUrl: Uri.parse(link));
+    final original = await library.subscribe(url);
+    var episodes = library.feeds.single.episodes.toSet();
+    expect(episodes, hasLength(500));
+    final recreated = <int>[];
+    void readLibrary() {
+      final current = library.feeds.single.episodes;
+      recreated
+          .add(current.where((episode) => !episodes.contains(episode)).length);
+      episodes = current.toSet();
+    }
+
+    library.changes.addListener(readLibrary);
+    source.response = (_) async => throw const FormatException('Offline');
+    await expectLater(library.refresh(original.id), throwsFormatException);
+    await library.setRefreshInterval(original.id, 0);
+    library.changes.removeListener(readLibrary);
+    expect(recreated, [0, 0, 0]);
+    expect(library.feeds.single.refreshIntervalMinutes, 0);
+
+    source.response = null;
+    await library.refresh(original.id);
+    expect(library.feeds.single.episodes.single.title, 'Episode');
+  });
+
   test(
       'feed errors preserve cached metadata and rejected writes do not poison later work',
       () async {
