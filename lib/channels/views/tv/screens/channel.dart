@@ -11,6 +11,7 @@ import 'package:clipious/utils/views/components/selected_server.dart';
 import 'package:clipious/subscription_management/view/tv/tv_subscribe_button.dart';
 import 'package:clipious/utils/models/image_object.dart';
 import 'package:clipious/utils/invidious_image.dart';
+import 'package:clipious/utils/models/item_with_continuation.dart';
 import 'package:clipious/utils/models/paginated_list.dart';
 import 'package:clipious/utils/views/components/placeholders.dart';
 import 'package:clipious/utils/views/components/channel_avatar.dart';
@@ -43,6 +44,7 @@ class TvChannelScreen extends StatelessWidget {
 
     return Scaffold(
       body: MultiBlocProvider(
+        key: ValueKey(channelId),
         providers: [
           BlocProvider(
             create: (context) =>
@@ -58,67 +60,84 @@ class TvChannelScreen extends StatelessWidget {
                   builder: (context, tv) {
             var tvCubit = context.read<TvChannelCubit>();
 
-            if (channel.hasError) {
-              return ChannelLoadError(
-                  onRetry: context.read<ChannelCubit>().onReady);
-            }
-
-            return channel.loading
-                ? const Center(
+            final id = channel.tabChannelId;
+            final profile = channel.channel;
+            final status = channel.hasError
+                ? ChannelLoadError(
+                    onRetry: context.read<ChannelCubit>().onReady)
+                : const Center(
                     child: SizedBox(
                         width: 50,
                         height: 50,
                         child: MotionLoadingIndicator(
                             child: CircularProgressIndicator())),
-                  )
-                : DefaultTextStyle(
-                    style: textTheme.bodyLarge!,
-                    child: Stack(
-                      children: [
-                        Positioned(
-                            top: 0,
-                            left: 0,
-                            right: 0,
-                            child: SelectedServerBuilder(
-                              builder: (context, server) {
-                                if (server == null) {
-                                  return const SizedBox.shrink();
-                                }
-                                final url = ImageObject
-                                        .getThumbnailUrlsByPreferredOrder(
-                                            channel.channel?.authorBanners)
-                                    .map((source) =>
-                                        invidiousImageUrl(source, server))
-                                    .whereType<String>()
-                                    .where((source) => source.trim().isNotEmpty)
-                                    .firstOrNull;
-                                if (url == null) return const SizedBox.shrink();
-                                return CachedNetworkImage(
-                                  imageUrl: url,
-                                  cacheKey: invidiousImageCacheKey(url, server),
-                                  httpHeaders: server.headersForUrl(url),
-                                );
-                              },
-                            )),
-                        TweenAnimationBuilder(
-                            tween: Tween<double>(
-                                begin: 0,
-                                end: tv.showBackground ? overlayBlur : 0),
-                            duration: AppMotion.duration(context),
-                            curve: Curves.easeInOutQuad,
-                            child: AnimatedContainer(
-                              color: colors.surface.withValues(
-                                  alpha: tv.showBackground
-                                      ? overlayBackgroundOpacity
-                                      : 0),
-                              duration: AppMotion.duration(context),
-                              child: TvOverscan(
-                                child: SingleChildScrollView(
-                                  controller: tvCubit.scrollController,
-                                  child: ListView(
-                                      physics:
-                                          const NeverScrollableScrollPhysics(),
-                                      shrinkWrap: true,
+                  );
+            if (id == null) return status;
+
+            ContinuationList<T> shelf<T>(
+                    Future<ItemtWithContinuation<T>> Function(String?) load,
+                    ValueChanged<bool> setHasItems) =>
+                ContinuationList<T>((cursor) async {
+                  final page = await load(cursor);
+                  if (!tvCubit.isClosed) {
+                    setHasItems(page.getItems().isNotEmpty);
+                  }
+                  return page;
+                });
+
+            return DefaultTextStyle(
+              style: textTheme.bodyLarge!,
+              child: Stack(
+                children: [
+                  Positioned(
+                      top: 0,
+                      left: 0,
+                      right: 0,
+                      child: SelectedServerBuilder(
+                        builder: (context, server) {
+                          if (server == null) {
+                            return const SizedBox.shrink();
+                          }
+                          final url =
+                              ImageObject.getThumbnailUrlsByPreferredOrder(
+                                      profile?.authorBanners)
+                                  .map((source) =>
+                                      invidiousImageUrl(source, server))
+                                  .whereType<String>()
+                                  .where((source) => source.trim().isNotEmpty)
+                                  .firstOrNull;
+                          if (url == null) return const SizedBox.shrink();
+                          return CachedNetworkImage(
+                            imageUrl: url,
+                            cacheKey: invidiousImageCacheKey(url, server),
+                            httpHeaders: server.headersForUrl(url),
+                          );
+                        },
+                      )),
+                  TweenAnimationBuilder(
+                      tween: Tween<double>(
+                          begin: 0, end: tv.showBackground ? overlayBlur : 0),
+                      duration: AppMotion.duration(context),
+                      curve: Curves.easeInOutQuad,
+                      child: AnimatedContainer(
+                        color: colors.surface.withValues(
+                            alpha: tv.showBackground
+                                ? overlayBackgroundOpacity
+                                : 0),
+                        duration: AppMotion.duration(context),
+                        child: TvOverscan(
+                          child: SingleChildScrollView(
+                            controller: tvCubit.scrollController,
+                            child: ListView(
+                                physics: const NeverScrollableScrollPhysics(),
+                                shrinkWrap: true,
+                                children: [
+                                  if (profile == null)
+                                    status
+                                  else
+                                    Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.stretch,
                                       children: [
                                         Padding(
                                           padding:
@@ -142,11 +161,9 @@ class TvChannelScreen extends StatelessWidget {
                                                       MainAxisSize.min,
                                                   children: [
                                                     ChannelAvatar(
-                                                      name: channel.channel
-                                                              ?.author ??
-                                                          '',
-                                                      images: channel.channel
-                                                          ?.authorThumbnails,
+                                                      name: profile.author,
+                                                      images: profile
+                                                          .authorThumbnails,
                                                       size: 70,
                                                     ),
                                                     Flexible(
@@ -157,9 +174,7 @@ class TvChannelScreen extends StatelessWidget {
                                                                 start: 8,
                                                                 end: 20),
                                                         child: Text(
-                                                          channel.channel
-                                                                  ?.author ??
-                                                              '',
+                                                          profile.author,
                                                           maxLines: 2,
                                                           overflow: TextOverflow
                                                               .ellipsis,
@@ -174,167 +189,130 @@ class TvChannelScreen extends StatelessWidget {
                                         ),
                                         TvSubscribeButton(
                                           autoFocus: true,
-                                          channelId: channelId,
-                                          channelName: channel.channel!.author,
-                                          subCount: compactCurrency.format(
-                                              channel.channel!.subCount),
+                                          channelId: id,
+                                          channelName: profile.author,
+                                          subCount: compactCurrency
+                                              .format(profile.subCount),
                                           onFocusChanged: (focused) => tvCubit
                                               .scrollToTop(context, focused),
                                         ),
                                         VideoChannelCommunityLabels(
-                                          authorId: channel.channel?.authorId,
-                                          authorUrl: channel.channel?.authorUrl,
+                                          authorId: profile.authorId,
+                                          authorUrl: profile.authorUrl,
                                         ),
                                         TvExpandableText(
-                                          text: channel.channel?.description ??
-                                              '',
+                                          text: profile.description,
                                           maxLines: 3,
                                         ),
-                                        tv.hasVideos
-                                            ? Padding(
-                                                key: tvCubit.videosTitle,
-                                                padding: const EdgeInsets.only(
-                                                    top: 20.0),
-                                                child: Text(
-                                                  locals.videos,
-                                                  style: textTheme.titleLarge,
-                                                ),
-                                              )
-                                            : const SizedBox.shrink(),
-                                        TvHorizontalVideoList(
-                                            publicRecordingSource: true,
-                                            onItemFocus: (video, index,
-                                                    focus) =>
-                                                tvCubit.scrollTo(
-                                                    tvCubit.videosTitle, focus),
-                                            paginatedVideoList: ContinuationList<
-                                                Video>((continuation) => service
-                                                    .getChannelVideos(
-                                                        channel.channel
-                                                                ?.authorId ??
-                                                            '',
-                                                        continuation,
-                                                        enrichResults: false)
-                                                    .then((value) {
-                                                  tvCubit.setHasVideos(
-                                                      value.videos.isNotEmpty);
-                                                  return value;
-                                                }))),
-                                        tv.hasShorts
-                                            ? Padding(
-                                                key: tvCubit.shortTitle,
-                                                padding: const EdgeInsets.only(
-                                                    top: 20.0),
-                                                child: Text(
-                                                  locals.shorts,
-                                                  style: textTheme.titleLarge,
-                                                ),
-                                              )
-                                            : const SizedBox.shrink(),
-                                        ShortsPreviewScope(
-                                          child: TvHorizontalVideoList(
-                                              publicRecordingSource: true,
-                                              onItemFocus:
-                                                  (video, index, focus) =>
-                                                      tvCubit.scrollTo(
-                                                          tvCubit.shortTitle,
-                                                          focus),
-                                              paginatedVideoList: ContinuationList<
-                                                  Video>((continuation) => service
-                                                      .getChannelShorts(
-                                                          channel.channel
-                                                                  ?.authorId ??
-                                                              '',
-                                                          continuation)
-                                                      .then((value) {
-                                                    tvCubit.setHasShorts(value
-                                                        .videos.isNotEmpty);
-                                                    return value;
-                                                  }))),
-                                        ),
-                                        tv.hasStreams
-                                            ? Padding(
-                                                key: tvCubit.streamTitle,
-                                                padding: const EdgeInsets.only(
-                                                    top: 20.0),
-                                                child: Text(
-                                                  locals.streams,
-                                                  style: textTheme.titleLarge,
-                                                ),
-                                              )
-                                            : const SizedBox.shrink(),
-                                        TvHorizontalVideoList(
-                                            publicRecordingSource: true,
-                                            onItemFocus: (video, index, focus) =>
-                                                tvCubit.scrollTo(
-                                                    tvCubit.streamTitle, focus),
-                                            paginatedVideoList: ContinuationList<
-                                                Video>((continuation) => service
-                                                    .getChannelStreams(
-                                                        channel.channel
-                                                                ?.authorId ??
-                                                            '',
-                                                        continuation)
-                                                    .then((value) {
-                                                  tvCubit.setHasStreams(
-                                                      value.videos.isNotEmpty);
-                                                  return value;
-                                                }))),
-                                        tv.hasPlaylist
-                                            ? Padding(
-                                                padding: const EdgeInsets.only(
-                                                    top: 20.0),
-                                                child: Text(
-                                                  locals.playlists,
-                                                  style: textTheme.titleLarge,
-                                                ),
-                                              )
-                                            : const SizedBox.shrink(),
-                                        TvHorizontalItemList<Playlist>(
-                                          getPlaceholder: () =>
-                                              const TvPlaylistPlaceHolder(),
-                                          paginatedList: ContinuationList<
-                                                  Playlist>(
-                                              (continuation) => service
-                                                      .getChannelPlaylists(
-                                                          channel.channel
-                                                                  ?.authorId ??
-                                                              '',
-                                                          continuation:
-                                                              continuation)
-                                                      .then((value) {
-                                                    tvCubit.setHasPlaylists(
-                                                        value.playlists
-                                                            .isNotEmpty);
-                                                    return value;
-                                                  })),
-                                          buildItem: (context, index, item) =>
-                                              Padding(
-                                                  padding:
-                                                      const EdgeInsets.all(8.0),
-                                                  child: PlaylistInList(
-                                                    playlist: item,
-                                                    canDeleteVideos: false,
-                                                    isTv: true,
-                                                    // cameFromSearch: true,
-                                                  )),
-                                        ),
-                                      ]),
-                                ),
-                              ),
-                            ),
-                            builder: (context, value, child) {
-                              return BackdropFilter(
-                                filter: ImageFilter.blur(
-                                  sigmaX: value,
-                                  sigmaY: value,
-                                ),
-                                child: child,
-                              );
-                            }),
-                      ],
-                    ),
-                  );
+                                      ],
+                                    ),
+                                  tv.hasVideos
+                                      ? Padding(
+                                          key: tvCubit.videosTitle,
+                                          padding:
+                                              const EdgeInsets.only(top: 20.0),
+                                          child: Text(
+                                            locals.videos,
+                                            style: textTheme.titleLarge,
+                                          ),
+                                        )
+                                      : const SizedBox.shrink(),
+                                  TvHorizontalVideoList(
+                                      publicRecordingSource: true,
+                                      onItemFocus: (video, index, focus) =>
+                                          tvCubit.scrollTo(
+                                              tvCubit.videosTitle, focus),
+                                      paginatedVideoList: shelf<Video>(
+                                          (cursor) => service.getChannelVideos(
+                                              id, cursor,
+                                              enrichResults: false),
+                                          tvCubit.setHasVideos)),
+                                  tv.hasShorts
+                                      ? Padding(
+                                          key: tvCubit.shortTitle,
+                                          padding:
+                                              const EdgeInsets.only(top: 20.0),
+                                          child: Text(
+                                            locals.shorts,
+                                            style: textTheme.titleLarge,
+                                          ),
+                                        )
+                                      : const SizedBox.shrink(),
+                                  ShortsPreviewScope(
+                                    child: TvHorizontalVideoList(
+                                        publicRecordingSource: true,
+                                        onItemFocus: (video, index, focus) =>
+                                            tvCubit.scrollTo(
+                                                tvCubit.shortTitle, focus),
+                                        paginatedVideoList: shelf<Video>(
+                                            (cursor) => service
+                                                .getChannelShorts(id, cursor),
+                                            tvCubit.setHasShorts)),
+                                  ),
+                                  tv.hasStreams
+                                      ? Padding(
+                                          key: tvCubit.streamTitle,
+                                          padding:
+                                              const EdgeInsets.only(top: 20.0),
+                                          child: Text(
+                                            locals.streams,
+                                            style: textTheme.titleLarge,
+                                          ),
+                                        )
+                                      : const SizedBox.shrink(),
+                                  TvHorizontalVideoList(
+                                      publicRecordingSource: true,
+                                      onItemFocus: (video, index, focus) =>
+                                          tvCubit.scrollTo(
+                                              tvCubit.streamTitle, focus),
+                                      paginatedVideoList: shelf<Video>(
+                                          (cursor) => service.getChannelStreams(
+                                              id, cursor),
+                                          tvCubit.setHasStreams)),
+                                  tv.hasPlaylist
+                                      ? Padding(
+                                          padding:
+                                              const EdgeInsets.only(top: 20.0),
+                                          child: Text(
+                                            locals.playlists,
+                                            style: textTheme.titleLarge,
+                                          ),
+                                        )
+                                      : const SizedBox.shrink(),
+                                  TvHorizontalItemList<Playlist>(
+                                    getPlaceholder: () =>
+                                        const TvPlaylistPlaceHolder(),
+                                    paginatedList: shelf<Playlist>(
+                                        (cursor) => service.getChannelPlaylists(
+                                            id,
+                                            continuation: cursor),
+                                        tvCubit.setHasPlaylists),
+                                    buildItem: (context, index, item) =>
+                                        Padding(
+                                            padding: const EdgeInsets.all(8.0),
+                                            child: PlaylistInList(
+                                              playlist: item,
+                                              canDeleteVideos: false,
+                                              isTv: true,
+                                              // cameFromSearch: true,
+                                            )),
+                                  ),
+                                ]),
+                          ),
+                        ),
+                      ),
+                      builder: (context, value, child) {
+                        return BackdropFilter(
+                          filter: ImageFilter.blur(
+                            sigmaX: value,
+                            sigmaY: value,
+                          ),
+                          child: child,
+                        );
+                      }),
+                ],
+              ),
+            );
           }),
         ),
       ),
