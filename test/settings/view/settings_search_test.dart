@@ -178,6 +178,25 @@ void main() {
     return inside;
   }
 
+  Finder switchFor(Finder row) =>
+      find.descendant(of: row, matching: find.byType(Switch));
+
+  Record switchLayout(WidgetTester tester, Finder row, IconData icon,
+      Finder title, Finder subtitle) {
+    final rtl = Directionality.of(tester.element(row)) == TextDirection.rtl;
+    double start(Finder text) =>
+        rtl ? tester.getTopRight(text).dx : tester.getTopLeft(text).dx;
+    return (
+      icon: tester.getCenter(find.byIcon(icon)).dx,
+      title: start(title),
+      subtitle: start(subtitle),
+      titleSize: DefaultTextStyle.of(tester.element(title)).style.fontSize,
+      subtitleSize:
+          DefaultTextStyle.of(tester.element(subtitle)).style.fontSize,
+      toggle: tester.getCenter(switchFor(row)).dx,
+    );
+  }
+
   Future<void> submitTvQuery(WidgetTester tester, String text) async {
     await tester.sendKeyEvent(LogicalKeyboardKey.select);
     await tester.pumpAndSettle();
@@ -449,17 +468,16 @@ void main() {
 
     final toggle = find.byKey(const ValueKey('refresh-on-active-tab-tap'));
     expect(find.text('Browsing'), findsOneWidget);
-    expect(tester.widget<SwitchListTile>(toggle).value, isTrue);
+    expect(tester.widget<Switch>(switchFor(toggle)).value, isTrue);
     expect(hasPrimaryFocus(tester, toggle), isTrue);
     await tester.runAsync(() async {
+      final saved =
+          settings.stream.firstWhere((state) => !state.refreshOnActiveTabTap);
       await tester.tap(toggle);
-      for (var attempt = 0; attempt < 100; attempt++) {
-        if (!settings.state.refreshOnActiveTabTap) return;
-        await Future<void>.delayed(const Duration(milliseconds: 10));
-      }
+      await saved.timeout(const Duration(seconds: 1));
     });
     await tester.pumpAndSettle();
-    expect(tester.widget<SwitchListTile>(toggle).value, isFalse);
+    expect(tester.widget<Switch>(switchFor(toggle)).value, isFalse);
     expect(SettingsState.init().refreshOnActiveTabTap, isFalse);
 
     await tester.pageBack();
@@ -468,7 +486,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('Browsing'));
     await tester.pumpAndSettle();
-    expect(tester.widget<SwitchListTile>(toggle).value, isFalse);
+    expect(tester.widget<Switch>(switchFor(toggle)).value, isFalse);
   });
 
   testWidgets('subscription groups can be shown again from settings search',
@@ -486,16 +504,25 @@ void main() {
     expect(find.text('Browsing'), findsOneWidget);
     expect(toggle.hitTestable(), findsOneWidget);
     expect(hasPrimaryFocus(tester, toggle), isTrue);
-    expect(tester.widget<SwitchListTile>(toggle).value, isFalse);
+    expect(tester.widget<Switch>(switchFor(toggle)).value, isFalse);
     await tester.runAsync(() async {
       final saved =
           settings.stream.firstWhere((state) => state.showSubscriptionGroups);
+      await tester.sendKeyEvent(LogicalKeyboardKey.select);
+      await saved.timeout(const Duration(seconds: 2));
+    });
+    await tester.pumpAndSettle();
+    expect(tester.widget<Switch>(switchFor(toggle)).value, isTrue);
+    expect(SettingsState.init().showSubscriptionGroups, isTrue);
+    await tester.runAsync(() async {
+      final saved =
+          settings.stream.firstWhere((state) => !state.showSubscriptionGroups);
       await tester.tap(toggle);
       await saved.timeout(const Duration(seconds: 2));
     });
     await tester.pumpAndSettle();
-    expect(tester.widget<SwitchListTile>(toggle).value, isTrue);
-    expect(SettingsState.init().showSubscriptionGroups, isTrue);
+    expect(tester.widget<Switch>(switchFor(toggle)).value, isFalse);
+    expect(SettingsState.init().showSubscriptionGroups, isFalse);
   });
 
   testWidgets(
@@ -1357,6 +1384,60 @@ void main() {
     (const Locale('en'), const Size(424, 844), 1.0),
     (const Locale('ar'), const Size(360, 640), 2.0),
   ]) {
+    testWidgets('Browsing switches align at $size, $locale, $scale',
+        (tester) async {
+      await mountSettings(tester,
+          size: size, locale: locale, textScaler: TextScaler.linear(scale));
+      final locals = AppLocalizations.of(tester.element(entry))!;
+      final browsing = find.text(locals.browsing);
+      await scrollTo(tester, browsing);
+      await tapAndSettle(tester, browsing);
+      final standard = find.text(locals.hideWatchedSubscriptions);
+      final reference = switchLayout(
+          tester,
+          find.ancestor(of: standard, matching: find.byType(Row)).first,
+          Icons.visibility_off_outlined,
+          standard,
+          find.text(locals.hideWatchedSubscriptionsDescription));
+      for (final (key, icon, title, subtitle) in [
+        (
+          refreshOnActiveTabTapSettingName,
+          Icons.refresh,
+          locals.refreshOnActiveTabTap,
+          locals.refreshOnActiveTabTapDescription
+        ),
+        (
+          showSubscriptionGroupsSettingName,
+          Icons.folder_outlined,
+          locals.showSubscriptionGroups,
+          locals.showSubscriptionGroupsDescription
+        ),
+      ]) {
+        final row = find.byKey(ValueKey(key));
+        expect(
+            switchLayout(
+                tester, row, icon, find.text(title), find.text(subtitle)),
+            reference,
+            reason: key);
+        final toggle = switchFor(row);
+        await scrollTo(tester, toggle);
+        expect(toggle.hitTestable(), findsOneWidget);
+        final label = tester.getSemantics(toggle).label;
+        expect(label, contains(title));
+        expect(label, contains(subtitle));
+        final value = !tester.widget<Switch>(toggle).value;
+        await tester.runAsync(() async {
+          final saved = settings.stream.firstWhere(
+              (state) => state.settings[key]?.value == value.toString());
+          await tester.tap(toggle);
+          await saved.timeout(const Duration(seconds: 2));
+        });
+        await tester.pumpAndSettle();
+        expect(tester.widget<Switch>(toggle).value, value);
+      }
+      expect(tester.takeException(), isNull);
+    }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
     testWidgets('Video preload aligns with autoplay at $size, $locale, $scale',
         (tester) async {
       await mountSettings(tester,
@@ -1376,24 +1457,10 @@ void main() {
       final rtl =
           Directionality.of(tester.element(preload)) == TextDirection.rtl;
       expect(rtl, locale.languageCode == 'ar');
-      double start(Finder text) =>
-          rtl ? tester.getTopRight(text).dx : tester.getTopLeft(text).dx;
-      Finder control(Finder parent) =>
-          find.descendant(of: parent, matching: find.byType(Switch));
-      Record layout(Finder row, IconData icon, Finder title, Finder subtitle) =>
-          (
-            icon: tester.getCenter(find.byIcon(icon)).dx,
-            title: start(title),
-            subtitle: start(subtitle),
-            titleSize:
-                DefaultTextStyle.of(tester.element(title)).style.fontSize,
-            subtitleSize:
-                DefaultTextStyle.of(tester.element(subtitle)).style.fontSize,
-            toggle: tester.getCenter(control(row)).dx,
-          );
       expect(
-          layout(preload, Icons.pause_circle_outline, title, disclosure),
-          layout(row, Icons.play_arrow, autoplay,
+          switchLayout(
+              tester, preload, Icons.pause_circle_outline, title, disclosure),
+          switchLayout(tester, row, Icons.play_arrow, autoplay,
               find.text(locals.autoplayVideoOnLoadDescription)));
       final renderedDisclosure =
           find.descendant(of: disclosure, matching: find.byType(RichText));
@@ -1402,7 +1469,7 @@ void main() {
 
       for (final (target, value) in [
         (title, true),
-        (control(preload), false)
+        (switchFor(preload), false)
       ]) {
         await scrollTo(tester, target);
         final label = tester.getSemantics(target).label;
@@ -1416,7 +1483,7 @@ void main() {
           await saved.timeout(const Duration(seconds: 5));
         });
         await tester.pumpAndSettle();
-        expect(tester.widget<Switch>(control(preload)).value, value);
+        expect(tester.widget<Switch>(switchFor(preload)).value, value);
         expect(SettingsState.init().preloadPausedVideo, value);
       }
     }, variant: TargetPlatformVariant.only(TargetPlatform.android));

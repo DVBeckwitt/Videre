@@ -9,7 +9,10 @@ import 'package:clipious/l10n/generated/app_localizations.dart';
 import 'package:clipious/globals.dart';
 import 'package:clipious/router.dart';
 import 'package:clipious/settings/models/db/settings.dart'
-    show hideSuggestedVideosSettingName;
+    show
+        hideSuggestedVideosSettingName,
+        refreshOnActiveTabTapSettingName,
+        showSubscriptionGroupsSettingName;
 import 'package:clipious/settings/states/settings.dart';
 import 'package:clipious/settings/views/screens/settings.dart';
 import '../components/app_language_picker.dart';
@@ -122,18 +125,14 @@ class BrowsingSettingsScreen extends StatelessWidget {
                     description: Text(locals.recommendationLearningHint),
                     onPressed: showRecommendationSettings,
                   ),
-                  CustomSettingsTile(
-                    child: SwitchListTile.adaptive(
-                      key: const ValueKey('refresh-on-active-tab-tap'),
-                      focusNode: _refreshOnActiveTabTapFocus,
-                      contentPadding:
-                          const EdgeInsetsDirectional.only(start: 24, end: 8),
-                      secondary: const Icon(Icons.refresh),
-                      title: Text(locals.refreshOnActiveTabTap),
-                      subtitle: Text(locals.refreshOnActiveTabTapDescription),
-                      value: state.refreshOnActiveTabTap,
-                      onChanged: cubit.setRefreshOnActiveTabTap,
-                    ),
+                  _browsingSwitch(
+                    key: const ValueKey(refreshOnActiveTabTapSettingName),
+                    focusNode: _refreshOnActiveTabTapFocus,
+                    icon: Icons.refresh,
+                    title: locals.refreshOnActiveTabTap,
+                    description: locals.refreshOnActiveTabTapDescription,
+                    value: state.refreshOnActiveTabTap,
+                    onChanged: cubit.setRefreshOnActiveTabTap,
                   ),
                   SettingsTile(
                     leading: const Icon(Icons.public),
@@ -220,18 +219,14 @@ class BrowsingSettingsScreen extends StatelessWidget {
                     initialValue: state.hideWatchedSubscriptions,
                     onToggle: cubit.setHideWatchedSubscriptions,
                   ),
-                  CustomSettingsTile(
-                    child: SwitchListTile.adaptive(
-                      key: const ValueKey('show-subscription-groups'),
-                      focusNode: _subscriptionGroupsFocus,
-                      contentPadding:
-                          const EdgeInsetsDirectional.only(start: 24, end: 8),
-                      secondary: const Icon(Icons.folder_outlined),
-                      title: Text(locals.showSubscriptionGroups),
-                      subtitle: Text(locals.showSubscriptionGroupsDescription),
-                      value: state.showSubscriptionGroups,
-                      onChanged: cubit.setShowSubscriptionGroups,
-                    ),
+                  _browsingSwitch(
+                    key: const ValueKey(showSubscriptionGroupsSettingName),
+                    focusNode: _subscriptionGroupsFocus,
+                    icon: Icons.folder_outlined,
+                    title: locals.showSubscriptionGroups,
+                    description: locals.showSubscriptionGroupsDescription,
+                    value: state.showSubscriptionGroups,
+                    onChanged: cubit.setShowSubscriptionGroups,
                   ),
                   SettingsTile.navigation(
                     leading: const Icon(Icons.adjust),
@@ -269,6 +264,32 @@ class BrowsingSettingsScreen extends StatelessWidget {
       })),
     );
   }
+}
+
+CustomSettingsTile _browsingSwitch({
+  required Key key,
+  required FocusNode? focusNode,
+  required IconData icon,
+  required String title,
+  required String description,
+  required bool value,
+  required ValueChanged<bool> onChanged,
+}) {
+  final label = Text(title);
+  return CustomSettingsTile(
+    child: MergeSemantics(
+      child: SettingsTile.switchTile(
+        key: key,
+        leading: Icon(icon),
+        title: focusNode == null
+            ? label
+            : Focus(focusNode: focusNode, skipTraversal: true, child: label),
+        description: Text(description),
+        initialValue: value,
+        onToggle: onChanged,
+      ),
+    ),
+  );
 }
 
 class WatchSuggestionsSetting extends AbstractSettingsTile {
