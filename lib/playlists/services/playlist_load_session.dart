@@ -180,15 +180,35 @@ class PlaylistLoadSession {
         PlaylistReference.forPlaylist(_playlist, _database, server: server);
   }
 
+  // Index only the part of this immutable page snapshot already visited.
+  final _entryIndex = Expando<
+      ({
+        Iterator<Video> remaining,
+        Map<(String, String?), Video> entries,
+      })>();
+
+  Video? currentEntry(Video video) {
+    final index = _entryIndex[_playlist] ??= (
+      remaining: videos.iterator,
+      entries: <(String, String?), Video>{},
+    );
+    final key = (video.videoId, video.queueEntryId);
+    final cached = index.entries[key];
+    if (cached != null) return cached;
+    while (index.remaining.moveNext()) {
+      final row = index.remaining.current;
+      final occurrence = (row.videoId, row.queueEntryId);
+      index.entries[occurrence] ??= row;
+      if (occurrence == key) return row;
+    }
+    return null;
+  }
+
   Video watchEntry(Video video) {
     if (!canReloadOnRestore) return video;
     if (_sourceRestricted) return _bindWatchEntry(_playlist, video);
     if (video.queueEntryId != null) {
-      final existing = _playlist.videos
-          .where((entry) =>
-              entry.videoId == video.videoId &&
-              entry.queueEntryId == video.queueEntryId)
-          .firstOrNull;
+      final existing = currentEntry(video);
       if (existing != null) {
         return identical(existing, video)
             ? video

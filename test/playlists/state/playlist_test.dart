@@ -1,9 +1,11 @@
 import 'dart:async';
+import 'dart:collection';
 
 import 'package:clipious/globals.dart';
 import 'package:clipious/player/states/player.dart';
 import 'package:clipious/playlists/models/playlist.dart';
 import 'package:clipious/playlists/models/playlist_reference.dart';
+import 'package:clipious/playlists/services/playlist_load_session.dart';
 import 'package:clipious/playlists/services/playlist_progress.dart';
 import 'package:clipious/playlists/states/playlist.dart';
 import 'package:clipious/service.dart';
@@ -55,6 +57,26 @@ class _PlaylistService extends Service {
     mutationOwners.add((database: database, server: serverOverride));
     deletedPlaylists.add(playlistId);
   }
+}
+
+class _CountingRows extends UnmodifiableListView<Video> {
+  _CountingRows(super.source, this._onRead);
+  final void Function() _onRead;
+
+  @override
+  Video operator [](int index) {
+    _onRead();
+    return super[index];
+  }
+}
+
+class _CountingLoader extends PlaylistLoadSession {
+  _CountingLoader({required super.playlist, required super.database});
+
+  int reads = 0;
+
+  @override
+  List<Video> get videos => _CountingRows(super.videos, () => reads++);
 }
 
 class _UnusedPlayer implements PlayerCubit {
@@ -252,6 +274,38 @@ void main() {
     expect(entries.map((entry) => entry.indexId), ['index', 'exact-copy']);
   });
 
+  test('playlist actions traverse each loaded occurrence at most once',
+      () async {
+    final rows = List.generate(
+        2048,
+        (i) =>
+            Video(videoId: 'copy${i % 2}', indexId: 'index$i', isListed: true));
+    final listing = playlist.copyWith(
+        playlistId: 'PLpublic',
+        type: 'playlist',
+        isListed: true,
+        videos: rows,
+        videoCount: rows.length);
+    final loader = _CountingLoader(playlist: listing, database: db);
+    await cubit.close();
+    cubit = PlaylistCubit(PlaylistState(playlist: listing), _UnusedPlayer(),
+        loadSession: loader);
+    await loader.ready;
+    final entries = loader.playlist.videos;
+    loader.reads = 0;
+    final preview = entries.first.copyWith(isListed: false);
+    expect(loader.watchEntry(preview).isListed, isTrue);
+    expect(loader.reads, 1);
+    expect(cubit.playbackInstanceEntry(entries.first)?.indexId, 'index0');
+    expect(loader.reads, 1);
+    for (final entry in entries.reversed.take(24)) {
+      expect(cubit.playbackInstanceEntry(entry)?.indexId, entry.indexId);
+    }
+    expect(cubit.playbackInstanceEntry(entries.last.copyWith(videoId: 'other')),
+        isNull);
+    expect(loader.reads, entries.length);
+  });
+
   for (final restrictedType in [false, true]) {
     test(
         'a later restricted page retires public row access (type=$restrictedType)',
@@ -272,6 +326,7 @@ void main() {
       await waitForPages(2);
       final oldPublic = cubit.loader.videos.first;
       final oldPending = cubit.loader.videos.last;
+      expect(cubit.playbackInstanceEntry(oldPublic)?.canRoutePublicly, isTrue);
       expect(oldPublic.canRoutePublicly, isTrue);
       expect(oldPending.watchSource?.isProvisionalPlaylistOrigin, isTrue);
 

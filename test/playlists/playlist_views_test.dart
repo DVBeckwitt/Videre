@@ -211,6 +211,13 @@ class _SnapshotLoader extends Fake implements PlaylistLoadSession {
       this.videos = const []});
 
   @override
+  Video? currentEntry(Video video) => videos
+      .where((row) =>
+          row.videoId == video.videoId &&
+          row.queueEntryId == video.queueEntryId)
+      .firstOrNull;
+
+  @override
   Video watchEntry(Video video) => video;
 
   @override

@@ -116,11 +116,7 @@ class PlaylistCubit extends Cubit<PlaylistState> {
         video.isUpcoming == true) {
       return null;
     }
-    final liveEntry = loader.videos
-        .where((entry) =>
-            entry.videoId == video.videoId &&
-            entry.queueEntryId == video.queueEntryId)
-        .firstOrNull;
+    final liveEntry = loader.currentEntry(video);
     if (liveEntry == null ||
         liveEntry.filtered ||
         liveEntry.filterHide ||
