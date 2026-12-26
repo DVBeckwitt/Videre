@@ -773,6 +773,8 @@ class _MusicPlayerState extends State<MusicPlayer>
                               header: true,
                               child: Text(displayTitle,
                                   key: const ValueKey('music-player-title'),
+                                  textHeightBehavior: const TextHeightBehavior(
+                                      applyHeightToLastDescent: false),
                                   style: titleStyle),
                             ),
                             _artistAndAdvisory(

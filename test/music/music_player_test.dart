@@ -6068,46 +6068,56 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('narrow Now Playing wraps the complete title with reduced motion',
-      (tester) async {
-    const fullTitle = 'The Night Train Across the Water and Through the City '
-        'with Closing Reprise';
-    final longSong = song.copyWith(
-        musicMetadata:
-            const MusicMetadata(title: fullTitle, artist: 'Long-title artist'));
-    await pump(tester,
-        size: const Size(320, 568), scale: 2.5, disableAnimations: true);
-    await player.seed(player.state.copyWith(currentlyPlaying: longSong));
-    await tester.pump();
-    final title = find.byKey(const ValueKey('music-player-title'));
-    final fade = find.byKey(const ValueKey('music-player-metadata'));
-    expect(tester.widget<FadeTransition>(fade).opacity.value, 1);
-    expect(tester.widget<Text>(title).data, fullTitle);
-    final paragraph = tester.renderObject<RenderParagraph>(title);
-    expect(paragraph.didExceedMaxLines, isFalse);
-    final first = paragraph.getBoxesForSelection(
-        const TextSelection(baseOffset: 0, extentOffset: 3));
-    final last = paragraph.getBoxesForSelection(TextSelection(
-        baseOffset: fullTitle.lastIndexOf('Reprise'),
-        extentOffset: fullTitle.length));
-    expect(last.last.top, greaterThan(first.first.top));
-    expect(last.last.bottom, lessThanOrEqualTo(paragraph.size.height));
+  for (final font in [null, 'LongTitleRoboto']) {
+    testWidgets(
+        'narrow Now Playing wraps the complete title with reduced motion (${font ?? 'default'})',
+        (tester) async {
+      if (font != null) await loadRoboto(tester, font);
+      const fullTitle = 'The Night Train Across the Water and Through the City '
+          'with Closing Reprise';
+      final longSong = song.copyWith(
+          musicMetadata: const MusicMetadata(
+              title: fullTitle, artist: 'Long-title artist'));
+      await pump(tester,
+          size: const Size(320, 568),
+          scale: 2.5,
+          disableAnimations: true,
+          fontFamily: font);
+      await player.seed(player.state.copyWith(currentlyPlaying: longSong));
+      await tester.pump();
+      final title = find.byKey(const ValueKey('music-player-title'));
+      final fade = find.byKey(const ValueKey('music-player-metadata'));
+      expect(tester.widget<FadeTransition>(fade).opacity.value, 1);
+      expect(tester.widget<Text>(title).data, fullTitle);
+      final paragraph = tester.renderObject<RenderParagraph>(title);
+      expect(paragraph.didExceedMaxLines, isFalse);
+      final first = paragraph.getBoxesForSelection(
+          const TextSelection(baseOffset: 0, extentOffset: 3));
+      final last = paragraph.getBoxesForSelection(TextSelection(
+          baseOffset: fullTitle.lastIndexOf('Reprise'),
+          extentOffset: fullTitle.length));
+      expect(last.last.top, greaterThan(first.first.top));
+      expect(last.last.bottom, lessThanOrEqualTo(paragraph.size.height));
 
-    final viewport = find.byKey(const ValueKey('music-now-playing-scroll'));
-    await Scrollable.ensureVisible(tester.element(title), alignment: 1);
-    await tester.pumpAndSettle();
-    final endOfTitle = paragraph.localToGlobal(last.last.toRect().center);
-    expect(tester.getRect(viewport).contains(endOfTitle), isTrue);
-    expect(
-        find.descendant(of: fade, matching: find.bySemanticsLabel(fullTitle)),
-        findsOneWidget);
-    expect(tester.widget<FadeTransition>(fade).opacity.value, 1);
-    final play = find.byKey(const ValueKey('music-player-play'));
-    await tester.ensureVisible(play);
-    await tester.pumpAndSettle();
-    expect(play.hitTestable(), findsOneWidget);
-    expect(tester.takeException(), isNull);
-  });
+      final viewport = find.byKey(const ValueKey('music-now-playing-scroll'));
+      await Scrollable.ensureVisible(tester.element(title), alignment: 1);
+      await tester.pumpAndSettle();
+      final endOfTitle = paragraph.localToGlobal(last.last.toRect().center);
+      expect(tester.getRect(viewport).contains(endOfTitle), isTrue);
+      final sound = find.byKey(const ValueKey('music-player-sound'));
+      expect(paragraph.localToGlobal(last.last.toRect().bottomCenter).dy,
+          lessThanOrEqualTo(tester.getTopLeft(sound).dy));
+      expect(
+          find.descendant(of: fade, matching: find.bySemanticsLabel(fullTitle)),
+          findsOneWidget);
+      expect(tester.widget<FadeTransition>(fade).opacity.value, 1);
+      final play = find.byKey(const ValueKey('music-player-play'));
+      await tester.ensureVisible(play);
+      await tester.pumpAndSettle();
+      expect(play.hitTestable(), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+  }
 
   final advisoryBadge =
       find.byKey(const ValueKey('music-player-content-advisory'));
