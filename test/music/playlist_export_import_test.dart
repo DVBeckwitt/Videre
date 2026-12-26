@@ -306,6 +306,39 @@ void main() {
       });
     }
 
+    test('import compares confirmed credits across deferred reissue copies',
+        () async {
+      const firstId = 'UC1111111111111111111111';
+      const secondId = 'UC2222222222222222222222';
+      MusicTrack copy(String video, String? artistId,
+              {bool inferred = false}) =>
+          _track(video, album: 'Collected Singles', artistCredits: [
+            MusicArtistCredit(
+                name: 'Artist', id: artistId, inferredFromUploader: inferred)
+          ]);
+      final first = copy('reissuecopy', firstId);
+      final outcomes = <(PlaylistMatchStatus, bool)>[];
+      for (final (updated, otherId) in [
+        (copy(first.videoId, null), secondId),
+        (copy(first.videoId, secondId, inferred: true), secondId),
+        (copy(first.videoId, null), firstId),
+      ]) {
+        final other = copy('otherreleas', otherId);
+        final result = await match((query) => switch (query) {
+              generic => [first],
+              byAlbum => [updated],
+              _ => [updated, other],
+            });
+        expect(result.alternates, [updated, other]);
+        outcomes.add((result.status, probes.isNotEmpty));
+      }
+      expect(outcomes, [
+        (PlaylistMatchStatus.review, false),
+        (PlaylistMatchStatus.review, false),
+        (PlaylistMatchStatus.matched, true),
+      ]);
+    });
+
     test('an album with a different performance remains a review choice',
         () async {
       final concert = _track('unplugged01', album: 'Unplugged');

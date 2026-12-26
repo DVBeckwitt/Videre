@@ -134,10 +134,13 @@ class PlaylistImportMatcher {
 
       // Two cuts can each be within three seconds of the export while
       // disagreeing with each other. Check the whole bounded release group.
+      final confirmedIds = preferred
+          .expand((track) => performerIdsByUpload[track.videoId]!.entries);
       final performers = <int, String>{};
       if (preferred.length > 1 &&
-              preferred.any((track) =>
-                  !mergeMusicPerformerIds(performers, track.artistCredits)) ||
+              confirmedIds.any((credit) =>
+                  performers.putIfAbsent(credit.key, () => credit.value) !=
+                  credit.value) ||
           preferred.any((track) => preferred
               .any((other) => !sameMusicRecordingRelease(track, other)))) {
         continue;
