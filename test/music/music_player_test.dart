@@ -8747,6 +8747,32 @@ void main() {
     await tester.pumpAndSettle();
   }
 
+  for (final size in [const Size(390, 844), const Size(1024, 720)]) {
+    testWidgets('queue skips progress ticks but updates on track change $size',
+        (tester) async {
+      await pump(tester, size: size);
+      if (size.width < 600) await tap(tester, 'music-player-queue');
+      await tester.pumpAndSettle();
+      final list = find.byType(ReorderableListView);
+      final original = tester.widget(list);
+      await player.seed(player.state.copyWith(
+        position: const Duration(seconds: 31),
+        bufferedPosition: const Duration(seconds: 42),
+        mediaEvent: const MediaEvent(
+            state: MediaState.ready, type: MediaEventType.progress),
+      ));
+      await tester.pump();
+      expect(tester.widget(list), same(original));
+      await player.seed(player.state.copyWith(
+        currentlyPlaying: next,
+        playedVideos: [song.videoId],
+        playQueue: ListQueue<String>(),
+      ));
+      await tester.pump();
+      expect(tester.widget(list), isNot(same(original)));
+    });
+  }
+
   testWidgets('queue Find keeps its search results through playback progress',
       (tester) async {
     final songs = [
@@ -8776,6 +8802,21 @@ void main() {
     }
     expect(rebuilds, 0);
     expect(field.controller!.text, 'Song');
+  });
+
+  testWidgets('queue updates Retry when a mounted song fails or recovers',
+      (tester) async {
+    await pump(tester, child: const MusicQueue());
+    final id = player.state.currentQueueId!;
+    final retry = find.byKey(ValueKey('music-queue-retry-$id'));
+    expect(retry, findsNothing);
+    for (final failed in [true, false]) {
+      player.unavailableOccurrence = failed ? id : null;
+      await player.seed(
+          player.state.copyWith(position: Duration(seconds: failed ? 31 : 32)));
+      await tester.pump();
+      expect(retry, failed ? findsOneWidget : findsNothing);
+    }
   });
 
   testWidgets(

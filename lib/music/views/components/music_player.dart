@@ -456,6 +456,11 @@ class _MusicPlayerState extends State<MusicPlayer>
   final _queueButtonFocus = FocusNode(debugLabel: 'Music queue');
   final _closeQueueFocus = FocusNode(debugLabel: 'Close music queue');
   final _queueScope = FocusScopeNode(debugLabel: 'Music queue overlay');
+  // The surrounding player also rebuilds for every position update.
+  late final _touchQueue =
+      MusicQueue(onSwipeDown: () => _setQueueVisible(false));
+  late final _wideQueue =
+      MusicQueue(onSwipeDown: () => _setWideQueueVisible(false));
   (Object, double)? _seekPosition;
   (int, MusicNowPlayingStyle)? _layoutMode;
   Size? _seekViewport;
@@ -1164,9 +1169,7 @@ class _MusicPlayerState extends State<MusicPlayer>
       if (wideTouch) {
         return MusicWidePlayerLayout(
           nowPlaying: nowPlaying,
-          queue: showQueue
-              ? MusicQueue(onSwipeDown: () => _setWideQueueVisible(false))
-              : null,
+          queue: showQueue ? _wideQueue : null,
           reopenQueue: IconButton.filledTonal(
             key: const ValueKey('music-player-queue'),
             focusNode: _queueButtonFocus,
@@ -1224,12 +1227,9 @@ class _MusicPlayerState extends State<MusicPlayer>
         else
           queueHeader,
         Expanded(
-          child: MusicQueue(
-            television: widget.television,
-            onSwipeDown:
-                widget.television ? null : () => _setQueueVisible(false),
-          ),
-        ),
+            child: widget.television
+                ? const MusicQueue(television: true)
+                : _touchQueue),
       ]);
       Widget interceptBack(Widget child, {bool active = true}) =>
           PlayerModalBackHandler(
@@ -3016,8 +3016,27 @@ class _MusicQueueState extends State<MusicQueue> {
       );
 
   Widget _buildQueue(BuildContext context, MusicPlaybackLabels labels) {
+    // The queue revision covers the source lists, traversal and shuffle.
+    // Progress and buffer events only affect the surrounding transport.
+    context.select((PlayerCubit player) {
+      final state = player.state;
+      final id = state.currentQueueId;
+      return (
+        player,
+        player.playlistGeneration,
+        player.musicQueueRevision,
+        state.isPlaying ? player.playbackStatus : null,
+        id != null && player.isMusicQueueOccurrenceUnavailable(id),
+        state.currentlyPlaying,
+        state.offlineCurrentlyPlaying,
+        state.isAudio,
+        state.isClosing,
+        state.isHidden,
+        state.isMini,
+      );
+    });
     final player = context.read<PlayerCubit>();
-    final state = context.watch<PlayerCubit>().state;
+    final state = player.state;
     final videos = _entries(player);
     final hasDevice = state.offlineVideos
         .any((entry) => isLocalMusicPlaybackId(entry.videoId));
@@ -3051,8 +3070,7 @@ class _MusicQueueState extends State<MusicQueue> {
       for (final entry in videos) playbackQueueId(entry): entry
     };
     final order = rowsById.keys.toList();
-    final ids = order.toSet();
-    final upcoming = state.playQueue.where(ids.contains).toList();
+    final upcoming = state.playQueue.where(rowsById.containsKey).toList();
     final active = order.indexOf(currentId ?? '');
     final text = Theme.of(context).textTheme;
     final scaler = MediaQuery.textScalerOf(context);
@@ -3085,7 +3103,8 @@ class _MusicQueueState extends State<MusicQueue> {
     // An occurrence ID can be reused after removal within the same queue.
     final selection = _selection
       ?..removeWhere((id, entry) => !identical(rowsById[id], entry));
-    final allSelected = ids.isNotEmpty && selection?.length == ids.length;
+    final allSelected =
+        rowsById.isNotEmpty && selection?.length == rowsById.length;
     final editing = !locked && selection == null;
     bool sessionCurrent() =>
         mounted &&
@@ -3441,7 +3460,8 @@ class _MusicQueueState extends State<MusicQueue> {
         final expectedUpcoming = drag?.upcoming ?? upcoming;
         final latest = _entries(player).map(playbackQueueId).toList();
         if (!listEquals(latest, expectedOrder) ||
-            !listEquals(player.state.playQueue.where(ids.contains).toList(),
+            !listEquals(
+                player.state.playQueue.where(rowsById.containsKey).toList(),
                 expectedUpcoming) ||
             from < 0 ||
             from >= expectedOrder.length ||
@@ -4167,7 +4187,7 @@ class _MusicQueueState extends State<MusicQueue> {
               tooltip: allSelected
                   ? locals.musicQueueDeselectAll
                   : locals.musicQueueSelectAll,
-              onPressed: ids.isEmpty
+              onPressed: rowsById.isEmpty
                   ? null
                   : () {
                       if (current()) {
