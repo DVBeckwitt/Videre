@@ -40,8 +40,9 @@ extension on PlayerCubit {
       if (snapshot != null) {
         // Named queues still receive their regular last-position update.
         unawaited(owner._saveSession(owner.state));
-        unawaited(_writeSuspendedMusic(owner._musicRequests
-            .encodeWithSession(snapshot.encode(portableArtwork: true))));
+        final data = snapshot.toJson(portableArtwork: true)
+          ..addAll(owner._musicRequests.captureSessionFields());
+        unawaited(_writeSuspendedMusic(jsonEncode(data)));
       }
       return;
     }
@@ -66,8 +67,7 @@ extension on PlayerCubit {
                 })))) {
       final raw = database.getSettings(playbackSessionSetting)?.value;
       if (raw == null) return;
-      final value = jsonDecode(saved.encode(portableArtwork: true))
-          as Map<String, dynamic>;
+      final value = saved.toJson(portableArtwork: true);
       final original = jsonDecode(raw) as Map<String, dynamic>;
       if (original[_musicRequestsPayload] case final requests?) {
         value[_musicRequestsPayload] = requests;

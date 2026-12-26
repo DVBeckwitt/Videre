@@ -3332,8 +3332,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
     final historyRevision = _sessionHistoryRevision;
     final watchRepository = _watchRepository;
     final watchRevision = _watchRevision;
-    final encoded = saved.encode();
-    final withRequests = _musicRequests.encodeWithSession(encoded);
+    final requests = _musicRequests.captureSessionFields();
     final source = _androidResumeSource;
     final resumeRevision = _androidResumeRevision;
     // An older TV screen may close after its replacement has begun playing.
@@ -3375,7 +3374,8 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
         }
         return;
       }
-      var value = rememberMusic ? withRequests : encoded;
+      final json = saved.toJson();
+      if (rememberMusic) json.addAll(requests);
       if (rememberMusic &&
           saved.audio &&
           source != null &&
@@ -3383,11 +3383,9 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
               snapshot.currentlyPlaying ?? snapshot.offlineCurrentlyPlaying) &&
           source.occurrence == saved.currentId &&
           resumeRevision == _androidResumeRevision) {
-        final json = jsonDecode(value) as Map<String, dynamic>;
         json['androidResumption'] = source.toJson();
-        value = jsonEncode(json);
       }
-      final setting = SettingsValue(playbackSessionSetting, value);
+      final setting = SettingsValue(playbackSessionSetting, jsonEncode(json));
       if (!isLocalMusicPlaybackId(id) &&
           watchRepository != null &&
           watchRevision != null) {

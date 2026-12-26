@@ -337,22 +337,22 @@ class _MusicRequests {
     if (persist) unawaited(player._saveSession(player.state));
   }
 
-  String encodeWithSession(String session) {
-    if (_pending.isEmpty && _collection == null) return session;
-    // The transport and its return point must survive process death together.
-    // A named queue still contains only its own listening snapshot.
-    final json = jsonDecode(session) as Map<String, dynamic>;
-    json[_musicRequestsPayload] = {
-      'pending': [
-        for (final request in _pending)
-          request.song.encode(portableArtwork: true),
-      ],
-      if (_collection != null && _activeId != null) ...{
-        'return': _collection!.encode(portableArtwork: true),
-        'active': _activeId,
+  // Capture request order with the queue, before any earlier writes settle.
+  // Named queues still contain only their own listening snapshot.
+  Map<String, Object?> captureSessionFields() {
+    if (_pending.isEmpty && _collection == null) return const {};
+    return {
+      _musicRequestsPayload: {
+        'pending': [
+          for (final request in _pending)
+            request.song.encode(portableArtwork: true),
+        ],
+        if (_collection != null && _activeId != null) ...{
+          'return': _collection!.encode(portableArtwork: true),
+          'active': _activeId,
+        },
       },
     };
-    return jsonEncode(json);
   }
 
   static String? removeFromSession(String session) {

@@ -126,9 +126,18 @@ class PlaybackSession {
   String encode({
     bool portableArtwork = false,
     AndroidMusicResumption? androidResumption,
+  }) =>
+      jsonEncode(toJson(
+          portableArtwork: portableArtwork,
+          androidResumption: androidResumption));
+
+  /// Compose optional transport state before encoding the saved queue once.
+  Map<String, Object?> toJson({
+    bool portableArtwork = false,
+    AndroidMusicResumption? androidResumption,
   }) {
     final version = _version;
-    return jsonEncode({
+    return <String, Object?>{
       'version': version,
       // Stream URLs expire. Save enough to show the queue, then fetch on play.
       'videos': (version >= 4 || portableArtwork
@@ -202,7 +211,7 @@ class PlaybackSession {
                     'watchSource': source.toJson(),
                 })
             .toList(),
-    });
+    };
   }
 
   static bool _isSavedCopy(String id) =>
