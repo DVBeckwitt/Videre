@@ -3512,6 +3512,43 @@ void main() {
     });
   }
 
+  for (final (scenario, expected) in [
+    ('advanced', 20),
+    ('from zero', 20),
+    ('stale time', 12),
+    ('other source', 12),
+    ('seek', 3)
+  ]) {
+    test('Music error recovery samples the outgoing decoder again: $scenario',
+        () async {
+      final native = _NativeAudio();
+      final song = _video('song', preferred).copyWith(
+          musicMetadata: const MusicMetadata(title: 'Song', artist: 'Artist'));
+      final audio = create(native, video: song);
+      await audio.playVideo(false);
+      player.refreshGate = Completer<void>();
+      player.refreshStarted = Completer<void>();
+      player.refreshedVideo = song.copyWith(playbackSourceId: Object());
+      native.progressSamples
+          .add(_progress(14, scenario == 'from zero' ? 0 : 12));
+      audio.onPlaybackError(_retryable());
+      try {
+        await player.refreshStarted!.future.timeout(const Duration(seconds: 3));
+        expect(native.nativePlaying, isTrue);
+        // The outgoing decoder has buffered audio left while metadata loads.
+        native.progressSamples.add(_progress(
+            scenario == 'stale time' ? 8 : 22, 20,
+            revision: scenario == 'other source' ? 2 : 1));
+        if (scenario == 'seek') audio.seek(const Duration(seconds: 3));
+      } finally {
+        player.refreshGate!.complete();
+      }
+      await _flush();
+      expect(native.sources, hasLength(2));
+      expect(native.sourcePositions.last, Duration(seconds: expected));
+    });
+  }
+
   test('stall recovery preserves audio played while refreshing the stream',
       () async {
     final native = _NativeAudio();

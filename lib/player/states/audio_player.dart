@@ -2283,11 +2283,17 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
       }
       final measured = sample?.revision == sourceRevision &&
               sample?.sample?.seekPending == false
-          ? sample?.sample?.position
+          ? sample?.sample
           : null;
       await _loadAudioSource(current, generation,
           offline: false,
-          startAt: measured ?? initialPosition,
+          startAt: measured?.position ?? initialPosition,
+          outgoingMusicSample: _selectedSourceIsMusic &&
+                  measured != null &&
+                  measured.playWhenReady &&
+                  (measured.isPlaying || measured.position > Duration.zero)
+              ? measured
+              : null,
           stalledAt: stalledAt,
           firstError: error,
           preserveCrossfade: true,
@@ -2879,6 +2885,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
       {required bool offline,
       required Duration? startAt,
       NativePlaybackProgress? stalledAt,
+      NativePlaybackProgress? outgoingMusicSample,
       BackendPlayback? selectionRoute,
       ({Video video, bool Function() isCurrent})? cachedQuality,
       ({String? trackId})? watchSelection,
@@ -2912,7 +2919,8 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
       // Choosing a rendition after completion is not a Play command.
       _wantsToPlay = false;
     }
-    var awaitingOutgoingSource = stalledAt != null ||
+    var outgoingProgress = stalledAt ?? outgoingMusicSample;
+    var awaitingOutgoingSource = outgoingProgress != null ||
         captureCurrentPosition &&
             _sourceAdmitted &&
             current.processingState != ProcessingState.completed;
@@ -3542,8 +3550,8 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
               }
               // The old stream can resume while its replacement is fetching
               // metadata. Read its paused playhead before replacing it.
-              final stall = stalledAt;
-              if (stall != null && _pendingSeek == null) {
+              final outgoing = outgoingProgress;
+              if (outgoing != null && _pendingSeek == null) {
                 final finalSample = await current
                     .getNativePlaybackProgress()
                     .timeout(const Duration(milliseconds: 350),
@@ -3551,7 +3559,8 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
                     .catchError((Object _) => null);
                 if (!active() || finishOutgoingSource()) return false;
                 if (finalSample != null &&
-                    finalSample.sourceRevision == stall.sourceRevision &&
+                    finalSample.sourceRevision == outgoing.sourceRevision &&
+                    finalSample.sampledAtMillis > outgoing.sampledAtMillis &&
                     !finalSample.seekPending &&
                     !finalSample.hasError) {
                   if (finishOutgoingSource(
@@ -3559,13 +3568,13 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
                           ProcessingState.completed)) {
                     return false;
                   }
-                  if (finalSample.position > stall.position) {
+                  if (finalSample.position > outgoing.position) {
                     startAt = finalSample.position;
                   }
                 }
               }
               awaitingOutgoingSource = false;
-              stalledAt = null;
+              outgoingProgress = null;
               final previousRevision = _sourceLoadRevision++;
               resetPlaybackSamples();
               _pendingMusicReliability = null;
