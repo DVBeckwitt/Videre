@@ -3,6 +3,7 @@ import '../../playlists/models/playlist_reference.dart';
 import '../../videos/models/music_metadata.dart';
 import 'local_date_interval.dart';
 import 'music_listening_event.dart';
+import 'music_search_text.dart';
 
 enum MusicListeningPeriod {
   last7Days(Duration(days: 7)),
@@ -84,6 +85,45 @@ class MusicListeningRankings {
     final artists = <Object, _ListeningTally>{};
     final albums = <Object, _ListeningTally>{};
     final playlists = <Object, _ListeningTally>{};
+    // Flow LocalListenArtist.kt at d1d48ef7fd7fca6efae2729e61a7549479972959.
+    // Only use a channel when the selected history identifies one artist.
+    final channelsByName = <String, String?>{};
+    final deviceCredits = <(MusicListeningEvent, String?)>[];
+    void tallyArtists(MusicListeningEvent event, String? artist) {
+      final entry = event.entry;
+      final device = event.source == MusicListeningSource.device;
+      final credited = <Object>{};
+      void credit(String name, String? rawId, {bool identifiesArtist = true}) {
+        if (device && name.toLowerCase() == '<unknown>') return;
+        final id = normalizeChannelId(rawId);
+        String? matched;
+        if (id != null && !device && identifiesArtist) {
+          channelsByName.update(normalizeMusicSearchText(name),
+              (previous) => previous == id ? id : null,
+              ifAbsent: () => id);
+        } else if (device && rawId == null) {
+          matched = channelsByName[normalizeMusicSearchText(name)];
+        }
+        final key = id ?? rawId ?? matched ?? (name.toLowerCase(),);
+        if (credited.add(key)) {
+          (artists[key] ??= _ListeningTally()).add(
+              event.playedAt,
+              matched == null ? name : null,
+              null,
+              id == null ? null : ListeningArtist(id));
+        }
+      }
+
+      for (final item in entry.musicMetadata?.artistCredits ?? const []) {
+        final name = _label(item.name);
+        if (name != null) credit(name, item.id);
+      }
+      if (credited.isEmpty && artist != null) {
+        credit(artist, artist == _label(entry.author) ? entry.authorId : null,
+            identifiesArtist: _label(entry.musicMetadata?.artist) != null);
+      }
+    }
+
     var plays = 0;
     for (final event in events) {
       if (event.isLegacy ||
@@ -110,24 +150,10 @@ class MusicListeningRankings {
         ListeningRecording(event),
       );
 
-      final credited = <Object>{};
-      for (final credit in music?.artistCredits ?? const []) {
-        final name = _label(credit.name);
-        if (name == null) continue;
-        final key = credit.id == null ? (name.toLowerCase(),) : credit.id!;
-        if (credited.add(key)) {
-          final id = normalizeChannelId(credit.id);
-          (artists[key] ??= _ListeningTally()).add(event.playedAt, name, null,
-              id == null ? null : ListeningArtist(id));
-        }
-      }
-      if (credited.isEmpty && artist != null) {
-        final key = artist == _label(entry.author) && entry.authorId != null
-            ? entry.authorId!
-            : (artist.toLowerCase(),);
-        final id = key is String ? normalizeChannelId(key) : null;
-        (artists[key] ??= _ListeningTally()).add(event.playedAt, artist, null,
-            id == null ? null : ListeningArtist(id));
+      if (event.source == MusicListeningSource.device) {
+        deviceCredits.add((event, artist));
+      } else {
+        tallyArtists(event, artist);
       }
 
       if (album != null || albumId != null) {
@@ -143,6 +169,9 @@ class MusicListeningRankings {
         (playlists[playlist.key] ??= _ListeningTally()).add(event.playedAt,
             playlist.displayTitle, null, ListeningPlaylist(playlist));
       }
+    }
+    for (final (event, artist) in deviceCredits) {
+      tallyArtists(event, artist);
     }
     return MusicListeningRankings._(plays, {
       MusicListeningRankBy.song: _ranked(songs),

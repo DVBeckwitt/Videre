@@ -174,6 +174,80 @@ void main() {
     });
   }
 
+  test('device artist credits join only an unambiguous channel in the period',
+      () {
+    const first = 'UC0000000000000000000001';
+    const second = 'UC0000000000000000000002';
+    MusicListeningEvent catalog(String channel, DateTime at) => _play(
+        id: channel,
+        song: channel,
+        at: at,
+        metadata: MusicMetadata(
+            title: 'Online',
+            artist: 'Beyoncé',
+            artistCredits: [MusicArtistCredit(name: 'Beyoncé', id: channel)]));
+    final file = _play(
+        id: 'file',
+        song: 'device:file',
+        at: _now,
+        source: MusicListeningSource.device,
+        metadata: const MusicMetadata(
+            title: 'File',
+            artist: 'BEYONCE',
+            artistCredits: [
+              MusicArtistCredit(name: 'BEYONCE'),
+              MusicArtistCredit(name: 'Beyoncé')
+            ]));
+    final tagged = _play(
+        id: 'plain',
+        song: 'device:plain',
+        at: _now,
+        source: MusicListeningSource.device,
+        metadata: const MusicMetadata(title: 'Plain file', artist: 'Beyonce'));
+    final untagged = _play(
+        id: 'no-tag',
+        song: 'device:untagged',
+        at: _now,
+        source: MusicListeningSource.device,
+        author: '<unknown>');
+    final stream = catalog(first, _now.subtract(const Duration(days: 1)));
+    final old = catalog(second, _now.subtract(const Duration(days: 8)));
+    for (final events in [
+      [file, tagged, stream, old, untagged],
+      [untagged, old, stream, tagged, file]
+    ]) {
+      final ranks = MusicListeningRankings.fromEvents(
+          events, MusicListeningPeriod.last7Days,
+          now: _now);
+      expect(ranks.plays, 4);
+      expect(ranks.rankedBy(MusicListeningRankBy.song), hasLength(4));
+      final artist = ranks.rankedBy(MusicListeningRankBy.artist).single;
+      expect((
+        artist.title,
+        artist.plays,
+        (artist.target as ListeningArtist).channelId
+      ), (
+        'Beyoncé',
+        3,
+        first
+      ));
+    }
+    final ambiguous = MusicListeningRankings.fromEvents([
+      stream,
+      old,
+      _play(
+          id: 'simple',
+          song: 'device:file',
+          at: _now,
+          source: MusicListeningSource.device,
+          author: 'Beyonce')
+    ], MusicListeningPeriod.allTime, now: _now)
+        .rankedBy(MusicListeningRankBy.artist);
+    expect(ambiguous.map((row) => row.plays), [1, 1, 1]);
+    expect(
+        ambiguous.where((row) => row.target == null).single.title, 'Beyonce');
+  });
+
   test('songs and artist credits aggregate by identity across renditions', () {
     const twoArtists =
         MusicMetadata(title: 'Duet', artist: 'Baker, Amber', artistCredits: [
