@@ -21,6 +21,8 @@ import 'package:clipious/music/services/on_device_music_downloads.dart';
 import 'package:clipious/music/views/components/device_music_artwork.dart';
 import 'package:clipious/music/views/components/local_music_folder.dart';
 import 'package:clipious/player/states/player.dart';
+import 'package:clipious/settings/models/db/app_logs.dart';
+import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/settings/models/db/settings.dart';
 import 'package:clipious/settings/states/settings.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
@@ -30,6 +32,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:sembast/sembast.dart' show Database;
 
 class _App extends Cubit<AppState> implements AppCubit {
   _App()
@@ -138,6 +141,35 @@ class _Downloads extends Cubit<DownloadManagerState>
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _CountingDatabase extends Fake implements SembastSqfDb {
+  _CountingDatabase(this.owner);
+
+  final SembastSqfDb owner;
+  int aliasReads = 0;
+
+  @override
+  Database get db => owner.db;
+
+  @override
+  Future<void> upsertServer(Server server) async => owner.upsertServer(server);
+
+  @override
+  Future<void> insertLogs(AppLog log) => owner.insertLogs(log);
+
+  @override
+  String get profileId => owner.profileId;
+
+  @override
+  SembastSqfDb forProfile(String id) =>
+      id == profileId ? this : owner.forProfile(id);
+
+  @override
+  SettingsValue? getSettings(String name) {
+    if (name == musicArtistAliasesSettingName) aliasReads++;
+    return owner.getSettings(name);
+  }
 }
 
 class _Settings extends Cubit<SettingsState> implements SettingsCubit {
@@ -1374,6 +1406,47 @@ void main() {
     expect(calls.where((call) => call == 'listTracks'), hasLength(1));
   });
 
+  testWidgets('device search reads aliases once per query across all credits',
+      (tester) async {
+    consent = picked;
+    indexedFiles = List.generate(
+        500,
+        (index) => {
+              ...first,
+              'uri': '$tree/document/$index',
+              'albumArtist': 'Guest $index',
+            });
+    final counted = _CountingDatabase(database.forProfile(database.profileId));
+    globals.db = counted;
+    await show(tester, settings: false);
+    expect(library.tracks, hasLength(500));
+    final search = find.byType(TextField);
+    await tester.enterText(search, 'absent');
+    await tester.pumpAndSettle();
+
+    Future<void> checkMiss(String query) async {
+      counted.aliasReads = 0;
+      await tester.enterText(search, query);
+      await tester.pumpAndSettle();
+      expect(find.text('No results found.'), findsOneWidget);
+      expect(counted.aliasReads, 1);
+    }
+
+    await checkMiss('absent title');
+    final aliases =
+        MusicLibraryService.forProfile(database, database.profileId);
+    await tester.runAsync(() => aliases.setArtistAlias(
+        const MusicArtistIdentity.device('guest 321'), 'Stage Name',
+        isCurrent: () => true));
+    await tester.pumpAndSettle();
+    await checkMiss('missing artist');
+    counted.aliasReads = 0;
+    await tester.enterText(search, 'stage name');
+    await tester.pumpAndSettle();
+    expect(find.text('First'), findsOneWidget);
+    expect(counted.aliasReads, 1);
+  });
+
   testWidgets('device search updates when a credit alias is saved or reset',
       (tester) async {
     consent = picked;
@@ -1390,6 +1463,25 @@ void main() {
         aliases.setArtistAlias(artist, 'Stage Name', isCurrent: () => true));
     await tester.pumpAndSettle();
     expect(find.text('Stage Name • Album'), findsOneWidget);
+    await tester.enterText(search, 'stage name original.mp3');
+    await tester.pumpAndSettle();
+    expect(find.text('First'), findsOneWidget);
+
+    final original = database.profileId;
+    await tester.runAsync(() async {
+      final other = await database.createProfile('Other listener');
+      await database.useProfile(other.id);
+    });
+    await preferences.reloadForProfile();
+    library.visibilityProfileChanged();
+    await tester.pumpAndSettle();
+    await tester.enterText(search, 'stage name original.mp3');
+    await tester.pumpAndSettle();
+    expect(find.text('No results found.'), findsOneWidget);
+    await tester.runAsync(() => database.useProfile(original));
+    await preferences.reloadForProfile();
+    library.visibilityProfileChanged();
+    await tester.pumpAndSettle();
     await tester.enterText(search, 'stage name original.mp3');
     await tester.pumpAndSettle();
     expect(find.text('First'), findsOneWidget);

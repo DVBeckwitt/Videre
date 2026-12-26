@@ -34,6 +34,42 @@ class _ProfileChanges extends ChangeNotifier {
   void changed() => notifyListeners();
 }
 
+/// A read-only snapshot for one build or search. Edits replace the backing map.
+class MusicArtistAliases {
+  const MusicArtistAliases._(this._byKey);
+
+  final Map<String, String> _byKey;
+  bool get isEmpty => _byKey.isEmpty;
+  String? operator [](MusicArtistIdentity identity) =>
+      _byKey[identity.storageKey];
+
+  String catalogArtistByline(String fallback, List<MusicArtistCredit> credits) {
+    if (credits.isEmpty || isEmpty) return fallback;
+    var changed = false;
+    final names = <String>[];
+    for (final credit in credits) {
+      final id = credit.id;
+      final alias = id == null ? null : this[MusicArtistIdentity.catalog(id)];
+      changed = changed || alias != null;
+      names.add(alias ?? credit.name);
+    }
+    return changed ? names.join(', ') : fallback;
+  }
+
+  String? deviceArtistByline(LocalMusicTrack track) {
+    if (isEmpty) return track.artist;
+    var changed = false;
+    final names = <String>[];
+    for (final credit in localMusicArtistCredits(track)) {
+      if (!credit.roles.contains(LocalMusicArtistRole.trackArtist)) continue;
+      final alias = this[MusicArtistIdentity.device(credit.key)];
+      changed = changed || alias != null;
+      names.add(alias ?? credit.name);
+    }
+    return changed ? names.join(', ') : track.artist;
+  }
+}
+
 /// A fixed person's local bookmarks and Likes.
 class MusicLibraryService {
   static final _owners = Expando<Map<String, _ProfileChanges>>();
@@ -81,42 +117,22 @@ class MusicLibraryService {
     return aliases;
   }
 
-  String? artistAlias(MusicArtistIdentity identity) =>
-      _readArtistAliases()[identity.storageKey];
+  MusicArtistAliases get artistAliases =>
+      MusicArtistAliases._(_readArtistAliases());
+
+  String? artistAlias(MusicArtistIdentity identity) => artistAliases[identity];
 
   String artistDisplayName(MusicArtistIdentity identity, String original) =>
       artistAlias(identity) ?? original;
 
-  String catalogArtistByline(String fallback, List<MusicArtistCredit> credits) {
-    if (credits.isEmpty) return fallback;
-    final aliases = _readArtistAliases();
-    if (aliases.isEmpty) return fallback;
-    var changed = false;
-    final names = <String>[];
-    for (final credit in credits) {
-      final id = credit.id;
-      final alias = id == null
-          ? null
-          : aliases[MusicArtistIdentity.catalog(id).storageKey];
-      changed = changed || alias != null;
-      names.add(alias ?? credit.name);
-    }
-    return changed ? names.join(', ') : fallback;
-  }
+  String catalogArtistByline(
+          String fallback, List<MusicArtistCredit> credits) =>
+      credits.isEmpty
+          ? fallback
+          : artistAliases.catalogArtistByline(fallback, credits);
 
-  String? deviceArtistByline(LocalMusicTrack track) {
-    final aliases = _readArtistAliases();
-    if (aliases.isEmpty) return track.artist;
-    var changed = false;
-    final names = <String>[];
-    for (final credit in localMusicArtistCredits(track)) {
-      if (!credit.roles.contains(LocalMusicArtistRole.trackArtist)) continue;
-      final alias = aliases[MusicArtistIdentity.device(credit.key).storageKey];
-      changed = changed || alias != null;
-      names.add(alias ?? credit.name);
-    }
-    return changed ? names.join(', ') : track.artist;
-  }
+  String? deviceArtistByline(LocalMusicTrack track) =>
+      artistAliases.deviceArtistByline(track);
 
   /// Null removes only this display preference. The original credit is
   /// still the source for matching, navigation, and export.

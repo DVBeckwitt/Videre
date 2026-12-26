@@ -124,17 +124,26 @@ final class MusicLibrarySearchFile extends MusicLibrarySearchHit {
 bool musicSearchMatchesWithArtistAliases(
     List<String> terms, String sourceText, Iterable<String> aliases) {
   if (terms.every(sourceText.contains)) return true;
-  final aliasText = normalizeMusicSearchText(aliases.join(' '));
+  final names = aliases.join(' ');
+  if (names.isEmpty) return false;
+  final aliasText = normalizeMusicSearchText(names);
   return terms
       .every((term) => sourceText.contains(term) || aliasText.contains(term));
 }
 
 Iterable<String> catalogArtistSearchAliases(
     MusicLibraryService library, Iterable<MusicArtistCredit> credits) sync* {
+  if (credits.isNotEmpty) {
+    yield* _catalogArtistSearchAliases(library.artistAliases, credits);
+  }
+}
+
+Iterable<String> _catalogArtistSearchAliases(
+    MusicArtistAliases aliases, Iterable<MusicArtistCredit> credits) sync* {
+  if (aliases.isEmpty) return;
   for (final credit in credits) {
     if (credit.id case final id?) {
-      if (library.artistAlias(MusicArtistIdentity.catalog(id))
-          case final alias?) {
+      if (aliases[MusicArtistIdentity.catalog(id)] case final alias?) {
         yield alias;
       }
     }
@@ -150,29 +159,28 @@ Iterable<String> fileArtistCreditNames(OnDeviceMusicEntry file) {
 }
 
 Iterable<String> fileArtistSearchAliases(
-    MusicLibraryService? library, OnDeviceMusicEntry file) sync* {
-  if (library == null) return;
+    MusicArtistAliases? aliases, OnDeviceMusicEntry file) sync* {
+  if (aliases == null || aliases.isEmpty) return;
   if (file.deviceTrack case final track?) {
     for (final credit in localMusicArtistCredits(track)) {
-      if (library.artistAlias(MusicArtistIdentity.device(credit.key))
-          case final alias?) {
+      if (aliases[MusicArtistIdentity.device(credit.key)] case final alias?) {
         yield alias;
       }
     }
   } else {
-    yield* catalogArtistSearchAliases(
-        library, file.download!.musicMetadata!.artistCredits);
+    yield* _catalogArtistSearchAliases(
+        aliases, file.download!.musicMetadata!.artistCredits);
   }
 }
 
 String? musicFileArtistByline(
-    MusicLibraryService? library, OnDeviceMusicEntry file) {
-  if (library == null) return file.artist;
+    MusicArtistAliases? aliases, OnDeviceMusicEntry file) {
+  if (aliases == null || aliases.isEmpty) return file.artist;
   if (file.deviceTrack case final track?) {
-    return library.deviceArtistByline(track);
+    return aliases.deviceArtistByline(track);
   }
   final music = file.download!.musicMetadata!;
-  return library.catalogArtistByline(music.artist, music.artistCredits);
+  return aliases.catalogArtistByline(music.artist, music.artistCredits);
 }
 
 final class MusicLibrarySearchAlbum extends MusicLibrarySearchHit {
@@ -406,6 +414,7 @@ class MusicLibrarySearch extends ChangeNotifier {
     }
 
     final library = MusicLibraryService.forProfile(database, profileId);
+    late final aliases = library.artistAliases;
     final owner = (database: database, profileId: profileId);
     final includeSongs = types.contains(MusicLibrarySearchType.songs);
     final includePlaylists = types.contains(MusicLibrarySearchType.playlists);
@@ -413,7 +422,7 @@ class MusicLibrarySearch extends ChangeNotifier {
     for (final item in library.entries) {
       if (!types.contains(_bookmarkSearchType(item))) continue;
       final alias = item.kind == MusicLibraryKind.artist
-          ? library.artistAlias(MusicArtistIdentity.catalog(item.id))
+          ? aliases[MusicArtistIdentity.catalog(item.id)]
           : null;
       if (!matches(
           item,
@@ -425,7 +434,7 @@ class MusicLibrarySearch extends ChangeNotifier {
               ],
           [
             if (alias != null) alias,
-            ...catalogArtistSearchAliases(library, item.artistCredits),
+            ..._catalogArtistSearchAliases(aliases, item.artistCredits),
           ])) {
         continue;
       }
@@ -434,7 +443,7 @@ class MusicLibrarySearch extends ChangeNotifier {
         title: alias,
         artistByline: alias != null
             ? item.displayTitle
-            : library.catalogArtistByline(item.subtitle, item.artistCredits),
+            : aliases.catalogArtistByline(item.subtitle, item.artistCredits),
       ));
     }
     return [
@@ -461,9 +470,9 @@ class MusicLibrarySearch extends ChangeNotifier {
                         file.deviceTrack?.albumArtistSort,
                         ...fileArtistCreditNames(file),
                       ],
-                  fileArtistSearchAliases(library, file)))
+                  fileArtistSearchAliases(aliases, file)))
             MusicLibrarySearchFile(file,
-                artistByline: musicFileArtistByline(library, file)),
+                artistByline: musicFileArtistByline(aliases, file)),
       if (_readyOwner == owner &&
           _checkedSource == _deviceSource &&
           _device.enabled &&
