@@ -4684,17 +4684,21 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
       }
     }
 
-    String matchText(int index) {
+    late final aliases = _artistAliases.artistAliases;
+    bool matches(int index) {
       final track = collection.tracks[index];
-      return normalizeMusicSearchText(
+      final text = normalizeMusicSearchText(
           '${track.title} ${track.artists.join(' ')} ${track.albumTitle ?? ''}');
+      if (aliases.isEmpty) return terms.every(text.contains);
+      return musicSearchMatchesWithArtistAliases(terms, text,
+          catalogArtistSearchAliases(aliases, track.artistCredits));
     }
 
     final matching = terms.isEmpty
         ? visible
         : [
             for (final index in visible)
-              if (terms.every(matchText(index).contains)) index,
+              if (matches(index)) index,
           ];
     _SelectableSong selectionRow(int index) => (
           id: videos[index].queueEntryId!,

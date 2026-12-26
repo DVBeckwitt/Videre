@@ -6001,6 +6001,49 @@ void main() {
         [first.videoId, second.videoId]);
   });
 
+  testWidgets('public playlist Find follows aliases by credited artist ID',
+      (tester) async {
+    const artist = 'UC1111111111111111111111';
+    const linked = MusicTrack(
+        videoId: 'aliastrack1',
+        title: 'Northern Glass (2019 Remaster)',
+        artistCredits: [MusicArtistCredit(name: 'Iris', id: artist)]);
+    const other = MusicTrack(
+        videoId: 'aliastrack2',
+        title: 'Night (2019 Remaster)',
+        artistCredits: [
+          MusicArtistCredit(name: 'Iris', id: 'UC2222222222222222222222')
+        ]);
+    catalog.collection = const MusicCollection(
+        id: 'PLpublic', title: 'Public playlist', tracks: [other, linked]);
+    final library = MusicLibraryService.forProfile(db, db.profileId);
+    Future<void> alias(String? name) async {
+      await tester.runAsync(() => library.setArtistAlias(
+          MusicArtistIdentity.catalog(artist), name,
+          isCurrent: () => true));
+      await tester.pumpAndSettle();
+    }
+
+    await show(tester, screen: const MusicScreen(playlistId: 'PLpublic'));
+    await alias('Écho Collective');
+    expect(find.text('Écho Collective'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('music-public-playlist-find')));
+    await tester.pumpAndSettle();
+    final query = find.byKey(const ValueKey('music-public-playlist-query'));
+    await tester.enterText(query, 'echo iris remaster');
+    await tester.pumpAndSettle();
+    expect(find.text(linked.title), findsOneWidget);
+    expect(find.text(other.title), findsNothing);
+    await alias(null);
+    expect(find.text(linked.title), findsNothing);
+    await tester.enterText(query, 'iris remaster');
+    await tester.pumpAndSettle();
+    expect(find.text(other.title), findsOneWidget);
+    expect(find.text(linked.title), findsOneWidget);
+    expect(catalog.searches, isEmpty);
+    expect(catalog.playlistRequests, ['PLpublic']);
+  });
+
   testWidgets(
       'public playlist voice Find preserves the exact duplicate in source order',
       (tester) async {
