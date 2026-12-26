@@ -874,8 +874,9 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
   int _modeRequestRevision = 0;
 
   void registerWatchPositionReader(Future<Duration?> Function() reader) {
-    if (!state.isAudio && _watchPositionReader != null)
+    if (!state.isAudio && _watchPositionReader != null) {
       _retireDecoderPosition();
+    }
     _watchPositionReader = reader;
   }
 
