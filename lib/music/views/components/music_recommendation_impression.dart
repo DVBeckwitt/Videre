@@ -8,6 +8,7 @@ import '../../../app/states/app.dart';
 import '../../../globals.dart';
 import '../../../player/states/player.dart';
 import '../../../recommendations/recommendation_service.dart';
+import '../../../utils/views/route_visibility.dart';
 import '../../../videos/models/db/progress.dart'
     show musicHistoryPrivacyRevision;
 import '../../models/music_track.dart';
@@ -61,13 +62,9 @@ class _ImpressionState extends State<MusicRecommendationImpression>
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    _routes.clear();
-    var route = ModalRoute.of(context);
-    while (route != null) {
-      _routes.add(route);
-      final navigator = route.navigator;
-      route = navigator == null ? null : ModalRoute.of(navigator.context);
-    }
+    _routes
+      ..clear()
+      ..addAll(enclosingRoutes(ModalRoute.of(context)));
     for (final position in _positions) {
       position.removeListener(_batch.onScroll);
     }

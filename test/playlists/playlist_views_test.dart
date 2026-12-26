@@ -344,17 +344,18 @@ void main() {
     await tester.pump();
   }
 
-  Future<List<String>> createFromPicker(WidgetTester tester,
-      {bool Function()? isCurrent, bool nested = false}) async {
-    final additions = <String>[];
+  Future<void> openPicker(WidgetTester tester,
+      {required Future<void> Function(String) onAdd,
+      bool Function()? isCurrent,
+      bool nested = false}) async {
     final button = Builder(
         builder: (context) => TextButton(
               onPressed: () => AddToPlaylistDialog.showAddToPlaylistDialog(
                   context,
-                  videoId: _first.videoId,
+                  videoId: 'new-item',
                   playlists: const [_playlist],
                   isCurrent: isCurrent,
-                  onAdd: (id) async => additions.add(id)),
+                  onAdd: onAdd),
               child: const Text('Open picker'),
             ));
     await pump(
@@ -366,9 +367,84 @@ void main() {
             : button);
     await tester.tap(find.text('Open picker'));
     await tester.pumpAndSettle();
+  }
+
+  Future<List<String>> createFromPicker(WidgetTester tester,
+      {bool Function()? isCurrent, bool nested = false}) async {
+    final additions = <String>[];
+    await openPicker(tester,
+        isCurrent: isCurrent,
+        nested: nested,
+        onAdd: (id) async => additions.add(id));
     await tester.tap(find.text('Create new playlist'));
     await submitCreate(tester);
     return additions;
+  }
+
+  testWidgets('current playlist save allows retry and confirms exactly once',
+      (tester) async {
+    var attempts = 0;
+    await openPicker(tester, onAdd: (id) async {
+      expect(id, _playlist.playlistId);
+      if (++attempts == 1) throw StateError('Add failed');
+    });
+    final target = find.text(_playlist.title);
+    final locals = AppLocalizations.of(tester.element(target))!;
+    await tester.tap(target);
+    await tester.pumpAndSettle();
+    expect(find.text(locals.errorAddingVideoToPlaylist), findsOneWidget);
+    expect(target.hitTestable(), findsOneWidget);
+    await tester.pump(const Duration(seconds: 4));
+    await tester.pumpAndSettle();
+    await tester.tap(target);
+    await tester.pumpAndSettle();
+    expect(attempts, 2);
+    expect(find.byType(AddToPlaylistDialog), findsNothing);
+    expect(find.text(locals.videoAddedToPlaylist), findsOneWidget);
+  });
+
+  for (final covered in [false, true]) {
+    for (final fails in [false, true]) {
+      testWidgets(
+          'late playlist save keeps feedback on its own sheet (covered: $covered, failure: $fails)',
+          (tester) async {
+        final pending = Completer<void>();
+        var attempts = 0;
+        await openPicker(tester, nested: covered, onAdd: (id) {
+          attempts++;
+          return pending.future;
+        });
+        await tester.tap(find.text(_playlist.title));
+        await tester.pump();
+        expect(attempts, 1);
+        final sheet = tester.element(find.byType(AddToPlaylistDialog));
+        if (covered) {
+          unawaited(showDialog<void>(
+              context: sheet,
+              builder: (_) => const AlertDialog(title: Text('Newer dialog'))));
+          await tester.pumpAndSettle();
+        } else {
+          Navigator.of(sheet).pop();
+        }
+        if (fails) {
+          pending.completeError(StateError('Add failed'));
+        } else {
+          pending.complete();
+        }
+        await tester.pumpAndSettle();
+        expect(find.byType(SnackBar, skipOffstage: false), findsNothing);
+        expect(
+            find.text(covered ? 'Newer dialog' : 'Open picker').hitTestable(),
+            findsOneWidget);
+        if (covered) {
+          Navigator.pop(tester.element(find.text('Newer dialog')));
+          await tester.pumpAndSettle();
+          expect(find.byType(AddToPlaylistDialog),
+              fails ? findsOneWidget : findsNothing);
+        }
+        expect(tester.takeException(), isNull);
+      });
+    }
   }
 
   for (final fails in [false, true]) {

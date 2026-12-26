@@ -1,4 +1,5 @@
 import 'package:clipious/utils/motion.dart';
+import 'package:clipious/utils/views/route_visibility.dart';
 import 'package:clipious/utils.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
@@ -140,8 +141,10 @@ class _AddToPlaylistDialogState extends State<AddToPlaylistDialog> {
 
   bool _canSave(BuildContext context) {
     if (!context.mounted) return false;
+    final route = ModalRoute.of(context);
+    if (route == null || !isRouteVisible(route)) return false;
     if (widget.isCurrent?.call() != false) return true;
-    if (ModalRoute.of(context)?.isCurrent == true) Navigator.of(context).pop();
+    Navigator.of(context).pop();
     return false;
   }
 
@@ -153,15 +156,21 @@ class _AddToPlaylistDialogState extends State<AddToPlaylistDialog> {
     final route = ModalRoute.of(context);
     try {
       await widget.onAdd(playlistId);
-      if (!context.mounted || !_canSave(context)) return;
+      if (!context.mounted) return;
+      if (!_canSave(context)) {
+        // The save committed. Remove just this covered sheet without
+        // notifying a parent menu that might dismiss the newer dialog.
+        if (route != null && route.isActive) {
+          route.navigator?.removeRoute(route);
+        }
+        return;
+      }
       scaffoldMessenger.showSnackBar(SnackBar(
         content: Text(locals.videoAddedToPlaylist),
         duration: const Duration(seconds: 3),
       ));
 
-      if (route?.isCurrent == true) {
-        Navigator.pop(context, true);
-      }
+      Navigator.pop(context, true);
     } catch (err) {
       if (!context.mounted || !_canSave(context)) return;
       scaffoldMessenger.showSnackBar(SnackBar(

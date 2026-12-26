@@ -17,6 +17,7 @@ import '../../../player/states/player.dart';
 import '../../../service.dart';
 import '../../../settings/models/instance_activity_preferences.dart';
 import '../../../settings/states/settings.dart';
+import '../../../utils/views/route_visibility.dart';
 import '../../../videos/models/video.dart';
 import '../../services/browse_music_opening.dart';
 import '../../services/music_prefetch_network_policy.dart';
@@ -93,14 +94,7 @@ class MusicBrowsePreload extends StatelessWidget {
     final feedback = player?.musicSelectionFeedback;
     final network = player?.musicPrefetchNetworkPolicy ??
         MusicPrefetchNetworkPolicy.instance;
-    // A tab's own route can still be current under a root dialog.
-    final routes = <ModalRoute<dynamic>>[];
-    ModalRoute<dynamic>? enclosing = route;
-    while (enclosing != null) {
-      routes.add(enclosing);
-      final navigator = enclosing.navigator;
-      enclosing = navigator == null ? null : ModalRoute.of(navigator.context);
-    }
+    final routes = enclosingRoutes(route).toList(growable: false);
     final uncovered = context.select(_uncovered) && TickerMode.of(context);
     final screenAvailable = allowPreload &&
         loading == false &&

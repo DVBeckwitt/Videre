@@ -1,4 +1,5 @@
 import 'package:clipious/utils/motion.dart';
+import 'package:clipious/utils/views/route_visibility.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:clipious/l10n/generated/app_localizations.dart';
@@ -65,12 +66,7 @@ class _AddPlayListFormState extends State<AddPlayListForm> {
   }
 
   bool _canSave(ModalRoute<dynamic> route) {
-    // The form can be current in a nested Navigator underneath a root dialog.
-    ModalRoute<dynamic>? enclosing = route;
-    while (enclosing != null) {
-      if (!enclosing.isCurrent) return false;
-      enclosing = ModalRoute.of(enclosing.navigator!.context);
-    }
+    if (!isRouteVisible(route)) return false;
     if (widget.isCurrent?.call() != false) return true;
     route.navigator!.pop();
     return false;

@@ -19,6 +19,7 @@ import '../../../player/states/video_player.dart';
 import '../../../service.dart';
 import '../../../settings/models/instance_activity_preferences.dart';
 import '../../../settings/states/settings.dart';
+import '../../../utils/views/route_visibility.dart';
 import '../../models/video.dart';
 import '../../models/watch_video_selection.dart';
 
@@ -143,7 +144,7 @@ class _VisibleWatchCardState extends State<_VisibleWatchCard> {
     if (app == null || player == null || settings == null || route == null) {
       return;
     }
-    final routes = _enclosingRoutes(route).toList(growable: false);
+    final routes = enclosingRoutes(route).toList(growable: false);
     final scrolling = [
       for (final axis in Axis.values)
         if (Scrollable.maybeOf(context, axis: axis) case final scroll?)
@@ -217,9 +218,7 @@ class _VisibleWatchCardState extends State<_VisibleWatchCard> {
   @override
   Widget build(BuildContext context) {
     final route = ModalRoute.of(context);
-    _enabled = route != null &&
-        _enclosingRoutes(route).every((route) => route.isCurrent) &&
-        TickerMode.of(context);
+    _enabled = route != null && isRouteVisible(route) && TickerMode.of(context);
     if (!_enabled) _retire();
     return VisibilityDetector(
         key: _visibilityKey,
@@ -232,16 +231,6 @@ class _VisibleWatchCardState extends State<_VisibleWatchCard> {
     VisibilityDetectorController.instance.forget(_visibilityKey);
     _retire();
     super.dispose();
-  }
-}
-
-Iterable<ModalRoute<dynamic>> _enclosingRoutes(
-    ModalRoute<dynamic> route) sync* {
-  ModalRoute<dynamic>? current = route;
-  while (current != null) {
-    yield current;
-    final navigator = current.navigator;
-    current = navigator == null ? null : ModalRoute.of(navigator.context);
   }
 }
 
