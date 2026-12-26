@@ -436,8 +436,12 @@ public class AudioPlayer implements MethodCallHandler, Player.Listener, Metadata
     public void onPlaybackStateChanged(int playbackState) {
         switch (playbackState) {
         case Player.STATE_READY:
-            if (player.getPlayWhenReady())
+            // Media3 may have adjusted the seek. Publish the settled position
+            // even while paused, before completing the pending seek reply.
+            if (seekPos != null || player.getPlayWhenReady()) {
+                seekPos = null;
                 updatePosition();
+            }
             processingState = ProcessingState.ready;
             errorCode = null;
             errorMessage = null;
