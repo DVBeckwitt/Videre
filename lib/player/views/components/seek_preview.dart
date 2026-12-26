@@ -63,6 +63,7 @@ class SeekPreview extends StatelessWidget {
                           db.getAccount(server.accountId) == server);
                   return LayoutBuilder(
                       builder: (context, constraints) => _StoryboardStrip(
+                            key: ValueKey(item.videoId),
                             boards: item.storyboards,
                             server: server,
                             permitsSheet: permitsSheet,
@@ -103,7 +104,8 @@ class SeekPreview extends StatelessWidget {
 
 class _StoryboardStrip extends StatefulWidget {
   const _StoryboardStrip(
-      {required this.boards,
+      {super.key,
+      required this.boards,
       required this.server,
       required this.permitsSheet,
       required this.position,
@@ -124,6 +126,7 @@ class _StoryboardStripState extends State<_StoryboardStrip> {
   static const _gap = 4.0;
   late List<Storyboard> _levels = _rankLevels();
   List<int?> _indices = const [];
+  final _failedSheets = <(Storyboard, String)>{};
   Widget? _strip;
 
   double get _targetWidth => (widget.width - 2 * _gap) * .44;
@@ -133,6 +136,10 @@ class _StoryboardStripState extends State<_StoryboardStrip> {
   @override
   void didUpdateWidget(_StoryboardStrip oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.boards != widget.boards ||
+        oldWidget.server != widget.server) {
+      _failedSheets.clear();
+    }
     if (oldWidget.boards != widget.boards ||
         oldWidget.width != widget.width ||
         oldWidget.pixelRatio != widget.pixelRatio) {
@@ -168,7 +175,9 @@ class _StoryboardStripState extends State<_StoryboardStrip> {
       final center = board.frameAt(widget.position, widget.duration);
       if (center == null) continue;
       final url = invidiousImageUrl(center.url, widget.server);
-      if (url == null || url.isEmpty) continue;
+      if (url == null || url.isEmpty || _failedSheets.contains((board, url))) {
+        continue;
+      }
       return _filmstrip(center, url, () => _level(i + 1));
     }
     return const SizedBox.shrink();
@@ -193,7 +202,9 @@ class _StoryboardStripState extends State<_StoryboardStrip> {
           }
         } else {
           final neighborUrl = invidiousImageUrl(frame.url, widget.server);
-          if (neighborUrl != null && neighborUrl.isNotEmpty) {
+          if (neighborUrl != null &&
+              neighborUrl.isNotEmpty &&
+              !_failedSheets.contains((board, neighborUrl))) {
             crop = _sheet(frame, neighborUrl, decodeWidth,
                 (sheet) => _tile(frame, sideWidth, sheet));
           }
@@ -231,9 +242,7 @@ class _StoryboardStripState extends State<_StoryboardStrip> {
     final server = widget.server;
     final board = frame.storyboard;
     final key = invidiousImageCacheKey(url, server);
-    Widget unavailable() => widget.permitsSheet()
-        ? missing?.call() ?? const SizedBox.shrink()
-        : const SizedBox.shrink();
+    Widget unavailable() => missing?.call() ?? const SizedBox.shrink();
     return Image(
       key: ValueKey(key),
       image: ResizeImage(
@@ -249,7 +258,15 @@ class _StoryboardStripState extends State<_StoryboardStrip> {
       alignment: Alignment.topLeft,
       fit: BoxFit.fitWidth,
       excludeFromSemantics: true,
-      errorBuilder: (_, __, ___) => unavailable(),
+      errorBuilder: (_, __, ___) {
+        if (!widget.permitsSheet()) return const SizedBox.shrink();
+        // Crossing the same boundary again can immediately use the working
+        // level. Keep only recent failures for the lifetime of this scrub.
+        if (_failedSheets.add((board, url)) && _failedSheets.length > 8) {
+          _failedSheets.remove(_failedSheets.first);
+        }
+        return unavailable();
+      },
       frameBuilder: (_, sheet, imageFrame, __) {
         if (imageFrame == null) return loading;
         // Permission may change while the central sheet decodes. Check again

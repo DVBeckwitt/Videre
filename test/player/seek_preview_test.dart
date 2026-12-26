@@ -304,6 +304,45 @@ void main() {
         [_firstSheetUrl, _secondSheetUrl]);
   });
 
+  testWidgets(
+      'returning to a missing sheet keeps the usable level during the drag',
+      (tester) async {
+    final cache = PaintingBinding.instance.imageCache;
+    final budget = cache.maximumSizeBytes;
+    addTearDown(() => cache.maximumSizeBytes = budget);
+    cache.maximumSizeBytes = 0;
+    final overview = Storyboard.fromJson({
+      ...board.toJson(),
+      'interval': 15000,
+      'templateUrl': '/sb/i/id/overview.png',
+    });
+    final detailed = Storyboard.fromJson({
+      ...twoSheetVideo.storyboards.single.toJson(),
+      'width': 32,
+      'height': 18,
+    });
+    final movie = twoSheetVideo.copyWith(storyboards: [detailed, overview]);
+    cacheManager.failedSheets.add(_secondSheetUrl);
+    await showPreview(tester, movie, 50, duration: 60);
+    await expectTiles(tester, [blue, yellow, null]);
+    await showPreview(tester, movie, 10, duration: 60);
+    await expectTiles(tester, [red, green, blue]);
+    final pending = cacheManager.pendingSheets[_secondSheetUrl] = Completer();
+    await showPreview(tester, movie, 50, duration: 60);
+    int misses() =>
+        cacheManager.requests.where((r) => r.url == _secondSheetUrl).length;
+    expect(misses(), 1);
+    await expectTiles(tester, [blue, yellow, null]);
+
+    // Another recording may advertise the same template. It gets a fresh attempt.
+    pending.complete();
+    cacheManager.failedSheets.clear();
+    await showPreview(tester, movie.copyWith(videoId: 'next'), 50,
+        duration: 60);
+    await expectTiles(tester, [red, green, null]);
+    expect(misses(), 2);
+  });
+
   testWidgets('an omitted sprite row falls back to a usable private level',
       (tester) async {
     final overview = Storyboard.fromJson({
