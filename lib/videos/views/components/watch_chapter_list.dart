@@ -244,6 +244,9 @@ class _WatchChapterRowsState extends State<WatchChapterRows> {
 
   void _focusChanged() => setState(() {});
 
+  static String _searchText(String text) =>
+      MediaTimestamp.stripLayout(text).toLowerCase();
+
   void _filter(String value) {
     if (_scroll?.hasClients == true) _scroll!.jumpTo(0);
     setState(() {});
@@ -268,14 +271,14 @@ class _WatchChapterRowsState extends State<WatchChapterRows> {
       _scroll ??= ScrollController(
           keepScrollOffset: false, initialScrollOffset: _initial * extent);
     }
-    final query = _search.text.trim().toLowerCase();
+    final query = _searchText(_search.text);
     final clock = MediaTimestamp.normalize(query);
     final second = MediaTimestamp.tryParseNormalized(clock)?.inSeconds;
     final matches = query.isEmpty
         ? null
         : [
             for (final (index, chapter) in widget.chapters.indexed)
-              if (chapter.title.toLowerCase().contains(query) ||
+              if (_searchText(chapter.title).contains(query) ||
                   chapter.start.inSeconds == second ||
                   prettyDurationCustom(chapter.start).contains(clock))
                 index,

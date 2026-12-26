@@ -459,13 +459,22 @@ void main() {
 
   testWidgets('chapter search recognizes equivalent and localized clocks',
       (tester) async {
+    const mixedTitle = 'الفصل \u2066A\u2069';
     final source = longVideo.copyWith(lengthSeconds: 3900, chapters: [
       ...longVideo.chapters,
       const VideoChapter(title: 'After an hour', start: Duration(hours: 1)),
+      const VideoChapter(title: mixedTitle, start: Duration(minutes: 61)),
     ]);
     await pumpWatch(tester, source);
     await openChapters(tester);
-    for (final query in ['60:00', '６０：００', '١:٠٠:٠٠', '۰۱:۰۰:۰۰']) {
+    for (final query in [
+      '60:00',
+      '６０：００',
+      '١:٠٠:٠٠',
+      '۰۱:۰۰:۰۰',
+      '\u200f٦٠:٠٠\u200f',
+      '\u2067١:０0:۰٠\u2069',
+    ]) {
       await tester.enterText(search, query);
       await tester.pumpAndSettle();
       expect(chapter('After an hour'), findsOneWidget, reason: query);
@@ -474,6 +483,11 @@ void main() {
     await tester.enterText(search, '０３：３');
     await tester.pumpAndSettle();
     expect(chapter('Part 7'), findsOneWidget);
+    for (final query in [mixedTitle, 'الفصل A']) {
+      await tester.enterText(search, query);
+      await tester.pumpAndSettle();
+      expect(chapter(mixedTitle), findsOneWidget, reason: query);
+    }
     await tester.pumpWidget(const SizedBox.shrink());
   });
 

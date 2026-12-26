@@ -1,4 +1,6 @@
+import 'package:clipious/downloads/models/downloaded_video.dart';
 import 'package:clipious/videos/models/video.dart';
+import 'package:clipious/videos/models/video_chapter.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
@@ -117,6 +119,66 @@ void main() {
               .map((c) => (c.title, c.start.inMilliseconds)),
           expected);
     }
+  });
+
+  test('reads structured RTL clocks without a description', () {
+    final video = Video.fromJson({
+      'videoId': 'chaptered',
+      'chapters': [
+        {'title': 'الفصل ٢', 'startTime': '\u2067۰：١５\u2069'},
+        {
+          'macroMarkersListItemRenderer': {
+            'title': {'simpleText': 'مقدمة'},
+            'timeDescription': {'simpleText': '\u200f٠:٠٠\u200f'},
+          }
+        },
+        {'title': 'خاتمة', 'startTime': '\u061c٠:٣٠'},
+        {'title': 'Malformed', 'startTime': '\u200f٠:٦٠\u200f'},
+      ],
+    });
+    final chapters = video.chaptersFor(const Duration(minutes: 2));
+    expect(chapters.map((c) => (c.title, c.start.inSeconds)),
+        [('مقدمة', 0), ('الفصل ٢', 15), ('خاتمة', 30)]);
+  });
+
+  test('structured placeholders cannot mask creator chapters or named rows',
+      () {
+    final placeholders = [
+      {'title': '（０：００）', 'startTimeSeconds': 0},
+      {'title': '\u200f٠:١٠\u200f', 'startTimeSeconds': 10},
+      {'title': 'https://example.invalid/', 'startTimeSeconds': 20},
+    ];
+    final video = {'videoId': 'chaptered', 'description': description};
+    final fallback = Video.fromJson({...video, 'chapters': placeholders});
+    expect(fallback.chaptersFor(duration).map((c) => c.title),
+        ['Creator intro', 'Creator middle']);
+    final named = Video.fromJson({
+      ...video,
+      'chapters': [
+        ...placeholders,
+        {'title': '1984', 'startTimeSeconds': 0},
+        {'title': 'Track 02', 'startTimeSeconds': 10},
+        {'title': '0:15 の解説', 'startTimeSeconds': 20},
+      ],
+    });
+    expect(named.chaptersFor(duration).map((c) => c.title),
+        ['1984', 'Track 02', '0:15 の解説']);
+    expect(named.chaptersAfterRefresh(fallback), named.chapters);
+  });
+
+  test('saved chapter titles survive stricter provider validation', () {
+    const saved = DownloadedVideo(
+      videoId: 'saved',
+      title: 'Saved video',
+      quality: '720p',
+      lengthSeconds: 60,
+      chapters: [
+        VideoChapter(title: '０：００', start: Duration.zero),
+        VideoChapter(
+            title: 'https://example.invalid/', start: Duration(seconds: 10)),
+      ],
+    );
+    expect(DownloadedVideo.fromJson(saved.toJson()).chapters, saved.chapters);
   });
 
   test('reads numbered and title-first chapter lists in creator order', () {

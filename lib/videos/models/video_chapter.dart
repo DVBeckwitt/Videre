@@ -39,23 +39,36 @@ class VideoChapter {
       caseSensitive: false);
   static final _named = RegExp(r'[\p{L}\p{N}\p{So}]', unicode: true);
   static final _lineBreaks = RegExp(r'[\u2028\u2029]');
-  static final _layoutMarks =
-      RegExp(r'[\u200b\u200e\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff]');
+
+  static bool _hasTitle(String title) =>
+      _named.hasMatch(title) &&
+      !_clockLabel.hasMatch(MediaTimestamp.normalize(title)) &&
+      !_linkLabel.hasMatch(title);
 
   /// Optional chapter data on an instance's video details response.
-  static List<VideoChapter> parseList(Object? value) {
-    if (value is! List) return const [];
+  static List<VideoChapter> parseList(Object? value) =>
+      value is List ? _parseRows(value, saved: false) : const [];
 
+  /// Preserve existing labels when a download has no alternative chapter source.
+  static List<VideoChapter>? parseSavedList(Object? value) =>
+      value is List ? _parseRows(value, saved: true) : null;
+
+  static List<VideoChapter> _parseRows(List<Object?> rows,
+      {required bool saved}) {
     final chapters = <Duration, VideoChapter>{};
-    for (final item in value) {
+    for (final item in rows) {
       if (item is! Map) continue;
       final row = item['chapterRenderer'] ??
           item['macroMarkersListItemRenderer'] ??
           item;
       if (row is! Map) continue;
       final title = _text(row['title'] ?? row['name']).trim();
+      final validTitle = saved
+          ? _named.hasMatch(title)
+          : _hasTitle(MediaTimestamp.stripLayout(title));
+      if (!validTitle) continue;
       final start = _structuredStart(row);
-      if (!_named.hasMatch(title) || start == null) continue;
+      if (start == null) continue;
       chapters.putIfAbsent(
         start,
         () => VideoChapter(title: title, start: start),
@@ -83,9 +96,9 @@ class VideoChapter {
         row['startMs'];
     if (seconds == null && millis == null) {
       // A bare start value without a unit is ambiguous. Accept a clock.
-      final clock = MediaTimestamp.normalize(
-          _text(row['startTime'] ?? row['start'] ?? row['timeDescription'])
-              .trim());
+      final text =
+          _text(row['startTime'] ?? row['start'] ?? row['timeDescription']);
+      final clock = MediaTimestamp.normalize(MediaTimestamp.stripLayout(text));
       return _clock.hasMatch(clock) ? MediaTimestamp.fromClock(clock) : null;
     }
     final number = switch (seconds ?? millis) {
@@ -123,8 +136,7 @@ class VideoChapter {
     var allowBareEnd = true;
     final text = description.replaceAll(_lineBreaks, '\n');
     for (final raw in LineSplitter.split(text)) {
-      final line =
-          raw.replaceAll(_layoutMarks, '').trim().replaceFirst(_bullet, '');
+      final line = MediaTimestamp.stripLayout(raw).replaceFirst(_bullet, '');
       if (line.isEmpty) continue;
       if (chapters.isEmpty && _heading.hasMatch(line)) {
         numbered = true;
@@ -178,12 +190,7 @@ class VideoChapter {
     final title =
         (leading != null ? label : label.replaceFirst(_endSeparator, ''))
             .trim();
-    // A second clock or a bare URL gives the chapter no name.
-    if (!_named.hasMatch(title) ||
-        _clockLabel.hasMatch(MediaTimestamp.normalize(title)) ||
-        _linkLabel.hasMatch(title)) {
-      return null;
-    }
+    if (!_hasTitle(title)) return null;
     // A plain time at the end of prose isn't a chapter in a time-first
     // list. Accept bare trailing times only in a title-first index.
     if (leading == null &&

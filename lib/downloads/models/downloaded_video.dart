@@ -121,7 +121,7 @@ class _VideoChaptersConverter
 
   @override
   List<VideoChapter>? fromJson(Object? json) =>
-      json is List ? VideoChapter.parseList(json) : null;
+      VideoChapter.parseSavedList(json);
 
   @override
   Object? toJson(List<VideoChapter>? chapters) =>

@@ -13,6 +13,11 @@ abstract final class MediaTimestamp {
       RegExp(r'[0-9٠-٩۰-۹０-９](?:[:：]|&#58;|&colon;)[0-9٠-٩۰-۹０-９]');
   static final _inlineClock = RegExp(r'^\d{1,10}:(?:[0-5]?\d:)?[0-5]\d$');
   static final _glyphs = RegExp(r'[٠-٩۰-۹０-９：]');
+  static final _layoutMarks = RegExp(
+      r'[\u061c\u200b\u200e\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff]');
+
+  static String stripLayout(String text) =>
+      text.replaceAll(_layoutMarks, '').trim();
 
   // Keep offsets stable for titles and links. Each digit block starts at
   // a multiple of 16, so each substitution still occupies one code unit.
