@@ -72,8 +72,8 @@ class PlaylistInList extends StatelessWidget {
     final title = playlist.playlistId == localWatchLaterId
         ? locals.watchLater
         : playlist.title;
-    final count = locals.nVideos(playlist.videoCount);
-    final detail = saved
+    late final count = locals.nVideos(playlist.videoCount);
+    late final detail = saved
         ? '${locals.playlistSavedOnDevice} · $count'
         : playlist.isLocal
             ? '${locals.onDevice} · $count'
