@@ -87,7 +87,7 @@ class TvSearchScreen extends StatelessWidget {
           child: MultiBlocProvider(
             providers: [
               BlocProvider(
-                create: (context) => TvSearchCubit(const TvSearchState()),
+                create: (context) => TvSearchCubit(),
               ),
               BlocProvider(
                 create: (context) => SearchCubit(
@@ -109,10 +109,8 @@ class TvSearchScreen extends StatelessWidget {
                 builder: (context, _) {
                   final tvCubit = context.read<TvSearchCubit>();
                   final tv = tvCubit.resultsFor(scope);
-                  PageBasedPaginatedList<T> section<T>(
-                          SearchType type,
-                          List<T> Function(SearchResults) select,
-                          void Function(Object, bool) setHeading) =>
+                  PageBasedPaginatedList<T> section<T>(SearchType type,
+                          List<T> Function(SearchResults) select) =>
                       PageBasedPaginatedList<T>.onDemand(
                         maxResults: searchPageSize,
                         getPage: (page) async {
@@ -122,7 +120,7 @@ class TvSearchScreen extends StatelessWidget {
                           // A full skipped page can precede the first match.
                           if ((page == 1 || items.isNotEmpty) &&
                               searchCubit.isShowingResultsFor(scope)) {
-                            setHeading(scope, items.isNotEmpty);
+                            tvCubit.setHeading(scope, type, items.isNotEmpty);
                           }
                           return results.pageOf(items);
                         },
@@ -206,10 +204,8 @@ class TvSearchScreen extends StatelessWidget {
                                                     paginatedVideoList:
                                                         section<Video>(
                                                             SearchType.video,
-                                                            (results) =>
-                                                                results.videos,
-                                                            tvCubit
-                                                                .setHasVideo))),
+                                                            (results) => results
+                                                                .videos))),
                                             Visibility(
                                                 visible: tv.hasChannels,
                                                 child: Text(
@@ -231,8 +227,7 @@ class TvSearchScreen extends StatelessWidget {
                                                 paginatedList: section<Channel>(
                                                     SearchType.channel,
                                                     (results) =>
-                                                        results.channels,
-                                                    tvCubit.setHasChannels),
+                                                        results.channels),
                                                 startItems: const [],
                                                 itemBuilder: (e) => Padding(
                                                   padding:
@@ -278,8 +273,7 @@ class TvSearchScreen extends StatelessWidget {
                                               paginatedList: section<Playlist>(
                                                   SearchType.playlist,
                                                   (results) =>
-                                                      results.playlists,
-                                                  tvCubit.setHasPlaylists),
+                                                      results.playlists),
                                               buildItem: (context, index,
                                                       item) =>
                                                   Padding(

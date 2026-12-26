@@ -260,6 +260,40 @@ void main() {
     await tester.pump(const Duration(seconds: 1));
   });
 
+  testWidgets('TV restores the same heading after a new query or country',
+      (tester) async {
+    await tester.runAsync(() => settings.setUseSearchHistory(false));
+    fakeService.deferred = true;
+    await showSearch(tester);
+    for (final creator in ['First', 'Next', 'Canadian']) {
+      if (creator == 'Next') {
+        final field = tester.widget<TvTextField>(find.byType(TvTextField));
+        field.controller.text = 'birds';
+        field.onSubmitted!('birds');
+      } else if (creator == 'Canadian') {
+        await tester.runAsync(() => settings.selectCountry('Canada'));
+      }
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      await tester.pump();
+      expect(find.text('Channels'), findsNothing);
+      final pending = fakeService.requests.where((r) => !r.result.isCompleted);
+      expect(pending, hasLength(3));
+      // Resolve the matching section before either of the empty ones.
+      pending.singleWhere((r) => r.type == SearchType.channel).result.complete(
+          SearchResults()
+            ..channels.add(Channel(creator, 'UCabcdefghijklmnopqrstuv', '',
+                null, [], 0, null, null, false, null, '', null, null)));
+      await tester.pump();
+      for (final request in pending) {
+        request.result.complete(SearchResults());
+      }
+      await tester.pumpAndSettle();
+      expect(find.text(creator), findsOneWidget);
+      expect(find.text('Channels'), findsOneWidget, reason: creator);
+    }
+  });
+
   testWidgets('TV search can reach the first channel after a full skipped page',
       (tester) async {
     fakeService.deferred = true;

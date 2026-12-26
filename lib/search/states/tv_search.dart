@@ -1,16 +1,29 @@
 import 'package:bloc/bloc.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/services.dart';
-import 'package:freezed_annotation/freezed_annotation.dart';
 
-part 'tv_search.freezed.dart';
+import '../models/search_type.dart';
+
+typedef TvSearchState = ({
+  Object? scope,
+  bool hasVideos,
+  bool hasChannels,
+  bool hasPlaylists,
+});
 
 class TvSearchCubit extends Cubit<TvSearchState> {
   final FocusNode resultFocus = FocusNode();
   final FocusNode searchFocus = FocusNode();
   final ScrollController scrollController = ScrollController();
 
-  TvSearchCubit(super.initialState);
+  static const _empty = (
+    scope: null,
+    hasVideos: false,
+    hasChannels: false,
+    hasPlaylists: false,
+  );
+
+  TvSearchCubit() : super(_empty);
 
   @override
   Future<void> close() {
@@ -29,37 +42,19 @@ class TvSearchCubit extends Cubit<TvSearchState> {
     return KeyEventResult.ignored;
   }
 
-  Object? _resultScope;
-
   TvSearchState resultsFor(Object scope) =>
-      scope == _resultScope ? state : const TvSearchState();
+      scope == state.scope ? state : _empty;
 
-  void setHasVideo(Object scope, bool hasVideos) {
+  void setHeading(Object scope, SearchType type, bool visible) {
     if (isClosed) return;
-    _updateResults(scope, resultsFor(scope).copyWith(hasVideos: hasVideos));
+    final current = resultsFor(scope);
+    // Equal sections in consecutive queries still need a fresh notification.
+    emit((
+      scope: scope,
+      hasVideos: type == SearchType.video ? visible : current.hasVideos,
+      hasChannels: type == SearchType.channel ? visible : current.hasChannels,
+      hasPlaylists:
+          type == SearchType.playlist ? visible : current.hasPlaylists,
+    ));
   }
-
-  void setHasChannels(Object scope, bool hasChannels) {
-    if (isClosed) return;
-    _updateResults(scope, resultsFor(scope).copyWith(hasChannels: hasChannels));
-  }
-
-  void setHasPlaylists(Object scope, bool hasPlaylists) {
-    if (isClosed) return;
-    _updateResults(
-        scope, resultsFor(scope).copyWith(hasPlaylists: hasPlaylists));
-  }
-
-  void _updateResults(Object scope, TvSearchState next) {
-    _resultScope = scope;
-    emit(next);
-  }
-}
-
-@freezed
-sealed class TvSearchState with _$TvSearchState {
-  const factory TvSearchState(
-      {@Default(false) bool hasVideos,
-      @Default(false) bool hasChannels,
-      @Default(false) bool hasPlaylists}) = _TvSearchState;
 }
