@@ -56,8 +56,6 @@ import '../views/components/full_backup_dialogs.dart';
 
 part 'settings.freezed.dart';
 
-const String subtitleDefaultSize = '14';
-const String searchHistoryDefaultLength = '12';
 const skipSteps = [5, 10, 15, 20, 30, 60];
 const defaultStep = 10;
 const _backgroundRestartDebounce = 'restarting-background-service';
@@ -227,11 +225,10 @@ class SettingsCubit extends Cubit<SettingsState> {
       });
 
   Future<void> changeSubtitleSize({required bool increase}) =>
-      _updateSubtitleSize((current) =>
-          increase ? current + 1 : (current - 1).clamp(1.0, double.infinity));
+      _updateSubtitleSize((current) => current + (increase ? 1 : -1));
 
   Future<void> setSubtitleSize(int value) =>
-      _updateSubtitleSize((_) => value < 1 ? 1 : value.toDouble());
+      _updateSubtitleSize((_) => value.toDouble());
 
   toggleRememberSubtitles(bool value) async {
     await setRememberSubtitles(value);
@@ -245,12 +242,15 @@ class SettingsCubit extends Cubit<SettingsState> {
   Future<void> _updateHistoryLimit(int Function(int) update) {
     var reducing = false;
     return _saveSettingInOrder(searchHistoryLimitSettingName, () {
-      final current = state.searchHistoryLimit;
-      final next = update(current);
+      final current = state._storedHistoryLimit;
+      final next = update(current ?? searchHistoryDefaultLength);
       final limit = next < 1 ? 1 : next;
       // Older backups can exceed 30. Still allow one step down at a time.
-      reducing = limit < current;
-      if (limit == current || (limit > 30 && !reducing)) return null;
+      if (limit == current ||
+          (limit > maxSearchHistoryLimit && limit > (current ?? 0))) {
+        return null;
+      }
+      reducing = current == null || limit < current;
       return limit.toString();
     }, persist: (owner, setting) async {
       await owner.saveSetting(setting);
@@ -679,7 +679,10 @@ class SettingsCubit extends Cubit<SettingsState> {
 
   Future<void> _updateSubtitleSize(double Function(double) update) =>
       _saveSettingInOrder(
-          subtitleSizeSettingName, () => update(state.subtitleSize).toString());
+          subtitleSizeSettingName,
+          () => update(state.subtitleSize)
+              .clamp(1.0, maxSubtitleSize.toDouble())
+              .toString());
 
   Future<void> _saveSettingInOrder(String name, String? Function() nextValue,
       {Future<void> Function(IDbClient, SettingsValue)? persist}) {
@@ -1086,8 +1089,11 @@ sealed class SettingsState with _$SettingsState {
 
   String? get locale => _get(localeSettingName)?.value;
 
-  int get searchHistoryLimit => int.parse(
-      _get(searchHistoryLimitSettingName)?.value ?? searchHistoryDefaultLength);
+  int? get _storedHistoryLimit =>
+      parseSearchHistoryLimit(_get(searchHistoryLimitSettingName)?.value);
+
+  int get searchHistoryLimit =>
+      _storedHistoryLimit ?? searchHistoryDefaultLength;
 
   double get lastSpeed => playbackSpeed(music: false);
 
@@ -1119,8 +1125,8 @@ sealed class SettingsState with _$SettingsState {
   bool get musicQueueLocked =>
       _get(musicQueueLockedSettingName)?.value == 'true';
 
-  PlayerRepeat get playerRepeatMode =>
-      PlayerRepeat.values[int.parse(_get(playerRepeat)?.value ?? '0')];
+  PlayerRepeat get playerRepeatMode => PlayerRepeat.values[
+      _readInt(playerRepeat, 0, min: 0, max: PlayerRepeat.values.length - 1)];
 
   String get lastSubtitles => _get(lastSubtitle)?.value ?? '';
 
@@ -1158,8 +1164,10 @@ sealed class SettingsState with _$SettingsState {
   String get returnYoutubeDislikeUrl =>
       _get(returnYoutubeDislikeUrlSettingName)?.value ?? '';
 
-  double get subtitleSize =>
-      double.parse(_get(subtitleSizeSettingName)?.value ?? subtitleDefaultSize);
+  double get subtitleSize {
+    final size = double.tryParse(_get(subtitleSizeSettingName)?.value ?? '');
+    return size != null && size > 0 && size <= maxSubtitleSize ? size : 14;
+  }
 
   bool get skipSslVerification =>
       _get(skipSslVerificationSettingName)?.value == 'true';
@@ -1168,7 +1176,7 @@ sealed class SettingsState with _$SettingsState {
       _get(lockOrientationFullScreen)?.value == 'true';
 
   int get skipStep =>
-      int.parse(_get(skipStepSettingName)?.value ?? defaultStep.toString());
+      _readInt(skipStepSettingName, defaultStep, max: maxSkipStep);
 
   bool get skipExponentially =>
       (_get(skipExponentialSettingName)?.value ?? 'true') == 'true';
@@ -1451,7 +1459,7 @@ sealed class SettingsState with _$SettingsState {
       _get(backgroundNotificationsSettingName)?.value == 'true';
 
   int get backgroundNotificationFrequency =>
-      int.parse(_get(backgroundCheckFrequency)?.value ?? "1");
+      _readInt(backgroundCheckFrequency, 1);
 
   bool get subtitlesBackground => _get(subtitleBackground)?.value == 'true';
 
@@ -1462,6 +1470,15 @@ sealed class SettingsState with _$SettingsState {
 
   bool get fullscreenOnRotate =>
       (_get(fullScreenOnLandscapeSettingName)?.value ?? "true") == "true";
+
+  int _readInt(String name, int fallback, {int min = 1, int? max}) {
+    final stored = _get(name)?.value;
+    if (stored == null) return fallback;
+    final number = int.tryParse(stored);
+    return number != null && number >= min && (max == null || number <= max)
+        ? number
+        : fallback;
+  }
 
   SettingsValue? _get(String settingName) => settings[settingName];
 

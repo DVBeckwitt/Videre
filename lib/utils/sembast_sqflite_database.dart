@@ -29,7 +29,6 @@ import 'package:sqflite/sqflite.dart' as sqflite;
 import 'package:uuid/uuid.dart';
 
 import '../playback_sync/playback_sync.dart';
-import '../settings/states/settings.dart';
 import '../music/models/deleted_music_playlist.dart';
 import '../music/models/music_layout.dart';
 import '../music/services/music_playlist_covers.dart';
@@ -495,8 +494,10 @@ class SembastSqfDb extends IDbClient {
         final setting = await owner.settingsStore
             .record(searchHistoryLimitSettingName)
             .get(txn);
-        final limit = int.parse(
-            setting?['value'] as String? ?? searchHistoryDefaultLength);
+        final limit = parseSearchHistoryLimit(setting?['value'] as String?);
+        // Leave existing searches intact and don't record new ones while
+        // the retention preference is unreadable.
+        if (limit == null) return;
         final history = owner.searchHistoryStore;
         if (limit <= 0) {
           await history.delete(txn);
@@ -1596,7 +1597,7 @@ class SembastSqfDb extends IDbClient {
       throw const FormatException('Invalid full backup setting.');
     }
     final setting = SettingsValue(name, stored);
-    // These preferences are read with strict numeric parsers by startup UI.
+    // Keep full backup imports within the same numeric bounds as preferences.
     const numericPreferences = {
       playerRepeat,
       searchHistoryLimitSettingName,

@@ -2445,15 +2445,12 @@ Future<void> main() async {
 
   test('rapid history and skip adjustments count every step', () async {
     final start = settingsCubit.state.searchHistoryLimit;
-    final updates = [
+    await Future.wait([
       settingsCubit.changeSearchHistoryLimit(increase: false),
       settingsCubit.changeSearchHistoryLimit(increase: false),
       settingsCubit.changeSkipStep(increase: true),
       settingsCubit.changeSkipStep(increase: true),
-    ];
-    for (final update in updates) {
-      await update;
-    }
+    ]);
     final saved = SettingsState.init();
     expect((saved.searchHistoryLimit, saved.skipStep), (start - 2, 20));
   });
@@ -2483,6 +2480,33 @@ Future<void> main() async {
     await settingsCubit.setSkipStep(12);
     await settingsCubit.changeSkipStep(increase: false);
     expect(settingsCubit.state.skipStep, 10);
+  });
+
+  test('corrupted history limit cannot erase searches or throw on submit',
+      () async {
+    await settingsCubit.setHistoryLimit(20);
+    for (var i = 0; i < 15; i++) {
+      await db.addToSearchHistory(SearchHistoryItem('query $i', i));
+    }
+    await settingsCubit.saveSetting(
+        SettingsValue(searchHistoryLimitSettingName, 'not a number'));
+    await db.addToSearchHistory(SearchHistoryItem('new', 16));
+    await db.clearExcessSearchHistory();
+    expect(db.getSearchHistory(), hasLength(15));
+    expect(settingsCubit.state.searchHistoryLimit, 12);
+    expect(
+        db.getSettings(searchHistoryLimitSettingName)?.value, 'not a number');
+    await settingsCubit.setHistoryLimit(12);
+    expect(db.getSearchHistory(), hasLength(12));
+    await db.addToSearchHistory(SearchHistoryItem('after repair', 17));
+    expect(db.getSearchHistory().first, 'after repair');
+  });
+
+  test('history retention zero still removes all searches', () async {
+    await db.addToSearchHistory(SearchHistoryItem('old', 0));
+    await db.saveSetting(SettingsValue(searchHistoryLimitSettingName, '0'));
+    await db.addToSearchHistory(SearchHistoryItem('new', 1));
+    expect(db.getSearchHistory(), isEmpty);
   });
 
   test('reducing the history limit immediately trims existing history',
@@ -2758,6 +2782,64 @@ Future<void> main() async {
     expect(database.getSettings(playerRepeat), isNull);
     expect(database.forProfile(original).getSettings(playerRepeat)?.value,
         PlayerRepeat.repeatAll.index.toString());
+  });
+
+  test('subtitle controls keep full backups restorable at the largest size',
+      () async {
+    await settingsCubit
+        .saveSetting(SettingsValue(subtitleSizeSettingName, '199.5'));
+    await settingsCubit.changeSubtitleSize(increase: true);
+    await settingsCubit.changeSubtitleSize(increase: true);
+    final source = db as SembastSqfDb;
+    final target = await SembastSqfDb.createInMemory();
+    addTearDown(target.close);
+    final restored =
+        await target.restoreFullBackup(await source.exportFullBackup());
+    final owner = target.forProfile(restored.activeProfileId);
+    expect(owner.getSettings(subtitleSizeSettingName)?.value, '200.0');
+    await settingsCubit.setSubtitleSize(999);
+    expect(SettingsState.init().subtitleSize, 200);
+    await settingsCubit.changeSubtitleSize(increase: false);
+    expect(SettingsState.init().subtitleSize, 199);
+  });
+
+  test('malformed numeric preferences fall back without overwriting storage',
+      () async {
+    for (final value in [
+      'garbage',
+      '-1',
+      'NaN',
+      'Infinity',
+      '999999999999999999999'
+    ]) {
+      for (final name in [
+        playerRepeat,
+        subtitleSizeSettingName,
+        skipStepSettingName,
+        backgroundCheckFrequency
+      ]) {
+        await db.saveSetting(SettingsValue(name, value));
+      }
+      final saved = SettingsState.init();
+      expect(saved.playerRepeatMode, PlayerRepeat.noRepeat);
+      expect(saved.subtitleSize, 14);
+      expect(saved.skipStep, 10);
+      expect(saved.backgroundNotificationFrequency, 1);
+      expect(db.getSettings(subtitleSizeSettingName)?.value, value);
+    }
+  });
+
+  test('legacy numeric settings keep valid values outside the current pickers',
+      () async {
+    await db.saveSetting(SettingsValue(playerRepeat, '3'));
+    await db.saveSetting(SettingsValue(subtitleSizeSettingName, '23.25'));
+    await db.saveSetting(SettingsValue(skipStepSettingName, '600'));
+    await db.saveSetting(SettingsValue(backgroundCheckFrequency, '48'));
+    final saved = SettingsState.init();
+    expect(saved.playerRepeatMode, PlayerRepeat.noRepeat);
+    expect(saved.subtitleSize, 23.25);
+    expect(saved.skipStep, 600);
+    expect(saved.backgroundNotificationFrequency, 48);
   });
 
   test('subtitle size changes from separate controls save in order', () async {

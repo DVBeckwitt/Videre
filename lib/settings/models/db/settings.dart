@@ -24,6 +24,7 @@ const useReturnYoutubeDislikeSettingName = 'use-return-youtube-dislike';
 const returnYoutubeDislikeUrlSettingName = 'custom-return-youtube-dislike-url';
 const blackBackgroundSettingName = 'black-background';
 const subtitleSizeSettingName = 'subtitles-size';
+const maxSubtitleSize = 200;
 const rememberLastSubtitle = 'remember-last-subtitle';
 const lastSubtitle = 'last-subtitle';
 const skipSslVerificationSettingName = 'skip-ssl-verification';
@@ -32,6 +33,8 @@ const motionPreferenceSettingName = 'motion-preference';
 const localeSettingName = 'locale';
 const useSearchHistorySettingName = 'use-search-history';
 const searchHistoryLimitSettingName = 'search-history-limit';
+const searchHistoryDefaultLength = 12;
+const maxSearchHistoryLimit = 30;
 const remeberPlaybackSpeed = 'remember-playback-speed';
 // Older versions stored one speed for every type of playback.
 const lastSpeedSettingName = 'last-speed';
@@ -49,6 +52,7 @@ const rememberVideoQualitySettingName = 'remember-video-quality';
 const lastVideoQualitySettingName = 'last-video-quality';
 const lockOrientationFullScreen = 'lock-orientation-fullscreen';
 const skipStepSettingName = 'skip-step';
+const maxSkipStep = 600;
 const skipExponentialSettingName = 'skip-exponentially';
 const fillFullScreen = 'fill-fullscreen';
 const videoDisplayModeSettingName = 'video-display-mode';
@@ -155,6 +159,9 @@ const videoRewindAudioSettingName = 'video-rewind-audio';
 const forceTvUiSettingName = "force-tv-ui";
 
 const onOpenSettingName = "on-open";
+
+int? parseSearchHistoryLimit(String? value) =>
+    value == null ? searchHistoryDefaultLength : int.tryParse(value);
 
 int parseStartupIndex(String? value) {
   final index = int.tryParse(value ?? '');

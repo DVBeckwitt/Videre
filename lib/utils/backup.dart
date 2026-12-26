@@ -547,7 +547,7 @@ class UserBackup {
         maxSongTransitionSeconds
       ),
       searchHistoryLimitSettingName: (1, 100000),
-      skipStepSettingName: (1, 600),
+      skipStepSettingName: (1, maxSkipStep),
       lastVideoQualitySettingName: (0, 16384),
       videoPitchSettingName: (minimumPitchSemitones, maximumPitchSemitones),
       musicPitchSettingName: (minimumPitchSemitones, maximumPitchSemitones),
@@ -560,7 +560,7 @@ class UserBackup {
       lastSpeedSettingName: 10,
       videoSpeedSettingName: 10,
       musicSpeedSettingName: 10,
-      subtitleSizeSettingName: 200,
+      subtitleSizeSettingName: maxSubtitleSize,
     };
     final maximum = decimalLimits[name];
     if (maximum != null) {
