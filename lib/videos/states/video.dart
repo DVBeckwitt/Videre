@@ -901,7 +901,16 @@ class VideoCubit extends Cubit<VideoState> {
             lengthSeconds > 0 && startAt.inSeconds >= lengthSeconds)) {
       return;
     }
-    if (canRestartVideo(player.state.currentlyPlaying)) {
+    final current = player.state.currentlyPlaying;
+    if (current != null && canRestartVideo(current)) {
+      if (startAt != null &&
+          audio == false &&
+          !player.state.isAudio &&
+          !player.canSeekCurrentMedia) {
+        player.showBigPlayer();
+        await player.switchToVideo(current, startAt: startAt);
+        return;
+      }
       restartVideo(audio, startAt: startAt);
       return;
     }

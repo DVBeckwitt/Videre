@@ -60,7 +60,8 @@ class WatchNotesButton extends StatelessWidget {
 
     Future<void> goTo(Duration position) async {
       if (!isCurrent()) return;
-      if (_canSeek(player.state)) {
+      if (_canSeek(player.state) &&
+          (onStartAt == null || player.canSeekCurrentMedia)) {
         player.seek(position);
         if (player.state.isMini) player.showBigPlayer();
       } else if (onStartAt case final start?) {

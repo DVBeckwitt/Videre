@@ -181,6 +181,7 @@ class _Player extends Cubit<PlayerState> implements PlayerCubit {
 
   final playRequests = <List<Video>>[];
   final startPositions = <Duration?>[];
+  final switches = <(Video, Duration?)>[];
   final selectedWatchIds = <String>[];
   Future<void>? chapterBackfill;
   Duration? sought;
@@ -223,7 +224,17 @@ class _Player extends Cubit<PlayerState> implements PlayerCubit {
   void showBigPlayer() => emit(state.copyWith(isMini: false, isHidden: false));
 
   @override
-  void seek(Duration position) => sought = position;
+  bool canSeekCurrentMedia = true;
+
+  @override
+  void seek(Duration position) {
+    if (canSeekCurrentMedia) sought = position;
+  }
+
+  @override
+  Future<void> switchToVideo(Video video, {Duration? startAt}) async {
+    switches.add((video, startAt));
+  }
 
   @override
   void switchAudio(bool value) {
@@ -688,21 +699,55 @@ void main() {
     await tester.pumpAndSettle();
   }
 
+  const notePosition = Duration(seconds: 30);
+  Future<void> tapSavedNote(WidgetTester tester, Video details) async {
+    await tester.runAsync(() => WatchNotes.forVideo(db, details.videoId)
+        .save(text: 'Saved explanation', position: notePosition));
+    await showPreview(tester, details);
+    final notes = find.byKey(const ValueKey('watch-notes-open'));
+    await tester.ensureVisible(notes);
+    await tester.tap(notes);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Saved explanation'));
+    await tester.pumpAndSettle();
+  }
+
   for (final length in [null, 0]) {
     testWidgets('Watch preview starts a saved note with lengthSeconds=$length',
         (tester) async {
-      const position = Duration(seconds: 30);
-      await tester.runAsync(() => WatchNotes.forVideo(db, _details.videoId)
-          .save(text: 'Saved explanation', position: position));
-      await showPreview(tester, _details.copyWith(lengthSeconds: length));
-      final notes = find.byKey(const ValueKey('watch-notes-open'));
-      await tester.ensureVisible(notes);
-      await tester.tap(notes);
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Saved explanation'));
-      await tester.pumpAndSettle();
-      expect(player.startPositions, [position]);
+      await tapSavedNote(tester, _details.copyWith(lengthSeconds: length));
+      expect(player.startPositions, [notePosition]);
       expect(player.playRequests.single.first.videoId, _details.videoId);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
+  testWidgets('Watch preview seeks a playable occurrence at a saved note',
+      (tester) async {
+    await player.playVideo([_details, _next], audio: false);
+    await tapSavedNote(tester, _details);
+    expect(player.sought, notePosition);
+    expect(player.switches, isEmpty);
+    expect(player.playRequests, hasLength(1));
+    expect(player.state.isMini, isFalse);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  for (final length in [null, _details.lengthSeconds]) {
+    testWidgets(
+        'Watch preview reopens an unseekable occurrence at a saved note with lengthSeconds=$length',
+        (tester) async {
+      final details = _details.copyWith(lengthSeconds: length);
+      final current = details.copyWith(queueEntryId: 'focused');
+      final queue = [details.copyWith(queueEntryId: 'earlier'), current, _next];
+      await player.playVideo(queue, audio: false, startIndex: 1);
+      player.canSeekCurrentMedia = false;
+      await tapSavedNote(tester, details);
+      expect(player.switches, [(current, notePosition)]);
+      expect(player.playRequests, hasLength(1));
+      expect(player.state.videos, queue);
+      expect(player.state.currentQueueId, 'focused');
+      expect(player.state.isMini, isFalse);
       await tester.pumpWidget(const SizedBox.shrink());
     });
   }
