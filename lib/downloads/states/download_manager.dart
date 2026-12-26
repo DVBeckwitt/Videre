@@ -3661,61 +3661,51 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
         final library = _library;
         final available = <DownloadedVideo>[];
         final inaccessible = <DownloadedVideo, PlatformException>{};
-        for (final snapshot in requested) {
-          if (!_current || _switchingProfile) return <DownloadedVideo>[];
-          if (!snapshot.downloadComplete ||
-              snapshot.downloadFailed ||
-              snapshot.storageFailed ||
-              snapshot.authenticationRequired) {
-            continue;
-          }
-          final video = _currentDownload(snapshot);
-          if (video == null) continue;
-          final uri = video.storageUri;
-          final bool playable;
-          if (uri == null) {
-            try {
-              final stat = await File(await video.effectivePath).stat();
-              playable =
-                  stat.type == FileSystemEntityType.file && stat.size > 0;
-            } on Exception catch (error) {
-              log.fine(
-                  'Could not check the private download', error.runtimeType);
+        var changed = false;
+        try {
+          for (final snapshot in requested) {
+            if (!_current || _switchingProfile) return <DownloadedVideo>[];
+            if (!snapshot.downloadComplete ||
+                snapshot.downloadFailed ||
+                snapshot.storageFailed ||
+                snapshot.authenticationRequired) {
               continue;
             }
-          } else {
-            try {
-              playable = await storage.isDocumentPlayable(uri,
-                  folderUri: video.folderUri);
-            } on PlatformException catch (error) {
-              inaccessible[video] = error;
-              continue;
+            final video = _currentDownload(snapshot);
+            if (video == null) continue;
+            final uri = video.storageUri;
+            final bool playable;
+            if (uri == null) {
+              try {
+                final stat = await File(await video.effectivePath).stat();
+                playable =
+                    stat.type == FileSystemEntityType.file && stat.size > 0;
+              } on Exception catch (error) {
+                log.fine(
+                    'Could not check the private download', error.runtimeType);
+                continue;
+              }
+            } else {
+              try {
+                playable = await storage.isDocumentPlayable(uri,
+                    folderUri: video.folderUri);
+              } on PlatformException catch (error) {
+                inaccessible[video] = error;
+                continue;
+              }
+            }
+            final current = _currentDownload(video);
+            if (current == null) continue;
+            if (playable) {
+              available.add(current);
+            } else {
+              await library.markDownloadFileMissing(current);
+              changed = true;
             }
           }
-          final current = _currentDownload(video);
-          if (current == null) continue;
-          if (playable) {
-            available.add(current);
-          } else {
-            final document = uri == null ? null : Uri.parse(uri);
-            final treeDocument = document?.pathSegments.firstOrNull == 'tree';
-            // The validated document URI retains the destination of a legacy
-            // SAF or MediaStore row whose separate folder URI was not saved.
-            final folder = video.folderUri ??
-                document
-                    ?.replace(
-                        path: document.path
-                            .split('/')
-                            .take(treeDocument ? 3 : 4)
-                            .join('/'))
-                    .toString();
-            await library.markDownloadFileMissing(current,
-                folderUri: folder,
-                // A published MediaStore item is immutable. Retry creates a
-                // fresh row and leaves the original public file alone.
-                storageUri: treeDocument ? uri : null);
-            setVideos();
-          }
+        } finally {
+          // One refresh also publishes completed checks if a later probe stops.
+          if (changed && identical(library, _library) && _current) setVideos();
         }
         // Another item may have been removed or replaced during a later check.
         final ready = [

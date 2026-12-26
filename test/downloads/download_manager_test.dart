@@ -4002,6 +4002,44 @@ void main() {
         db.getDownloadByVideoId(saved.videoId)?.toJson(), replacement.toJson());
   });
 
+  for (final interrupted in [false, true]) {
+    test('verify missing files publishes one update (interrupted $interrupted)',
+        () async {
+      final rows = [
+        for (final id in ['lost-one', 'lost-two', 'ready'])
+          video.copyWith(videoId: id, downloadComplete: true),
+      ];
+      for (final row in rows) {
+        await db.upsertDownload(row);
+      }
+      await File(await rows.last.effectivePath).writeAsBytes([1]);
+      manager.setVideos();
+      final updates = <int>[];
+      final listener = manager.stream.listen((state) =>
+          updates.add(state.videos.where((row) => row.downloadFailed).length));
+      addTearDown(listener.cancel);
+
+      Iterable<DownloadedVideo> requested() sync* {
+        yield* rows;
+        if (interrupted) throw StateError('Selection interrupted');
+      }
+
+      final result = manager.availableForPlayback(requested());
+      if (interrupted) {
+        await expectLater(result, throwsStateError);
+      } else {
+        expect((await result).single.videoId, 'ready');
+      }
+      await Future<void>.delayed(Duration.zero);
+      expect(updates, [2]);
+      expect(
+          manager.state.videos
+              .singleWhere((row) => row.videoId == 'ready')
+              .downloadComplete,
+          isTrue);
+    });
+  }
+
   test('Play All continues past an unavailable shared-folder provider',
       () async {
     final local = savedSong.copyWith(videoId: 'local-file');

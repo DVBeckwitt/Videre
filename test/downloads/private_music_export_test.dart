@@ -469,6 +469,7 @@ void main() {
     'edit',
     'replace',
     'different job',
+    'different folder',
     'new playback'
   ]) {
     testWidgets('Downloads selected playback after file validation ($outcome)',
@@ -505,12 +506,19 @@ void main() {
       DownloadedVideo missing(DownloadedVideo file) => file.copyWith(
           downloadComplete: false,
           downloadFailed: true,
+          folderUri: file.storageUri == null
+              ? null
+              : 'content://media/external/audio/media',
           storageUri: null,
           completedAt: null);
       final rows = [
-        outcome == 'different job'
-            ? missing(first).copyWith(notificationTicket: 'changed')
-            : missing(first),
+        switch (outcome) {
+          'different job' =>
+            missing(first).copyWith(notificationTicket: 'changed'),
+          'different folder' => missing(first)
+              .copyWith(folderUri: 'content://media/other/audio/media'),
+          _ => missing(first),
+        },
         switch (outcome) {
           'missing' => missing(last),
           'replace' => last.copyWith(accountId: 'replacement'),

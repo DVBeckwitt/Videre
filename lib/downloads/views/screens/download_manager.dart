@@ -230,8 +230,7 @@ class _DownloadManagerViewState extends State<_DownloadManagerView> {
           _songDownloads(manager.state),
           musicDownloadFingerprint,
         );
-    var checkingPlayback = false;
-    bool isCurrent() {
+    bool isCurrent({bool checkingPlayback = false}) {
       if (!ownerCurrent() ||
           !_selection.active ||
           revision != _selectionRevision) {
@@ -241,30 +240,14 @@ class _DownloadManagerViewState extends State<_DownloadManagerView> {
       if (!checkingPlayback || liveIds.length >= selectedIds.length) {
         return listEquals(selectedIds, liveIds);
       }
-      // File checks can retire a missing file's URI, proof and dates, and
-      // recover its legacy folder. Keep every other saved field pinned.
+      // Only rows marked missing by validation may leave this selection.
       final failed = {
         for (final file in manager.state.videos)
           if (file.downloadFailed) file.videoId: file,
       };
-      bool missing(DownloadedVideo file) {
-        final saved = failed[file.videoId];
-        return saved != null &&
-            file
-                .copyWith(
-                  downloadFailed: true,
-                  downloadComplete: false,
-                  folderUri: file.folderUri ?? saved.folderUri,
-                  storageUri: saved.storageUri == null ? null : file.storageUri,
-                  playbackProvenance: null,
-                  completedAt: null,
-                )
-                .hasSameSavedData(saved);
-      }
-
       return listEquals([
         for (final file in selected)
-          if (!missing(file)) songIds[file]!,
+          if (!file.wasMarkedMissing(failed[file.videoId])) songIds[file]!,
       ], liveIds);
     }
 
@@ -317,12 +300,11 @@ class _DownloadManagerViewState extends State<_DownloadManagerView> {
         if (files == null || files.isEmpty || player == null) return;
         final request = player.musicSelectionRequestRevision;
         bool current() =>
-            isCurrent() &&
+            isCurrent(checkingPlayback: true) &&
             route?.isCurrent != false &&
             identical(context.read<PlayerCubit?>(), player) &&
             !player.isClosed &&
             player.musicSelectionRequestRevision == request;
-        checkingPlayback = true;
         final ready =
             await playableDownloads(context, files, isCurrent: current);
         if (ready.isNotEmpty && current()) {

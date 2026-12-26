@@ -393,6 +393,35 @@ sealed class DownloadedVideo with _$DownloadedVideo implements IdedVideo {
     return entry.hasSameSavedData(saved) ? entry : null;
   }
 
+  /// The document may be the only record of a legacy file's destination.
+  /// Keep a tree URI for retry. MediaStore retries must publish a fresh row.
+  Map<String, Object?> get missingFileUpdate {
+    final document = storageUri == null ? null : Uri.parse(storageUri!);
+    final tree = document?.pathSegments.firstOrNull == 'tree';
+    final folder = folderUri ??
+        document
+            ?.replace(
+                path: document.path.split('/').take(tree ? 3 : 4).join('/'))
+            .toString();
+    return {
+      'folderUri': folder,
+      'storageUri': tree ? storageUri : null,
+      'downloadComplete': false,
+      'downloadFailed': true,
+      'downloadFailureReason': null,
+      'downloadFailureHttpStatus': null,
+      'playbackProvenance': null,
+      'completedAt': null,
+      'providerAddedAt': null,
+      'estimatedAddedAt': null,
+    };
+  }
+
+  bool wasMarkedMissing(DownloadedVideo? saved) =>
+      saved != null &&
+      const DeepCollectionEquality()
+          .equals({...toJson(), ...missingFileUpdate}, saved.toJson());
+
   static final _fileIdPattern = RegExp(r'^[A-Za-z0-9_-]{1,128}$');
 
   /// Remote identifiers must remain a single bounded filesystem component.

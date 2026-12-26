@@ -269,8 +269,7 @@ abstract class IDbClient {
   Future<void> upsertDownload(DownloadedVideo vid);
 
   /// Mark the observed file unavailable only while its saved source still matches.
-  Future<void> markDownloadFileMissing(DownloadedVideo expected,
-          {required String? folderUri, required String? storageUri}) =>
+  Future<void> markDownloadFileMissing(DownloadedVideo expected) =>
       throw UnsupportedError(
           'Download verification requires a writable library');
 

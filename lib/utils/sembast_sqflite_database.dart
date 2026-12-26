@@ -2115,8 +2115,7 @@ class SembastSqfDb extends IDbClient {
       });
 
   @override
-  Future<void> markDownloadFileMissing(DownloadedVideo expected,
-          {required String? folderUri, required String? storageUri}) =>
+  Future<void> markDownloadFileMissing(DownloadedVideo expected) =>
       _writeProfile((owner, txn) async {
         if (expected.profileId != owner.profileId) return;
         final record = owner.downloadedVideosStore.record(expected.videoId);
@@ -2127,18 +2126,7 @@ class SembastSqfDb extends IDbClient {
                 null) {
           return;
         }
-        await record.update(txn, {
-          'folderUri': folderUri,
-          'storageUri': storageUri,
-          'downloadComplete': false,
-          'downloadFailed': true,
-          'downloadFailureReason': null,
-          'downloadFailureHttpStatus': null,
-          'playbackProvenance': null,
-          'completedAt': null,
-          'providerAddedAt': null,
-          'estimatedAddedAt': null,
-        });
+        await record.update(txn, expected.missingFileUpdate);
       });
 
   @override
