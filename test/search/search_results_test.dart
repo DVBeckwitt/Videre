@@ -362,6 +362,95 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  for (final type in [SearchType.channel, SearchType.playlist]) {
+    testWidgets('overlapping search pages keep one ${type.name} card per ID',
+        (tester) async {
+      fakeService.deferred = true;
+      await showTab(tester, type);
+      Future<void> complete(List<String> titles, {required int count}) async {
+        final results = SearchResults(rawCount: count);
+        for (final title in titles) {
+          final id = title.split(' ').first;
+          results.channels.add(Channel(title, 'channel-$id', '', null, [], 0,
+              null, null, false, null, '', null, null));
+          results.playlists.add(Playlist(
+              title: title, playlistId: 'PL-$id', author: '', videoCount: 0));
+        }
+        fakeService.requests.last.result.complete(results);
+        await tester.pumpAndSettle();
+      }
+
+      await complete(['First result'], count: searchPageSize);
+      await tester.tap(find.text('Load more'));
+      await tester.pump();
+      await complete(['First repeated', 'Second result'], count: 2);
+      expect(fakeService.requests.map((r) => r.page), [1, 2]);
+      expect(find.text('First result'), findsOneWidget);
+      expect(find.text('Second result'), findsOneWidget);
+      expect(find.text('First repeated'), findsNothing);
+      expect(find.text('Load more'), findsNothing);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
+  test('overlapping search stops a repeated full page and resets on refresh',
+      () async {
+    final pages = <int>[];
+    const a = Video(videoId: 'a');
+    const b = Video(videoId: 'b');
+    const c = Video(videoId: 'c');
+    final list = PageBasedPaginatedList<Video>.onDemand(
+      maxResults: 2,
+      getPage: (page) async {
+        pages.add(page);
+        final rows = switch (page) {
+          1 => [a, b],
+          2 => <Video>[], // All rows skipped by the parser.
+          3 => [b, c],
+          _ => [c, b],
+        };
+        return (items: rows, rawCount: 2);
+      },
+    );
+    expect(await list.getItems(), [a, b]);
+    expect(await list.getMoreItems(), isEmpty);
+    expect(list.getHasMore(), isTrue);
+    expect(await list.getMoreItems(), [c]);
+    expect(list.getHasMore(), isTrue);
+    expect(await list.getMoreItems(), isEmpty);
+    expect(list.getHasMore(), isFalse);
+    expect(await list.refresh(), [a, b]);
+    expect(list.getHasMore(), isTrue);
+    expect(pages, [1, 2, 3, 4, 1]);
+  });
+
+  test('overlapping search retains IDs after a failed refresh and skipped rows',
+      () async {
+    const a = Video(videoId: 'a');
+    const b = Video(videoId: 'b');
+    var fail = false;
+    final list = PageBasedPaginatedList<Video>.onDemand(
+      maxResults: 2,
+      getPage: (page) async {
+        if (fail) throw StateError('offline');
+        return switch (page) {
+          1 => (items: [a, a], rawCount: 2),
+          2 => (items: [a], rawCount: 2),
+          _ => (items: [a, b], rawCount: 2),
+        };
+      },
+    );
+    expect(await list.getItems(), [a]);
+    expect(list.getHasMore(), isTrue);
+    expect(await list.getMoreItems(), isEmpty);
+    expect(list.getHasMore(), isTrue);
+    fail = true;
+    await expectLater(list.refresh(), throwsStateError);
+    fail = false;
+    expect(list.page, 2);
+    expect(await list.getMoreItems(), [b]);
+  });
+
   testWidgets('creator search renders an actionable card without eager follows',
       (tester) async {
     await showTab(tester, SearchType.channel);

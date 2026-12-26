@@ -1,6 +1,8 @@
 import 'dart:async';
 
+import 'package:clipious/channels/models/channel.dart';
 import 'package:clipious/content_filter/community_models.dart';
+import 'package:clipious/playlists/models/playlist.dart';
 import 'package:clipious/utils/models/item_with_continuation.dart';
 import 'package:clipious/videos/models/video.dart';
 import 'package:flutter/foundation.dart';
@@ -1278,12 +1280,12 @@ class PageBasedPaginatedList<T> extends PaginatedList<T> {
   int page = 1;
   bool hasMore = true;
   final Future<({List<T> items, int rawCount})> Function(int page) _getPage;
-  final bool _refreshFirstOnly;
+  final Set<String>? _searchIds;
 
   PageBasedPaginatedList(
       {required this.maxResults,
       required Future<List<T>> Function(int page, int maxResults) getItemsFunc})
-      : _refreshFirstOnly = false,
+      : _searchIds = null,
         _getPage = ((page) async {
           final items = await getItemsFunc(page, maxResults);
           return (items: items, rawCount: items.length);
@@ -1295,7 +1297,7 @@ class PageBasedPaginatedList<T> extends PaginatedList<T> {
       {required this.maxResults,
       required Future<({List<T> items, int rawCount})> Function(int page)
           getPage})
-      : _refreshFirstOnly = true,
+      : _searchIds = <String>{},
         _getPage = getPage;
 
   @override
@@ -1303,23 +1305,35 @@ class PageBasedPaginatedList<T> extends PaginatedList<T> {
     return hasMore;
   }
 
-  @override
-  Future<List<T>> getItems() async {
-    final result = await _getPage(page);
+  Future<List<T>> _loadPage(int requested) async {
+    final result = await _getPage(requested);
+    page = requested;
     hasMore = result.rawCount >= maxResults;
-    return result.items;
+    final seen = _searchIds;
+    if (seen == null) return result.items;
+    if (page == 1) seen.clear();
+
+    // A result can move across page boundaries. Keep its first card, without
+    // changing the occurrences inside a playlist or in fixed-page history.
+    final rows = result.items.where((item) {
+      final id = switch (item) {
+        Video() => item.videoId,
+        Channel() => item.authorId,
+        Playlist() => item.playlistId,
+        _ => null,
+      };
+      return id == null || id.isEmpty || seen.add(id);
+    }).toList();
+    // Only a fully parsed page can establish that every result was repeated.
+    if (rows.isEmpty && result.items.length == result.rawCount) hasMore = false;
+    return rows;
   }
 
   @override
-  Future<List<T>> getMoreItems() async {
-    try {
-      page++;
-      return await getItems();
-    } catch (err) {
-      page--;
-      rethrow;
-    }
-  }
+  Future<List<T>> getItems() => _loadPage(page);
+
+  @override
+  Future<List<T>> getMoreItems() => _loadPage(page + 1);
 
   @override
   bool hasRefresh() {
@@ -1328,16 +1342,16 @@ class PageBasedPaginatedList<T> extends PaginatedList<T> {
 
   @override
   Future<List<T>> refresh() async {
+    if (_searchIds != null) return _loadPage(1);
     final items = <T>[];
     var refreshedPage = 1;
     var refreshedHasMore = true;
-    // History refreshes all loaded pages. Search restarts at the top and can
-    // display its new matches without waiting for the previous page range.
+    // History refreshes all loaded pages.
     while (true) {
       final next = await _getPage(refreshedPage);
       items.addAll(next.items);
       refreshedHasMore = next.rawCount >= maxResults;
-      if (_refreshFirstOnly || !refreshedHasMore || refreshedPage >= page) {
+      if (!refreshedHasMore || refreshedPage >= page) {
         break;
       }
       refreshedPage++;
