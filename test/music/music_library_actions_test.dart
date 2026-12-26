@@ -164,6 +164,13 @@ class _Downloads implements DownloadManagerCubit {
   Future<bool> verifyPlaybackFile(DownloadedVideo video) async => true;
 
   @override
+  bool Function() captureDownloadControl(DownloadedVideo video) {
+    expect(video.downloadComplete, isFalse);
+    expect(state.videos, contains(video));
+    return () => fail('Opening song actions must not change the download.');
+  }
+
+  @override
   Future<bool> Function() captureVideoDeletion(DownloadedVideo video) {
     expect(state.videos, contains(video));
     return () => fail('Opening song actions must not delete the download.');
@@ -3061,6 +3068,8 @@ void main() {
       await tester.tap(find.byTooltip('Downloads'));
       await tester.pumpAndSettle();
       expect(find.widgetWithText(ListTile, 'Delete'), findsOneWidget);
+      expect(find.widgetWithText(ListTile, 'Pause download'),
+          complete ? findsNothing : findsOneWidget);
       expect(tester.takeException(), isNull);
     });
   }
