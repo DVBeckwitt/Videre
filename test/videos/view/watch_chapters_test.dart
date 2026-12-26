@@ -152,6 +152,8 @@ void main() {
     Size size = const Size(390, 844),
     _Preview? preview,
     bool infoTab = false,
+    Widget Function(Widget)? watchLayout,
+    bool resizeForKeyboard = true,
   }) async {
     tester.view.physicalSize = size;
     tester.view.devicePixelRatio = 1;
@@ -162,6 +164,14 @@ void main() {
     if (preview == null) {
       await tester.runAsync(() async => player.loadForWatch(video));
     }
+    final watch = FlowWatchBody(
+      video: video,
+      inPlayer: preview == null,
+      onStartAt: preview == null
+          ? null
+          : (position) => preview.playOrRestartVideo(false, startAt: position),
+      showRelated: false,
+    );
     await tester.pumpWidget(
       MultiBlocProvider(
         providers: [
@@ -173,19 +183,11 @@ void main() {
           localizationsDelegates: AppLocalizations.localizationsDelegates,
           supportedLocales: AppLocalizations.supportedLocales,
           home: Scaffold(
+            resizeToAvoidBottomInset: resizeForKeyboard,
             body: infoTab
                 ? VideoInfoTab(video: video)
-                : SingleChildScrollView(
-                    child: FlowWatchBody(
-                      video: video,
-                      inPlayer: preview == null,
-                      onStartAt: preview == null
-                          ? null
-                          : (position) => preview.playOrRestartVideo(false,
-                              startAt: position),
-                      showRelated: false,
-                    ),
-                  ),
+                : watchLayout?.call(watch) ??
+                    SingleChildScrollView(child: watch),
           ),
         ),
       ),
@@ -325,6 +327,47 @@ void main() {
     expect(player.state.position, const Duration(seconds: 30));
     await tester.pumpWidget(const SizedBox.shrink());
   });
+
+  for (final resize in [true, false]) {
+    testWidgets(
+        'opening compact inline chapters reveals rows and preserves scrolling (resize=$resize)',
+        (tester) async {
+      await pumpWatch(
+        tester,
+        longVideo,
+        size: const Size(360, 720),
+        resizeForKeyboard: resize,
+        watchLayout: (watch) => Column(children: [
+          const SizedBox(height: 180),
+          Expanded(
+              child: SingleChildScrollView(
+                  child:
+                      Column(children: [const SizedBox(height: 660), watch])))
+        ]),
+      );
+      final outer = Scrollable.of(tester.element(launcher)).position;
+      await Scrollable.ensureVisible(tester.element(launcher), alignment: .92);
+      await tester.pumpAndSettle();
+      await tester.tap(launcher);
+      await tester.pumpAndSettle();
+      expect(chapter('Part 0').hitTestable(), findsOneWidget);
+      final manual =
+          (outer.pixels - 80).clamp(0.0, outer.maxScrollExtent).toDouble();
+      outer.jumpTo(manual);
+      player.seek(const Duration(seconds: 90));
+      await tester.pumpAndSettle();
+      expect(outer.pixels, manual);
+      await tester.tap(search);
+      tester.view.viewInsets = const FakeViewPadding(bottom: 280);
+      addTearDown(tester.view.resetViewInsets);
+      await tester.enterText(search, 'Part 17');
+      await tester.pumpAndSettle();
+      expect(chapter('Part 17').hitTestable(), findsOneWidget);
+      expect(
+          tester.getBottomLeft(chapter('Part 17')).dy, lessThanOrEqualTo(440));
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
 
   testWidgets('long chapters follow a scrub and filter by title or timestamp',
       (tester) async {

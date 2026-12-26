@@ -223,6 +223,28 @@ class _WatchChapterRowsState extends State<WatchChapterRows> {
   late final _initial = widget.active < 0 ? 0 : widget.active;
   ScrollController? _scroll;
   final _search = TextEditingController();
+  final _searchFocus = FocusNode();
+
+  @override
+  void initState() {
+    super.initState();
+    if (!widget.inline) return;
+    _searchFocus.addListener(_focusChanged);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final position =
+          Scrollable.maybeOf(context, axis: Axis.vertical)?.position;
+      final panel = context.findRenderObject();
+      if (position == null || panel is! RenderBox) return;
+      position.ensureVisible(panel,
+          alignmentPolicy: panel.size.height > position.viewportDimension
+              ? ScrollPositionAlignmentPolicy.explicit
+              : ScrollPositionAlignmentPolicy.keepVisibleAtEnd,
+          duration: AppMotion.duration(context));
+    });
+  }
+
+  void _focusChanged() => setState(() {});
 
   void _filter(String value) {
     if (_scroll?.hasClients == true) _scroll!.jumpTo(0);
@@ -231,6 +253,7 @@ class _WatchChapterRowsState extends State<WatchChapterRows> {
 
   @override
   void dispose() {
+    _searchFocus.dispose();
     _scroll?.dispose();
     _search.dispose();
     super.dispose();
@@ -291,13 +314,19 @@ class _WatchChapterRowsState extends State<WatchChapterRows> {
           onTap: jump == null
               ? null
               : () {
-                  if (_search.text.isNotEmpty) FocusScope.of(context).unfocus();
+                  if ((widget.inline && _searchFocus.hasFocus) ||
+                      _search.text.isNotEmpty) {
+                    FocusScope.of(context).unfocus();
+                  }
                   jump(chapter.start);
                 },
         );
       },
     );
     if (!searchable) return rows;
+    final bottomInset = widget.inline && _searchFocus.hasFocus
+        ? MediaQuery.viewInsetsOf(context).bottom
+        : 0.0;
     final locals = AppLocalizations.of(context)!;
     final results = matches?.isEmpty == true
         ? Center(
@@ -310,6 +339,14 @@ class _WatchChapterRowsState extends State<WatchChapterRows> {
       child: TextField(
         key: const ValueKey('watch-chapter-search'),
         controller: _search,
+        focusNode: _searchFocus,
+        scrollPadding: EdgeInsets.fromLTRB(
+            20,
+            20,
+            20,
+            widget.inline
+                ? kMinInteractiveDimension + extent! + bottomInset
+                : 20),
         onChanged: _filter,
         textInputAction: TextInputAction.search,
         decoration: InputDecoration(
@@ -335,6 +372,7 @@ class _WatchChapterRowsState extends State<WatchChapterRows> {
         ConstrainedBox(
             constraints: BoxConstraints(maxHeight: 4 * extent!),
             child: results),
+        SizedBox(height: bottomInset),
       ]);
     }
     return LayoutBuilder(builder: (context, constraints) {
