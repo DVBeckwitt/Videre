@@ -3,13 +3,16 @@ import 'package:clipious/globals.dart';
 import 'package:clipious/home/models/db/home_layout.dart';
 import 'package:clipious/l10n/generated/app_localizations.dart';
 import 'package:clipious/main.dart' as app;
+import 'package:clipious/music/models/device_music_artwork_preferences.dart';
 import 'package:clipious/music/models/music_background_playback.dart';
 import 'package:clipious/music/models/music_mini_player_preferences.dart';
 import 'package:clipious/music/models/music_song_row_swipe_action.dart';
 import 'package:clipious/music/models/music_song_tap_queue_scope.dart';
 import 'package:clipious/music/models/music_player_appearance.dart';
 import 'package:clipious/music/services/music_lyrics_preferences.dart';
+import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/settings/models/db/settings.dart';
+import 'package:clipious/settings/models/music_settings_group.dart';
 import 'package:clipious/settings/models/music_unavailable_song_action.dart';
 import 'package:clipious/settings/states/settings.dart';
 import 'package:clipious/settings/views/components/music_provider_settings.dart';
@@ -44,21 +47,86 @@ void main() {
     await db.close();
   });
 
-  Future<void> showSettings(WidgetTester tester) async {
+  Future<void> showSettings(WidgetTester tester,
+      [MusicSettingsGroup? group]) async {
     await tester.pumpWidget(MultiBlocProvider(
       providers: [
         BlocProvider.value(value: appCubit),
         BlocProvider.value(value: settings),
       ],
-      child: const MaterialApp(
+      child: MaterialApp(
         localizationsDelegates: AppLocalizations.localizationsDelegates,
         supportedLocales: AppLocalizations.supportedLocales,
         home: Scaffold(
-            body: SingleChildScrollView(child: MusicProviderSettings())),
+            body: SingleChildScrollView(
+                child: MusicProviderSettings(group: group))),
       ),
     ));
     await tester.pumpAndSettle();
   }
+
+  testWidgets(
+      'Downloads settings ignore changes to the playback and queue groups',
+      (tester) async {
+    final counter = _SettingsReads(db as SembastSqfDb);
+    db = counter;
+    await showSettings(tester, MusicSettingsGroup.queueAndControls);
+    await showSettings(tester, MusicSettingsGroup.downloadsAndStorage);
+    expect(counter.reads[musicDownloadFormatSettingName], 1);
+    counter.reads.clear();
+    await tester.runAsync(() => settings.setMusicQueuePrefetchCount(5));
+    await tester.pumpAndSettle();
+    await tester.runAsync(() => settings.setMusicPauseAtZeroVolume(true));
+    await tester.pumpAndSettle();
+    expect(counter.reads[musicDownloadFormatSettingName] ?? 0, 0);
+  });
+
+  testWidgets(
+      'device artwork rows share one snapshot and dialogs read live values',
+      (tester) async {
+    final counter = _SettingsReads(db as SembastSqfDb);
+    db = counter;
+    const keys = [
+      deviceMusicArtworkLoadingSettingName,
+      deviceMusicArtworkSourceSettingName,
+      deviceMusicArtworkQualitySettingName,
+      deviceMusicArtworkCropSettingName,
+    ];
+    List<int> reads() => [for (final key in keys) counter.reads[key] ?? 0];
+    await showSettings(tester, MusicSettingsGroup.libraryAndPrivacy);
+    expect(reads(), [1, 1, 1, 1]);
+    counter.reads.clear();
+    await tester.runAsync(() => DeviceMusicArtworkPreferences.setQuality(
+        db, DeviceMusicArtworkQuality.high));
+    await tester.pumpAndSettle();
+    final tile =
+        find.byKey(const ValueKey('device-music-artwork-quality-setting'));
+    expect(
+        find.descendant(of: tile, matching: find.text('High')), findsOneWidget);
+    expect(reads(), [1, 1, 1, 1]);
+
+    // A database change can precede the revision notification.
+    await tester.runAsync(() => db.saveSetting(
+        SettingsValue(deviceMusicArtworkQualitySettingName, 'balanced')));
+    await tester.ensureVisible(tile);
+    await tester.tap(tile);
+    await tester.pumpAndSettle();
+    final balanced =
+        find.byKey(const ValueKey('device-music-artwork-quality-balanced'));
+    expect(tester.widget<ListTile>(balanced).selected, isTrue);
+    final original = db.forProfile(db.profileId);
+    final other = (await tester
+        .runAsync(() => db.createProfile('Other artwork profile')))!;
+    await tester.runAsync(() => db.useProfile(other.id));
+    await tester.pumpAndSettle();
+    await tester
+        .tap(find.byKey(const ValueKey('device-music-artwork-quality-high')));
+    await tester.pumpAndSettle();
+    for (final owner in [original, db]) {
+      expect(DeviceMusicArtworkPreferences.forDatabase(owner).quality,
+          DeviceMusicArtworkQuality.balanced);
+    }
+  });
 
   testWidgets(
       'provider switches retire pending actions during a session change',
@@ -799,4 +867,19 @@ void main() {
       );
     },
   );
+}
+
+class _SettingsReads extends SembastSqfDb {
+  _SettingsReads(SembastSqfDb source) : super(source.db);
+
+  final reads = <String, int>{};
+
+  @override
+  Future<void> upsertServer(Server server) async => super.upsertServer(server);
+
+  @override
+  SettingsValue? getSettings(String name) {
+    reads[name] = (reads[name] ?? 0) + 1;
+    return super.getSettings(name);
+  }
 }
