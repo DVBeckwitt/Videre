@@ -3112,8 +3112,18 @@ class _MusicQueueState extends State<MusicQueue> {
           priority: 5,
           child: BlocBuilder<AppCubit, AppState>(
             bloc: app,
-            builder: (context, _) => BlocBuilder<PlayerCubit, PlayerState>(
+            builder: (context, _) => BlocSelector(
               bloc: player,
+              // Only the displayed traversal or its ownership changes results.
+              // Position ticks must not relabel and search every occurrence.
+              selector: (PlayerState state) => (
+                current(),
+                _activeId(player),
+                state.videos,
+                state.offlineVideos,
+                state.playedVideos,
+                state.playQueue,
+              ),
               builder: (context, _) => BlocProvider<AppCubit>.value(
                 value: app,
                 child: _MusicQueueFindDialog(

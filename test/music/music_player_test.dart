@@ -8747,6 +8747,37 @@ void main() {
     await tester.pumpAndSettle();
   }
 
+  testWidgets('queue Find keeps its search results through playback progress',
+      (tester) async {
+    final songs = [
+      song,
+      ...List.generate(600, (i) => next.copyWith(videoId: 'queue-filler-$i')),
+    ];
+    await player.seed(player.state.copyWith(
+      videos: songs,
+      currentlyPlaying: song,
+      playQueue: ListQueue.of(songs.skip(1).map(playbackQueueId)),
+    ));
+    await pump(tester);
+    await tap(tester, 'music-player-queue');
+    await tap(tester, 'music-queue-find');
+    await tester.pumpAndSettle();
+    final query = find.byKey(const ValueKey('music-queue-find-query'));
+    await tester.enterText(query, 'Song');
+    await tester.pumpAndSettle();
+    var field = tester.widget<TextField>(query);
+    var rebuilds = 0;
+    for (var i = 1; i <= 6; i++) {
+      await player.seed(player.state.copyWith(position: Duration(seconds: i)));
+      await tester.pump();
+      final updated = tester.widget<TextField>(query);
+      if (!identical(updated, field)) rebuilds++;
+      field = updated;
+    }
+    expect(rebuilds, 0);
+    expect(field.controller!.text, 'Song');
+  });
+
   testWidgets(
       'phone queue Find reveals the exact duplicate in a locked live queue',
       (tester) async {
