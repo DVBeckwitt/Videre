@@ -28,11 +28,13 @@ import 'package:clipious/music/services/music_song_radio.dart';
 import 'package:clipious/network/activity_instance_route.dart';
 import 'package:clipious/network/gateway_context.dart';
 import 'package:clipious/network/gateway_session_bridge.dart';
+import 'package:clipious/network/http_request_cancellation.dart';
 import 'package:clipious/network/nerdvpn_access.dart';
 import 'package:clipious/network/network_proxy.dart';
 import 'package:clipious/notifications/models/db/channel_notifications.dart';
 import 'package:clipious/player/audio_playback_sources.dart';
 import 'package:clipious/player/models/backend_playback.dart';
+import 'package:clipious/player/models/music_startup_priority.dart';
 import 'package:clipious/playlists/models/playlist_reference.dart';
 import 'package:clipious/playlists/services/playlist_progress.dart';
 import 'package:clipious/recommendations/candidate_sources.dart';
@@ -6375,6 +6377,91 @@ void main() {
     ]);
   });
 
+  for (final page in [true, false]) {
+    for (final action in ['resume', 'leave', 'cancel']) {
+      test(
+          'selected genre yields its ${page ? 'page' : 'detail'} to playback ($action)',
+          () async {
+        final continuation = MusicGenreContinuation();
+        final firstId = _discoveryId(0);
+        final nextId = _discoveryId(1);
+        final heldRead = page ? 'jazz music/2' : nextId;
+        final reads = <String>[];
+        final started = Completer<void>();
+        final release = Completer<void>();
+        respond = (request) async {
+          final query = request.url.queryParameters;
+          final key = request.url.path == '/api/v1/search'
+              ? '${query['q']}/${query['page']}'
+              : request.url.pathSegments.last;
+          reads.add(key);
+          if (key == heldRead && !started.isCompleted) {
+            final detach = HttpRequestCancellation.current?.onCancel(
+                () => release.completeError(const HttpRequestCancelled()));
+            started.complete();
+            try {
+              await release.future;
+            } finally {
+              detach?.call();
+            }
+          }
+          return _json(
+              switch (key) {
+                'jazz music/1' => [_genreVideo(0)],
+                'jazz music/2' => [_genreVideo(1)],
+                _ when key == firstId => _genreVideo(0),
+                _ when key == nextId => _genreVideo(1),
+                _ => [],
+              },
+              request);
+        };
+        Future<List<MusicTrack>> load(bool Function() current) =>
+            catalog.getGenreCollection('jazz',
+                continuation: continuation, isCurrent: current);
+        var visible = true;
+        final operation = HttpRequestCancellation();
+        final pending = operation.run(() => load(() => visible));
+        await started.future;
+        final owner = Object();
+        final startup = Object();
+        MusicStartupPriority.begin(owner, startup);
+        final yielded = release.isCompleted;
+        final interruptedReads = [
+          'jazz music/1',
+          firstId,
+          'jazz music/2',
+          if (!page) nextId
+        ];
+        try {
+          await Future<void>.delayed(Duration.zero);
+          expect(reads, interruptedReads);
+          if (action == 'leave') visible = false;
+          if (action == 'cancel') operation.cancel();
+        } finally {
+          if (!release.isCompleted) release.complete();
+          MusicStartupPriority.end(owner, startup);
+        }
+        final List<MusicTrack> tracks;
+        if (action != 'resume') {
+          await expectLater(
+              pending,
+              throwsA(action == 'cancel'
+                  ? isA<HttpRequestCancelled>()
+                  : isA<MusicCatalogException>()));
+          expect(reads, interruptedReads);
+          tracks = await load(() => true);
+        } else {
+          tracks = await pending;
+        }
+        expect(yielded, isTrue);
+        expect(tracks.map((song) => song.videoId), [firstId, nextId]);
+        final pageReads = {'jazz music/1', firstId, 'jazz music/2', nextId};
+        expect(reads.where(pageReads.contains),
+            [...interruptedReads, heldRead, if (page) nextId]);
+      });
+    }
+  }
+
   test('selected genre stops searching after the view is closed', () async {
     var current = true;
     respond = (request) async => request.url.path == '/api/v1/search'
@@ -6434,6 +6521,9 @@ void main() {
     ('native rate limit', const NerdVpnAccessRequired('rateLimited')),
     ('gateway authentication', const GatewayAuthenticationRequired()),
     ('gateway transport', const GatewayTransportUnavailable()),
+    for (final status in [401, 403])
+      ('HTML $status', http.Response('<html>Sign in</html>', status)),
+    ('invalid scope', http.Response('{"error":"Invalid scope"}', 400)),
   ]) {
     test('selected genre stops on $label and retries the same recording',
         () async {
@@ -6451,14 +6541,23 @@ void main() {
         }
         final id = int.parse(request.url.pathSegments.last.replaceAll('v', ''));
         inspected.add(id);
-        if (blocked && id > 0) throw error;
+        if (blocked && id > 0) {
+          if (error is http.Response) return error;
+          throw error;
+        }
         if (id == 2) return http.Response('Item error', 500, request: request);
         return _json(_genreVideo(id), request);
       };
       Future<List<MusicTrack>> load() => catalog.getGenreCollection('jazz',
           isCurrent: () => true, continuation: continuation);
 
-      await expectLater(load(), throwsA(same(error)));
+      final rejection = error is http.Response
+          ? isA<InvidiousServiceError>()
+              .having((e) => e.statusCode, 'HTTP status', error.statusCode)
+              .having(
+                  (e) => e.blocksFurtherFeedRequests, 'blocks requests', true)
+          : same(error);
+      await expectLater(load(), throwsA(rejection));
       expect(inspected, [0, 1]);
       expect(
           requests.where((r) => r.url.path == '/api/v1/search'), hasLength(1));

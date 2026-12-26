@@ -1130,13 +1130,8 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
     }
   }
 
-  static int _verificationConcurrency(Server server) {
-    final host = Uri.parse(server.url).host.toLowerCase();
-    return NetworkProxy.instance.config.enabled ||
-            host.replaceFirst(RegExp(r'\.+$'), '').endsWith('.onion')
-        ? 1
-        : 2;
-  }
+  static int _verificationConcurrency(Server server) =>
+      MusicRecommendationPlayability.verificationConcurrency(server.url);
 
   static (MusicCatalogSearchType, String)? _searchIdentity(
       Map<String, Object?> row) {
@@ -1553,9 +1548,11 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
             sources.removeAt(0);
             continue;
           }
-          final rows = await api.searchMusicPage(
-              source.query, SearchType.video, source.nextPage,
-              server: server, beforeRequest: check);
+          final rows = await MusicStartupPriority.runBackground(
+              checkCurrent: check,
+              read: () => api.searchMusicPage(
+                  source.query, SearchType.video, source.nextPage,
+                  server: server, beforeRequest: check));
           await check();
           progress.pagesRead++;
           if (rows.isEmpty) {
@@ -2303,14 +2300,15 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
 
   static Future<Video> _discoveryVideo(Service api, Server server, String id,
       bool Function()? isCurrent, Future<void> Function() check,
-      {void Function(bool)? onAuthorVerified}) async {
+      {bool yieldToPlayback = false,
+      void Function(bool)? onAuthorVerified}) async {
     Future<Video> read() =>
         MusicPlaybackTrace.browsing(() => api.getDiscoveryVideoMetadata(id,
             serverOverride: server,
             isCurrent: isCurrent,
             beforeRequest: check,
             onAuthorVerified: onAuthorVerified));
-    final video = MusicStartupBudget.speculative
+    final video = yieldToPlayback || MusicStartupBudget.speculative
         ? await MusicStartupPriority.runBackground(
             checkCurrent: check, read: read)
         : await read();
@@ -2413,6 +2411,7 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
         // discovery neither rotates backends nor adds retries.
         var authorVerified = false;
         final video = await _discoveryVideo(api, server, id, isCurrent, check,
+            yieldToPlayback: true,
             onAuthorVerified:
                 hasMusicEvidence == null && discoveryPublishers == null
                     ? null
@@ -2443,6 +2442,7 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
         }
       } catch (error) {
         await check();
+        if (error is HttpRequestCancelled) rethrow;
         availability.recordFailure(id, error, check: observation);
         // A deleted result uses one lookup slot without making the batch
         // unhealthy. Connection failures still prevent supplemental requests.
@@ -2450,12 +2450,13 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
             !error.isUnavailableMusicRecording;
         connectionFailed = isMusicBrowseConnectionFailure(error);
         timedOut = error is TimeoutException;
+        final blocksRequests = isMusicGatewayAccessFailure(error) ||
+            error is InvidiousServiceError && error.blocksFurtherFeedRequests;
         if (_discoveryCooldown(error) ||
-            (grid != null ||
+            blocksRequests &&
+                (grid != null ||
                     onInstanceFailure != null ||
-                    onAccessRejection != null) &&
-                (musicDiscoveryMustStop(error) ||
-                    isMusicGatewayAccessFailure(error))) {
+                    onAccessRejection != null)) {
           rejection = error;
         }
       }

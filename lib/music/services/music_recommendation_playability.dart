@@ -8,6 +8,7 @@ import '../../network/activity_instance_route.dart';
 import '../../network/http_request_cancellation.dart';
 import '../../network/media_companion.dart';
 import '../../network/network_proxy.dart';
+import '../../network/tor_browser.dart';
 import '../../player/media_source.dart';
 import '../../player/models/audio_stream_sources.dart';
 import '../../player/models/backend_playback.dart';
@@ -25,7 +26,10 @@ import '../models/music_similar_radio_preferences.dart';
 import '../models/music_track.dart';
 import 'browse_music_opening.dart';
 import 'music_catalog_service.dart'
-    show isMusicGatewayAccessFailure, isMusicBrowseConnectionFailure;
+    show
+        isMusicGatewayAccessFailure,
+        isMusicBrowseConnectionFailure,
+        isMusicRateLimit;
 import 'music_genre_recording.dart';
 import 'music_playability_probe.dart';
 import 'music_video_match.dart';
@@ -84,6 +88,14 @@ final class MusicRecommendationPlayability {
   static const unknownLifetime = Duration(seconds: 15);
   static const _slowLifetime = Duration(seconds: 30);
   static const _openingLifetime = Duration(minutes: 2);
+
+  static int verificationConcurrency(String? serverUrl) {
+    if (NetworkProxy.instance.config.enabled ||
+        serverUrl != null && TorBrowser.isOnionAddress(Uri.parse(serverUrl))) {
+      return 1;
+    }
+    return maximumConcurrent;
+  }
 
   factory MusicRecommendationPlayability.forProfile(
     IDbClient database,
@@ -1151,13 +1163,13 @@ final class MusicRecommendationPlayability {
     } on Object catch (error) {
       if (!isCurrent()) return null;
       final instance = error is InvidiousServiceError ? error : null;
-      final blocked = instance?.blocksFurtherFeedRequests ?? false;
+      final blocked = instance?.blocksFurtherFeedRequests == true ||
+          isMusicGatewayAccessFailure(error);
       if (blocked ||
-          isMusicGatewayAccessFailure(error) ||
           (error is! TimeoutException &&
               isMusicBrowseConnectionFailure(error))) {
         _recordRouteFailure(server,
-            rateLimited: instance?.isRateLimited == true,
+            rateLimited: isMusicRateLimit(error),
             transient: !blocked &&
                 instance?.retryAfter == null &&
                 isMusicBrowseConnectionFailure(error),

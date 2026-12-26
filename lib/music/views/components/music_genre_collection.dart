@@ -408,7 +408,8 @@ class _MusicGenreCollectionState extends State<MusicGenreCollection>
           }
         }
 
-        const width = MusicRecommendationPlayability.maximumConcurrent;
+        final width = MusicRecommendationPlayability.verificationConcurrency(
+            widget.serverUrl);
         await Future.wait([for (var i = 0; i < width; i++) worker()],
             eagerError: true);
         if (checking() && _warm.isNotEmpty) setState(() => _warm = const {});
@@ -486,7 +487,7 @@ class _MusicGenreCollectionState extends State<MusicGenreCollection>
       });
     } catch (error) {
       if (!current()) return;
-      _rateLimited = error is InvidiousServiceError && error.isRateLimited ||
+      _rateLimited = isMusicRateLimit(error) ||
           !sameRoute() && proof.routeFailureRateLimited;
       _recover(error);
       setState(() => _load = _GenreLoad.failed);

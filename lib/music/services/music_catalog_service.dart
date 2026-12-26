@@ -79,6 +79,10 @@ bool isMissingMusicPlaylist(InvidiousServiceError error) =>
     !error.responseWasHtml &&
     error.retryAfter == null;
 
+bool isMusicRateLimit(Object error) =>
+    error is InvidiousServiceError && error.isRateLimited ||
+    error is NerdVpnAccessRequired && error.state == 'rateLimited';
+
 bool isMusicGatewayAccessFailure(Object error) =>
     error is NerdVpnAccessRequired ||
     error is GatewayAuthenticationRequired ||

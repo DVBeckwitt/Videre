@@ -13,7 +13,9 @@ import 'package:clipious/music/services/music_recommendation_playability.dart';
 import 'package:clipious/music/views/components/music_genre_collection.dart';
 import 'package:clipious/music/views/components/music_recommendation_collection.dart';
 import 'package:clipious/network/activity_instance_route.dart';
+import 'package:clipious/network/gateway_session_bridge.dart';
 import 'package:clipious/network/http_request_cancellation.dart';
+import 'package:clipious/network/nerdvpn_access.dart';
 import 'package:clipious/network/network_proxy.dart';
 import 'package:clipious/player/models/backend_playback.dart';
 import 'package:clipious/player/models/music_startup_priority.dart';
@@ -38,7 +40,8 @@ const _song = MusicTrack(
     isListed: true);
 
 class _App extends Cubit<AppState> implements AppCubit {
-  _App() : super(AppState(0, _server, HomeLayout(), profileId: db.profileId));
+  _App(Server server)
+      : super(AppState(0, server, HomeLayout(), profileId: db.profileId));
 
   @override
   dynamic noSuchMethod(Invocation invocation) => throw UnimplementedError();
@@ -145,10 +148,12 @@ void main() {
   });
 
   Future<void> show(WidgetTester tester,
-      {bool visible = true, List<MusicTrack> previews = const []}) async {
+      {bool visible = true,
+      List<MusicTrack> previews = const [],
+      Server server = _server}) async {
     final policy = catalog.probe
         ? MusicRecommendationPlayability.forProfile(db, db.profileId)
-        : MusicRecommendationPlayability.installForTesting(db, primary: _server,
+        : MusicRecommendationPlayability.installForTesting(db, primary: server,
             preflight: (video, _, current) async {
             catalog.inspected.add(video.videoId);
             await catalog.onProbe?.call(video.videoId);
@@ -161,7 +166,7 @@ void main() {
       localizationsDelegates: AppLocalizations.localizationsDelegates,
       supportedLocales: AppLocalizations.supportedLocales,
       home: BlocProvider<AppCubit>(
-          create: (_) => _App(),
+          create: (_) => _App(server),
           child: TickerMode(
             enabled: visible,
             child: MusicGenreCollection(
@@ -186,7 +191,7 @@ void main() {
               isCurrent: () => true,
               eligible: catalog.filterRows,
               changes: policy.changes,
-              serverUrl: _server.url,
+              serverUrl: server.url,
             ),
           )),
     ));
@@ -204,6 +209,41 @@ void main() {
       ];
 
   for (final ranked in [true, false]) {
+    for (final route in ['SOCKS', 'onion']) {
+      testWidgets(
+          '${ranked ? 'Chart' : 'Editorial'} checks one song at a time on $route',
+          (tester) async {
+        var server = _server;
+        if (route == 'SOCKS') {
+          await NetworkProxy.instance
+              .initialize(saved: '{"enabled":true}', configureNative: false);
+        } else {
+          server = const Server(url: 'http://music.example.ONION.');
+          await tester.runAsync(() async {
+            await db.upsertServer(server);
+            await db.useServer(server);
+          });
+        }
+        final rows = singles(3);
+        if (ranked) {
+          catalog.chartFailure = MusicChartIncomplete(rows);
+        } else {
+          catalog.editorial = rows;
+        }
+        final release = Completer<void>();
+        catalog.onProbe = (_) => release.future;
+        try {
+          await show(tester, server: server);
+          expect(catalog.inspected, [rows.first.videoId]);
+        } finally {
+          release.complete();
+          await tester.pumpAndSettle();
+        }
+        expect(catalog.inspected, rows.map((song) => song.videoId));
+        expect(catalog.counted, rows.length);
+      });
+    }
+
     testWidgets(
         '${ranked ? 'Chart' : 'Editorial'} rows publish songs as probes finish',
         (tester) async {
@@ -846,6 +886,33 @@ void main() {
     expect(find.textContaining('too many requests'), findsNothing);
     expect(displayedIds(tester), rows.take(41).map((r) => r.videoId));
   });
+
+  for (final (name, error, limited) in [
+    ('native rate limit', const NerdVpnAccessRequired('rateLimited'), true),
+    ('native refusal', const NerdVpnAccessRequired('denied'), false),
+    ('unavailable gateway', const GatewayTransportUnavailable(), false),
+  ]) {
+    for (final opening in [false, true]) {
+      testWidgets(
+          '$name requires manual retry in genre loading (opening=$opening)',
+          (tester) async {
+        if (opening) {
+          catalog.probe = true;
+          api.onProbe = (_) async => throw error;
+        } else {
+          catalog.failure = error;
+        }
+        await show(tester);
+        expect(find.textContaining('too many requests'),
+            limited ? findsOneWidget : findsNothing);
+        await tester.pump(const Duration(minutes: 1));
+        await tester.pumpAndSettle();
+        expect(catalog.attempts, hasLength(1));
+        expect(api.probes, opening ? 1 : 0);
+        expect(tester.widget<TextButton>(retry).onPressed, isNotNull);
+      });
+    }
+  }
 
   testWidgets('a denied probe waits for Retry and rechecks the same song',
       (tester) async {
