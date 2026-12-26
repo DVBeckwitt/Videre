@@ -8759,18 +8759,16 @@ class Service {
           beforeRequest: beforeRequest,
           onSourceVideos: onSourceVideos);
 
-  Future<Playlist> getMusicChartPlaylistPage(
-          String playlistId,
-          int page,
-          Server server,
-          String region,
-          Future<void> Function() beforeRequest) =>
+  Future<Playlist> getMusicChartPlaylistPage(String playlistId, int page,
+          Server server, String region, Future<void> Function() beforeRequest,
+          {void Function(List<Video>)? onSourceVideos}) =>
       _getPublicPlaylists(playlistId,
           page: page,
           saveLastSeen: false,
           serverOverride: server,
           enrichResults: false,
           beforeRequest: beforeRequest,
+          onSourceVideos: onSourceVideos,
           chartRegion: region);
 
   /// Some instances redirect an editorial playlist to its native mix.

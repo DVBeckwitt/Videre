@@ -3517,6 +3517,7 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
     }
 
     var received = 0;
+    var minimumUnknown = 0;
     Playlist? first;
     final windows = <String>{};
     final occurrences = <String>{};
@@ -3568,8 +3569,10 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
 
     for (var pageNumber = 1; pageNumber <= _maximumChartPages; pageNumber++) {
       await check();
+      late final List<Video> source;
       final page = await api.getMusicChartPlaylistPage(
-          playlistId, pageNumber, server, region, check);
+          playlistId, pageNumber, server, region, check,
+          onSourceVideos: (rows) => source = rows);
       await check();
       if (page.playlistId != playlistId) {
         throw const MusicCatalogException('The server returned another chart.');
@@ -3582,19 +3585,30 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
         throw const MusicPlaylistAccessChanged();
       }
       final sourceCount = page.videos.length + page.removedByFilter;
+      var unknown = sourceCount - source.length;
       first ??= page;
       final window = jsonEncode([
-        for (final video in page.videos)
-          [video.videoId, video.indexId, video.index],
-        page.removedByFilter,
+        for (final video in source) [video.videoId, video.indexId, video.index],
+        unknown,
       ]);
-      if (page.videos.isNotEmpty && !windows.add(window)) {
+      if (source.isNotEmpty && !windows.add(window)) {
         throw MusicChartIncomplete(collection(first, complete: false).tracks);
       }
-      received += page.removedByFilter;
-      for (final video in page.videos) {
+      // Count private positions before filtering, without exposing them.
+      // Unreadable rows may overlap too. Only the largest single-page count
+      // is guaranteed distinct when there is no occurrence metadata.
+      for (final video in source) {
         final occurrence = playlistSourceEntryId(video);
-        if (occurrence == null || occurrences.add(occurrence)) received++;
+        if (occurrence == null &&
+            (video.title == Video.privatePlaceholderTitle ||
+                !_videoId.hasMatch(video.videoId))) {
+          unknown++;
+        } else if (occurrence == null || occurrences.add(occurrence)) {
+          received++;
+        }
+      }
+      minimumUnknown = max(minimumUnknown, unknown);
+      for (final video in page.videos) {
         if (!_videoId.hasMatch(video.videoId) ||
             video.title?.trim().isNotEmpty != true ||
             video.hasRestrictedDownloadVisibility ||
@@ -3624,7 +3638,7 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
                 : best;
       }
       final expected = first.videoCount.clamp(0, _maximumChartTracks);
-      final lastPage = received >= expected;
+      final lastPage = received + minimumUnknown >= expected;
       final snapshot = collection(first, complete: lastPage);
       if (snapshot.loadingComplete) return snapshot;
       if (sourceCount == 0) throw MusicChartIncomplete(snapshot.tracks);

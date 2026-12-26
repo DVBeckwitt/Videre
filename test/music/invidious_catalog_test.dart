@@ -1033,6 +1033,54 @@ void main() {
             ['1', '2', '3', '4']);
       });
 
+      for (final mode in [
+        'private overlap',
+        'unindexed private overlap',
+        'malformed overlap',
+        'revoked tail',
+        'distinct private'
+      ]) {
+        test('$entry counts source ranks before filtering ($mode)', () async {
+          final overlap = mode != 'distinct private';
+          Map<String, Object?> hidden(int rank) => {
+                ...rankedSong(rank),
+                if (mode == 'unindexed private overlap') 'index': null,
+                'title': mode == 'malformed overlap'
+                    ? <String>[]
+                    : Video.privatePlaceholderTitle,
+              };
+          respond = (request) async {
+            final rows = switch (requestedPage(request)) {
+              '1' => [rankedSong(0), hidden(1)],
+              '2' => [hidden(overlap ? 1 : 2), rankedSong(overlap ? 2 : 3)],
+              '3' when overlap => [rankedSong(3)],
+              _ => throw StateError('Unexpected extra chart request.'),
+            };
+            return _json(
+                chart(rows,
+                    count: 4,
+                    isListed: mode != 'revoked tail' ||
+                        requestedPage(request) != '3'),
+                request);
+          };
+
+          if (mode == 'revoked tail') {
+            await expectLater(
+                load(), throwsA(isA<MusicPlaylistAccessChanged>()));
+            expect(requests, hasLength(3));
+            return;
+          }
+          final tracks = await load();
+          expect(tracks.map((track) => track.playlistIndex),
+              [0, if (overlap) 2, 3]);
+          expect(
+              tracks.every(
+                  (track) => track.watchSource?.resolve(db) == musicPrimary),
+              isTrue);
+          expect(requests, hasLength(overlap ? 3 : 2));
+        });
+      }
+
       test('$entry restores a missing duration from an overlapping page only',
           () async {
         respond = (request) async {
