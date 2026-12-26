@@ -130,6 +130,7 @@ class _Playlist extends PlaylistCubit {
   final starts = <bool?>[];
   final resumes = <bool>[];
   var retries = 0;
+  var checkpointReads = 0;
 
   _Playlist(super.initialState, super.player,
       {this.target, this.readyToPlay = true, super.loadSession})
@@ -142,10 +143,19 @@ class _Playlist extends PlaylistCubit {
   bool get canPlayEntries => readyToPlay;
 
   @override
-  PlaylistResumeTarget? get resumeTarget => target;
+  PlaylistCheckpoint? get checkpoint {
+    checkpointReads++;
+    return super.checkpoint;
+  }
 
   @override
-  Duration get resumePosition => const Duration(minutes: 12, seconds: 34);
+  PlaylistResumeDetails get resumeDetails => target == null
+      ? super.resumeDetails
+      : (
+          checkpoint: checkpoint,
+          target: target,
+          position: const Duration(minutes: 12, seconds: 34)
+        );
 
   @override
   Future<void> play(bool? isAudio) async => starts.add(isAudio);
@@ -421,6 +431,31 @@ void main() {
     expect(playlist!.starts, [null]);
     expect(find.byType(LinearProgressIndicator), findsOneWidget);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'each header refresh and resume request reads one current checkpoint',
+      (tester) async {
+    final progress = PlaylistProgressService.forProfile(db, db.profileId);
+    await tester.runAsync(() => progress.save(_reference, _second,
+        entries: _playlist.videos, audio: false));
+    await pump(tester, const PlaylistPlaybackActions(),
+        loadSession: _SnapshotLoader(complete: true, videos: _playlist.videos));
+    final cubit = playlist!;
+    cubit.checkpointReads = 0;
+    playbackHistoryRevision.value++;
+    await tester.pump();
+    final headerReads = cubit.checkpointReads;
+    expect(find.textContaining('Second occurrence ·'), findsOneWidget);
+
+    // A tap must use a checkpoint saved after the header was drawn.
+    await tester.runAsync(() => progress.save(_reference, _first,
+        entries: _playlist.videos, audio: true));
+    cubit.checkpointReads = 0;
+    final request = await cubit.playbackRequest(resume: true);
+    expect(request?.startIndex, 0);
+    expect(request?.audio, isTrue);
+    expect([headerReads, cubit.checkpointReads], [1, 1]);
   });
 
   testWidgets('resume shows its time and stays distinct from start over',

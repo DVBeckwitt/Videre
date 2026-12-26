@@ -488,7 +488,7 @@ void main() {
     ]));
     await waitForPages(3);
     expect(playlists.requestedPages, [1, 2, 3]);
-    expect(cubit.resumeTarget, isNull);
+    expect(cubit.resumeDetails.target, isNull);
 
     // Page three arrives first. Even an explicit continuation cannot skip a
     // gap, use the earlier unnumbered duplicate or follow the saved neighbor.
@@ -536,7 +536,7 @@ void main() {
     await Future<void>.delayed(Duration.zero);
     expect(cubit.state.error, contains('offline'));
     expect(cubit.playableVideos, hasLength(4));
-    expect(cubit.resumeTarget, isNull);
+    expect(cubit.resumeDetails.target, isNull);
     final retry = cubit.getAllVideos();
     await waitForPages(4);
     expect(playlists.requestedPages, [1, 2, 3, 3]);
@@ -546,7 +546,7 @@ void main() {
     ]));
     await retry;
     expect(cubit.state.error, isEmpty);
-    expect(cubit.resumeTarget?.missing, isTrue);
+    expect(cubit.resumeDetails.target?.missing, isTrue);
     expect(await cubit.playbackRequest(resume: true), isNull);
     expect(
         (await cubit.playbackRequest(resume: true, acceptMissing: true))
@@ -577,7 +577,7 @@ void main() {
     expect(playlists.requestedPages, [1, 2, 3]);
     expect(cubit.loader.error, same(limited));
     expect(cubit.playableVideos, hasLength(4));
-    expect(cubit.resumeTarget, isNull);
+    expect(cubit.resumeDetails.target, isNull);
 
     final retry = cubit.getAllVideos();
     await waitForPages(4);
@@ -588,7 +588,7 @@ void main() {
     playlists.pages[4].complete(page(4));
     playlists.pages[5].complete(page(5));
     await waitForPages(7);
-    expect(cubit.resumeTarget?.index, 8);
+    expect(cubit.resumeDetails.target?.index, 8);
     playlists.pages.last.complete(page(6));
     await retry;
     expect(cubit.loader.complete, isTrue);

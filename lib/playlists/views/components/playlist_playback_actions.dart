@@ -51,8 +51,7 @@ class PlaylistPlaybackActions extends StatelessWidget {
       builder: (context, _, __) {
         final videos = cubit.playableVideos;
         final canPlay = cubit.reference != null && videos.isNotEmpty;
-        final target = cubit.resumeTarget;
-        final checkpoint = cubit.checkpoint;
+        final (:checkpoint, :target, :position) = cubit.resumeDetails;
         final waitingForResume =
             checkpoint != null && target == null && !cubit.loader.complete;
         final retryResume = waitingForResume && state.error.isNotEmpty;
@@ -130,7 +129,7 @@ class PlaylistPlaybackActions extends StatelessWidget {
               ),
             if (target != null) ...[
               Text(
-                '${target.video.title ?? target.video.videoId} · ${prettyDurationCustom(cubit.resumePosition)}',
+                '${target.video.title ?? target.video.videoId} · ${prettyDurationCustom(position)}',
                 maxLines: 2,
                 overflow: TextOverflow.ellipsis,
                 style: Theme.of(context).textTheme.bodyMedium,

@@ -17,6 +17,12 @@ import '../services/playlist_progress.dart';
 
 part 'playlist.freezed.dart';
 
+typedef PlaylistResumeDetails = ({
+  PlaylistCheckpoint? checkpoint,
+  PlaylistResumeTarget? target,
+  Duration position
+});
+
 class PlaylistPlaybackRequest {
   final List<Video> videos;
   final PlaylistReference reference;
@@ -78,17 +84,18 @@ class PlaylistCubit extends Cubit<PlaylistState> {
         : _progress.get(source);
   }
 
-  PlaylistResumeTarget? get resumeTarget {
-    if (!canPlayEntries) return null;
-    return checkpoint?.resolve(loader.videos, complete: loader.complete);
-  }
-
-  Duration get resumePosition {
-    final target = resumeTarget;
+  PlaylistResumeDetails get resumeDetails {
     final saved = checkpoint;
-    return target == null || saved == null
-        ? Duration.zero
-        : _progress.resumePosition(saved, target);
+    final target = canPlayEntries
+        ? saved?.resolve(loader.videos, complete: loader.complete)
+        : null;
+    return (
+      checkpoint: saved,
+      target: target,
+      position: saved == null || target == null
+          ? Duration.zero
+          : _progress.resumePosition(saved, target),
+    );
   }
 
   Future<Video?> prepareWatchEntry(Video video) async {
@@ -211,7 +218,8 @@ class PlaylistCubit extends Cubit<PlaylistState> {
     final source = reference;
     if (source == null) return null;
     var entries = loader.videos;
-    final target = resume ? resumeTarget : null;
+    final details = resume ? resumeDetails : null;
+    final target = details?.target;
     if (resume && (target == null || (target.missing && !acceptMissing))) {
       return null;
     }
@@ -239,12 +247,8 @@ class PlaylistCubit extends Cubit<PlaylistState> {
     }
     return PlaylistPlaybackRequest(entries, source, loader,
         startIndex: index,
-        startAt: resume
-            ? resumePosition
-            : fromBeginning
-                ? Duration.zero
-                : null,
-        audio: audio ?? (resume ? checkpoint?.audio : null));
+        startAt: details?.position ?? (fromBeginning ? Duration.zero : null),
+        audio: audio ?? details?.checkpoint?.audio);
   }
 
   Future<PlaylistPlaybackRequest?> playbackInstanceRequest(

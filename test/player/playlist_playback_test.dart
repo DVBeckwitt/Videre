@@ -915,8 +915,9 @@ void main() {
     addTearDown(reopened.close);
     await reopened.loader.ready;
     await Future<void>.delayed(Duration.zero);
-    expect(reopened.resumeTarget?.index, 1);
-    expect(reopened.resumePosition, const Duration(seconds: 37));
+    final resume = reopened.resumeDetails;
+    expect(resume.target?.index, 1);
+    expect(resume.position, const Duration(seconds: 37));
     final request = await reopened.playbackRequest(resume: true);
     expect(request?.startIndex, 1);
     expect(request?.startAt, const Duration(seconds: 37));
