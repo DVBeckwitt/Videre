@@ -2449,6 +2449,29 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  testWidgets('fading Watch controls leaves every seek target in place',
+      (tester) async {
+    final controls = await mountSeekbar(tester, fullscreen: false);
+    final timeline = find.byKey(const ValueKey('flow-watch-seekbar'));
+    final bounds = tester.getRect(timeline);
+    final point = bounds.centerLeft + Offset(bounds.width / 6, 0);
+    await tester.tapAt(point);
+    await tester.pumpAndSettle();
+    final target = player.seeks.single;
+    controls.hideControls();
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('flow-watch-time-pill')), findsNothing);
+    final drag = await tester.startGesture(bounds.center);
+    await drag.moveTo(point);
+    await tester.pump();
+    expect(
+        tester.widget<SeekPreview>(find.byType(SeekPreview)).position, target);
+    await drag.up();
+    await tester.pumpAndSettle();
+    expect(player.seeks, [target, target]);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   const scrubStep = Offset(40, 0);
   Future<TestGesture> startScrub(
       WidgetTester tester, PlayerControlsCubit controls) async {

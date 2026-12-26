@@ -149,7 +149,7 @@ class _FlowWatchTransportState extends State<FlowWatchTransport> {
                 padding: EdgeInsets.zero,
                 overlayShape: SliderComponentShape.noOverlay,
                 thumbShape: visible
-                    ? const RoundSliderThumbShape(enabledThumbRadius: 5)
+                    ? _FlowSeekTrack.thumb
                     : SliderComponentShape.noThumb,
                 thumbColor: Colors.white,
                 trackShape: _FlowSeekTrack(
@@ -296,6 +296,8 @@ class _TimelineTouch extends PrimaryPointerGestureRecognizer {
 /// The illustrated band hugs the edge while the larger Slider target remains
 /// accessible. Flow overlays mark admitted sponsor ranges above played bytes.
 class _FlowSeekTrack extends RectangularSliderTrackShape {
+  static const thumb = RoundSliderThumbShape(enabledThumbRadius: 5);
+
   final Duration duration;
   final List<Pair<int>> sponsorIntervals;
   final List<VideoChapter> chapters;
@@ -311,13 +313,12 @@ class _FlowSeekTrack extends RectangularSliderTrackShape {
     bool isDiscrete = false,
   }) {
     final height = sliderTheme.trackHeight ?? 3;
-    final thumbRadius =
-        sliderTheme.thumbShape!.getPreferredSize(isEnabled, isDiscrete).width /
-            2;
+    final inset = thumb.enabledThumbRadius;
+    final bottom = sliderTheme.thumbShape == thumb ? inset : 0;
     return Rect.fromLTWH(
-      offset.dx + thumbRadius,
-      offset.dy + parentBox.size.height - height - thumbRadius,
-      (parentBox.size.width - 2 * thumbRadius)
+      offset.dx + inset,
+      offset.dy + parentBox.size.height - height - bottom,
+      (parentBox.size.width - 2 * inset)
           .clamp(0.0, parentBox.size.width)
           .toDouble(),
       height,
