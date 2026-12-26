@@ -26,10 +26,7 @@ class VideoInnerView extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    AppLocalizations locals = AppLocalizations.of(context)!;
-    var textTheme = Theme.of(context).textTheme;
     var cubit = context.read<VideoCubit>();
-    var settings = context.read<SettingsCubit>();
     final restart = context.select((PlayerCubit player) =>
         cubit.canRestartVideo(player.state.currentlyPlaying));
     var phoneLandscape = isPhoneLandscape(context);
@@ -81,35 +78,46 @@ class VideoInnerView extends StatelessWidget {
             ],
           ],
         ),
-        if (!settings.state.distractionFreeMode)
-          BlocBuilder<SettingsCubit, SettingsState>(
-              buildWhen: (previous, current) =>
-                  previous.playRecommendedNext != current.playRecommendedNext,
-              builder: (context, settingsState) {
-                return Row(
-                  mainAxisAlignment: MainAxisAlignment.end,
-                  children: [
-                    SizedBox(
-                        height: 25,
-                        child: Checkbox(
-                            value: settingsState.playRecommendedNext,
-                            onChanged: cubit.togglePlayRecommendedNext,
-                            visualDensity: VisualDensity.compact)),
-                    InkWell(
-                        onTap: () => cubit.togglePlayRecommendedNext(
-                            !settingsState.playRecommendedNext),
-                        child: Text(
-                          locals.addRecommendedToQueue,
-                          style: textTheme.bodySmall,
-                        ))
-                  ],
-                );
-              }),
+        const PlayRecommendedNextCheckbox(),
         Expanded(
             child: Padding(
           padding: const EdgeInsets.only(top: 0),
           child: child,
         )),
+      ],
+    );
+  }
+}
+
+class PlayRecommendedNextCheckbox extends StatelessWidget {
+  const PlayRecommendedNextCheckbox({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final enabled = context.select((SettingsCubit cubit) =>
+        cubit.state.showSuggestedVideos
+            ? cubit.state.playRecommendedNext
+            : null);
+    if (enabled == null) return const SizedBox.shrink();
+    final toggle = context.read<VideoCubit>().togglePlayRecommendedNext;
+    return Row(
+      mainAxisAlignment: MainAxisAlignment.end,
+      children: [
+        SizedBox(
+          height: 25,
+          child: Checkbox(
+            value: enabled,
+            onChanged: toggle,
+            visualDensity: VisualDensity.compact,
+          ),
+        ),
+        Flexible(
+          child: InkWell(
+            onTap: () => toggle(!enabled),
+            child: Text(AppLocalizations.of(context)!.addRecommendedToQueue,
+                style: Theme.of(context).textTheme.bodySmall),
+          ),
+        ),
       ],
     );
   }

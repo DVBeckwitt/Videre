@@ -34,6 +34,7 @@ import 'package:clipious/videos/models/video.dart';
 import 'package:clipious/videos/models/watch_video_selection.dart';
 import 'package:clipious/videos/services/watch_notes.dart';
 import 'package:clipious/videos/states/video.dart';
+import 'package:clipious/videos/views/components/recommended_videos.dart';
 import 'package:clipious/videos/views/components/video_in_list.dart';
 import 'package:clipious/videos/views/screens/comments_tab.dart';
 import 'package:clipious/videos/views/screens/video.dart';
@@ -44,6 +45,7 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import '../../test_app_cubit.dart';
+import '../../test_settings_cubit.dart';
 
 const _playing = Video(videoId: 'playing', title: 'Playlist entry one');
 const _next = Video(videoId: 'next', title: 'Playlist entry two');
@@ -658,8 +660,9 @@ void main() {
   }
 
   const timestamp = Duration(seconds: 23);
-  Future<void> showPreview(WidgetTester tester, Video details) async {
-    tester.view.physicalSize = const Size(390, 844);
+  Future<void> showPreview(WidgetTester tester, Video details,
+      {Size size = const Size(390, 844), SettingsCubit? settings}) async {
+    tester.view.physicalSize = size;
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
@@ -674,7 +677,8 @@ void main() {
     await tester.pumpWidget(MultiBlocProvider(
       providers: [
         BlocProvider<AppCubit>.value(value: app),
-        BlocProvider<SettingsCubit>.value(value: _Settings(false, app)),
+        BlocProvider<SettingsCubit>.value(
+            value: settings ?? _Settings(false, app)),
         BlocProvider<PlayerCubit>.value(value: player),
         BlocProvider<DownloadManagerCubit>.value(value: downloads),
       ],
@@ -697,6 +701,83 @@ void main() {
       await tester.pump(const Duration(milliseconds: 100));
     }
     await tester.pumpAndSettle();
+  }
+
+  Future<TestSettingsCubit> showSuggestedPreview(
+      WidgetTester tester, Size size) async {
+    final settings = TestSettingsCubit(
+        _Settings(false, app, distractionFree: false).state, app);
+    addTearDown(settings.close);
+    await tester.runAsync(() async {
+      await settings.setPlayRecommendedNext(true);
+      await settings.setHideCommentsByDefault(true);
+    });
+    await showPreview(tester, _details.copyWith(authorId: null),
+        size: size, settings: settings);
+    return settings;
+  }
+
+  final autoNext = find.text('Auto-play recommended next');
+
+  testWidgets('portrait preview preserves the hidden play-next choice',
+      (tester) async {
+    final settings = await showSuggestedPreview(tester, const Size(390, 844));
+    final chip = find.ancestor(of: autoNext, matching: find.byType(FilterChip));
+    expect(tester.widget<FilterChip>(chip).selected, isTrue);
+    await tester.runAsync(() => settings.setHideSuggestedVideos(true));
+    await tester.pumpAndSettle();
+    expect(autoNext, findsNothing);
+    await tester.runAsync(() => settings.setHideSuggestedVideos(false));
+    await tester.pumpAndSettle();
+    expect(tester.widget<FilterChip>(chip).selected, isTrue);
+    expect(metadata.requestedIds, [_details.videoId]);
+    expect(player.playRequests, isEmpty);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  for (final size in const [Size(844, 390), Size(1080, 720)]) {
+    testWidgets('Watch details update tabs when suggestions change at $size',
+        (tester) async {
+      final settings = await showSuggestedPreview(tester, size);
+      final suggestions = find.byIcon(Icons.schema);
+      final comments = find.byIcon(Icons.chat_bubble);
+      Future<void> hideSuggestions(bool hide) async {
+        await tester.runAsync(() => settings.setHideSuggestedVideos(hide));
+        await tester.pumpAndSettle();
+        expect(suggestions, hide ? findsNothing : findsOneWidget);
+        expect(autoNext, hide ? findsNothing : findsOneWidget);
+        expect(comments, findsOneWidget);
+      }
+
+      expect(autoNext, findsOneWidget);
+      await tester.tap(suggestions);
+      await tester.pumpAndSettle();
+      final tabs =
+          AutoTabsRouter.of(tester.element(find.byType(RecommendedVideos)));
+      expect(tabs.current.name, RecommendedRoute.name);
+      await hideSuggestions(true);
+      expect(tabs.current.name, VideoInfoRoute.name);
+      expect(tabs.stack.map((page) => page.routeData.name),
+          [VideoInfoRoute.name, CommentsRoute.name]);
+      expect(find.byType(RecommendedVideos, skipOffstage: false), findsNothing);
+      expect(find.byType(CommentsContainer), findsNothing);
+      await tester.tap(comments);
+      await tester.pumpAndSettle();
+      expect(find.byType(CommentsContainer), findsOneWidget);
+      await hideSuggestions(false);
+      expect(tabs.current.name, CommentsRoute.name);
+      expect(tester.widget<Checkbox>(find.byType(Checkbox)).value, isTrue);
+      await tester.runAsync(() => settings.setDistractionFreeMode(true));
+      await tester.pumpAndSettle();
+      expect(tabs.stack.single.routeData.name, VideoInfoRoute.name);
+      expect(comments, findsNothing);
+      expect(suggestions, findsNothing);
+      expect(autoNext, findsNothing);
+      expect(metadata.requestedIds, [_details.videoId]);
+      expect(player.playRequests, isEmpty);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
   }
 
   const notePosition = Duration(seconds: 30);

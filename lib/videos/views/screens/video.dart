@@ -298,11 +298,14 @@ class _VideoScreenState extends State<VideoScreen> {
 
     final deviceType = getDeviceType();
 
-    var settings = context.read<SettingsCubit>();
-    final autoplay = widget.playNow ?? settings.state.autoplayVideoOnLoad;
-    var distractionFreeMode = settings.state.distractionFreeMode;
-    final hideComments = context
-        .select((SettingsCubit cubit) => cubit.state.hideCommentsByDefault);
+    final autoplay = widget.playNow ??
+        context.read<SettingsCubit>().state.autoplayVideoOnLoad;
+    final (distractionFreeMode, hideComments, showSuggestedVideos) =
+        context.select((SettingsCubit cubit) => (
+              cubit.state.distractionFreeMode,
+              cubit.state.hideCommentsByDefault,
+              cubit.state.showSuggestedVideos,
+            ));
     return BlocProvider<VideoCubit>.value(
       value: _video,
       child: BlocConsumer<VideoCubit, VideoState>(
@@ -407,7 +410,7 @@ class _VideoScreenState extends State<VideoScreen> {
                                       : videoState.downloading
                                           ? Icons.downloading_rounded
                                           : Icons.download_rounded,
-                          extraAction: distractionFreeMode
+                          extraAction: !showSuggestedVideos
                               ? null
                               : Padding(
                                   padding: const EdgeInsets.only(left: 8),
@@ -434,15 +437,15 @@ class _VideoScreenState extends State<VideoScreen> {
             var showTabletView = deviceType == DeviceType.tablet &&
                 getOrientation() == Orientation.landscape;
 
-            var destinations = List.of(<Widget>[
+            final destinations = [
               NavigationDestination(
                   icon: const Icon(Icons.info), label: locals.info),
               NavigationDestination(
                   icon: const Icon(Icons.chat_bubble), label: locals.comments),
-            ], growable: true);
-
-            destinations.add(NavigationDestination(
-                icon: const Icon(Icons.schema), label: locals.recommended));
+              if (showSuggestedVideos)
+                NavigationDestination(
+                    icon: const Icon(Icons.schema), label: locals.recommended),
+            ];
 
             return AnimatedOpacity(
               duration: AppMotion.fadeDuration(context),
@@ -463,7 +466,7 @@ class _VideoScreenState extends State<VideoScreen> {
                         titleAndChannelInfo: deviceType == DeviceType.phone),
                     if (!distractionFreeMode)
                       CommentsRoute(video: videoState.video),
-                    if (!distractionFreeMode)
+                    if (showSuggestedVideos)
                       RecommendedRoute(video: videoState.video)
                   ],
                   builder: (context, child, controller) {

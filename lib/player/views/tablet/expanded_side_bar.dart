@@ -12,6 +12,7 @@ import '../../../settings/states/settings.dart';
 import '../../../videos/models/video.dart';
 import '../../../videos/views/components/info.dart';
 import '../../../videos/views/components/recommended_videos.dart';
+import '../components/expanded_player.dart' show expandedPlayerTabs;
 
 class ExpandedSideBar extends StatefulWidget {
   const ExpandedSideBar({super.key});
@@ -77,8 +78,7 @@ class _ExpandedSideBarState extends State<ExpandedSideBar>
     return Builder(builder: (context) {
       var selectedIndex = context
           .select((PlayerCubit value) => value.state.selectedFullScreenIndex);
-      _syncTabs(distractionFreeMode ? const [0, 3] : const [0, 1, 2, 3],
-          selectedIndex);
+      _syncTabs(expandedPlayerTabs(settings), selectedIndex);
       return !isFullScreen &&
               !controller.isMini &&
               (video != null || offlineVid != null)
@@ -97,7 +97,7 @@ class _ExpandedSideBarState extends State<ExpandedSideBar>
                             icon: const Icon(Icons.chat_bubble),
                             text: locals.comments,
                           ),
-                        if (!distractionFreeMode)
+                        if (settings.showSuggestedVideos)
                           Tab(
                             icon: const Icon(Icons.schema),
                             text: locals.recommended,
@@ -131,7 +131,7 @@ class _ExpandedSideBarState extends State<ExpandedSideBar>
                                 )
                               else
                                 const SizedBox.shrink(),
-                            if (!distractionFreeMode)
+                            if (settings.showSuggestedVideos)
                               SingleChildScrollView(
                                   child: RecommendedVideos(video: video)),
                             VideoQueue(

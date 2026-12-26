@@ -2,6 +2,8 @@ import 'dart:async';
 
 import 'package:back_button_interceptor/back_button_interceptor.dart';
 import 'package:clipious/app/states/app.dart';
+import 'package:clipious/comments/models/video_comments.dart';
+import 'package:clipious/comments/views/components/comments_container.dart';
 import 'package:clipious/downloads/models/downloaded_video.dart';
 import 'package:clipious/globals.dart';
 import 'package:clipious/home/models/db/home_layout.dart';
@@ -11,7 +13,9 @@ import 'package:clipious/player/models/backend_playback.dart';
 import 'package:clipious/player/models/media_command.dart';
 import 'package:clipious/player/states/player.dart';
 import 'package:clipious/player/views/components/expanded_player.dart';
+import 'package:clipious/player/views/components/expanded_player_details.dart';
 import 'package:clipious/player/views/components/mini_player_controls.dart';
+import 'package:clipious/player/views/components/video_queue.dart';
 import 'package:clipious/player/views/tablet/expanded_player.dart';
 import 'package:clipious/player/views/tablet/expanded_side_bar.dart';
 import 'package:clipious/playlists/models/playlist.dart';
@@ -49,6 +53,11 @@ class _TranscriptService extends Service {
   @override
   Future<List<Playlist>> getUserPlaylists({bool postProcessing = true}) async =>
       [];
+
+  @override
+  Future<VideoComments> getComments(String videoId,
+          {String? continuation, String? sortBy, String? source}) async =>
+      VideoComments(0, videoId, null, []);
 
   @override
   Future<VideoTranscript> getTranscript(String videoId, Caption caption,
@@ -356,6 +365,120 @@ void main() {
     ));
     await tester.pumpAndSettle();
   }
+
+  for (final tablet in [false, true]) {
+    testWidgets(
+        'legacy ${tablet ? 'tablet' : 'phone'} keeps Comments and Queue '
+        'when suggestions change', (tester) async {
+      tester.view.physicalSize =
+          tablet ? const Size(1024, 768) : const Size(390, 844);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      await tester.runAsync(() async {
+        await settings.setDistractionFreeMode(false);
+        await settings.setHideCommentsByDefault(true);
+      });
+      await pumpLegacyNavigation(tester, tablet: tablet);
+      final bar = find.byType(tablet ? TabBar : NavigationBar);
+      Finder tab(IconData icon) =>
+          find.descendant(of: bar, matching: find.byIcon(icon));
+      int selected() => tablet
+          ? tester.widget<TabBar>(bar).controller!.index
+          : tester.widget<NavigationBar>(bar).selectedIndex;
+      Future<void> hideSuggestions(bool hide) async {
+        await tester.runAsync(() => settings.setHideSuggestedVideos(hide));
+        await tester.pumpAndSettle();
+        expect(tab(Icons.schema), hide ? findsNothing : findsOneWidget);
+        expect(tab(Icons.chat_bubble), findsOneWidget);
+      }
+
+      expect(selected(), 3);
+      await hideSuggestions(true);
+      expect(selected(), 2);
+      expect(player.state.selectedFullScreenIndex, 3);
+      expect(find.byType(CommentsContainer), findsNothing);
+      await tester.tap(tab(Icons.chat_bubble));
+      await tester.pumpAndSettle();
+      expect(player.state.selectedFullScreenIndex, 1);
+      expect(find.byType(CommentsContainer), findsOneWidget);
+      await hideSuggestions(false);
+      expect(selected(), 1);
+      await tester.tap(tab(Icons.schema));
+      await tester.pumpAndSettle();
+      expect(player.state.selectedFullScreenIndex, 2);
+      await hideSuggestions(true);
+      expect(selected(), 0);
+      await tester.tap(tab(Icons.playlist_play));
+      await tester.pumpAndSettle();
+      expect(player.state.selectedFullScreenIndex, 3);
+      await hideSuggestions(false);
+      expect(selected(), 3);
+      expect(tester.takeException(), isNull);
+    });
+  }
+
+  testWidgets('legacy phone destinations remain fully tappable at large text',
+      (tester) async {
+    const size = Size(320, 640);
+    tester.view.physicalSize = size;
+    tester.view.devicePixelRatio = 1;
+    tester.platformDispatcher.textScaleFactorTestValue = 2.5;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    await pumpLegacyNavigation(tester, tablet: false, offline: true);
+    Future<void> checkTabs(List<int> logicalTabs) async {
+      await tester.pumpAndSettle();
+      final destinations = find.byType(NavigationDestination);
+      expect(destinations, findsNWidgets(logicalTabs.length));
+      final top = tester.getBottomLeft(find.byType(ExpandedPlayerDetails)).dy;
+      for (final (index, logicalTab) in logicalTabs.indexed) {
+        final item = destinations.at(index);
+        final icon = find.descendant(of: item, matching: find.byType(Icon));
+        final label = find.descendant(of: item, matching: find.byType(Text));
+        expect(tester.getTopLeft(icon).dy, greaterThanOrEqualTo(top));
+        expect(tester.getBottomLeft(label).dy, lessThanOrEqualTo(size.height));
+        expect(icon.hitTestable(), findsOneWidget);
+        await tester.tap(icon);
+        await tester.pumpAndSettle();
+        expect(player.state.selectedFullScreenIndex, logicalTab);
+      }
+    }
+
+    await checkTabs([0, 3]);
+    await tester.runAsync(() async {
+      await settings.setHideSuggestedVideos(true);
+      await settings.setDistractionFreeMode(false);
+    });
+    await checkTabs([0, 1, 3]);
+    await tester.runAsync(() => settings.setHideSuggestedVideos(false));
+    await checkTabs([0, 1, 2, 3]);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('short offline player keeps controls above the bottom inset',
+      (tester) async {
+    const size = Size(640, 164);
+    const padding = FakeViewPadding(top: 24, bottom: 20);
+    tester.view.physicalSize = size;
+    tester.view.devicePixelRatio = 1;
+    tester.view.padding = padding;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPadding);
+    await pumpLegacyNavigation(tester, tablet: false, offline: true);
+    final navigation = find.byType(NavigationBar);
+    expect(tester.widget<NavigationBar>(navigation).labelBehavior,
+        NavigationDestinationLabelBehavior.alwaysHide);
+    expect(tester.getSize(find.byType(VideoQueue)).height, greaterThan(0));
+    final tabs = find.byType(NavigationDestination);
+    expect(tabs.hitTestable(), findsNWidgets(2));
+    expect(tester.getSize(tabs.last).height,
+        greaterThanOrEqualTo(kMinInteractiveDimension));
+    expect(tester.getBottomLeft(tabs.last).dy, size.height - padding.bottom);
+    expect(tester.takeException(), isNull);
+  });
 
   testWidgets('offline queue keeps logical selection across filtered tabs',
       (tester) async {

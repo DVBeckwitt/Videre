@@ -316,33 +316,68 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testPosition(
-      'expanded audio keeps Info and Queue reachable in short landscape',
-      (tester) async {
-    const size = Size(760, 360);
-    viewport.value = const MediaQueryData(
-      size: size,
-      textScaler: TextScaler.linear(1.7),
-    );
-    await player.seed(player.state.copyWith(
-      isMini: false,
-      orientation: Orientation.landscape,
-      top: 0,
-      currentlyPlaying: song.copyWith(musicMetadata: null, lengthSeconds: 180),
-    ));
-    await pumpPlayer(tester, physicalSize: size);
+  for (final (size, padding, scale) in const [
+    (Size(760, 360), EdgeInsets.zero, 1.7),
+    (Size(640, 320), EdgeInsets.fromLTRB(16, 24, 16, 20), 2.5),
+  ]) {
+    testPosition(
+        'expanded audio keeps Info and Queue reachable in short landscape at $size',
+        (tester) async {
+      viewport.value = MediaQueryData(
+        size: size,
+        padding: padding,
+        viewPadding: padding,
+        textScaler: TextScaler.linear(scale),
+      );
+      await player.seed(player.state.copyWith(
+        isMini: false,
+        orientation: Orientation.landscape,
+        top: 0,
+        currentlyPlaying:
+            song.copyWith(musicMetadata: null, lengthSeconds: 180),
+      ));
+      await pumpPlayer(tester, physicalSize: size);
 
-    final info = tester.getRect(find.byType(PageView));
-    final tabs = tester.getRect(find.byType(NavigationBar));
-    expect(info.height, greaterThanOrEqualTo(kMinInteractiveDimension));
-    expect(tabs.bottom, closeTo(size.height, 0.01));
-    expect(tester.getSize(audioBuilder).width, size.width);
-    final queueTab = find.byType(NavigationDestination).last;
-    await tester.tap(queueTab);
-    await tester.pump();
-    expect(player.state.selectedFullScreenIndex, 3);
-    expect(tester.takeException(), isNull);
-  });
+      final info = tester.getRect(find.byType(PageView));
+      final tabs = tester.getRect(find.byType(NavigationBar));
+      expect(info.height, greaterThanOrEqualTo(kMinInteractiveDimension));
+      expect(tabs.bottom, closeTo(size.height - padding.bottom, 0.01));
+      expect(tabs.height, greaterThanOrEqualTo(kMinInteractiveDimension));
+      expect(
+          tester.getSize(audioBuilder).width, size.width - padding.horizontal);
+      final queueTab = find.byType(NavigationDestination).last;
+      expect(queueTab.hitTestable(), findsOneWidget);
+      await tester.tap(queueTab);
+      await tester.pump();
+      expect(player.state.selectedFullScreenIndex, 3);
+      expect(tester.takeException(), isNull);
+    });
+  }
+
+  for (final height in [172.0, 184.0, 199.0]) {
+    testPosition(
+        'split-screen audio keeps controls and queue at height $height',
+        (tester) async {
+      final size = Size(640, height);
+      viewport.value = MediaQueryData(size: size);
+      await player.seed(player.state.copyWith(
+        isMini: false,
+        orientation: Orientation.landscape,
+        top: 0,
+        currentlyPlaying:
+            song.copyWith(musicMetadata: null, lengthSeconds: 180),
+      ));
+      await pumpPlayer(tester, physicalSize: size);
+      final queueTab = find.byIcon(Icons.playlist_play);
+      expect(queueTab.hitTestable(), findsOneWidget);
+      expect(tester.getSize(audioBuilder).height, greaterThan(0));
+      expect(tester.getSize(find.byType(PageView)).height, greaterThan(0));
+      await tester.tap(queueTab);
+      await tester.pump();
+      expect(player.state.selectedFullScreenIndex, 3);
+      expect(tester.takeException(), isNull);
+    });
+  }
 
   for (final music in [true, false]) {
     testPosition(

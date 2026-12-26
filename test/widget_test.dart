@@ -4355,6 +4355,62 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('wide Watch reclaims an empty pane when suggestions are hidden',
+      (tester) async {
+    app_main.darkColorScheme = const ColorScheme.dark();
+    _mockVideoWakelock();
+    const size = Size(1024, 768);
+    final videos = (globals.service as _TestService).videos;
+    videos[0] = videos[0].copyWith(
+        description: 'Details beside the video.',
+        recommendedVideos: [videos[1]]);
+    await _pumpExpandedPlayer(tester, size, selectedIndex: 0);
+    final decoder = find.byKey(const ValueKey('player'));
+    final original = tester.state(decoder);
+    final player = tester.element(decoder).read<PlayerCubit>();
+    final settings = tester.element(decoder).read<SettingsCubit>();
+    final pane = find.byKey(const ValueKey('flow-watch-side-pane'));
+    Future<void> checkPane(bool visible) async {
+      await tester.pumpAndSettle();
+      expect(pane, visible ? findsOneWidget : findsNothing);
+      expect(tester.getSize(decoder).width,
+          visible ? lessThan(size.width) : equals(size.width));
+      expect(tester.state(decoder), same(original));
+    }
+
+    await checkPane(true);
+    await tester.tap(find.byKey(const ValueKey('watch-open-description')));
+    await tester.pumpAndSettle();
+    await tester.runAsync(() => settings.setHideSuggestedVideos(true));
+    await checkPane(true);
+    expect(find.descendant(of: pane, matching: find.byType(TextLinkified)),
+        findsOneWidget);
+    await tester.tap(
+        find.descendant(of: pane, matching: find.byIcon(Icons.close_rounded)));
+    await checkPane(false);
+
+    player.queueVideos([videos[2]]);
+    await checkPane(true);
+    await tester.runAsync(() => settings.setHideSuggestedVideos(false));
+    await checkPane(true);
+    await tester.runAsync(() => settings.setHideSuggestedVideos(true));
+    await checkPane(true);
+    expect(
+        find
+            .descendant(
+                of: pane,
+                matching: find.byKey(const ValueKey('watch-open-queue')))
+            .hitTestable(),
+        findsOneWidget);
+    player.removeVideoFromQueue(videos[2].videoId);
+    await checkPane(false);
+    await tester.runAsync(() => settings.setHideSuggestedVideos(false));
+    await checkPane(true);
+    await tester.runAsync(() => settings.setDistractionFreeMode(true));
+    await checkPane(false);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('Flow watch adapts between the related grid and supporting pane',
       (tester) async {
     final service = globals.service as _TestService;

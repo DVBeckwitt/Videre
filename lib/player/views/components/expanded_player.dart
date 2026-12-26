@@ -23,6 +23,8 @@ import 'minimize_on_swipe_down.dart';
 import 'playback_instance_control.dart';
 
 class ExpandedPlayer extends StatefulWidget {
+  static const minimumDetailsHeight = 2 * kMinInteractiveDimension;
+
   final FlowWatchLayout watchLayout;
   final FlowWatchPanelPresenter? onOpenPanel;
   final FlowWatchPanelPresenter? onOpenNotes;
@@ -40,26 +42,81 @@ class ExpandedPlayer extends StatefulWidget {
   State<ExpandedPlayer> createState() => _ExpandedPlayerState();
 }
 
+List<int> expandedPlayerTabs(SettingsState settings) {
+  if (settings.distractionFreeMode) return const [0, 3];
+  return settings.showSuggestedVideos ? const [0, 1, 2, 3] : const [0, 1, 3];
+}
+
 class _ExpandedPlayerState extends State<ExpandedPlayer> {
   late final PageController _tabController;
-
-  List<int> _tabOrder(bool distractionFree) =>
-      distractionFree ? const [0, 3] : const [0, 1, 2, 3];
 
   int _visibleIndex(List<int> tabs, int selectedIndex) {
     final index = tabs.indexOf(selectedIndex);
     return index < 0 ? 0 : index;
   }
 
+  double _barHeight(BuildContext context, double width,
+      List<NavigationDestination> destinations) {
+    if (NavigationBarTheme.of(context).labelBehavior ==
+        NavigationDestinationLabelBehavior.alwaysHide) {
+      return kMinInteractiveDimension;
+    }
+    final style = Theme.of(context).textTheme.labelMedium;
+    final label = TextPainter(
+      textDirection: Directionality.of(context),
+      // Material NavigationBar caps destination label scaling at 1.3.
+      textScaler: MediaQuery.textScalerOf(context).clamp(maxScaleFactor: 1.3),
+    );
+    var height = 0.0;
+    for (final destination in destinations) {
+      label.text = TextSpan(text: destination.label, style: style);
+      label.layout(maxWidth: width / destinations.length);
+      if (label.height > height) height = label.height;
+    }
+    label.dispose();
+    return kMinInteractiveDimension + height;
+  }
+
+  Widget _layout({
+    required Expanded details,
+    required List<NavigationDestination> destinations,
+    required int selectedIndex,
+    required ValueChanged<int> onDestinationSelected,
+  }) {
+    return LayoutBuilder(builder: (context, constraints) {
+      final padding = MediaQuery.paddingOf(context);
+      final height = _barHeight(
+          context, constraints.maxWidth - padding.horizontal, destinations);
+      final compact = constraints.maxHeight - padding.bottom <
+          height + ExpandedPlayer.minimumDetailsHeight;
+      return Column(children: [
+        details,
+        MediaQuery.removePadding(
+          context: context,
+          removeTop: true,
+          child: NavigationBar(
+            height: compact ? kMinInteractiveDimension : height,
+            labelBehavior:
+                compact ? NavigationDestinationLabelBehavior.alwaysHide : null,
+            animationDuration:
+                AppMotion.duration(context, const Duration(milliseconds: 500)),
+            selectedIndex: selectedIndex,
+            onDestinationSelected: onDestinationSelected,
+            destinations: destinations,
+          ),
+        ),
+      ]);
+    });
+  }
+
   @override
   void initState() {
     super.initState();
-    final distractionFree =
-        context.read<SettingsCubit>().state.distractionFreeMode;
+    final settings = context.read<SettingsCubit>().state;
     final selectedIndex =
         context.read<PlayerCubit>().state.selectedFullScreenIndex;
     _tabController = PageController(
-      initialPage: _visibleIndex(_tabOrder(distractionFree), selectedIndex),
+      initialPage: _visibleIndex(expandedPlayerTabs(settings), selectedIndex),
     );
   }
 
@@ -152,7 +209,7 @@ class _ExpandedPlayerState extends State<ExpandedPlayer> {
       );
     }
     bool distractionFree = settings.distractionFreeMode;
-    final tabs = _tabOrder(distractionFree);
+    final tabs = expandedPlayerTabs(settings);
     final selectedIndex = context
         .select((PlayerCubit value) => value.state.selectedFullScreenIndex);
     final selectedVisibleIndex = _visibleIndex(tabs, selectedIndex);
@@ -164,8 +221,8 @@ class _ExpandedPlayerState extends State<ExpandedPlayer> {
     return !isFullScreen &&
             !controller.isMini &&
             (video != null || offlineVid != null)
-        ? Column(children: [
-            Expanded(
+        ? _layout(
+            details: Expanded(
               child: ExpandedPlayerDetails(
                 hasOnlineVideo: video != null,
                 child: Padding(
@@ -215,7 +272,7 @@ class _ExpandedPlayerState extends State<ExpandedPlayer> {
                                 )
                               else
                                 const SizedBox.shrink(),
-                            if (!distractionFree)
+                            if (settings.showSuggestedVideos)
                               SingleChildScrollView(
                                   child: RecommendedVideos(video: video)),
                             VideoQueue(
@@ -247,36 +304,26 @@ class _ExpandedPlayerState extends State<ExpandedPlayer> {
                 ),
               ),
             ),
-            ClipRect(
-              child: Align(
-                alignment: Alignment.bottomCenter,
-                heightFactor: 0.65,
-                child: NavigationBar(
-                    animationDuration: AppMotion.duration(
-                        context, const Duration(milliseconds: 500)),
-                    selectedIndex: selectedVisibleIndex,
-                    onDestinationSelected: (index) {
-                      if (video != null) _tabController.jumpToPage(index);
-                      player.selectTab(tabs[index]);
-                    },
-                    destinations: [
-                      NavigationDestination(
-                          icon: const Icon(Icons.info), label: locals.info),
-                      if (!distractionFree)
-                        NavigationDestination(
-                            icon: const Icon(Icons.chat_bubble),
-                            label: locals.comments),
-                      if (!distractionFree)
-                        NavigationDestination(
-                            icon: const Icon(Icons.schema),
-                            label: locals.recommended),
-                      NavigationDestination(
-                          icon: const Icon(Icons.playlist_play),
-                          label: locals.videoQueue)
-                    ]),
-              ),
-            )
-          ])
+            destinations: [
+              NavigationDestination(
+                  icon: const Icon(Icons.info), label: locals.info),
+              if (!distractionFree)
+                NavigationDestination(
+                    icon: const Icon(Icons.chat_bubble),
+                    label: locals.comments),
+              if (settings.showSuggestedVideos)
+                NavigationDestination(
+                    icon: const Icon(Icons.schema), label: locals.recommended),
+              NavigationDestination(
+                  icon: const Icon(Icons.playlist_play),
+                  label: locals.videoQueue),
+            ],
+            selectedIndex: selectedVisibleIndex,
+            onDestinationSelected: (index) {
+              if (video != null) _tabController.jumpToPage(index);
+              player.selectTab(tabs[index]);
+            },
+          )
         : const SizedBox.shrink();
   }
 }

@@ -11,6 +11,7 @@ import '../../../utils.dart';
 import '../../states/video.dart';
 import 'add_to_queue_button.dart';
 import 'info.dart';
+import 'inner_view.dart' show PlayRecommendedNextCheckbox;
 import 'video_thumbnail.dart';
 
 class VideoTabletInnerView extends StatelessWidget {
@@ -31,12 +32,14 @@ class VideoTabletInnerView extends StatelessWidget {
   List<Widget> getView(BuildContext context,
       {required Orientation orientation}) {
     AppLocalizations locals = AppLocalizations.of(context)!;
-    var textTheme = Theme.of(context).textTheme;
     var cubit = context.read<VideoCubit>();
-    var settings = context.read<SettingsCubit>();
+    final (distractionFreeMode, showSuggestedVideos) =
+        context.select((SettingsCubit cubit) => (
+              cubit.state.distractionFreeMode,
+              cubit.state.showSuggestedVideos,
+            ));
     final restart = context.select((PlayerCubit player) =>
         cubit.canRestartVideo(player.state.currentlyPlaying));
-    var distractionFreeMode = settings.state.distractionFreeMode;
     return [
       ConditionalWrap(
         wrapper: (Widget child) => Expanded(
@@ -75,25 +78,7 @@ class VideoTabletInnerView extends StatelessWidget {
                   ),
                 ),
               ),
-              if (!distractionFreeMode)
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.end,
-                  children: [
-                    SizedBox(
-                        height: 25,
-                        child: Checkbox(
-                            value: settings.state.playRecommendedNext,
-                            onChanged: cubit.togglePlayRecommendedNext,
-                            visualDensity: VisualDensity.compact)),
-                    InkWell(
-                        onTap: () => cubit.togglePlayRecommendedNext(
-                            !settings.state.playRecommendedNext),
-                        child: Text(
-                          locals.addRecommendedToQueue,
-                          style: textTheme.bodySmall,
-                        ))
-                  ],
-                ),
+              const PlayRecommendedNextCheckbox(),
               Expanded(
                   child: Padding(
                 padding: const EdgeInsets.only(top: 4),
@@ -132,7 +117,7 @@ class VideoTabletInnerView extends StatelessWidget {
                     icon: const Icon(Icons.chat_bubble),
                     text: locals.comments,
                   ),
-                if (!distractionFreeMode)
+                if (showSuggestedVideos)
                   Tab(
                     icon: const Icon(Icons.schema),
                     text: locals.recommended,

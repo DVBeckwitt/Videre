@@ -28,6 +28,7 @@ import 'package:clipious/utils/views/components/device_widget.dart';
 import 'package:clipious/videos/views/components/add_to_playlist_button.dart';
 
 import '../../../app/states/app.dart';
+import '../../../settings/states/settings.dart';
 import '../../../utils.dart';
 import '../../../videos/models/video.dart';
 import '../../../videos/views/components/video_share_button.dart';
@@ -215,6 +216,11 @@ class _PlayerState extends State<Player> {
             watchLayout == FlowWatchLayout.wide &&
             !isMini &&
             !isFullScreen;
+        bool hasWatchPaneContent(BuildContext context) =>
+            _watchPanel != null ||
+            context.select((SettingsCubit s) => s.state.showSuggestedVideos) ||
+            context.select((PlayerCubit p) =>
+                p.state.videos.length > 1 || p.playlistReference != null);
         final queueId =
             context.select((PlayerCubit p) => p.state.currentQueueId);
         final canEditWatchNotes = !isTv &&
@@ -310,24 +316,25 @@ class _PlayerState extends State<Player> {
         final phoneChrome = deviceType == DeviceType.phone ||
             (deviceType == DeviceType.tablet &&
                 orientation == Orientation.portrait);
-        // The legacy phone player includes a clipped bottom navigation bar.
-        final inlineControlsHeight = kMinInteractiveDimension +
-            16 +
-            (phoneChrome
-                ? .65 *
-                    ((themeData.navigationBarTheme.height ?? 80) +
-                        padding.bottom)
-                : 0);
+        final bodyHeight = max(0.0, maxHeight - headerHeight - padding.bottom);
+        const toolbarHeight = kMinInteractiveDimension + 16;
+        // Keep the compact transport and tabs visible as the scrollable
+        // audio details shrink in a split window.
+        final inlineControlsHeight = phoneChrome
+            ? kMinInteractiveDimension +
+                (bodyHeight - kMinInteractiveDimension - targetHeight).clamp(
+                    expandedAudio ? 0.0 : toolbarHeight,
+                    ExpandedPlayer.minimumDetailsHeight)
+            : toolbarHeight;
         var expandedVideoHeight = maxHeight;
         if (flowWatch && !isFullScreen) {
           expandedVideoHeight = max(0.0, maxHeight - padding.vertical - 120);
         } else if (needsInlineControls && !isFullScreen) {
-          final bodyHeight =
-              max(0.0, maxHeight - headerHeight - padding.bottom);
           expandedVideoHeight = max(0.0, bodyHeight - inlineControlsHeight);
           if (expandedAudio) {
             // Share a short viewport with the scrollable Info or Queue pane.
-            expandedVideoHeight = min(expandedVideoHeight, bodyHeight / 2);
+            expandedVideoHeight =
+                min(expandedVideoHeight, max(targetHeight, bodyHeight / 2));
           }
         }
         final keyboardInset = isMini && !isFullScreen
@@ -712,7 +719,9 @@ class _PlayerState extends State<Player> {
                                                                         .supportingPaneGap &&
                                                             rowConstraints
                                                                     .maxHeight >=
-                                                                120;
+                                                                120 &&
+                                                            hasWatchPaneContent(
+                                                                context);
                                                         return Row(
                                                           mainAxisAlignment: isMini
                                                               ? MainAxisAlignment
