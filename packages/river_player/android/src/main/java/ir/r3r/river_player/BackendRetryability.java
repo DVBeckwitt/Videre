@@ -36,8 +36,16 @@ final class BackendRetryability {
         final boolean instanceRetryDisallowed;
         final boolean networkTransportFailure;
 
+        final Integer refusalStatus;
+
         Result(boolean backendRetryable, boolean instanceRetryable, boolean instanceRetryDisallowed,
                 boolean networkTransportFailure) {
+            this(backendRetryable, instanceRetryable, instanceRetryDisallowed, networkTransportFailure, null);
+        }
+
+        Result(boolean backendRetryable, boolean instanceRetryable, boolean instanceRetryDisallowed,
+                boolean networkTransportFailure, Integer refusalStatus) {
+            this.refusalStatus = refusalStatus;
             this.backendRetryable = backendRetryable;
             this.instanceRetryable = instanceRetryable;
             this.instanceRetryDisallowed = instanceRetryDisallowed;
@@ -84,8 +92,10 @@ final class BackendRetryability {
                 HttpDataSource.InvalidResponseCodeException response =
                         (HttpDataSource.InvalidResponseCodeException) cause;
                 int status = response.responseCode;
-                if (status == 401 || status == 403 || status == 407 || status == 451
-                        || NativeHttpRetryPolicy.hasCooldown(status, response.headerFields)
+                if (status == 401 || status == 403 || status == 407 || status == 429 || status == 451) {
+                    return new Result(false, false, true, false, status);
+                }
+                if (NativeHttpRetryPolicy.hasCooldown(status, response.headerFields)
                         || hasAuthenticationChallenge(response.headerFields)) {
                     return DISALLOWED;
                 }

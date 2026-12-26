@@ -1247,6 +1247,7 @@ class BetterPlayerController {
           "instanceRetryable": value.instanceRetryable,
           "instanceRetryDisallowed": value.instanceRetryDisallowed,
           "nerdVpnRateLimited": value.nerdVpnRateLimited,
+          "refusalStatus": value.refusalStatus,
           "mediaOriginBlocked": value.mediaOriginBlocked,
           "nadekoMediaRefused": value.nadekoMediaRefused,
         },

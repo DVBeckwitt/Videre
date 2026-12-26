@@ -1114,6 +1114,7 @@ internal class RiverPlayer(
                         "key" to key,
                         "positionMs" to failedPosition,
                         "backendRetryable" to retry.backendRetryable,
+                        "refusalStatus" to retry.refusalStatus,
                         "networkTransportFailure" to retry.networkTransportFailure,
                         "instanceRetryable" to retry.instanceRetryable,
                         "instanceRetryDisallowed" to retry.instanceRetryDisallowed,

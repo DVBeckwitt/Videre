@@ -295,6 +295,7 @@ void main() {
   late Set<String> instanceRetryableUrls;
   late Set<String> blockedInstanceRetryUrls;
   late Set<String> nadekoRefusedUrls;
+  int? nextSetupRefusal;
   late Map<String, Completer<void>> heldSources;
   late Map<int, Completer<void>> heldSeeks;
   late List<int> seeks;
@@ -315,6 +316,7 @@ void main() {
           bool instanceRetryDisallowed = false,
           bool mediaOriginBlocked = false,
           bool nadekoMediaRefused = false,
+          int? refusalStatus,
           int? errorPositionMs}) =>
       messenger.handlePlatformMessage(
           events.name,
@@ -327,6 +329,7 @@ void main() {
                 'instanceRetryable': instanceRetryable,
                 'instanceRetryDisallowed': instanceRetryDisallowed,
                 'mediaOriginBlocked': mediaOriginBlocked,
+                if (refusalStatus != null) 'refusalStatus': refusalStatus,
                 'nadekoMediaRefused': nadekoMediaRefused,
                 if (errorPositionMs != null) ...{
                   'key': sources.last['key'],
@@ -409,6 +412,14 @@ void main() {
         case 'setDataSource':
           final source = Map<dynamic, dynamic>.of(call.arguments['dataSource']);
           sources.add(source);
+          final refusal = nextSetupRefusal;
+          nextSetupRefusal = null;
+          if (refusal != null) {
+            throw PlatformException(code: 'VideoError', details: {
+              'refusalStatus': refusal,
+              'instanceRetryDisallowed': true,
+            });
+          }
           final held = heldSources[source['uri']];
           if (held != null) await held.future;
           final retryable = failedUrls[source['uri']];
@@ -466,6 +477,48 @@ void main() {
             key: GlobalKey()),
         player,
         settings);
+  }
+
+  for (final duringSetup in [true, false]) {
+    test(
+        'Watch native refusal preserves status and resume position, setup=$duringSetup',
+        () async {
+      final video = cubit(count: 2);
+      final recording = player.state.currentlyPlaying!;
+      const resume = Duration(milliseconds: 11670);
+      player.emit(player.state
+          .copyWith(videos: [recording], position: resume, isAudio: true));
+      try {
+        await player.requestAudioMode(false);
+        expect(player.state.isAudio, isFalse);
+        expect(player.state.startAt, resume);
+        if (duringSetup) {
+          nextSetupRefusal = 403;
+        }
+        await video.playVideo(false, startAt: player.state.startAt);
+        if (!duringSetup) {
+          await error(
+              retryable: false,
+              instanceRetryDisallowed: true,
+              refusalStatus: 403,
+              errorPositionMs: 0);
+        }
+        await _flush();
+        expect(player.playbackStatus, MediaState.error);
+        expect(player.state.position, resume);
+        expect(player.state.videos, [recording]);
+        expect(player.state.currentlyPlaying, same(recording));
+        expect(
+            player.recordingPlaybackFailure?.error,
+            isA<InvidiousServiceError>()
+                .having((e) => e.statusCode, 'status', 403));
+        expect(sources, hasLength(1));
+        expect(player.refreshRequests, isEmpty);
+        expect(retryService.retriedVideos, isEmpty);
+      } finally {
+        await video.close();
+      }
+    });
   }
 
   for (final paused in [false, true]) {
@@ -1203,6 +1256,54 @@ void main() {
         if (!toggle) expect(sources.last['initialDashHeight'], 1440);
         expect(nativePlaying, isFalse);
         expect(player.refreshRequests, isEmpty);
+      } finally {
+        await video.close();
+      }
+    });
+  }
+
+  for (final duringSetup in [true, false]) {
+    test(
+        'native quality refusal restores only the saved rendition, setup=$duringSetup',
+        () async {
+      final saved = await savedVideo(metadataFree: true);
+      final video = savedCubit(saved.current);
+      var requests = 0;
+      retryService.httpClient.close();
+      service = retryService = _RetryService(httpClient: MockClient((_) async {
+        requests++;
+        return http.Response(_staticDashManifest, 200);
+      }))
+        ..qualityMetadata = onlineQualities(saved.remote);
+      var failures = 0;
+      try {
+        await video.playVideo(false);
+        await _flush();
+        expect(await video.prepareVideoTracks(), isTrue);
+        video.pause();
+        await video.seek(const Duration(seconds: 27));
+        if (duringSetup) nextSetupRefusal = 403;
+        await video.selectVideoTrack(video.getVideoTracks().indexOf('1440p'),
+            onQualityFailure: () => failures++);
+        if (!duringSetup) {
+          await _flush();
+          await error(
+              retryable: false,
+              instanceRetryDisallowed: true,
+              refusalStatus: 403);
+        }
+        await _flush();
+        expect(sources, hasLength(3));
+        expect(sources.first['uri'], saved.uri);
+        expect(sources[1]['formatHint'], 'dash');
+        expect(sources.last['uri'], saved.uri);
+        expect(sources.last['initialPositionMs'], 27000);
+        expect(failures, 1);
+        expect(requests, 1);
+        expect(nativePlaying, isFalse);
+        expect(player.playbackStatus, isNot(MediaState.error));
+        expect(player.refreshRequests, isEmpty);
+        expect(retryService.retriedVideos, isEmpty);
       } finally {
         await video.close();
       }

@@ -1272,10 +1272,11 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
         return;
       }
       if (event.parameters?['nerdVpnRateLimited'] == true) {
-        _emitTerminalPlaybackError(
-            cause: InvidiousServiceError('Too many requests. Try again later.',
-                statusCode: 429),
-            reason: PlaybackFailureReason.rateLimited);
+        _reportNativeRefusal(429);
+        return;
+      }
+      if (event.parameters?['mediaOriginBlocked'] != true &&
+          _reportNativeRefusal(event.parameters?['refusalStatus'])) {
         return;
       }
       final retryable = event.parameters?['backendRetryable'] == true;
@@ -1492,6 +1493,31 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
           .firstOrNull
           ?.key;
 
+  bool _reportNativeRefusal(Object? status) {
+    if (status is! int || !const {401, 403, 407, 429, 451}.contains(status)) {
+      return false;
+    }
+    if (!_audioSourceTrialActive &&
+        !_usingSavedRendition &&
+        _savedQualitySource != null &&
+        !_downloadReuseFailed) {
+      if (!_backendRecoveryPending) {
+        unawaited(_restoreSavedQualitySource(
+            _playbackGeneration, _playbackSourceIndex,
+            refuseNetwork: true));
+      }
+      return true;
+    }
+    _emitTerminalPlaybackError(
+        cause: InvidiousServiceError(
+            status == 429
+                ? 'Too many requests. Try again later.'
+                : 'HTTP $status',
+            statusCode: status),
+        reason: status == 429 ? PlaybackFailureReason.rateLimited : null);
+    return true;
+  }
+
   bool _reportNadekoMediaRefusal() {
     final route = _playbackOwner?.route ??
         state.video?.playbackConnection ??
@@ -1546,6 +1572,7 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
       state: MediaState.error,
       value: route != null &&
               (startFailure ||
+                  cause is InvidiousServiceError ||
                   blocked ||
                   (!_playbackOffline && isNadekoPlaybackOrigin(route.server)) ||
                   reason == PlaybackFailureReason.nadekoMediaRefused)
@@ -2409,13 +2436,20 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
         if ((details is Map && details['nerdVpnRateLimited'] == true) ||
             (videoController?.videoPlayerController?.value.nerdVpnRateLimited ??
                 false)) {
-          _emitTerminalPlaybackError();
+          _reportNativeRefusal(429);
           return;
         }
-        _sourceMediaOriginBlocked |= (details is Map &&
-                details['mediaOriginBlocked'] == true) ||
-            (videoController?.videoPlayerController?.value.mediaOriginBlocked ??
-                false);
+        final native = videoController?.videoPlayerController?.value;
+        final blocked =
+            (details is Map && details['mediaOriginBlocked'] == true) ||
+                native?.mediaOriginBlocked == true;
+        _sourceMediaOriginBlocked |= blocked;
+        if (!blocked &&
+            _reportNativeRefusal(
+                (details is Map ? details['refusalStatus'] : null) ??
+                    native?.refusalStatus)) {
+          return;
+        }
         final retryable = (details is Map &&
                 details['backendRetryable'] == true) ||
             (videoController?.videoPlayerController?.value.backendRetryable ??

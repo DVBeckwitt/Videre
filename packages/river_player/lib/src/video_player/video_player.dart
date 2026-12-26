@@ -47,6 +47,7 @@ class VideoPlayerValue {
     this.mediaOriginBlocked = false,
     this.nadekoMediaRefused = false,
     this.nerdVpnRateLimited = false,
+    this.refusalStatus,
     this.isPip = false,
     this.isLiveStream = false,
   });
@@ -119,6 +120,7 @@ class VideoPlayerValue {
 
   /// A NerdVPN media request received an explicit rate-limit response.
   final bool nerdVpnRateLimited;
+  final int? refusalStatus;
 
   /// The [size] of the currently loaded video.
   ///
@@ -171,6 +173,7 @@ class VideoPlayerValue {
     bool? mediaOriginBlocked,
     bool? nadekoMediaRefused,
     bool? nerdVpnRateLimited,
+    int? refusalStatus,
     double? speed,
     double? pitch,
     bool? isPip,
@@ -198,6 +201,8 @@ class VideoPlayerValue {
       mediaOriginBlocked: mediaOriginBlocked ?? this.mediaOriginBlocked,
       nadekoMediaRefused: nadekoMediaRefused ?? this.nadekoMediaRefused,
       nerdVpnRateLimited: nerdVpnRateLimited ?? this.nerdVpnRateLimited,
+      refusalStatus:
+          errorDescription != null ? refusalStatus : this.refusalStatus,
       isPip: isPip ?? this.isPip,
       isLiveStream: isLiveStream ?? this.isLiveStream,
     );
@@ -407,7 +412,10 @@ class VideoPlayerController extends ValueNotifier<VideoPlayerValue> {
             : null;
         value = value.copyWith(
           position: position,
-          errorDescription: e.message,
+          errorDescription: e.message ?? e.code,
+          refusalStatus: details is Map && details['refusalStatus'] is int
+              ? details['refusalStatus'] as int
+              : null,
           backendRetryable:
               details is Map && details['backendRetryable'] == true,
           networkTransportFailure:

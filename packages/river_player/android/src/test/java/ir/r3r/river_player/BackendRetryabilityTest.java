@@ -48,6 +48,7 @@ public class BackendRetryabilityTest {
             assertFalse(result.backendRetryable);
             assertFalse(result.instanceRetryable);
             assertTrue(result.instanceRetryDisallowed);
+            assertEquals(Integer.valueOf(status), result.refusalStatus);
             assertFalse(result.networkTransportFailure);
         }
         for (String name : new String[] {"Retry-After", "WWW-Authenticate"}) {
