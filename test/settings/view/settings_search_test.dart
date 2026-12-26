@@ -1225,6 +1225,75 @@ void main() {
     }
   });
 
+  for (final (locale, size, scale) in [
+    (const Locale('en'), const Size(424, 844), 1.0),
+    (const Locale('ar'), const Size(360, 640), 2.0),
+  ]) {
+    testWidgets('Video preload aligns with autoplay at $size, $locale, $scale',
+        (tester) async {
+      await mountSettings(tester,
+          size: size, locale: locale, textScaler: TextScaler.linear(scale));
+      final locals = AppLocalizations.of(tester.element(entry))!;
+      final playerSettings = find.text(locals.videoPlayer);
+      await scrollTo(tester, playerSettings);
+      await tapAndSettle(tester, playerSettings);
+
+      final preload =
+          find.byKey(const ValueKey('video-paused-preload-setting'));
+      final autoplay = find.text(locals.autoplayVideoOnLoad);
+      final row = find.ancestor(of: autoplay, matching: find.byType(Row)).first;
+      final title = find.text(locals.preloadPausedVideoSetting);
+      final disclosure = find.text(
+          '${locals.preloadPausedVideoHelp} ${locals.preloadPausedVideoPrerequisites}');
+      final rtl =
+          Directionality.of(tester.element(preload)) == TextDirection.rtl;
+      expect(rtl, locale.languageCode == 'ar');
+      double start(Finder text) =>
+          rtl ? tester.getTopRight(text).dx : tester.getTopLeft(text).dx;
+      Finder control(Finder parent) =>
+          find.descendant(of: parent, matching: find.byType(Switch));
+      Record layout(Finder row, IconData icon, Finder title, Finder subtitle) =>
+          (
+            icon: tester.getCenter(find.byIcon(icon)).dx,
+            title: start(title),
+            subtitle: start(subtitle),
+            titleSize:
+                DefaultTextStyle.of(tester.element(title)).style.fontSize,
+            subtitleSize:
+                DefaultTextStyle.of(tester.element(subtitle)).style.fontSize,
+            toggle: tester.getCenter(control(row)).dx,
+          );
+      expect(
+          layout(preload, Icons.pause_circle_outline, title, disclosure),
+          layout(row, Icons.play_arrow, autoplay,
+              find.text(locals.autoplayVideoOnLoadDescription)));
+      final renderedDisclosure =
+          find.descendant(of: disclosure, matching: find.byType(RichText));
+      expect(tester.widget<RichText>(renderedDisclosure).maxLines, isNull);
+      expect(tester.takeException(), isNull);
+
+      for (final (target, value) in [
+        (title, true),
+        (control(preload), false)
+      ]) {
+        await scrollTo(tester, target);
+        final label = tester.getSemantics(target).label;
+        expect(label, contains(locals.preloadPausedVideoSetting));
+        expect(label, contains(locals.preloadPausedVideoHelp));
+        expect(label, contains(locals.preloadPausedVideoPrerequisites));
+        await tester.runAsync(() async {
+          final saved = settings.stream
+              .firstWhere((state) => state.preloadPausedVideo == value);
+          await tester.tap(target);
+          await saved.timeout(const Duration(seconds: 5));
+        });
+        await tester.pumpAndSettle();
+        expect(tester.widget<Switch>(control(preload)).value, value);
+        expect(SettingsState.init().preloadPausedVideo, value);
+      }
+    }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+  }
+
   testWidgets('phone shows and opens the Watch player preload consent',
       (tester) async {
     const id = 'video-paused-preload-setting';
@@ -1239,11 +1308,13 @@ void main() {
     await tester.pumpAndSettle();
     expect(hasPrimaryFocus(tester, tile), isTrue);
     expect(tester.widget<SwitchListTile>(tile).value, isFalse);
-    expect(
-        find.descendant(
-            of: tile,
-            matching: find.textContaining(locals.preloadPausedVideoHelp)),
+    final disclosure =
+        '${locals.preloadPausedVideoHelp} ${locals.preloadPausedVideoPrerequisites}';
+    expect(find.descendant(of: tile, matching: find.text(disclosure)),
         findsOneWidget);
+    final label = tester.getSemantics(tile).label;
+    expect(label, contains(locals.preloadPausedVideoSetting));
+    expect(label, contains(disclosure));
     await tester.runAsync(() async {
       final saved =
           settings.stream.firstWhere((state) => state.preloadPausedVideo);
@@ -1260,7 +1331,8 @@ void main() {
     await scrollTo(tester, videoPlayer, delta: -400);
     await tester.tap(videoPlayer);
     await tester.pumpAndSettle();
-    expect(tester.widget<SwitchListTile>(tile).value, isTrue);
+    final toggle = find.descendant(of: tile, matching: find.byType(Switch));
+    expect(tester.widget<Switch>(toggle).value, isTrue);
   }, variant: TargetPlatformVariant.only(TargetPlatform.android));
 
   for (final (query, id, optedIn) in [

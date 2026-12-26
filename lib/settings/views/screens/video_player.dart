@@ -61,7 +61,7 @@ class VideoPlayerSettingsScreen extends StatelessWidget {
                 description: Text(locals.autoplayVideoOnLoadDescription),
               ),
               if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android)
-                const CustomSettingsTile(child: VideoPreloadSetting()),
+                const VideoPreloadSetting(),
               SettingsTile.switchTile(
                 leading: const Icon(Icons.playlist_play),
                 initialValue: state.autoplayQueue,

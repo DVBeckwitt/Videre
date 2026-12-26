@@ -1,11 +1,12 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:settings_ui/settings_ui.dart';
 
 import '../../../l10n/generated/app_localizations.dart';
 import '../../../utils.dart' show selectKeyShortcuts;
 import '../../states/settings.dart';
 
-class VideoPreloadSetting extends StatelessWidget {
+class VideoPreloadSetting extends AbstractSettingsTile {
   const VideoPreloadSetting({super.key, this.focusNode});
 
   final FocusNode? focusNode;
@@ -30,26 +31,43 @@ class VideoPreloadSetting extends StatelessWidget {
       (SettingsCubit cubit) => cubit.state.preloadPausedVideo,
     );
 
+    const tileKey = ValueKey('video-paused-preload-setting');
+    const icon = Icon(Icons.pause_circle_outline);
+    final title = Text(locals.preloadPausedVideoSetting);
+    final description = Text(
+        '${locals.preloadPausedVideoHelp} ${locals.preloadPausedVideoPrerequisites}');
+    Future<void> save(bool value) async {
+      try {
+        await context.read<SettingsCubit>().setPreloadPausedVideo(value);
+      } catch (_) {
+        if (!context.mounted) return;
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(locals.error)));
+      }
+    }
+
     return Shortcuts(
       shortcuts: selectKeyShortcuts,
-      child: SwitchListTile(
-        key: const ValueKey('video-paused-preload-setting'),
-        focusNode: focusNode,
-        secondary: const Icon(Icons.pause_circle_outline),
-        title: Text(locals.preloadPausedVideoSetting),
-        subtitle: Text(
-            '${locals.preloadPausedVideoHelp} ${locals.preloadPausedVideoPrerequisites}'),
-        value: enabled,
-        onChanged: (value) async {
-          try {
-            await context.read<SettingsCubit>().setPreloadPausedVideo(value);
-          } catch (_) {
-            if (!context.mounted) return;
-            ScaffoldMessenger.of(context)
-                .showSnackBar(SnackBar(content: Text(locals.error)));
-          }
-        },
-      ),
+      child: focusNode == null
+          ? MergeSemantics(
+              child: SettingsTile.switchTile(
+                key: tileKey,
+                leading: icon,
+                title: title,
+                description: description,
+                initialValue: enabled,
+                onToggle: save,
+              ),
+            )
+          : SwitchListTile(
+              key: tileKey,
+              focusNode: focusNode,
+              secondary: icon,
+              title: title,
+              subtitle: description,
+              value: enabled,
+              onChanged: save,
+            ),
     );
   }
 }
