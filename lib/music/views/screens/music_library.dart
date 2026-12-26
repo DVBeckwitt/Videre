@@ -2273,7 +2273,7 @@ class MusicLibraryPageState extends State<MusicLibraryPage> {
             .where((filter) =>
                 filter == _LibraryFilter.songs ||
                 (filter == _LibraryFilter.downloads &&
-                    context.watch<DownloadManagerCubit?>() != null))
+                    context.read<DownloadManagerCubit?>() != null))
             .toList()
         : const <_LibraryFilter>[];
     final pins =
@@ -3385,7 +3385,7 @@ class MusicLibraryPageState extends State<MusicLibraryPage> {
     );
   }
 
-  SliverChildBuilderDelegate _downloadRows(DownloadManagerState state,
+  SliverChildBuilderDelegate _downloadRows(
       List<DownloadedVideo> videos, MusicLibraryService library) {
     final locals = AppLocalizations.of(context)!;
     ValueKey<(String, String)> rowKey(DownloadedVideo video) =>
@@ -3393,18 +3393,28 @@ class MusicLibraryPageState extends State<MusicLibraryPage> {
     final positions = {
       for (final (index, video) in videos.indexed) rowKey(video): index,
     };
-    return SliverChildBuilderDelegate((context, index) {
-      final video = videos[index];
+    Widget buildRow(BuildContext context, DownloadedVideo video) {
       final selected = _downloadsSelection?.contains(video.videoId);
-      final paused = state.pausedVideoIds.contains(video.videoId);
       final ready = _downloadReady(video);
       final retry = video.downloadFailed ||
           video.authenticationRequired ||
           video.storageFailed;
-      final progress = state.downloadProgresses[video.videoId];
-      final waitingForSpace = state.waitingForSpaceFor(video);
-      final waitingForWifi = state.waitingForWifiFor(video);
-      final waitingForNetwork = state.waitingForNetworkFor(video);
+      final (
+        paused,
+        progress,
+        waitingForSpace,
+        waitingForWifi,
+        waitingForNetwork
+      ) = context.select((DownloadManagerCubit manager) {
+        final state = manager.state;
+        return (
+          state.pausedVideoIds.contains(video.videoId),
+          state.downloadProgresses[video.videoId],
+          state.waitingForSpaceFor(video),
+          state.waitingForWifiFor(video),
+          state.waitingForNetworkFor(video),
+        );
+      });
 
       String status() {
         if (ready) {
@@ -3513,7 +3523,7 @@ class MusicLibraryPageState extends State<MusicLibraryPage> {
                   : video.downloadComplete
                       ? null
                       : queueActions());
-      return Column(key: rowKey(video), children: [
+      return Column(children: [
         MusicSongRowSwipe(
           trailingInset: 112,
           onAction: selected == null && ready
@@ -3554,6 +3564,12 @@ class MusicLibraryPageState extends State<MusicLibraryPage> {
                 child: LinearProgressIndicator(value: progress.fraction)),
           ),
       ]);
+    }
+
+    return SliverChildBuilderDelegate((_, index) {
+      final video = videos[index];
+      return Builder(
+          key: rowKey(video), builder: (context) => buildRow(context, video));
     },
         childCount: videos.length,
         findChildIndexCallback: (key) => positions[key]);
@@ -3712,9 +3728,11 @@ class MusicLibraryPageState extends State<MusicLibraryPage> {
     );
   }
 
-  Widget _downloads() =>
-      BlocBuilder<DownloadManagerCubit, DownloadManagerState>(
-          builder: (context, state) {
+  Widget _downloads() => BlocBuilder<DownloadManagerCubit,
+          DownloadManagerState>(
+      // A transfer tick must not re-sort or re-filter the collection.
+      buildWhen: (before, after) => before.videos != after.videos,
+      builder: (context, state) {
         final locals = AppLocalizations.of(context)!;
         final profileId = db.profileId;
         final library = MusicLibraryService.forProfile(db, profileId);
@@ -3783,8 +3801,7 @@ class MusicLibraryPageState extends State<MusicLibraryPage> {
                     : MusicScrollThumb(
                         child: ListView.custom(
                           key: PageStorageKey(('music-downloads', profileId)),
-                          childrenDelegate:
-                              _downloadRows(state, videos, library),
+                          childrenDelegate: _downloadRows(videos, library),
                           semanticChildCount: videos.length,
                         ),
                       ),
@@ -3855,11 +3872,25 @@ class MusicLibraryPageState extends State<MusicLibraryPage> {
                               ? _empty()
                               : Center(child: Text(locals.musicNoResults)),
                         )
-                      : SliverList(
-                          delegate: _downloadRows(state, matches, library)),
+                      : SliverList(delegate: _downloadRows(matches, library)),
                 ),
               );
             },
+          );
+        }
+
+        Widget storageSummary() {
+          final ids = videos.map((video) => video.videoId).toSet();
+          final files = videos.toSet();
+          return BlocSelector<DownloadManagerCubit, DownloadManagerState, bool>(
+            selector: (state) =>
+                state.downloadProgresses.keys.any(ids.contains),
+            builder: (_, transferring) => MusicDownloadStorageSummary(
+              key: ValueKey(('music-downloads-storage-summary', profileId)),
+              profileId: profileId,
+              downloads: files,
+              transferring: transferring,
+            ),
           );
         }
 
@@ -3868,13 +3899,7 @@ class MusicLibraryPageState extends State<MusicLibraryPage> {
             Container(
               alignment: AlignmentDirectional.centerStart,
               padding: const EdgeInsetsDirectional.fromSTEB(18, 6, 8, 4),
-              child: MusicDownloadStorageSummary(
-                key: ValueKey(('music-downloads-storage-summary', profileId)),
-                profileId: profileId,
-                downloads: videos.toSet(),
-                transferring: videos.any((video) =>
-                    state.downloadProgresses.containsKey(video.videoId)),
-              ),
+              child: storageSummary(),
             ),
           Expanded(child: content()),
         ]);

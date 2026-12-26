@@ -5645,11 +5645,14 @@ void main() {
       (tester) async {
     final job = downloadedSong('downloading', 'An unfinished song', 'Artist',
         complete: false);
-    final manager = _Downloads(DownloadManagerState(videos: [job]));
+    final saved = downloadedSong('complete001', 'Saved song', 'Artist');
+    final manager = _Downloads(DownloadManagerState(videos: [job, saved]));
     await showDownloads(tester, manager);
     final token = CancelToken();
     final row = find.byKey(ValueKey((job.profileId, job.videoId)));
     expect(row, findsOneWidget);
+    final other = find.byKey(ValueKey('music-download-${saved.videoId}'));
+    final unchanged = tester.widget(other);
     for (final (sample, label, fraction) in [
       (
         DownloadProgress(token, phase: DownloadPhase.preparing),
@@ -5671,6 +5674,7 @@ void main() {
       manager.setTransferring(job.videoId, sample);
       await tester.pump();
       await tester.pump();
+      expect(tester.widget(other), same(unchanged));
       expect(
           find.descendant(of: row, matching: find.text(label)), findsOneWidget);
       expect(
@@ -5682,6 +5686,10 @@ void main() {
     }
     manager.setTransferring(null);
     await tester.pumpAndSettle();
+    manager.replaceVideos([saved]);
+    await tester.pumpAndSettle();
+    expect(row, findsNothing);
+    expect(other, findsOneWidget);
   });
 
   testWidgets(
