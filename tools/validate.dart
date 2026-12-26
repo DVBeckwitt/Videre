@@ -140,6 +140,7 @@ const strictValidationTargets = [
   './test/player/video_quality_test.dart',
   './test/player/watch_paused_preload_test.dart',
   './test/player/seek_preview_test.dart',
+  './test/player/watch_seek_gesture_test.dart',
   './test/player/player_controls_test.dart',
   './test/player/flow_chapter_gesture_test.dart',
   './test/player/tv_chapter_controls_test.dart',

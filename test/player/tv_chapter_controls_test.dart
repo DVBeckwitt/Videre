@@ -7,6 +7,8 @@ import 'package:clipious/player/models/media_event.dart';
 import 'package:clipious/player/models/playback_session_persistence.dart';
 import 'package:clipious/player/states/player.dart';
 import 'package:clipious/player/states/tv_player_controls.dart';
+import 'package:clipious/player/views/components/seek_preview.dart';
+import 'package:clipious/player/views/components/watch_chapter_markers.dart';
 import 'package:clipious/player/views/tv/components/player_controls.dart';
 import 'package:clipious/settings/states/settings.dart';
 import 'package:clipious/videos/models/video.dart';
@@ -227,6 +229,149 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.runAsync(player.close);
     }
+  });
+
+  Future<void> pressRemote(WidgetTester tester, LogicalKeyboardKey key) async {
+    await tester.sendKeyEvent(key);
+    await tester.pumpAndSettle();
+  }
+
+  testWidgets('TV held seek previews the target chapter on the marked track',
+      (tester) async {
+    addTearDown(() => tester.runAsync(player.close));
+    player.tick(const Duration(seconds: 12));
+    await showPlayer(tester);
+    const key = LogicalKeyboardKey.arrowRight;
+    await tester.sendKeyDownEvent(key);
+    await tester.sendKeyRepeatEvent(key);
+    await tester.pump();
+    await tester.sendKeyUpEvent(key);
+    await tester.pumpAndSettle();
+    final preview = tester.widget<SeekPreview>(find.byType(SeekPreview));
+    expect(preview.position, const Duration(seconds: 17));
+    expect(preview.chapterTitle, 'First section');
+    final markers = find.byType(WatchChapterMarkers);
+    final band = tester.widget<WatchChapterMarkers>(markers);
+    expect(band.chapters, same(player.watchChapters));
+    expect(band.duration, const Duration(minutes: 1));
+    expect(band.textDirection, TextDirection.ltr);
+    expect(tester.getSize(markers).height, 8);
+    expect(tester.getRect(markers).right,
+        lessThan(tester.getRect(find.text('00:17 / 01:00')).left));
+    await tester.pump(const Duration(seconds: 2));
+    expect(find.byType(SeekPreview), findsNothing);
+    expect(find.text('00:15 · First section'), findsOneWidget);
+    player.tick(const Duration(seconds: 35));
+    await tester.pumpAndSettle();
+    expect(find.text('00:35 · Second section'), findsOneWidget);
+    player.setVideo(otherVideo);
+    await tester.pumpAndSettle();
+    expect(markers, findsNothing);
+    expect(find.textContaining('Second section'), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('TV Up opens chapters from the timeline and restores seeking',
+      (tester) async {
+    addTearDown(() => tester.runAsync(player.close));
+    await showPlayer(tester);
+    await pressRemote(tester, LogicalKeyboardKey.arrowRight);
+    expect(find.byType(SeekPreview), findsOneWidget);
+    await pressRemote(tester, LogicalKeyboardKey.arrowUp);
+    final list = find.byKey(const ValueKey('watch-chapter-list'));
+    expect(list, findsOneWidget);
+    expect(find.byType(SeekPreview), findsNothing);
+    await pressRemote(tester, LogicalKeyboardKey.arrowDown);
+    await pressRemote(tester, LogicalKeyboardKey.select);
+    expect(list, findsNothing);
+    expect(player.state.position, const Duration(seconds: 15));
+    expect(player.state.isPlaying, isFalse);
+    await pressRemote(tester, LogicalKeyboardKey.arrowRight);
+    expect(player.state.position, greaterThan(const Duration(seconds: 15)));
+    player.setVideo(otherVideo);
+    await tester.pump();
+    await pressRemote(tester, LogicalKeyboardKey.arrowUp);
+    expect(list, findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(controlFadeOut);
+  });
+
+  testWidgets('TV seek feedback belongs to one occurrence of a repeated video',
+      (tester) async {
+    addTearDown(() => tester.runAsync(player.close));
+    await showPlayer(tester);
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    await tester.pumpAndSettle();
+    expect(find.byType(SeekPreview), findsOneWidget);
+    player.setVideo(
+        player.state.currentlyPlaying!.copyWith(queueEntryId: 'second'));
+    player.tick(Duration.zero);
+    await tester.pumpAndSettle();
+    expect(find.byType(SeekPreview), findsNothing);
+    expect(find.text('00:00 · Intro'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(controlFadeOut);
+  });
+
+  testWidgets('TV Down reaches online chapters and restores transport focus',
+      (tester) async {
+    addTearDown(() => tester.runAsync(player.close));
+    player.tick(const Duration(seconds: 18));
+    await showPlayer(tester);
+    bool focused(Finder button) =>
+        Focus.of(tester.element(button)).hasPrimaryFocus;
+
+    await pressRemote(tester, LogicalKeyboardKey.select);
+    expect(focused(find.byIcon(Icons.play_arrow)), isTrue);
+    await pressRemote(tester, LogicalKeyboardKey.arrowDown);
+    final chapters = find.text('Chapters');
+    expect(focused(chapters), isTrue);
+    await pressRemote(tester, LogicalKeyboardKey.select);
+    final list = find.byKey(const ValueKey('watch-chapter-list'));
+    expect(list, findsOneWidget);
+    expect(
+        focused(
+            find.descendant(of: list, matching: find.text('First section'))),
+        isTrue);
+    await pressRemote(tester, LogicalKeyboardKey.select);
+    expect(list, findsNothing);
+    expect(focused(chapters), isTrue);
+    expect(player.state.position, const Duration(seconds: 15));
+    await pressRemote(tester, LogicalKeyboardKey.arrowUp);
+    expect(focused(find.byIcon(Icons.play_arrow)), isTrue);
+    await tester.pump(controlFadeOut);
+    await tester.pumpAndSettle();
+    expect(find.byIcon(Icons.play_arrow), findsNothing);
+    await pressRemote(tester, LogicalKeyboardKey.arrowUp);
+    expect(list, findsOneWidget);
+    await pressRemote(tester, LogicalKeyboardKey.select);
+    expect(list, findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets(
+      'TV chapter controls leave room for hour timestamps at large text',
+      (tester) async {
+    tester.view.physicalSize = const Size(720, 400);
+    tester.view.devicePixelRatio = 1;
+    tester.platformDispatcher.textScaleFactorTestValue = 1.4;
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(() => tester.runAsync(player.close));
+    player
+        .setVideo(player.state.currentlyPlaying!.copyWith(lengthSeconds: 7200));
+    player.tick(const Duration(hours: 1));
+    await showPlayer(tester);
+    await tester.sendKeyEvent(LogicalKeyboardKey.select);
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(find.text('1:00:00 / 2:00:00'), findsOneWidget);
+    expect(tester.getSize(find.byType(WatchChapterMarkers)).width,
+        greaterThan(80));
+    expect(tester.getRect(find.text('Chapters')).right,
+        lessThan(tester.getRect(find.byType(WatchChapterMarkers)).left));
+    await tester.pumpWidget(const SizedBox.shrink());
   });
 
   testWidgets('TV D-pad seeks by chapter with the video paused',

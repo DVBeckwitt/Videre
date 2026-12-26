@@ -29,12 +29,14 @@ import 'package:clipious/player/views/components/minimize_on_swipe_down.dart';
 import 'package:clipious/player/views/components/player_controls.dart';
 import 'package:clipious/player/views/components/seek_preview.dart';
 import 'package:clipious/player/views/components/video_display_mode_picker.dart';
+import 'package:clipious/player/views/components/watch_chapter_markers.dart';
 import 'package:clipious/player/views/tv/components/player_controls.dart';
 import 'package:clipious/player/views/tv/components/player_settings.dart';
 import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/settings/models/db/settings.dart';
 import 'package:clipious/settings/models/video_left_hold.dart';
 import 'package:clipious/settings/states/settings.dart';
+import 'package:clipious/utils/models/pair.dart';
 import 'package:clipious/videos/models/music_metadata.dart';
 import 'package:clipious/videos/models/video.dart';
 import 'package:clipious/videos/models/video_chapter.dart';
@@ -374,6 +376,7 @@ void main() {
       int lengthSeconds = 60,
       Video? source,
       DownloadedVideo? download,
+      List<Pair<int>> sponsorSegments = const [],
       bool playing = true,
       Orientation orientation = Orientation.portrait}) async {
     final video = download == null
@@ -387,6 +390,7 @@ void main() {
         isPlaying: playing,
         currentlyPlaying: video,
         offlineCurrentlyPlaying: download,
+        sponsorSegments: sponsorSegments,
         forwardStep: settings.state.skipStep,
         rewindStep: settings.state.skipStep,
         speed: 1.37,
@@ -2108,6 +2112,126 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  test('chapter markers keep contrasting, separated boundaries and mirror RTL',
+      () {
+    const chapters = [
+      VideoChapter(title: 'Start', start: Duration.zero),
+      VideoChapter(title: 'Middle', start: Duration(seconds: 25)),
+      VideoChapter(title: 'Close', start: Duration(seconds: 26)),
+      VideoChapter(title: 'Later', start: Duration(seconds: 60)),
+      VideoChapter(title: 'End', start: Duration(seconds: 100)),
+      VideoChapter(title: 'Past end', start: Duration(seconds: 110)),
+    ];
+    const track = Rect.fromLTWH(4, 8, 100, 5);
+    void Function(Canvas) draw(TextDirection direction, Duration duration) =>
+        (canvas) => paintWatchChapterMarkers(canvas, track,
+            chapters: chapters, duration: duration, textDirection: direction);
+    const duration = Duration(seconds: 100);
+    expect(draw(TextDirection.ltr, duration),
+        paintsExactlyCountTimes(#drawRect, 4));
+    expect(
+        draw(TextDirection.ltr, duration),
+        paints
+          ..rect(
+              rect: const Rect.fromLTRB(27.5, 8, 30.5, 13), color: Colors.black)
+          ..rect(
+              rect: const Rect.fromLTRB(28.5, 8, 29.5, 13), color: Colors.white)
+          ..rect(
+              rect: const Rect.fromLTRB(62.5, 8, 65.5, 13),
+              color: Colors.black));
+    expect(
+        draw(TextDirection.rtl, duration),
+        paints
+          ..rect(
+              rect: const Rect.fromLTRB(77.5, 8, 80.5, 13), color: Colors.black)
+          ..rect(
+              rect: const Rect.fromLTRB(78.5, 8, 79.5, 13), color: Colors.white)
+          ..rect(
+              rect: const Rect.fromLTRB(42.5, 8, 45.5, 13),
+              color: Colors.black));
+    expect(draw(TextDirection.ltr, Duration.zero), paintsNothing);
+  });
+
+  for (final (size, fullscreen) in const [
+    (Size(320, 180), false),
+    (Size(720, 405), false),
+    (Size(640, 360), true),
+  ]) {
+    testWidgets(
+        'Watch chapter picker follows the playhead and jumps in ${fullscreen ? 'fullscreen' : 'embedded video'} at ${size.width} dp',
+        (tester) async {
+      const source = Video(
+          videoId: 'transport-chapters',
+          lengthSeconds: 90,
+          description: '0:00 Opening\n0:30 Setup\n1:00 Final section');
+      final video = await createPlayingVideo(tester,
+          source: source,
+          playing: false,
+          sponsorSegments: const [Pair(20000, 40000)]);
+      if (fullscreen) player.setFullScreen(FullScreenState.fullScreen);
+      await tester.pumpWidget(hostControls(Builder(builder: (context) {
+        return MediaQuery(
+          data: MediaQuery.of(context)
+              .copyWith(textScaler: TextScaler.linear(1.6)),
+          child: Directionality(
+            textDirection: TextDirection.rtl,
+            child: SizedBox(
+              width: size.width,
+              height: size.height,
+              child: PlayerControls(mediaPlayerCubit: video),
+            ),
+          ),
+        );
+      })));
+      await tester.pumpAndSettle();
+      final action = find.byKey(const ValueKey('watch-transport-chapters'));
+      expect(action.hitTestable(), findsOneWidget);
+      expect(tester.getSize(action).shortestSide,
+          greaterThanOrEqualTo(kMinInteractiveDimension));
+      expect(find.byTooltip('Chapters\n00:00 · Opening'), findsOneWidget);
+      player.reportPosition(const Duration(seconds: 35));
+      await tester.pumpAndSettle();
+      expect(find.byTooltip('Chapters\n00:30 · Setup'), findsOneWidget);
+      if (size.width >= 600) {
+        expect(
+            find.descendant(of: action, matching: find.text('00:30 · Setup')),
+            findsOneWidget);
+      }
+      final slider = find
+          .byKey(ValueKey(fullscreen ? 'watch-seekbar' : 'flow-watch-seekbar'));
+      expect(slider.hitTestable(), findsOneWidget);
+      expect(Directionality.of(tester.element(slider)),
+          fullscreen ? TextDirection.rtl : TextDirection.ltr);
+      expect(tester.widget<Slider>(slider).semanticFormatterCallback!(35000),
+          '00:35 · Setup');
+      final trackPaint = paints;
+      if (!fullscreen) {
+        trackPaint.something((method, args) =>
+            method == #drawRect &&
+            (args[0] as Rect).left > 60 &&
+            (args[1] as Paint).color.toARGB32() == 0xff42bba9);
+      }
+      expect(
+          slider,
+          trackPaint
+            ..something((method, args) =>
+                method == #drawRect && (args[1] as Paint).color == Colors.black)
+            ..rect(color: Colors.white));
+      await tester.tap(action);
+      await tester.pumpAndSettle();
+      final setup = find.descendant(
+          of: find.byKey(const ValueKey('watch-chapter-list')),
+          matching: find.widgetWithText(ListTile, 'Setup'));
+      expect(tester.widget<ListTile>(setup).selected, isTrue);
+      await tester.tap(find.widgetWithText(ListTile, 'Final section'));
+      await tester.pumpAndSettle();
+      expect(player.state.position, const Duration(seconds: 60));
+      expect(player.state.isPlaying, isFalse);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
   testWidgets('fullscreen chapter controls and gestures seek while paused',
       (tester) async {
     final videoPlayer = await createPlayingVideo(
@@ -2177,7 +2301,8 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
-  testWidgets('chapter actions require fullscreen and loaded chapters',
+  testWidgets(
+      'previous and next chapter actions require fullscreen and loaded chapters',
       (tester) async {
     final videoPlayer = await createPlayingVideo(tester);
     player.setFullScreen(FullScreenState.fullScreen);
@@ -2187,13 +2312,16 @@ void main() {
       child: PlayerControls(mediaPlayerCubit: videoPlayer),
     )));
     final chapterAction = find.byTooltip('Next chapter');
+    final picker = find.byKey(const ValueKey('watch-transport-chapters'));
     expect(chapterAction, findsNothing);
+    expect(picker, findsNothing);
     expect(player.skipFullscreenChapter(forward: true), isFalse);
 
     player.setFullScreen(FullScreenState.notFullScreen);
     player.replaceWithChapteredVideo();
-    await tester.pump();
+    await tester.pumpAndSettle();
     expect(chapterAction, findsNothing);
+    expect(picker.hitTestable(), findsOneWidget);
     expect(player.skipFullscreenChapter(forward: true), isFalse);
 
     player.setFullScreen(FullScreenState.fullScreen);

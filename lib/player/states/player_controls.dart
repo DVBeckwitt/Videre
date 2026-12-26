@@ -22,6 +22,7 @@ class PlayerControlsCubit extends Cubit<PlayerControlsState>
     with WidgetsBindingObserver {
   final PlayerCubit player;
   final _timers = <String, Timer>{};
+  (String?, int)? _scrubOwner;
   Future<double?>? _brightnessStart;
   double _brightnessStartY = 0;
   bool _ownsBrightness = false;
@@ -38,6 +39,7 @@ class PlayerControlsCubit extends Cubit<PlayerControlsState>
 
     emit(state.copyWith(
         duration: player.duration,
+        position: player.state.position,
         buffer: player.state.bufferedPosition,
         errored: player.playbackStatus == MediaState.error,
         muted: player.state.muted,
@@ -45,7 +47,8 @@ class PlayerControlsCubit extends Cubit<PlayerControlsState>
     showControls();
   }
 
-  onStreamEvent(MediaEvent event) {
+  void onStreamEvent(MediaEvent event) {
+    if (_scrubOwner != null && _scrubOwner != _currentOwner) cancelScrub();
     log.fine('Event: ${event.state}, ${event.type}');
     switch (event.state) {
       case MediaState.buffering:
@@ -69,7 +72,7 @@ class PlayerControlsCubit extends Cubit<PlayerControlsState>
 
     switch (event.type) {
       case MediaEventType.miniDisplayChanged:
-        emit(state.copyWith(draggingPositionSlider: false));
+        cancelScrub();
         hideControls();
         break;
       case MediaEventType.progress:
@@ -79,6 +82,9 @@ class PlayerControlsCubit extends Cubit<PlayerControlsState>
         }
         break;
       case MediaEventType.seek:
+        if (!state.draggingPositionSlider && event.value is Duration) {
+          emit(state.copyWith(position: player.state.position));
+        }
         hideControlsDebounce();
         break;
       case MediaEventType.fullScreenChanged:
@@ -155,35 +161,80 @@ class PlayerControlsCubit extends Cubit<PlayerControlsState>
     hideControlsDebounce();
   }
 
-  void onScrubbed(double value) {
-    Duration seekTo = Duration(milliseconds: value.toInt());
-    player.seek(seekTo);
-    emit(state.copyWith(position: seekTo, draggingPositionSlider: false));
-    hideControlsDebounce();
+  (String?, int) get _currentOwner =>
+      (player.state.currentQueueId, player.playbackPositionGeneration);
+
+  Duration _bounded(Duration position, Duration duration) {
+    if (position.isNegative || duration.isNegative) return Duration.zero;
+    return position > duration ? duration : position;
+  }
+
+  void onScrubStart(double value) {
+    _scrubOwner = _currentOwner;
+    onScrubDrag(value);
   }
 
   void onScrubDrag(double value) {
-    Duration seekTo = Duration(milliseconds: value.toInt());
-    emit(state.copyWith(position: seekTo, draggingPositionSlider: true));
+    if (_scrubOwner == null) return;
+    if (_scrubOwner != _currentOwner || !value.isFinite) {
+      cancelScrub();
+      return;
+    }
+    final target =
+        _bounded(Duration(milliseconds: value.round()), state.duration);
+    emit(state.copyWith(position: target, draggingPositionSlider: true));
+  }
+
+  void cancelScrub() {
+    if (_scrubOwner == null) return;
+    _scrubOwner = null;
+    emit(state.copyWith(
+        position: player.state.position, draggingPositionSlider: false));
+    hideControlsDebounce();
+  }
+
+  void onScrubEnd(double value) {
+    if (_scrubOwner == null) return;
+    if (_scrubOwner != _currentOwner || !value.isFinite) {
+      cancelScrub();
+      return;
+    }
+    _scrubOwner = null;
+    onScrubbed(value);
+  }
+
+  void onScrubbed(double value) {
+    if (value.isFinite) seekTo(Duration(milliseconds: value.round()));
+  }
+
+  void seekTo(Duration position) {
+    final target = _bounded(position, state.duration);
+    player.seek(target);
+    emit(state.copyWith(position: target, draggingPositionSlider: false));
+    hideControlsDebounce();
   }
 
   void removeError() {
     emit(state.copyWith(errored: false));
   }
 
-  setDuration(Duration duration) {
-    emit(state.copyWith(duration: duration));
+  void setDuration(Duration duration) {
+    emit(state.copyWith(
+        duration: duration,
+        position: state.draggingPositionSlider
+            ? _bounded(state.position, duration)
+            : state.position));
   }
 
-  setFullScreenState(FullScreenState fsState) {
+  void setFullScreenState(FullScreenState fsState) {
     emit(state.copyWith(fullScreenState: fsState));
   }
 
-  setMuted(bool muted) {
+  void setMuted(bool muted) {
     emit(state.copyWith(muted: muted));
   }
 
-  setBuffer(Duration buffer) {
+  void setBuffer(Duration buffer) {
     emit(state.copyWith(buffer: buffer));
   }
 

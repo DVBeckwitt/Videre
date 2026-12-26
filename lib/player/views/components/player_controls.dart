@@ -34,6 +34,7 @@ import 'package:clipious/player/views/components/subtitle_size_picker.dart';
 import 'package:clipious/player/views/components/subtitle_timing_picker.dart';
 import 'package:clipious/player/views/components/video_display_mode_controls.dart';
 import 'package:clipious/player/views/components/watch_caption_clearance.dart';
+import 'package:clipious/player/views/components/watch_chapter_markers.dart';
 import 'package:clipious/player/views/components/video_display_mode_picker.dart';
 import 'package:clipious/player/views/components/watch_local_subtitle_actions.dart';
 import 'package:clipious/settings/models/video_left_hold.dart';
@@ -49,7 +50,7 @@ import 'package:clipious/l10n/generated/app_localizations.dart';
 import 'package:river_player/river_player.dart';
 
 import '../../../utils.dart';
-import '../../../videos/models/video.dart';
+import '../../../videos/models/video_chapter.dart';
 import '../../states/audio_player.dart';
 import '../../states/player_controls.dart';
 import '../../states/video_player.dart';
@@ -468,9 +469,11 @@ class _PlayerControlsState extends State<PlayerControls> {
     var locals = AppLocalizations.of(context)!;
     var textTheme = Theme.of(context).textTheme;
     var player = context.read<PlayerCubit>();
-    final videoId = context.select((PlayerCubit cubit) =>
-        cubit.state.currentlyPlaying?.videoId ??
-        cubit.state.offlineCurrentlyPlaying?.videoId);
+    final currentlyPlaying =
+        context.select((PlayerCubit cubit) => cubit.state.currentlyPlaying);
+    final download = context
+        .select((PlayerCubit cubit) => cubit.state.offlineCurrentlyPlaying);
+    final videoId = currentlyPlaying?.videoId ?? download?.videoId;
     return Theme(
       data: ThemeData(
           useMaterial3: true,
@@ -495,8 +498,6 @@ class _PlayerControlsState extends State<PlayerControls> {
                 context.select((PlayerCubit cubit) => cubit.state.isDragging);
             bool isPlaying =
                 context.select((PlayerCubit cubit) => cubit.state.isPlaying);
-            Video? currentlyPlaying = context
-                .select((PlayerCubit cubit) => cubit.state.currentlyPlaying);
             final canCycleVideoDisplay = context.select((PlayerCubit cubit) =>
                 cubit.state.hasVideo && !cubit.state.isAudio);
             final flowWatch = !isTv &&
@@ -578,9 +579,28 @@ class _PlayerControlsState extends State<PlayerControls> {
             final fullscreenVideo = context.select(
               (PlayerCubit cubit) => _inFullscreenVideo(cubit.state),
             );
-            final hasOfflineChapters = fullscreenVideo &&
+            final chapters = !isTv && !isMini && !isPip
+                ? player.watchChapters
+                : const <VideoChapter>[];
+            final activeIndex = chapters.isEmpty
+                ? -1
+                : playerState.draggingPositionSlider
+                    ? VideoChapter.activeIndexAt(chapters, playerState.position)
+                    : context.select((PlayerCubit cubit) =>
+                        VideoChapter.activeIndexAt(
+                            chapters, cubit.state.position));
+            final activeChapter =
+                activeIndex < 0 ? null : chapters[activeIndex];
+            final canOpenChapters = chapters.isNotEmpty &&
                 context.select(
-                    (PlayerCubit player) => player.canOpenOfflineChapters);
+                    (PlayerCubit player) => player.canOpenWatchChapters);
+            final chapterAction = canOpenChapters
+                ? _TransportChapterButton(
+                    chapter: activeChapter,
+                    offline: download != null,
+                    onPressed: () => WatchChapterList.showCurrent(context),
+                  )
+                : null;
             final canLockTouch = flowGestures && fullscreenVideo;
             final touchLocked = canLockTouch && _touchLocked;
             final centerExitsFullscreen = flowGestures && fullscreenVideo;
@@ -700,6 +720,7 @@ class _PlayerControlsState extends State<PlayerControls> {
                     ? (child) => FlowVideoGestures(
                           key: ValueKey(gestureOccurrence),
                           video: currentlyPlaying,
+                          chapters: chapters,
                           duration: playerState.duration,
                           readPosition: () => player.state.position,
                           canSeek: playerState.duration > Duration.zero &&
@@ -735,8 +756,7 @@ class _PlayerControlsState extends State<PlayerControls> {
                               : null,
                           rewind: cubit.doubleTapRewind,
                           fastForward: cubit.doubleTapFastForward,
-                          seek: (position) => cubit
-                              .onScrubbed(position.inMilliseconds.toDouble()),
+                          seek: cubit.seekTo,
                           child: child,
                         )
                     : null,
@@ -1162,6 +1182,8 @@ class _PlayerControlsState extends State<PlayerControls> {
                                         (PlayerCubit cubit) =>
                                             cubit.state.sponsorSegments,
                                       ),
+                                      chapters: chapters,
+                                      chapterAction: chapterAction,
                                       showActions: playerState.displayControls,
                                       showTime: playerState
                                               .justDoubleTappedSkip ||
@@ -1175,8 +1197,10 @@ class _PlayerControlsState extends State<PlayerControls> {
                                       onFullscreen: () => player.setFullScreen(
                                           FullScreenState.fullScreen),
                                       onInteract: cubit.hideControlsDebounce,
+                                      onScrubStart: cubit.onScrubStart,
+                                      onScrubCancel: cubit.cancelScrub,
                                       onScrub: cubit.onScrubDrag,
-                                      onScrubFinished: cubit.onScrubbed,
+                                      onScrubFinished: cubit.onScrubEnd,
                                     ),
                                   if (showLegacyActions || showLegacyTimeline)
                                     Stack(
@@ -1190,20 +1214,13 @@ class _PlayerControlsState extends State<PlayerControls> {
                                               mainAxisAlignment:
                                                   MainAxisAlignment.end,
                                               children: [
-                                                if (hasChapterActions) ...[
-                                                  if (hasOfflineChapters)
-                                                    IconButton(
-                                                      key: const ValueKey(
-                                                          'watch-open-chapters'),
-                                                      tooltip:
-                                                          locals.videoChapters,
-                                                      icon: const Icon(Icons
-                                                          .segment_rounded),
-                                                      onPressed: () =>
-                                                          WatchChapterList
-                                                              .showOffline(
-                                                                  context),
-                                                    ),
+                                                if (chapterAction != null)
+                                                  Expanded(
+                                                      child: chapterAction),
+                                                if (hasChapterActions &&
+                                                    (chapterAction == null ||
+                                                        constraints.maxWidth >=
+                                                            5 * kMinInteractiveDimension)) ...[
                                                   IconButton(
                                                     tooltip:
                                                         locals.previousChapter,
@@ -1225,7 +1242,8 @@ class _PlayerControlsState extends State<PlayerControls> {
                                                     icon: const Icon(
                                                         Icons.skip_next),
                                                   ),
-                                                  const Spacer(),
+                                                  if (chapterAction == null)
+                                                    const Spacer(),
                                                 ],
                                                 playerState.muted
                                                     ? IconButton(
@@ -1293,44 +1311,27 @@ class _PlayerControlsState extends State<PlayerControls> {
                                                     Expanded(
                                                       child: SizedBox(
                                                           height: 25,
-                                                          child: Slider(
-                                                            min: 0,
-                                                            value: min(
-                                                                playerState
-                                                                    .position
-                                                                    .inMilliseconds
-                                                                    .toDouble(),
-                                                                playerState
-                                                                    .duration
-                                                                    .inMilliseconds
-                                                                    .toDouble()),
-                                                            max: playerState
-                                                                .duration
-                                                                .inMilliseconds
-                                                                .toDouble(),
-                                                            secondaryTrackValue: min(
-                                                                playerState
-                                                                    .buffer
-                                                                    .inMilliseconds
-                                                                    .toDouble(),
-                                                                playerState
-                                                                    .duration
-                                                                    .inMilliseconds
-                                                                    .toDouble()),
-                                                            onChangeStart: cubit
-                                                                .onScrubDrag,
-                                                            onChangeEnd: cubit
-                                                                .onScrubbed,
-                                                            onChanged: cubit
-                                                                .onScrubDrag,
-                                                          )),
+                                                          child: _WatchSeekbar(
+                                                              controls: cubit,
+                                                              chapters:
+                                                                  chapters)),
                                                     ),
-                                                    Text(
-                                                      '${prettyDurationCustom(playerState.position)} / ${prettyDurationCustom(playerState.duration)}',
-                                                      style: textTheme.bodySmall
-                                                          ?.copyWith(
-                                                              color:
-                                                                  Colors.white),
+                                                    ConstrainedBox(
+                                                      constraints: BoxConstraints(
+                                                          maxWidth: constraints
+                                                                  .maxWidth *
+                                                              .45),
+                                                      child: Text(
+                                                        '${prettyDurationCustom(playerState.position)} / ${prettyDurationCustom(playerState.duration)}',
+                                                        maxLines: 1,
+                                                        overflow: TextOverflow
+                                                            .ellipsis,
+                                                        style: textTheme
+                                                            .bodySmall
+                                                            ?.copyWith(
+                                                                color: Colors
+                                                                    .white),
+                                                      ),
                                                     ),
                                                   ],
                                                 )),
@@ -1357,6 +1358,7 @@ class _PlayerControlsState extends State<PlayerControls> {
                             position: playerState.position,
                             duration: playerState.duration,
                             width: min(320, constraints.maxWidth * 0.8),
+                            chapterTitle: activeChapter?.title,
                           )),
                         ),
                       if (playerState.buffering &&
@@ -1621,6 +1623,104 @@ class _PlayerControlsState extends State<PlayerControls> {
           },
         ),
       ),
+    );
+  }
+}
+
+class _TransportChapterButton extends StatelessWidget {
+  const _TransportChapterButton({
+    required this.chapter,
+    required this.offline,
+    required this.onPressed,
+  });
+
+  final VideoChapter? chapter;
+  final bool offline;
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    final heading = AppLocalizations.of(context)!.videoChapters;
+    final current = chapter;
+    final details = current == null
+        ? heading
+        : '${prettyDurationCustom(current.start)} · ${current.title}';
+    return LayoutBuilder(builder: (context, constraints) {
+      final labelSize = MediaQuery.textScalerOf(context).scale(14);
+      final compact = constraints.maxWidth < 48 + 4 * labelSize;
+      final label = constraints.maxWidth < 48 + 9 * labelSize
+          ? current?.title ?? heading
+          : details;
+      return Align(
+        alignment: AlignmentDirectional.centerStart,
+        child: Padding(
+          padding: EdgeInsetsDirectional.only(start: compact ? 0 : 4),
+          child: Tooltip(
+            message: current == null ? heading : '$heading\n$details',
+            child: TextButton(
+              key: const ValueKey('watch-transport-chapters'),
+              onPressed: onPressed,
+              style: TextButton.styleFrom(
+                foregroundColor: Colors.white,
+                backgroundColor: Colors.black54,
+                minimumSize: const Size.square(kMinInteractiveDimension),
+                padding: EdgeInsets.symmetric(horizontal: compact ? 0 : 10),
+              ),
+              child: Row(
+                key: offline ? const ValueKey('watch-open-chapters') : null,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Icon(Icons.segment_rounded, size: 20),
+                  if (!compact) ...[
+                    const SizedBox(width: 6),
+                    Flexible(
+                        child: Text(label,
+                            maxLines: 1, overflow: TextOverflow.ellipsis)),
+                  ],
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+    });
+  }
+}
+
+class _WatchSeekbar extends StatelessWidget {
+  const _WatchSeekbar({required this.controls, required this.chapters});
+
+  final PlayerControlsCubit controls;
+  final List<VideoChapter> chapters;
+
+  @override
+  Widget build(BuildContext context) {
+    final state = controls.state;
+    final duration = max(0, state.duration.inMilliseconds).toDouble();
+    final slider = Slider(
+      key: const ValueKey('watch-seekbar'),
+      value: state.position.inMilliseconds.clamp(0, duration).toDouble(),
+      max: duration,
+      secondaryTrackValue:
+          state.buffer.inMilliseconds.clamp(0, duration).toDouble(),
+      semanticFormatterCallback: chapters.isEmpty
+          ? null
+          : (milliseconds) => watchSeekLabel(
+              Duration(milliseconds: milliseconds.round()), chapters),
+      onChangeStart: controls.onScrubStart,
+      onChanged: controls.onScrubDrag,
+      onChangeEnd: controls.onScrubEnd,
+    );
+    return Listener(
+      onPointerCancel: (_) => controls.cancelScrub(),
+      child: chapters.isEmpty
+          ? slider
+          : SliderTheme(
+              data: SliderTheme.of(context).copyWith(
+                trackShape: WatchChapterSliderTrack(chapters, state.duration),
+              ),
+              child: slider,
+            ),
     );
   }
 }

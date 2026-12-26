@@ -23,6 +23,7 @@ class TvPlayerControlsCubit extends Cubit<TvPlayerControlsState> {
   final PlayerCubit player;
   Timer? _hideTimer;
   Timer? _previewTimer;
+  (String?, int)? _previewOwner;
   Timer? _seekRepeatTimer;
   bool _chapterListOpen = false;
   ({
@@ -33,6 +34,20 @@ class TvPlayerControlsCubit extends Cubit<TvPlayerControlsState> {
   })? _seekPress;
 
   TvPlayerControlsCubit(super.initialState, this.player);
+
+  (String?, int) get _occurrence =>
+      (player.state.currentQueueId, player.playbackOccurrenceRevision);
+
+  Duration? get currentSeekPreview {
+    if (state.seekPreviewPosition == null ||
+        _previewOwner != _occurrence ||
+        state.seekPreviewVideoId !=
+            (player.state.currentlyPlaying?.videoId ??
+                player.state.offlineCurrentlyPlaying?.videoId)) {
+      return null;
+    }
+    return state.seekPreviewPosition;
+  }
 
   void fastForward() {
     player.fastForward();
@@ -47,6 +62,7 @@ class TvPlayerControlsCubit extends Cubit<TvPlayerControlsState> {
   void _showSeekPreview() {
     showUi();
     _previewTimer?.cancel();
+    _previewOwner = _occurrence;
     emit(state.copyWith(
         seekPreviewPosition: player.state.position,
         seekPreviewVideoId: player.state.currentlyPlaying?.videoId ??
@@ -108,6 +124,14 @@ class TvPlayerControlsCubit extends Cubit<TvPlayerControlsState> {
     _seekRepeatTimer = null;
   }
 
+  void clearSeekPreview() {
+    cancelSeekPress();
+    _previewTimer?.cancel();
+    if (state.seekPreviewPosition != null) {
+      emit(state.copyWith(seekPreviewPosition: null));
+    }
+  }
+
   @override
   Future<void> close() {
     _hideTimer?.cancel();
@@ -128,6 +152,8 @@ class TvPlayerControlsCubit extends Cubit<TvPlayerControlsState> {
   }
 
   Future<void> showChapterList(Future<void> Function() showList) async {
+    if (_chapterListOpen) return;
+    clearSeekPreview();
     _chapterListOpen = true;
     try {
       await showList();
@@ -192,7 +218,7 @@ class TvPlayerControlsCubit extends Cubit<TvPlayerControlsState> {
       }
 
       if (timeLineControl && isOk(key)) {
-        cancelSeekPress();
+        clearSeekPreview();
         emit(state.copyWith(displayControls: true));
       }
     }

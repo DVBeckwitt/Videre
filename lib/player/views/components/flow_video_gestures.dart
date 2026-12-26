@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../../videos/models/video.dart';
+import '../../../videos/models/video_chapter.dart';
 import 'fullscreen_video_zoom.dart';
 import 'seek_preview.dart';
 
@@ -14,6 +15,7 @@ import 'seek_preview.dart';
 // leaves buttons, the transport slider and the other player gestures intact.
 class FlowVideoGestures extends StatefulWidget {
   final Video? video;
+  final List<VideoChapter> chapters;
   final Duration duration;
   final Duration Function() readPosition;
   final bool canSeek;
@@ -30,6 +32,7 @@ class FlowVideoGestures extends StatefulWidget {
   const FlowVideoGestures({
     super.key,
     required this.video,
+    this.chapters = const [],
     required this.duration,
     required this.readPosition,
     required this.canSeek,
@@ -61,9 +64,11 @@ class _FlowVideoGesturesState extends State<FlowVideoGestures> {
   _Zone? _repeatZone;
   Timer? _pendingSurfaceTap;
   Timer? _repeatTimer;
-  int _baseMs = 0;
+  int? _baseMs;
   int _lastHapticMs = 0;
-  double _travel = 0;
+  double _targetMs = 0;
+  double _startY = 0;
+  bool _fineSeek = false;
   Duration? _dragTarget;
   final _fullscreenTouches = <int>{};
   bool _fullscreenMultitouch = false;
@@ -163,41 +168,52 @@ class _FlowVideoGesturesState extends State<FlowVideoGestures> {
   void _startDrag(DragStartDetails details) {
     _cancelPendingSurfaceTap();
     _clearRepeat();
-    _baseMs = widget.readPosition().inMilliseconds.clamp(
+    if (widget.duration <= Duration.zero) return;
+    final base = widget.readPosition().inMilliseconds.clamp(
           0,
           widget.duration.inMilliseconds,
         );
-    _lastHapticMs = _baseMs;
-    _travel = 0;
+    _baseMs = base;
+    _lastHapticMs = base;
+    _targetMs = base.toDouble();
+    _startY = details.localPosition.dy;
+    _fineSeek = false;
   }
 
-  void _updateDrag(double delta) {
-    if (delta == 0) return;
+  void _updateDrag(double delta, double y) {
+    if (_baseMs == null) return;
+    final fine = _startY - y >= 56;
+    if (delta == 0 && fine == _fineSeek) return;
     final width = context.size!.width;
     final duration = widget.duration.inMilliseconds;
     if (width <= 0 || duration <= 0) return;
     final span = math.min(_dragSpanMs, duration);
-    _travel += delta;
-    final rawMs = _baseMs + (_travel / width * span).toInt();
-    final targetMs = rawMs.clamp(0, duration);
-    if (targetMs != rawMs) {
-      // Flow discards excess travel at either limit, so reversing responds
-      // immediately instead of requiring the user to undo the overshoot.
-      _travel = (targetMs - _baseMs) / span * width;
-    }
+    // Lift a finger during an established horizontal drag for finer steps.
+    // Scale only the new movement so switching precision never jumps.
+    final scale = fine ? 0.25 : 1.0;
+    _targetMs = (_targetMs + delta / width * span * scale)
+        .clamp(0.0, duration.toDouble());
+    final targetMs = _targetMs.round();
     if ((targetMs - _lastHapticMs).abs() >= _hapticIntervalMs) {
       _lastHapticMs = targetMs;
       unawaited(HapticFeedback.selectionClick());
     }
     final target = Duration(milliseconds: targetMs);
-    if (target != _dragTarget) setState(() => _dragTarget = target);
+    if (target != _dragTarget || fine != _fineSeek) {
+      setState(() {
+        _dragTarget = target;
+        _fineSeek = fine;
+      });
+    }
   }
 
   void _endDrag({required bool commit}) {
     final target = _dragTarget;
+    final base = _baseMs;
+    _baseMs = null;
     if (target == null) return;
     setState(() => _dragTarget = null);
-    if (commit && widget.canSeek && target.inMilliseconds != _baseMs) {
+    if (commit && widget.canSeek && target.inMilliseconds != base) {
       widget.seek(target);
     }
   }
@@ -206,9 +222,16 @@ class _FlowVideoGesturesState extends State<FlowVideoGestures> {
   void didUpdateWidget(covariant FlowVideoGestures oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (!_canSwipeFullscreen) _fullscreenTouches.clear();
-    if (!widget.canSeek) {
+    if (!widget.canSeek ||
+        widget.duration <= Duration.zero ||
+        widget.video?.videoId != oldWidget.video?.videoId) {
       _clearRepeat();
       _dragTarget = null;
+      _baseMs = null;
+    } else if (_dragTarget case final target? when target > widget.duration) {
+      // The decoder can replace the catalog duration during a held drag.
+      _dragTarget = widget.duration;
+      _targetMs = widget.duration.inMilliseconds.toDouble();
     }
   }
 
@@ -223,6 +246,9 @@ class _FlowVideoGesturesState extends State<FlowVideoGestures> {
   Widget build(BuildContext context) {
     final gestureSettings = MediaQuery.maybeGestureSettingsOf(context);
     final target = _dragTarget;
+    final chapter = target == null
+        ? -1
+        : VideoChapter.activeIndexAt(widget.chapters, target);
     final surface = RawGestureDetector(
       behavior: HitTestBehavior.translucent,
       excludeFromSemantics: true,
@@ -281,8 +307,9 @@ class _FlowVideoGesturesState extends State<FlowVideoGestures> {
                   point.dy >= _dragEdgeGuard &&
                   point.dy <= context.size!.height - _dragEdgeGuard;
               recognizer.onStart = _startDrag;
-              recognizer.onUpdate = (details) =>
-                  _updateDrag(recognizer.seekDelta(details.delta.dx));
+              recognizer.onUpdate = (details) => _updateDrag(
+                  recognizer.seekDelta(details.delta.dx),
+                  details.localPosition.dy);
               recognizer.onEnd =
                   (_) => _endDrag(commit: !recognizer.endingWithCancel);
               recognizer.onCancel = () => _endDrag(commit: false);
@@ -299,11 +326,39 @@ class _FlowVideoGesturesState extends State<FlowVideoGestures> {
                 child: Center(
                   child: FittedBox(
                     fit: BoxFit.scaleDown,
-                    child: SeekPreview(
-                      video: widget.video,
-                      position: target,
-                      duration: widget.duration,
-                    ),
+                    child: Column(mainAxisSize: MainAxisSize.min, children: [
+                      SeekPreview(
+                        video: widget.video,
+                        position: target,
+                        duration: widget.duration,
+                        chapterTitle:
+                            chapter < 0 ? null : widget.chapters[chapter].title,
+                      ),
+                      if (_fineSeek)
+                        const Padding(
+                          padding: EdgeInsets.only(top: 3),
+                          child: DecoratedBox(
+                            decoration: BoxDecoration(
+                                color: Colors.black87,
+                                borderRadius:
+                                    BorderRadius.all(Radius.circular(12))),
+                            child: Padding(
+                              padding: EdgeInsets.symmetric(
+                                  horizontal: 7, vertical: 2),
+                              child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(Icons.swap_horiz,
+                                        size: 14, color: Colors.white),
+                                    SizedBox(width: 3),
+                                    Text('¼×',
+                                        style: TextStyle(
+                                            color: Colors.white, fontSize: 12)),
+                                  ]),
+                            ),
+                          ),
+                        ),
+                    ]),
                   ),
                 ),
               ),

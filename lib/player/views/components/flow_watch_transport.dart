@@ -3,6 +3,8 @@ import 'package:flutter/material.dart';
 import '../../../l10n/generated/app_localizations.dart';
 import '../../../utils.dart';
 import '../../../utils/models/pair.dart';
+import '../../../videos/models/video_chapter.dart';
+import 'watch_chapter_markers.dart';
 
 /// Flutter translation of Flow's PlayerBottomBar, PlayerTimePill and
 /// edge-aligned PlayerSeekbarRow from revision 565d1f7a.
@@ -11,6 +13,8 @@ class FlowWatchTransport extends StatefulWidget {
   final Duration duration;
   final Duration buffer;
   final List<Pair<int>> sponsorIntervals;
+  final List<VideoChapter> chapters;
+  final Widget? chapterAction;
   final bool showActions;
   final bool showTime;
   final bool isLive;
@@ -18,6 +22,8 @@ class FlowWatchTransport extends StatefulWidget {
   final VoidCallback onToggleMute;
   final VoidCallback onFullscreen;
   final VoidCallback onInteract;
+  final ValueChanged<double> onScrubStart;
+  final VoidCallback onScrubCancel;
   final ValueChanged<double> onScrub;
   final ValueChanged<double> onScrubFinished;
 
@@ -27,6 +33,8 @@ class FlowWatchTransport extends StatefulWidget {
     required this.duration,
     required this.buffer,
     required this.sponsorIntervals,
+    this.chapters = const [],
+    this.chapterAction,
     required this.showActions,
     required this.showTime,
     required this.isLive,
@@ -34,6 +42,8 @@ class FlowWatchTransport extends StatefulWidget {
     required this.onToggleMute,
     required this.onFullscreen,
     required this.onInteract,
+    required this.onScrubStart,
+    required this.onScrubCancel,
     required this.onScrub,
     required this.onScrubFinished,
   });
@@ -101,7 +111,10 @@ class _FlowWatchTransportState extends State<FlowWatchTransport> {
                       ),
                     ),
                   if (widget.showActions) ...[
-                    if (!portrait || !hasTimePill) const Spacer(),
+                    if (widget.chapterAction case final action?)
+                      Expanded(child: action)
+                    else if (!portrait || !hasTimePill)
+                      const Spacer(),
                     Row(mainAxisSize: MainAxisSize.min, children: [
                       IconButton(
                         visualDensity: VisualDensity.compact,
@@ -133,26 +146,30 @@ class _FlowWatchTransportState extends State<FlowWatchTransport> {
                     ? const RoundSliderThumbShape(enabledThumbRadius: 5)
                     : SliderComponentShape.noThumb,
                 thumbColor: Colors.white,
-                trackShape: _FlowSeekTrack(duration, widget.sponsorIntervals),
+                trackShape: _FlowSeekTrack(
+                    widget.duration, widget.sponsorIntervals, widget.chapters),
               ),
               // Media time increases left to right independently from text.
               child: Directionality(
                 textDirection: TextDirection.ltr,
-                child: Slider(
-                  key: const ValueKey('flow-watch-seekbar'),
-                  value: widget.position.inMilliseconds
-                      .clamp(0, duration)
-                      .toDouble(),
-                  secondaryTrackValue: widget.buffer.inMilliseconds
-                      .clamp(0, duration)
-                      .toDouble(),
-                  max: duration,
-                  onChangeStart: widget.onScrub,
-                  onChanged: widget.onScrub,
-                  onChangeEnd: widget.onScrubFinished,
-                  semanticFormatterCallback: (milliseconds) =>
-                      prettyDurationCustom(
-                          Duration(milliseconds: milliseconds.round())),
+                child: Listener(
+                  onPointerCancel: (_) => widget.onScrubCancel(),
+                  child: Slider(
+                    key: const ValueKey('flow-watch-seekbar'),
+                    value: widget.position.inMilliseconds
+                        .clamp(0, duration)
+                        .toDouble(),
+                    secondaryTrackValue: widget.buffer.inMilliseconds
+                        .clamp(0, duration)
+                        .toDouble(),
+                    max: duration,
+                    onChangeStart: widget.onScrubStart,
+                    onChanged: widget.onScrub,
+                    onChangeEnd: widget.onScrubFinished,
+                    semanticFormatterCallback: (milliseconds) => watchSeekLabel(
+                        Duration(milliseconds: milliseconds.round()),
+                        widget.chapters),
+                  ),
                 ),
               ),
             ),
@@ -165,10 +182,11 @@ class _FlowWatchTransportState extends State<FlowWatchTransport> {
 /// The illustrated band hugs the edge while the larger Slider target remains
 /// accessible. Flow overlays mark admitted sponsor ranges above played bytes.
 class _FlowSeekTrack extends RectangularSliderTrackShape {
-  final double durationMs;
+  final Duration duration;
   final List<Pair<int>> sponsorIntervals;
+  final List<VideoChapter> chapters;
 
-  const _FlowSeekTrack(this.durationMs, this.sponsorIntervals);
+  const _FlowSeekTrack(this.duration, this.sponsorIntervals, this.chapters);
 
   @override
   Rect getPreferredRect({
@@ -221,7 +239,7 @@ class _FlowSeekTrack extends RectangularSliderTrackShape {
     }
 
     double at(int ms) =>
-        track.left + track.width * (ms / durationMs).clamp(0, 1);
+        track.left + track.width * (ms / duration.inMilliseconds).clamp(0, 1);
     band(track.left, track.right, Colors.white24);
     if (secondaryOffset != null) {
       band(track.left, secondaryOffset.dx, Colors.white54);
@@ -230,5 +248,7 @@ class _FlowSeekTrack extends RectangularSliderTrackShape {
     for (final interval in sponsorIntervals) {
       band(at(interval.first), at(interval.last), const Color(0xff42bba9));
     }
+    paintWatchChapterMarkers(canvas, track,
+        chapters: chapters, duration: duration, textDirection: textDirection);
   }
 }
