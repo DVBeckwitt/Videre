@@ -690,6 +690,46 @@ void main() {
         findsOneWidget);
   });
 
+  for (final standalone in [false, true]) {
+    testWidgets(
+        'playlist selection reuses only unchanged rows (source $standalone)',
+        (tester) async {
+      final counter = _PlaylistReadCounter();
+      service = counter;
+      final id = (await tester.runAsync(
+          () => counter.createLocalPlaylistWithEntries('Rehearsal', [song])))!;
+      final source = PlaylistReference(
+          kind: PlaylistSourceKind.local,
+          profileId: db.profileId,
+          playlistId: id);
+      await show(tester,
+          body: MusicLibraryPage(source: standalone ? source : null));
+      if (!standalone) {
+        await tester.tap(find.text('Rehearsal'));
+        await tester.pumpAndSettle();
+      }
+      counter.reads = 0;
+      await startSelection(
+          tester, 'music-local-playlist-select', find.text('Saved song'));
+      expect(find.text('1 selected'), findsOneWidget);
+      expect(counter.reads, 0);
+
+      // An edit outside Music need not publish a Music library change.
+      await tester.runAsync(() => counter.appendLocalPlaylistEntries(id, [
+            song.copyWith(
+                videoId: 'newtrack001',
+                title: 'New take',
+                musicMetadata:
+                    const MusicMetadata(title: 'New take', artist: 'Artist'))
+          ]));
+      counter.reads = 0;
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(find.text('New take'), findsOneWidget);
+      expect(counter.reads, 1);
+    });
+  }
+
   testWidgets('Saved songs scroll quickly from the right in List and Grid',
       (tester) async {
     await tester.runAsync(() async {

@@ -173,6 +173,7 @@ class MusicLibraryPageState extends State<MusicLibraryPage> {
   String? _folderId;
   Object? _suggestedShuffle;
   MusicLibrarySession? _sourceSession;
+  ({Object key, Playlist? playlist})? _openPlaylist;
   final _playlistQuery = TextEditingController();
   final _playlistQueryFocus = FocusNode(debugLabel: 'Music playlist query');
   final _playlistSearchFocus = FocusNode(debugLabel: 'Search Music playlist');
@@ -224,7 +225,7 @@ class MusicLibraryPageState extends State<MusicLibraryPage> {
   }
 
   Future<void> refresh() async {
-    setState(() {});
+    setState(() => _openPlaylist = null);
     if (_filter == _LibraryFilter.onDevice) {
       await (widget.deviceLibrary ?? LocalMusicLibrary.instance).refresh();
     }
@@ -248,6 +249,7 @@ class MusicLibraryPageState extends State<MusicLibraryPage> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.source != widget.source) {
       _sourceSession = null;
+      _openPlaylist = null;
       _folderId = null;
       _resetPlaylistSearch();
       _resetLibraryFind();
@@ -2106,6 +2108,22 @@ class MusicLibraryPageState extends State<MusicLibraryPage> {
     }
   }
 
+  // Selection and Find rebuild the page. Retain just the open playlist,
+  // checking the stored value since edits can also come from outside Music.
+  Playlist? _displayPlaylist(String profileId, String id) {
+    final owner = db.forProfile(profileId);
+    final stored = owner.getSettings(localPlaylistsSetting)?.value;
+    final key = (db, service, profileId, id, stored);
+    final cached = _openPlaylist;
+    if (cached != null && cached.key == key) return cached.playlist;
+    final playlist = service
+        .getLocalPlaylists(database: owner)
+        .where((playlist) => playlist.playlistId == id && playlist.isLocal)
+        .firstOrNull;
+    _openPlaylist = (key: key, playlist: playlist);
+    return playlist;
+  }
+
   Widget _sourcePlaylist(PlaylistReference source, MusicLayout layout,
       {required bool active}) {
     final locals = AppLocalizations.of(context)!;
@@ -2120,12 +2138,7 @@ class MusicLibraryPageState extends State<MusicLibraryPage> {
             app.state.profileId == source.profileId &&
             session.isCurrent;
         final playlist = ownsSource
-            ? service
-                .getLocalPlaylists(database: db.forProfile(source.profileId))
-                .where((playlist) =>
-                    playlist.isLocal &&
-                    playlist.playlistId == source.playlistId)
-                .firstOrNull
+            ? _displayPlaylist(source.profileId, source.playlistId)
             : null;
         final title = playlist == null
             ? locals.musicPlaylists
@@ -2195,23 +2208,13 @@ class MusicLibraryPageState extends State<MusicLibraryPage> {
     final hasPlaylists =
         _filter == _LibraryFilter.playlists || _filter == _LibraryFilter.all;
     // The import dialog can open a playlist from any catalog tab.
-    final playlists = hasPlaylists || _playlistId != null
-        ? service
-            .getLocalPlaylists(database: db.forProfile(library.profileId))
-            .where(library.isMusicPlaylist)
-            .toList()
-        : const <Playlist>[];
-    final selected = playlists
-        .where((playlist) => playlist.playlistId == _playlistId)
-        .firstOrNull;
-    if (selected != null) {
-      return _localPlaylist(context, selected, library, layout);
-    }
-    if (_playlistId case final missingId?) {
+    if (_playlistId case final id?) {
+      final selected = _displayPlaylist(library.profileId, id);
+      if (selected != null && library.isMusicPlaylist(selected)) {
+        return _localPlaylist(context, selected, library, layout);
+      }
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted &&
-            _playlistId == missingId &&
-            db.profileId == library.profileId) {
+        if (mounted && _playlistId == id && db.profileId == library.profileId) {
           setState(() {
             _playlistId = null;
             _resetPlaylistSearch();
@@ -2219,6 +2222,12 @@ class MusicLibraryPageState extends State<MusicLibraryPage> {
         }
       });
     }
+    _openPlaylist = null;
+    final playlists = hasPlaylists
+        ? service
+            .getLocalPlaylists(database: db.forProfile(library.profileId))
+            .where(library.isMusicPlaylist)
+        : const <Playlist>[];
     final folderData = folderService.snapshot;
     final folder = folderData.folder(_folderId);
     if (_folderId case final missingId? when folder == null) {
@@ -3993,6 +4002,7 @@ class MusicLibraryPageState extends State<MusicLibraryPage> {
             before.sessionRecoveryRequired != after.sessionRecoveryRequired ||
             before.globalLoading != after.globalLoading,
         listener: (context, state) => setState(() {
+          _openPlaylist = null;
           _playlistId = null;
           _folderId = null;
           _resetPlaylistSearch();
