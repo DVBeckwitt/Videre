@@ -8,14 +8,15 @@ import 'better_player_subtitle.dart';
 
 class BetterPlayerSubtitlesFactory {
   static Future<List<BetterPlayerSubtitle>> parseSubtitles(
-      BetterPlayerSubtitlesSource source) async {
+      BetterPlayerSubtitlesSource source,
+      {HttpClient? client}) async {
     final loader = source.contentLoader;
     if (loader != null) return _parseString(await loader());
     switch (source.type) {
       case BetterPlayerSubtitlesSourceType.file:
         return _parseSubtitlesFromFile(source);
       case BetterPlayerSubtitlesSourceType.network:
-        return _parseSubtitlesFromNetwork(source);
+        return _parseSubtitlesFromNetwork(source, client);
       case BetterPlayerSubtitlesSourceType.memory:
         return _parseSubtitlesFromMemory(source);
       default:
@@ -45,8 +46,8 @@ class BetterPlayerSubtitlesFactory {
   }
 
   static Future<List<BetterPlayerSubtitle>> _parseSubtitlesFromNetwork(
-      BetterPlayerSubtitlesSource source) async {
-    final client = HttpClient();
+      BetterPlayerSubtitlesSource source, HttpClient? shared) async {
+    final client = shared ?? HttpClient();
     const timeout = Duration(seconds: 10);
     try {
       final List<BetterPlayerSubtitle> subtitles = [];
@@ -73,7 +74,7 @@ class BetterPlayerSubtitlesFactory {
       BetterPlayerUtils.log("Parsed total subtitles: ${subtitles.length}");
       return subtitles;
     } finally {
-      client.close(force: true);
+      if (shared == null) client.close(force: true);
     }
   }
 

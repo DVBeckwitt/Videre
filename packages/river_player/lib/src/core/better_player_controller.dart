@@ -151,6 +151,9 @@ class BetterPlayerController {
   void setSubtitleOffset(Duration offset) {
     if (!_disposed) {
       _subtitleOffset.value = offset;
+      if (_betterPlayerSubtitlesSource?.asmsIsSegmented == true) {
+        unawaited(_loadAsmsSubtitlesSegments());
+      }
     }
   }
 
@@ -276,8 +279,7 @@ class BetterPlayerController {
   ///Flag which determines whether are ASMS segments loading
   bool _asmsSegmentsLoading = false;
 
-  ///List of loaded ASMS segments
-  final List<String> _asmsSegmentsLoaded = [];
+  final _asmsSegmentsLoaded = <String>{};
 
   ///Currently displayed [BetterPlayerSubtitle].
   BetterPlayerSubtitle? renderedSubtitle;
@@ -746,59 +748,67 @@ class BetterPlayerController {
     if (!sourceInitialize) {
       _postControllerEvent(BetterPlayerControllerEvent.changeSubtitles);
     }
+    if (subtitlesSource.asmsIsSegmented == true) {
+      unawaited(_loadAsmsSubtitlesSegments());
+    }
   }
 
-  ///Load ASMS subtitles segments for given [position].
-  ///Segments are being loaded within range (current video position;endPosition)
-  ///where endPosition is based on time segment detected in HLS playlist. If
-  ///time segment is not present then 5000 ms will be used. Also time segment
-  ///is multiplied by 5 to increase window of duration.
-  ///Segments are also cached, so same segment won't load twice. Only one
-  ///pack of segments can be load at given time.
-  Future _loadAsmsSubtitlesSegments(Duration position) async {
-    if (_asmsSegmentsLoading) return;
+  Future<void> _loadAsmsSubtitlesSegments() async {
+    final source = _betterPlayerSubtitlesSource;
+    if (_asmsSegmentsLoading || source == null) return;
     final generation = _subtitleLoadGeneration;
+    bool current() =>
+        !_disposed &&
+        generation == _subtitleLoadGeneration &&
+        identical(source, _betterPlayerSubtitlesSource);
+    final target = source.asmsSegmentsTime ?? 0;
+    final ahead = Duration(milliseconds: 5 * (target > 0 ? target : 5000));
+    HttpClient? client;
+    Set<String>? failed;
+    _asmsSegmentsLoading = true;
     try {
-      _asmsSegmentsLoading = true;
-      final BetterPlayerSubtitlesSource? source = _betterPlayerSubtitlesSource;
-      final Duration loadDurationEnd = Duration(
-          milliseconds: position.inMilliseconds +
-              5 * (_betterPlayerSubtitlesSource?.asmsSegmentsTime ?? 5000));
-
-      final segmentsToLoad = _betterPlayerSubtitlesSource?.asmsSegments
-          ?.where((segment) {
-            return segment.startTime > position &&
-                segment.endTime < loadDurationEnd &&
-                !_asmsSegmentsLoaded.contains(segment.realUrl);
-          })
-          .map((segment) => segment.realUrl)
-          .toList();
-
-      if (segmentsToLoad != null && segmentsToLoad.isNotEmpty) {
-        final subtitlesParsed =
-            await BetterPlayerSubtitlesFactory.parseSubtitles(
-                BetterPlayerSubtitlesSource(
-          type: _betterPlayerSubtitlesSource!.type,
-          headers: _betterPlayerSubtitlesSource!.headers,
-          urls: segmentsToLoad,
-        ));
-
-        ///Additional check if current source of subtitles is same as source
-        ///used to start loading subtitles. It can be different when user
-        ///changes subtitles and there was already pending load.
-        if (!_disposed &&
-            generation == _subtitleLoadGeneration &&
-            source == _betterPlayerSubtitlesSource) {
-          subtitlesLines.addAll(subtitlesParsed);
-          _asmsSegmentsLoaded.addAll(segmentsToLoad);
+      // Reread the playhead after each load. A paused seek can occur during
+      // lookahead with no subsequent player notification to start a new batch.
+      while (current()) {
+        final playhead = videoPlayerController?.value.position;
+        if (playhead == null) return;
+        final adjusted = playhead - _subtitleOffset.value;
+        final position = adjusted.isNegative ? Duration.zero : adjusted;
+        final end = position + ahead;
+        final next = source.asmsSegments?.firstWhereOrNull((part) =>
+            part.endTime > position &&
+            part.startTime < end &&
+            !_asmsSegmentsLoaded.contains(part.realUrl) &&
+            failed?.contains(part.realUrl) != true);
+        if (next == null) return;
+        final List<BetterPlayerSubtitle> cues;
+        try {
+          cues = await BetterPlayerSubtitlesFactory.parseSubtitles(
+              BetterPlayerSubtitlesSource(
+                type: source.type,
+                headers: source.headers,
+                urls: [next.realUrl],
+              ),
+              client: client ??= HttpClient());
+        } catch (error) {
+          // Do not retry a broken URL in this batch or discard earlier cues.
+          client?.close(force: true);
+          client = null;
+          (failed ??= {}).add(next.realUrl);
+          BetterPlayerUtils.log(
+              'Subtitle segment failed: ${error.runtimeType}');
+          continue;
+        }
+        if (!current()) return;
+        _asmsSegmentsLoaded.add(next.realUrl);
+        if (cues.isNotEmpty) {
+          subtitlesLines.addAll(cues);
+          _postControllerEvent(BetterPlayerControllerEvent.changeSubtitles);
         }
       }
-    } catch (exception) {
-      BetterPlayerUtils.log("Load ASMS subtitle segments failed: $exception");
     } finally {
-      if (generation == _subtitleLoadGeneration) {
-        _asmsSegmentsLoading = false;
-      }
+      client?.close(force: true);
+      if (current()) _asmsSegmentsLoading = false;
     }
   }
 
@@ -1286,7 +1296,7 @@ class BetterPlayerController {
     }
 
     if (_betterPlayerSubtitlesSource?.asmsIsSegmented == true) {
-      _loadAsmsSubtitlesSegments(currentVideoPlayerValue.position);
+      unawaited(_loadAsmsSubtitlesSegments());
     }
 
     final int now = DateTime.now().millisecondsSinceEpoch;

@@ -96,51 +96,35 @@ class BetterPlayerHlsUtils {
       Rendition rendition) async {
     try {
       final HlsPlaylistParser _hlsPlaylistParser = HlsPlaylistParser.create();
+      final playlistUrl = rendition.url;
+      if (playlistUrl == null) return null;
       final subtitleData =
-          await BetterPlayerAsmsUtils.getDataFromUrl(rendition.url.toString());
+          await BetterPlayerAsmsUtils.getDataFromUrl(playlistUrl.toString());
       if (subtitleData == null) {
         return null;
       }
 
       final parsedSubtitle =
-          await _hlsPlaylistParser.parseString(rendition.url, subtitleData);
+          await _hlsPlaylistParser.parseString(playlistUrl, subtitleData);
       final hlsMediaPlaylist = parsedSubtitle as HlsMediaPlaylist;
       final hlsSubtitlesUrls = <String>[];
 
       final List<BetterPlayerAsmsSubtitleSegment> asmsSegments = [];
       final bool isSegmented = hlsMediaPlaylist.segments.length > 1;
-      int microSecondsFromStart = 0;
       for (final Segment segment in hlsMediaPlaylist.segments) {
-        final split = rendition.url.toString().split("/");
-        var realUrl = "";
-        for (var index = 0; index < split.length - 1; index++) {
-          // ignore: use_string_buffers
-          realUrl += "${split[index]}/";
-        }
-        if (segment.url?.startsWith("http") == true) {
-          realUrl = segment.url!;
-        } else {
-          realUrl += segment.url!;
-        }
+        final realUrl = playlistUrl.resolve(segment.url!).toString();
         hlsSubtitlesUrls.add(realUrl);
 
         if (isSegmented) {
-          final int nextMicroSecondsFromStart =
-              microSecondsFromStart + segment.durationUs!;
-          microSecondsFromStart = nextMicroSecondsFromStart;
+          final start = segment.relativeStartTimeUs ?? 0;
           asmsSegments.add(
             BetterPlayerAsmsSubtitleSegment(
-              Duration(microseconds: microSecondsFromStart),
-              Duration(microseconds: nextMicroSecondsFromStart),
+              Duration(microseconds: start),
+              Duration(microseconds: start + segment.durationUs!),
               realUrl,
             ),
           );
         }
-      }
-
-      int targetDuration = 0;
-      if (parsedSubtitle.targetDurationUs != null) {
-        targetDuration = parsedSubtitle.targetDurationUs! ~/ 1000;
       }
 
       bool isDefault = false;
@@ -153,10 +137,12 @@ class BetterPlayerHlsUtils {
       return BetterPlayerAsmsSubtitle(
           name: rendition.format.label,
           language: rendition.format.language,
-          url: rendition.url.toString(),
+          url: playlistUrl.toString(),
           realUrls: hlsSubtitlesUrls,
           isSegmented: isSegmented,
-          segmentsTime: targetDuration,
+          segmentsTime: hlsMediaPlaylist.targetDurationUs == null
+              ? null
+              : hlsMediaPlaylist.targetDurationUs! ~/ 1000,
           segments: asmsSegments,
           isDefault: isDefault);
     } catch (exception) {

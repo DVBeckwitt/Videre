@@ -3,6 +3,19 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:river_player/river_player.dart';
+import 'package:river_player/src/hls/better_player_hls_utils.dart';
+import 'package:river_player/src/video_player/video_player.dart';
+
+class _PausedVideo implements VideoPlayerController {
+  @override
+  VideoPlayerValue value = VideoPlayerValue(
+      duration: const Duration(minutes: 2),
+      position: const Duration(seconds: 1),
+      isPlaying: false);
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
 
 const _validCaptions =
     'WEBVTT\n\n00:00:00.200 --> 00:00:05.000\nWorking captions\n\n';
@@ -21,6 +34,7 @@ void main() {
   late BetterPlayerController controller;
   late List<BetterPlayerEvent> events;
   String? receivedCookie;
+  late List<String> requests;
 
   BetterPlayerSubtitlesSource source(String path) =>
       BetterPlayerSubtitlesSource(
@@ -32,14 +46,20 @@ void main() {
 
   setUp(() async {
     events = [];
+    requests = [];
     receivedCookie = null;
     controller = BetterPlayerController(
         BetterPlayerConfiguration(eventListener: events.add));
     delayedRequest = Completer<HttpRequest>();
     server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     server.listen((request) async {
+      requests.add(request.uri.path);
       receivedCookie = request.headers.value('Cookie');
       switch (request.uri.path) {
+        case '/text/subs.m3u8':
+          await _respond(request,
+              body: '#EXTM3U\n#EXT-X-TARGETDURATION:6\n'
+                  '#EXTINF:4.25,\na.vtt\n#EXTINF:5.5,\n/b.vtt\n#EXT-X-ENDLIST\n');
         case '/delayed':
           delayedRequest.complete(request);
         case '/empty':
@@ -244,5 +264,86 @@ void main() {
     expect(controller.subtitlesLines, isEmpty);
     expect(events.single.betterPlayerEventType,
         BetterPlayerEventType.changedSubtitles);
+  });
+
+  test('HLS caption segments preserve fractional starts and relative paths',
+      () async {
+    final base = 'http://127.0.0.1:${server.port}';
+    final tracks = await BetterPlayerHlsUtils.parseSubtitles(
+        '#EXTM3U\n#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="text",NAME="English",URI="$base/text/subs.m3u8"\n'
+            '#EXT-X-STREAM-INF:BANDWIDTH=48000,SUBTITLES="text"\nvideo.m3u8\n',
+        '$base/master.m3u8');
+    final parts = tracks.single.segments!;
+    expect(
+        parts.map((part) =>
+            (part.startTime.inMilliseconds, part.endTime.inMilliseconds)),
+        [(0, 4250), (4250, 9750)]);
+    expect(tracks.single.realUrls, ['$base/text/a.vtt', '$base/b.vtt']);
+  });
+
+  BetterPlayerAsmsSubtitleSegment part(int start, String name) =>
+      BetterPlayerAsmsSubtitleSegment(
+          Duration(seconds: start),
+          Duration(seconds: start + 5),
+          'http://127.0.0.1:${server.port}/$name');
+
+  test('a paused segmented track presents the current cue before lookahead',
+      () async {
+    controller.videoPlayerController = _PausedVideo();
+    try {
+      await controller.setupSubtitleSource(BetterPlayerSubtitlesSource(
+        type: BetterPlayerSubtitlesSourceType.network,
+        asmsIsSegmented: true,
+        asmsSegmentsTime: 5000,
+        asmsSegments: [
+          part(0, 'current'),
+          part(5, 'delayed'),
+          part(10, 'later')
+        ],
+      ));
+      final held =
+          await delayedRequest.future.timeout(const Duration(seconds: 2));
+      expect(requests, ['/current', '/delayed']);
+      expect(controller.subtitlesLines.single.texts, ['Working captions']);
+      await controller.setupSubtitleSource(BetterPlayerSubtitlesSource(
+          type: BetterPlayerSubtitlesSourceType.none));
+      await _respond(held);
+      await Future<void>.delayed(Duration.zero);
+      expect(controller.subtitlesLines, isEmpty);
+      expect(requests, ['/current', '/delayed']);
+    } finally {
+      controller.videoPlayerController = null;
+    }
+  });
+
+  test('a failed segment does not lose a pending seek to an exact boundary',
+      () async {
+    final paused = _PausedVideo();
+    controller.videoPlayerController = paused;
+    try {
+      await controller.setupSubtitleSource(BetterPlayerSubtitlesSource(
+        type: BetterPlayerSubtitlesSourceType.network,
+        asmsIsSegmented: true,
+        asmsSegmentsTime: 0,
+        asmsSegments: [
+          part(0, 'delayed'),
+          part(35, 'previous'),
+          part(40, 'current')
+        ],
+      ));
+      final held =
+          await delayedRequest.future.timeout(const Duration(seconds: 2));
+      final redraw = controller.controllerEventStream.first;
+      paused.value =
+          paused.value.copyWith(position: const Duration(seconds: 41));
+      controller.setSubtitleOffset(const Duration(seconds: 1));
+      await _respond(held, status: 503);
+      await redraw.timeout(const Duration(seconds: 2));
+      expect(requests, ['/delayed', '/current']);
+      expect(controller.subtitlesLines, hasLength(1));
+      expect(events, hasLength(1));
+    } finally {
+      controller.videoPlayerController = null;
+    }
   });
 }
