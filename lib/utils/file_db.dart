@@ -14,6 +14,7 @@ import 'package:clipious/settings/models/db/video_filter.dart';
 import 'package:clipious/videos/models/db/dearrow_cache.dart';
 import 'package:clipious/videos/models/db/history_video_cache.dart';
 import 'package:clipious/videos/models/db/progress.dart';
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:json_annotation/json_annotation.dart';
 import 'package:logging/logging.dart';
 import 'package:path_provider/path_provider.dart';
@@ -581,7 +582,16 @@ class FileDB extends IDbClient {
     final id = _fileProfile(f) ?? map['profileId'] as String?;
     if (id == null) throw StateError('FileDB write has no profile owner');
     await _withProfileLock(id, () async {
-      var string = jsonEncode(map);
+      final string = jsonEncode(map);
+      if (Zone.current[_startupTimer] != null) {
+        // Compare the actual bytes under the publication locks. A missing or
+        // corrupt snapshot must still go through the atomic replacement below.
+        try {
+          if (listEquals(await f.readAsBytes(), utf8.encode(string))) return;
+        } on FileSystemException catch (error) {
+          if (error.osError?.errorCode != _fileNotFoundErrorCode) rethrow;
+        }
+      }
       _log.fine("Writing json to ${f.path}");
       final temporary = File('${f.path}.${const Uuid().v4()}.tmp');
       try {

@@ -100,6 +100,52 @@ void main() {
     expect(FileDB().getSettings(useProxySettingName)?.value, 'true');
   });
 
+  test('unchanged startup preserves both files and repairs a missing archive',
+      () async {
+    final files = FileDB();
+    const account = Server(url: 'https://example.invalid', id: 'current');
+    await database.upsertServer(account);
+    await files.syncOnStartup();
+    await files.syncOnStartup();
+    final folder = p.join(documentsDirectory.path, 'fileDb');
+    final mirror = File(p.join(folder, 'generic_settings.json'));
+    final archive = File(p.join(folder, 'profile_settings.json'));
+    final original = await mirror.readAsString();
+    expect(await archive.readAsString(), original);
+    final stamp = DateTime.utc(2001);
+    await mirror.setLastModified(stamp);
+    await archive.setLastModified(stamp);
+    await files.syncOnStartup();
+    expect(await mirror.lastModified(), stamp.toLocal());
+    expect(await archive.lastModified(), stamp.toLocal());
+
+    await archive.delete();
+    await files.syncOnStartup();
+    expect(await archive.readAsString(), original);
+    expect(await mirror.lastModified(), stamp.toLocal());
+
+    await database.saveSetting(SettingsValue(localeSettingName, 'fr'));
+    await files.syncOnStartup();
+    expect(jsonDecode(await mirror.readAsString())['locale'], 'fr');
+    expect(await archive.readAsString(), original);
+    await files.syncOnStartup();
+    expect(await archive.readAsString(), await mirror.readAsString());
+  });
+
+  test('startup reports an unreadable archive and retries after repair',
+      () async {
+    final files = FileDB();
+    await files.syncOnStartup();
+    final path =
+        p.join(documentsDirectory.path, 'fileDb', 'profile_settings.json');
+    final blocked = await Directory(path).create();
+    await expectLater(
+        files.syncOnStartup(), throwsA(isA<FileSystemException>()));
+    await blocked.delete();
+    await files.syncOnStartup();
+    expect(await File(path).exists(), isTrue);
+  });
+
   test('startup repairs individual malformed fields in the notification mirror',
       () async {
     final files = FileDB();
