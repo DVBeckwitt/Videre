@@ -8013,6 +8013,20 @@ class Service {
   /// When requested, Music can label an existing video in place if no copy has
   /// Music metadata. The result counts appended and enriched entries.
   Future<int> appendLocalPlaylistEntries(String playlistId, List<Video> videos,
+          {bool allowDuplicates = false,
+          bool enrichExistingMusic = false,
+          IDbClient? database,
+          bool Function()? isCurrent}) async =>
+      (await appendLocalPlaylistEntriesWithResult(playlistId, videos,
+              allowDuplicates: allowDuplicates,
+              enrichExistingMusic: enrichExistingMusic,
+              database: database,
+              isCurrent: isCurrent))
+          .changed;
+
+  /// Only a new occurrence counts as a playlist add for Music recommendations.
+  Future<({int changed, int appended})> appendLocalPlaylistEntriesWithResult(
+      String playlistId, List<Video> videos,
       {bool allowDuplicates = false,
       bool enrichExistingMusic = false,
       IDbClient? database,
@@ -8021,9 +8035,9 @@ class Service {
       throw ArgumentError('Choose a local playlist');
     }
     final requested = List<Video>.of(videos);
-    var changed = 0;
+    var result = (changed: 0, appended: 0);
     await _updateLocalPlaylists((playlists) {
-      changed = 0;
+      result = (changed: 0, appended: 0);
       if (isCurrent?.call() == false) return false;
       final index = playlists.indexWhere((p) => p.playlistId == playlistId);
       if (index < 0) throw StateError('Playlist no longer exists');
@@ -8036,28 +8050,30 @@ class Service {
           positions[entry.videoId] = position;
         }
       }
+      var enriched = 0;
       for (final video in requested) {
         final position = positions[video.videoId];
         final music = video.musicMetadata;
         if (allowDuplicates || position == null) {
           positions[video.videoId] = entries.length;
           entries.add(_newLocalPlaylistEntry(video));
-          changed++;
         } else if (enrichExistingMusic &&
             music != null &&
             entries[position].musicMetadata == null) {
           entries[position] = entries[position].copyWith(musicMetadata: music);
-          if (position < playlist.videos.length) changed++;
+          if (position < playlist.videos.length) enriched++;
         }
       }
-      if (changed == 0) return false;
+      final appended = entries.length - playlist.videos.length;
+      result = (changed: appended + enriched, appended: appended);
+      if (result.changed == 0) return false;
       playlists[index] = playlist.copyWith(
           videos: entries,
           videoCount: entries.length,
           updated: DateTime.now().millisecondsSinceEpoch ~/ 1000);
       return true;
     }, database: database);
-    return changed;
+    return result;
   }
 
   /// Apply only the requested memberships against the latest local playlists.
@@ -8090,10 +8106,16 @@ class Service {
         return false;
       }
       final updated = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+      final destinations = <String, (int, Playlist)?>{};
+      for (final entry in playlists.indexed) {
+        final id = entry.$2.playlistId;
+        if (requested.containsKey(id)) {
+          // Duplicate IDs are ambiguous, even if just one copy is editable.
+          destinations[id] = destinations.containsKey(id) ? null : entry;
+        }
+      }
       for (final request in requested.entries) {
-        final match = playlists.indexed
-            .where((entry) => entry.$2.playlistId == request.key)
-            .singleOrNull;
+        final match = destinations[request.key];
         if (match == null || !match.$2.isLocal || match.$2.isEditLocked) {
           skipped++;
           continue;

@@ -90,7 +90,7 @@ class _PausedLibrary extends Service {
   final release = Completer<void>();
 
   @override
-  Future<int> appendLocalPlaylistEntries(
+  Future<({int changed, int appended})> appendLocalPlaylistEntriesWithResult(
     String playlistId,
     List<Video> videos, {
     bool allowDuplicates = false,
@@ -100,7 +100,7 @@ class _PausedLibrary extends Service {
   }) async {
     appendStarted.complete();
     await release.future;
-    return super.appendLocalPlaylistEntries(
+    return super.appendLocalPlaylistEntriesWithResult(
       playlistId,
       videos,
       allowDuplicates: allowDuplicates,
@@ -496,8 +496,7 @@ void main() {
     app_globals.isTv = previousTv;
   });
 
-  test('explicit song saves learn while bulk saves and paused learning do not',
-      () async {
+  List<Map> recordRecommendationEvents() {
     final events = <Map>[];
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(const MethodChannel('videre/recommendations'),
@@ -510,6 +509,12 @@ void main() {
         'summary': <String, Object?>{}
       };
     });
+    return events;
+  }
+
+  test('explicit song saves learn while bulk saves and paused learning do not',
+      () async {
+    final events = recordRecommendationEvents();
     await MusicLibrarySession(app)
         .setBookmark(MusicLibraryEntry.song(first), saved: true);
     await RecommendationService.flushPending();
@@ -546,6 +551,78 @@ void main() {
     expect(events, hasLength(2));
     expect(
         MusicLibraryService.forProfile(db, db.profileId).entries, hasLength(2));
+  });
+
+  for (final insertFirst in [true, false]) {
+    test(
+        'single-song save learns from the committed membership (concurrent '
+        '${insertFirst ? 'insert' : 'removal'})', () async {
+      final events = recordRecommendationEvents();
+      final writer = service;
+      if (!insertFirst) {
+        await writer.appendLocalPlaylistEntries(localWatchLaterId, [first]);
+      }
+      final paused = _PausedLibrary();
+      service = paused;
+      final saving =
+          MusicLibrarySession(app).saveToPlaylist(localWatchLaterId, [first]);
+      await paused.appendStarted.future;
+      if (insertFirst) {
+        await writer.appendLocalPlaylistEntries(
+            localWatchLaterId, [first.copyWith(musicMetadata: null)]);
+      } else {
+        await writer.deleteUserPlaylistVideo(localWatchLaterId, first.videoId);
+      }
+      paused.release.complete();
+
+      expect(await saving, 1);
+      final saved = writer.getLocalPlaylists().single.videos.single;
+      expect(saved.videoId, first.videoId);
+      expect(saved.musicMetadata?.toJson(), first.musicMetadata!.toJson());
+      await RecommendationService.flushPending();
+      expect(events.map((event) => event['type']),
+          insertFirst ? isEmpty : ['playlistAdd']);
+    });
+  }
+
+  test('ambiguous playlist memberships are skipped without editing either copy',
+      () async {
+    const shared = Playlist(
+        title: 'First',
+        author: '',
+        playlistId: 'local:ambiguous',
+        videoCount: 0);
+    final other =
+        shared.copyWith(title: 'Second', videos: [first], videoCount: 1);
+    await db.saveSetting(
+        SettingsValue(localPlaylistsSetting, jsonEncode([shared, other])));
+    final before = service
+        .getLocalPlaylists()
+        .where((p) => p.playlistId == shared.playlistId)
+        .toList();
+    final result = await service.updateLocalPlaylistMemberships(
+        first,
+        {
+          shared.playlistId: true,
+          localWatchLaterId: true,
+        },
+        database: db,
+        isCurrent: () => true);
+    expect(result.changed, 1);
+    expect(result.skipped, 1);
+    expect(result.added, {localWatchLaterId});
+    final after = service.getLocalPlaylists();
+    expect(
+        jsonEncode(
+            after.where((p) => p.playlistId == shared.playlistId).toList()),
+        jsonEncode(before));
+    expect(
+        after
+            .singleWhere((p) => p.playlistId == localWatchLaterId)
+            .videos
+            .single
+            .videoId,
+        first.videoId);
   });
 
   test('collection save preserves order, metadata and deduplicates all songs',

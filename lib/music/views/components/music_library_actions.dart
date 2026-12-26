@@ -222,13 +222,7 @@ class MusicLibrarySession {
     bool Function()? canSave,
   }) async {
     _requireCurrent();
-    final alreadyInPlaylist = videos.length == 1 &&
-        !allowDuplicates &&
-        playlists.any((playlist) =>
-            playlist.playlistId == playlistId &&
-            playlist.videos
-                .any((song) => song.videoId == videos.single.videoId));
-    final changed = await _service.appendLocalPlaylistEntries(
+    final result = await _service.appendLocalPlaylistEntriesWithResult(
       playlistId,
       videos,
       allowDuplicates: allowDuplicates,
@@ -237,10 +231,10 @@ class MusicLibrarySession {
       isCurrent: () => isCurrent && canSave?.call() != false,
     );
     _requireCurrent();
-    if (changed == 0) return 0;
+    if (result.changed == 0) return 0;
     library.notifyChanged();
-    if (!alreadyInPlaylist) _learnPlaylistAdds(videos, [playlistId]);
-    return changed;
+    if (result.appended > 0) _learnPlaylistAdds(videos, [playlistId]);
+    return result.changed;
   }
 
   void _learnPlaylistAdds(List<Video> videos, Iterable<String> playlistIds) {
