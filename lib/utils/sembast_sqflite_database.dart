@@ -699,22 +699,33 @@ class SembastSqfDb extends IDbClient {
 
   @override
   List<SettingsValue> getAllSettings() {
-    final personal = settingsStore
-        .findSync(db)
-        .map((e) => SettingsValue.fromJson(e.value))
-        // Watch notes have a direct lookup and are private library data.
-        .where((setting) =>
-            !_deviceSettings.contains(setting.name) &&
-            setting.name != musicDiscoverCacheSettingName &&
-            setting.name != videoForYouCacheSettingName &&
-            !setting.name.startsWith(watchNotesSettingPrefix));
-    final device = _globalSettingsStore
-        .findSync(db)
-        .map((e) => SettingsValue.fromJson(e.value))
-        .where((setting) =>
-            _deviceSettings.contains(setting.name) &&
-            setting.name != musicPublicDiscoverCacheSettingName);
-    return [...personal, ...device];
+    final personal = <SettingsValue>[];
+    final device = <SettingsValue>[];
+    void collect(StoreRef<String, Map<String, Object?>> store,
+        {required bool readPersonal, required bool readDevice}) {
+      for (final row in store.findSync(db)) {
+        // Legacy rows can have a key different from their stored setting name.
+        final name = row.value['name'] as String;
+        final value = row.value['value'] as String;
+        if (_deviceSettings.contains(name)) {
+          if (readDevice && name != musicPublicDiscoverCacheSettingName) {
+            device.add(SettingsValue(name, value));
+          }
+        } else if (readPersonal &&
+            name != musicDiscoverCacheSettingName &&
+            name != videoForYouCacheSettingName &&
+            !name.startsWith(watchNotesSettingPrefix)) {
+          personal.add(SettingsValue(name, value));
+        }
+      }
+    }
+
+    final shared = profileId == PersonProfile.defaultId;
+    collect(settingsStore, readPersonal: true, readDevice: shared);
+    if (!shared) {
+      collect(_globalSettingsStore, readPersonal: false, readDevice: true);
+    }
+    return personal..addAll(device);
   }
 
   StoreRef<String, Map<String, Object?>> _settingsFor(String name) =>

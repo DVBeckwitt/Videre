@@ -310,6 +310,46 @@ void main() {
     expect(database.profileId, 'default');
   });
 
+  test('settings retain stored names, profile visibility and public order',
+      () async {
+    final second = await database.createProfile('Second');
+    final first = database.forProfile(PersonProfile.defaultId);
+    final other = database.forProfile(second.id);
+    Future<void> put(
+            SembastSqfDb owner, String key, String name, String value) =>
+        owner.settingsStore
+            .record(key)
+            .put(owner.db, SettingsValue(name, value).toJson());
+    await put(first, 'a-device', forceTvUiSettingName, 'first shared');
+    await put(first, 'b-personal', 'unknown legacy name', 'default');
+    await put(first, 'c-note', '${watchNotesSettingPrefix}hidden', 'note');
+    await put(first, 'd-cache', musicPublicDiscoverCacheSettingName, 'hidden');
+    await put(first, 'e-personal', 'another', 'default');
+    await put(first, 'f-alias', forceTvUiSettingName, 'later shared');
+    await put(other, 'a-shadow', forceTvUiSettingName, 'hidden');
+    await put(other, 'b-cache', musicDiscoverCacheSettingName, 'hidden');
+    await put(other, 'c-cache', videoForYouCacheSettingName, 'hidden');
+    await put(other, 'd-personal', 'unknown legacy name', 'other');
+    await put(other, 'e-note', '${watchNotesSettingPrefix}hidden', 'note');
+    List<(String, String)> visible(SembastSqfDb owner) =>
+        owner.getAllSettings().map((s) => (s.name, s.value)).toList();
+    final shared = [
+      (forceTvUiSettingName, 'first shared'),
+      (forceTvUiSettingName, 'later shared')
+    ];
+    final defaultSettings = [
+      ('unknown legacy name', 'default'),
+      ('another', 'default'),
+      ...shared
+    ];
+    final otherSettings = [('unknown legacy name', 'other'), ...shared];
+    expect(visible(database), defaultSettings);
+    expect(visible(other), otherSettings);
+    await database.useProfile(second.id);
+    expect(visible(database), otherSettings);
+    expect(visible(first), defaultSettings);
+  });
+
   test('profile deletion rejects the active, missing and last profiles',
       () async {
     await expectLater(database.deleteProfile('default'), throwsStateError);
