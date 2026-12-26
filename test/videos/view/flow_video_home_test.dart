@@ -748,6 +748,34 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  testWidgets('TV Continue watching refreshes metadata for the same recording',
+      (tester) async {
+    const id = 'resume00001';
+    await tester.runAsync(() async {
+      await settings.setHomeTabsLayout(HomeTabsLayout(continueWatching: true));
+      await remember(id, 'Old resume title', 0.4);
+    });
+    await show(tester, television: true);
+    final card = find.byKey(const ValueKey('video-item-resume00001'));
+    final oldTitle =
+        find.descendant(of: card, matching: find.text('Old resume title'));
+    expect(oldTitle, findsOneWidget);
+    final focus = Focus.of(tester.element(oldTitle));
+    focus.requestFocus();
+    await tester.pumpAndSettle();
+    expect(focus.hasPrimaryFocus, isTrue);
+    await tester.runAsync(() => remember(id, 'Updated resume title', 0.5));
+    playbackHistoryRevision.value++;
+    await tester.pumpAndSettle();
+    expect(continuingVideos(db).single.title, 'Updated resume title');
+    expect(
+        find.descendant(of: card, matching: find.text('Updated resume title')),
+        findsOneWidget);
+    expect(oldTitle, findsNothing);
+    expect(focus.hasPrimaryFocus, isTrue);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('Continue watching is opt-in and can be added back live',
       (tester) async {
     await tester.runAsync(() => remember('resume00001', 'Resume me', 0.4));

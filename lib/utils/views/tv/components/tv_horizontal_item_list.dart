@@ -44,13 +44,16 @@ class TvHorizontalItemList<T> extends StatelessWidget {
         builder: (context, state) {
           var cubit = context.read<ItemListCubit<T>>();
           final locals = AppLocalizations.of(context)!;
-          // filter items if possible
-          List<T> items = state.items;
-          if (items.isNotEmpty && items[0] is Video) {
-            items = filteredVideos(state.items.cast()).cast();
-          }
-
-          final hasLocallyHiddenVideos = items.length < state.items.length;
+          // A fixed shelf can receive new metadata without changing IDs.
+          // Only paginated sources own their rows in the loading cubit.
+          final rows = switch (paginatedList) {
+            FixedItemList<T>(:final items) => items,
+            _ => state.items,
+          };
+          final items = rows.isNotEmpty && rows.first is Video
+              ? filteredVideos(rows.cast()).cast<T>()
+              : rows;
+          final hasLocallyHiddenVideos = items.length < rows.length;
           return VideoFeedBrowse<T>(
             source: state.itemList,
             items: items,
