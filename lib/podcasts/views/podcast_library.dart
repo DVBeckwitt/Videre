@@ -324,12 +324,15 @@ class _PodcastLibraryPageState extends State<PodcastLibraryPage> {
   Widget build(BuildContext context) {
     final locals = AppLocalizations.of(context)!;
     return ListenableBuilder(
-        listenable: _changes,
+        listenable:
+            _feedId == null && !_downloaded ? _library.changes : _changes,
         builder: (context, _) {
           final feeds = _library.feeds;
           final feed = feeds.where((item) => item.id == _feedId).firstOrNull;
-          final downloads = _downloads.entries;
-          final downloadMetadata = feed == null && _downloaded
+          final downloads = feed == null && _downloaded
+              ? _downloads.entries
+              : const <PodcastDownload>[];
+          final downloadMetadata = downloads.isNotEmpty
               ? _downloadMetadata(feeds, downloads)
               : const <(String, String), PodcastEpisode>{};
           return PopScope(

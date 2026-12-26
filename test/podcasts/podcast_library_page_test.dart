@@ -70,8 +70,20 @@ class _Feeds extends PodcastFeedService {
 }
 
 class _Downloads extends ChangeNotifier implements PodcastDownloads {
+  final _entries = <PodcastDownload>[];
+  int entryReads = 0;
   @override
-  final entries = <PodcastDownload>[];
+  List<PodcastDownload> get entries {
+    entryReads++;
+    return _entries;
+  }
+
+  void reportProgress(int received) {
+    activeId = _episode.id;
+    progress[_episode.id] = PodcastDownloadProgress(received, 100);
+    notifyListeners();
+  }
+
   @override
   final progress = <String, PodcastDownloadProgress>{};
   @override
@@ -772,6 +784,31 @@ void main() {
     await tester.pumpAndSettle();
     expect(player.podcasts.calls, [(episode.id, null, db.profileId)]);
     expect(feeds.calls, isEmpty);
+  });
+
+  testWidgets('subscription rows ignore download progress until a feed opens',
+      (tester) async {
+    await tester.runAsync(() => library.subscribe(_feed.feedUrl));
+    await show(tester);
+    final row = find.byKey(ValueKey('podcast-feed-${_feed.id}'));
+    var previous = tester.widget(row);
+    var rebuilds = 0;
+    for (var i = 1; i <= 4; i++) {
+      downloads.reportProgress(i * 10);
+      await tester.pump(const Duration(milliseconds: 250));
+      final current = tester.widget(row);
+      if (!identical(previous, current)) rebuilds++;
+      previous = current;
+    }
+    expect((downloads.entryReads, rebuilds), (0, 0));
+
+    await tester.tap(find.text('Local podcast'));
+    await tester.pumpAndSettle();
+    final bar = find.byType(LinearProgressIndicator);
+    expect(tester.widget<LinearProgressIndicator>(bar).value, 0.4);
+    downloads.reportProgress(70);
+    await tester.pump();
+    expect(tester.widget<LinearProgressIndicator>(bar).value, 0.7);
   });
 
   testWidgets('downloaded episodes remain playable after unsubscribing',
