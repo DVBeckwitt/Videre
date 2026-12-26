@@ -1,3 +1,4 @@
+import '../../content_filter/community_models.dart' show normalizeChannelId;
 import '../../utils/interfaces/db.dart';
 import '../../videos/models/video.dart';
 import '../models/music_track.dart';
@@ -15,6 +16,22 @@ typedef PlaylistImportMatch = ({
   Video? selected,
   List<MusicTrack> alternates,
 });
+
+bool _conflictingPerformerIds(List<MusicTrack> tracks) {
+  if (tracks.length < 2) return false;
+  final performers = <int, String>{};
+  for (final track in tracks) {
+    for (final (position, credit) in track.artistCredits.indexed) {
+      if (credit.inferredFromUploader) continue;
+      final id = normalizeChannelId(credit.id);
+      if (id == null) continue;
+      final previous = performers[position];
+      if (previous != null && previous != id) return true;
+      performers[position] = id;
+    }
+  }
+  return false;
+}
 
 class PlaylistImportMatcher {
   final MusicCatalogService catalog;
@@ -59,6 +76,7 @@ class PlaylistImportMatcher {
     final album = row.album;
     final albumLabel = album == null ? null : musicRecordingLabel(album);
     final attempted = <String>{};
+    final conflictingCredits = <String>{};
     bool individual(MusicTrack track) =>
         !_playability.isCollectionUpload(track.toVideo());
     var openedCollection = false;
@@ -81,23 +99,41 @@ class PlaylistImportMatcher {
       }
       if (!isCurrent()) return result(PlaylistMatchStatus.unavailable);
       for (final track in tracks) {
-        if (!plausibleMusicRecordingAlternate(track, title) ||
-            !musicVideoAllowed(track.toVideo())) {
+        final id = track.videoId;
+        final visible = plausibleMusicRecordingAlternate(track, title) &&
+            musicVideoAllowed(track.toVideo());
+        if (visible) {
+          alternatives[id] = track;
+        } else {
+          alternatives.remove(id);
+        }
+        // A later search can return revised details for the same upload.
+        // Its current credits and release must still support an automatic match.
+        final matchesRow = visible &&
+            matchesMusicRecording(track,
+                title: title,
+                artist: artist,
+                album: album,
+                durationSeconds: row.durationSeconds,
+                requireAlbumEditionProof: true);
+        final previous = matches[id];
+        if (matchesRow &&
+            previous != null &&
+            !identical(previous, track) &&
+            _conflictingPerformerIds([previous, track])) {
+          conflictingCredits.add(id);
+        }
+        if (!matchesRow || conflictingCredits.contains(id)) {
+          matches.remove(id);
+          sameAlbum.remove(id);
           continue;
         }
-        alternatives[track.videoId] = track;
-        if (!matchesMusicRecording(track,
-            title: title,
-            artist: artist,
-            album: album,
-            durationSeconds: row.durationSeconds,
-            requireAlbumEditionProof: true)) {
-          continue;
-        }
-        matches[track.videoId] = track;
+        matches[id] = track;
         if (albumLabel != null &&
             musicRecordingLabel(track.albumTitle ?? '') == albumLabel) {
-          sameAlbum[track.videoId] = track;
+          sameAlbum[id] = track;
+        } else {
+          sameAlbum.remove(id);
         }
       }
       // A crowded search supplies no release evidence. A verified exact album
@@ -114,8 +150,9 @@ class PlaylistImportMatcher {
 
       // Two cuts can each be within three seconds of the export while
       // disagreeing with each other. Check the whole bounded release group.
-      if (preferred.any((track) =>
-          preferred.any((other) => !sameMusicRecordingRelease(track, other)))) {
+      if (_conflictingPerformerIds(preferred) ||
+          preferred.any((track) => preferred
+              .any((other) => !sameMusicRecordingRelease(track, other)))) {
         continue;
       }
       final copies = [
@@ -141,7 +178,8 @@ class PlaylistImportMatcher {
       }
     }
     return result(openedCollection ||
-            alternatives.keys.any((id) => !attempted.contains(id))
+            alternatives.keys.any(
+                (id) => !attempted.contains(id) || !matches.containsKey(id))
         ? PlaylistMatchStatus.review
         : PlaylistMatchStatus.unavailable);
   }

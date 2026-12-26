@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:clipious/globals.dart' as globals;
+import 'package:clipious/music/models/music_artist.dart';
 import 'package:clipious/music/models/music_track.dart';
 import 'package:clipious/music/services/music_catalog_service.dart';
 import 'package:clipious/music/services/music_recommendation_playability.dart';
@@ -207,6 +208,80 @@ void main() {
       expect(result.selected?.videoId, reissue.videoId);
       expect(catalog.queries, [generic, byAlbum, byTopic]);
       expect(probes, [reissue.videoId]);
+    });
+
+    test('fresh contradictory credits replace a deferred import fallback',
+        () async {
+      const corrected = MusicTrack(
+          videoId: 'reissuecopy',
+          title: 'Title',
+          artists: ['Another Artist'],
+          albumTitle: 'Collected Singles',
+          durationSeconds: 195,
+          isArtTrack: true,
+          isListed: true);
+      final result =
+          await match((query) => [query == generic ? reissue : corrected]);
+      expect(result.status, PlaylistMatchStatus.review);
+      expect(result.selected, isNull);
+      expect(result.alternates, [corrected]);
+      expect(probes, isEmpty);
+    });
+
+    test('different confirmed performer IDs keep same-name releases in review',
+        () async {
+      const primary = 'UC1111111111111111111111';
+      const other = 'UC2222222222222222222222';
+      MusicTrack copy(String id, String? performerId,
+              {bool inferred = false}) =>
+          MusicTrack(
+              videoId: id,
+              title: 'Title',
+              albumTitle: 'Record',
+              artistCredits: [
+                MusicArtistCredit(
+                    name: 'Artist',
+                    id: performerId,
+                    inferredFromUploader: inferred)
+              ],
+              durationSeconds: 195,
+              isArtTrack: true,
+              isListed: true);
+      final first = copy(_studio.videoId, primary);
+      final conflicting = copy(_failed.videoId, other);
+      final ambiguous = await match((_) => [first, conflicting]);
+      expect(ambiguous.status, PlaylistMatchStatus.review);
+      expect(ambiguous.selected, isNull);
+      expect(ambiguous.alternates, [first, conflicting]);
+      expect(probes, isEmpty);
+      for (final compatible in [
+        copy(_failed.videoId, primary),
+        copy(_failed.videoId, null),
+        copy(_failed.videoId, other, inferred: true),
+      ]) {
+        expect((await match((_) => [first, compatible])).status,
+            PlaylistMatchStatus.matched);
+      }
+    });
+
+    test(
+        'one deferred upload cannot supply two different matching performer IDs',
+        () async {
+      MusicTrack identified(String performer) => MusicTrack(
+          videoId: 'reissuecopy',
+          title: 'Title',
+          albumTitle: 'Collected Singles',
+          artistCredits: [MusicArtistCredit(name: 'Artist', id: performer)],
+          durationSeconds: 195,
+          isArtTrack: true,
+          isListed: true);
+      final first = identified('UC1111111111111111111111');
+      final revised = identified('UC2222222222222222222222');
+      final result =
+          await match((query) => [query == generic ? first : revised]);
+      expect(result.status, PlaylistMatchStatus.review);
+      expect(result.alternates, [revised]);
+      expect(probes, isEmpty);
     });
 
     test('an album with a different performance remains a review choice',
