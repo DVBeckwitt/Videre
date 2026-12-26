@@ -731,11 +731,6 @@ class FileDB extends IDbClient {
     return server == null ? [] : [server];
   }
 
-  @override
-  Future<void> addToSearchHistory(SearchHistoryItem searchHistoryItem) {
-    throw UnimplementedError();
-  }
-
   // Share one lock acquisition budget between the mirror and its profile.
   // An in-progress write must finish before startup can offer a retry.
   Future<void> syncOnStartup() =>
@@ -799,128 +794,13 @@ class FileDB extends IDbClient {
     });
   }
 
-  /*
-  We don't care about anything below this
-   */
-  @override
-  Future<void> cleanOldLogs() {
-    throw UnimplementedError();
-  }
-
-  @override
-  Future<void> clearExcessSearchHistory() {
-    throw UnimplementedError();
-  }
-
-  @override
-  Future<void> clearSearchHistory() {
-    // TODO: implement clearSearchHistory
-    throw UnimplementedError();
-  }
-
-  @override
-  close() {
-    // TODO: implement close
-    throw UnimplementedError();
-  }
-
-  @override
-  Future<void> deleteDownload(DownloadedVideo vid) {
-    // TODO: implement deleteDownload
-    throw UnimplementedError();
-  }
-
-  @override
-  Future<void> deleteFilter(VideoFilter filter) {
-    // TODO: implement deleteFilter
-    throw UnimplementedError();
-  }
-
-  @override
-  deleteServerById(Server server) {
-    // TODO: implement deleteServerById
-    throw UnimplementedError();
-  }
-
-  @override
-  deleteSetting(String name) {
-    // TODO: implement deleteSetting
-    throw UnimplementedError();
-  }
-
-  @override
-  List<DownloadedVideo> getAllDownloads() {
-    // TODO: implement getAllDownloads
-    throw UnimplementedError();
-  }
-
-  @override
-  List<VideoFilter> getAllFilters() {
-    // TODO: implement getAllFilters
-    throw UnimplementedError();
-  }
-
-  @override
-  List<SettingsValue> getAllSettings() {
-    // TODO: implement getAllSettings
-    throw UnimplementedError();
-  }
-
-  @override
-  List<AppLog> getAppLogs() {
-    // TODO: implement getAppLogs
-    throw UnimplementedError();
-  }
-
-  @override
-  DeArrowCache? getDeArrowCache(String videoId) {
-    // TODO: implement getDeArrowCache
-    throw UnimplementedError();
-  }
-
-  @override
-  DownloadedVideo? getDownloadByVideoId(String videoId) {
-    // TODO: implement getDownloadByVideoId
-    throw UnimplementedError();
-  }
-
-  @override
-  HistoryVideoCache? getHistoryVideoByVideoId(String videoId) {
-    // TODO: implement getHistoryVideoByVideoId
-    throw UnimplementedError();
-  }
-
-  @override
-  HomeLayout getHomeLayout() {
-    // TODO: implement getHomeLayout
-    throw UnimplementedError();
-  }
-
-  @override
-  List<String> getSearchHistory() {
-    // TODO: implement getSearchHistory
-    throw UnimplementedError();
-  }
-
-  @override
-  Server? getServer(String url) {
-    // TODO: implement getServer
-    throw UnimplementedError();
-  }
-
   @override
   SettingsValue? getSettings(String name) {
     _log.fine("trying to get setting $name");
     return switch (name) {
       (useProxySettingName) => SettingsValue(useProxySettingName, "true"),
-      (_) => throw UnimplementedError()
+      _ => _appOnly()
     };
-  }
-
-  @override
-  double getVideoProgress(String videoId) {
-    // TODO: implement getVideoProgress
-    throw UnimplementedError();
   }
 
   @override
@@ -929,81 +809,110 @@ class FileDB extends IDbClient {
   }
 
   @override
-  Future<void> saveFilter(VideoFilter filter) {
-    // TODO: implement saveFilter
-    throw UnimplementedError();
-  }
-
-  @override
-  saveProgress(Progress progress) {
-    // TODO: implement saveProgress
-    throw UnimplementedError();
-  }
-
-  @override
-  saveSetting(SettingsValue setting) {
-    // TODO: implement saveSetting
-    throw UnimplementedError();
-  }
-
-  @override
-  Future<void> upsertDeArrowCache(DeArrowCache cache) {
-    // TODO: implement upsertDeArrowCache
-    throw UnimplementedError();
-  }
-
-  @override
-  Future<void> upsertDownload(DownloadedVideo vid) {
-    // TODO: implement upsertDownload
-    throw UnimplementedError();
-  }
-
-  @override
-  Future<void> upsertHistoryVideo(HistoryVideoCache vid) {
-    // TODO: implement upsertHistoryVideo
-    throw UnimplementedError();
-  }
-
-  @override
-  Future<void> upsertHomeLayout(HomeLayout layout) {
-    // TODO: implement upsertHomeLayout
-    throw UnimplementedError();
-  }
-
-  @override
   upsertServer(Server server) async {
     await super.upsertServer(server);
   }
 
-  @override
-  Future<void> deleteFromSearchHistory(String search) {
-    // TODO: implement deleteFromSearchHistory
-    throw UnimplementedError();
-  }
+  // The notification worker only has a file mirror. Keep explicit overrides
+  // so additions to IDbClient still require a decision about worker support.
+  Never _appOnly() => throw UnimplementedError();
 
   @override
-  Future<void> addOfflineSubscription(OfflineSubscription sub) {
-    // TODO: implement addOfflineSubscription
-    throw UnimplementedError();
-  }
+  Future<void> addToSearchHistory(SearchHistoryItem searchHistoryItem) =>
+      _appOnly();
 
   @override
-  Future<void> deleteOfflineSubscription(String channelId) {
-    // TODO: implement deleteOfflineSubscription
-    throw UnimplementedError();
-  }
+  Future<void> cleanOldLogs() => _appOnly();
 
   @override
-  Future<List<OfflineSubscription>> getOfflineSubscriptions() {
-    // TODO: implement getOfflineSubscriptions
-    throw UnimplementedError();
-  }
+  Future<void> clearExcessSearchHistory() => _appOnly();
 
   @override
-  Future<bool> isOfflineSubscribed(String channelId) {
-    // TODO: implement isOfflineSubscribed
-    throw UnimplementedError();
-  }
+  Future<void> clearSearchHistory() => _appOnly();
+
+  @override
+  close() => _appOnly();
+
+  @override
+  Future<void> deleteDownload(DownloadedVideo vid) => _appOnly();
+
+  @override
+  Future<void> deleteFilter(VideoFilter filter) => _appOnly();
+
+  @override
+  deleteServerById(Server server) => _appOnly();
+
+  @override
+  deleteSetting(String name) => _appOnly();
+
+  @override
+  List<DownloadedVideo> getAllDownloads() => _appOnly();
+
+  @override
+  List<VideoFilter> getAllFilters() => _appOnly();
+
+  @override
+  List<SettingsValue> getAllSettings() => _appOnly();
+
+  @override
+  List<AppLog> getAppLogs() => _appOnly();
+
+  @override
+  DeArrowCache? getDeArrowCache(String videoId) => _appOnly();
+
+  @override
+  DownloadedVideo? getDownloadByVideoId(String videoId) => _appOnly();
+
+  @override
+  HistoryVideoCache? getHistoryVideoByVideoId(String videoId) => _appOnly();
+
+  @override
+  HomeLayout getHomeLayout() => _appOnly();
+
+  @override
+  List<String> getSearchHistory() => _appOnly();
+
+  @override
+  Server? getServer(String url) => _appOnly();
+
+  @override
+  double getVideoProgress(String videoId) => _appOnly();
+
+  @override
+  Future<void> saveFilter(VideoFilter filter) => _appOnly();
+
+  @override
+  saveProgress(Progress progress) => _appOnly();
+
+  @override
+  saveSetting(SettingsValue setting) => _appOnly();
+
+  @override
+  Future<void> upsertDeArrowCache(DeArrowCache cache) => _appOnly();
+
+  @override
+  Future<void> upsertDownload(DownloadedVideo vid) => _appOnly();
+
+  @override
+  Future<void> upsertHistoryVideo(HistoryVideoCache vid) => _appOnly();
+
+  @override
+  Future<void> upsertHomeLayout(HomeLayout layout) => _appOnly();
+
+  @override
+  Future<void> deleteFromSearchHistory(String search) => _appOnly();
+
+  @override
+  Future<void> addOfflineSubscription(OfflineSubscription sub) => _appOnly();
+
+  @override
+  Future<void> deleteOfflineSubscription(String channelId) => _appOnly();
+
+  @override
+  Future<List<OfflineSubscription>> getOfflineSubscriptions() => _appOnly();
+
+  @override
+  Future<bool> isOfflineSubscribed(String channelId) => _appOnly();
 }
 
 @JsonSerializable()
