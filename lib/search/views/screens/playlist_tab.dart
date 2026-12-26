@@ -10,11 +10,10 @@ class SearchPlaylistTab extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final tab = watchSearchTab(
-        context, SearchType.playlist, (result) => result.playlists);
-    return FractionallySizedBox(
-      child: PlaylistList(
-          key: tab.key, paginatedList: tab.pages, canDeleteVideos: false),
-    );
+    return buildSearchTab(
+        context,
+        SearchType.playlist,
+        (result) => result.playlists,
+        (pages) => PlaylistList(paginatedList: pages, canDeleteVideos: false));
   }
 }

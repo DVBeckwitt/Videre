@@ -46,6 +46,7 @@ class _PasteTrackingApp extends TestAppCubit {
 
 class _SuggestionsService extends Service {
   final requests = <({String query, Completer<SearchSuggestion> response})>[];
+  final searches = <(String, SearchType?)>[];
 
   @override
   Future<SearchSuggestion> getSearchSuggestion(String query) {
@@ -62,14 +63,16 @@ class _SuggestionsService extends Service {
 
   @override
   Future<SearchResults> search(String query,
-          {SearchType? type,
-          int? page,
-          SearchSortBy? sortBy,
-          SearchDate date = SearchDate.any,
-          SearchDuration duration = SearchDuration.any,
-          Server? serverOverride,
-          bool enrichResults = true}) async =>
-      SearchResults();
+      {SearchType? type,
+      int? page,
+      SearchSortBy? sortBy,
+      SearchDate date = SearchDate.any,
+      SearchDuration duration = SearchDuration.any,
+      Server? serverOverride,
+      bool enrichResults = true}) async {
+    searches.add((query, type));
+    return SearchResults();
+  }
 }
 
 void main() {
@@ -335,6 +338,56 @@ void main() {
     ));
     await tester.pumpAndSettle();
   }
+
+  testWidgets('phone search loads new criteria only on the selected tab',
+      (tester) async {
+    await tester.runAsync(() => settings.setUseSearchHistory(false));
+    await mountSearch(tester);
+    Future<void> submit(String query) async {
+      await tester.enterText(find.byType(TextField), query);
+      await tester.testTextInput.receiveAction(TextInputAction.search);
+      await tester.pumpAndSettle();
+    }
+
+    Future<void> select(String label) async {
+      await tester.tap(find.widgetWithText(ChoiceChip, label));
+      await tester.pumpAndSettle();
+    }
+
+    await submit('first');
+    await select('Channels');
+    await select('Playlists');
+    await select('Videos');
+    expect(suggestions.searches, [
+      ('first', SearchType.video),
+      ('first', SearchType.channel),
+      ('first', SearchType.playlist),
+    ]);
+    suggestions.searches.clear();
+    await submit('second');
+    expect(suggestions.searches, [('second', SearchType.video)]);
+    await select('Channels');
+    await select('Videos');
+    await select('Channels');
+    expect(suggestions.searches, [
+      ('second', SearchType.video),
+      ('second', SearchType.channel),
+    ]);
+    suggestions.searches.clear();
+    await submit('third');
+    expect(suggestions.searches, [('third', SearchType.channel)]);
+    await select('Playlists');
+    suggestions.searches.clear();
+    await tester.runAsync(() => settings.selectCountry('Germany'));
+    await tester.pumpAndSettle();
+    expect(suggestions.searches, [('third', SearchType.playlist)]);
+    await select('Videos');
+    suggestions.searches.clear();
+    await tester.tap(find.byType(FilterChip));
+    await tester.pumpAndSettle();
+    expect(suggestions.searches, [('third', SearchType.video)]);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
 
   testWidgets('turning on Distraction Free removes visible remote suggestions',
       (tester) async {

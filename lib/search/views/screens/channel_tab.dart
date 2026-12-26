@@ -15,17 +15,18 @@ class SearchChannelTab extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final tab = watchSearchTab(
-        context, SearchType.channel, (result) => result.channels);
-    return PaginatedListView<Channel>(
-        key: tab.key,
-        communityMatch: channelCommunityMatches,
-        paginatedList: tab.pages,
-        itemBuilder: (channel) => SearchChannelHeroCard(
-              key: ValueKey(channel.authorId),
-              channel: channel,
-              onOpen: () => context.router
-                  .push(ChannelRoute(channelId: channel.authorId)),
-            ));
+    return buildSearchTab(
+        context,
+        SearchType.channel,
+        (result) => result.channels,
+        (pages) => PaginatedListView<Channel>(
+            communityMatch: channelCommunityMatches,
+            paginatedList: pages,
+            itemBuilder: (channel) => SearchChannelHeroCard(
+                  key: ValueKey(channel.authorId),
+                  channel: channel,
+                  onOpen: () => context.router
+                      .push(ChannelRoute(channelId: channel.authorId)),
+                )));
   }
 }

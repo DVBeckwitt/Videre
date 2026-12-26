@@ -13,17 +13,20 @@ class SearchVideoTab extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final tab =
-        watchSearchTab(context, SearchType.video, (result) => result.videos);
-    return ValueListenableBuilder<bool>(
-      valueListenable: context.read<SearchCubit>().compactResults,
-      builder: (context, compact, _) => VideoList(
-        key: tab.key,
-        paginatedVideoList: tab.pages,
-        communityBrowse: true,
-        publicRecordingSource: true,
-        layout: compact ? VideoCardLayout.flowRow : VideoCardLayout.flowFeed,
-      ),
-    );
+    return buildSearchTab(
+        context,
+        SearchType.video,
+        (result) => result.videos,
+        (pages) => ValueListenableBuilder<bool>(
+              valueListenable: context.read<SearchCubit>().compactResults,
+              builder: (context, compact, _) => VideoList(
+                paginatedVideoList: pages,
+                communityBrowse: true,
+                publicRecordingSource: true,
+                layout: compact
+                    ? VideoCardLayout.flowRow
+                    : VideoCardLayout.flowFeed,
+              ),
+            ));
   }
 }

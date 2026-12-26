@@ -20,16 +20,17 @@ import '../../states/search.dart';
 //Do not change, invidious doesn't allow any specific value, it's to make the paginated lists work as expected
 const searchPageSize = 20;
 
-({Key key, PageBasedPaginatedList<T> pages}) watchSearchTab<T>(
+Widget buildSearchTab<T>(
     BuildContext context,
     SearchType type,
-    List<T> Function(SearchResults) rows) {
+    List<T> Function(SearchResults) rows,
+    Widget Function(PageBasedPaginatedList<T>) buildList) {
   final (query, filters) = context.select(
       (SearchCubit search) => (search.submittedQuery, search.state.filters));
   final country = context.select((SettingsCubit s) => s.state.country.code);
-  return (
+  return _SearchTabResults(
     key: ValueKey((query, filters, country)),
-    pages: PageBasedPaginatedList<T>.onDemand(
+    child: buildList(PageBasedPaginatedList<T>.onDemand(
       maxResults: searchPageSize,
       getPage: (page) async {
         final result = await service.search(query,
@@ -41,8 +42,32 @@ const searchPageSize = 20;
             enrichResults: false);
         return result.pageOf(rows(result));
       },
-    ),
+    )),
   );
+}
+
+// The router keeps previously visited tabs mounted. For each new search,
+// defer their lists until selected, then keep the results and scroll position.
+class _SearchTabResults extends StatefulWidget {
+  const _SearchTabResults({required super.key, required this.child});
+  final Widget child;
+
+  @override
+  State<_SearchTabResults> createState() => _SearchTabResultsState();
+}
+
+class _SearchTabResultsState extends State<_SearchTabResults> {
+  bool _visited = false;
+
+  @override
+  Widget build(BuildContext context) {
+    if (!_visited) {
+      final tabs = TabsRouterScope.of(context, watch: true)?.controller;
+      _visited = TickerMode.of(context) &&
+          (tabs == null || tabs.current.name == context.routeData.name);
+    }
+    return _visited ? widget.child : const SizedBox.shrink();
+  }
 }
 
 @RoutePage()
