@@ -10,6 +10,8 @@ import 'package:logging/logging.dart';
 import '../../channels/models/channel.dart';
 import '../models/db/video_filter.dart';
 
+import 'video_filter.dart' show lookupFilterChannel;
+
 part 'video_filter_edit.freezed.dart';
 
 final log = Logger('Video Filter Edit Controller');
@@ -28,19 +30,13 @@ class VideoFilterEditCubit extends Cubit<VideoFilterEditState> {
   String? get channelLabel => state.channel?.author ?? state.filter?.channelId;
 
   Future<void> _loadChannel(String id) async {
-    final Channel channel;
-    try {
-      channel = await service.getChannel(id, saveLastSeen: false);
-    } catch (_) {
-      return;
+    final channel = await lookupFilterChannel(id);
+    if (channel != null &&
+        !isClosed &&
+        state.filter?.channelId == id &&
+        state.channel == null) {
+      emit(state.copyWith(channel: channel));
     }
-    if (isClosed ||
-        state.filter?.channelId != id ||
-        state.channel != null ||
-        (channel.authorId != id && '/channel/${channel.authorId}' != id)) {
-      return;
-    }
-    emit(state.copyWith(channel: channel));
   }
 
   @override

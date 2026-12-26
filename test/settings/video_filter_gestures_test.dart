@@ -7,14 +7,17 @@ import 'package:clipious/l10n/generated/app_localizations.dart';
 import 'package:clipious/service.dart';
 import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/settings/models/db/video_filter.dart';
+import 'package:clipious/settings/states/video_filter.dart';
 import 'package:clipious/settings/states/video_filter_edit.dart';
 import 'package:clipious/settings/views/screens/video_filter.dart';
 import 'package:clipious/settings/views/screens/video_filter_setup.dart';
 import 'package:clipious/settings/views/tv/screens/filter_edit.dart';
+import 'package:clipious/settings/views/tv/screens/filter_list.dart';
 import 'package:clipious/utils/interfaces/db.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 class _DelayedWrites extends Fake implements IDbClient {
@@ -32,12 +35,16 @@ class _DelayedWrites extends Fake implements IDbClient {
 }
 
 class _ChannelLookup extends Service {
-  late final response = Completer<Channel>();
+  late Completer<Channel> response = Completer<Channel>();
   bool? markSeen;
+  int requests = 0;
+  @override
+  int sessionRevision = 0;
 
   @override
   Future<Channel> getChannel(String channelId,
       {bool saveLastSeen = true, Server? serverOverride}) {
+    requests++;
     markSeen = saveLastSeen;
     return response.future;
   }
@@ -135,6 +142,101 @@ void main() {
     });
 
     for (final tv in [true, false]) {
+      final platform = tv ? 'TV' : 'phone';
+      Future<void> showGroups(WidgetTester tester) async {
+        await tester.pumpWidget(MaterialApp(
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: tv
+                ? const TvFilterListSettingsScreen()
+                : const VideoFilterSettingsScreen()));
+        await tester.pump();
+        expect(lookup.requests, 1);
+      }
+
+      testWidgets('$platform filter groups keep scoped labels offline',
+          (tester) async {
+        await showGroups(tester);
+        lookup.response.completeError(StateError('offline'));
+        await tester.pump();
+        await tester.pump();
+        expect(tester.takeException(), isNull);
+        expect(find.text(originalId), findsOneWidget);
+        expect(find.byType(CircularProgressIndicator), findsNothing);
+        expect(lookup.markSeen, isFalse);
+
+        lookup.response = Completer<Channel>();
+        tester
+            .element(find.text(originalId))
+            .read<VideoFilterCubit>()
+            .refreshFilters();
+        // Deliver the Cubit update, then rebuild the list before replying.
+        await tester.pump();
+        await tester.pump();
+        expect(lookup.requests, 2);
+        lookup.response.complete(_channel(originalId));
+        await tester.pumpAndSettle();
+        expect(find.text('Creator $originalId'), findsOneWidget);
+      });
+
+      testWidgets('$platform filter groups retire lookups after closing',
+          (tester) async {
+        await showGroups(tester);
+        await tester.pumpWidget(const SizedBox.shrink());
+        lookup.response.complete(_channel(originalId));
+        await tester.pump();
+        expect(tester.takeException(), isNull);
+      });
+
+      testWidgets('$platform filter groups reuse metadata across edits',
+          (tester) async {
+        await showGroups(tester);
+        Finder row(VideoFilter item) =>
+            find.byKey(ValueKey(tv ? item.uuid : 'filter-${item.uuid}'));
+        final original = row(filter);
+        final cubit = tester.element(original).read<VideoFilterCubit>();
+        FocusNode? focus;
+        if (tv) {
+          final tile =
+              find.descendant(of: original, matching: find.byType(ListTile));
+          focus = Focus.of(tester.element(tile));
+          focus.requestFocus();
+          await tester.pump();
+          expect(focus.hasPrimaryFocus, isTrue);
+        }
+        final other = VideoFilter(value: 'second', channelId: originalId);
+        await tester.runAsync(() => db.saveFilter(other));
+        cubit.refreshFilters();
+        await tester.pump();
+        expect(lookup.requests, 1);
+        expect(row(other), findsOneWidget);
+        lookup.response.complete(_channel(originalId));
+        await tester.pumpAndSettle();
+        expect(find.text('Creator $originalId'), findsOneWidget);
+        if (tv) expect(focus!.hasPrimaryFocus, isTrue);
+        final global = VideoFilter(value: 'unscoped');
+        await tester.runAsync(() async {
+          await db.deleteFilter(other);
+          await db.saveFilter(global);
+        });
+        cubit.refreshFilters();
+        await tester.pumpAndSettle();
+        expect(row(other), findsNothing);
+        expect(original, findsOneWidget);
+        expect(tester.getTopLeft(row(global)).dy,
+            lessThan(tester.getTopLeft(original).dy));
+        expect(lookup.requests, 1);
+        if (tv) expect(focus!.hasPrimaryFocus, isTrue);
+
+        lookup.sessionRevision++;
+        lookup.response = Completer<Channel>()..complete(_channel('wrong'));
+        cubit.refreshFilters();
+        await tester.pumpAndSettle();
+        expect(lookup.requests, 2);
+        expect(find.text(originalId), findsOneWidget);
+        expect(find.text('Creator $originalId'), findsNothing);
+      });
+
       testWidgets(
           '${tv ? 'TV' : 'phone'} waits for save, permits retry and leaves a covering dialog open',
           (tester) async {

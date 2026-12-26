@@ -2,23 +2,20 @@ import 'package:auto_route/auto_route.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:clipious/l10n/generated/app_localizations.dart';
-import 'package:clipious/extensions.dart';
 import 'package:clipious/router.dart';
-import 'package:clipious/settings/states/video_filter_channel.dart';
 import 'package:clipious/settings/views/components/video_filter_channel.dart';
 
-import '../../models/db/video_filter.dart';
 import '../../states/video_filter.dart';
 
 @RoutePage()
 class VideoFilterSettingsScreen extends StatelessWidget {
   const VideoFilterSettingsScreen({super.key});
 
-  createFilter(BuildContext context, {String? channelId}) {
+  void createFilter(BuildContext context) {
     var cubit = context.read<VideoFilterCubit>();
 
     AutoRouter.of(context)
-        .push(VideoFilterSetupRoute(channelId: channelId))
+        .push(VideoFilterSetupRoute())
         .then((value) => cubit.refreshFilters());
   }
 
@@ -27,16 +24,9 @@ class VideoFilterSettingsScreen extends StatelessWidget {
     var locals = AppLocalizations.of(context)!;
     ColorScheme colors = Theme.of(context).colorScheme;
     return BlocProvider(
-      create: (context) => VideoFilterCubit(const VideoFilterState()),
+      create: (context) => VideoFilterCubit(),
       child: BlocBuilder<VideoFilterCubit, VideoFilterState>(
           builder: (context, state) {
-        var cubit = context.read<VideoFilterCubit>();
-
-        Map<String, List<VideoFilter>> mappedFilters = state.filters.groupBy(
-          (p0) => p0.channelId ?? allChannels,
-        );
-        List<String> keys = mappedFilters.keys.toList();
-        keys.sort(cubit.sortChannels);
         return Scaffold(
             appBar: AppBar(
               title: Text(locals.videoFilters),
@@ -53,14 +43,14 @@ class VideoFilterSettingsScreen extends StatelessWidget {
                     padding: const EdgeInsets.all(8.0),
                     child: Text(locals.videoFiltersExplanation),
                   ),
-                  keys.isNotEmpty
+                  state.isNotEmpty
                       ? Expanded(
                           child: ListView.builder(
-                            itemCount: keys.length,
+                            itemCount: state.length,
                             itemBuilder: (context, index) {
+                              final group = state[index];
                               return VideoFilterChannel(
-                                  key: UniqueKey(),
-                                  filters: mappedFilters[keys[index]] ?? []);
+                                  key: ValueKey(group.key), group: group);
                             },
                           ),
                         )
