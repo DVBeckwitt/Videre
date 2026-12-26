@@ -301,41 +301,51 @@ class _WatchChapterRowsState extends State<WatchChapterRows> {
                 padding: const EdgeInsets.all(16),
                 child: Text(locals.musicNoResults)))
         : rows;
-    return Column(
-      mainAxisSize: widget.inline ? MainAxisSize.min : MainAxisSize.max,
-      children: [
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-          child: TextField(
-            key: const ValueKey('watch-chapter-search'),
-            controller: _search,
-            onChanged: _filter,
-            textInputAction: TextInputAction.search,
-            decoration: InputDecoration(
-              isDense: true,
-              hintText: locals.search,
-              prefixIcon: const Icon(Icons.search_rounded),
-              suffixIcon: _search.text.isEmpty
-                  ? null
-                  : IconButton(
-                      tooltip:
-                          MaterialLocalizations.of(context).clearButtonTooltip,
-                      icon: const Icon(Icons.clear_rounded),
-                      onPressed: () {
-                        _search.clear();
-                        _filter('');
-                      },
-                    ),
-            ),
-          ),
+    final field = Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+      child: TextField(
+        key: const ValueKey('watch-chapter-search'),
+        controller: _search,
+        onChanged: _filter,
+        textInputAction: TextInputAction.search,
+        decoration: InputDecoration(
+          isDense: true,
+          hintText: locals.search,
+          prefixIcon: const Icon(Icons.search_rounded),
+          suffixIcon: _search.text.isEmpty
+              ? null
+              : IconButton(
+                  tooltip: MaterialLocalizations.of(context).clearButtonTooltip,
+                  icon: const Icon(Icons.clear_rounded),
+                  onPressed: () {
+                    _search.clear();
+                    _filter('');
+                  },
+                ),
         ),
-        if (widget.inline)
-          ConstrainedBox(
-              constraints: BoxConstraints(maxHeight: 4 * extent!),
-              child: results)
-        else
-          Expanded(child: results),
-      ],
+      ),
     );
+    if (widget.inline) {
+      return Column(mainAxisSize: MainAxisSize.min, children: [
+        field,
+        ConstrainedBox(
+            constraints: BoxConstraints(maxHeight: 4 * extent!),
+            child: results),
+      ]);
+    }
+    return LayoutBuilder(builder: (context, constraints) {
+      // Keep a result tappable when a landscape keyboard leaves little height.
+      final beside = !widget.tv &&
+          MediaQuery.viewInsetsOf(context).bottom > 0 &&
+          constraints.maxWidth >= 480 &&
+          constraints.maxHeight < extent! + kMinInteractiveDimension;
+      return Flex(
+          direction: beside ? Axis.horizontal : Axis.vertical,
+          children: [
+            SizedBox(
+                width: beside ? constraints.maxWidth * .4 : null, child: field),
+            Expanded(child: results),
+          ]);
+    });
   }
 }

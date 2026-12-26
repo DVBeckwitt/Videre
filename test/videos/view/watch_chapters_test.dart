@@ -464,6 +464,43 @@ void main() {
     });
   }
 
+  testWidgets(
+      'large landscape chapter search recovers from no matches above the keyboard',
+      (tester) async {
+    tester.platformDispatcher.textScaleFactorTestValue = 2;
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    await pumpWatch(tester, longVideo, size: const Size(740, 360));
+    await tester.ensureVisible(rail);
+    await tester.scrollUntilVisible(jump(7), 400,
+        scrollable:
+            find.descendant(of: rail, matching: find.byType(Scrollable)));
+    await tester.tap(jump(7));
+    await tester.pumpAndSettle();
+    expect(player.state.position, const Duration(seconds: 210));
+    unawaited(WatchChapterList.showCurrent(tester.element(launcher)));
+    await tester.pumpAndSettle();
+
+    await tester.enterText(search, 'Missing chapter');
+    tester.view.viewInsets = const FakeViewPadding(bottom: 208);
+    addTearDown(tester.view.resetViewInsets);
+    await tester.pumpAndSettle();
+    final noResults =
+        AppLocalizations.of(tester.element(search))!.musicNoResults;
+    expect(tester.testTextInput.isVisible, isTrue);
+    expect(find.text(noResults).hitTestable(), findsOneWidget);
+
+    await tester.enterText(search, 'Part 19');
+    await tester.pumpAndSettle();
+    final match = chapter('Part 19');
+    expect(match.hitTestable(), findsOneWidget);
+    await tester.tap(match);
+    await tester.pumpAndSettle();
+    expect(player.state.position, const Duration(seconds: 570));
+    expect(tester.testTextInput.isVisible, isFalse);
+    expect(chapterList, findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('narrow RTL rail and inline search stay usable at large text',
       (tester) async {
     tester.platformDispatcher.textScaleFactorTestValue = 2;
