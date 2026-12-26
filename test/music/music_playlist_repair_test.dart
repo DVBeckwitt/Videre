@@ -55,6 +55,22 @@ class _App extends AppCubit {
   initState() {}
 }
 
+class _DelayedRepair extends Service {
+  final result = Completer<bool>();
+  bool started = false;
+
+  @override
+  Future<bool> replaceLocalPlaylistMusicEntries(
+    PlaylistReference source, {
+    required Playlist expected,
+    required Map<int, Video> replacements,
+    required bool Function() isCurrent,
+  }) {
+    started = isCurrent();
+    return result.future;
+  }
+}
+
 class _Catalog extends MusicCatalogService {
   final checks = <String>[];
   final searches = <String>[];
@@ -277,22 +293,64 @@ void main() {
     await tester.pumpAndSettle();
   }
 
+  Future<void> selectRepair(WidgetTester tester) async {
+    await show(tester,
+        MusicPlaylistEditActions(playlist: original, reference: reference));
+    expect(catalog.checks, isEmpty);
+    await tester.tap(find.byKey(const ValueKey('music-playlist-edit')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Repair unavailable songs'));
+    await tester.pumpAndSettle();
+    expect(tester.widget<FilledButton>(apply).onPressed, isNull);
+    expect(find.byType(CheckboxListTile), findsNWidgets(2));
+    await tester.tap(find.byKey(const ValueKey('music-playlist-repair-3')));
+    await tester.pumpAndSettle();
+    expect(read().videos.last.videoId, _song.videoId);
+  }
+
+  for (final retired in [false, true]) {
+    testWidgets(
+        'covered repair completes only its own dialog (session changed: $retired)',
+        (tester) async {
+      final backend = _DelayedRepair();
+      service = backend;
+      await selectRepair(tester);
+      final page = tester.element(find.byType(MusicPlaylistEditActions));
+      final repair = ModalRoute.of<int>(tester.element(apply))!;
+      final navigator = Navigator.of(page);
+      await tester.tap(apply);
+      await tester.pump();
+      expect(backend.started, isTrue);
+      final newer = showDialog<int>(
+          context: page,
+          builder: (_) => const AlertDialog(title: Text('New dialog')));
+      await tester.pump();
+      if (retired) {
+        app.setGlobalLoading(true);
+        await tester.pump();
+      }
+      backend.result.complete(true);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(find.text('New dialog'), findsOneWidget);
+      expect(find.byType(LinearProgressIndicator), findsNothing);
+      expect(await repair.popped, retired ? isNull : 1);
+      // The session cancels its subscription to the app created in setUp.
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      navigator.pop(42);
+      await tester.pumpAndSettle();
+      expect(await newer, 42);
+      expect(navigator.canPop(), isFalse);
+      expect(find.text('1 recording replaced.'),
+          retired ? findsNothing : findsOneWidget);
+    });
+  }
+
   for (final recovers in [false, true]) {
     testWidgets(
         'edit menu repairs only checked occurrences after recheck (recovers: $recovers)',
         (tester) async {
-      await show(tester,
-          MusicPlaylistEditActions(playlist: original, reference: reference));
-      expect(catalog.checks, isEmpty);
-      await tester.tap(find.byKey(const ValueKey('music-playlist-edit')));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Repair unavailable songs'));
-      await tester.pumpAndSettle();
-      expect(tester.widget<FilledButton>(apply).onPressed, isNull);
-      expect(find.byType(CheckboxListTile), findsNWidgets(2));
-      await tester.tap(find.byKey(const ValueKey('music-playlist-repair-3')));
-      await tester.pumpAndSettle();
-      expect(read().videos.last.videoId, _song.videoId);
+      await selectRepair(tester);
       catalog.recovered = recovers;
       await confirm(tester,
           saved: recovers

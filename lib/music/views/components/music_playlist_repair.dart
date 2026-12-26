@@ -100,7 +100,7 @@ class _ReviewState extends State<_Review> {
     isCurrent: () => mounted && _route?.isCurrent == true && widget.isCurrent(),
     hasOfflineSource: widget.session.hasOfflineSource,
   );
-  ModalRoute<dynamic>? _route;
+  ModalRoute<int>? _route;
   final _requests = HttpRequestCancellation();
   final _approved = <int, Video>{};
   List<MapEntry<int, Video?>>? _results;
@@ -168,8 +168,12 @@ class _ReviewState extends State<_Review> {
       if (!canSave() || !await widget.save(changes, canSave)) {
         throw const MusicPlaylistAccessChanged();
       }
-      if (mounted && _route?.isCurrent == true) {
-        Navigator.of(context).pop(changes.length);
+      final route = _route;
+      if (!mounted || route == null || !route.isActive) return;
+      if (route.isCurrent) {
+        route.navigator!.pop(changes.length);
+      } else {
+        route.navigator!.removeRoute(route, changes.length);
       }
     } catch (error) {
       _failed(error);
