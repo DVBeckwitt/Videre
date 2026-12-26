@@ -13,57 +13,40 @@ class TvChannelCubit extends Cubit<TvChannelController> {
   final GlobalKey streamTitle = GlobalKey();
 
   TvChannelCubit(super.initialState) {
-    onReady();
-  }
-
-  Future<void> onReady() async {
     scrollController.addListener(onScroll);
   }
 
   @override
-  close() async {
+  Future<void> close() {
     scrollController.dispose();
-    super.close();
+    return super.close();
   }
 
-  scrollToTop(BuildContext context, bool scroll) {
+  void scrollToTop(BuildContext context, bool scroll) {
     if (scroll) {
       AppMotion.scrollTo(context, scrollController, 0,
           duration: animationDuration ~/ 2);
     }
   }
 
-  // we only update those values if is false because with continuation there could be no new values but we still want to display those
-  // meaning we expect it to be modified once.
-  setHasPlaylists(bool value) {
-    var state = this.state.copyWith();
-    if (!state.hasPlaylist) {
-      emit(state.copyWith(hasPlaylist: value));
-    }
+  // Empty continuation pages leave previously populated shelves visible.
+  void setHasPlaylists(bool value) {
+    if (value && !state.hasPlaylist) emit(state.copyWith(hasPlaylist: true));
   }
 
-  setHasStreams(bool value) {
-    var state = this.state.copyWith();
-    if (!state.hasStreams) {
-      emit(state.copyWith(hasStreams: value));
-    }
+  void setHasStreams(bool value) {
+    if (value && !state.hasStreams) emit(state.copyWith(hasStreams: true));
   }
 
-  setHasVideos(bool value) {
-    var state = this.state.copyWith();
-    if (!state.hasVideos) {
-      emit(state.copyWith(hasVideos: value));
-    }
+  void setHasVideos(bool value) {
+    if (value && !state.hasVideos) emit(state.copyWith(hasVideos: true));
   }
 
-  setHasShorts(bool value) {
-    var state = this.state.copyWith();
-    if (!state.hasShorts) {
-      emit(state.copyWith(hasShorts: value));
-    }
+  void setHasShorts(bool value) {
+    if (value && !state.hasShorts) emit(state.copyWith(hasShorts: true));
   }
 
-  scrollTo(GlobalKey key, bool focus) {
+  void scrollTo(GlobalKey key, bool focus) {
     if (key.currentContext != null && focus) {
       Scrollable.ensureVisible(key.currentContext!,
           alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtStart,
@@ -73,11 +56,9 @@ class TvChannelCubit extends Cubit<TvChannelController> {
   }
 
   void onScroll() {
-    var state = this.state.copyWith();
-    if (scrollController.offset == 0) {
-      emit(state.copyWith(showBackground: false));
-    } else if (!state.showBackground) {
-      emit(state.copyWith(showBackground: true));
+    final showBackground = scrollController.offset != 0;
+    if (state.showBackground != showBackground) {
+      emit(state.copyWith(showBackground: showBackground));
     }
   }
 }

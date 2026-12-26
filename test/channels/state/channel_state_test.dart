@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:clipious/channels/models/channel.dart';
 import 'package:clipious/channels/models/channel_sort_by.dart';
 import 'package:clipious/channels/states/channel.dart';
+import 'package:clipious/channels/states/tv_channel.dart';
 import 'package:clipious/channels/views/tv/screens/channel.dart';
 import 'package:clipious/globals.dart';
 import 'package:clipious/l10n/generated/app_localizations.dart';
@@ -128,6 +129,51 @@ void main() {
       expect(channelService.responses, hasLength(1));
     });
   }
+
+  testWidgets('TV channel emits only shelf and background transitions',
+      (tester) async {
+    final cubit = TvChannelCubit(const TvChannelController());
+    addTearDown(cubit.close);
+    final changes = <TvChannelController>[];
+    final subscription = cubit.stream.listen(changes.add);
+    addTearDown(subscription.cancel);
+    await tester.pumpWidget(Directionality(
+        textDirection: TextDirection.ltr,
+        child: SingleChildScrollView(
+          controller: cubit.scrollController,
+          child: const SizedBox(height: 2000),
+        )));
+
+    for (final update in [
+      cubit.setHasVideos,
+      cubit.setHasShorts,
+      cubit.setHasStreams,
+      cubit.setHasPlaylists,
+    ]) {
+      update(false);
+      update(true);
+      update(false);
+      update(true);
+    }
+    for (var offset = 1; offset <= 120; offset++) {
+      cubit.scrollController.jumpTo(offset.toDouble());
+    }
+
+    cubit.scrollController.jumpTo(0);
+    await tester.pump();
+    const allShelves = TvChannelController(
+        hasVideos: true, hasShorts: true, hasStreams: true, hasPlaylist: true);
+    expect(changes, [
+      const TvChannelController(hasVideos: true),
+      const TvChannelController(hasVideos: true, hasShorts: true),
+      const TvChannelController(
+          hasVideos: true, hasShorts: true, hasStreams: true),
+      allShelves,
+      allShelves.copyWith(showBackground: true),
+      allShelves,
+    ]);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
 
   testWidgets('TV channel failures provide a focused retry action',
       (tester) async {
