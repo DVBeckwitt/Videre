@@ -1099,7 +1099,8 @@ void main() {
   }
 
   List<String> serveSearchPage(List<MusicTrack> tracks,
-      {Future<int> Function(String)? detailStatus}) {
+      {Future<int> Function(String)? detailStatus,
+      Future<void> Function()? beforeNextPage}) {
     final rows = {
       for (final track in tracks)
         track.videoId: {
@@ -1120,6 +1121,10 @@ void main() {
       final query = request.url.queryParameters;
       final key = query['type'] ?? request.url.pathSegments.last;
       calls.add(key);
+      if (key == 'video' && query['page'] == '2' && beforeNextPage != null) {
+        await beforeNextPage!();
+        beforeNextPage = null;
+      }
       final body = key == 'video' && query['page'] == '1'
           ? rows.values.toList()
           : rows[key] ?? [];
@@ -1218,6 +1223,233 @@ void main() {
     expect(retry, findsNothing);
     expect(api.probes, 6);
     await tester.pump(const Duration(minutes: 1));
+  });
+
+  MusicRecommendationPlayability timedProbes(WidgetTester tester) {
+    catalog.probe = true;
+    return MusicRecommendationPlayability.installForTesting(db,
+        primary: _server, preflight: null, clock: tester.binding.clock.now);
+  }
+
+  for (final recovered in [false, true]) {
+    testWidgets(
+        'a 49-song genre revisits only its timed out row once (recovered: $recovered)',
+        (tester) async {
+      final rows = singles(50);
+      final calls = serveSearchPage(rows);
+      final policy = timedProbes(tester);
+      final route = BackendPlayback(_server);
+      final stalled = rows[1];
+      final warm = rows.where((song) => song != stalled);
+      for (final song in warm) {
+        policy.recordPlayback(
+            song.toVideo(), route, MusicPlayabilityOutcome.played);
+      }
+      api.onProbe = (_) async => throw TimeoutException('Metadata timed out');
+      await show(tester, requirePlayable: true);
+      expect(displayedIds(tester), warm.map((song) => song.videoId));
+      expect(retry, findsNothing);
+      expect(api.probeIds, [stalled.videoId]);
+      final originalCalls = calls.toList();
+      await tester.pump(MusicRecommendationPlayability.unknownLifetime ~/ 2);
+      expect(api.probes, 1);
+      if (recovered) {
+        policy.recordPlayback(
+            stalled.toVideo(), route, MusicPlayabilityOutcome.played);
+      } else {
+        await show(tester, visible: false, requirePlayable: true);
+      }
+      await tester.pump(MusicRecommendationPlayability.unknownLifetime);
+      await tester.pumpAndSettle();
+      if (!recovered) {
+        expect(api.probes, 1);
+        await show(tester, requirePlayable: true);
+      }
+      expect(displayedIds(tester),
+          (recovered ? rows : warm).map((song) => song.videoId));
+      expect(api.probes, recovered ? 1 : 2);
+      await tester.pump(const Duration(minutes: 1));
+      await tester.pumpAndSettle();
+      expect(api.probes, recovered ? 1 : 2);
+      expect(calls, originalCalls);
+    });
+  }
+
+  for (final count in [3, 51]) {
+    testWidgets('a completed genre with $count candidates stays idle',
+        (tester) async {
+      final rows = singles(count);
+      final calls = serveSearchPage(rows);
+      final policy = timedProbes(tester);
+      final short = count < 50;
+      final warm = short ? rows : rows.skip(1);
+      for (final song in warm) {
+        policy.recordPlayback(song.toVideo(), BackendPlayback(_server),
+            MusicPlayabilityOutcome.played);
+      }
+      api.onProbe = (_) async => throw TimeoutException('Metadata timed out');
+      await show(tester, requirePlayable: true);
+      expect(displayedIds(tester), warm.map((song) => song.videoId));
+      final originalCalls = calls.toList();
+      await tester.pump(const Duration(minutes: 1));
+      await tester.pumpAndSettle();
+      expect(api.probeIds, [if (!short) rows.first.videoId]);
+      expect(calls, originalCalls);
+    });
+  }
+
+  for (final (denied, duringSearch) in [
+    (false, false),
+    (true, false),
+    (true, true)
+  ]) {
+    testWidgets(
+        'an isolated metadata timeout respects other shelves (denied: $denied, during search: $duringSearch)',
+        (tester) async {
+      final rows = singles(2);
+      final policy = timedProbes(tester);
+      Future<void> checkOtherShelf(MusicTrack song) async {
+        await policy
+            .filter([song], discovery: true, toVideo: (song) => song.toVideo());
+      }
+
+      Future<void> denyOtherShelf() async {
+        api.onProbe = (_) async => throw InvidiousServiceError('Denied',
+            statusCode: 403,
+            retryAfter: duringSearch ? const Duration(seconds: 5) : null);
+        await checkOtherShelf(rows.last);
+      }
+
+      final calls = serveSearchPage([rows.first],
+          beforeNextPage: duringSearch ? denyOtherShelf : null);
+      api.onProbe = (_) async => throw TimeoutException('Metadata timed out');
+      if (!denied) await checkOtherShelf(rows.first);
+      await show(tester, requirePlayable: true);
+      expect(api.probeIds,
+          [rows.first.videoId, if (duringSearch) rows.last.videoId]);
+      if (duringSearch) {
+        expect(tester.widget<TextButton>(retry).onPressed, isNull);
+      }
+      if (denied && !duringSearch) await denyOtherShelf();
+      await tester.pump(MusicRecommendationPlayability.unknownLifetime);
+      await tester.pumpAndSettle();
+      expect(api.probeIds,
+          [rows.first.videoId, (denied ? rows.last : rows.first).videoId]);
+      expect(retry, denied ? findsOneWidget : findsNothing);
+      if (denied) expect(tester.widget<TextButton>(retry).onPressed, isNotNull);
+      await tester.pump(const Duration(minutes: 1));
+      await tester.pumpAndSettle();
+      expect(api.probes, 2);
+      if (duringSearch) {
+        expect(calls.where((key) => key == 'video'), hasLength(2));
+      }
+    });
+  }
+
+  testWidgets('losing an admitted song cannot bypass a pending route refusal',
+      (tester) async {
+    final rows = singles(3);
+    serveSearchPage(rows.take(2).toList());
+    final policy = timedProbes(tester);
+    final first = rows.first.toVideo();
+    final route = BackendPlayback(_server);
+    policy.recordPlayback(first, route, MusicPlayabilityOutcome.played);
+    api.onProbe = (_) async => throw TimeoutException('Metadata timed out');
+    await show(tester, requirePlayable: true);
+    expect(displayedIds(tester), [rows.first.videoId]);
+    api.onProbe =
+        (_) async => throw InvidiousServiceError('Denied', statusCode: 403);
+    await policy.filter([rows.last],
+        discovery: true, toVideo: (song) => song.toVideo());
+    policy.recordPlayback(first, route, MusicPlayabilityOutcome.decoderFailure);
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(minutes: 1));
+    await tester.pumpAndSettle();
+    expect(api.probeIds, [rows[1].videoId, rows.last.videoId]);
+    expect(tester.widget<TextButton>(retry).onPressed, isNotNull);
+  });
+
+  testWidgets('an isolated metadata retry leaves other inconclusive rows alone',
+      (tester) async {
+    final rows = singles(2);
+    serveSearchPage(rows);
+    timedProbes(tester);
+    api.onProbe = (index) async {
+      if (api.probeIds[index - 1] == rows.first.videoId) {
+        throw const FormatException('Malformed detail');
+      }
+      throw TimeoutException('Metadata timed out');
+    };
+    await show(tester, requirePlayable: true);
+    final previous = api.probes;
+    expect(previous, 2);
+    await tester.pump(MusicRecommendationPlayability.unknownLifetime);
+    await tester.pumpAndSettle();
+    expect(api.probeIds.skip(previous), [rows.last.videoId]);
+    await tester.pump(const Duration(minutes: 1));
+    await tester.pumpAndSettle();
+    expect(api.probes, previous + 1);
+  });
+
+  testWidgets(
+      'an isolated metadata retry renews expired songs after a hidden visit',
+      (tester) async {
+    final rows = singles(2);
+    final calls = serveSearchPage(rows);
+    final policy = timedProbes(tester);
+    void confirmFirst() => policy.recordPlayback(rows.first.toVideo(),
+        BackendPlayback(_server), MusicPlayabilityOutcome.played);
+    confirmFirst();
+    api.onProbe = (index) async {
+      if (api.probeIds[index - 1] == rows.first.videoId) confirmFirst();
+      throw TimeoutException('Metadata timed out');
+    };
+    await show(tester, requirePlayable: true);
+    expect(displayedIds(tester), [rows.first.videoId]);
+    final originalCalls = calls.toList();
+    await show(tester, visible: false, requirePlayable: true);
+    await tester.pump(const Duration(hours: 7));
+    await tester.pumpAndSettle();
+    expect(api.probeIds, [rows.last.videoId]);
+    expect(policy.isKnownPlayable(rows.first.toVideo()), isFalse);
+    await show(tester, requirePlayable: true);
+    expect(api.probeIds,
+        [rows.last.videoId, rows.first.videoId, rows.last.videoId]);
+    expect(displayedIds(tester), [rows.first.videoId]);
+    await tester.pump(const Duration(minutes: 1));
+    await tester.pumpAndSettle();
+    expect(api.probes, 3);
+    expect(calls, originalCalls);
+  });
+
+  testWidgets(
+      'an isolated metadata deadline shared with another shelf retries once',
+      (tester) async {
+    final rows = singles(1);
+    serveSearchPage(rows);
+    final policy = timedProbes(tester);
+    final pending = Completer<void>();
+    api.onProbe = (index) async {
+      if (index == 1) await pending.future;
+      throw TimeoutException('Metadata timed out');
+    };
+    await show(tester, requirePlayable: true);
+    expect(api.probes, 1);
+    final joined =
+        policy.filter(rows, discovery: true, toVideo: (song) => song.toVideo());
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 5));
+    pending.complete();
+    await tester.pumpAndSettle();
+    expect(await joined, isEmpty);
+    expect(policy.remainingMetadataBackoff(rows.single.toVideo()), isNull);
+    expect(api.probes, 1);
+    await tester.pump(MusicRecommendationPlayability.unknownLifetime);
+    await tester.pumpAndSettle();
+    expect(api.probes, 2);
+    await tester.pump(const Duration(minutes: 1));
+    await tester.pumpAndSettle();
+    expect(api.probes, 2);
   });
 
   for (final recovered in [0, 9]) {
