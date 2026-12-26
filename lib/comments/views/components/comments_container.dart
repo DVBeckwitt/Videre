@@ -75,19 +75,17 @@ class CommentsContainer extends StatelessWidget {
             final dismiss = CommentsPanelDismissal.maybeOf(context);
             final physics =
                 dismiss != null ? const AlwaysScrollableScrollPhysics() : null;
-            final list = state.sortBy == 'timed'
-                ? TimedCommentsView(scrollPhysics: physics)
-                : SingleChildScrollView(
-                    key: ValueKey(state.sortBy),
-                    physics: physics,
-                    child: state.sortBy == 'top'
-                        ? const CommentsList()
-                        : CommentsView(
-                            video: sourceVideo,
-                            source: state.source,
-                            sortBy: state.sortBy,
-                          ),
-                  );
+            final comments = CommentsList.scrollable(
+                key: ValueKey(state.sortBy), physics: physics);
+            final list = switch (state.sortBy) {
+              'timed' => TimedCommentsView(scrollPhysics: physics),
+              'top' => comments,
+              _ => CommentsView(
+                  video: sourceVideo,
+                  source: state.source,
+                  sortBy: state.sortBy,
+                  list: comments),
+            };
             return BlocProvider(
               key: ValueKey((state.source, currentKey)),
               create: (_) => CommentsCubit.forVideo(

@@ -554,6 +554,69 @@ void main() {
         ]));
   });
 
+  for (final sort in ['Top', 'New']) {
+    testWidgets('Watch $sort builds a long comment thread on demand',
+        (tester) async {
+      final rows = List.generate(
+          200,
+          (i) => _comment('Parent $i',
+              replies: i == 0 ? CommentReplies(1, 'reply') : null));
+      final page = VideoComments(201, _video.videoId, 'more', rows);
+      await _pumpComments(
+          tester,
+          CommentsContainer(
+              video: _video,
+              watchStyle: true,
+              topPage: sort == 'Top'
+                  ? page
+                  : VideoComments(0, _video.videoId, null, [])),
+          scrollable: false);
+      if (sort == 'New') {
+        await tester.tap(find.widgetWithText(ChoiceChip, 'New'));
+        await tester.pump();
+        fakeService.responses.single.complete(page);
+      }
+      await tester.pumpAndSettle();
+      expect(find.byType(SingleCommentView).evaluate().length, lessThan(30));
+      expect(find.text('Parent 0'), findsOneWidget);
+      expect(find.text('Parent 199'), findsNothing);
+      await tester.tap(find.text('1 reply'));
+      await tester.pump();
+      fakeService.responses.last.complete(
+          VideoComments(1, _video.videoId, null, [_comment('Child')]));
+      await tester.pumpAndSettle();
+      expect(find.text('Child'), findsOneWidget);
+
+      final scroll =
+          tester.state<ScrollableState>(find.byType(Scrollable).first).position;
+      scroll.jumpTo(6000);
+      await tester.pumpAndSettle();
+      scroll.jumpTo(0);
+      await tester.pumpAndSettle();
+      expect(find.text('Child'), findsOneWidget);
+      expect(
+          fakeService.requests
+              .where((request) => request.continuation == 'reply'),
+          hasLength(1));
+
+      final more = find.widgetWithText(FilledButton, 'Load more');
+      for (var attempt = 0; attempt < 8 && more.evaluate().isEmpty; attempt++) {
+        scroll.jumpTo(scroll.maxScrollExtent);
+        await tester.pumpAndSettle();
+      }
+      await tester.ensureVisible(more);
+      await tester.tap(more);
+      await tester.pump();
+      expect(fakeService.requests.last.continuation, 'more');
+      fakeService.responses.last.complete(
+          VideoComments(201, _video.videoId, null, [_comment('Last parent')]));
+      await tester.pumpAndSettle();
+      scroll.jumpTo(scroll.maxScrollExtent);
+      await tester.pumpAndSettle();
+      expect(find.text('Last parent'), findsOneWidget);
+    });
+  }
+
   testWidgets('reopening Watch comments retains the loaded Top pages',
       (tester) async {
     await _pumpComments(
