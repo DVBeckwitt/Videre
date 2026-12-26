@@ -285,16 +285,76 @@ final class MusicRecommendationPlayability {
 
   /// Metadata may appear in Discover before a media opening is confirmed.
   /// This does not grant playback evidence to queues or other surfaces.
-  bool canPreviewDiscovery(Video candidate, Server server) {
-    if (!_active || !_admitted(candidate, server)) return false;
-    if (_testPrimary == null && !_routeIsCurrent(server)) return false;
-    // A tap can already have failed before the first background lookup
-    // establishes _primary. Honor the actual route's decoder evidence too.
-    final observation = _recent((_scope(server), candidate.videoId));
-    return observation?.excludedFromDiscovery != true &&
-        (_primary == null
-            ? observation?.playable != false
-            : !isKnownUnplayable(candidate));
+  bool canPreviewDiscovery(Video candidate, Server server) =>
+      discoveryCandidates([candidate], previewOn: server, toVideo: (v) => v)
+          .isNotEmpty;
+
+  /// Filter one synchronous snapshot. A null [previewOn] restores ranking
+  /// inputs only, including rows whose playback evidence may change later.
+  List<T> discoveryCandidates<T>(Iterable<T> candidates,
+      {required Server? previewOn,
+      required Video Function(T) toVideo,
+      Iterable<T> familiar = const []}) {
+    if (previewOn == null && familiar.isEmpty) {
+      return candidates.toList(growable: false);
+    }
+    if (previewOn != null &&
+        (!_active || (_testPrimary == null && !_routeIsCurrent(previewOn)))) {
+      return <T>[];
+    }
+    final primary = _primary;
+    final sameRoute = primary != null && primary == previewOn;
+    final previewScope = previewOn == null ? null : _scope(previewOn);
+    final current = primary != null &&
+        ((sameRoute && _testPrimary == null) || _routeIsCurrent(primary));
+    final scope = !current
+        ? null
+        : sameRoute
+            ? previewScope
+            : _scope(primary);
+
+    // A visible, played copy can stand for a weaker upload of the same
+    // recording. Rebuild the index on each call so privacy and expiry apply.
+    final played = <(String, String), List<(Video, MusicVideoRecording)>>{};
+    if (scope != null && primary != null) {
+      for (final item in familiar) {
+        final copy = toVideo(item);
+        if (_preference((scope, copy.videoId)) !=
+            MusicPlayabilityPreference.played) {
+          continue;
+        }
+        final other = _versionIdentity(copy, primary);
+        if (other != null) {
+          (played[_recordingKey(other)] ??= []).add((copy, other));
+        }
+      }
+    }
+
+    return candidates.where((item) {
+      final video = toVideo(item);
+      if (previewOn != null && previewScope != null) {
+        if (!_admitted(video, previewOn)) return false;
+        // Taps may have failed on the preview route before _primary was set.
+        final observation = _recent((previewScope, video.videoId));
+        if (observation?.excludedFromDiscovery == true) return false;
+        if (primary == null || (current && sameRoute)) {
+          if (observation?.playable == false) return false;
+        } else if (scope != null &&
+            _admitted(video, primary) &&
+            _recent((scope, video.videoId))?.playable == false) {
+          return false;
+        }
+      }
+      if (played.isEmpty || primary == null || scope == null) return true;
+      final recording = _versionIdentity(video, primary);
+      if (recording == null) return true;
+      final matches = played[_recordingKey(recording)];
+      return matches == null ||
+          _preference((scope, video.videoId)) ==
+              MusicPlayabilityPreference.played ||
+          !matches.any(
+              (copy) => _sameRecording(video, recording, copy.$1, copy.$2));
+    }).toList(growable: false);
   }
 
   bool excludedFromDiscovery(Video song) {
@@ -383,29 +443,6 @@ final class MusicRecommendationPlayability {
     return primary != null && _routeIsCurrent(primary)
         ? _preferredVersions(supplied, toVideo, primary, _scope(primary))
         : supplied;
-  }
-
-  /// A visible, played copy can stand for a weaker upload of the recording.
-  /// Compare only current public evidence and the same exact identity used
-  /// when choosing a representative within a shelf.
-  bool hasStrongerPlayedCopy(Video candidate, Iterable<Video> visible) {
-    final primary = _primary;
-    if (primary == null || !_routeIsCurrent(primary)) return false;
-    final scope = _scope(primary);
-    if (_preference((scope, candidate.videoId)) ==
-        MusicPlayabilityPreference.played) {
-      return false;
-    }
-    final recording = _versionIdentity(candidate, primary);
-    if (recording == null) return false;
-    return visible.any((copy) {
-      if (_preference((scope, copy.videoId)) !=
-          MusicPlayabilityPreference.played) {
-        return false;
-      }
-      final other = _versionIdentity(copy, primary);
-      return other != null && _sameRecording(candidate, recording, copy, other);
-    });
   }
 
   bool? _known(Video candidate) {

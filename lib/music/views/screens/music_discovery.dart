@@ -670,6 +670,16 @@ class _DiscoverySession {
   MusicRecommendationPlayability get playability =>
       MusicRecommendationPlayability.forProfile(database, app.profileId);
 
+  List<MusicTrack> previewTracks(Iterable<MusicTrack> songs,
+      {List<MusicTrack> familiar = const []}) {
+    final server = musicServer;
+    if (server == null) return const [];
+    return playability.discoveryCandidates(songs,
+        previewOn: server,
+        toVideo: (song) => song.toVideo(),
+        familiar: familiar);
+  }
+
   late final _genreVisibility =
       MusicVisibility.forProfile(database, app.profileId);
   late final genreRecommendations =
@@ -722,10 +732,10 @@ class _DiscoverySession {
                               isCurrent() && access?.value == revision);
                     },
                   ),
-            visiblePlaylistTracks: (songs) => visible(songs.where((track) =>
-                playability.canPreviewDiscovery(
-                    track.toVideo(), musicServer!) &&
-                cache?.availability.recentlyMissing(track.videoId) != true)),
+            visiblePlaylistTracks: (songs) => visible(previewTracks(songs)
+                .where((track) =>
+                    cache?.availability.recentlyMissing(track.videoId) !=
+                    true)),
             isCurrent: () =>
                 isCurrent() &&
                 access?.value == revision &&
@@ -1173,22 +1183,19 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
                   session.database, session.app.profileId))
               .contains(artist));
 
-  bool _hasPlayedCopy(_DiscoverySession session, MusicTrack track) =>
-      widget.familiarTracks.isNotEmpty &&
-      session.playability.hasStrongerPlayedCopy(
-          track.toVideo(), widget.familiarTracks.map((song) => song.toVideo()));
-
-  bool _availableHere(_DiscoverySession session, MusicVisibility visibility,
-          MusicTrack song) =>
-      !widget.displayedIds.contains(song.videoId) &&
-      session.playability
-          .canPreviewDiscovery(song.toVideo(), session.musicServer!) &&
-      !_hasPlayedCopy(session, song) &&
-      session.cache?.availability.recentlyMissing(song.videoId) != true &&
-      !visibility.isSnoozed(song.videoId) &&
-      (song.isListed != null ||
-          song.watchSource == null ||
-          session.cache?.discoveryChartDenied != true);
+  Iterable<MusicTrack> _availableHere(_DiscoverySession session,
+      MusicVisibility visibility, Iterable<MusicTrack> songs) {
+    final remaining =
+        songs.where((song) => !widget.displayedIds.contains(song.videoId));
+    return session
+        .previewTracks(remaining, familiar: widget.familiarTracks)
+        .where((song) =>
+            session.cache?.availability.recentlyMissing(song.videoId) != true &&
+            !visibility.isSnoozed(song.videoId) &&
+            (song.isListed != null ||
+                song.watchSource == null ||
+                session.cache?.discoveryChartDenied != true));
+  }
 
   List<MusicTrack> _gridSongs(
       _DiscoverySession session, String? artist, Iterable<MusicTrack> tracks) {
@@ -1200,8 +1207,7 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
         ? null
         : MusicLibraryService.forProfile(session.database, profileId);
     final eligible = recommendations.eligibleMusic(
-        tracks.where((song) =>
-            _availableHere(session, visibility, song) &&
+        _availableHere(session, visibility, tracks).where((song) =>
             library?.contains(MusicLibraryKind.song, song.videoId) != true),
         includeCommunityHidden: _showCommunityHidden);
     return session.playability
@@ -1235,10 +1241,7 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
       final tracks = await fetch((snapshot) {
         if (!loading || !current()) return;
         final ready = recommendations.eligibleMusic(
-            snapshot.where((track) =>
-                session.playability.canPreviewDiscovery(
-                    track.toVideo(), session.musicServer!) &&
-                !_hasPlayedCopy(session, track)),
+            session.previewTracks(snapshot, familiar: widget.familiarTracks),
             includeCommunityHidden: true);
         if (ready.isEmpty) return;
         _portableIds.removeAll(ready.map((row) => row.videoId));
@@ -1455,7 +1458,10 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
               artist != null ||
               passive && updatedAt != null)) {
         final candidates = recommendations.eligibleMusic(
-            previous.songs.where((track) => !_hasPlayedCopy(session, track)),
+            session.playability.discoveryCandidates(previous.songs,
+                previewOn: null,
+                toVideo: (song) => song.toVideo(),
+                familiar: widget.familiarTracks),
             includeCommunityHidden: true);
         if (passive && !due) {
           if (_gridSongs(session, artist, candidates).isNotEmpty) {
@@ -1728,15 +1734,13 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
       {Set<String> recentIds = const {}}) async {
     final ranked = await recommendations.rankMusic(songs,
         surface: 'discover', recentIds: recentIds);
-    final admitted = _rankedSelection(recommendations, songs, ranked).where(
-        (track) =>
-            !_hasPlayedCopy(session, track) &&
-            session.playability
-                .canPreviewDiscovery(track.toVideo(), session.musicServer!));
-    final candidates = (recentIds.isEmpty
-            ? admitted
-            : refreshedMusicRow(admitted, recentIds, ranked))
-        .toList(growable: false);
+    final admitted = session.previewTracks(
+        _rankedSelection(recommendations, songs, ranked),
+        familiar: widget.familiarTracks);
+    final candidates = recentIds.isEmpty
+        ? admitted
+        : refreshedMusicRow(admitted, recentIds, ranked)
+            .toList(growable: false);
     final reasons = {
       if (ranked.available)
         for (final entry in ranked.items) entry.item.videoId: entry.reason,
@@ -2046,12 +2050,13 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
         if (_batches[seed] case final batch?)
           seed: musicTrackResults(
               recommendations.eligibleMusic(
-                  (seed == null
+                  _availableHere(
+                      session,
+                      visibility,
+                      seed == null
                           ? ordered(seed, batch.songs)
                           : batch.songs.where(
-                              (song) => !savedSongs.contains(song.videoId)))
-                      .where(
-                          (song) => _availableHere(session, visibility, song)),
+                              (song) => !savedSongs.contains(song.videoId))),
                   includeCommunityHidden: true),
               showHidden: _showCommunityHidden),
     };

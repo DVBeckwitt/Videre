@@ -646,6 +646,59 @@ void main() {
       }
     });
 
+    test('Discover rechecks quality, expiry and history before hiding copies',
+        () async {
+      preflight = (_, __, ___) async => true;
+      const row = Video(
+          videoId: 'recording01',
+          title: 'Harbor',
+          author: 'Maple Circuit - Topic',
+          authorId: 'UC0123456789012345678901',
+          isListed: true,
+          genre: 'Music',
+          lengthSeconds: 188,
+          musicMetadata: MusicMetadata(
+              title: 'Harbor', artist: 'Maple Circuit', album: 'Sessions'));
+      final played = row.copyWith(videoId: 'recording02');
+      final route = BackendPlayback(_primary);
+      void record() {
+        policy.recordPlayback(played, route, MusicPlayabilityOutcome.played);
+        policy.recordPlayback(
+            _other, route, MusicPlayabilityOutcome.decoderFailure);
+      }
+
+      final tracks = [row, _song, _other, _third];
+      List<Video> previews() {
+        final converted = <Video>[];
+        final visible = policy.discoveryCandidates(tracks,
+            previewOn: _primary, familiar: [played], toVideo: (video) {
+          converted.add(video);
+          return video;
+        });
+        expect(converted, unorderedEquals([...tracks, played]));
+        return visible;
+      }
+
+      await filter([_song]);
+      record();
+      expect(previews(), [_song, _third]);
+      expect(
+          policy.discoveryCandidates(tracks,
+              previewOn: null, familiar: [played], toVideo: (video) => video),
+          [_song, _other, _third]);
+      await database.saveSetting(SettingsValue(musicStreamingQualitySettingName,
+          MusicStreamingQuality.dataSaver.name));
+      expect(previews(), tracks);
+      record();
+      expect(previews(), [_song, _third]);
+      clock = clock.add(const Duration(minutes: 3));
+      expect(previews(), [_song, _other, _third]);
+      await database.setMusicHistoryRecordingPaused(true);
+      expect(previews(), tracks);
+      await database.setMusicHistoryRecordingPaused(false);
+      expect(previews(), tracks);
+    });
+
     test('prefers native progress within the same recording and visible order',
         () async {
       const artist = 'UC0123456789012345678901';
