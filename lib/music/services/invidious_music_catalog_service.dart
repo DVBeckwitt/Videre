@@ -1530,8 +1530,12 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
       while (sources.isNotEmpty && accepted < musicGenreCollectionLimit) {
         await check();
         final source = sources.first;
-        if (progress.page == null) {
-          if (progress.pagesRead >= maximumPages) break;
+        if (source.page == null) {
+          if (progress.pagesRead >= maximumPages) {
+            // Another phrase may still have rows from a page already read.
+            sources.removeAt(0);
+            continue;
+          }
           final rows = await api.searchMusicPage(
               source.query, SearchType.video, source.nextPage,
               server: server, beforeRequest: check);
@@ -1547,24 +1551,36 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
               discoveryPublishers: publishers,
               seen: progress.seen,
               genre: genre);
-          progress.page = _GenrePage(candidates.ids, candidates.musicEvidence,
-              publishers, accepted, rows.length);
+          source.page = _GenrePage(candidates.ids, candidates.musicEvidence,
+              publishers, rows.length);
         }
-        final page = progress.page!;
+        final page = source.page!;
         final ready = page.ready;
-        var next = 0;
+        var next = page.offset;
         var inFlight = 0;
         var detailFailures = 0;
+        // Give a sparse response one ordinary search page's worth of ranked
+        // candidates per turn. Don't split a run of detail errors or leave a
+        // previously started admission behind on retry.
+        const turnSize = 20;
+        bool yieldTurn() =>
+            sources.length > 1 &&
+            next - page.offset >= turnSize &&
+            next >= page.started &&
+            detailFailures == 0 &&
+            (page.gained + inFlight) * 4 <= next;
         (Object, StackTrace)? failure;
         bool current() => failure == null && active();
         Future<void> checkWorker() => _checkDiscovery(checkSession, current);
         Future<void> loadRecordings() async {
           while (next < page.pending.length &&
               current() &&
+              !yieldTurn() &&
               accepted + inFlight < musicGenreCollectionLimit) {
             final index = next++;
             final id = page.pending[index];
             if (id == null) continue;
+            page.started = max(page.started, next);
             inFlight++;
             try {
               final List<MusicTrack> verified;
@@ -1617,7 +1633,9 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
               ready[index] = track;
               final snapshot =
                   List<MusicTrack>.unmodifiable([...songs, ...ready.nonNulls]);
-              accepted = countSlots?.call(snapshot) ?? snapshot.length;
+              final slots = countSlots?.call(snapshot) ?? snapshot.length;
+              page.gained += slots - accepted;
+              accepted = slots;
               onPartialResults?.call(snapshot);
             } catch (error, stack) {
               final (cause, trace) = failure ??= (error, stack);
@@ -1636,10 +1654,16 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
         ], eagerError: true);
         await check();
         if (accepted >= musicGenreCollectionLimit) break;
-        songs.addAll(ready.nonNulls);
-        progress.page = null;
+        songs.addAll(ready.getRange(page.offset, next).nonNulls);
+        if (next < page.pending.length) {
+          ready.fillRange(page.offset, next, null);
+          page.offset = next;
+          sources.add(sources.removeAt(0));
+          continue;
+        }
+        source.page = null;
         source.nextPage++;
-        final gained = accepted - page.startSlots;
+        final gained = page.gained;
         source.stalledPages = gained > 0 ? 0 : source.stalledPages + 1;
         if (source.stalledPages >= 2) {
           sources.removeAt(0);
@@ -4288,7 +4312,7 @@ class _GenreProgress {
   int attempt = 0;
   List<_GenreSearch>? sources;
   int pagesRead = 0;
-  _GenrePage? page;
+  _GenrePage? get page => sources?.firstOrNull?.page;
 
   List<MusicTrack> get retained => [...songs, ...?page?.ready.nonNulls];
 
@@ -4303,13 +4327,14 @@ class _GenreSearch {
   _GenreSearch(this.query);
 
   final String query;
+  _GenrePage? page;
   int nextPage = 1;
   int stalledPages = 0;
 }
 
 class _GenrePage {
-  _GenrePage(List<String> ids, this.musicEvidence, this.publishers,
-      this.startSlots, this.rowCount)
+  _GenrePage(
+      List<String> ids, this.musicEvidence, this.publishers, this.rowCount)
       : pending = List<String?>.of(ids),
         ready = List<MusicTrack?>.filled(ids.length, null);
 
@@ -4317,7 +4342,9 @@ class _GenrePage {
   // admission, so suspended and failed requests leave their IDs for retry.
   final List<String?> pending;
   final List<MusicTrack?> ready;
-  final int startSlots;
+  int offset = 0;
+  int started = 0;
+  int gained = 0;
   final int rowCount;
   final awaitingAdmission = <int, List<MusicTrack>>{};
   final bool Function(Video, bool)? musicEvidence;

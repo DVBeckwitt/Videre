@@ -5908,6 +5908,68 @@ void main() {
         ['world music', '"world music" songs', '"world music" official audio']);
   });
 
+  test('selected genre yields a sparse page and resumes its tail after refusal',
+      () async {
+    final continuation = MusicGenreContinuation();
+    final inspected = <int>[];
+    final searches = <(String, int)>[];
+    var refused = false;
+    respond = (request) async {
+      if (request.url.path == '/api/v1/search') {
+        final query = request.url.queryParameters['q']!;
+        searches.add((query, inspected.length));
+        if (query == 'jazz songs' && !refused) {
+          refused = true;
+          return http.Response('Busy', 429, request: request);
+        }
+        final ids = switch ((query, request.url.queryParameters['page'])) {
+          ('jazz music', '1') => List.generate(120, (i) => i),
+          ('jazz songs', '1') => [0, 120],
+          _ => <int>[],
+        };
+        return _json([for (final id in ids) _genreVideo(id)], request);
+      }
+      final id = int.parse(request.url.pathSegments.last.replaceAll('v', ''));
+      inspected.add(id);
+      return _json(
+          _genreVideo(id, genre: id > 0 && id < 20 ? 'Sports' : 'Music'),
+          request);
+    };
+    Future<List<MusicTrack>> load() => catalog.getGenreCollection('jazz',
+        continuation: continuation, isCurrent: () => true);
+    await expectLater(
+        load(),
+        throwsA(isA<InvidiousServiceError>()
+            .having((e) => e.statusCode, 'status', 429)));
+    expect(searches, [('jazz music', 0), ('jazz songs', 20)]);
+    final songs = await load();
+    expect(searches[2], ('jazz songs', 20));
+    expect(searches.where((entry) => entry.$1 == 'jazz music'), hasLength(1));
+    expect(songs.map((song) => song.videoId), [
+      _discoveryId(0),
+      _discoveryId(120),
+      for (var i = 20; i < 68; i++) _discoveryId(i),
+    ]);
+    expect(inspected.toSet().length, inspected.length);
+  });
+
+  test('selected genre stops on repeated detail errors across a sparse turn',
+      () async {
+    final queries = <String>[];
+    respond = (request) async {
+      if (request.url.path == '/api/v1/search') {
+        queries.add(request.url.queryParameters['q']!);
+        return _json([for (var i = 0; i < 60; i++) _genreVideo(i)], request);
+      }
+      final id = int.parse(request.url.pathSegments.last.replaceAll('v', ''));
+      // The last two IDs of the first turn and their successors mismatch.
+      return _json(_genreVideo(id < 18 ? id : 99, genre: 'Sports'), request);
+    };
+    await expectLater(catalog.getGenreCollection('jazz', isCurrent: () => true),
+        throwsA(isA<MusicCatalogException>()));
+    expect(queries, ['jazz music']);
+  });
+
   test('selected genre rotates a low-yield phrase and resumes its next page',
       () async {
     final searches = <(String, int)>[];
