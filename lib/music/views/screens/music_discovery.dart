@@ -1470,15 +1470,23 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
                   artist == null ? _interestQueries.firstOrNull : null;
               final next =
                   session.cache?.songsNextPage(artist, interest: interest) ?? 2;
+              final ids = candidates.map((track) => track.videoId);
               if (interest != null) {
-                _interestPages
-                    .putIfAbsent(interest, _InterestPageCursor.new)
-                    .next = next;
+                final cursor = _interestPages.putIfAbsent(
+                    interest, _InterestPageCursor.new);
+                cursor.next = next;
+                // Swipes and explicit refreshes both resume after these songs.
+                // Page one starts a new cycle and may show them again.
+                if (next > 1) {
+                  cursor.admittedIdsByPage
+                      .putIfAbsent(next - 1, () => <String>{})
+                      .addAll(ids);
+                }
                 _nextInterest = 1;
               }
               return _DiscoveryPages(interest: interest, next: next)
                 ..restoredCount = candidates.length
-                ..seen.addAll(candidates.map((track) => track.videoId))
+                ..seen.addAll(ids)
                 ..remaining = MusicDiscoverCache.maximumSearchPages - next + 1;
             });
             // Restore local recommendation reasons without disturbing the
@@ -1494,7 +1502,7 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
                 _batches[artist] = (
                   songs: reorder
                       ? _rankedSelection(recommendations, candidates, ranked)
-                      : previous.songs,
+                      : _admittedSongs(recommendations, previous.songs, ranked),
                   hasCooldown: musicHasArtistCooldown(ranked),
                   reasons: {
                     for (final entry in ranked.items)
@@ -1518,7 +1526,27 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
             _gridSongs(session, artist, tracks).length;
       }
 
+      Future<_DiscoveryBatch> rankSongs(List<MusicTrack> songs) async {
+        final ranked = await recommendations.rankMusic(songs,
+            surface: 'discover', recentIds: recentIds);
+        final retained = _batches[artist];
+        if (rotate &&
+            retained != null &&
+            musicHasArtistCooldown(ranked) &&
+            current()) {
+          // A retained recording may now be on cooldown, even when the
+          // incoming page is empty or has no artists in common with it.
+          _batches[artist] = (
+            songs: _admittedSongs(recommendations, retained.songs, ranked),
+            hasCooldown: true,
+            reasons: retained.reasons,
+          );
+        }
+        return _rankedBatch(session, recommendations, songs, ranked, recentIds);
+      }
+
       _DiscoveryBatch selection(_DiscoveryBatch batch) {
+        final previous = _batches[artist];
         if ((refresh || rotate) && previous != null && batch.songs.isNotEmpty) {
           _displays.remove(artist);
         }
@@ -1579,8 +1607,7 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
                   isCurrent: current,
                   onInstanceFailure: onInstanceFailure));
           if (!current()) return;
-          final batch = await _rank(session, recommendations, songs,
-              recentIds: recentIds);
+          final batch = await rankSongs(songs);
           if (!current()) return;
           final playable = _gridSongs(session, artist, batch.songs).isNotEmpty;
           final previous = _batches[artist];
@@ -1648,8 +1675,7 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
             onInstanceFailure: onInstanceFailure);
       }, persist: true);
       if (!current()) return;
-      final ranked =
-          await _rank(session, recommendations, songs, recentIds: recentIds);
+      final ranked = await rankSongs(songs);
       if (!current()) return;
       final batch = selection(ranked);
       if (batch.songs.isNotEmpty ||
@@ -1730,10 +1756,17 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
   }
 
   Future<_DiscoveryBatch> _rank(_DiscoverySession session,
-      RecommendationService recommendations, List<MusicTrack> songs,
-      {Set<String> recentIds = const {}}) async {
-    final ranked = await recommendations.rankMusic(songs,
-        surface: 'discover', recentIds: recentIds);
+      RecommendationService recommendations, List<MusicTrack> songs) async {
+    final ranked = await recommendations.rankMusic(songs, surface: 'discover');
+    return _rankedBatch(session, recommendations, songs, ranked, const {});
+  }
+
+  _DiscoveryBatch _rankedBatch(
+      _DiscoverySession session,
+      RecommendationService recommendations,
+      List<MusicTrack> songs,
+      RecommendationResult<MusicTrack> ranked,
+      Set<String> recentIds) {
     final admitted = session.previewTracks(
         _rankedSelection(recommendations, songs, ranked),
         familiar: widget.familiarTracks);
@@ -1752,7 +1785,7 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
     );
   }
 
-  List<MusicTrack> _rankedSelection(RecommendationService recommendations,
+  List<MusicTrack> _admittedSongs(RecommendationService recommendations,
       List<MusicTrack> songs, RecommendationResult<MusicTrack> ranked) {
     // Keep loaded metadata for temporary community-filter reveal.
     // Such hidden entries do not enter the ranker or get an invented reason.
@@ -1760,9 +1793,14 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
     // With more than six slots, an artist deferred to the tail of a ranked
     // batch could otherwise be promoted into the first grid.
     final hidden = ranked.summary['hiddenArtists'];
-    final admitted = recommendations.eligibleMusic(songs,
+    return recommendations.eligibleMusic(songs,
         includeCommunityHidden: true,
         hiddenArtists: hidden is List ? hidden.whereType<String>() : const []);
+  }
+
+  List<MusicTrack> _rankedSelection(RecommendationService recommendations,
+      List<MusicTrack> songs, RecommendationResult<MusicTrack> ranked) {
+    final admitted = _admittedSongs(recommendations, songs, ranked);
     if (!ranked.available) return admitted;
     final admittedIds = admitted.map((track) => track.videoId).toSet();
     final rankedIds = ranked.items.map((entry) => entry.item.videoId).toSet();

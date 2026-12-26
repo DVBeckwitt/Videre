@@ -5690,10 +5690,7 @@ void main() {
       artists: ['Artist'],
       isListed: true);
 
-  testWidgets('refresh never promotes a new recording on artist cooldown',
-      (tester) async {
-    await tester.runAsync(() => db.saveSetting(
-        SettingsValue(musicStarterArtistsSettingName, '["Cooldown"]')));
+  void rankWithCooldown() {
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(
             const MethodChannel('videre/recommendations'),
@@ -5711,6 +5708,13 @@ void main() {
                       }
                   ],
                 });
+  }
+
+  testWidgets('refresh never promotes a new recording on artist cooldown',
+      (tester) async {
+    await tester.runAsync(() => db.saveSetting(
+        SettingsValue(musicStarterArtistsSettingName, '["Cooldown"]')));
+    rankWithCooldown();
     final previous = [
       for (var i = 0; i < 6; i++)
         MusicTrack(
@@ -5816,7 +5820,10 @@ void main() {
   });
 
   Future<MusicDiscoverCache> ageDiscovery(
-      WidgetTester tester, List<MusicTrack> songs) async {
+      WidgetTester tester, List<MusicTrack> songs,
+      {Duration age = recommendationRefreshAge,
+      String? interest,
+      int? nextPage}) async {
     final cache = MusicDiscoverCache.forProfile(
         db.forProfile(db.profileId), db.profileId,
         source: app.state.server!,
@@ -5824,7 +5831,9 @@ void main() {
         filters: MusicDiscoverCache.filterFingerprint(db),
         proxy: NetworkProxy.instance.config);
     await tester.runAsync(() => cache.writeSongs(null, songs,
-        updatedAt: DateTime.now().subtract(recommendationRefreshAge),
+        interest: interest,
+        nextPage: nextPage,
+        updatedAt: DateTime.now().subtract(age),
         isCurrent: () => true));
     return cache;
   }
@@ -5837,6 +5846,36 @@ void main() {
               artists: ['Artist $i'],
               isListed: true),
       ];
+
+  for (final (scenario, incoming) in [
+    ('cache restore', null),
+    ('passive rotation', gridSongs(0, 3)),
+    ('empty passive refresh', const <MusicTrack>[]),
+  ]) {
+    testWidgets('Discover drops artist cooldowns on $scenario', (tester) async {
+      rankWithCooldown();
+      const cooled = MusicTrack(
+          videoId: 'discover009',
+          title: 'Cooled recording',
+          artists: ['Cooldown'],
+          isListed: true);
+      await ageDiscovery(tester, [cooled, cachedDiscovery, updatedDiscovery],
+          age: incoming == null ? Duration.zero : recommendationRefreshAge);
+      catalog.holdDiscovery = true;
+      await show(tester);
+      if (incoming != null) {
+        await finishDiscovery(tester, incoming);
+        await tester.pumpAndSettle();
+        if (incoming.isNotEmpty) {
+          expect(find.text(incoming.first.title), findsOneWidget);
+        }
+      }
+      expect(catalog.discoveryCalls, incoming == null ? 0 : 1);
+      expect(find.text(cooled.title), findsNothing);
+      expect(tester.getTopLeft(find.text(cachedDiscovery.title)).dx,
+          lessThan(tester.getTopLeft(find.text(updatedDiscovery.title)).dx));
+    });
+  }
 
   testWidgets('Discover gives queued openings a fresh check after a long wait',
       (tester) async {
@@ -7079,6 +7118,43 @@ void main() {
     expect(find.text(_discovered.title), findsNothing);
     expect(catalog.discoveryCalls, 0);
   });
+
+  for (final nextPage in [4, 1]) {
+    testWidgets(
+        'Restored Music interest resumes page $nextPage with its own exclusions',
+        (tester) async {
+      final engine = RecommendationService.forProfile(db, db.profileId);
+      await tester.runAsync(() => engine.setInterests(
+          RecommendationDomain.music,
+          explicitInterests: ['jazz', 'rock']));
+      await ageDiscovery(tester, [cachedDiscovery],
+          age: Duration.zero, interest: 'jazz', nextPage: nextPage);
+      await show(tester);
+      expect(catalog.interestQueries, isEmpty);
+      expect(find.text(cachedDiscovery.title), findsOneWidget);
+
+      final refresh = find.byKey(const ValueKey('music-discovery-refresh'));
+      await tester.ensureVisible(refresh);
+      await tester.tap(refresh);
+      await tester.pump();
+      expect(catalog.interestQueries, ['rock']);
+      expect(catalog.interestExclusions.last,
+          isNot(contains(cachedDiscovery.videoId)));
+      catalog.interestResponses.last.complete(gridSongs(0, 1));
+      await tester.pumpAndSettle();
+
+      await tester.tap(refresh);
+      await tester.pump();
+      expect(catalog.interestQueries, ['rock', 'jazz']);
+      expect(catalog.interestPages, [1, nextPage]);
+      catalog.interestResponses.last
+          .complete([cachedDiscovery, updatedDiscovery]);
+      await tester.pumpAndSettle();
+      expect(find.text(updatedDiscovery.title), findsOneWidget);
+      expect(find.text(cachedDiscovery.title),
+          nextPage == 1 ? findsOneWidget : findsNothing);
+    });
+  }
 
   testWidgets('Music interest pages only deduplicate their own earlier results',
       (tester) async {
