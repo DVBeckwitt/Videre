@@ -226,6 +226,89 @@ void main() {
     expect(list.getHasMore(), isFalse);
   });
 
+  for (final warmed in [false, true]) {
+    test('ordinary feed stops repeated account pages (warmed: $warmed)',
+        () async {
+      await signIntoPlayback();
+      await db.deleteOfflineSubscription('UC123');
+      final rows = [
+        for (var i = 0; i < 50; i++) upload('item-$i', firstMember, i)
+      ];
+      fakeService.suppliedFeeds[1] = UserFeed([], rows);
+      fakeService.suppliedFeeds[2] = UserFeed([], rows.reversed.toList());
+      final seed = SubscriptionVideoList();
+      if (warmed) await seed.prewarm();
+      final list = warmed ? seed.fork(isVisible: () => false) : seed;
+
+      expect(await list.getItems(), hasLength(50));
+      expect(await list.getMoreItems(), isEmpty);
+      expect(list.getHasMore(), isFalse);
+      expect(await list.getMoreItems(), isEmpty);
+      expect(fakeService.feedPages, [1, 2]);
+      expect(await list.refresh(), hasLength(50));
+      expect(list.getHasMore(), isTrue);
+      expect(await list.getMoreItems(), isEmpty);
+      expect(list.getHasMore(), isFalse);
+    });
+  }
+
+  test('ordinary feed keeps account pages overlapping only local uploads',
+      () async {
+    await signIntoPlayback();
+    final local = [for (var i = 0; i < 50; i++) upload('local-$i', 'UC123', i)];
+    fakeService.suppliedUploads[('UC123', null)] =
+        VideosWithContinuation(local, null);
+    fakeService.onlineCounts[1] = 50;
+    fakeService.suppliedFeeds[2] = UserFeed([], local);
+    fakeService.onlineCounts[3] = 1;
+    final list = SubscriptionVideoList();
+    expect(await list.getItems(), hasLength(100));
+    expect(await list.getMoreItems(), isEmpty);
+    expect(list.getHasMore(), isTrue);
+    expect((await list.getMoreItems()).single.videoId, 'online-3-0');
+    expect(list.getHasMore(), isFalse);
+  });
+
+  test('ordinary feed stops a channel cursor cycle and resets on refresh',
+      () async {
+    for (final (cursor, next) in [(null, 'A'), ('A', 'B'), ('B', 'A')]) {
+      fakeService.suppliedUploads[('UC123', cursor)] =
+          VideosWithContinuation([Video(videoId: 'item-$cursor')], next);
+    }
+    final list = SubscriptionVideoList();
+    expect((await list.getItems()).single.videoId, 'item-null');
+    expect((await list.getMoreItems()).single.videoId, 'item-A');
+    expect((await list.getMoreItems()).single.videoId, 'item-B');
+    expect(list.getHasMore(), isFalse);
+    expect(fakeService.continuations, [null, 'A', 'B']);
+    await list.refresh();
+    expect(list.getHasMore(), isTrue);
+    expect((await list.getMoreItems()).single.videoId, 'item-A');
+    expect(list.getHasMore(), isTrue);
+  });
+
+  for (final group in [false, true]) {
+    test('partially readable repeated account rows keep paging (group: $group)',
+        () async {
+      await setUpNamedAccount();
+      await db.deleteOfflineSubscription('UC123');
+      final rows = [
+        for (var i = 0; i < 50; i++) upload('item-$i', firstMember, i)
+      ];
+      fakeService.suppliedFeeds[1] = UserFeed([], rows);
+      fakeService.suppliedFeeds[2] =
+          UserFeed([], [rows.first], receivedCount: 50);
+      fakeService.suppliedFeeds[3] =
+          UserFeed([], [upload('new', firstMember, 1)]);
+      final list = group ? named() : SubscriptionVideoList();
+      expect(await list.getItems(), hasLength(50));
+      expect(await list.getMoreItems(), isEmpty);
+      expect((await list.getMoreItems()).single.videoId, 'new');
+      expect(fakeService.feedPages, [1, 2, 3]);
+      expect(fakeService.channelRequests, isEmpty);
+    });
+  }
+
   test('named group escapes a repeating full account page', () async {
     await setUpNamedAccount();
     final rows = [

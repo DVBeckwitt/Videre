@@ -255,9 +255,9 @@ class SubscriptionVideoList extends PaginatedList<Video> {
   Set<String> _failedLocal = {};
   Set<String> _failedFollowed = {};
   Set<String> _stalled = {};
-  Map<(bool, String), Set<String>> _groupRequestedCursors = {};
+  Map<(bool, String), Set<String>> _requestedCursors = {};
   Map<(bool, String), Set<String>> _groupChannelSeen = {};
-  Set<String> _groupAccountSeen = {};
+  Set<String> _accountSeen = {};
   bool groupAccountFailed = false;
 
   bool groupHadHiddenVideos = false;
@@ -443,6 +443,7 @@ class SubscriptionVideoList extends PaginatedList<Video> {
       _retryOnlinePage = worker._retryOnlinePage;
       _lastLoadHadPartialFailure = worker._lastLoadHadPartialFailure;
       _seenVideoIds = Set.of(worker._seenVideoIds);
+      _accountSeen = Set.of(worker._accountSeen);
       continuations = Map.of(worker.continuations);
       _deferredChannels = List.of(worker._deferredChannels);
       _accountChannelCursors = Map.of(worker._accountChannelCursors);
@@ -634,15 +635,11 @@ class SubscriptionVideoList extends PaginatedList<Video> {
       final failedLocal = Set<String>.of(_failedLocal);
       final failedFollowed = Set<String>.of(_failedFollowed);
       final stalled = Set<String>.of(_stalled);
-      final requestedCursors = {
-        for (final entry in _groupRequestedCursors.entries)
-          entry.key: Set<String>.of(entry.value)
-      };
+      final requestedCursors = <(bool, String), String>{};
       final channelSeen = {
         for (final entry in _groupChannelSeen.entries)
           entry.key: Set<String>.of(entry.value)
       };
-      final accountSeen = Set<String>.of(_groupAccountSeen);
       var accountMembers = _groupAccountMembers;
       if (account == null || namedGroupChannelIds?.isEmpty == true) {
         accountMembers = {};
@@ -731,9 +728,8 @@ class SubscriptionVideoList extends PaginatedList<Video> {
               _channelId(video) == null ? video.copyWith(authorId: id) : video,
           ];
           final next = response.continuation;
-          final requests =
-              requestedCursors.putIfAbsent((followed, id), () => {});
-          if (previous != null) requests.add(previous);
+          final key = (followed, id);
+          if (previous != null) requestedCursors[key] = previous;
           // Account-feed overlap is expected. Only uploads repeated by this
           // member on this source can indicate a stuck channel cursor.
           final seen = isNamedGroup
@@ -741,12 +737,11 @@ class SubscriptionVideoList extends PaginatedList<Video> {
               : const <String>{};
           final repeated = next != null &&
               (next == previous ||
+                  _requestedCursors[key]?.contains(next) == true ||
                   (isNamedGroup &&
-                      (requests.contains(next) ||
-                          (previous != null &&
-                              rows.isNotEmpty &&
-                              rows.every(
-                                  (row) => seen.contains(row.videoId))))));
+                      previous != null &&
+                      rows.isNotEmpty &&
+                      rows.every((row) => seen.contains(row.videoId))));
           final cursor =
               next == null || next.isEmpty || repeated ? _done : next;
           if (isNamedGroup) {
@@ -932,15 +927,14 @@ class SubscriptionVideoList extends PaginatedList<Video> {
           if (!isNamedGroup && page == 1 && accountVideos.isNotEmpty) {
             record(source, null, accountVideos.first.videoId);
           }
-          nextHasMoreOnline =
-              (feed.receivedCount ?? accountVideos.length) >= maxResults;
-          if (isNamedGroup) {
-            accountRepeated = page > 1 &&
-                !accountVideos
-                    .any((video) => !accountSeen.contains(video.videoId));
-            accountSeen.addAll(accountVideos.map((video) => video.videoId));
-            if (accountRepeated) nextHasMoreOnline = false;
-          }
+          // Account rows can overlap local uploads. Only compare with earlier
+          // account pages, and don't infer repetition from a filtered subset.
+          final received = feed.receivedCount ?? accountVideos.length;
+          accountRepeated = page > 1 &&
+              received == accountVideos.length &&
+              accountVideos
+                  .every((video) => _accountSeen.contains(video.videoId));
+          nextHasMoreOnline = received >= maxResults && !accountRepeated;
           publish();
         } on _SubscriptionFeedChanged {
           operation.retire();
@@ -1098,11 +1092,14 @@ class SubscriptionVideoList extends PaginatedList<Video> {
         _failedLocal = failedLocal;
         _failedFollowed = failedFollowed;
         _stalled = stalled;
-        _groupRequestedCursors = requestedCursors;
         _groupChannelSeen = channelSeen;
-        _groupAccountSeen = accountSeen;
         groupAccountFailed = remoteError != null;
       }
+      // Commit pagination history only after the source checks succeed.
+      for (final entry in requestedCursors.entries) {
+        (_requestedCursors[entry.key] ??= {}).add(entry.value);
+      }
+      _accountSeen.addAll(accountVideos.map((video) => video.videoId));
       hasMoreOnline = nextHasMoreOnline;
       _retryOnlinePage = retryAccountPage;
       continuations = nextContinuations;
@@ -1157,9 +1154,9 @@ class SubscriptionVideoList extends PaginatedList<Video> {
     final oldFailedLocal = _failedLocal;
     final oldFailedFollowed = _failedFollowed;
     final oldStalled = _stalled;
-    final oldRequested = _groupRequestedCursors;
+    final oldRequested = _requestedCursors;
     final oldChannelSeen = _groupChannelSeen;
-    final oldAccountSeen = _groupAccountSeen;
+    final oldAccountSeen = _accountSeen;
     final oldAccountFailed = groupAccountFailed;
     final wasInitiallyRead = _initialPageRead;
     if (isNamedGroup) {
@@ -1168,9 +1165,7 @@ class SubscriptionVideoList extends PaginatedList<Video> {
       _failedLocal = {};
       _failedFollowed = {};
       _stalled = {};
-      _groupRequestedCursors = {};
       _groupChannelSeen = {};
-      _groupAccountSeen = {};
       groupAccountFailed = false;
       _initialPageRead = false;
       groupHadHiddenVideos = false;
@@ -1179,6 +1174,8 @@ class SubscriptionVideoList extends PaginatedList<Video> {
     hasMoreOnline = true;
     _retryOnlinePage = false;
     _seenVideoIds = {};
+    _requestedCursors = {};
+    _accountSeen = {};
     continuations = {};
     _accountChannelCursors = {};
     _markers = [];
@@ -1199,9 +1196,9 @@ class SubscriptionVideoList extends PaginatedList<Video> {
       _failedLocal = oldFailedLocal;
       _failedFollowed = oldFailedFollowed;
       _stalled = oldStalled;
-      _groupRequestedCursors = oldRequested;
+      _requestedCursors = oldRequested;
       _groupChannelSeen = oldChannelSeen;
-      _groupAccountSeen = oldAccountSeen;
+      _accountSeen = oldAccountSeen;
       groupAccountFailed = oldAccountFailed;
       _initialPageRead = wasInitiallyRead;
       rethrow;
