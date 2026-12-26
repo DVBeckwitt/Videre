@@ -1,6 +1,9 @@
 /// Playback clocks shared by chapter detection and inline seek links.
 abstract final class MediaTimestamp {
   static const pattern = r'\d{1,10}:[0-5]\d(?::[0-5]\d)?';
+  static final possibleClock =
+      RegExp(r'[0-9٠-٩۰-۹０-９](?:[:：]|&#58;|&colon;)[0-9٠-٩۰-۹０-９]');
+  static final _inlineClock = RegExp(r'^\d{1,10}:(?:[0-5]?\d:)?[0-5]\d$');
   static final _glyphs = RegExp(r'[٠-٩۰-۹０-９：]');
 
   // Keep offsets stable for titles and links. Each digit block starts at
@@ -9,6 +12,10 @@ abstract final class MediaTimestamp {
       _glyphs,
       (match) =>
           match[0] == '：' ? ':' : (match[0]!.codeUnitAt(0) % 16).toString());
+
+  /// Links and search also accept a single-digit minute in 1:2:03.
+  static Duration? tryParseNormalized(String text) =>
+      _inlineClock.hasMatch(text) ? fromClock(text) : null;
 
   /// Only pass clocks whose fields were validated by the caller.
   static Duration? fromClock(String clock) {

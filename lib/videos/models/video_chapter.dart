@@ -10,6 +10,13 @@ class VideoChapter {
 
   const VideoChapter({required this.title, required this.start});
 
+  @override
+  bool operator ==(Object other) =>
+      other is VideoChapter && title == other.title && start == other.start;
+
+  @override
+  int get hashCode => Object.hash(title, start);
+
   static int activeIndexAt(List<VideoChapter> chapters, Duration position) =>
       activeTimelineIndex(chapters, position.inMicroseconds,
           (chapter) => chapter.start.inMicroseconds);

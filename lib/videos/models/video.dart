@@ -12,6 +12,7 @@ import 'package:html/dom.dart' as dom;
 import 'package:html/parser.dart' as html;
 
 import '../../utils/models/image_object.dart';
+import '../../utils/models/media_timestamp.dart';
 import 'adaptive_format.dart';
 import 'caption.dart';
 import 'format_stream.dart';
@@ -295,8 +296,7 @@ sealed class Video with _$Video implements ShareLinks, IdedVideo {
         : video.copyWith(musicMetadata: restored);
   }
 
-  static final _possibleClock =
-      RegExp(r'[0-9٠-٩۰-۹０-９](?:[:：]|&#58;|&colon;)[0-9٠-٩۰-۹０-９]');
+  static final _truncation = RegExp(r'(?:…|\.{3})\s*$');
 
   /// Select usable instance chapters, falling back to creator timestamps.
   List<VideoChapter> chaptersFor(Duration duration) {
@@ -309,12 +309,19 @@ sealed class Video with _$Video implements ShareLinks, IdedVideo {
     final plain = VideoChapter.fromDescription(description, duration);
     // A backend can supply an abbreviated plain description but a complete
     // HTML list. Avoid building a DOM for ordinary descriptions without clocks.
-    if (plain.isNotEmpty ||
+    if (plain.isNotEmpty && !_truncation.hasMatch(description!) ||
         descriptionHtml == null ||
-        !_possibleClock.hasMatch(descriptionHtml!)) {
+        !MediaTimestamp.possibleClock.hasMatch(descriptionHtml!)) {
       return plain;
     }
-    return VideoChapter.fromDescription(_descriptionFromHtml, duration);
+    final expanded = _descriptionFromHtml;
+    if (plain.isNotEmpty &&
+        !expanded
+            .startsWith(description!.replaceFirst(_truncation, '').trim())) {
+      return plain;
+    }
+    final full = VideoChapter.fromDescription(expanded, duration);
+    return full.length > plain.length ? full : plain;
   }
 
   /// Stock Invidious has no Art Track flag. Require the Topic channel and

@@ -226,6 +226,25 @@ void main() {
     },
   );
 
+  test('extends a visibly truncated chapter index only with matching HTML', () {
+    const video = Video(
+      videoId: 'chaptered',
+      description: '0:00 Opening\n0:10 Dem…',
+      descriptionHtml: '0:00 Opening<br>0:10 Demo<br>0:40 Closing',
+    );
+    List<String> titles(Video source) =>
+        source.chaptersFor(duration).map((c) => c.title).toList();
+    expect(titles(video), ['Opening', 'Demo', 'Closing']);
+    expect(titles(video.copyWith(description: '0:00 Opening\n0:10 Demo...')),
+        ['Opening', 'Demo', 'Closing']);
+    expect(titles(video.copyWith(description: '0:00 Opening\n0:10 Demo')),
+        ['Opening', 'Demo']);
+    expect(titles(video.copyWith(description: '0:00 Opening\n0:12 Dem…')),
+        ['Opening', 'Dem…']);
+    expect(titles(video.copyWith(description: '0:00 Opening\n0:10 Different…')),
+        ['Opening', 'Different…']);
+  });
+
   test(
     'reads chronological named markers and skips invalid description rows',
     () {

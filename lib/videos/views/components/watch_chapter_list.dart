@@ -4,6 +4,7 @@ import 'package:clipious/l10n/generated/app_localizations.dart';
 import 'package:clipious/player/states/player.dart';
 import 'package:clipious/player/views/components/player_modal_back_handler.dart';
 import 'package:clipious/utils.dart';
+import 'package:clipious/utils/models/media_timestamp.dart';
 import 'package:clipious/utils/motion.dart';
 import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
@@ -113,7 +114,7 @@ class WatchChapterList extends StatelessWidget {
               child: SizedBox(
                 width: 440,
                 height: MediaQuery.sizeOf(context).height * .65,
-                child: panel,
+                child: MediaQuery(data: MediaQuery.of(context), child: panel),
               ),
             ),
           ),
@@ -247,12 +248,15 @@ class _WatchChapterRowsState extends State<WatchChapterRows> {
           keepScrollOffset: false, initialScrollOffset: _initial * extent);
     }
     final query = _search.text.trim().toLowerCase();
+    final clock = MediaTimestamp.normalize(query);
+    final second = MediaTimestamp.tryParseNormalized(clock)?.inSeconds;
     final matches = query.isEmpty
         ? null
         : [
             for (final (index, chapter) in widget.chapters.indexed)
               if (chapter.title.toLowerCase().contains(query) ||
-                  prettyDurationCustom(chapter.start).contains(query))
+                  chapter.start.inSeconds == second ||
+                  prettyDurationCustom(chapter.start).contains(clock))
                 index,
           ];
     final rows = ListView.builder(

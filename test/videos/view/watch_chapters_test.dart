@@ -355,6 +355,60 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  testWidgets('a title refresh leaves the current chapter sheet usable',
+      (tester) async {
+    await pumpWatch(tester, video);
+    unawaited(WatchChapterList.showCurrent(tester.element(launcher)));
+    await tester.pumpAndSettle();
+    player.loadForWatch(video.copyWith(title: 'Updated title'));
+    await tester.pumpAndSettle();
+    final row = chapter('Demonstration');
+    expect(tester.widget<ListTile>(row).enabled, isTrue);
+    await tester.tap(row);
+    await tester.pumpAndSettle();
+    expect(player.state.position, const Duration(seconds: 30));
+    expect(chapterList, findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('an unchanged chapter list keeps its inline search on refresh',
+      (tester) async {
+    await pumpWatch(tester, longVideo);
+    await openChapters(tester);
+    await tester.enterText(search, 'Part 17');
+    await tester.pumpAndSettle();
+    player.loadForWatch(longVideo.copyWith(lengthSeconds: 601));
+    await tester.pumpAndSettle();
+    expect(chapter('Part 0'), findsNothing);
+    final row = chapter('Part 17');
+    expect(row, findsOneWidget);
+    await tester.ensureVisible(row);
+    await tester.tap(row);
+    await tester.pumpAndSettle();
+    expect(player.state.position, const Duration(seconds: 510));
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('chapter search recognizes equivalent and localized clocks',
+      (tester) async {
+    final source = longVideo.copyWith(lengthSeconds: 3900, chapters: [
+      ...longVideo.chapters,
+      const VideoChapter(title: 'After an hour', start: Duration(hours: 1)),
+    ]);
+    await pumpWatch(tester, source);
+    await openChapters(tester);
+    for (final query in ['60:00', '６０：００', '١:٠٠:٠٠', '۰۱:۰۰:۰۰']) {
+      await tester.enterText(search, query);
+      await tester.pumpAndSettle();
+      expect(chapter('After an hour'), findsOneWidget, reason: query);
+      expect(chapter('Part 0'), findsNothing);
+    }
+    await tester.enterText(search, '０３：３');
+    await tester.pumpAndSettle();
+    expect(chapter('Part 7'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('current chapter sheet and rail reject replaced metadata',
       (tester) async {
     await pumpWatch(tester, video);
@@ -433,6 +487,32 @@ void main() {
     expect(chapterList, findsNothing);
     expect(player.state.position, const Duration(minutes: 8));
     expect(player.state.isPlaying, isFalse);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('TV keyboard leaves an active chapter result selectable',
+      (tester) async {
+    tester.platformDispatcher.textScaleFactorTestValue = 1.4;
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    final source = longVideo.copyWith(chapters: [
+      const VideoChapter(
+          title: 'A longer introduction to the program and its speakers',
+          start: Duration.zero),
+      ...longVideo.chapters.skip(1),
+    ]);
+    await pumpWatch(tester, source, size: const Size(720, 400));
+    unawaited(WatchChapterList.showCurrent(tester.element(launcher), tv: true));
+    await tester.pumpAndSettle();
+    await tester.enterText(search, 'Part 19');
+    tester.view.viewInsets = const FakeViewPadding(bottom: 208);
+    addTearDown(tester.view.resetViewInsets);
+    await tester.pumpAndSettle();
+    final result = chapter('Part 19');
+    expect(result.hitTestable(), findsOneWidget);
+    await tester.tap(result);
+    await tester.pumpAndSettle();
+    expect(player.state.position, const Duration(seconds: 570));
+    expect(chapterList, findsNothing);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 

@@ -106,7 +106,6 @@ class WatchChaptersSection extends StatelessWidget {
           String? queueId,
           int active
         })>(
-      key: ValueKey(chapters),
       bloc: player,
       selector: (state) {
         final visible = _activeWatch(state);
@@ -175,7 +174,12 @@ class _ChapterRailState extends State<_ChapterRail> {
   @override
   void didUpdateWidget(_ChapterRail oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.active != oldWidget.active) _revealActive();
+    if (!listEquals(oldWidget.chapters, widget.chapters)) {
+      _expanded = false;
+      _revealActive(animate: false);
+    } else if (widget.active != oldWidget.active) {
+      _revealActive();
+    }
   }
 
   void _revealActive({bool animate = true}) {
