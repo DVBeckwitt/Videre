@@ -6,6 +6,7 @@ import 'package:clipious/music/models/music_artist.dart';
 import 'package:clipious/music/services/music_playability_probe.dart';
 import 'package:clipious/music/services/music_recommendation_playability.dart';
 import 'package:clipious/music/services/shared_music_queue_catalog.dart';
+import 'package:clipious/network/http_request_cancellation.dart';
 import 'package:clipious/network/network_proxy.dart';
 import 'package:clipious/player/models/backend_playback.dart';
 import 'package:clipious/player/models/music_audio_quality.dart';
@@ -13,6 +14,7 @@ import 'package:clipious/player/models/music_startup_priority.dart';
 import 'package:clipious/service.dart';
 import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/settings/models/db/settings.dart';
+import 'package:clipious/settings/models/errors/invidious_service_error.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
 import 'package:clipious/videos/models/adaptive_format.dart';
 import 'package:clipious/videos/models/music_metadata.dart';
@@ -74,6 +76,7 @@ final class _Trickle extends http.BaseClient {
 class _GenreMetadata extends Service {
   Video detail = _song;
   int reads = 0;
+  VoidCallback? onRead;
   Completer<void>? pending;
 
   @override
@@ -81,6 +84,7 @@ class _GenreMetadata extends Service {
       {required Server serverOverride,
       required bool Function() isCurrent}) async {
     reads++;
+    onRead?.call();
     await pending?.future;
     return detail;
   }
@@ -587,6 +591,172 @@ void main() {
     ]);
   });
 
+  group('discovery metadata deadline', () {
+    late SembastSqfDb database;
+    late Service previous;
+    late _GenreMetadata api;
+    late Completer<void> pending;
+    late Completer<void> dispatched;
+    late Completer<void> cancelled;
+    late DateTime now;
+    late MusicRecommendationPlayability policy;
+
+    setUp(() async {
+      database = await SembastSqfDb.createInMemory();
+      await database.upsertServer(_primary);
+      globals.db = database;
+      previous = globals.service;
+      pending = Completer<void>();
+      dispatched = Completer<void>();
+      cancelled = Completer<void>();
+      now = DateTime.utc(2026);
+      policy = MusicRecommendationPlayability.installForTesting(database,
+          primary: _primary, preflight: null, clock: () => now);
+      globals.service = api = _GenreMetadata()
+        ..pending = pending
+        ..onRead = () {
+          if (!dispatched.isCompleted) {
+            dispatched.complete();
+            HttpRequestCancellation.current!.onCancel(cancelled.complete);
+          }
+        };
+    });
+    tearDown(() async {
+      if (!pending.isCompleted) pending.complete();
+      globals.service = previous;
+      await database.close();
+    });
+
+    for (final (error, retryable) in [
+      (TimeoutException('Metadata read timed out'), true),
+      (InvidiousServiceError('Server error', statusCode: 500), true),
+      (InvidiousServiceError('Denied', statusCode: 403), false),
+      (InvidiousServiceError('Limited', statusCode: 429), false),
+    ]) {
+      test('only isolated metadata errors expose a backoff: $error', () async {
+        api.onRead = () => throw error;
+        await policy.filter([_song], discovery: true, toVideo: (v) => v);
+        now = now.add(const Duration(seconds: 1));
+        expect(
+            policy.remainingMetadataBackoff(_song),
+            retryable
+                ? MusicRecommendationPlayability.unknownLifetime -
+                    const Duration(seconds: 1)
+                : null);
+        expect(policy.remainingMetadataBackoff(_other), isNull);
+        policy.recordPlayback(_song, BackendPlayback(_primary),
+            MusicPlayabilityOutcome.unavailable);
+        expect(policy.remainingMetadataBackoff(_song), isNull);
+      });
+    }
+
+    test('a late probe deadline leaves the scheduled shelf retry eligible',
+        () async {
+      void Function()? expireProbe;
+      Future<List<Video>> check() =>
+          policy.filter([_song], discovery: true, toVideo: (v) => v);
+      final first = runZoned(check, zoneSpecification: ZoneSpecification(
+          createTimer: (self, parent, zone, duration, callback) {
+        if (duration == const Duration(seconds: 5) && expireProbe == null) {
+          final timer = parent.createTimer(zone, duration, () {});
+          expireProbe = zone.bindCallback(() {
+            timer.cancel();
+            callback();
+          });
+          return timer;
+        }
+        return parent.createTimer(zone, duration, callback);
+      }));
+      await dispatched.future;
+      expect(await first, isEmpty);
+      final retryAt = now.add(MusicRecommendationPlayability.unknownLifetime);
+      now = now.add(const Duration(milliseconds: 250));
+      expireProbe!();
+      await cancelled.future;
+      pending.complete();
+      await Future<void>.delayed(Duration.zero);
+      expect(await check(), isEmpty);
+      expect(api.reads, 1);
+      now = retryAt;
+      await check();
+      expect(api.reads, 2);
+    });
+
+    for (final ordinary in [false, true]) {
+      test('another shelf reuses the timeout, ordinary=$ordinary', () async {
+        Future<List<Video>> check({bool discovery = true}) =>
+            policy.filter([_song], discovery: discovery, toVideo: (v) => v);
+        final first = check();
+        await dispatched.future;
+        expect(api.reads, 1);
+        expect(await first, isEmpty);
+        await cancelled.future;
+        pending.complete();
+        await Future<void>.delayed(Duration.zero);
+        expect(await check(), isEmpty);
+        expect(api.reads, 1);
+        expect(policy.hasInconclusiveEvidence(_song), isTrue);
+        expect(policy.remainingMetadataBackoff(_song),
+            MusicRecommendationPlayability.unknownLifetime);
+        expect(policy.isKnownUnplayable(_song), isFalse);
+        if (!ordinary) {
+          now = now.add(MusicRecommendationPlayability.unknownLifetime);
+          expect(policy.hasInconclusiveEvidence(_song), isFalse);
+          expect(policy.remainingMetadataBackoff(_song), isNull);
+        }
+        await check(discovery: !ordinary);
+        expect(api.reads, 2);
+      });
+    }
+
+    for (final interruption in [
+      'cancel',
+      'retire',
+      'playback',
+      'join',
+      'decoder'
+    ]) {
+      test('does not retain an interrupted read: $interruption', () async {
+        final cancel = HttpRequestCancellation();
+        var current = true;
+        final first = cancel.run(() => policy.filter([_song],
+            toVideo: (v) => v, discovery: true, isCurrent: () => current));
+        await dispatched.future;
+        expect(api.reads, 1);
+        Future<List<Video>>? waiter;
+        switch (interruption) {
+          case 'cancel':
+            cancel.cancel();
+          case 'retire':
+            current = false;
+          case 'playback':
+            MusicStartupPriority.begin(policy, _song);
+          case 'join':
+            waiter = policy.filter([_song], toVideo: (v) => v);
+          case 'decoder':
+            policy.recordPlayback(_song, BackendPlayback(_primary),
+                MusicPlayabilityOutcome.played);
+        }
+        await Future<void>.delayed(Duration.zero);
+        try {
+          await first;
+          await waiter;
+          await cancelled.future;
+          expect(policy.hasInconclusiveEvidence(_song), isFalse);
+          expect(policy.remainingMetadataBackoff(_song), isNull);
+          expect(policy.isKnownPlayable(_song), interruption == 'decoder');
+          expect(api.reads, 1);
+        } finally {
+          if (interruption == 'playback') {
+            MusicStartupPriority.end(policy, _song);
+          }
+          pending.complete();
+          await Future<void>.delayed(Duration.zero);
+        }
+      });
+    }
+  });
+
   for (final (first, second, retire) in [
     (503, 403, false),
     (403, 503, false),
@@ -726,9 +896,14 @@ void main() {
     });
   }
 
-  for (final startup in [false, true]) {
+  for (final (startup, discovery) in [
+    (false, false),
+    (true, false),
+    (false, true),
+    (true, true),
+  ]) {
     test(
-        'waiting for ${startup ? 'selected playback' : 'a probe slot'} does not report a metadata timeout',
+        'waiting for ${startup ? 'selected playback' : 'a probe slot'} does not report a metadata timeout (discovery=$discovery)',
         () async {
       final database = await SembastSqfDb.createInMemory();
       await database.upsertServer(_primary);
@@ -759,18 +934,26 @@ void main() {
         await bothStarted.future;
       }
       var failures = 0;
+      final expired = Completer<void>();
       final queued = policy.filter([_third],
-          toVideo: (v) => v, onMetadataServerError: () => failures++);
+          discovery: discovery,
+          toVideo: (v) => v,
+          onMetadataServerError: () => failures++);
       try {
         await Future<void>.delayed(const Duration(seconds: 2));
         expect(api.reads, startup ? 0 : 2);
-        api.pending = reading;
+        api
+          ..pending = reading
+          ..onRead =
+              () => HttpRequestCancellation.current!.onCancel(expired.complete);
         if (startup) MusicStartupPriority.end(policy, playback);
         occupied.complete();
         await existing;
         expect(await queued, isEmpty);
         expect(api.reads, startup ? 1 : 3);
         expect(failures, 0);
+        await expired.future;
+        expect(policy.hasInconclusiveEvidence(_third), isFalse);
       } finally {
         if (!occupied.isCompleted) occupied.complete();
         reading.complete();
@@ -908,6 +1091,7 @@ void main() {
       expect(policy.isKnownUnplayable(_other), isFalse);
       expect(policy.hasInconclusiveEvidence(_song), isFalse);
       expect(policy.hasInconclusiveEvidence(_other), isTrue);
+      expect(policy.remainingMetadataBackoff(_other), isNull);
       expect(policy.hasInconclusiveEvidence(_third), isFalse);
       expect(await filter([_song, _other]), [_song]);
       expect(reads, 2);

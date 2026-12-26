@@ -57,6 +57,7 @@ typedef _Observation = ({
   bool excludedFromDiscovery,
   bool collection,
   bool metadataOnly,
+  bool metadataServerError,
   DateTime until,
   int? historyRevision,
   ({MusicAudioQuality quality, DateTime at})? opening,
@@ -466,8 +467,15 @@ final class MusicRecommendationPlayability {
       _known(candidate)?.playable == false;
 
   bool hasInconclusiveEvidence(Video candidate) {
-    final observation = _known(candidate);
+    final observation = _known(candidate, discovery: true);
     return observation != null && observation.playable == null;
+  }
+
+  Duration? remainingMetadataBackoff(Video candidate) {
+    final observation = _known(candidate, discovery: true);
+    if (observation == null || !observation.metadataServerError) return null;
+    final remaining = observation.until.difference(_clock());
+    return remaining > Duration.zero ? remaining : null;
   }
 
   /// Project only the currently admitted copies. Apply eligibility (including
@@ -505,14 +513,14 @@ final class MusicRecommendationPlayability {
         : supplied;
   }
 
-  _Observation? _known(Video candidate) {
+  _Observation? _known(Video candidate, {bool discovery = false}) {
     final primary = _primary;
     if (primary == null ||
         !_routeIsCurrent(primary) ||
         !_admitted(candidate, primary)) {
       return null;
     }
-    return _recent((_scope(primary), candidate.videoId));
+    return _recent((_scope(primary), candidate.videoId), discovery: discovery);
   }
 
   /// Caller has already established recording identity and admitted the route.
@@ -702,7 +710,7 @@ final class MusicRecommendationPlayability {
   bool? exactEvidenceForTesting(String videoId, Server server) =>
       _recent((_scope(server), videoId))?.playable;
 
-  _Observation? _recent(_Recording key) {
+  _Observation? _recent(_Recording key, {bool discovery = false}) {
     final now = _clock();
     final decoder = _decoderEvidence[key];
     if (decoder != null &&
@@ -712,9 +720,10 @@ final class MusicRecommendationPlayability {
       return decoder;
     }
     final observation = _evidence[key];
-    // A collection verdict alone says nothing about an ordinary opening.
+    // Only discovery reuses a metadata timeout. A collection verdict remains separate.
     return observation != null &&
-            !observation.metadataOnly &&
+            (!observation.metadataOnly ||
+                discovery && !observation.collection) &&
             now.isBefore(observation.until)
         ? observation
         : null;
@@ -722,9 +731,11 @@ final class MusicRecommendationPlayability {
 
   void _store(Server server, _Recording key, bool? playable, Duration lifetime,
       {bool fromDecoder = false,
+      DateTime? observedAt,
       MusicAudioQuality? opening,
       bool? collection,
       bool metadataOnly = false,
+      bool metadataServerError = false,
       bool excludedFromDiscovery = false}) {
     final wasPlayable = _recent(key)?.playable == true;
     final wasCollection = _knownCollection(key);
@@ -734,6 +745,8 @@ final class MusicRecommendationPlayability {
       _lastCollectionAccount = server.accountId;
     }
     final now = _clock();
+    final until = (observedAt ?? now).add(lifetime);
+    if (!until.isAfter(now)) return;
     final observations = fromDecoder ? _decoderEvidence : _evidence;
     // A failed exact decoder contradicts any older opening check. Successful
     // openings remain independently useful when listening history is paused.
@@ -746,7 +759,8 @@ final class MusicRecommendationPlayability {
       excludedFromDiscovery: excludedFromDiscovery,
       collection: collection ?? wasCollection,
       metadataOnly: metadataOnly,
-      until: now.add(lifetime),
+      metadataServerError: metadataServerError,
+      until: until,
       historyRevision: fromDecoder ? musicHistoryPrivacyRevision.value : null,
       opening: playable == true && opening != null
           ? (quality: opening, at: now)
@@ -843,17 +857,32 @@ final class MusicRecommendationPlayability {
         stopAfterFirstPlayable || discovery ? <_PendingProbe>[] : null;
     final monitored = onMetadataServerError == null ? null : <_PendingProbe>[];
     final parent = HttpRequestCancellation.current;
-    var listening = true;
+    final routeRevision = _routeFailureRevision;
+    DateTime? finishedAt;
     var waitedForAdmission = false;
     bool awaitingResult() =>
-        listening &&
+        finishedAt == null &&
         parent?.isCancelled != true &&
         elapsed.elapsed < _deadline &&
         current();
+    void rememberMetadataTimeout(_Recording key) {
+      if (waitedForAdmission ||
+          parent?.isCancelled == true ||
+          routeRevision != _routeFailureRevision ||
+          !current()) {
+        return;
+      }
+      // A shelf can schedule its one retry as soon as the filter returns.
+      _store(connection, key, null, unknownLifetime,
+          observedAt: finishedAt,
+          metadataOnly: true,
+          metadataServerError: true);
+    }
+
     bool needsProbe(Video video) =>
         _admitted(video, connection) &&
         (!discovery || !_knownCollection((scope, video.videoId))) &&
-        _recent((scope, video.videoId)) == null &&
+        _recent((scope, video.videoId), discovery: discovery) == null &&
         !attempted.contains(video.videoId);
 
     List<T> playable() => knownPlayable(supplied,
@@ -925,7 +954,10 @@ final class MusicRecommendationPlayability {
           onProbeConsidered?.call(video.videoId);
         } else if (_inFlight.length < maximumConcurrent) {
           attempted.add(video.videoId);
-          _start(video, connection, key, awaitingResult, discovery: discovery);
+          _start(video, connection, key, awaitingResult,
+              discovery: discovery,
+              onMetadataTimeout:
+                  discovery ? () => rememberMetadataTimeout(key) : null);
           if (_inFlight[key] case final probe?) {
             started?.add(probe);
             monitored?.add(probe);
@@ -955,7 +987,7 @@ final class MusicRecommendationPlayability {
         current()) {
       _recordRouteFailure(connection, transient: true);
     }
-    listening = false;
+    finishedAt = _clock();
     if (!current()) return const [];
     final expiredDuringProbe =
         !waitedForAdmission && elapsed.elapsed >= _deadline;
@@ -1070,6 +1102,7 @@ final class MusicRecommendationPlayability {
     _Recording key,
     bool Function() current, {
     MusicRecommendationPreflight? preparedProbe,
+    VoidCallback? onMetadataTimeout,
     bool discovery = false,
   }) {
     // A prepared opening is tied to the caller's specific rendition and
@@ -1126,8 +1159,15 @@ final class MusicRecommendationPlayability {
             .timeout(
           _deadline,
           onTimeout: () {
-            if (request.awaitingMetadata) request.metadataServerError = true;
+            final timedOut = request.awaitingMetadata;
+            if (timedOut) request.metadataServerError = true;
             request.finishMetadata();
+            if (timedOut &&
+                identical(_inFlight[key], request) &&
+                request.waiters?.isEmpty == true &&
+                !waitingForSelectedPlayback) {
+              onMetadataTimeout?.call();
+            }
             request.cancel.cancel();
             return null;
           },
@@ -1146,6 +1186,7 @@ final class MusicRecommendationPlayability {
             excludedFromDiscovery: excluded,
             collection: request.collection,
             metadataOnly: request.metadataOnly,
+            metadataServerError: request.metadataServerError && result == null,
           );
         }
       } on Exception {
