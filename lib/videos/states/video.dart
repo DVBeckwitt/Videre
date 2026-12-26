@@ -895,9 +895,10 @@ class VideoCubit extends Cubit<VideoState> {
 
   Future<void> playOrRestartVideo(bool? audio, {Duration? startAt}) async {
     if (isClosed) return;
+    final lengthSeconds = state.video?.lengthSeconds ?? 0;
     if (startAt != null &&
         (startAt.isNegative ||
-            startAt >= Duration(seconds: state.video?.lengthSeconds ?? 0))) {
+            lengthSeconds > 0 && startAt.inSeconds >= lengthSeconds)) {
       return;
     }
     if (canRestartVideo(player.state.currentlyPlaying)) {

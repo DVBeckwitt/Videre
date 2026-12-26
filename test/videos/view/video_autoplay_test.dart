@@ -32,6 +32,7 @@ import 'package:clipious/videos/models/ided_video.dart';
 import 'package:clipious/videos/models/sponsor_segment.dart';
 import 'package:clipious/videos/models/video.dart';
 import 'package:clipious/videos/models/watch_video_selection.dart';
+import 'package:clipious/videos/services/watch_notes.dart';
 import 'package:clipious/videos/states/video.dart';
 import 'package:clipious/videos/views/components/video_in_list.dart';
 import 'package:clipious/videos/views/screens/comments_tab.dart';
@@ -661,6 +662,7 @@ void main() {
     addTearDown(router.dispose);
     await tester.pumpWidget(MultiBlocProvider(
       providers: [
+        BlocProvider<AppCubit>.value(value: app),
         BlocProvider<SettingsCubit>.value(value: _Settings(false, app)),
         BlocProvider<PlayerCubit>.value(value: player),
         BlocProvider<DownloadManagerCubit>.value(value: downloads),
@@ -684,6 +686,25 @@ void main() {
       await tester.pump(const Duration(milliseconds: 100));
     }
     await tester.pumpAndSettle();
+  }
+
+  for (final length in [null, 0]) {
+    testWidgets('Watch preview starts a saved note with lengthSeconds=$length',
+        (tester) async {
+      const position = Duration(seconds: 30);
+      await tester.runAsync(() => WatchNotes.forVideo(db, _details.videoId)
+          .save(text: 'Saved explanation', position: position));
+      await showPreview(tester, _details.copyWith(lengthSeconds: length));
+      final notes = find.byKey(const ValueKey('watch-notes-open'));
+      await tester.ensureVisible(notes);
+      await tester.tap(notes);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Saved explanation'));
+      await tester.pumpAndSettle();
+      expect(player.startPositions, [position]);
+      expect(player.playRequests.single.first.videoId, _details.videoId);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
   }
 
   for (final sameSource in [true, false]) {
