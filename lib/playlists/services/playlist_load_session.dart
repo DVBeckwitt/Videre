@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' show max;
 
 import '../../globals.dart' as globals;
 import '../../service.dart';
@@ -56,7 +57,8 @@ class PlaylistLoadSession {
   int _retainers = 0;
   int _generation = 0;
   int _nextPage = 1;
-  int _filtered = 0;
+  int _minimumFiltered = 0;
+  int _consecutiveFiltered = 0;
   bool _started = false;
   bool _disposed = false;
   bool _hasFreshPage = false;
@@ -278,7 +280,8 @@ class PlaylistLoadSession {
     _loading = false;
     _complete = false;
     _nextPage = 1;
-    _filtered = 0;
+    _minimumFiltered = 0;
+    _consecutiveFiltered = 0;
     _pageSignatures.clear();
     await _load();
   }
@@ -368,7 +371,7 @@ class PlaylistLoadSession {
             resumeIndex != null &&
             _nextPage > 1 &&
             _nextPage < maximumPages) {
-          final seen = _playlist.videos.length + _filtered;
+          final seen = _playlist.videos.length + _minimumFiltered;
           final pageSize = seen ~/ (_nextPage - 1);
           if (seen + pageSize <= resumeIndex &&
               seen + pageSize < _playlist.videoCount) {
@@ -392,6 +395,14 @@ class PlaylistLoadSession {
         if (page.videos.isNotEmpty && !_pageSignatures.add(signature)) {
           throw StateError('The server repeated a playlist page');
         }
+        // Fully hidden pages have no IDs for the signature check. Bound a
+        // run by the advertised size, leaving an empty terminal page valid.
+        final consecutiveFiltered = page.videos.isEmpty
+            ? _consecutiveFiltered + page.removedByFilter
+            : 0;
+        if (page.removedByFilter > 0 && consecutiveFiltered > page.videoCount) {
+          throw StateError('The server did not advance the playlist');
+        }
         var merged = _nextPage == 1 ? <Video>[] : [..._playlist.videos];
         final identities =
             merged.map(playlistSourceEntryId).whereType<String>().toSet();
@@ -402,19 +413,26 @@ class PlaylistLoadSession {
           }
         }
         merged = assignPlaylistEntryIds(merged);
+        // A filtered window can contain only earlier visible occurrences.
+        // The signature check above still rejects repeated pages.
         if (_nextPage > 1 &&
             merged.length == _playlist.videos.length &&
-            page.videos.isNotEmpty) {
+            page.videos.isNotEmpty &&
+            _minimumFiltered == 0 &&
+            page.removedByFilter == 0) {
           throw StateError('The server did not advance the playlist');
         }
-        _filtered += page.removedByFilter;
+        // Overlap can consist entirely of removed rows. Without their IDs
+        // only the largest single-page count is guaranteed to be distinct.
+        _consecutiveFiltered = consecutiveFiltered;
+        _minimumFiltered = max(_minimumFiltered, page.removedByFilter);
         _playlist = page.copyWith(
             videos: merged,
             isListed: _sourceRestricted ? false : page.isListed);
         _hasFreshPage = true;
         _nextPage++;
         _complete = _playlist.isLocal ||
-            merged.length + _filtered >= page.videoCount ||
+            merged.length + _minimumFiltered >= page.videoCount ||
             (page.videos.isEmpty && page.removedByFilter == 0);
         _publish();
       }

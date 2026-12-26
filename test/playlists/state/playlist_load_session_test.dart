@@ -184,6 +184,92 @@ void main() {
         throwsA(isA<TypeError>()));
   });
 
+  for (final overlap in [
+    'visible and hidden',
+    'hidden only',
+    'lookback only'
+  ]) {
+    test('filtered playlist overlap keeps the last occurrence ($overlap)',
+        () async {
+      const account = Server(
+          id: 'owned',
+          url: 'https://owned.example',
+          authToken: 'fixture',
+          inUse: true);
+      await db.useServer(account);
+      final header = initial.copyWith(
+          playlistId: 'IVPtest',
+          videoCount: 7,
+          type: invidiousPlaylist,
+          videos: []);
+      final requested = <int>[];
+      final transport = MockClient((request) async {
+        final page = int.parse(request.url.queryParameters['page']!);
+        requested.add(page);
+        final indices = switch (page) {
+          1 => overlap == 'hidden only' ? [0, 1] : [0, 1, 2, 3, 4],
+          2 => overlap == 'lookback only' ? [2, 3, 4] : [1, 2, 3, 4, 5],
+          3 => overlap == 'lookback only' ? [5, 6] : [6],
+          _ => fail('Unexpected request for page $page'),
+        };
+        return http.Response(
+            jsonEncode({
+              ...header.toJson(),
+              'videos': [
+                for (final index in indices)
+                  if (index == 1)
+                    {'title': 'Deleted entry'}
+                  else
+                    {
+                      'videoId': 'same',
+                      'index': index,
+                      'title': index == 3
+                          ? Video.privatePlaceholderTitle
+                          : 'Copy $index'
+                    },
+              ],
+            }),
+            200);
+      });
+      addTearDown(transport.close);
+      final session = PlaylistLoadSession(
+          playlist: header,
+          database: db,
+          reference: PlaylistReference.forPlaylist(header, db, server: account),
+          playlistService: Service(httpClient: transport));
+      sessions.add(session);
+      final finished = session.changes.firstWhere((state) => !state.loading);
+      session.retain();
+      await finished;
+      expect(session.error, isNull);
+      expect(session.videos.map((v) => v.index), [0, 2, 4, 5, 6]);
+      expect(session.complete, isTrue);
+      expect(requested, [1, 2, 3]);
+    });
+  }
+
+  test('fully hidden pages allow a terminal check but bound a stuck server',
+      () async {
+    final session = open();
+    final hidden = initial.copyWith(videos: [], removedByFilter: 2);
+    for (var i = 0; i < 3; i++) {
+      await _until(() => pages.requests.length == i + 1);
+      pages.responses[i].complete(hidden);
+    }
+    await _until(() => !session.loading || pages.requests.length > 3);
+    expect(session.error, isA<StateError>());
+    expect(session.complete, isFalse);
+    expect(session.videos, isEmpty);
+
+    final retry = session.retry();
+    await _until(() => pages.requests.length == 4);
+    expect(pages.requests.last.page, 3);
+    pages.responses.last.complete(initial.copyWith(videos: []));
+    await retry;
+    expect(session.complete, isTrue);
+    expect(session.error, isNull);
+  });
+
   test('playlist pages filter members without waiting for optional branding',
       () async {
     final previousService = service;
