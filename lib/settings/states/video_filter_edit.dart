@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:bloc/bloc.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:freezed_annotation/freezed_annotation.dart';
@@ -17,24 +19,37 @@ class VideoFilterEditCubit extends Cubit<VideoFilterEditState> {
 
   VideoFilterEditCubit(super.initialState) {
     valueController = TextEditingController(text: state.filter?.value ?? '');
-    onReady();
+    _ensureFilter();
+    final id = state.filter?.channelId;
+    if (id != null) unawaited(_loadChannel(id));
   }
 
-  void onReady() async {
-    if (state.filter?.channelId != null) {
-      var channel = await service.getChannel(state.filter?.channelId ?? '');
-      emit(state.copyWith(channel: channel));
+  // The filter owns the channel ID. Its display name is optional, even offline.
+  String? get channelLabel => state.channel?.author ?? state.filter?.channelId;
+
+  Future<void> _loadChannel(String id) async {
+    final Channel channel;
+    try {
+      channel = await service.getChannel(id, saveLastSeen: false);
+    } catch (_) {
+      return;
     }
-    ensureFilter();
+    if (isClosed ||
+        state.filter?.channelId != id ||
+        state.channel != null ||
+        (channel.authorId != id && '/channel/${channel.authorId}' != id)) {
+      return;
+    }
+    emit(state.copyWith(channel: channel));
   }
 
   @override
-  close() async {
+  Future<void> close() {
     valueController.dispose();
-    super.close();
+    return super.close();
   }
 
-  void ensureFilter() {
+  void _ensureFilter() {
     var filter = state.filter?.copyWith();
     filter ??= VideoFilter(value: "");
     if (filter.daysOfWeek.isEmpty) {
@@ -99,13 +114,17 @@ class VideoFilterEditCubit extends Cubit<VideoFilterEditState> {
             (state.filter?.value ?? '').isNotEmpty);
   }
 
-  Future<void> onSave() async {
-    if (state.filter != null) {
-      state.filter?.channelId = state.channel?.authorId;
-      log.fine(
-          'hide all ? ${state.filter?.filterAll} filter id: ${state.filter?.uuid}');
-      await db.saveFilter(state.filter!);
-      // VideoFilterController.to()?.refreshFilters();
+  bool _saving = false;
+
+  Future<bool> onSave() async {
+    final filter = state.filter;
+    if (_saving || isClosed || filter == null) return false;
+    _saving = true;
+    try {
+      await db.saveFilter(filter);
+      return !isClosed && identical(filter, state.filter);
+    } finally {
+      _saving = false;
     }
   }
 
@@ -126,9 +145,10 @@ class VideoFilterEditCubit extends Cubit<VideoFilterEditState> {
     }
   }
 
-  selectChannel(Channel? value) {
+  void selectChannel(Channel? value) {
     var filter = state.filter?.copyWith();
     filter?.channelId = value?.authorId;
+    if (value == null) filter?.filterAll = false;
     emit(state.copyWith(channel: value, filter: filter));
   }
 
@@ -138,11 +158,7 @@ class VideoFilterEditCubit extends Cubit<VideoFilterEditState> {
     emit(state.copyWith(filter: filter));
   }
 
-  channelClear() {
-    var filter = state.filter?.copyWith();
-    filter?.channelId = null;
-    emit(state.copyWith(channel: null, filter: filter));
-  }
+  void channelClear() => selectChannel(null);
 
   set showDateSettings(bool show) {
     var filter = state.filter?.copyWith();

@@ -17,6 +17,7 @@ import 'package:clipious/utils/views/tv/components/tv_time_picker.dart';
 import '../../../../channels/models/channel.dart';
 import '../../../../utils.dart';
 import '../../../models/db/video_filter.dart';
+import '../../screens/video_filter_setup.dart' show saveVideoFilter;
 
 @RoutePage()
 class TvFilterEditSettingsScreen extends StatelessWidget {
@@ -111,6 +112,7 @@ class TvFilterEditSettingsScreen extends StatelessWidget {
               child: BlocBuilder<VideoFilterEditCubit, VideoFilterEditState>(
                   builder: (context, state) {
                 var cubit = context.read<VideoFilterEditCubit>();
+                final channel = cubit.channelLabel;
                 return Stack(
                   children: [
                     ListView(
@@ -142,7 +144,7 @@ class TvFilterEditSettingsScreen extends StatelessWidget {
                           ],
                         ),
                         SettingsTitle(title: locals.videoFilterEditDescription),
-                        state.channel == null
+                        channel == null
                             ? SettingsTile(
                                 leading: const Icon(Icons.personal_video),
                                 title: '${locals.channel} (${locals.optional})',
@@ -162,8 +164,7 @@ class TvFilterEditSettingsScreen extends StatelessWidget {
                               )
                             : SettingsTile(
                                 leading: const Icon(Icons.personal_video),
-                                title:
-                                    '${locals.channel}: ${state.channel?.author ?? ''}',
+                                title: '${locals.channel}: $channel',
                                 trailing: const Icon(Icons.clear),
                                 onSelected: (context) => cubit.channelClear(),
                               ),
@@ -321,10 +322,7 @@ class TvFilterEditSettingsScreen extends StatelessWidget {
                                   ? null
                                   : Colors.transparent,
                               onPressed: cubit.isFilterValid()
-                                  ? (context) {
-                                      cubit.onSave();
-                                      AutoRouter.of(context).maybePop();
-                                    }
+                                  ? (_) => saveVideoFilter(context)
                                   : null,
                               child: Padding(
                                 padding: const EdgeInsets.symmetric(
