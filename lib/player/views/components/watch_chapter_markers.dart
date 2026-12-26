@@ -23,7 +23,7 @@ void paintWatchChapterMarkers(
 }) {
   final total = duration.inMicroseconds;
   if (chapters.isEmpty || total <= 0 || track.isEmpty) return;
-  final spacing = math.max(1, (total * (10 / track.width)).ceil());
+  final spacing = math.max(1, (total * 10.0 / track.width).ceil());
   final edge = (spacing / 2).ceil();
 
   int firstAtOrAfter(int time) =>
