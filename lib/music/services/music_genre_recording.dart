@@ -50,9 +50,19 @@ final _completeRelease = RegExp(
     r'\s*$',
     caseSensitive: false);
 final _countedRecordings = RegExp(
-    r'\b(?:[2-9]|[1-9]\d{1,3})\s+(?:[\p{L}-]+\s+){0,4}'
-    r'(?:songs|tracks|hits|pieces|recordings|anthems)\b',
+    r'\b(?:[2-9]|[1-9]\d{1,3})[\s\p{Pd}]+(?<modifier>[\p{L}-]+[\s\p{Pd}]+){0,4}'
+    r'(?<noun>songs|tracks|hits|pieces|recordings|anthems)\b',
     unicode: true,
+    caseSensitive: false);
+final _packagingEnd = RegExp(r'\s*(?:$|[|:\[\]()–—-])');
+final _topCount = RegExp(r'\btop\s*$', caseSensitive: false);
+const _threeInOne = r'3(?:\s*-\s*|\s+)(?:in|en|em)(?:\s*-\s*|\s+)1';
+final _bundleSuffix = RegExp(
+    '(?:\\|\\s*$_threeInOne|\\[$_threeInOne\\]|\\($_threeInOne\\))\\s*\$',
+    caseSensitive: false);
+final _bundleList = RegExp(
+    r'^[ \t]*lista de (?:canciones|faixas)[ \t]*:?[ \t]*\r?$',
+    multiLine: true,
     caseSensitive: false);
 final _variousArtists = RegExp(r'\bvarious artists\b', caseSensitive: false);
 final _singleMix = RegExp(
@@ -219,11 +229,13 @@ bool _numberedTracklist(String entries) {
 bool _listsMultipleTracks(Video video) {
   var raw = video.description ?? '';
   final markup = video.descriptionHtml;
+  final title = video.title ?? '';
+  late final bundle = title.length <= 1024 && _bundleSuffix.hasMatch(title);
   if (markup != null &&
       markup.length <= 16384 &&
       raw.length <= 8192 &&
       raw.trim().isEmpty &&
-      (_clockHint.hasMatch(markup) || _listHint.hasMatch(markup))) {
+      (_clockHint.hasMatch(markup) || _listHint.hasMatch(markup) || bundle)) {
     raw = video.displayDescription;
   }
   if (raw.isEmpty) return _creditedChapters(video.chapters, video);
@@ -231,7 +243,8 @@ bool _listsMultipleTracks(Video video) {
       ? raw
       : raw.substring(0, raw.lastIndexOf('\n', 8192) + 1);
   final duration = video.lengthSeconds ?? 0;
-  final header = _tracklist.firstMatch(description);
+  final header = _tracklist.firstMatch(description) ??
+      (bundle ? _bundleList.firstMatch(description) : null);
   final entries =
       header == null ? null : description.substring(header.end).trimLeft();
   if (_creditedChapters(video.chapters, video,
@@ -240,7 +253,7 @@ bool _listsMultipleTracks(Video video) {
   }
   if (entries != null &&
       (_timedTracklist(entries, video, explicit: true) ||
-          duration >= 20 * 60 && _numberedTracklist(entries))) {
+          (duration >= 20 * 60 || bundle) && _numberedTracklist(entries))) {
     return true;
   }
   return _timedTracklist(description, video, explicit: false);
@@ -254,7 +267,14 @@ bool hasGenreCollectionLabel(String name, String? artist, int? seconds) {
   if (artist != null && artist.length > 512) artist = null;
   final title = name.replaceAll(_dashes, ' ');
   if (_collection.hasMatch(title) ||
-      _countedRecordings.hasMatch(title) ||
+      // "2 Pieces of Me" may be a song. A bare count of pieces on a
+      // short upload needs a label boundary or a chart-style prefix.
+      _countedRecordings.allMatches(name).any((count) =>
+          count.namedGroup('noun')!.toLowerCase() != 'pieces' ||
+          count.namedGroup('modifier') != null ||
+          (seconds ?? 0) >= 20 * 60 ||
+          _packagingEnd.matchAsPrefix(name, count.end) != null ||
+          _topCount.hasMatch(name.substring(0, count.start))) ||
       _noiseLoop.hasMatch(title) ||
       _continuousChannel.hasMatch(title) && _channelLabel.hasMatch(title)) {
     return true;
