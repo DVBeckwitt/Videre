@@ -160,14 +160,21 @@ void main() {
     });
   });
 
-  test(
-      'cold large RSS libraries apply the same validated schedule and profile ownership',
-      () async {
+  _Scheduler mockScheduler() {
+    // The first Workmanager() on Android installs the native implementation.
+    // Initialize that singleton before swapping in the test scheduler.
+    Workmanager();
     final original = WorkmanagerPlatform.instance;
     final scheduler = _Scheduler();
     WorkmanagerPlatform.instance = scheduler;
     addTearDown(() => WorkmanagerPlatform.instance = original);
+    return scheduler;
+  }
 
+  test(
+      'cold large RSS libraries apply the same validated schedule and profile ownership',
+      () async {
+    final scheduler = mockScheduler();
     final profile = await database.createProfile('Other');
     final owner = database.forProfile(profile.id);
     final library = PodcastLibraryService.forProfile(database, profile.id);
@@ -222,10 +229,7 @@ void main() {
   });
 
   test('one RSS job covers enabled feeds in every local profile', () async {
-    final original = WorkmanagerPlatform.instance;
-    final scheduler = _Scheduler();
-    WorkmanagerPlatform.instance = scheduler;
-    addTearDown(() => WorkmanagerPlatform.instance = original);
+    final scheduler = mockScheduler();
     final profile = await database.createProfile('Other');
     final library = PodcastLibraryService.forProfile(database, profile.id,
         feedService: publisher);
