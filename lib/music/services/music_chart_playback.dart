@@ -155,12 +155,14 @@ Future<MusicChartPreparationResult?> _matchRankedMusicChartEntry(
                   (exactOnly ? exact(track) : equivalent(track)) &&
                   track.toVideo().canRoutePublicly &&
                   musicVideoAllowed(track.toVideo()) &&
+                  !playability.isCollectionUpload(track.toVideo()) &&
                   recommendations.eligibleMusic([track]).isNotEmpty
               : null,
           isPlausible: (track) =>
               !attempted.contains(track.videoId) &&
               !seenTracks.containsKey(track.videoId) &&
               track.toVideo().canRoutePublicly &&
+              !playability.isCollectionUpload(track.toVideo()) &&
               (exactOnly
                   ? plausibleMusicRecordingTitle(track, entry.title) &&
                       (search != query || likelyRelease(track))
@@ -193,6 +195,7 @@ Future<MusicChartPreparationResult?> _matchRankedMusicChartEntry(
       if (attempted.contains(track.videoId) ||
           !video.canRoutePublicly ||
           !musicVideoAllowed(video) ||
+          playability.isCollectionUpload(video) ||
           (exactOnly && !incomplete && !exact(track))) {
         continue;
       }
@@ -255,8 +258,10 @@ Future<MusicChartPreparationResult?> _matchRankedMusicChartEntry(
                 : null;
           }
           if (playable == null) break;
-          destination.add(playable.toVideo());
           matchingCopies.remove(playable);
+          final video = playable.toVideo();
+          // Its opening may have supplied a tracklist missing from search.
+          if (!playability.isCollectionUpload(video)) destination.add(video);
         }
       }
       if (!includeAlternatives && equivalents.length >= 2) return result();
@@ -388,6 +393,8 @@ class MusicChartPreparation extends ChangeNotifier {
   final MusicCatalogService _catalog;
   MusicRecommendationPlayability get _playability =>
       MusicRecommendationPlayability.forProfile(_database, _profileId);
+
+  bool allowsRecording(Video video) => !_playability.isCollectionUpload(video);
   final _requests = <_ChartKey, _ChartRequest>{};
   final _results = <_ChartKey, (MusicChartPreparationResult, DateTime)>{};
   final _selected = <_ChartKey, (Video, bool)>{};
@@ -475,7 +482,35 @@ class MusicChartPreparation extends ChangeNotifier {
       _versionsChecked.remove(key);
       return null;
     }
-    return cached.$1;
+    final result = _individualRecordings(cached.$1);
+    if (!identical(result, cached.$1) &&
+        result.equivalents.isEmpty &&
+        result.alternatives.isEmpty) {
+      // A previously ready copy has since been identified as a set. The next
+      // lookup can now check the singles it skipped on that successful pass.
+      _results.remove(key);
+      _versionsChecked.remove(key);
+      return null;
+    }
+    return result;
+  }
+
+  MusicChartPreparationResult _individualRecordings(
+      MusicChartPreparationResult result) {
+    if (!result.equivalents
+        .followedBy(result.alternatives)
+        .any(_playability.isCollectionUpload)) {
+      return result;
+    }
+    return MusicChartPreparationResult(
+      equivalents: result.equivalents.where(allowsRecording),
+      alternatives: result.alternatives.where(allowsRecording),
+      probeBudgetExhausted: result.probeBudgetExhausted,
+      routeUnavailable: result.routeUnavailable,
+      recordingUnavailable: result.recordingUnavailable,
+      routeFailureTransient: result.routeFailureTransient,
+      routeRetryAfter: result.routeRetryAfter,
+    );
   }
 
   bool isPending(MusicChartEntry entry) =>
@@ -528,10 +563,10 @@ class MusicChartPreparation extends ChangeNotifier {
   }
 
   Video? selectedFor(MusicChartEntry entry) {
-    final result = resultFor(entry);
-    if (result == null) return null;
     final selected = _selected[_key(entry)];
     if (selected == null) return null;
+    final result = resultFor(entry);
+    if (result == null) return null;
     return [...result.equivalents, ...result.alternatives]
         .where((video) => video.videoId == selected.$1.videoId)
         .firstOrNull;
@@ -782,7 +817,9 @@ class MusicChartPreparation extends ChangeNotifier {
                 routeRetryAfter: result.routeRetryAfter);
           }
           final selected = _selected[key];
-          if (selected != null && !result.routeUnavailable) {
+          if (selected != null &&
+              !result.routeUnavailable &&
+              allowsRecording(selected.$1)) {
             final choices =
                 selected.$2 ? result.alternatives : result.equivalents;
             if (!choices.any((video) => video.videoId == selected.$1.videoId)) {
@@ -797,6 +834,7 @@ class MusicChartPreparation extends ChangeNotifier {
                       : result.alternatives);
             }
           }
+          result = _individualRecordings(result);
           if (request.includeAlternatives && !result.routeUnavailable) {
             _versionsChecked.add(key);
           }
@@ -844,7 +882,9 @@ class MusicChartPreparation extends ChangeNotifier {
     return RecommendationService.forProfile(_database, _profileId)
         .eligibleMusicVideos(recovery.equivalents)
         .where((video) =>
-            musicVideoAllowed(video) && !_playability.isKnownUnplayable(video))
+            musicVideoAllowed(video) &&
+            !_playability.isKnownUnplayable(video) &&
+            allowsRecording(video))
         .toList();
   }
 
@@ -856,11 +896,15 @@ class MusicChartPreparation extends ChangeNotifier {
 
   Future<List<Video>> playbackCandidates(MusicChartEntry entry,
       {required bool Function() isCurrent, Video? preferred}) async {
+    if (!isCurrent() || preferred != null && !allowsRecording(preferred)) {
+      return [];
+    }
     final result = await prepare(entry, isCurrent: isCurrent);
     if (result == null || !isCurrent() || !_active) return [];
     final scope = _scope;
     bool current() => isCurrent() && _active && _liveScope == scope;
     final chosen = preferred ?? selectedFor(entry);
+    if (chosen != null && !allowsRecording(chosen)) return [];
     final explicitId = chosen?.videoId;
     final explicit = chosen != null &&
         result.alternatives.any((candidate) => candidate.videoId == explicitId);
@@ -878,9 +922,10 @@ class MusicChartPreparation extends ChangeNotifier {
     final eligible = RecommendationService.forProfile(_database, _profileId)
         .eligibleMusicVideos(candidates)
         .where(musicVideoAllowed);
-    final playable = await _playability.filter(eligible,
+    final verified = await _playability.filter(eligible,
         toVideo: (video) => video, isCurrent: current);
-    if (!current()) return [];
+    if (!current() || chosen != null && !allowsRecording(chosen)) return [];
+    final playable = verified.where(allowsRecording).toList();
     if (playable.isEmpty) return [];
     // Recovery belongs to a particular chart tap. Ordinary queue items with
     // the same YouTube id must continue using normal music recovery.

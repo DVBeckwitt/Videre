@@ -134,7 +134,7 @@ class _MusicRankedChartRowsState extends State<MusicRankedChartRows> {
         }
       }
       if (!current()) return;
-      if (song == null) {
+      if (song == null || !preparation.allowsRecording(song)) {
         await _recover(entry, origin, unavailable: false, isCurrent: current);
         return;
       }

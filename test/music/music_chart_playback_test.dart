@@ -2,7 +2,9 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:auto_route/auto_route.dart';
 import 'package:clipious/globals.dart' as globals;
+import 'package:clipious/l10n/generated/app_localizations.dart';
 import 'package:clipious/music/models/ranked_music_chart.dart';
 import 'package:clipious/music/models/music_track.dart';
 import 'package:clipious/music/services/music_catalog_service.dart';
@@ -12,14 +14,18 @@ import 'package:clipious/music/services/music_recommendation_playability.dart';
 import 'package:clipious/music/services/music_recording_matcher.dart';
 import 'package:clipious/music/services/invidious_music_catalog_service.dart';
 import 'package:clipious/music/services/music_chart_playback.dart';
+import 'package:clipious/music/views/components/music_ranked_chart.dart';
 import 'package:clipious/network/direct_http_client.dart';
 import 'package:clipious/network/http_request_cancellation.dart';
 import 'package:clipious/network/network_proxy.dart';
+import 'package:clipious/player/models/backend_playback.dart';
+import 'package:clipious/router.dart';
 import 'package:clipious/service.dart';
 import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/settings/models/errors/invidious_service_error.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
 import 'package:clipious/videos/models/video.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -31,6 +37,18 @@ const _live = 'livedistrac';
 const _title = 'Reference recording';
 const _artist = 'Reference artist';
 const _album = 'Debut album';
+
+class _ChartRouter extends AppRouter {
+  _ChartRouter() : super(hasServer: true);
+
+  PageRouteInfo? pushed;
+  @override
+  Future<T?> push<T extends Object?>(PageRouteInfo route,
+      {OnNavigationFailure? onFailure}) async {
+    pushed = route;
+    return null;
+  }
+}
 
 Map<String, Object?> _row(String id) => {
       'type': 'video',
@@ -189,6 +207,138 @@ MusicTrack _remaster(
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  group('chart collection evidence', () {
+    const server = Server(url: 'https://charts.invalid', inUse: true);
+    const namedMix = 'Harbor (Riva Mix)';
+    const entry = MusicChartEntry(
+        title: namedMix, artist: _artist, rank: 1, id: _badMedia);
+    MusicTrack copy(String id) => MusicTrack(
+        videoId: id,
+        title: namedMix,
+        isArtTrack: true,
+        isListed: true,
+        artists: const [_artist]);
+    final disguised = copy(_badMedia);
+    final single = copy(_playable);
+    late SembastSqfDb database;
+    late MusicRecommendationPlayability proof;
+    late _StudioRemasterCatalog catalog;
+    late MusicChartPreparation chart;
+    bool classifyDuringOpening = false;
+
+    void identifySet() => proof.recordPlayback(
+        disguised.toVideo().copyWith(
+            lengthSeconds: 3900,
+            description: 'Tracklist:\n0:00 North\n4:15 West'),
+        BackendPlayback(server),
+        MusicPlayabilityOutcome.played);
+
+    setUp(() async {
+      database = await SembastSqfDb.createInMemory();
+      globals.db = database;
+      await database.upsertServer(server);
+      addTearDown(database.close);
+      await NetworkProxy.instance
+          .initialize(saved: '{}', configureNative: false);
+      classifyDuringOpening = false;
+      proof = MusicRecommendationPlayability.installForTesting(database,
+          primary: server, preflight: (video, _, __) async {
+        if (classifyDuringOpening && video.videoId == disguised.videoId) {
+          identifySet();
+        }
+        return true;
+      });
+      catalog = _StudioRemasterCatalog([disguised, single]);
+      chart = MusicChartPreparation.forProfile(
+          database, database.profileId, catalog);
+    });
+
+    for (final duringOpening in [false, true]) {
+      test(
+          'search keeps the single (classified during opening: $duringOpening)',
+          () async {
+        classifyDuringOpening = duringOpening;
+        if (!duringOpening) identifySet();
+        final prepared = await chart.prepare(entry, isCurrent: () => true);
+        expect(proof.isCollectionUpload(disguised.toVideo()), isTrue);
+        expect(prepared?.equivalents.map((v) => v.videoId), [single.videoId]);
+      });
+    }
+
+    test('reopens a warmed chart lookup when its only ready upload is a set',
+        () async {
+      await proof.filter([disguised], toVideo: (t) => t.toVideo());
+      expect(
+          (await chart.prepare(entry, isCurrent: () => true))
+              ?.equivalents
+              .map((v) => v.videoId),
+          [disguised.videoId]);
+      identifySet();
+      expect(
+          (await chart.playbackCandidates(entry, isCurrent: () => true))
+              .map((v) => v.videoId),
+          [single.videoId]);
+    });
+
+    test('rechecks prepared defaults and issued recovery copies', () async {
+      for (final track in [disguised, single]) {
+        await proof.filter([track], toVideo: (t) => t.toVideo());
+      }
+      final initial = await chart.playbackCandidates(entry,
+          preferred: single.toVideo(), isCurrent: () => true);
+      expect(
+          initial.map((v) => v.videoId), [single.videoId, disguised.videoId]);
+      identifySet();
+      expect(chart.recoveryEquivalents(initial.first), isEmpty);
+      expect(chart.resultFor(entry)?.preferred?.videoId, single.videoId);
+      expect(
+          (await chart.playbackCandidates(entry, isCurrent: () => true))
+              .map((v) => v.videoId),
+          [single.videoId]);
+      expect(
+          await chart.playbackCandidates(entry,
+              preferred: disguised.toVideo(), isCurrent: () => true),
+          isEmpty);
+      expect(proof.isKnownPlayable(disguised.toVideo()), isTrue);
+    });
+
+    testWidgets('a direct chart tap rechecks the selected upload',
+        (tester) async {
+      final router = _ChartRouter();
+      addTearDown(router.dispose);
+      final saved = musicCatalogService;
+      musicCatalogService = catalog;
+      addTearDown(() => musicCatalogService = saved);
+      await tester.pumpWidget(MaterialApp(
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        builder: (_, child) =>
+            StackRouterScope(controller: router, stateHash: 0, child: child!),
+        home: Scaffold(
+            body: MusicRankedChartRows(
+          entries: const [entry],
+          database: database,
+          profileId: database.profileId,
+          chartId: 'YouTube',
+          title: 'Chart',
+          isCurrent: () => true,
+          catalogRecordings: {_badMedia: disguised.toVideo()},
+        )),
+      ));
+      final row = find.byKey(const ValueKey('music-ranked-chart-1'));
+      await tester.tap(row);
+      await tester.pumpAndSettle();
+      expect(router.pushed, isA<MusicRoute>());
+      router.pushed = null;
+      identifySet();
+      await tester.tap(row);
+      await tester.pumpAndSettle();
+      expect(router.pushed, isNull);
+      expect(find.text('Search Music catalog'), findsOneWidget);
+      expect(catalog.queries, 0);
+    });
+  });
 
   test('chart rechecks missing uploads on a new connection or preparation',
       () async {
