@@ -320,6 +320,16 @@ class PlaybackCacheDeviceTest {
         assertUpgradedPlayback("r3:")
     }
 
+    @Test(timeout = 90000)
+    fun upgradedR4PlaybackRendersTheCorrectAudioPastElevenSeconds() {
+        assertUpgradedPlayback("r4:")
+    }
+
+    @Test(timeout = 90000)
+    fun upgradedR5PlaybackRendersTheCorrectAudioPastElevenSeconds() {
+        assertUpgradedPlayback("r5:")
+    }
+
     private fun assertUpgradedPlayback(legacyVersion: String) {
         val sampleRate = 8000
         val wav = toneWav { second ->
@@ -486,6 +496,16 @@ class PlaybackCacheDeviceTest {
     @Test(timeout = 15000)
     fun r3OfflineSongIsAvailableOnlyToExplicitSelectionsUntilRefetched() {
         assertOfflineSongSurvivesUpgrade("r3:")
+    }
+
+    @Test(timeout = 15000)
+    fun r4OfflineSongIsAvailableOnlyToExplicitSelectionsUntilRefetched() {
+        assertOfflineSongSurvivesUpgrade("r4:")
+    }
+
+    @Test(timeout = 15000)
+    fun r5OfflineSongIsAvailableOnlyToExplicitSelectionsUntilRefetched() {
+        assertOfflineSongSurvivesUpgrade("r5:")
     }
 
     private fun assertOfflineSongSurvivesUpgrade(legacyVersion: String) {
