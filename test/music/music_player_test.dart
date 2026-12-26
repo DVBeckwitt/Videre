@@ -3992,6 +3992,62 @@ void main() {
     await pressAndroidBack(tester);
   });
 
+  testWidgets(
+      'device scrub follows reader text settings at short cue boundaries',
+      (tester) async {
+    const embedded = '[00:01.080]Later\n'
+        '[00:01.020]  北窗  \nContinuation\n'
+        '[00:01.020]Second voice\n[00:01.040]';
+    await seedDeviceQueue(tester,
+        readLyrics: (_) async => {'embedded': embedded});
+    player.seekZone = await tester.runAsync(() async => Zone.current);
+    await tester.runAsync(() =>
+        const MusicLyricsReaderPreferences(multiline: false, trim: true)
+            .save(db));
+    await pump(tester, size: const Size(320, 568), scale: 2);
+    final progress = find.byKey(const ValueKey('music-player-progress'));
+    await tester.ensureVisible(progress);
+    final slider = tester.widget<Slider>(progress);
+    final cue = find.byKey(const ValueKey('music-player-scrub-lyric'));
+    Future<void> check(int ms, String? expected) async {
+      slider.onChanged!(ms.toDouble());
+      await tester.pumpAndSettle();
+      if (expected == null) {
+        expect(cue, findsNothing);
+      } else {
+        expect(tester.widget<Text>(cue).data, expected);
+      }
+    }
+
+    await check(1019, null);
+    await check(1020, '北窗');
+    await check(1039, '北窗');
+    await check(1040, null);
+    await check(1079, null);
+    await check(1080, 'Later');
+    expect(player.sought, isNull);
+    slider.onChangeEnd!(1080);
+    await tester.pump(const Duration(milliseconds: 1300));
+    await tester.pumpAndSettle();
+
+    await player.seed(
+        player.state.copyWith(position: const Duration(milliseconds: 1020)));
+    await tap(tester, 'music-player-lyrics');
+    await tester.pumpAndSettle();
+    expect(find.widgetWithText(ListTile, '北窗'), findsOneWidget);
+    final readerSlider = find.byKey(const ValueKey('music-lyrics-position'));
+    expect(tester.getSize(readerSlider).width, greaterThan(160));
+    expect(find.widgetWithText(FilterChip, 'Follow lyrics').hitTestable(),
+        findsOneWidget);
+    await pressAndroidBack(tester);
+    await tester.runAsync(() => const MusicLyricsReaderPreferences().save(db));
+    tester
+        .widget<Slider>(find.byKey(const ValueKey('music-player-progress')))
+        .onChanged!(1020);
+    await tester.pumpAndSettle();
+    expect(tester.widget<Text>(cue).data, '  北窗  \nContinuation');
+  });
+
   testWidgets('device seek lyrics read once per scrub and retire late results',
       (tester) async {
     var reads = 0;

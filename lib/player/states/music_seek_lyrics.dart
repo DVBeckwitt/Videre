@@ -33,7 +33,7 @@ extension MusicSeekLyrics on PlayerCubit {
     }
     final cue = currentMusicCueAt(lyrics, position, delay);
     if (cue == null || cue.text == null) return null;
-    return lyrics.displayTextByCue[cue.index] ?? cue.text;
+    return _seekLyricPreferences.syncedCueText(lyrics, cue.index);
   }
 
   /// Prepare once per gesture. Only an open reader or locally held lyrics are
@@ -58,6 +58,7 @@ extension MusicSeekLyrics on PlayerCubit {
     final playback = _statusOwner(state);
     final resolved = _resolvedMusicLyrics;
     if (resolved != null && resolved.owner == playback && resolved.mayRead()) {
+      _seekLyricPreferences = MusicLyricsReaderPreferences.forDatabase(db);
       return;
     }
     final video = state.currentlyPlaying?.soundingMusicVersion;
@@ -131,6 +132,7 @@ extension MusicSeekLyrics on PlayerCubit {
     final timing =
         MusicLyricsTimingPreference(owner, local ? localMusicTrackId(id) : id);
     final delay = Duration(milliseconds: timing.read());
+    _seekLyricPreferences = MusicLyricsReaderPreferences.forDatabase(owner);
     _localSeekLyrics = (lyrics: lyrics, delay: delay, mayRead: mayRead);
   }
 }

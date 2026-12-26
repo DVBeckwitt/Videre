@@ -327,60 +327,48 @@ class _MusicTimedLyricsState extends State<MusicTimedLyrics> {
             overflow: TextOverflow.ellipsis,
             style: Theme.of(context).textTheme.labelLarge,
           ),
-        Row(children: [
-          Expanded(
-            child: Listener(
-              key: ValueKey(revision),
-              onPointerDown: (event) {
-                _sliderPointer ??= event.pointer;
-                _pointerScrub = true;
+        Listener(
+          key: ValueKey(revision),
+          onPointerDown: (event) {
+            _sliderPointer ??= event.pointer;
+            _pointerScrub = true;
+          },
+          onPointerUp: (event) {
+            if (_sliderPointer == event.pointer) _sliderPointer = null;
+          },
+          onPointerCancel: (event) {
+            if (_sliderPointer == event.pointer && canUseSlider()) {
+              setState(_retireSlider);
+            }
+          },
+          child: Semantics(
+            label: locals.musicPosition,
+            child: Slider(
+              key: const ValueKey('music-lyrics-position'),
+              value: position.inMilliseconds.toDouble().clamp(0.0, max),
+              max: max,
+              semanticFormatterCallback: (value) =>
+                  prettyDurationCustom(Duration(milliseconds: value.round())),
+              onChangeStart: (value) {
+                _pointerScrub = _sliderPointer != null;
+                preview(value);
               },
-              onPointerUp: (event) {
-                if (_sliderPointer == event.pointer) _sliderPointer = null;
-              },
-              onPointerCancel: (event) {
-                if (_sliderPointer == event.pointer && canUseSlider()) {
-                  setState(_retireSlider);
+              onChanged: preview,
+              onChangeEnd: (value) {
+                if (!canUseSlider() || _previewPosition == null) return;
+                _seek(Duration(milliseconds: value.round()));
+                if (_pointerScrub) {
+                  setState(_clearPreview);
+                } else {
+                  // Remote and accessibility steps finish before a frame paints.
+                  preview(value);
+                  _stepHintTimer = Timer(const Duration(milliseconds: 1200),
+                      () => setState(_clearPreview));
                 }
               },
-              child: Semantics(
-                label: locals.musicPosition,
-                child: Slider(
-                  key: const ValueKey('music-lyrics-position'),
-                  value: position.inMilliseconds.toDouble().clamp(0.0, max),
-                  max: max,
-                  semanticFormatterCallback: (value) => prettyDurationCustom(
-                      Duration(milliseconds: value.round())),
-                  onChangeStart: (value) {
-                    _pointerScrub = _sliderPointer != null;
-                    preview(value);
-                  },
-                  onChanged: preview,
-                  onChangeEnd: (value) {
-                    if (!canUseSlider() || _previewPosition == null) return;
-                    _seek(Duration(milliseconds: value.round()));
-                    if (_pointerScrub) {
-                      setState(_clearPreview);
-                    } else {
-                      // Remote and accessibility steps finish before a frame paints.
-                      preview(value);
-                      _stepHintTimer = Timer(const Duration(milliseconds: 1200),
-                          () => setState(_clearPreview));
-                    }
-                  },
-                ),
-              ),
             ),
           ),
-          FilterChip(
-            label: Text(locals.musicFollowLyrics),
-            selected: _following,
-            onSelected: (following) => setState(() {
-              _followEnabled = following;
-              _resumeFollowing();
-            }),
-          ),
-        ]),
+        ),
       ],
     );
   }
@@ -395,6 +383,15 @@ class _MusicTimedLyricsState extends State<MusicTimedLyrics> {
         crossAxisAlignment: WrapCrossAlignment.center,
         spacing: 8,
         children: [
+          if (!_selecting)
+            FilterChip(
+              label: Text(locals.musicFollowLyrics),
+              selected: _following,
+              onSelected: (following) => setState(() {
+                _followEnabled = following;
+                _resumeFollowing();
+              }),
+            ),
           FilterChip(
             label: Text(locals.musicLyricsSelectLines),
             selected: _selecting,

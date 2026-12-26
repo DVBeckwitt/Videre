@@ -1837,6 +1837,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
     Duration delay,
     bool Function() mayRead
   })? _localSeekLyrics;
+  var _seekLyricPreferences = const MusicLyricsReaderPreferences();
   ({bool Function() mayRead, Future<MusicLyrics> read})? _pendingSeekLyrics;
   int _seekLyricsRevision = 0;
 
