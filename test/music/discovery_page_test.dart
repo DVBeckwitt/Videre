@@ -2165,6 +2165,7 @@ void main() {
         genres: {MusicChartProvider.spotify: 'pop'}).save(db));
     final spotify =
         _RankedChartFixture(MusicChartProvider.spotify, {'US'}, [], held: true);
+    final finish = catalog.finishGenreCollection = Completer<void>();
     catalog.genreCollection = _genreTracks('pop');
     await show(tester,
         textScale: 1.7,
@@ -2178,12 +2179,18 @@ void main() {
     await tester.tap(action);
     await waitForMusicState(
         tester, () => find.text('2 songs').evaluate().isNotEmpty);
+    expect(find.text('pop recording 1'), findsOneWidget);
+    expect(find.byKey(const ValueKey('music-genre-collection-loading')),
+        findsOneWidget);
     expect(catalog.collectionGuards.single(), isTrue);
     await app.change(tester, app.state.copyWith(sessionRevision: 1));
     await tester.pumpAndSettle();
     expect(catalog.collectionGuards.single(), isFalse);
     expect(find.text('pop recording 1'), findsNothing);
+    finish.complete();
     spotify.replies.first.complete(const []);
+    await tester.pumpAndSettle();
+    expect(find.text('pop recording 1'), findsNothing);
   });
 
   testWidgets('a YouTube genre set is replaced in a separate Apple section',
