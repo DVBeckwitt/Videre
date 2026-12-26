@@ -1947,8 +1947,7 @@ void main() {
     });
   }
 
-  test('Play during replacement metadata cannot reopen a completed Files item',
-      () async {
+  Future<void> replaceCompletedFilesItem({required bool playFirst}) async {
     final uri = Uri.parse('content://files/document/retired.mp3');
     await player.playOpenedAudio(
         (uri: uri, title: 'Retired', indexedTrack: null, seekable: false),
@@ -1985,17 +1984,24 @@ void main() {
       service = previous;
       client.close();
     });
+    void play() {
+      player.play();
+      final command = player.state.mediaCommand!;
+      expect(command.type, MediaCommandType.play);
+      expect(command.canExecute, isNull);
+      audio.handleCommand(command);
+    }
+
+    if (playFirst) play();
     final switching = player.switchToVideo(const Video(videoId: 'replacement'));
     try {
       await _until(
           () => requested.isCompleted, 'Replacement metadata is pending');
       expect(player.backendPlaybackGeneration, isNot(oldGeneration));
-      player.play();
-      final play = player.state.mediaCommand!;
-      expect(play.type, MediaCommandType.play);
-      expect(play.canExecute, isNull);
-      expect(player.state.mediaEvent.state, MediaState.loading);
-      audio.handleCommand(play);
+      if (!playFirst) {
+        expect(player.state.mediaEvent.state, MediaState.loading);
+        play();
+      }
       await Future<void>.delayed(Duration.zero);
       expect(audio.parentPlaybackGeneration, oldGeneration);
       expect(files.expand((d) => d.loads), hasLength(loads));
@@ -2006,7 +2012,12 @@ void main() {
       await switching;
     }
     expect(player.state.currentlyPlaying?.videoId, 'replacement');
-  });
+  }
+
+  test('Play during replacement metadata cannot reopen a completed Files item',
+      () => replaceCompletedFilesItem(playFirst: false));
+  test('Replacing a completed Files item cancels an in-flight replay',
+      () => replaceCompletedFilesItem(playFirst: true));
 
   Future<List<LocalMusicTrack>> scanDeviceMusic(
       {bool Function()? canRead,

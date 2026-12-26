@@ -2971,7 +2971,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
     final offlineVideo = state.offlineVideo;
     final entry = offline ? offlineVideo : video;
     final fingerprint = explicitAudioDownloadFingerprint(entry);
-    final parentGeneration = player.backendPlaybackGeneration;
+    final parentGeneration = parentPlaybackGeneration;
     final modeGeneration = player.playbackPositionGeneration;
     final transportIntent = player.transportIntentRevision;
     bool measureOutcome() =>
