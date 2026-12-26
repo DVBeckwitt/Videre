@@ -43,7 +43,6 @@ import 'package:clipious/videos/models/music_metadata.dart';
 import 'package:clipious/videos/models/video.dart';
 import 'package:clipious/videos/models/sponsor_segment.dart';
 import 'package:clipious/videos/models/sponsor_segment_types.dart';
-import 'package:easy_debounce/easy_throttle.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
@@ -51,6 +50,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:just_audio/just_audio.dart' show UriAudioSource;
+import 'package:river_player/river_player.dart'
+    show BetterPlayerEvent, BetterPlayerEventType;
 
 import '../test_app_cubit.dart';
 import '../test_player_cubit.dart';
@@ -438,8 +439,6 @@ void main() {
   });
 
   tearDown(() async {
-    EasyThrottle.cancel('video-player-progress');
-    EasyThrottle.cancel('video-buffering');
     await _flush();
     await player.close();
     await settings.close();
@@ -2647,6 +2646,100 @@ void main() {
     });
   }
 
+  Future<void> reportBuffer(List<List<int>> ranges) async {
+    await messenger.handlePlatformMessage(
+        events.name,
+        const StandardMethodCodec().encodeSuccessEnvelope({
+          'event': 'bufferingUpdate',
+          'values': ranges,
+        }),
+        (_) {});
+    await _flush();
+  }
+
+  test('a new source reports its first progress and buffer immediately',
+      () async {
+    final video = cubit();
+    addTearDown(video.close);
+    await video.playVideo(false);
+    await _flush();
+    video.onVideoListener(BetterPlayerEvent(BetterPlayerEventType.progress));
+    await reportBuffer([
+      [0, 20000]
+    ]);
+    expect(video.state.bufferPosition, const Duration(seconds: 20));
+
+    final next = _video('replacement', BackendPlayback(preferred));
+    player.emit(player.state.copyWith(currentlyPlaying: next));
+    video.switchVideo(next);
+    await _flush();
+    expect(sources, hasLength(2));
+    video.onVideoListener(BetterPlayerEvent(BetterPlayerEventType.progress));
+    final progress = player.state.mediaEvent.type;
+    await reportBuffer([
+      [0, 7000]
+    ]);
+    expect((progress, video.state.bufferPosition),
+        (MediaEventType.progress, const Duration(seconds: 7)));
+  });
+
+  test('a short video finishes buffering even inside one progress interval',
+      () async {
+    final video = cubit();
+    addTearDown(video.close);
+    await video.playVideo(false);
+    await _flush();
+    await reportBuffer([
+      [0, 20000]
+    ]);
+    await reportBuffer([
+      [0, 60000]
+    ]);
+    expect(video.state.bufferPosition, const Duration(minutes: 1));
+  });
+
+  test('progress bursts publish one tick and no blank playing events',
+      () async {
+    final video = cubit();
+    addTearDown(video.close);
+    await video.playVideo(false);
+    await _flush();
+    final updates = <MediaEventType?>[];
+    final sub = player.stream
+        .map((s) => s.mediaEvent)
+        .distinct()
+        .listen((event) => updates.add(event.type));
+    addTearDown(sub.cancel);
+    for (var i = 0; i < 60; i++) {
+      video.forwardEvent(BetterPlayerEvent(BetterPlayerEventType.progress));
+    }
+    await _flush();
+    expect(updates, [MediaEventType.progress]);
+  });
+
+  test('controls and track notifications keep a buffering decoder buffering',
+      () async {
+    final video = cubit();
+    addTearDown(video.close);
+    await video.playVideo(false);
+    await _flush();
+    video.forwardEvent(BetterPlayerEvent(BetterPlayerEventType.bufferingStart));
+    final waiting = player.state.mediaEvent;
+    for (final type in [
+      BetterPlayerEventType.controlsVisible,
+      BetterPlayerEventType.changedTrack,
+      BetterPlayerEventType.changedResolution,
+      BetterPlayerEventType.hideFullscreen,
+      BetterPlayerEventType.changedPlayerVisibility,
+      BetterPlayerEventType.setVolume,
+    ]) {
+      video.forwardEvent(BetterPlayerEvent(type));
+      expect(player.state.mediaEvent, same(waiting), reason: type.name);
+    }
+    video.forwardEvent(BetterPlayerEvent(BetterPlayerEventType.bufferingEnd));
+    expect(player.state.mediaEvent.state, MediaState.playing);
+  });
+
   test('empty native buffering ranges reset progress without throwing',
       () async {
     final video = cubit();
@@ -2660,15 +2753,7 @@ void main() {
         ],
         [],
       ]) {
-        EasyThrottle.cancel('video-buffering');
-        await messenger.handlePlatformMessage(
-            events.name,
-            const StandardMethodCodec().encodeSuccessEnvelope({
-              'event': 'bufferingUpdate',
-              'values': ranges,
-            }),
-            (_) {});
-        await _flush();
+        await reportBuffer(ranges);
         expect(video.state.bufferPosition,
             ranges.isEmpty ? Duration.zero : const Duration(seconds: 20));
       }

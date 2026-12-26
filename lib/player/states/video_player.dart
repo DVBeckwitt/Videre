@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:io';
 
-import 'package:easy_debounce/easy_throttle.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -885,6 +884,9 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
   ({Video previous, Video alternate})? _pendingInstanceFallback;
   String? _playbackVideoId;
   int _playbackSourceIndex = 0;
+  final _sampleClock = Stopwatch()..start();
+  int _nextProgressMs = 0;
+  int _nextBufferMs = 0;
   bool _playbackInitialized = false;
   bool _terminalErrorSent = false;
   int? _manualRetryGeneration;
@@ -1113,31 +1115,24 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
       case BetterPlayerEventType.pause:
         type = MediaEventType.pause;
         break;
-      case BetterPlayerEventType.setVolume:
-        break;
       case BetterPlayerEventType.play:
         type = MediaEventType.play;
         break;
 
       case BetterPlayerEventType.progress:
-        final generation = _playbackGeneration;
-        final sourceIndex = _playbackSourceIndex;
-        EasyThrottle.throttle(
-            'video-player-progress', const Duration(seconds: 1), () {
-          if (!_isCurrentAttempt(generation, sourceIndex) ||
+      case BetterPlayerEventType.seekTo:
+        if (event.betterPlayerEventType == BetterPlayerEventType.progress) {
+          final now = _sampleClock.elapsedMilliseconds;
+          if (now < _nextProgressMs ||
+              !_isCurrentAttempt(_playbackGeneration, _playbackSourceIndex) ||
               _terminalErrorSent ||
               _backendRecoveryPending ||
               _cancelRewindHold != null) {
             return;
           }
-          player.setEvent(MediaEvent(
-              state: MediaState.playing,
-              type: MediaEventType.progress,
-              value: videoController?.videoPlayerController?.value.position ??
-                  Duration.zero));
-        });
-      case BetterPlayerEventType.seekTo:
-        // we bypass the rest so we can send the current progress
+          _nextProgressMs = now + Duration.millisecondsPerSecond;
+        }
+        // A seek must update the controls even between progress samples.
         player.setEvent(MediaEvent(
             state: MediaState.playing,
             type: MediaEventType.progress,
@@ -1150,16 +1145,8 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
       case BetterPlayerEventType.bufferingStart:
         mediaState = MediaState.buffering;
         break;
-      case BetterPlayerEventType.changedPlayerVisibility:
-        break;
-      case BetterPlayerEventType.changedPlaylistItem:
-        break;
       case BetterPlayerEventType.setupDataSource:
         mediaState = MediaState.loading;
-        break;
-      case BetterPlayerEventType.controlsVisible:
-        break;
-      case BetterPlayerEventType.openFullscreen:
         break;
       case BetterPlayerEventType.initialized:
         player.setEvent(MediaEvent<int>(
@@ -1175,25 +1162,15 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
             value: getAspectRatio()));
         mediaState = MediaState.ready;
         break;
-      case BetterPlayerEventType.hideFullscreen:
-        break;
       case BetterPlayerEventType.finished:
         mediaState = MediaState.completed;
         break;
       case BetterPlayerEventType.exception:
         mediaState = MediaState.error;
         break;
-      case BetterPlayerEventType.controlsHiddenStart:
-        break;
-      case BetterPlayerEventType.controlsHiddenEnd:
-        break;
-      case BetterPlayerEventType.changedTrack:
-        break;
-      case BetterPlayerEventType.changedSubtitles:
-        return;
-      case BetterPlayerEventType.changedResolution:
-        break;
       default:
+        // Control visibility, volume and track changes say nothing about
+        // whether the decoder has finished buffering.
         return;
     }
 
@@ -1393,17 +1370,26 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
 
     switch (event.betterPlayerEventType) {
       case BetterPlayerEventType.bufferingUpdate:
-        EasyThrottle.throttle('video-buffering', const Duration(seconds: 1),
-            () {
-          List<DurationRange> durations = event.parameters?['buffered'] ?? [];
-          final buffered = durations.fold(Duration.zero,
-              (latest, range) => range.end > latest ? range.end : latest);
-          emit(state.copyWith(bufferPosition: buffered));
-          player.setEvent(MediaEvent(
-              state: MediaState.playing,
-              type: MediaEventType.bufferChanged,
-              value: state.bufferPosition));
-        });
+        final List<DurationRange> ranges = event.parameters?['buffered'] ?? [];
+        final buffered = ranges.fold(Duration.zero,
+            (latest, range) => range.end > latest ? range.end : latest);
+        final previous = state.bufferPosition ?? Duration.zero;
+        final now = _sampleClock.elapsedMilliseconds;
+        // Android only reports changed ranges. Never drop a reset or the
+        // final range just because it followed the last update closely.
+        if (now < _nextBufferMs &&
+            (buffered == previous ||
+                (buffered > previous && buffered < duration()))) {
+          return;
+        }
+        _nextBufferMs = buffered == Duration.zero
+            ? 0
+            : now + Duration.millisecondsPerSecond;
+        emit(state.copyWith(bufferPosition: buffered));
+        player.setEvent(MediaEvent(
+            state: MediaState.playing,
+            type: MediaEventType.bufferChanged,
+            value: buffered));
         break;
 
       case BetterPlayerEventType.changedSubtitles:
@@ -1442,6 +1428,7 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
   }
 
   void _listenForPlaybackEvents(int generation, int positionGeneration) {
+    _nextProgressMs = _nextBufferMs = 0;
     if (_videoListener != null) {
       videoController?.removeEventsListener(_videoListener!);
     }
