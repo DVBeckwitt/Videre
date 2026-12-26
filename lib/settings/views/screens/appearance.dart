@@ -3,7 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:clipious/l10n/generated/app_localizations.dart';
 import 'package:clipious/settings/states/settings.dart';
-import 'package:clipious/settings/views/screens/settings.dart';
+import 'package:clipious/settings/views/components/settings_page.dart';
 import 'package:settings_ui/settings_ui.dart';
 
 import '../../../utils/views/components/select_list_dialog.dart';
@@ -14,7 +14,7 @@ import '../../models/theme_palette.dart';
 class AppearanceSettingsScreen extends StatelessWidget {
   const AppearanceSettingsScreen({super.key});
 
-  selectTheme(BuildContext context, SettingsState state) {
+  void selectTheme(BuildContext context, SettingsState state) {
     var cubit = context.read<SettingsCubit>();
     var locals = AppLocalizations.of(context)!;
     showDialog(
@@ -24,18 +24,23 @@ class AppearanceSettingsScreen extends StatelessWidget {
         useSafeArea: true,
         builder: (ctx) => SizedBox(
               height: 200,
-              child: SimpleDialog(
+              child: RadioGroup<ThemeMode>(
+                groupValue: state.themeMode,
+                onChanged: (mode) {
+                  Navigator.of(ctx).pop();
+                  cubit.setThemeMode(mode);
+                },
+                child: SimpleDialog(
                   title: Text(locals.themeBrightness),
-                  children: ThemeMode.values
-                      .map((e) => RadioListTile(
-                          title: Text(cubit.getThemeLabel(locals, e)),
-                          value: e,
-                          groupValue: state.themeMode,
-                          onChanged: (value) {
-                            Navigator.of(ctx).pop();
-                            cubit.setThemeMode(value);
-                          }))
-                      .toList()),
+                  children: [
+                    for (final mode in ThemeMode.values)
+                      RadioListTile<ThemeMode>(
+                        title: Text(cubit.getThemeLabel(locals, mode)),
+                        value: mode,
+                      ),
+                  ],
+                ),
+              ),
             ));
   }
 
@@ -103,71 +108,58 @@ class AppearanceSettingsScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    ColorScheme colorScheme = Theme.of(context).colorScheme;
     var locals = AppLocalizations.of(context)!;
-    SettingsThemeData theme = settingsTheme(colorScheme);
-
-    return Scaffold(
-      appBar: AppBar(
-        title: Text(locals.appearance),
-      ),
-      body: SafeArea(child:
-          BlocBuilder<SettingsCubit, SettingsState>(builder: (context, state) {
-        var cubit = context.read<SettingsCubit>();
-        return DefaultTabController(
-          length: 2,
-          child: SettingsList(
-            lightTheme: theme,
-            darkTheme: theme,
-            sections: [
-              SettingsSection(
-                tiles: [
-                  SettingsTile(
-                    leading: const Icon(Icons.palette),
-                    title: Text(locals.themePalette),
-                    value: Text(state.themePalette.label(locals)),
-                    onPressed: selectPalette,
-                  ),
-                  SettingsTile(
-                    leading: const Icon(Icons.brightness_4_outlined),
-                    title: Text(locals.themeBrightness),
-                    value: Text(cubit.getThemeLabel(locals, state.themeMode)),
-                    onPressed: (ctx) => selectTheme(ctx, state),
-                  ),
-                  SettingsTile.switchTile(
-                    leading: const Icon(Icons.contrast),
-                    initialValue: state.blackBackground,
-                    onToggle: cubit.toggleBlackBackground,
-                    title: Text(locals.blackBackground),
-                    description: Text(locals.blackBackgroundDescription),
-                  ),
-                  SettingsTile(
-                    leading: const Icon(Icons.animation),
-                    title: Text(locals.animations),
-                    value: Text(
-                        '${state.motionPreference.label(locals)}\n${locals.animationsDescription}'),
-                    onPressed: selectMotion,
-                  ),
-                  SettingsTile(
-                    leading: const Icon(Icons.label),
-                    title: Text(locals.navigationBarStyle),
-                    value: Text(getNavigationLabelText(
-                        context, state.navigationBarLabelBehavior)),
-                    onPressed: (ctx) => customizeNavigationLabel(ctx),
-                  ),
-                  SettingsTile.switchTile(
-                    leading: const Icon(Icons.tv),
-                    initialValue: state.forceTvUi,
-                    onToggle: cubit.setForceTvUi,
-                    title: Text(locals.forceTvUi),
-                    description: Text(locals.forceTvUiExplanation),
-                  ),
-                ],
-              ),
-            ],
-          ),
-        );
-      })),
-    );
+    return buildSettingsPage(context,
+        title: locals.appearance,
+        body: (context, cubit, state, theme) => SettingsList(
+              lightTheme: theme,
+              darkTheme: theme,
+              sections: [
+                SettingsSection(
+                  tiles: [
+                    SettingsTile(
+                      leading: const Icon(Icons.palette),
+                      title: Text(locals.themePalette),
+                      value: Text(state.themePalette.label(locals)),
+                      onPressed: selectPalette,
+                    ),
+                    SettingsTile(
+                      leading: const Icon(Icons.brightness_4_outlined),
+                      title: Text(locals.themeBrightness),
+                      value: Text(cubit.getThemeLabel(locals, state.themeMode)),
+                      onPressed: (ctx) => selectTheme(ctx, state),
+                    ),
+                    SettingsTile.switchTile(
+                      leading: const Icon(Icons.contrast),
+                      initialValue: state.blackBackground,
+                      onToggle: cubit.toggleBlackBackground,
+                      title: Text(locals.blackBackground),
+                      description: Text(locals.blackBackgroundDescription),
+                    ),
+                    SettingsTile(
+                      leading: const Icon(Icons.animation),
+                      title: Text(locals.animations),
+                      value: Text(
+                          '${state.motionPreference.label(locals)}\n${locals.animationsDescription}'),
+                      onPressed: selectMotion,
+                    ),
+                    SettingsTile(
+                      leading: const Icon(Icons.label),
+                      title: Text(locals.navigationBarStyle),
+                      value: Text(getNavigationLabelText(
+                          context, state.navigationBarLabelBehavior)),
+                      onPressed: (ctx) => customizeNavigationLabel(ctx),
+                    ),
+                    SettingsTile.switchTile(
+                      leading: const Icon(Icons.tv),
+                      initialValue: state.forceTvUi,
+                      onToggle: cubit.setForceTvUi,
+                      title: Text(locals.forceTvUi),
+                      description: Text(locals.forceTvUiExplanation),
+                    ),
+                  ],
+                ),
+              ],
+            ));
   }
 }

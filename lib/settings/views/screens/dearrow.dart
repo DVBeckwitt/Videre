@@ -1,9 +1,7 @@
 import 'package:auto_route/auto_route.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:clipious/l10n/generated/app_localizations.dart';
-import 'package:clipious/settings/states/settings.dart';
-import 'package:clipious/settings/views/screens/settings.dart';
+import 'package:clipious/settings/views/components/settings_page.dart';
 import 'package:clipious/utils.dart';
 import 'package:settings_ui/settings_ui.dart';
 
@@ -13,55 +11,42 @@ class DeArrowSettingsScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    ColorScheme colorScheme = Theme.of(context).colorScheme;
     var locals = AppLocalizations.of(context)!;
-    SettingsThemeData theme = settingsTheme(colorScheme);
-
-    return Scaffold(
-      appBar: AppBar(
-        title: Text(locals.browsing),
-      ),
-      body: SafeArea(child:
-          BlocBuilder<SettingsCubit, SettingsState>(builder: (context, state) {
-        var cubit = context.read<SettingsCubit>();
-        return DefaultTabController(
-          length: 2,
-          child: SettingsList(
-            lightTheme: theme,
-            darkTheme: theme,
-            sections: [
-              SettingsSection(
-                tiles: [
-                  SettingsTile.switchTile(
-                    title: const Text("DeArrow"),
-                    description: Text(locals.deArrowSettingDescription),
-                    initialValue: state.dearrow,
-                    onToggle: (value) {
-                      if (value) {
-                        okCancelDialog(
-                            context,
-                            "DeArrow",
-                            locals.deArrowWarning,
-                            () => cubit.setDearrow(value));
-                      } else {
-                        return cubit.setDearrow(value);
-                      }
-                    },
-                  ),
-                  SettingsTile.switchTile(
-                    title: Text(locals.deArrowReplaceThumbnails),
-                    description:
-                        Text(locals.deArrowReplaceThumbnailsDescription),
-                    initialValue: state.dearrowThumbnails,
-                    onToggle: cubit.setDearrowThumbnails,
-                    enabled: state.dearrow,
-                  ),
-                ],
-              ),
-            ],
-          ),
-        );
-      })),
-    );
+    return buildSettingsPage(context,
+        title: locals.browsing,
+        body: (context, cubit, state, theme) => SettingsList(
+              lightTheme: theme,
+              darkTheme: theme,
+              sections: [
+                SettingsSection(
+                  tiles: [
+                    SettingsTile.switchTile(
+                      title: const Text("DeArrow"),
+                      description: Text(locals.deArrowSettingDescription),
+                      initialValue: state.dearrow,
+                      onToggle: (value) {
+                        if (value) {
+                          okCancelDialog(
+                              context,
+                              "DeArrow",
+                              locals.deArrowWarning,
+                              () => cubit.setDearrow(value));
+                        } else {
+                          return cubit.setDearrow(value);
+                        }
+                      },
+                    ),
+                    SettingsTile.switchTile(
+                      title: Text(locals.deArrowReplaceThumbnails),
+                      description:
+                          Text(locals.deArrowReplaceThumbnailsDescription),
+                      initialValue: state.dearrowThumbnails,
+                      onToggle: cubit.setDearrowThumbnails,
+                      enabled: state.dearrow,
+                    ),
+                  ],
+                ),
+              ],
+            ));
   }
 }

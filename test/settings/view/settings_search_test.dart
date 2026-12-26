@@ -16,6 +16,8 @@ import 'package:clipious/settings/models/db/settings.dart';
 import 'package:clipious/settings/models/instance_activity_preferences.dart';
 import 'package:clipious/settings/states/settings.dart';
 import 'package:clipious/settings/views/components/dislike_server_dialog.dart';
+import 'package:clipious/settings/views/screens/appearance.dart';
+import 'package:clipious/settings/views/screens/dearrow.dart';
 import 'package:clipious/settings/views/screens/instances.dart';
 import 'package:clipious/utils/backup.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
@@ -179,6 +181,61 @@ void main() {
       await tester.pump(const Duration(milliseconds: 100));
     }
   }
+
+  testWidgets(
+      'phone theme brightness groups the saved mode and accepts arrow keys',
+      (tester) async {
+    await tester.pumpWidget(BlocProvider<SettingsCubit>.value(
+      value: settings,
+      child: const MaterialApp(
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: AppearanceSettingsScreen(),
+      ),
+    ));
+    await tester.pumpAndSettle();
+    final context = tester.element(find.byType(AppearanceSettingsScreen));
+    final locals = AppLocalizations.of(context)!;
+    await tester.tap(find.text(locals.themeBrightness));
+    await tester.pumpAndSettle();
+    final group = find.byType(RadioGroup<ThemeMode>);
+    expect(tester.widget<RadioGroup<ThemeMode>>(group).groupValue,
+        ThemeMode.system);
+    await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await tester.pumpAndSettle();
+    expect(find.byType(SimpleDialog), findsNothing);
+    expect(settings.state.themeMode, ThemeMode.light);
+    expect(find.text(locals.themeLight), findsOneWidget);
+  });
+
+  testWidgets(
+      'phone browsing settings confirm DeArrow before enabling thumbnails',
+      (tester) async {
+    await settings.setDearrow(false);
+    await tester.pumpWidget(BlocProvider<SettingsCubit>.value(
+      value: settings,
+      child: const MaterialApp(
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: DeArrowSettingsScreen(),
+      ),
+    ));
+    await tester.pumpAndSettle();
+    final locals = AppLocalizations.of(
+        tester.element(find.byType(DeArrowSettingsScreen)))!;
+    await tester.tap(find.text('DeArrow'));
+    await tester.pumpAndSettle();
+    expect(find.text(locals.deArrowWarning), findsOneWidget);
+    await tester.tap(find.text(locals.cancel));
+    await tester.pumpAndSettle();
+    expect(settings.state.dearrow, isFalse);
+    await tester.tap(find.text('DeArrow'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(locals.ok));
+    await tester.pumpAndSettle();
+    expect(settings.state.dearrow, isTrue);
+  });
 
   for (final tv in [false, true]) {
     testWidgets(
