@@ -234,6 +234,57 @@ void main() {
         originatingAccount.accountId);
   });
 
+  test('mixed local rows restore account and version per occurrence', () async {
+    final owner = WatchVideoAccount.fromServer(originatingAccount);
+    const song = Video(
+        videoId: recordingId,
+        title: 'Upload',
+        musicMetadata: MusicMetadata(title: 'Song', artist: 'Artist'));
+    const plain = Video(videoId: 'plain', title: 'Video', indexId: 'second');
+    final rows = [
+      song.toJson(), // Legacy occurrence without a stored ID.
+      {...plain.toJson(), 'watchSource': owner.toJson()},
+      {
+        ...song.toJson(),
+        'indexId': 'third',
+        'watchSource': ['invalid'],
+        'versionOrigin': 'manual',
+      },
+      {
+        ...song.toJson(),
+        'indexId': 'fourth',
+        'watchSource': owner.toJson(),
+        'versionOrigin': [recordingId, 'public'], // Cannot replace itself.
+      },
+      song.copyWith(indexId: 'last').toJson(),
+    ];
+    await db.saveSetting(SettingsValue(
+        localPlaylistsSetting,
+        jsonEncode([
+          {
+            'title': 'Mixed',
+            'playlistId': 'local:mixed',
+            'author': '',
+            'videoCount': rows.length,
+            'videos': rows,
+          }
+        ])));
+    final videos = library
+        .getLocalPlaylists()
+        .singleWhere((p) => p.playlistId == 'local:mixed')
+        .videos;
+    expect(videos.first.indexId, startsWith('legacy-'));
+    expect(videos.skip(1).map((v) => v.indexId),
+        ['second', 'third', 'fourth', 'last']);
+    expect(
+        videos.map((v) => v.queueEntryId), videos.map(playlistSourceEntryId));
+    expect(videos.map((v) => v.watchSource), [null, owner, null, owner, null]);
+    expect(videos.map((v) => v.musicMetadata?.title),
+        ['Song', null, 'Song', 'Song', 'Song']);
+    expect(videos.map((v) => v.musicMetadata?.versionOrigin?.manual),
+        [null, null, true, null, null]);
+  });
+
   test('local playlist CRUD survives replacing the service', () async {
     final id = (await library.createPlayList('Train rides', 'local'))!;
     const video = Video(

@@ -16,15 +16,23 @@ Playlist decodeStoredLocalPlaylist(Map<String, dynamic> row) {
   final playlist = Playlist.fromJson(row);
   final videos = row['videos'];
   if (!playlist.isLocal || videos is! List) return playlist;
-  return playlist.copyWith(videos: [
-    for (final (index, video) in playlist.videos.indexed)
-      video.copyWith(
-          musicMetadata: video.musicMetadata?.withVersionOrigin(
-              MusicVersionOrigin.decode(
-                  (videos[index] as Map)['versionOrigin'], video.videoId)),
-          watchSource: WatchVideoAccount.tryParse(
-              (videos[index] as Map)['watchSource'])),
-  ]);
+  final decoded = playlist.videos;
+  List<Video>? restored;
+  for (var index = 0; index < videos.length; index++) {
+    final stored = videos[index] as Map;
+    final source = stored['watchSource'];
+    final origin = stored['versionOrigin'];
+    if (source == null && origin == null) continue;
+    final video = decoded[index];
+    restored ??= decoded.toList(growable: false);
+    restored[index] = video.copyWith(
+        musicMetadata: origin == null
+            ? video.musicMetadata
+            : video.musicMetadata?.withVersionOrigin(
+                MusicVersionOrigin.decode(origin, video.videoId)),
+        watchSource: WatchVideoAccount.tryParse(source));
+  }
+  return restored == null ? playlist : playlist.copyWith(videos: restored);
 }
 
 Map<String, Object?> encodeStoredLocalPlaylist(Playlist playlist) => {
