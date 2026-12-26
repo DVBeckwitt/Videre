@@ -28,6 +28,57 @@ class _PausedController extends ValueNotifier<VideoPlayerValue>
 }
 
 void main() {
+  testWidgets('caption ticks reuse a cue and preserve overlapping track order',
+      (tester) async {
+    final controller =
+        BetterPlayerController(const BetterPlayerConfiguration());
+    final native = _PausedController();
+    controller.videoPlayerController = native;
+    Future<void> track(String data) =>
+        controller.setupSubtitleSource(BetterPlayerSubtitlesSource(
+          type: BetterPlayerSubtitlesSourceType.memory,
+          content: 'WEBVTT\n\n$data\n\n',
+        ));
+    Future<void> seek(int ms, String? expected) async {
+      native.value =
+          native.value.copyWith(position: Duration(milliseconds: ms));
+      await tester.pump();
+      expect(controller.renderedSubtitle?.texts?.single, expected);
+    }
+
+    try {
+      await track('00:00:00.000 --> 00:00:00.400\nEarly\n\n'
+          '00:00:02.000 --> 00:00:03.000\nShort\n\n'
+          '00:00:00.800 --> 00:00:04.000\nLong');
+      await tester.pumpWidget(MaterialApp(
+        home: BetterPlayerSubtitlesDrawer(
+          subtitles: controller.subtitlesLines,
+          betterPlayerController: controller,
+          playerVisibilityStream: const Stream.empty(),
+        ),
+      ));
+      await tester.pumpAndSettle();
+      final caption = find.byType(HtmlWidget).last;
+      final initial = tester.widget(caption);
+      await seek(1500, 'Long');
+      expect(tester.widget(caption), same(initial));
+      await seek(2000, 'Short');
+      await seek(3000, 'Long');
+      await seek(4000, null);
+      await seek(500, null);
+      await seek(300, 'Early');
+      await seek(3500, 'Long');
+      await track('00:00:03.000 --> 00:00:04.000\nReplacement');
+      await tester.pumpAndSettle();
+      expect(controller.renderedSubtitle?.texts, ['Replacement']);
+    } finally {
+      await tester.pumpWidget(const SizedBox());
+      controller.videoPlayerController = null;
+      controller.dispose();
+      native.release();
+    }
+  });
+
   testWidgets('caption drawer follows its replacement visibility stream',
       (tester) async {
     final controller =

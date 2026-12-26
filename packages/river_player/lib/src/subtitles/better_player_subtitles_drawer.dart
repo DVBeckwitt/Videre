@@ -27,9 +27,9 @@ class BetterPlayerSubtitlesDrawer extends StatefulWidget {
 
 class _BetterPlayerSubtitlesDrawerState
     extends State<BetterPlayerSubtitlesDrawer> {
-  final RegExp htmlRegExp =
-      // ignore: unnecessary_raw_strings
-      RegExp(r"<[^>]*>", multiLine: true);
+  int _firstPossibleCue = 0;
+  Duration? _lastPosition;
+  BetterPlayerSubtitle? _shown;
   late TextStyle _innerTextStyle;
   late TextStyle _outerTextStyle;
 
@@ -59,12 +59,13 @@ class _BetterPlayerSubtitlesDrawerState
   void _updateNativePlayer() {
     final player = widget.betterPlayerController.videoPlayerController;
     if (identical(player, _nativePlayer)) return;
-    _nativePlayer?.removeListener(_updateState);
+    _nativePlayer?.removeListener(_onPlaybackTick);
     _nativePlayer = player;
-    _nativePlayer?.addListener(_updateState);
+    _nativePlayer?.addListener(_onPlaybackTick);
   }
 
   void _attachController(BetterPlayerController controller) {
+    _firstPossibleCue = 0;
     controller.addEventsListener(_onPlayerEvent);
     controller.subtitleFontSize.addListener(_onFontSizeChanged);
     controller.subtitleControlInsets.addListener(_updateState);
@@ -122,19 +123,24 @@ class _BetterPlayerSubtitlesDrawerState
 
   @override
   void dispose() {
-    _nativePlayer?.removeListener(_updateState);
+    _nativePlayer?.removeListener(_onPlaybackTick);
     _detachController(widget.betterPlayerController);
     _visibilityStreamSubscription.cancel();
     super.dispose();
   }
 
-  ///Called when player state has changed, i.e. new player position, etc.
+  void _onPlaybackTick() {
+    if (mounted && _shown != _getSubtitleAtCurrentPosition()) _updateState();
+  }
+
   void _updateState() {
     if (mounted) setState(() {});
   }
 
   void _onPlayerEvent(BetterPlayerEvent event) {
-    if (event.betterPlayerEventType == BetterPlayerEventType.changedSubtitles) {
+    if (event.betterPlayerEventType == BetterPlayerEventType.changedSubtitles ||
+        event.betterPlayerEventType == BetterPlayerEventType.setupDataSource) {
+      _firstPossibleCue = 0;
       // A remembered track can finish loading while playback is paused, with
       // no native position event to redraw its first cue.
       _updateState();
@@ -143,9 +149,9 @@ class _BetterPlayerSubtitlesDrawerState
 
   @override
   Widget build(BuildContext context) {
-    final BetterPlayerSubtitle? subtitle = _getSubtitleAtCurrentPosition();
-    widget.betterPlayerController.renderedSubtitle = subtitle;
-    final subtitles = subtitle?.texts ?? const <String>[];
+    _shown = _getSubtitleAtCurrentPosition();
+    widget.betterPlayerController.renderedSubtitle = _shown;
+    final subtitles = _shown?.texts ?? const <String>[];
     if (subtitles.isEmpty) return const SizedBox.shrink();
 
     final insets = widget.betterPlayerController.subtitleControlInsets.value;
@@ -194,12 +200,19 @@ class _BetterPlayerSubtitlesDrawerState
 
     final Duration position =
         value.position - widget.betterPlayerController.subtitleOffset.value;
-    for (final BetterPlayerSubtitle subtitle
-        in widget.betterPlayerController.subtitlesLines) {
-      // Cue intervals exclude their end, so adjacent transcript lines switch
-      // exactly at their shared boundary (including when seeking while paused).
-      if (subtitle.start! <= position && subtitle.end! > position) {
-        return subtitle;
+    final cues = widget.betterPlayerController.subtitlesLines;
+    if (_lastPosition != null && position < _lastPosition!) {
+      _firstPossibleCue = 0;
+    }
+    _lastPosition = position;
+    // Only skip an expired prefix. Overlapping cues and segments appended
+    // out of order must still prefer the first active cue in track order.
+    for (var i = _firstPossibleCue; i < cues.length; i++) {
+      final cue = cues[i];
+      if (cue.end! <= position) {
+        if (i == _firstPossibleCue) _firstPossibleCue++;
+      } else if (cue.start! <= position) {
+        return cue;
       }
     }
     return null;
