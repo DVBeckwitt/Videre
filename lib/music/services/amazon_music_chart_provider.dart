@@ -4,6 +4,7 @@ import 'package:intl/intl.dart';
 import '../../network/http_request_cancellation.dart';
 import '../models/ranked_music_chart.dart';
 import 'music_chart_http.dart';
+import 'music_genre_recording.dart';
 
 class AmazonMusicChartProvider implements RankedMusicChartProvider {
   AmazonMusicChartProvider({MusicChartHttp? transport})
@@ -98,7 +99,9 @@ class AmazonMusicChartProvider implements RankedMusicChartProvider {
         if (index < count) throw invalid;
         continue;
       }
-      if (!seen.add(id)) continue;
+      if (!seen.add(id) || hasGenreCollectionLabel(title, artist, null)) {
+        continue;
+      }
       entries.add(MusicChartEntry(
         rank: rank,
         title: title,

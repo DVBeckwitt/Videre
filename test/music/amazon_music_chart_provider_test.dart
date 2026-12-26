@@ -95,6 +95,31 @@ void main() {
     expect(calls, 1);
   });
 
+  test('Amazon replaces a set with the next public song without renumbering',
+      () async {
+    var calls = 0;
+    final chart = _provider((_) async {
+      calls++;
+      return _page(_chart([
+        _row(1, title: 'Evening (Club Mix)'),
+        _row(2, title: 'Nonstop House Mix'),
+        for (var rank = 3; rank <= 50; rank++) _row(rank, title: 'Song $rank'),
+        _row(51, title: '???'),
+        _row(52, title: 'Song 52'),
+      ].join()));
+    });
+
+    final rows = await chart.fetch('GLOBAL', limit: 50, isCurrent: () => true);
+    expect(rows.map((row) => row.rank), [
+      1,
+      for (var rank = 3; rank <= 50; rank++) rank,
+      52,
+    ]);
+    expect(rows.first.title, 'Evening (Club Mix)');
+    expect(rows.last.sourceUrl?.path, _song(52));
+    expect(calls, 1);
+  });
+
   test('Amazon keeps the disclosed ranks when extra rows are unusable',
       () async {
     var calls = 0;

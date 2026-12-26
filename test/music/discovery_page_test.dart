@@ -171,6 +171,7 @@ class _PublishedAppleChart extends _RankedChartFixture
   final genres = <String>[];
   bool matchAdditional = false;
   bool includeCollection = false;
+  bool emptyGenre = false;
   bool store = false;
   int storeRequests = 0;
 
@@ -214,6 +215,7 @@ class _PublishedAppleChart extends _RankedChartFixture
       {int limit = musicChartDefaultLimit,
       required bool Function() isCurrent}) async {
     genres.add('$countryCode/$genre');
+    if (emptyGenre) return const [];
     return [
       const MusicChartEntry(
           title: 'Published Pop row',
@@ -1983,6 +1985,146 @@ void main() {
   });
 
   testWidgets(
+      'a filtered Apple overall chart keeps the published Pop and Store rows',
+      (tester) async {
+    final spotify = _RankedChartFixture(MusicChartProvider.spotify, {
+      'US'
+    }, [
+      const MusicChartEntry(title: 'Another song', artist: 'Artist', rank: 1),
+    ]);
+    final apple = _PublishedAppleChart(held: true)..store = true;
+    await show(tester,
+        chartProviders: MusicChartProviders(providers: [spotify, apple]));
+    await selectFilter(tester, 'charts');
+    await chooseChartSource(tester, MusicChartProvider.spotify);
+    await chooseChartGenre(tester, 'pop', settle: false);
+    await waitForMusicState(tester, () => apple.replies.isNotEmpty,
+        settle: false);
+    apple.replies.single.complete(const [
+      MusicChartEntry(title: 'Nonstop House Mix', artist: 'DJ', rank: 1),
+    ]);
+    await tester.pumpAndSettle();
+    expect(find.text('Published Pop row'), findsOneWidget);
+    expect(find.byKey(const ValueKey('music-chart-genre-retry')), findsNothing);
+    expect(apple.storeRequests, 1);
+  });
+
+  for (final retry in [false, true]) {
+    testWidgets(
+        'a filtered Spotify chart loads only the selected genre (retry: $retry)',
+        (tester) async {
+      final spotify = _RankedChartFixture(MusicChartProvider.spotify, {
+        'US'
+      }, [
+        const MusicChartEntry(
+            title: 'Nonstop House Mix', artist: 'DJ', rank: 1),
+      ]);
+      final apple = _PublishedAppleChart()..emptyGenre = retry;
+      await show(tester,
+          chartProviders: MusicChartProviders(providers: [spotify, apple]));
+      await selectFilter(tester, 'charts');
+      await chooseChartSource(tester, MusicChartProvider.spotify);
+      expect(apple.genres, isEmpty);
+      expect(find.text('Nonstop House Mix'), findsNothing);
+      await chooseChartGenre(tester, 'pop');
+      if (retry) {
+        final action = find.byKey(const ValueKey('music-chart-genre-retry'));
+        expect(action, findsOneWidget);
+        apple.emptyGenre = false;
+        await tester.ensureVisible(action);
+        await tester.tap(action);
+        await tester.pumpAndSettle();
+      }
+      expect(find.text('Published Pop row'), findsOneWidget);
+      final open = find.byKey(const ValueKey('music-home-open-chart'));
+      await tester.ensureVisible(open);
+      await tester.tap(open);
+      await tester.pumpAndSettle();
+      final page = tester
+          .widget<MusicRankedChartPage>(find.byType(MusicRankedChartPage));
+      expect(page.rows.entries, isEmpty);
+      expect(page.appleRows!.entries.single.rank, 1);
+      expect(spotify.requests, ['US']);
+      expect(apple.requests, isEmpty);
+      final requests = ['US/pop', if (retry) 'US/pop'];
+      expect(apple.genres, requests);
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      await selectFilter(tester, 'forYou');
+      spotify.entries.add(const MusicChartEntry(
+          title: 'Published Pop row', artist: 'Artist', rank: 37));
+      await selectFilter(tester, 'charts');
+      expect(
+          find.byKey(const ValueKey('music-ranked-chart-37')), findsOneWidget);
+      expect(apple.requests, ['US']);
+      expect(apple.genres, requests);
+    });
+  }
+
+  for (final refresh in [false, true]) {
+    testWidgets(
+        'a failed Spotify chart does not start a selected genre lookup (refresh: $refresh)',
+        (tester) async {
+      await tester.runAsync(() => const MusicChartPreferences(
+          genres: {MusicChartProvider.spotify: 'pop'}).save(db));
+      final spotify = _RankedChartFixture(
+          MusicChartProvider.spotify, {'US'}, const [],
+          held: true);
+      addTearDown(() {
+        for (final reply in spotify.replies) {
+          if (!reply.isCompleted) reply.complete(const []);
+        }
+      });
+      final apple = _PublishedAppleChart();
+      await show(tester,
+          chartProviders: MusicChartProviders(providers: [spotify, apple]));
+      await selectFilter(tester, 'charts');
+      await chooseChartSource(tester, MusicChartProvider.spotify,
+          settle: false);
+      await waitForMusicState(tester, () => spotify.replies.isNotEmpty,
+          settle: false);
+      expect(apple.genres, isEmpty);
+      if (refresh) {
+        spotify.replies.single.complete(const []);
+        await tester.pumpAndSettle();
+        expect(apple.genres, ['US/pop']);
+        final action = find.byKey(const ValueKey('music-home-fresh-refresh'));
+        await tester.ensureVisible(action);
+        await tester.tap(action);
+        await waitForMusicState(tester, () => spotify.replies.length == 2,
+            settle: false);
+      }
+      spotify.replies.last.completeError(InvidiousServiceError('Busy',
+          statusCode: 429, retryAfter: const Duration(minutes: 1)));
+      await tester.pumpAndSettle();
+      if (refresh) {
+        expect(find.text('Published Pop row'), findsOneWidget);
+        expect(
+            find.text(
+                'Could not refresh. Showing the previously loaded selection.'),
+            findsOneWidget);
+      } else {
+        final retry = find.byKey(const ValueKey('music-home-fresh-retry'));
+        expect(retry, findsOneWidget);
+        await tester.pump(const Duration(minutes: 1));
+        await tester.ensureVisible(retry);
+        await tester.tap(retry);
+        await waitForMusicState(tester, () => spotify.replies.length == 2,
+            settle: false);
+        final binding = tester.binding;
+        binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+        await tester.pump();
+        binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+        await tester.pumpAndSettle();
+        expect(apple.genres, isEmpty);
+        expect(retry, findsOneWidget);
+      }
+      expect(apple.genres, [if (refresh) 'US/pop']);
+      expect(apple.requests, isEmpty);
+    });
+  }
+
+  testWidgets(
       'A failed genre lookup can retry without reloading the ranked source',
       (tester) async {
     final apple = _RankedChartFixture(MusicChartProvider.appleMusic, {'US'}, [],
@@ -2517,6 +2659,56 @@ void main() {
       expect(apple.genres, ['US/pop']);
       await tester.pageBack();
       await tester.pumpAndSettle();
+    });
+  }
+
+  for (final (provider, count, hasSet) in [
+    (MusicChartProvider.appleMusic, 50, true),
+    (MusicChartProvider.spotify, 50, true),
+    (MusicChartProvider.amazonMusic, 51, true),
+    (MusicChartProvider.appleMusic, 50, false),
+  ]) {
+    testWidgets(
+        'overall ${provider.name} keeps published singles (set: $hasSet)',
+        (tester) async {
+      final source =
+          _RankedChartFixture(provider, {'US', 'GLOBAL'}, const [], held: true);
+      final rows = [
+        for (var rank = 1; rank <= count; rank++)
+          MusicChartEntry(
+              id: 'id-$rank',
+              title: switch (rank) {
+                2 when hasSet => 'Nonstop House Mix',
+                3 => 'Evening (Club Mix)',
+                4 => 'Morning (Original Mix)',
+                _ => 'Song $rank',
+              },
+              album: 'Summer Compilation',
+              artist: 'Artist',
+              rank: rank),
+      ];
+      await show(tester,
+          chartProviders: MusicChartProviders(providers: [source]));
+      await selectFilter(tester, 'charts');
+      await chooseChartSource(tester, provider, settle: false);
+      await waitForMusicState(tester, () => source.replies.isNotEmpty,
+          settle: false);
+      source.replies.single.complete(rows);
+      await tester.pumpAndSettle();
+      final singles = rows.where((entry) => !hasSet || entry.rank != 2);
+      expect(
+          tester
+              .widget<MusicRankedChartRows>(find.byType(MusicRankedChartRows))
+              .entries,
+          singles.take(6));
+      final open = find.byKey(const ValueKey('music-home-open-chart'));
+      await tester.ensureVisible(open);
+      await tester.tap(open);
+      await tester.pumpAndSettle();
+      final page = tester
+          .widget<MusicRankedChartPage>(find.byType(MusicRankedChartPage));
+      expect(page.rows.entries, singles);
+      expect(source.requests, hasLength(1));
     });
   }
 
@@ -3747,24 +3939,34 @@ void main() {
     expect(find.text(_discovered.title), findsOneWidget);
   });
 
-  testWidgets('An empty external chart retries only when reopened',
-      (tester) async {
-    final spotify = _RankedChartFixture(MusicChartProvider.spotify, {'US'}, []);
-    await show(tester,
-        chartProviders: MusicChartProviders(providers: [spotify]));
-    await selectFilter(tester, 'charts');
-    await chooseChartSource(tester, MusicChartProvider.spotify);
-    expect(find.text('No results found.'), findsOneWidget);
-    expect(spotify.requests, ['US']);
+  for (final hiddenSet in [false, true]) {
+    testWidgets(
+        'An empty external chart retries only when reopened, hidden set=$hiddenSet',
+        (tester) async {
+      final spotify = _RankedChartFixture(MusicChartProvider.spotify, {
+        'US'
+      }, [
+        if (hiddenSet)
+          const MusicChartEntry(
+              title: 'Nonstop House Mix', artist: 'DJ', rank: 1),
+      ]);
+      await show(tester,
+          chartProviders: MusicChartProviders(providers: [spotify]));
+      await selectFilter(tester, 'charts');
+      await chooseChartSource(tester, MusicChartProvider.spotify);
+      expect(find.text('No results found.'), findsOneWidget);
+      expect(spotify.requests, ['US']);
 
-    await selectFilter(tester, 'forYou');
-    expect(spotify.requests, ['US']);
-    spotify.entries.add(
-        const MusicChartEntry(title: 'Returned song', artist: 'DJ', rank: 3));
-    await selectFilter(tester, 'charts');
-    expect(spotify.requests, ['US', 'US']);
-    expect(find.byKey(const ValueKey('music-ranked-chart-3')), findsOneWidget);
-  });
+      await selectFilter(tester, 'forYou');
+      expect(spotify.requests, ['US']);
+      spotify.entries.add(
+          const MusicChartEntry(title: 'Returned song', artist: 'DJ', rank: 3));
+      await selectFilter(tester, 'charts');
+      expect(spotify.requests, ['US', 'US']);
+      expect(
+          find.byKey(const ValueKey('music-ranked-chart-3')), findsOneWidget);
+    });
+  }
 
   testWidgets('Charts resumes a saved genre after preload and interruption',
       (tester) async {

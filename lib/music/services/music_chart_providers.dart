@@ -117,8 +117,10 @@ final class MusicChartProviders {
     _charts.removeWhere(
         (key, entry) => key.$4 != revision || !now.isBefore(entry.expires));
     _charts.remove(key);
-    if (entries.isEmpty) return const [];
-    final snapshot = List<MusicChartEntry>.unmodifiable(entries);
+    // Keep published genre IDs for excluding duplicates from the Store supplement.
+    final snapshot = List<MusicChartEntry>.unmodifiable(
+        genre == null ? entries.where(isGenreChartRecording) : entries);
+    if (snapshot.isEmpty) return const [];
     _charts[key] = (entries: snapshot, expires: now.add(_lifetime));
     if (_charts.length > _cacheLimit) _charts.remove(_charts.keys.first);
     return snapshot;
@@ -136,12 +138,16 @@ final class MusicChartProviders {
   }) async {
     final apple = forProvider(MusicChartProvider.appleMusic);
     if (!supportsAppleGenreLookup(market)) return;
+    final hasGenreFeed = genre != null &&
+        apple is RankedMusicChartGenreProvider &&
+        apple.genresForMarket(market).contains(genre);
     List<MusicChartEntry> overall = const [], published = const [];
     Future<void> load(String? category) async {
       final entries = await fetchChart(MusicChartProvider.appleMusic, market,
           genre: category, refresh: refresh, isCurrent: isCurrent);
       if (!isCurrent()) throw const HttpRequestCancelled();
       if (entries.isEmpty) {
+        if (category == null && hasGenreFeed) return;
         throw const MusicChartUnavailable(MusicChartFailure.unavailable);
       }
       if (category == null) {
@@ -154,10 +160,7 @@ final class MusicChartProviders {
 
     final requests = [
       if (includeOverall) load(null),
-      if (genre != null &&
-          apple is RankedMusicChartGenreProvider &&
-          apple.genresForMarket(market).contains(genre))
-        load(genre),
+      if (hasGenreFeed) load(genre),
     ];
     // Mark an unsupported supplement as settled even without a feed.
     if (requests.isEmpty && isCurrent()) {
@@ -167,7 +170,7 @@ final class MusicChartProviders {
   }
 }
 
-/// Preserve the publisher's original rank when skipping sets in a genre view.
+/// Preserve the publisher's original rank when skipping sets.
 bool isGenreChartRecording(MusicChartEntry row) =>
     !hasGenreCollectionLabel(row.title, row.artist, row.durationSeconds);
 

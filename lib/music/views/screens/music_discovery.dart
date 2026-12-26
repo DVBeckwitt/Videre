@@ -3381,6 +3381,13 @@ class _FreshSelectionState extends State<_FreshSelection>
       _chartFailure == null &&
       songs < musicChartMaximumLimit;
 
+  bool get _emptyExternalChart =>
+      _chartProvider != MusicChartProvider.youtubeMusic &&
+      _providerChart.isEmpty &&
+      _chartPrepared &&
+      _chartRequest == null &&
+      _chartFailure == null;
+
   String? get _appleGenreMarket {
     final market = _chartMarket;
     if (_chartProvider == MusicChartProvider.appleMusic ||
@@ -3509,12 +3516,13 @@ class _FreshSelectionState extends State<_FreshSelection>
     final market = _appleGenreMarket;
     final genre = _chartGenre;
     final published = _isPublishedGenre(genre);
+    final supplementOnly = published || _emptyExternalChart;
     if (market == null ||
         genre == null ||
         (published
             ? !_needsPublishedSupplement(
                 session.playability.individualGenreSongs(_chartTracks).length)
-            : _rankedChart.isEmpty) ||
+            : !supplementOnly && _rankedChart.isEmpty) ||
         !_sameScope(session) ||
         !_supplementVisible ||
         widget.filter != _DiscoverFilter.charts ||
@@ -3538,8 +3546,7 @@ class _FreshSelectionState extends State<_FreshSelection>
     try {
       await _chartProviders.loadAppleGenres(market,
           genre: genre,
-          // A published YouTube genre only needs additional ranked songs.
-          includeOverall: !published,
+          includeOverall: !supplementOnly,
           refresh: refresh,
           isCurrent: current, onResults: (index) {
         if (!current()) return;
@@ -3590,12 +3597,15 @@ class _FreshSelectionState extends State<_FreshSelection>
 
   Future<void> _fetchChart(MusicChart chart, {required bool refresh}) async {
     final session = widget.session;
-    final revisit = !refresh && _providerChart.isNotEmpty;
     final provider = _chartProvider;
+    final external = provider != MusicChartProvider.youtubeMusic;
+    final revisit = !refresh &&
+        external &&
+        (_providerChart.isNotEmpty || _genreIndex != null);
     final market = _chartMarket;
     final genre = _chartGenre;
-    final publishedStock =
-        provider == MusicChartProvider.youtubeMusic && _isPublishedGenre(genre);
+    final deferGenreRefresh =
+        external ? _providerChart.isEmpty : _isPublishedGenre(genre);
     final generation = _chartGeneration;
     final access = _chartAccess;
     final accessRevision = access?.value;
@@ -3616,18 +3626,19 @@ class _FreshSelectionState extends State<_FreshSelection>
       setState(() => _chooseChartTracks(tracks, partial: true));
     }
 
-    setState(() => _chartFailure = null);
+    setState(() {
+      if (!external) _chartFailure = null;
+    });
     if (refresh) {
       if (_storeLoading) _genreRevision++;
       _storePrepared = false;
       _storeLoading = false;
       _refreshStore = true;
-      // A new published edition may fill the previous edition's gap.
-      if (!publishedStock) unawaited(_loadAppleGenres(refresh: true));
+      if (!deferGenreRefresh) unawaited(_loadAppleGenres(refresh: true));
     }
 
     try {
-      if (provider != MusicChartProvider.youtubeMusic) {
+      if (external) {
         final source = _provider;
         final entries = await Future.sync(() {
           if (source == null || market == null) {
@@ -3639,6 +3650,7 @@ class _FreshSelectionState extends State<_FreshSelection>
               isCurrent: current);
         });
         if (!current()) return;
+        _chartFailure = null;
         final ranks = <int>{};
         _providerChart = [
           for (final entry
@@ -3705,7 +3717,7 @@ class _FreshSelectionState extends State<_FreshSelection>
                   !isMusicBrowseConnectionFailure(error)));
           // Opted-in classification has its own cached publisher feeds.
           unawaited(_loadAppleGenres(
-              refresh: publishedStock && refresh,
+              refresh: deferGenreRefresh && refresh,
               revisit: revisit && error == null));
         }
       }
@@ -4044,12 +4056,14 @@ class _FreshSelectionState extends State<_FreshSelection>
     bool current() => sameSource() && _visible;
     // Hidden preloads skip genre matching, and leaving Charts cancels it.
     // Resume only when this chart is visible and still needs a classification.
+    final canSupplement =
+        rankedRows.isNotEmpty || publishedGap || _emptyExternalChart;
     final resumeGenre = appleGenreMarket != null &&
         (!publishedGenre || !loading) &&
         _classifiedChart == null &&
         !_genreLoading &&
         !_genreFailed &&
-        (rankedRows.isNotEmpty || publishedGap) &&
+        canSupplement &&
         _supplementVisible;
     if (resumeGenre) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -4392,11 +4406,9 @@ class _FreshSelectionState extends State<_FreshSelection>
                     key: ValueKey('music-home-fresh-browse-offline')),
             ],
           ),
-        ] else if (!_genreFailed || rankedRows.isEmpty && !publishedGap)
+        ] else if (!_genreFailed || !canSupplement)
           Text(locals.musicNoResults),
-        if (_genreFailed &&
-            (rankedRows.isNotEmpty || publishedGap) &&
-            !loading) ...[
+        if (_genreFailed && canSupplement && !loading) ...[
           Text(locals.musicChartGenreUnavailable),
           TextButton(
             key: const ValueKey('music-chart-genre-retry'),
@@ -4404,7 +4416,8 @@ class _FreshSelectionState extends State<_FreshSelection>
             child: Text(locals.retry),
           ),
         ],
-        if ((ranked ? entries.isNotEmpty : tracks.isNotEmpty) &&
+        if ((additional.isNotEmpty ||
+                (ranked ? entries.isNotEmpty : tracks.isNotEmpty)) &&
             failure != null &&
             !loading)
           Text(locals.musicDiscoverRefreshFailed),
