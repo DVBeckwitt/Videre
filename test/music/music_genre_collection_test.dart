@@ -737,6 +737,56 @@ void main() {
     expect(policy.routeFailureRevision, route);
   });
 
+  for (final wait in [
+    const Duration(seconds: 1),
+    const Duration(seconds: 15)
+  ]) {
+    testWidgets(
+        'consecutive metadata timeouts pause and resume the genre once ($wait)',
+        (tester) async {
+      await NetworkProxy.instance
+          .initialize(saved: '{"enabled":true}', configureNative: false);
+      catalog.probe = true;
+      catalog.editorial = singles(50);
+      final policy =
+          MusicRecommendationPlayability.forProfile(db, db.profileId);
+      final route = policy.routeFailureRevision;
+      api.onProbe = (_) async {
+        await Future<void>.delayed(wait);
+        throw TimeoutException('Metadata timed out');
+      };
+      final step =
+          wait < const Duration(seconds: 5) ? wait : const Duration(seconds: 5);
+      Future<void> finishThree() async {
+        for (var i = 0; i < 3; i++) {
+          await tester.pump(step);
+          await tester.pumpAndSettle();
+        }
+      }
+
+      await show(tester);
+      await finishThree();
+      expect(api.probes, 3);
+      expect(tester.widget<TextButton>(retry).onPressed, isNull);
+      await tester.pump(MusicRecommendationPlayability.unknownLifetime);
+      await tester.pumpAndSettle();
+      await finishThree();
+      expect(api.probes, 6);
+      expect(catalog.attempts, isEmpty);
+      expect(policy.routeFailureRevision, route);
+      await tester.pump(const Duration(minutes: 1));
+      await tester.pumpAndSettle();
+      expect(api.probes, 6);
+      expect(tester.widget<TextButton>(retry).onPressed, isNotNull);
+      await tester.tap(retry);
+      await tester.pumpAndSettle();
+      expect(api.probes, 7);
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump(wait);
+      await tester.pump(const Duration(seconds: 5));
+    });
+  }
+
   testWidgets('only consecutive ordinary metadata 500s pause a genre',
       (tester) async {
     catalog.probe = true;

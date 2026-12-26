@@ -837,6 +837,7 @@ final class MusicRecommendationPlayability {
     final monitored = onMetadataServerError == null ? null : <_PendingProbe>[];
     final parent = HttpRequestCancellation.current;
     var listening = true;
+    var waitedForAdmission = false;
     bool awaitingResult() =>
         listening &&
         parent?.isCancelled != true &&
@@ -875,6 +876,7 @@ final class MusicRecommendationPlayability {
       }
       if (waitingForSelectedPlayback) {
         if (!values.map(toVideo).any(needsProbe)) break;
+        waitedForAdmission = true;
         final remaining = _deadline - elapsed.elapsed;
         final resumed = Completer<void>();
         void changed() {
@@ -926,6 +928,7 @@ final class MusicRecommendationPlayability {
           needsSlot = true;
         }
       }
+      if (needsSlot) waitedForAdmission = true;
       final waiting = needsSlot
           ? _inFlight.values.map((probe) => probe.done).toList()
           : [
@@ -938,7 +941,12 @@ final class MusicRecommendationPlayability {
     }
     listening = false;
     if (!current()) return const [];
-    if (monitored?.any((probe) => probe.metadataServerError) == true) {
+    final expiredDuringProbe =
+        !waitedForAdmission && elapsed.elapsed >= _deadline;
+    if (monitored?.any((probe) =>
+            probe.metadataServerError ||
+            probe.awaitingMetadata && expiredDuringProbe) ==
+        true) {
       onMetadataServerError?.call();
     }
     if (waitingForSelectedPlayback && values.map(toVideo).any(needsProbe)) {
@@ -1101,6 +1109,7 @@ final class MusicRecommendationPlayability {
             .timeout(
           _deadline,
           onTimeout: () {
+            if (request.awaitingMetadata) request.metadataServerError = true;
             request.cancel.cancel();
             return null;
           },
@@ -1154,6 +1163,7 @@ final class MusicRecommendationPlayability {
       return null;
     }
     final Video detail;
+    request.readingMetadata = true;
     try {
       detail = await api.getMusicRecommendationMetadata(
         candidate.videoId,
@@ -1162,12 +1172,14 @@ final class MusicRecommendationPlayability {
       );
     } on Object catch (error) {
       if (!isCurrent()) return null;
+      if (error is TimeoutException) {
+        request.metadataServerError = true;
+        return null;
+      }
       final instance = error is InvidiousServiceError ? error : null;
       final blocked = instance?.blocksFurtherFeedRequests == true ||
           isMusicGatewayAccessFailure(error);
-      if (blocked ||
-          (error is! TimeoutException &&
-              isMusicBrowseConnectionFailure(error))) {
+      if (blocked || isMusicBrowseConnectionFailure(error)) {
         _recordRouteFailure(server,
             rateLimited: isMusicRateLimit(error),
             transient: !blocked &&
@@ -1194,6 +1206,8 @@ final class MusicRecommendationPlayability {
         rethrow;
       }
       return null;
+    } finally {
+      request.readingMetadata = false;
     }
     if (!isCurrent() ||
         detail.videoId != candidate.videoId ||
@@ -1276,6 +1290,8 @@ final class _PendingProbe {
 
   final cancel = HttpRequestCancellation();
   bool metadataServerError = false;
+  bool readingMetadata = false;
+  bool get awaitingMetadata => readingMetadata && !cancel.isCancelled;
   bool? collection;
   bool metadataOnly = false;
   final List<({bool discovery, bool Function() current})>? waiters;

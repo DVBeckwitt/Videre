@@ -663,6 +663,59 @@ void main() {
     });
   }
 
+  for (final startup in [false, true]) {
+    test(
+        'waiting for ${startup ? 'selected playback' : 'a probe slot'} does not report a metadata timeout',
+        () async {
+      final database = await SembastSqfDb.createInMemory();
+      await database.upsertServer(_primary);
+      final previousService = globals.service;
+      final occupied = Completer<void>();
+      final reading = Completer<void>();
+      final api = _GenreMetadata()..pending = occupied;
+      globals.db = database;
+      globals.service = api;
+      addTearDown(() async {
+        globals.service = previousService;
+        await database.close();
+      });
+      final policy = MusicRecommendationPlayability.installForTesting(database,
+          preflight: null, primary: _primary);
+      final playback = Object();
+      Future<List<Video>>? existing;
+      if (startup) {
+        MusicStartupPriority.begin(policy, playback);
+        addTearDown(() => MusicStartupPriority.end(policy, playback));
+      } else {
+        final bothStarted = Completer<void>();
+        existing = policy.filter([_song, _other],
+            toVideo: (v) => v,
+            onProbeConsidered: (id) {
+              if (id == _other.videoId) bothStarted.complete();
+            });
+        await bothStarted.future;
+      }
+      var failures = 0;
+      final queued = policy.filter([_third],
+          toVideo: (v) => v, onMetadataServerError: () => failures++);
+      try {
+        await Future<void>.delayed(const Duration(seconds: 2));
+        expect(api.reads, startup ? 0 : 2);
+        api.pending = reading;
+        if (startup) MusicStartupPriority.end(policy, playback);
+        occupied.complete();
+        await existing;
+        expect(await queued, isEmpty);
+        expect(api.reads, startup ? 1 : 3);
+        expect(failures, 0);
+      } finally {
+        if (!occupied.isCompleted) occupied.complete();
+        reading.complete();
+        await Future<void>.delayed(Duration.zero);
+      }
+    });
+  }
+
   test('genre collection proof refreshes from matching full details', () async {
     final database = await SembastSqfDb.createInMemory();
     await database.upsertServer(_primary);
