@@ -278,6 +278,34 @@ void main() {
       expect(probes, isEmpty);
     });
 
+    for (final (scenario, lastId, expected) in [
+      ('conflicting', 'UC2222222222222222222222', PlaylistMatchStatus.review),
+      ('compatible', 'UC1111111111111111111111', PlaylistMatchStatus.matched),
+    ]) {
+      test('unlinked import details between $scenario performer IDs', () async {
+        MusicTrack snapshot(String? performerId) =>
+            _track('reissuecopy', album: 'Collected Singles', artistCredits: [
+              MusicArtistCredit(name: 'Artist', id: performerId)
+            ]);
+        final last = snapshot(lastId);
+        final result = await match((query) => switch (query) {
+              generic => [snapshot('UC1111111111111111111111')],
+              byAlbum => [snapshot(null)],
+              _ => [last],
+            });
+        expect(catalog.queries, [generic, byAlbum, byTopic]);
+        expect(result.status, expected);
+        expect(result.alternates, [last]);
+        if (expected == PlaylistMatchStatus.matched) {
+          expect(result.selected?.videoId, last.videoId);
+          expect(probes, [last.videoId]);
+        } else {
+          expect(result.selected, isNull);
+          expect(probes, isEmpty);
+        }
+      });
+    }
+
     test('an album with a different performance remains a review choice',
         () async {
       final concert = _track('unplugged01', album: 'Unplugged');

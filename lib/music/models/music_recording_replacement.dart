@@ -1,6 +1,7 @@
 import '../../utils/interfaces/db.dart';
 import '../../videos/models/video.dart';
 import '../../videos/models/watch_video_selection.dart';
+import 'music_artist.dart';
 import 'music_library_entry.dart';
 import 'music_version_origin.dart';
 import '../services/cached_music.dart';
@@ -54,6 +55,18 @@ class MusicRecordingReplacement {
             ? original.musicMetadata?.versionOrigin != null
             : !version.sameOriginal(original.musicMetadata?.versionOrigin))) {
       return false;
+    }
+    // A choice can update other saved copies of this video. Keep a copy
+    // that credits a different performer on its original recording.
+    final source = original.musicMetadata?.artistCredits;
+    final saved = row.musicMetadata?.artistCredits;
+    if (source != null &&
+        source.isNotEmpty &&
+        saved != null &&
+        saved.isNotEmpty) {
+      final performers = <int, String>{};
+      mergeMusicPerformerIds(performers, source);
+      if (!mergeMusicPerformerIds(performers, saved)) return false;
     }
     if (row.watchSource != null) return row.watchSource == _owner(original);
     // Legacy public catalog rows omitted isListed. A private/account row must

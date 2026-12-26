@@ -86,6 +86,21 @@ class MusicArtistCredit {
   }
 }
 
+/// Compare ordered catalog credits across copies of one recording. Missing
+/// links and uploader guesses cannot establish or contradict a performer.
+/// Stop at the first conflict and discard the accumulated IDs.
+bool mergeMusicPerformerIds(
+    Map<int, String> observed, Iterable<MusicArtistCredit> credits) {
+  for (final (position, credit) in credits.indexed) {
+    if (credit.inferredFromUploader) continue;
+    final id = normalizeChannelId(credit.id);
+    if (id != null && observed.putIfAbsent(position, () => id) != id) {
+      return false;
+    }
+  }
+  return true;
+}
+
 extension MusicCreditList on List<MusicArtistCredit> {
   List<String> get artistNames => [for (final credit in this) credit.name];
 

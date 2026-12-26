@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:clipious/globals.dart';
+import 'package:clipious/music/models/music_artist.dart';
 import 'package:clipious/music/models/music_recording_replacement.dart';
 import 'package:clipious/playlists/models/playlist.dart';
 import 'package:clipious/playlists/models/playlist_reference.dart';
@@ -50,6 +51,55 @@ void main() {
 
   List<String> ids(Playlist playlist) =>
       [for (final video in playlist.videos) video.indexId!];
+
+  test('a selected upload leaves conflicting playlist performers untouched',
+      () async {
+    const a = 'UC1111111111111111111111';
+    const b = 'UC2222222222222222222222';
+    Video credited(String id, {bool inferred = false}) => repeated.copyWith(
+          isListed: true,
+          lengthSeconds: 200,
+          musicMetadata: MusicMetadata(
+              title: 'Same song',
+              artist: 'Artist',
+              artistCredits: [
+                MusicArtistCredit(
+                    name: 'Artist', id: id, inferredFromUploader: inferred)
+              ]),
+        );
+    final playing = initial.copyWith(videoCount: 1, videos: [credited(a)]);
+    final secondary = initial.copyWith(playlistId: 'local:secondary', videos: [
+      credited(b),
+      credited(a),
+      credited(b, inferred: true),
+      repeated,
+    ]);
+    await db.saveSetting(SettingsValue(localPlaylistsSetting,
+        jsonEncode([playing.toJson(), secondary.toJson()])));
+    final original = read().videos.single;
+    final upload = original.copyWith(videoId: other.videoId);
+    final match =
+        MusicRecordingReplacement(original, upload, userSelected: true);
+    expect(
+        await api.replaceLocalMusicRecording(match,
+            database: db,
+            playingPlaylist: reference,
+            playingEntry: original,
+            isCurrent: () => true),
+        isTrue);
+
+    final reopened = Service();
+    expect(read(reopened).videos.single.videoId, upload.videoId);
+    final rows = reopened
+        .getLocalPlaylists()
+        .singleWhere((playlist) => playlist.playlistId == secondary.playlistId)
+        .videos;
+    expect(rows.first.musicMetadata!.artistCredits.single.id, b);
+    expect(rows.map((row) => row.videoId),
+        [original.videoId, upload.videoId, upload.videoId, upload.videoId]);
+    expect(rows.first.musicMetadata!.versionOrigin, isNull);
+    expect(rows[1].musicMetadata!.versionOrigin!.manual, isTrue);
+  });
 
   test('durable Music match preserves duplicate slots and locked playlists',
       () async {

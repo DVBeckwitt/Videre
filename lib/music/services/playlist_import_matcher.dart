@@ -1,6 +1,6 @@
-import '../../content_filter/community_models.dart' show normalizeChannelId;
 import '../../utils/interfaces/db.dart';
 import '../../videos/models/video.dart';
+import '../models/music_artist.dart';
 import '../models/music_track.dart';
 import '../models/music_version_origin.dart';
 import 'music_catalog_service.dart';
@@ -16,22 +16,6 @@ typedef PlaylistImportMatch = ({
   Video? selected,
   List<MusicTrack> alternates,
 });
-
-bool _conflictingPerformerIds(List<MusicTrack> tracks) {
-  if (tracks.length < 2) return false;
-  final performers = <int, String>{};
-  for (final track in tracks) {
-    for (final (position, credit) in track.artistCredits.indexed) {
-      if (credit.inferredFromUploader) continue;
-      final id = normalizeChannelId(credit.id);
-      if (id == null) continue;
-      final previous = performers[position];
-      if (previous != null && previous != id) return true;
-      performers[position] = id;
-    }
-  }
-  return false;
-}
 
 class PlaylistImportMatcher {
   final MusicCatalogService catalog;
@@ -76,6 +60,7 @@ class PlaylistImportMatcher {
     final album = row.album;
     final albumLabel = album == null ? null : musicRecordingLabel(album);
     final attempted = <String>{};
+    final performerIdsByUpload = <String, Map<int, String>>{};
     final conflictingCredits = <String>{};
     bool individual(MusicTrack track) =>
         !_playability.isCollectionUpload(track.toVideo());
@@ -116,11 +101,10 @@ class PlaylistImportMatcher {
                 album: album,
                 durationSeconds: row.durationSeconds,
                 requireAlbumEditionProof: true);
-        final previous = matches[id];
+        // A response with no artist link cannot erase an earlier confirmed ID.
         if (matchesRow &&
-            previous != null &&
-            !identical(previous, track) &&
-            _conflictingPerformerIds([previous, track])) {
+            !mergeMusicPerformerIds(
+                performerIdsByUpload[id] ??= {}, track.artistCredits)) {
           conflictingCredits.add(id);
         }
         if (!matchesRow || conflictingCredits.contains(id)) {
@@ -150,7 +134,10 @@ class PlaylistImportMatcher {
 
       // Two cuts can each be within three seconds of the export while
       // disagreeing with each other. Check the whole bounded release group.
-      if (_conflictingPerformerIds(preferred) ||
+      final performers = <int, String>{};
+      if (preferred.length > 1 &&
+              preferred.any((track) =>
+                  !mergeMusicPerformerIds(performers, track.artistCredits)) ||
           preferred.any((track) => preferred
               .any((other) => !sameMusicRecordingRelease(track, other)))) {
         continue;
