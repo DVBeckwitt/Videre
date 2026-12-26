@@ -22,10 +22,9 @@ class VideoChapter {
           (chapter) => chapter.start.inMicroseconds);
 
   static const _time = MediaTimestamp.pattern;
-  static const _wrapped =
-      '(?:\\[$_time\\]|\\($_time\\)|【$_time】|［$_time］|（$_time）)';
-  static final _clock = RegExp('^$_time\$');
-  static final _clockLabel = RegExp('^(?:$_time|$_wrapped)\$');
+  static const _wrapped = MediaTimestamp.wrappedPattern;
+  static final _clock = MediaTimestamp.plainClock;
+  static final _clockLabel = MediaTimestamp.clockLabel;
   static final _linkLabel =
       RegExp(r'^(?:https?://|www\.)\S+$', caseSensitive: false);
   static final _leading = RegExp('^($_wrapped|$_time' r'(?=\s|[-–—|｜]|:\s))');

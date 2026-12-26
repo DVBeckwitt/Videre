@@ -296,6 +296,8 @@ void main() {
       expect(isGenreRecording(recording, trustedGenreList: true), isTrue);
       for (final text in [
         'Tracklist:\n００：００ Iris – Blue Room\n０６：１７ Coast – Sundown',
+        'Tracklist:\n【００：００】 Iris – Blue Room\n【０６：１７】 Coast – Sundown',
+        'Tracklist:\nIris – Blue Room ［００：００］\nCoast – Sundown （０６：１７）',
         'Tracklist：\nIris – Blue Room [۰۰:۰۰]\nCoast – Sundown [۰۶:۱۷]',
         '٠٠:٠٠ Iris – Blue Room\n٠٦:١٧ Coast – Sundown\n١١:٠٢ Birch – Wind',
       ]) {
@@ -316,6 +318,11 @@ void main() {
     for (final text in [
       '００：００ I. Allegro – Con brio\n０６：１７ II. Adagio – Cantabile',
       '００：００ Suite ９ – Dawn\n０６：１７ Suite ９ – Dusk',
+      '【００：００】 I. Allegro – Con brio\n【０６：１７】 II. Adagio – Cantabile',
+      '【００：００】 Suite ９ – Dawn\n【０６：１７】 Suite ９ – Dusk',
+      '【００：００］ Iris – Blue Room\n（０６：１７】 Coast – Sundown',
+      '【００：００】 ０３：２１\n【０６：１７】 ［０８：５０］',
+      '【００：００】 https://example.org/start\n【０６：１７】 www.example.org/end',
       '００：００ Iris – Blue Room\n０６：６０ Coast – Sundown',
       '００：００ Iris – Blue Room\n０：０６：６０ Coast – Sundown',
       '０６：１７ Iris – Blue Room\n００：００ Coast – Sundown',

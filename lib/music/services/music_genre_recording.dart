@@ -81,7 +81,7 @@ final _tracklist = RegExp(
     multiLine: true,
     caseSensitive: false);
 const _time = MediaTimestamp.pattern;
-const _wrappedTime = '\\[$_time\\]|\\($_time\\)';
+const _wrappedTime = MediaTimestamp.wrappedPattern;
 final _timeFirst =
     RegExp('^($_wrappedTime|$_time)' r'(?!:\d)(?:\s*[-–—|:]\s*|\s+)(\S.*)$');
 final _timeLast = RegExp(r'^(.+?)\s+' '($_wrappedTime)' r'$');
@@ -89,7 +89,7 @@ final _listNumber = RegExp(r'^(?:\d{1,3}[.)]|[-*•])\s+');
 final _numbered = RegExp(r'^(\d{1,3})[.)]\s+(\S.*)$');
 final _clockHint = RegExp(r'\d:[0-5]\d');
 final _listHint = RegExp(r'\b(?:track|set)\s*list', caseSensitive: false);
-final _creditLink = RegExp(r'^https?://\S+$', caseSensitive: false);
+final _creditLink = RegExp(r'^(?:https?://|www\.)\S+$', caseSensitive: false);
 final _artistSeparator = RegExp(r'\s+[-–—]\s+');
 final _topic = RegExp(r'\s+[-–—]\s+topic$', caseSensitive: false);
 final _section = RegExp(
@@ -105,6 +105,8 @@ final _partSeparator = RegExp(r'\s*[:(\[–—#-]');
 
 bool _isTrackName(String title) =>
     _named.hasMatch(title) &&
+    !_creditLink.hasMatch(title) &&
+    !MediaTimestamp.clockLabel.hasMatch(title) &&
     !_section.hasMatch(title) &&
     !_songSection.hasMatch(title);
 
@@ -180,9 +182,9 @@ VideoChapter? _timedEntry(String line, {required bool explicit}) {
           : null);
   if (match == null) return null;
   final stamp = match[leading != null ? 1 : 2]!;
-  final time = stamp.startsWith('[') || stamp.startsWith('(')
-      ? stamp.substring(1, stamp.length - 1)
-      : stamp;
+  final time = MediaTimestamp.plainClock.hasMatch(stamp)
+      ? stamp
+      : stamp.substring(1, stamp.length - 1);
   final start = MediaTimestamp.fromClock(time);
   if (start == null) return null;
   return VideoChapter(title: match[leading != null ? 2 : 1]!, start: start);

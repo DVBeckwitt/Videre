@@ -1,6 +1,10 @@
 /// Playback clocks shared by chapter detection and inline seek links.
 abstract final class MediaTimestamp {
   static const pattern = r'\d{1,10}:[0-5]\d(?::[0-5]\d)?';
+  static const wrappedPattern =
+      '(?:\\[$pattern\\]|\\($pattern\\)|【$pattern】|［$pattern］|（$pattern）)';
+  static final plainClock = RegExp('^$pattern\$');
+  static final clockLabel = RegExp('^(?:$pattern|$wrappedPattern)\$');
   static final possibleClock =
       RegExp(r'[0-9٠-٩۰-۹０-９](?:[:：]|&#58;|&colon;)[0-9٠-٩۰-۹０-９]');
   static final _inlineClock = RegExp(r'^\d{1,10}:(?:[0-5]?\d:)?[0-5]\d$');
