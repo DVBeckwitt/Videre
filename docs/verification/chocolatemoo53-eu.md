@@ -206,6 +206,41 @@ than 41 seconds of audible output after its seek. The original Music loop
 report supplied no recording ID or audio sample, so these public controls
 and the controlled recovery failure bound the result.
 
+## Local replay checks on December 26, 2026
+
+An Android 16 emulator reproduced a repeat at 11 seconds with a deliberately
+incorrect disk entry. The position advanced through the affected interval.
+The test put the opening tone at a later offset using the previous cache
+format (`r5`). It counted positive crossings in one second of decoded audio
+starting at 11.25 seconds.
+
+| Ordinary playback | Previous cache | Fresh profile |
+| --- | ---: | ---: |
+| Before separating the cache formats | 200 Hz | 1,000 Hz |
+| After separating the cache formats | 1,000 Hz | 1,000 Hz |
+
+Online playback now reads and writes the new format. Older complete songs
+remain available for explicit offline selection. A listener can still hear
+an error already present in an old offline copy. The separate HTTP fixture
+tests shortened responses labeled `application/mp4` and `application/webm`
+on resume. It requires the requested four bytes after revalidation.
+[Disk and decoder test](../../packages/videre_proxy/android/src/androidTest/kotlin/com/github/dvbeckwitt/videre/proxy/PlaybackCacheDeviceTest.kt) ·
+[Range test](../../packages/videre_proxy/android/src/androidTest/kotlin/com/github/dvbeckwitt/videre/proxy/MediaRangePlaybackDeviceTest.kt)
+
+In a separate Music run, the [local fixture](audio-loop.md) produced 619.9
+seconds of samples accepted by the Media3 audio sink. The checker identified
+615.4 seconds of markers. The only whole-second jumps matched deliberate
+seeks from about 26 seconds to zero and from 41 seconds to 120. During AAC
+decoder recovery, the final and replacement buffers started at 343.595
+seconds, a possible one-frame overlap. The animated clock briefly reached
+349.267 seconds. A regression now checks that a confirmed decoder error
+corrects the displayed time without issuing a seek.
+
+The independent player control had gaps in the emulator's output recording.
+The sample comparison therefore covers the decoder before Android mixes
+the sound. It cannot establish continuous speaker output or identify which
+failure occurred on the reported phone.
+
 ## US and EU Music regression pass
 
 On December 10, 2026, Android API 36 ran Dart `4fe54be4` with the installed
