@@ -390,6 +390,7 @@ class _MusicDeviceArtistPageState extends State<MusicDeviceArtistPage> {
             final albums = scopedArtist == null
                 ? const <LocalMusicAlbum>[]
                 : _artistAlbums(scopedArtist);
+            late final orderedSongs = _songOrder.order(scopedArtist!.tracks);
             return MusicArtistSearchScaffold(
               artistName: aliases.artistDisplayName(
                   MusicArtistIdentity.device(artist.key), artist.name),
@@ -400,8 +401,7 @@ class _MusicDeviceArtistPageState extends State<MusicDeviceArtistPage> {
                   return const SizedBox.shrink();
                 }
                 final locals = AppLocalizations.of(context)!;
-                final songs = _songOrder
-                    .order(scopedArtist.tracks)
+                final songs = orderedSongs
                     .where((track) =>
                         artistSearchMatches(terms, [track.title, track.album]))
                     .toList();

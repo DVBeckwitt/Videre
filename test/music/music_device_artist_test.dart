@@ -16,6 +16,7 @@ import 'package:clipious/music/services/local_music_library.dart';
 import 'package:clipious/music/services/music_library_search.dart';
 import 'package:clipious/music/services/music_library_service.dart';
 import 'package:clipious/music/views/components/local_music_folder.dart';
+import 'package:clipious/music/views/components/local_music_detail_song_sort_menu.dart';
 import 'package:clipious/music/views/components/music_fast_scroll.dart';
 import 'package:clipious/music/views/components/music_playing_device_artists.dart';
 import 'package:clipious/music/views/screens/music_device_artist.dart';
@@ -32,6 +33,19 @@ import 'package:flutter_test/flutter_test.dart';
 import '../test_settings_cubit.dart';
 
 const _fastScroll = ValueKey('music-fast-scroll');
+
+class _CountingTitleOrder extends LocalMusicDetailSongOrder {
+  _CountingTitleOrder()
+      : super(field: LocalMusicDetailSongSort.title, descending: true);
+
+  int calls = 0;
+
+  @override
+  List<LocalMusicTrack> order(List<LocalMusicTrack> tracks) {
+    calls++;
+    return super.order(tracks);
+  }
+}
 
 class _App extends Cubit<AppState> implements AppCubit {
   _App() : super(AppState(0, null, HomeLayout(), profileId: db.profileId));
@@ -291,6 +305,47 @@ void main() {
     expect(field, findsNothing);
     expect(find.text('Guest reprise'), findsOneWidget);
     expect(find.text('Unclassified releases'), findsOneWidget);
+  });
+
+  testWidgets('artist search reuses song order across edits and refreshes live',
+      (tester) async {
+    await show(tester,
+        MusicDeviceArtistIndexPage(selectionId: 'original', library: library));
+    await tester.tap(find.text('Guest Band'));
+    await tester.pumpAndSettle();
+    final sort = _CountingTitleOrder();
+    tester
+        .widget<LocalMusicDetailSongSortMenu>(
+            find.byType(LocalMusicDetailSongSortMenu))
+        .onChanged(sort);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('music-device-artist-search')));
+    await tester.pumpAndSettle();
+    final query = find.byKey(const ValueKey('music-artist-search-query'));
+    await tester.enterText(query, 'Guest');
+    await tester.pumpAndSettle();
+    final initialCalls = sort.calls;
+    expect(tester.getTopLeft(find.text('Guest opening')).dy,
+        greaterThan(tester.getTopLeft(find.text('Guest reprise')).dy));
+    for (final text in ['Guest r', 'Guest re', 'Guest rep']) {
+      await tester.enterText(query, text);
+      await tester.pumpAndSettle();
+      expect(find.text('Guest reprise'), findsOneWidget);
+    }
+    expect(sort.calls - initialCalls, 0);
+
+    final aliases = MusicLibraryService.forProfile(db, db.profileId);
+    await tester.runAsync(() => aliases.setArtistAlias(
+        MusicArtistIdentity.device('guest band'), 'Guest alias',
+        isCurrent: () => true));
+    await tester.pumpAndSettle();
+    expect(find.widgetWithText(AppBar, 'Guest alias'), findsOneWidget);
+    final reprise =
+        library.visibleTracks.singleWhere((t) => t.title == 'Guest reprise');
+    await tester.runAsync(() => library.hideTrack(reprise));
+    await tester.pumpAndSettle();
+    expect(find.text('Guest reprise'), findsNothing);
+    expect(find.text('No results found.'), findsOneWidget);
   });
 
   for (final hideFile in [false, true]) {
