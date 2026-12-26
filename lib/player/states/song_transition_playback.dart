@@ -517,6 +517,12 @@ class _SongTransitionPlayback {
     _sampleIncomingIfDue(slot);
     if (overlap == null) return;
     final fraction = (1.0 - remainingMs / overlap).clamp(0.0, 1.0);
+    if (fraction == 0 && _secondaryGain > 0) {
+      // A corrected primary timeline can move behind the actual overlap.
+      // Keep the opening already heard for the automatic handoff at EOF.
+      _fallBackToHandoff(slot, keepPausedDecoder: true);
+      return;
+    }
     _primaryGain = 1.0 - fraction;
     _secondaryGain = fraction;
     applyStartVolume();

@@ -2715,6 +2715,43 @@ void main() {
     expect(player.state.currentQueueId, current.queueEntryId);
   });
 
+  test('a duration correction before buffering preserves an audible crossfade',
+      () async {
+    final (outgoing, incoming) =
+        await prepareTransition(SongTransitionMode.crossfade, seconds: 10);
+    await outgoing.report(
+        ProcessingStateMessage.ready, const Duration(seconds: 114));
+    await _until(() => incoming.volume > 0 && outgoing.volume < 1,
+        'The successor is audible');
+    const heard = Duration(seconds: 2);
+    await incoming.report(ProcessingStateMessage.ready, heard);
+    await _until(() => incoming.lastNativePositionMs >= heard.inMilliseconds,
+        'Native progress confirms the audible opening');
+
+    // A longer native timeline still fits inside the configured ten-second
+    // transition but moves playback behind the start of the active fade.
+    outgoing.nativeDuration = const Duration(seconds: 123);
+    await outgoing.report(
+        ProcessingStateMessage.ready, const Duration(seconds: 116));
+    await _until(() => audio.state.audioLength == outgoing.nativeDuration,
+        'The primary decoder publishes the corrected timeline');
+    audio.onPositionChanged(const Duration(seconds: 116));
+    await outgoing.report(
+        ProcessingStateMessage.buffering, const Duration(seconds: 116));
+    await _until(() => !incoming.playing, 'Buffering suspends the overlap');
+    await outgoing.report(
+        ProcessingStateMessage.completed, outgoing.nativeDuration);
+    await _until(() => player.automaticTarget == next.queueEntryId,
+        'The outgoing song reaches natural EOF');
+    selectNext(automatic: true);
+    await _until(
+        () => outgoing.disposed && !audio.state.loading && incoming.playing,
+        'The successor becomes the foreground decoder');
+    expect(incoming.playPositions.last, greaterThanOrEqualTo(heard));
+    expect(incoming.playPositions.last,
+        lessThan(heard + const Duration(seconds: 1)));
+  });
+
   test('the active Music timeline follows the decoder duration', () async {
     final outgoing = loaded('current').single;
     const decoded = Duration(milliseconds: 115400);
