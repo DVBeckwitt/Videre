@@ -52,8 +52,7 @@ const _completeLabel =
     r'\s*(?:full live set|full show|[áa]lbum completo|concert int[ée]gral|'
     r'フルアルバム|полный концерт|经典歌曲合集)\s*';
 final _completeRelease = RegExp(
-    '(?:\\($_completeLabel\\)|\\[$_completeLabel\\]|【$_completeLabel】|（$_completeLabel）|\\|$_completeLabel)'
-    r'\s*$',
+    '\\($_completeLabel\\)|\\[$_completeLabel\\]|【$_completeLabel】|（$_completeLabel）|\\|$_completeLabel\$',
     caseSensitive: false);
 final _countedRecordings = RegExp(
     r'\b(?:[2-9]|[1-9]\d{1,3})[\s\p{Pd}]+(?<modifier>[\p{L}-]+[\s\p{Pd}]+){0,4}'
@@ -317,7 +316,8 @@ bool hasGenreCollectionLabel(String name, String? artist, int? seconds) {
     return true;
   }
   if ((seconds ?? 0) < 20 * 60) return false;
-  if (_completeRelease.hasMatch(name) ||
+  if (_completeRelease.allMatches(name.trim()).any(
+          (match) => match.start == 0 || match.end == match.input.length) ||
       _countdown.hasMatch(title) ||
       _series.hasMatch(title) && _danceStyle.hasMatch(title)) {
     return true;

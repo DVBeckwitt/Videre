@@ -172,9 +172,20 @@ void main() {
       'Северный свет (Полный концерт)',
       '星河电台【经典歌曲合集】',
       '星河电台（经典歌曲合集）',
+      '【フルアルバム】蒼い街',
+      '[Álbum completo] Isla Norte — Mareas',
+      '  ( Full Show ) Harbor Quartet – Live at Riverside',
+      '（经典歌曲合集）星河电台',
     ]) {
       expect(hasGenreCollectionLabel(title, null, 2470), isTrue, reason: title);
+      expect(
+          isGenreRecording(upload.copyWith(title: title),
+              trustedGenreList: true),
+          isFalse,
+          reason: title);
       expect(hasGenreCollectionLabel(title, null, 240), isFalse, reason: title);
+      expect(hasGenreCollectionLabel(title, null, null), isFalse,
+          reason: title);
     }
     for (final title in [
       'Mareas de un álbum completo',
@@ -186,6 +197,11 @@ void main() {
       '星河（现场版）',
       '蒼い街【第2楽章】',
       '星河电台【经典歌曲合集）',
+      '【フルアルバム）蒼い街',
+      '【第2楽章】蒼い街',
+      '[Álbum completo en directo] Isla Norte',
+      'Harbor Quartet [Full Show] Official Audio',
+      '| Full Show Harbor Quartet',
     ]) {
       expect(hasGenreCollectionLabel(title, null, 4500), isFalse,
           reason: title);
