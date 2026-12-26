@@ -6,7 +6,8 @@ import '../../videos/models/video_chapter.dart';
 import 'music_discovery_sources.dart';
 import 'music_video_match.dart';
 
-final _dashes = RegExp(r'\s*[-‐‑‒–—]+\s*');
+const _dash = r'[-‐‑‒–—]';
+final _dashes = RegExp('\\s*$_dash+\\s*');
 final _collection = RegExp(
     r'\b(?:full (?:album|ep|mixtape)|album (?:stream|mix)|(?:continuous|non ?stop|multi track|\d+\s*(?:hours?|hrs?))'
     r'(?: [\p{L}]+){0,3} mix|dj ?(?:set|mix)|mega ?mix|compilation|full concert|full set)\b',
@@ -70,9 +71,13 @@ final _bundleList = RegExp(
     multiLine: true,
     caseSensitive: false);
 final _variousArtists = RegExp(r'\bvarious artists\b', caseSensitive: false);
+const _mixEdition =
+    r'(?:original|extended|club|radio|dub|vocal|instrumental|alternate|'
+    r'extended (?:trance|techno|house|dubstep|dnb)) mix';
+final _mixSuffix =
+    RegExp('\\s$_dash\\s+$_mixEdition\\s*\$', caseSensitive: false);
 final _singleMix = RegExp(
-    r'\b(?:original|extended|club|radio|dub|vocal|instrumental|alternate) mix\b|'
-    r'\bextended (?:trance|techno|house|dubstep|dnb) mix\b|'
+    '\\b$_mixEdition\\b|'
     r'[\[(][^()\[\]]{1,80}\bmix[\])]',
     caseSensitive: false);
 final _tracklist = RegExp(
@@ -296,14 +301,16 @@ bool hasGenreCollectionLabel(String name, String? artist, int? seconds) {
     name = '${name.substring(0, 512)} … ${name.substring(name.length - 512)}';
   }
   if (artist != null && artist.length > 512) artist = null;
-  final title = name.replaceAll(_dashes, ' ');
+  final short = (seconds ?? 0) < 20 * 60;
+  final title = (short ? name.replaceFirst(_mixSuffix, '') : name)
+      .replaceAll(_dashes, ' ');
   if (_collection.hasMatch(title) ||
       // "2 Pieces of Me" may be a song. A bare count of pieces on a
       // short upload needs a label boundary or a chart-style prefix.
       _countedRecordings.allMatches(name).any((count) =>
           count.namedGroup('noun')!.toLowerCase() != 'pieces' ||
           count.namedGroup('modifier') != null ||
-          (seconds ?? 0) >= 20 * 60 ||
+          !short ||
           _packagingEnd.matchAsPrefix(name, count.end) != null ||
           _topCount.hasMatch(name.substring(0, count.start))) ||
       _noiseLoop.hasMatch(title) ||
@@ -315,7 +322,7 @@ bool hasGenreCollectionLabel(String name, String? artist, int? seconds) {
           _variousArtists.hasMatch(artist ?? ''))) {
     return true;
   }
-  if ((seconds ?? 0) < 20 * 60) return false;
+  if (short) return false;
   if (_completeRelease.allMatches(name.trim()).any(
           (match) => match.start == 0 || match.end == match.input.length) ||
       _countdown.hasMatch(title) ||

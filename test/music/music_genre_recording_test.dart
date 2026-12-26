@@ -90,6 +90,40 @@ void main() {
     }
   });
 
+  for (final seconds in [null, 180, 1199]) {
+    test(
+        'a separated single edition stays outside the title ($seconds seconds)',
+        () {
+      for (final title in [
+        'Nonstop – Original Mix',
+        'Nonstop (Original Mix)',
+        '24 Hours – Club Mix',
+        '24 Hours [Club Mix]',
+        'Artist - Non-Stop - Extended House Mix',
+      ]) {
+        expect(hasGenreCollectionLabel(title, null, seconds), isFalse,
+            reason: title);
+      }
+      for (final title in [
+        'Nonstop House Mix',
+        'DJ Set – Original Mix',
+        'Nonstop House Mix – Club Mix',
+        '24 Hours Club Mix',
+        '24-Hours-Club Mix',
+        'Nonstop – Original Mix | Part 2',
+      ]) {
+        expect(hasGenreCollectionLabel(title, null, seconds), isTrue,
+            reason: title);
+      }
+    });
+  }
+
+  test('long nonstop and timed mixes keep their collection evidence', () {
+    expect(
+        hasGenreCollectionLabel('Nonstop – Original Mix', null, 1200), isTrue);
+    expect(hasGenreCollectionLabel('24 Hours – Club Mix', null, 7200), isTrue);
+  });
+
   test('compact DJ labels need no duration', () {
     for (final title in [
       'Giada Brincè °Melodic Techno DjSet || Luxury Villa on Lake Como°',
