@@ -4622,6 +4622,7 @@ class Service {
             hlsUrl: loaded.hlsUrl,
             captions: loaded.captions,
             storyboards: loaded.storyboards,
+            chapters: video.chaptersAfterRefresh(loaded),
             lengthSeconds: loaded.lengthSeconds ?? video.lengthSeconds,
             isShort: loaded.isShort || video.isShort,
             playbackConnection: connection,

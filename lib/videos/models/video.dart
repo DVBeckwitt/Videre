@@ -213,6 +213,10 @@ sealed class Video with _$Video implements ShareLinks, IdedVideo {
   String get displayDescription {
     final plain = description;
     if (plain != null && plain.trim().isNotEmpty) return plain;
+    return _descriptionFromHtml;
+  }
+
+  String get _descriptionFromHtml {
     final markup = descriptionHtml;
     if (markup == null || markup.isEmpty) return '';
 
@@ -245,7 +249,7 @@ sealed class Video with _$Video implements ShareLinks, IdedVideo {
           endsWithBreak = true;
           continue;
         }
-        if (tag == 'p' || tag == 'div') {
+        if (tag == 'p' || tag == 'div' || tag == 'li') {
           blockBreak = true;
           pending.add(blockEnd);
         }
@@ -291,6 +295,9 @@ sealed class Video with _$Video implements ShareLinks, IdedVideo {
         : video.copyWith(musicMetadata: restored);
   }
 
+  static final _possibleClock =
+      RegExp(r'[0-9٠-٩۰-۹０-９](?:[:：]|&#58;|&colon;)[0-9٠-٩۰-۹０-９]');
+
   /// Select usable instance chapters, falling back to creator timestamps.
   List<VideoChapter> chaptersFor(Duration duration) {
     if (duration <= Duration.zero) return const [];
@@ -298,9 +305,16 @@ sealed class Video with _$Video implements ShareLinks, IdedVideo {
       for (final chapter in chapters)
         if (chapter.start >= Duration.zero && chapter.start < duration) chapter,
     ];
-    return playableChapters.isNotEmpty
-        ? playableChapters
-        : VideoChapter.fromDescription(description, duration);
+    if (playableChapters.isNotEmpty) return playableChapters;
+    final plain = VideoChapter.fromDescription(description, duration);
+    // A backend can supply an abbreviated plain description but a complete
+    // HTML list. Avoid building a DOM for ordinary descriptions without clocks.
+    if (plain.isNotEmpty ||
+        descriptionHtml == null ||
+        !_possibleClock.hasMatch(descriptionHtml!)) {
+      return plain;
+    }
+    return VideoChapter.fromDescription(_descriptionFromHtml, duration);
   }
 
   /// Stock Invidious has no Art Track flag. Require the Topic channel and
@@ -430,6 +444,17 @@ sealed class Video with _$Video implements ShareLinks, IdedVideo {
           formatStreams != null ||
           adaptiveFormats != null);
 
+  /// A playback refresh can return an empty list or only end markers.
+  /// Keep the existing index until a source offers a usable replacement.
+  List<VideoChapter> chaptersAfterRefresh(Video source) {
+    final end = source.lengthSeconds ?? lengthSeconds;
+    final fresh = source.chapters;
+    if (fresh.isEmpty) return chapters;
+    if (end == null || end <= 0) return fresh;
+    final limit = Duration(seconds: end);
+    return fresh.any((chapter) => chapter.start < limit) ? fresh : chapters;
+  }
+
   /// The player already has the Watch presentation for this recording.
   /// Install the fresh source while retaining its loaded presentation.
   Video withPlaybackSourceFrom(Video source) {
@@ -443,6 +468,7 @@ sealed class Video with _$Video implements ShareLinks, IdedVideo {
       hlsUrl: source.hlsUrl,
       captions: source.captions,
       storyboards: source.storyboards,
+      chapters: chaptersAfterRefresh(source),
       lengthSeconds: source.lengthSeconds ?? lengthSeconds,
       isShort: isShort || source.isShort,
       liveNow: source.liveNow ?? liveNow,

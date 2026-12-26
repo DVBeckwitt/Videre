@@ -334,6 +334,7 @@ void main() {
             'adaptiveFormats',
             'captions',
             'storyboards',
+            'chapters',
           ]));
       expect(
           [

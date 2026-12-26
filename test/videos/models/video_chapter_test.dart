@@ -65,6 +65,147 @@ void main() {
     },
   );
 
+  test('reads structured clocks and explicit units without guessing offsets',
+      () {
+    final video = Video.fromJson({
+      'videoId': 'chaptered',
+      'description': description,
+      'chapters': [
+        {
+          'chapterRenderer': {
+            'title': {
+              'runs': [
+                {'text': 'Field '},
+                {'text': 'notes'}
+              ]
+            },
+            'timeRangeStartMillis': '12500',
+          }
+        },
+        {'title': 'Introduction', 'startTimeMs': 0},
+        {'title': 'Duplicate', 'startTimeSeconds': 12.5},
+        {
+          'title': {'simpleText': ' Setup '},
+          'startSeconds': '5.75'
+        },
+        {'name': 'Demonstration', 'startTime': '00:00:31'},
+        {
+          'macroMarkersListItemRenderer': {
+            'title': {'simpleText': 'Closing'},
+            'timeDescription': {'simpleText': '0:45'},
+          },
+        },
+        {'title': 'Not a timestamp', 'startTime': '1:60'},
+        {'title': 'Negative', 'startTimeMs': -1},
+        {'title': 'Overflow', 'startTimeMs': 1e100},
+        {'title': 'Ambiguous units', 'start': 34},
+        {'title': 'Invalid', 'startTimeSeconds': 'NaN', 'startTimeMs': 9},
+        {'title': 'End', 'startTimeMilliseconds': 60000},
+      ],
+    });
+    final expected = [
+      ('Introduction', 0),
+      ('Setup', 5750),
+      ('Field notes', 12500),
+      ('Demonstration', 31000),
+      ('Closing', 45000),
+    ];
+    for (final copy in [video, Video.fromJson(video.toJson())]) {
+      expect(
+          copy
+              .chaptersFor(duration)
+              .map((c) => (c.title, c.start.inMilliseconds)),
+          expected);
+    }
+  });
+
+  test('reads numbered and title-first chapter lists in creator order', () {
+    for (final text in [
+      '1. 0:00 Opening\n2) [0:15] Details\n3. 0:30 Closing',
+      '▶️ 0:00 Opening\n▶️ 0:15 Details\n▶️ 0:30 Closing',
+      '#1 0:00 Opening\n[02] 0:15 Details\n03 - 0:30 Closing',
+      '01. Opening [00:00]\n02. Details (00:15)\n03. Closing — 00:30',
+      'Opening 0:00\nDetails 0:15\nClosing 0:30',
+      'Opening | 00:00\nDetails: 00:15\nClosing – 00:30',
+      'Opening [00:00]\nDetails [0:15]\nOld [0:14]\nAgain [0:15]\n'
+          'Closing [0:30]\nEnd [1:00]',
+    ]) {
+      final video = Video(videoId: 'chaptered', description: text);
+      expect(
+          video.chaptersFor(duration).map((c) => (c.title, c.start.inSeconds)),
+          [('Opening', 0), ('Details', 15), ('Closing', 30)],
+          reason: text);
+    }
+  });
+
+  test('reads Unicode clocks and layout marks without changing titles', () {
+    const video = Video(
+      videoId: 'chaptered',
+      description: '\u200e【００：００】はじめに\u2028'
+          '•\u00a0(٠:١٥)\u00a0—\u00a0التمهيد\u2029'
+          '［０：３０］｜第３章\n'
+          '\u200f۰:۴۵\u200f | پایان',
+    );
+    expect(video.chaptersFor(duration).map((c) => (c.title, c.start.inSeconds)),
+        [('はじめに', 0), ('التمهيد', 15), ('第３章', 30), ('پایان', 45)]);
+  });
+
+  test('only a strong numbered chapter list can start after zero', () {
+    const video = Video(
+      videoId: 'chaptered',
+      description: 'Credits\nChapters:\n1. 0:04 Arrival\n2. 0:20 Middle\n'
+          '3. 0:40 Departure\n4. 1:00 End\n0:00 Recap',
+    );
+    expect(video.chaptersFor(duration).map((c) => (c.title, c.start.inSeconds)),
+        [('Arrival', 4), ('Middle', 20), ('Departure', 40)]);
+  });
+
+  test('ignores incidental references and malformed alternate formats', () {
+    for (final text in [
+      '0:00 Intro\nWatch again at: 0:20',
+      '0:00 Intro\nSkip ahead to: 0:20',
+      '0:00 Intro\nSee the example at 0:20',
+      'Opening 0:00\nRead the notes below\nMore details 0:20',
+      'Opening 0:00\nWatch again at 0:20',
+      '0:00 Intro\nWatch again at (0:20)',
+      '0:00 Intro\n0:20 0:40',
+      '0:00 Intro\nhttps://example.invalid/#t=0:20',
+      'Intro [0:00]\nMiddle [0:20)',
+      'Intro [0:00]\nMiddle [0:60]',
+      'Intro [0:00]\nMiddle (0:20:99)',
+      '0:00 Intro\n--- [0:20]',
+      '1. 0:04 First\n2. 0:20 Second\n3. 0:40 Third',
+      'Chapters:\n1. 0:04 First\n2. 0:20 Second',
+      'Chapters:\n1. 0:04 First\n2. 0:20 Second\n4. 0:40 Fourth',
+      'Chapters:\n1. 0:04 First\n2. 0:20 Second\n3. 0:20 Duplicate',
+    ]) {
+      final video = Video(videoId: 'chaptered', description: text);
+      expect(video.chaptersFor(duration), isEmpty, reason: text);
+    }
+  });
+
+  test(
+    'reads timestamp lists in HTML when the plain response is abbreviated',
+    () {
+      const video = Video(
+        videoId: 'chaptered',
+        description: 'Presentation notes…',
+        descriptionHtml: '<ul><li><a>0:00</a> One &amp; two</li>'
+            '<li>0:14 Example</li></ul><script>0:17 Hidden</script>',
+      );
+      expect(video.displayDescription, video.description);
+      expect(video.chaptersFor(duration).map((c) => c.title),
+          ['One & two', 'Example']);
+      expect(
+          video
+              .copyWith(description: description)
+              .chaptersFor(duration)
+              .first
+              .title,
+          'Creator intro');
+    },
+  );
+
   test(
     'reads chronological named markers and skips invalid description rows',
     () {

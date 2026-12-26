@@ -15695,7 +15695,8 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
 
   // Description parsing is independent of the playhead. Scope it to the
   // immutable response so new metadata for the same video takes effect.
-  final _onlineChapters = Expando<List<VideoChapter>>();
+  final _onlineChapters =
+      Expando<({Duration duration, List<VideoChapter> chapters})>();
 
   List<VideoChapter> get watchChapters {
     if (state.isAudio) return const [];
@@ -15711,8 +15712,13 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
       final saved = admittedMusicDownload(video);
       return saved == null ? const [] : saved.chapters ?? video.chapters;
     }
-    return _onlineChapters[video] ??= List.unmodifiable(
-        video.chaptersFor(Duration(seconds: video.lengthSeconds ?? 0)));
+    final end = duration;
+    if (end <= Duration.zero) return const [];
+    final cached = _onlineChapters[video];
+    if (cached != null && cached.duration == end) return cached.chapters;
+    final chapters = List<VideoChapter>.unmodifiable(video.chaptersFor(end));
+    _onlineChapters[video] = (duration: end, chapters: chapters);
+    return chapters;
   }
 
   bool get _canSeekWatchChapters =>
@@ -15724,10 +15730,11 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
       state.mediaEvent.state != MediaState.error &&
       canSeekCurrentMedia;
 
+  bool get canOpenWatchChapters =>
+      _canSeekWatchChapters && watchChapters.isNotEmpty;
+
   bool get canOpenOfflineChapters =>
-      state.offlineCurrentlyPlaying != null &&
-      _canSeekWatchChapters &&
-      watchChapters.isNotEmpty;
+      state.offlineCurrentlyPlaying != null && canOpenWatchChapters;
 
   ({VideoChapter? previous, VideoChapter? next}) get fullscreenChapterTargets {
     if (!_canSeekWatchChapters ||

@@ -22,9 +22,10 @@ class _QueuePlayer extends TestPlayerCubit {
   _QueuePlayer(super.initialState, super.settings);
 
   void seedProgress(int? lengthSeconds, Duration position,
-      {String? occurrence, bool live = false}) {
+      {String? occurrence, bool live = false, String? descriptionHtml}) {
     final video = Video(
         videoId: 'progress',
+        descriptionHtml: descriptionHtml,
         queueEntryId: occurrence,
         lengthSeconds: lengthSeconds,
         liveNow: live);
@@ -372,6 +373,34 @@ void main() {
     player.fastForward();
     expect(player.state.position, end);
     expect(player.state.mediaCommand?.value, end);
+  });
+
+  test(
+      'Watch chapters follow the current decoder timeline and HTML-only description',
+      () {
+    const html =
+        '<p><a>0:00</a> Start &amp; setup<br>0:20 Tools<br>0:51 Notes</p>';
+    player.seedProgress(null, Duration.zero,
+        occurrence: 'one', descriptionHtml: html);
+    final generation = player.playbackPositionGeneration;
+    expect(player.watchChapters, isEmpty);
+    player.reportVideoDecoderDuration(
+        'one', generation, const Duration(minutes: 1));
+    final chapters = player.watchChapters;
+    expect(chapters.map((c) => c.title), ['Start & setup', 'Tools', 'Notes']);
+    expect(player.watchChapters, same(chapters));
+    player.reportVideoDecoderDuration(
+        'one', generation, const Duration(seconds: 51));
+    expect(
+        player.watchChapters.map((c) => c.title), ['Start & setup', 'Tools']);
+    player.seedProgress(null, Duration.zero,
+        occurrence: 'two', descriptionHtml: html);
+    player.reportVideoDecoderDuration(
+        'one', generation, const Duration(minutes: 1));
+    expect(player.watchChapters, isEmpty);
+    player.reportVideoDecoderDuration(
+        'two', player.playbackPositionGeneration, const Duration(minutes: 1));
+    expect(player.watchChapters, hasLength(3));
   });
 
   test('known catalog duration still limits forward seeks', () {

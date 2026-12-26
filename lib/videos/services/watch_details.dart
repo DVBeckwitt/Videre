@@ -20,7 +20,9 @@ enum _PlaybackMetadataProjection {
   music;
 
   String get fields {
-    if (this == playbackOnly) return Service._playbackMetadataFields;
+    if (this == playbackOnly) {
+      return '${Service._playbackMetadataFields},chapters';
+    }
     const common = '${Service._playbackMetadataFields},author,authorId,'
         'authorUrl,videoThumbnails,isShort,chapters,musicMetadata,authorVerified,'
         'genre,viewCount,published';

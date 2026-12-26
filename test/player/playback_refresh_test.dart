@@ -168,6 +168,39 @@ void main() {
   Future<Video?> refresh(Video video, {bool Function()? current}) =>
       player.refreshCurrentPlayback(video, isCurrent: current ?? () => true);
 
+  test('Watch refresh installs updated chapters and retains them on omission',
+      () async {
+    respond = (request) async => _response(request, 200, metadata: {
+          'chapters': [
+            {'title': 'Scene', 'startTimeSeconds': 30},
+          ],
+        });
+    final fresh =
+        await api.refreshPlaybackVideo(original, isCurrent: () => true);
+    expect(requests.single.url.queryParameters['fields']!.split(','),
+        contains('chapters'));
+    expect(fresh.chapters.single.title, 'Scene');
+    expect(
+        original.withPlaybackSourceFrom(fresh).chapters.single.title, 'Scene');
+    respond = (request) async => _response(request, 200);
+    final next = await api.refreshPlaybackVideo(fresh, isCurrent: () => true);
+    expect(next.chapters.single.title, 'Scene');
+    expect(
+        next.withPlaybackSourceFrom(original).chapters.single.title, 'Scene');
+    respond = (request) async => _response(request, 200, metadata: {
+          'chapters': [
+            {'title': 'After the credits', 'startTimeSeconds': 121},
+          ],
+        });
+    final unusable =
+        await api.refreshPlaybackVideo(original, isCurrent: () => true);
+    expect(
+        next.withPlaybackSourceFrom(unusable).chapters.single.title, 'Scene');
+    final repaired =
+        await api.refreshPlaybackVideo(next, isCurrent: () => true);
+    expect(repaired.chapters.single.title, 'Scene');
+  });
+
   NetworkRouteSnapshot networkRoute(int revision, String? route,
           {bool ready = true}) =>
       NetworkRouteSnapshot(
