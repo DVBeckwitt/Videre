@@ -52,6 +52,33 @@ void main() {
   List<String> ids(Playlist playlist) =>
       [for (final video in playlist.videos) video.indexId!];
 
+  test(
+      'Listen updates only the playing occurrence of a repeated ordinary video',
+      () async {
+    final entry = repeated.copyWith(musicMetadata: null);
+    final playlist = initial.copyWith(videoCount: 2, videos: [entry, entry]);
+    await db.saveSetting(
+        SettingsValue(localPlaylistsSetting, jsonEncode([playlist.toJson()])));
+    final original = read();
+    final match =
+        MusicRecordingReplacement(repeated, other.copyWith(isListed: true));
+    expect(
+        await api.replaceLocalMusicRecording(match,
+            database: db,
+            playingPlaylist: reference,
+            playingEntry: original.videos.last,
+            isCurrent: () => true),
+        isTrue);
+    final reopened = read(Service());
+    expect(ids(reopened), ids(original));
+    expect(reopened.videos.first.musicMetadata, isNull);
+    expect(
+        reopened.videos.first.queueEntryId, original.videos.first.queueEntryId);
+    expect(reopened.videos.last.videoId, other.videoId);
+    expect(reopened.videos.last.queueEntryId,
+        playlistSourceEntryId(reopened.videos.last));
+  });
+
   test('a selected upload leaves conflicting playlist performers untouched',
       () async {
     const a = 'UC1111111111111111111111';
@@ -235,6 +262,8 @@ void main() {
     expect(restored.videoCount, original.videoCount);
     expect(ids(restored), order);
     expect(jsonEncode(restored.videos), jsonEncode(original.videos));
+    expect(restored.videos.map((video) => video.queueEntryId),
+        original.videos.map((video) => video.queueEntryId));
     expect(
       await api.undoLocalPlaylistSongRemoval(undo, isCurrent: () => true),
       isFalse,

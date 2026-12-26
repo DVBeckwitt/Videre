@@ -7533,17 +7533,21 @@ class Service {
 
   List<Playlist> getLocalPlaylists({IDbClient? database}) =>
       _localPlaylistsFromSetting(
-          (database ?? db).getSettings(localPlaylistsSetting)?.value);
+          (database ?? db).getSettings(localPlaylistsSetting)?.value,
+          withQueueIds: true);
 
-  static List<Playlist> _localPlaylistsFromSetting(String? stored) {
+  static List<Playlist> _localPlaylistsFromSetting(String? stored,
+      {required bool withQueueIds}) {
     final playlists = stored == null
         ? <Playlist>[]
         : (jsonDecode(stored) as List)
             .map((item) =>
                 decodeStoredLocalPlaylist(Map<String, dynamic>.from(item)))
             .map(normalizeLocalPlaylistEntries)
-            .map((playlist) => playlist.copyWith(
-                videos: assignPlaylistEntryIds(playlist.videos)))
+            .map((playlist) => withQueueIds
+                ? playlist.copyWith(
+                    videos: assignPlaylistEntryIds(playlist.videos))
+                : playlist)
             .toList();
     if (!playlists.any((p) => p.playlistId == localWatchLaterId)) {
       playlists.insert(
@@ -7573,7 +7577,10 @@ class Service {
     var recoveryChanged = false;
     Map<String, String?> apply(String? storedPlaylists, String? storedDeleted) {
       if (isCurrent?.call() == false) return {};
-      final playlists = _localPlaylistsFromSetting(storedPlaylists);
+      // Writes still migrate index IDs. Occurrence checks derive queue keys
+      // from those IDs on demand, and storage never serializes queue keys.
+      final playlists =
+          _localPlaylistsFromSetting(storedPlaylists, withQueueIds: false);
       final activeIds =
           playlists.map((playlist) => playlist.playlistId).toSet();
       final now = _now().toUtc();
