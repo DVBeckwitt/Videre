@@ -64,6 +64,7 @@ class _HistoryService extends Service {
 
   final serverPages = <int, List<String>>{};
   final historyRequests = <int>[];
+  final localRequests = <(int, int)>[];
   final metadataRequests = <String>[];
   final failingPages = <int>{};
   final failingVideos = <String>{};
@@ -91,6 +92,13 @@ class _HistoryService extends Service {
     historyRequests.add(page);
     if (failingPages.contains(page)) throw StateError('History unavailable');
     return await historyResponse?.call(page) ?? serverPages[page] ?? [];
+  }
+
+  @override
+  Future<List<String>> getPlaybackHistoryPage(
+      PlaybackHistoryOrigin origin, int page, int maxResults) {
+    localRequests.add((page, maxResults));
+    return super.getPlaybackHistoryPage(origin, page, maxResults);
   }
 
   @override
@@ -1361,6 +1369,54 @@ void main() {
     expect(player.selected, [olderListen.trackId]);
     expect(find.text('Open history'), findsOneWidget);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'TV refresh reads local history once and resumes at the next page',
+      (tester) async {
+    await tester.runAsync(() async {
+      for (var index = 0; index < 61; index++) {
+        await seed('row-$index',
+            watchedAt: DateTime.utc(2026, 1, 1, 0, -index));
+      }
+    });
+    await mount(tester);
+    await selectControl(tester, 'tv-history-more');
+    await selectControl(tester, 'tv-history-more');
+    expect(history.localRequests, [(1, 20), (2, 20), (3, 20)]);
+    await tester
+        .runAsync(() => seed('newest', watchedAt: DateTime.utc(2026, 2)));
+    history.localRequests.clear();
+    await selectControl(tester, 'tv-history-refresh');
+    expect(history.localRequests, [(1, 60)]);
+    expect(card('newest'), findsOneWidget);
+    await selectControl(tester, 'tv-history-more');
+    expect(history.localRequests.last, (4, 20));
+    expect(find.byKey(const ValueKey('tv-history-more')), findsNothing);
+    await tester.runAsync(() async {
+      await db.clearPlaybackHistory(PlaybackHistoryOrigin.video);
+      await seed('remaining');
+    });
+    history.localRequests.clear();
+    await selectControl(tester, 'tv-history-refresh');
+    await selectControl(tester, 'tv-history-refresh');
+    expect(history.localRequests, [(1, 80), (1, 20)]);
+    expect(card('remaining'), findsOneWidget);
+    expect(card('newest'), findsNothing);
+    expect(history.historyRequests, isEmpty);
+    expect(history.metadataRequests, isEmpty);
+  });
+
+  test('server history refresh keeps the account page boundaries', () async {
+    history.serverPages[1] = List.generate(20, (index) => 'server-$index');
+    history.serverPages[2] = ['tail'];
+    final pages = HistoryPages(HistorySource.server,
+        account: await db.getCurrentlySelectedServer());
+    await pages.getItems();
+    await pages.getMoreItems();
+    expect((await pages.refresh()).last, 'tail');
+    expect(history.historyRequests, [1, 2, 1, 2]);
+    expect(history.localRequests, isEmpty);
   });
 
   testWidgets('guest TV history uses cached videos and opens with the remote',

@@ -13,7 +13,25 @@ import '../models/video.dart';
 part 'history.freezed.dart';
 
 class HistoryPages extends PageBasedPaginatedList<String> {
-  HistoryPages({required super.getItemsFunc}) : super(maxResults: 20);
+  final HistorySource source;
+
+  HistoryPages(this.source, {Server? account})
+      : super(
+            maxResults: 20,
+            getItemsFunc: (page, size) =>
+                source.page(page, size, account: account));
+
+  @override
+  Future<List<String>> refresh() async {
+    if (source == HistorySource.server) return super.refresh();
+    // Each local read sorts the entire history. Refresh the visible prefix
+    // from one snapshot, including a short or empty last page after deletion.
+    final limit = page * maxResults;
+    final rows = await source.page(1, limit);
+    hasMore = rows.length >= limit;
+    if (!hasMore) page = rows.length ~/ maxResults + 1;
+    return rows;
+  }
 
   // New watches can move page boundaries, but each visible row needs one key.
   @override

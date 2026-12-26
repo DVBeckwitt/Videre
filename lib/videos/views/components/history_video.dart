@@ -142,7 +142,7 @@ class HistoryVideoView extends StatelessWidget {
                         openHistoryEntry(context, source, video,
                             television: false);
                       },
-                      trailing: showInstanceAction && instanceVideo != null
+                      trailing: showInstanceAction
                           ? [
                               IconButton(
                                 tooltip: locals.playOnAnotherInstance,

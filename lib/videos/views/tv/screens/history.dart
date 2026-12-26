@@ -45,10 +45,7 @@ class _TvHistoryScreenState extends State<TvHistoryScreen> {
       // Discard in-flight account requests when changing source or account.
       key: ValueKey((source, sessionRevision, ObjectKey(server), db.profileId)),
       create: (_) => ItemListCubit<String>(ItemListState(
-        itemList: HistoryPages(
-          getItemsFunc: (page, size) =>
-              source.page(page, size, account: server),
-        ),
+        itemList: HistoryPages(source, account: server),
       )),
       child: Scaffold(
         body: TvOverscan(

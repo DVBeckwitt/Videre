@@ -102,9 +102,7 @@ class _HistoryViewState extends State<HistoryView> {
         BlocProvider(
             create: (BuildContext context) => ItemListCubit<String>(
                 ItemListState<String>(
-                    itemList: HistoryPages(
-                        getItemsFunc: (page, size) =>
-                            source.page(page, size, account: session.$3))))),
+                    itemList: HistoryPages(source, account: session.$3)))),
         BlocProvider(
           create: (context) => HistoryCubit(
               null, context.read<ItemListCubit<String>>(),
