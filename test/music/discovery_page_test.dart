@@ -1752,6 +1752,132 @@ void main() {
         findsOneWidget);
   });
 
+  testWidgets('External chart revisits honor expiry and keep the last preview',
+      (tester) async {
+    var now = DateTime.utc(2026);
+    final spotify = _RankedChartFixture(
+        MusicChartProvider.spotify, {'US'}, const [],
+        held: true);
+    final registry = MusicChartProviders(providers: [spotify], now: () => now);
+    await show(tester, chartProviders: registry);
+    await selectFilter(tester, 'charts');
+    await chooseChartSource(tester, MusicChartProvider.spotify, settle: false);
+    await waitForMusicState(tester, () => spotify.replies.isNotEmpty,
+        settle: false);
+    spotify.replies.single.complete(const [
+      MusicChartEntry(title: 'Original chart song', artist: 'DJ', rank: 7),
+    ]);
+    await tester.pumpAndSettle();
+
+    await selectFilter(tester, 'forYou');
+    now = now.add(const Duration(minutes: 9));
+    await selectFilter(tester, 'charts');
+    expect(find.text('Original chart song'), findsOneWidget);
+    expect(spotify.requests, ['US']);
+
+    now = now.add(const Duration(minutes: 1));
+    await show(tester, chartProviders: registry, textScale: 1.2);
+    expect(spotify.requests, ['US']);
+    await selectFilter(tester, 'forYou');
+    expect(spotify.requests, ['US']);
+    await selectFilter(tester, 'charts');
+    expect(spotify.requests, ['US', 'US']);
+    expect(find.text('Original chart song'), findsOneWidget);
+    spotify.replies.last.completeError(TimeoutException('Chart unavailable'));
+    await tester.pumpAndSettle();
+    expect(find.text('Original chart song'), findsOneWidget);
+    await selectFilter(tester, 'forYou');
+    await selectFilter(tester, 'charts');
+    expect(spotify.requests, hasLength(3));
+    spotify.replies.last.complete(const [
+      MusicChartEntry(title: 'Updated chart song', artist: 'DJ', rank: 5),
+    ]);
+    await tester.pumpAndSettle();
+    expect(find.text('Original chart song'), findsNothing);
+    expect(find.text('Updated chart song'), findsOneWidget);
+  });
+
+  testWidgets(
+      'An invalidated external chart rechecks only on a visible revisit',
+      (tester) async {
+    final amazon = _RankedChartFixture(
+        MusicChartProvider.amazonMusic, {'GLOBAL'}, const [],
+        held: true);
+    final registry = MusicChartProviders(providers: [amazon]);
+    await show(tester, chartProviders: registry);
+    await selectFilter(tester, 'charts');
+    await chooseChartSource(tester, MusicChartProvider.amazonMusic,
+        settle: false);
+    await waitForMusicState(tester, () => amazon.replies.isNotEmpty,
+        settle: false);
+    amazon.replies.single.complete(const [
+      MusicChartEntry(title: 'Weekly song', artist: 'DJ', rank: 3),
+    ]);
+    await tester.pumpAndSettle();
+    await selectFilter(tester, 'forYou');
+    registry.clearCache();
+    await show(tester, chartProviders: registry, textScale: 1.2);
+    expect(amazon.requests, ['GLOBAL']);
+    await selectFilter(tester, 'charts');
+    expect(amazon.requests, ['GLOBAL', 'GLOBAL']);
+    expect(find.text('Weekly song'), findsOneWidget);
+    await selectFilter(tester, 'forYou');
+    expect(amazon.active.last(), isFalse);
+    amazon.replies.last.complete(const [
+      MusicChartEntry(title: 'Retired result', artist: 'DJ', rank: 1),
+    ]);
+    await tester.pumpAndSettle();
+    expect(amazon.requests, hasLength(2));
+    await selectFilter(tester, 'charts');
+    expect(amazon.requests, hasLength(3));
+    expect(find.text('Retired result'), findsNothing);
+    expect(find.text('Weekly song'), findsOneWidget);
+    amazon.replies.last.complete(const [
+      MusicChartEntry(title: 'New weekly song', artist: 'DJ', rank: 1),
+    ]);
+    await tester.pumpAndSettle();
+    expect(find.text('New weekly song'), findsOneWidget);
+  });
+
+  testWidgets('Expired Spotify revisits also recheck selected Apple genre data',
+      (tester) async {
+    var now = DateTime.utc(2026);
+    final spotify = _RankedChartFixture(MusicChartProvider.spotify, {
+      'US'
+    }, [
+      const MusicChartEntry(title: 'First song', artist: 'DJ', rank: 4),
+    ]);
+    final apple = _RankedChartFixture(MusicChartProvider.appleMusic, {
+      'US'
+    }, [
+      const MusicChartEntry(
+          title: 'First song', artist: 'DJ', rank: 2, genres: {'pop'}),
+    ]);
+    await show(tester,
+        chartProviders:
+            MusicChartProviders(providers: [spotify, apple], now: () => now));
+    await selectFilter(tester, 'charts');
+    await chooseChartSource(tester, MusicChartProvider.spotify);
+    expect(apple.requests, isEmpty);
+    await chooseChartGenre(tester, 'pop');
+    expect(find.text('First song'), findsOneWidget);
+    await selectFilter(tester, 'forYou');
+    await selectFilter(tester, 'charts');
+    expect(apple.requests, ['US']);
+
+    await selectFilter(tester, 'forYou');
+    now = now.add(const Duration(minutes: 10));
+    spotify.entries.first =
+        const MusicChartEntry(title: 'Next song', artist: 'DJ', rank: 8);
+    apple.entries.first = const MusicChartEntry(
+        title: 'Next song', artist: 'DJ', rank: 6, genres: {'pop'});
+    await selectFilter(tester, 'charts');
+    expect(spotify.requests, ['US', 'US']);
+    expect(apple.requests, ['US', 'US']);
+    expect(find.byKey(const ValueKey('music-ranked-chart-8')), findsOneWidget);
+    expect(find.text('First song'), findsNothing);
+  });
+
   testWidgets('Opt-in Pop metadata keeps Spotify ranks through source switches',
       (tester) async {
     final spotify = _RankedChartFixture(MusicChartProvider.spotify, {

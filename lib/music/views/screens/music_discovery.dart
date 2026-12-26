@@ -3122,6 +3122,9 @@ class _FreshSelectionState extends State<_FreshSelection>
         if (widget.filter != _DiscoverFilter.charts) {
           if (_chartProvider != MusicChartProvider.youtubeMusic) {
             _cancelChart();
+            // Keep the preview, but let the registry check its expiry and
+            // connection on the next visible visit.
+            _chartPrepared = false;
           }
           _suspendGenreRequests();
         }
@@ -3427,7 +3430,8 @@ class _FreshSelectionState extends State<_FreshSelection>
     if (!reload && genre != null) unawaited(_loadAppleGenres());
   }
 
-  Future<void> _loadAppleGenres({bool refresh = false}) async {
+  Future<void> _loadAppleGenres(
+      {bool refresh = false, bool revisit = false}) async {
     final session = widget.session;
     final market = _appleGenreMarket;
     final genre = _chartGenre;
@@ -3437,7 +3441,10 @@ class _FreshSelectionState extends State<_FreshSelection>
         !_current(session) ||
         widget.filter != _DiscoverFilter.charts ||
         _rankedChart.isEmpty ||
-        !refresh && (_genreLoading || _genreFailed || _genreIndex != null)) {
+        !refresh &&
+            (_genreLoading ||
+                _genreFailed ||
+                !revisit && _genreIndex != null)) {
       return;
     }
     final revision = ++_genreRevision;
@@ -3504,6 +3511,7 @@ class _FreshSelectionState extends State<_FreshSelection>
 
   Future<void> _fetchChart(MusicChart chart, {required bool refresh}) async {
     final session = widget.session;
+    final revisit = !refresh && _providerChart.isNotEmpty;
     final provider = _chartProvider;
     final market = _chartMarket;
     final genre = _chartGenre;
@@ -3601,7 +3609,8 @@ class _FreshSelectionState extends State<_FreshSelection>
               error == null ||
               (!musicDiscoveryMustStop(error) &&
                   !isMusicBrowseConnectionFailure(error)));
-          unawaited(_loadAppleGenres());
+          // Opted-in classification has its own cached publisher feeds.
+          unawaited(_loadAppleGenres(revisit: revisit && error == null));
         }
       }
     }
