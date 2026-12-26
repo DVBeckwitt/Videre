@@ -17,27 +17,51 @@ class TvSelectFromListScreen extends StatelessWidget {
       required this.onSelect,
       required this.title});
 
-  selectOption(BuildContext context, String s) {
-    onSelect(s);
-    Navigator.of(context).pop();
-  }
-
   @override
   Widget build(BuildContext context) {
+    final index = options.indexOf(selected);
+    final active = index < 0 ? 0 : index;
+    // Keep short menus aligned to the top. In long menus build both ways
+    // from the saved choice so wrapped labels need no fixed row height.
+    final start = active < 3 ? 0 : active;
+    const center = ValueKey('tv-options');
+    Widget tile(int i) => SettingsTile(
+          autofocus: i == active,
+          leading: i == index ? const Icon(Icons.done) : null,
+          title: options[i],
+          onSelected: (context) {
+            onSelect(options[i]);
+            Navigator.of(context).pop();
+          },
+        );
+
     return Scaffold(
         body: TvOverscan(
       child: Column(
         children: [
           SettingsTitle(title: title),
           Expanded(
-            child: ListView(
-              children: options
-                  .map((s) => SettingsTile(
-                        leading: s == selected ? const Icon(Icons.done) : null,
-                        title: s,
-                        onSelected: (context) => selectOption(context, s),
-                      ))
-                  .toList(),
+            child: CustomScrollView(
+              center: center,
+              anchor: start == 0 ? 0 : .5,
+              semanticChildCount: options.length,
+              slivers: [
+                if (start > 0)
+                  SliverList(
+                      delegate: SliverChildBuilderDelegate(
+                    (_, i) => tile(start - i - 1),
+                    childCount: start,
+                    semanticIndexCallback: (_, i) => start - i - 1,
+                  )),
+                SliverList(
+                  key: center,
+                  delegate: SliverChildBuilderDelegate(
+                    (_, i) => tile(start + i),
+                    childCount: options.length - start,
+                    semanticIndexOffset: start,
+                  ),
+                ),
+              ],
             ),
           ),
         ],

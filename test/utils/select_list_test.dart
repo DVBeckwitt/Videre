@@ -4,11 +4,61 @@ import 'package:clipious/l10n/generated/app_localizations.dart';
 import 'package:clipious/utils/states/select_list.dart';
 import 'package:clipious/utils/views/components/select_list_dialog.dart';
 import 'package:clipious/utils/views/tv/components/searchable_dynamic_select_from_list.dart';
+import 'package:clipious/utils/views/tv/components/select_from_list.dart';
 import 'package:clipious/utils/views/tv/components/tv_text_field.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  for (final current in [0, 220, 248, -1]) {
+    testWidgets(
+        'TV choices focus the saved option and select a neighbor ($current)',
+        (tester) async {
+      String? chosen;
+      final options = List.generate(249, (i) => 'Country $i');
+      await tester.pumpWidget(MaterialApp(
+        home: Builder(
+          builder: (context) => TextButton(
+            onPressed: () => Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (_) => TvSelectFromListScreen(
+                    title: 'Markets',
+                    options: options,
+                    selected: 'Country $current',
+                    onSelect: (value) => chosen = value,
+                  ),
+                )),
+            child: const Text('Open'),
+          ),
+        ),
+      ));
+      await tester.tap(find.text('Open'));
+      await tester.pumpAndSettle();
+      final active = current < 0 ? 0 : current;
+      final tile = find.widgetWithText(ListTile, options[active]);
+      expect(tile.hitTestable(), findsOneWidget);
+      expect(tester.widget<ListTile>(tile).selected, isTrue);
+      expect(
+          find.byIcon(Icons.done), current < 0 ? findsNothing : findsOneWidget);
+      expect(
+          tester
+              .widget<IndexedSemantics>(find.ancestor(
+                  of: tile, matching: find.byType(IndexedSemantics)))
+              .index,
+          active);
+      final up = active > 0;
+      await tester.sendKeyEvent(
+          up ? LogicalKeyboardKey.arrowUp : LogicalKeyboardKey.arrowDown);
+      await tester.pumpAndSettle();
+      await tester.sendKeyEvent(LogicalKeyboardKey.select);
+      await tester.pumpAndSettle();
+      expect(chosen, options[up ? active - 1 : 1]);
+      expect(find.text('Open'), findsOneWidget);
+    });
+  }
+
   test('older search results cannot replace the latest query', () async {
     final cubit = SelectListCubit<String>(const SelectListState());
     addTearDown(cubit.close);
