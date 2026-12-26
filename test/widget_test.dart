@@ -32,6 +32,7 @@ import 'package:clipious/music/models/music_playlist.dart';
 import 'package:clipious/music/services/music_catalog_service.dart';
 import 'package:clipious/music/services/music_library_service.dart';
 import 'package:clipious/music/views/screens/music.dart';
+import 'package:clipious/music/views/screens/music_device_collections.dart';
 import 'package:clipious/music/views/screens/music_mode.dart';
 import 'package:clipious/network/gateway_context.dart';
 import 'package:clipious/player/states/interfaces/media_player.dart';
@@ -1940,6 +1941,95 @@ void main() {
     await _selectPhoneTab(tester, PhoneNavigationItem.history);
     expect(_musicNavigation.hitTestable(), findsNothing);
     expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets(
+      'Nested device artist search leaves room to tap results above the keyboard',
+      (tester) async {
+    app_main.darkColorScheme = const ColorScheme.dark();
+    const tree = 'content://provider/tree/music';
+    final library = LocalMusicLibrary(visibilityDatabase: () => globals.db);
+    addTearDown(library.dispose);
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        localMusicChannel,
+        (call) async => switch (call.method) {
+              'getFolder' => {
+                  'uri': tree,
+                  'name': 'Music',
+                  'selectionId': 'test'
+                },
+              'checkFolderAccess' => true,
+              'listTracks' => [
+                  {
+                    'uri': '$tree/document/1',
+                    'genre': 'Jazz',
+                    'artist': 'Device artist',
+                    'album': 'Device album',
+                    'albumKey': 'a' * 64,
+                    'title': 'Device track',
+                  }
+                ],
+              _ => throw MissingPluginException(call.method),
+            });
+    await library.initialize();
+    await library.refresh();
+    tester.view.padding = const FakeViewPadding(top: 24);
+    addTearDown(tester.view.resetPadding);
+    addTearDown(tester.view.resetViewInsets);
+    await _pumpHomepage(tester, const Size(320, 453),
+        playerState: PlayerState.init([_navigationSong]).copyWith(
+          currentlyPlaying: _navigationSong,
+          isAudio: true,
+          isHidden: false,
+        ));
+    await _selectPhoneTab(tester, PhoneNavigationItem.music);
+    await _selectMusicSection(tester, MusicDestination.library);
+    unawaited(openMusicDeviceCollections(
+        tester.element(find.byType(MusicLibraryPage)),
+        library,
+        MusicDeviceCollection.genres,
+        collectionKey: 'jazz'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('device artist')));
+    await tester.pumpAndSettle();
+    final mini = find.byKey(const ValueKey('music-mini-expand'));
+    expect(mini.hitTestable(), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('music-device-artist-search')));
+    await tester.pumpAndSettle();
+    final query = find.byKey(const ValueKey('music-artist-search-query'));
+    await tester.enterText(query, 'album');
+    tester.view.viewInsets = const FakeViewPadding(bottom: 100);
+    await tester.pumpAndSettle();
+    expect(mini.hitTestable(), findsOneWidget);
+    expect(find.widgetWithText(AppBar, 'Device artist'), findsOneWidget);
+    tester.view.viewInsets = const FakeViewPadding(bottom: 280);
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(query.hitTestable(), findsOneWidget);
+    expect(mini.hitTestable(), findsNothing);
+    expect(tester.testTextInput.isVisible, isTrue);
+    expect(find.byType(BackButton).hitTestable(), findsOneWidget);
+    expect(tester.widget<TextField>(query).decoration!.labelText,
+        'Search artist: Device artist');
+    final results = find.byKey(const ValueKey('album'));
+    expect(tester.getRect(results).bottom, closeTo(453 - 280, .01));
+    expect(tester.getSize(results).height,
+        greaterThanOrEqualTo(kMinInteractiveDimension));
+    final result = find.descendant(
+      of: results,
+      matching: find.text('Device album', skipOffstage: false),
+      skipOffstage: false,
+    );
+    await tester.ensureVisible(result);
+    await tester.pumpAndSettle();
+    expect(result.hitTestable(), findsOneWidget);
+    await tester.tap(result);
+    await tester.pumpAndSettle();
+    tester.view.resetViewInsets();
+    await tester.pumpAndSettle();
+    expect(find.text('Device track').hitTestable(), findsOneWidget);
+    expect(mini.hitTestable(), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 

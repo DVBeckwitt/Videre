@@ -123,11 +123,12 @@ class _MainScreenState extends State<MainScreen> {
             final docked = deviceType == DeviceType.phone && _musicDock.active;
             final musicBar = music && !podcasts.active;
             final padding = MediaQuery.paddingOf(context);
-            final miniSuppressed = docked &&
-                keyboardInset > 0 &&
-                (musicBar ||
-                    constraints.maxHeight - padding.top - keyboardInset <
-                        kToolbarHeight + targetHeight + 84);
+            final shortKeyboardViewport =
+                constraints.maxHeight - padding.top - keyboardInset <
+                    kToolbarHeight + targetHeight + 84;
+            final miniSuppressed = keyboardInset > 0 &&
+                (docked && musicBar ||
+                    (docked || musicBar) && shortKeyboardViewport);
             // Keep the 48 dp transport targets and the progress line. Give
             // larger text the original two-line space.
             final miniHeight =
@@ -160,7 +161,7 @@ class _MainScreenState extends State<MainScreen> {
                   children: [
                     Positioned.fill(
                       child: MiniPlayerAware(
-                        reserveSpace: !docked,
+                        reserveSpace: !docked && !miniSuppressed,
                         child: const AutoRouter(),
                       ),
                     ),

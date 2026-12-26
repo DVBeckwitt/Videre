@@ -64,11 +64,21 @@ class _MusicArtistSearchScaffoldState extends State<MusicArtistSearchScaffold> {
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => LayoutBuilder(builder: _buildPage);
+
+  Widget _buildPage(BuildContext context, BoxConstraints viewport) {
     final locals = AppLocalizations.of(context)!;
     final online = widget.onSearch != null;
+    final keyboard = MediaQuery.viewInsetsOf(context).bottom;
+    // Keep Back beside the query when a separate toolbar would crowd the
+    // results. Scaffold still handles the keyboard inset.
+    final compact = !isTv &&
+        widget.isAvailable &&
+        keyboard > 0 &&
+        viewport.maxHeight - keyboard <
+            2 * kToolbarHeight + 2 * kMinInteractiveDimension;
     final page = Scaffold(
-      appBar: AppBar(title: Text(widget.artistName)),
+      appBar: compact ? null : AppBar(title: Text(widget.artistName)),
       body: SafeArea(
         child: !widget.isAvailable
             ? Center(child: Text(locals.musicSourceUnavailable))
@@ -76,6 +86,7 @@ class _MusicArtistSearchScaffoldState extends State<MusicArtistSearchScaffold> {
                 Padding(
                   padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
                   child: Row(children: [
+                    if (compact) const BackButton(),
                     Expanded(
                       child: TextField(
                         key: const ValueKey('music-artist-search-query'),
@@ -90,7 +101,9 @@ class _MusicArtistSearchScaffoldState extends State<MusicArtistSearchScaffold> {
                         },
                         onSubmitted: (_) => _submit(),
                         decoration: InputDecoration(
-                          labelText: locals.musicSearchArtistCatalog,
+                          labelText: compact
+                              ? locals.musicSearchNamedArtist(widget.artistName)
+                              : locals.musicSearchArtistCatalog,
                           prefixIcon: online ? null : const Icon(Icons.search),
                           counterText: '',
                           suffixIcon: _query.text.isEmpty
