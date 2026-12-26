@@ -11,7 +11,6 @@ import 'package:bloc/bloc.dart';
 import 'package:clipious/player/models/sleep_timer.dart';
 import 'package:clipious/videos/models/ided_video.dart';
 import 'package:clipious/videos/models/music_metadata.dart';
-import 'package:easy_debounce/easy_throttle.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
@@ -219,7 +218,6 @@ typedef _VideoAutoplayOwner = ({
 });
 
 const double targetHeight = 66;
-const skipToVideoThrottleName = 'skip-to-video';
 const stepMultiplier = 1.15;
 
 const maxInt = -1 >>> 1;
@@ -8037,20 +8035,20 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
         'music-skip-notice', const Duration(seconds: 3), _clearMusicSkipNotice);
   }
 
-  // History and upcoming change before a Watch decoder mounts. A second
+  // History and upcoming change before the new decoder mounts. A second
   // skip must move from the requested occurrence, even on a slow connection.
   String? get _traversalQueueId {
+    final opening = openingMusicEntry;
+    if (opening != null) return playbackQueueId(opening);
     final pending = _pendingInstanceSelection;
     final target = pending?.queueTarget;
-    if (!state.isAudio &&
-        _sessionTransitionPending &&
+    if (_sessionTransitionPending &&
         pending?.generation == _videoSwitchGeneration &&
         target != null &&
         _queueEntry(target) != null) {
       return target;
     }
-    final opening = openingMusicEntry;
-    return opening == null ? state.currentQueueId : playbackQueueId(opening);
+    return state.currentQueueId;
   }
 
   Future<void> _playNextNow(
@@ -8247,18 +8245,13 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
       _cancelMusicSelection();
       if (!keepMediaSessionActive) _clearMusicHandoff();
     }
-    if (!state.isAudio || _inMusicQueue || keepMediaSessionActive) {
-      if (userInitiated || !_sessionTransitionPending) {
-        unawaited(_playNextNow(
-            userInitiated: userInitiated,
-            keepMediaSessionActive: keepMediaSessionActive));
-      }
-      return;
+    // A second manual command can supersede a pending skip. Duplicate
+    // completion events still belong to the item we are leaving.
+    if (userInitiated || !_sessionTransitionPending) {
+      unawaited(_playNextNow(
+          userInitiated: userInitiated,
+          keepMediaSessionActive: keepMediaSessionActive));
     }
-    EasyThrottle.throttle(skipToVideoThrottleName, const Duration(seconds: 1),
-        () async {
-      await _playNextNow(userInitiated: userInitiated);
-    });
   }
 
   bool _isUnavailableSong(Object error, {bool includeChoices = true}) => error
@@ -8369,42 +8362,32 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
     if (!keepMediaSessionActive) _clearMusicHandoff();
     _waitingForPlaylist = false;
     _waitingForPlaylistUserSkip = false;
-    Future<void> previous() async {
-      final keepPaused = _keepMusicPausedOnSkip;
-      final toPlay =
-          _musicPreviousRestartsCurrent ? null : _previousPlayableEntry();
-      if (keepMediaSessionActive) {
-        _takeOverAudioHandoffForSkip(
-            waitForSource:
-                toPlay != null && !keepPaused && shouldStartPlayback);
-      }
-      if (toPlay != null) {
-        unawaited(_finishLearning(skipped: true));
-        _sessionTransitionPending = true;
-        final currentVideoId = _traversalQueueId;
-        var playQueue = ListQueue<String>.from(state.playQueue);
-        if (currentVideoId != null) {
-          playQueue.addFirst(currentVideoId);
-        }
-
-        final playedVideos = List<String>.from(state.playedVideos)
-          ..removeAt(toPlay.index);
-        emit(state.copyWith(playQueue: playQueue, playedVideos: playedVideos));
-        await _switchQueueSuccessor(toPlay.entry,
-            automatic: false,
-            selectedByUser: true,
-            playing: keepPaused ? false : null);
-      } else {
-        seek(Duration.zero);
-        if (!keepPaused) play();
-      }
+    final keepPaused = _keepMusicPausedOnSkip;
+    final toPlay =
+        _musicPreviousRestartsCurrent ? null : _previousPlayableEntry();
+    if (keepMediaSessionActive) {
+      _takeOverAudioHandoffForSkip(
+          waitForSource: toPlay != null && !keepPaused && shouldStartPlayback);
     }
+    if (toPlay != null) {
+      unawaited(_finishLearning(skipped: true));
+      _sessionTransitionPending = true;
+      final currentVideoId = _traversalQueueId;
+      var playQueue = ListQueue<String>.from(state.playQueue);
+      if (currentVideoId != null) {
+        playQueue.addFirst(currentVideoId);
+      }
 
-    if (!state.isAudio || _inMusicQueue || keepMediaSessionActive) {
-      unawaited(previous());
+      final playedVideos = List<String>.from(state.playedVideos)
+        ..removeAt(toPlay.index);
+      emit(state.copyWith(playQueue: playQueue, playedVideos: playedVideos));
+      unawaited(_switchQueueSuccessor(toPlay.entry,
+          automatic: false,
+          selectedByUser: true,
+          playing: keepPaused ? false : null));
     } else {
-      EasyThrottle.throttle(
-          skipToVideoThrottleName, const Duration(seconds: 1), previous);
+      seek(Duration.zero);
+      if (!keepPaused) play();
     }
   }
 

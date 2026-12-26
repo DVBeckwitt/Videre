@@ -24,7 +24,6 @@ import 'package:clipious/videos/models/format_stream.dart';
 import 'package:clipious/videos/models/sponsor_segment.dart';
 import 'package:clipious/videos/models/sponsor_segment_types.dart';
 import 'package:clipious/videos/models/video.dart';
-import 'package:easy_debounce/easy_throttle.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:just_audio/just_audio.dart' hide PlayerState;
@@ -186,7 +185,6 @@ void main() {
   }
 
   setUp(() async {
-    EasyThrottle.cancel(skipToVideoThrottleName);
     originalService = service;
     db = database = await SembastSqfDb.createInMemory();
     const server = Server(url: 'https://instance.example');
@@ -204,7 +202,6 @@ void main() {
   });
 
   tearDown(() async {
-    EasyThrottle.cancel(skipToVideoThrottleName);
     db = database;
     if (!player.isClosed) await player.close();
     await settings.close();

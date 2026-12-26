@@ -16,7 +16,6 @@ import 'package:clipious/settings/models/db/settings.dart';
 import 'package:clipious/settings/states/settings.dart';
 import 'package:clipious/videos/models/sponsor_segment_types.dart';
 import 'package:clipious/videos/models/video.dart';
-import 'package:easy_debounce/easy_throttle.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
@@ -56,7 +55,6 @@ void main() {
   const finished = MediaEvent(state: MediaState.completed);
 
   setUp(() async {
-    EasyThrottle.cancel(skipToVideoThrottleName);
     db = await createPlayerTestDatabase();
     const server = Server(url: 'https://instance.example');
     await db.upsertServer(server);
@@ -77,7 +75,6 @@ void main() {
   });
 
   tearDown(() async {
-    EasyThrottle.cancel(skipToVideoThrottleName);
     await player.close();
     await settings.close();
     await app.close();

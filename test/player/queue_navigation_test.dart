@@ -74,7 +74,6 @@ import 'package:clipious/videos/models/music_metadata.dart';
 import 'package:clipious/videos/models/sponsor_segment_types.dart';
 import 'package:clipious/videos/models/video.dart';
 import 'package:clipious/videos/models/watch_video_selection.dart';
-import 'package:easy_debounce/easy_throttle.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart'
@@ -486,7 +485,6 @@ void main() {
   ];
 
   setUp(() async {
-    EasyThrottle.cancel(skipToVideoThrottleName);
     db = await SembastSqfDb.createInMemory();
     usePlayableMusicFixtures(db);
     const server = Server(url: 'https://instance.example');
@@ -506,7 +504,6 @@ void main() {
   });
 
   tearDown(() async {
-    EasyThrottle.cancel(skipToVideoThrottleName);
     await player.close();
     await settings.close();
     await app.close();
@@ -866,56 +863,81 @@ void main() {
     }
   });
 
-  test('Watch accepts Previous immediately after Next', () async {
-    final next = player.stream.firstWhere((s) => s.currentQueueId == 'b');
-    player.playNext();
-    await next.timeout(const Duration(seconds: 2));
-    final previous = player.stream.firstWhere((s) => s.currentQueueId == 'a');
-    player.playPrevious();
-    await previous.timeout(const Duration(seconds: 2));
-    expect(player.state.playedVideos, isEmpty);
-    expect(player.state.playQueue, ['b', 'c']);
-  });
+  for (final (mode, audio) in const [('Watch', false), ('Listen', true)]) {
+    test('$mode accepts Previous immediately after Next', () async {
+      if (audio) player.setAudio(true);
+      final next = player.stream.firstWhere((s) => s.currentQueueId == 'b');
+      player.playNext();
+      await next.timeout(const Duration(seconds: 2));
+      final previous = player.stream.firstWhere((s) => s.currentQueueId == 'a');
+      player.playPrevious();
+      await previous.timeout(const Duration(seconds: 2));
+      expect(player.state.playedVideos, isEmpty);
+      expect(player.state.playQueue, ['b', 'c']);
+    });
 
-  test('Watch reverses a pending skip without losing the opening occurrence',
-      () async {
-    final previousService = service;
-    final pending = _PendingMetadataService();
-    service = pending;
-    addTearDown(() => service = previousService);
-    await player
-        .playVideo([videos.first, const Video(videoId: 'b'), videos.last]);
-    player.playNext();
-    await pending.started.future.timeout(const Duration(seconds: 2));
-    expect(player.state.playedVideos, ['a']);
-    expect(player.state.playQueue, ['c']);
-    final command = player.state.mediaCommand;
-    final reversed = player.stream.firstWhere(
-        (s) => s.currentQueueId == 'a' && !identical(s.mediaCommand, command));
-    player.playPrevious();
-    pending.response.complete(videos[1]);
-    await reversed.timeout(const Duration(seconds: 2));
-    expect(player.state.currentQueueId, 'a');
-    expect(player.state.playedVideos, isEmpty);
-    expect(player.state.playQueue, ['b', 'c']);
-  });
+    test('$mode reverses a pending skip without losing the opening occurrence',
+        () async {
+      final previousService = service;
+      final pending = _PendingMetadataService();
+      service = pending;
+      addTearDown(() => service = previousService);
+      await player.playVideo(
+          [videos.first, const Video(videoId: 'b'), videos.last],
+          audio: audio);
+      player.playNext();
+      await pending.started.future.timeout(const Duration(seconds: 2));
+      expect(player.state.playedVideos, ['a']);
+      expect(player.state.playQueue, ['c']);
+      final command = player.state.mediaCommand;
+      final reversed = player.stream.firstWhere((s) =>
+          s.currentQueueId == 'a' && !identical(s.mediaCommand, command));
+      player.playPrevious();
+      pending.response.complete(videos[1]);
+      await reversed.timeout(const Duration(seconds: 2));
+      expect(player.state.currentQueueId, 'a');
+      expect(player.state.playedVideos, isEmpty);
+      expect(player.state.playQueue, ['b', 'c']);
+    });
 
-  test('a short Watch successor can autoplay immediately after a manual skip',
-      () async {
-    await player.playVideo([
-      ...videos,
-      const Video(videoId: 'd', formatStreams: [], adaptiveFormats: [])
-    ]);
-    final next = player.stream.firstWhere((s) => s.currentQueueId == 'b');
-    player.playNext();
-    await next.timeout(const Duration(seconds: 2));
-    final last = player.stream.firstWhere((s) => s.currentQueueId == 'c');
-    player.setEvent(const MediaEvent(state: MediaState.completed));
-    player.setEvent(const MediaEvent(state: MediaState.completed));
-    await last.timeout(const Duration(seconds: 2));
-    expect(player.state.playedVideos, ['a', 'b']);
-    expect(player.state.playQueue, ['d']);
-  });
+    test('a short $mode successor can autoplay immediately after a manual skip',
+        () async {
+      await player.playVideo([
+        ...videos,
+        const Video(videoId: 'd', formatStreams: [], adaptiveFormats: [])
+      ], audio: audio);
+      final next = player.stream.firstWhere((s) => s.currentQueueId == 'b');
+      player.playNext();
+      await next.timeout(const Duration(seconds: 2));
+      final last = player.stream.firstWhere((s) => s.currentQueueId == 'c');
+      player.setEvent(const MediaEvent(state: MediaState.completed));
+      player.setEvent(const MediaEvent(state: MediaState.completed));
+      await last.timeout(const Duration(seconds: 2));
+      expect(player.state.playedVideos, ['a', 'b']);
+      expect(player.state.playQueue, ['d']);
+    });
+
+    test('$mode skips past a pending item only on a second manual Next',
+        () async {
+      final previousService = service;
+      final pending = _PendingMetadataService();
+      service = pending;
+      addTearDown(() => service = previousService);
+      await player.playVideo(
+          [videos.first, const Video(videoId: 'b'), videos.last],
+          audio: audio);
+      player.playNext();
+      await pending.started.future.timeout(const Duration(seconds: 2));
+      player.playNext(userInitiated: false);
+      expect(player.state.playQueue, ['c']);
+      final last = player.stream.firstWhere((s) => s.currentQueueId == 'c');
+      player.playNext();
+      pending.response.complete(videos[1]);
+      await last.timeout(const Duration(seconds: 2));
+      expect(player.state.playedVideos, ['a', 'b']);
+      expect(player.state.playQueue, isEmpty);
+    });
+  }
 
   test('TV queue selection advances from the selected occurrence', () async {
     await player.playVideo([videos[0], videos[1], videos[0], videos[2]]);
@@ -3254,7 +3276,6 @@ void main() {
     expect(player.state.playQueue, [keys[1], keys[2]]);
 
     Future<void> move(void Function() action, String key) async {
-      EasyThrottle.cancel(skipToVideoThrottleName);
       final changed =
           player.stream.firstWhere((state) => state.currentQueueId == key);
       action();

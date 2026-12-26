@@ -27,7 +27,6 @@ import 'package:clipious/videos/models/db/history_video_cache.dart';
 import 'package:clipious/videos/models/video.dart';
 import 'package:clipious/videos/models/music_metadata.dart';
 import 'package:clipious/videos/models/sponsor_segment_types.dart';
-import 'package:easy_debounce/easy_throttle.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -104,7 +103,6 @@ void main() {
   }
 
   setUp(() async {
-    EasyThrottle.cancel(skipToVideoThrottleName);
     db = await SembastSqfDb.createInMemory();
     app = TestAppCubit(AppState(0, null, HomeLayout()));
     app.intentDataStreamSubscription =
@@ -126,7 +124,6 @@ void main() {
   });
 
   tearDown(() async {
-    EasyThrottle.cancel(skipToVideoThrottleName);
     if (!player.isClosed) await player.close();
     await RecommendationService.flushPending();
     RecommendationService.forgetProfile(db, db.profileId);

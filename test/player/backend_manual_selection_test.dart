@@ -33,7 +33,6 @@ import 'package:clipious/videos/models/sponsor_segment.dart';
 import 'package:clipious/videos/models/sponsor_segment_types.dart';
 import 'package:clipious/videos/models/video.dart';
 import 'package:clipious/videos/models/watch_video_selection.dart';
-import 'package:easy_debounce/easy_throttle.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -826,7 +825,6 @@ void main() {
     });
 
     Future<PlayerState> advanceToLast() {
-      EasyThrottle.cancel(skipToVideoThrottleName);
       final advanced = player.stream.firstWhere((state) =>
           state.currentQueueId == 'last' &&
           state.mediaCommand?.type == MediaCommandType.switchVideo);

@@ -41,7 +41,6 @@ import 'package:clipious/videos/models/sponsor_segment_types.dart';
 import 'package:clipious/videos/models/music_metadata.dart';
 import 'package:clipious/videos/models/video.dart';
 import 'package:clipious/videos/models/watch_video_selection.dart';
-import 'package:easy_debounce/easy_throttle.dart';
 import 'package:flutter_bloc/flutter_bloc.dart' show Change;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -218,7 +217,6 @@ void main() {
   ];
 
   setUp(() async {
-    EasyThrottle.cancel(skipToVideoThrottleName);
     previousService = service;
     service = metadata = _MetadataService();
     db = await SembastSqfDb.createInMemory();
@@ -243,7 +241,6 @@ void main() {
   });
 
   tearDown(() async {
-    EasyThrottle.cancel(skipToVideoThrottleName);
     await player.close();
     await settings.close();
     await app.close();
@@ -1567,11 +1564,6 @@ void main() {
     for (final target in [untagged, last]) {
       final targetId = playbackQueueId(target);
       expect(player.automaticMusicSuccessor, isNull);
-      if (target == last) {
-        // An earlier ordinary skip must not suppress automatic EOF traversal.
-        EasyThrottle.throttle(
-            skipToVideoThrottleName, const Duration(seconds: 5), () {});
-      }
       metadata.heldVideoId = target.videoId;
       metadata.heldMetadata = Completer<Video>();
       metadata.heldRequested = Completer<void>();
@@ -1579,6 +1571,9 @@ void main() {
           player.stream.firstWhere((s) => s.currentQueueId == targetId);
       player.setEvent(const MediaEvent(state: MediaState.completed));
       await metadata.heldRequested!.future.timeout(const Duration(seconds: 2));
+      // A duplicate completion while metadata is pending belongs to the
+      // old item. It must not consume another queue occurrence.
+      player.setEvent(const MediaEvent(state: MediaState.completed));
       final duringLoad = handler.playbackState.value;
       final fadesIn = player.isAutomaticMusicHandoffTo(targetId);
       metadata.heldMetadata!
