@@ -18,6 +18,7 @@ import 'package:clipious/home/models/db/home_layout.dart';
 import 'package:clipious/l10n/generated/app_localizations.dart';
 import 'package:clipious/main.dart' show isTv;
 import 'package:clipious/network/gateway_session_bridge.dart';
+import 'package:clipious/network/content_link.dart';
 import 'package:clipious/network/http_request_cancellation.dart';
 import 'package:clipious/network/nerdvpn_access.dart';
 import 'package:clipious/network/network_proxy.dart';
@@ -108,6 +109,32 @@ import '../test_settings_cubit.dart';
 import 'support/community_filter_fixture.dart';
 
 const artist = MusicArtist(id: 'UCartist', name: 'Artist');
+
+class _HeldLinkApp extends TestAppCubit {
+  _HeldLinkApp(super.initialState);
+  late bool Function() current;
+  final result = Completer<PastedLinkAction>();
+
+  @override
+  Future<PastedLinkAction> submitPastedAppLink(String text,
+      {bool music = false,
+      Future<bool?> Function()? chooseOpen,
+      bool Function()? isCurrent}) {
+    current = isCurrent!;
+    return result.future;
+  }
+}
+
+class _CountedSearchTrack extends MusicTrack {
+  _CountedSearchTrack(int index)
+      : super(videoId: 'counted-$index', title: 'Result $index');
+  int uploaderReads = 0;
+  @override
+  String? get uploaderChannelId {
+    uploaderReads++;
+    return super.uploaderChannelId;
+  }
+}
 
 const first = MusicTrack(
     videoId: 'firstsong01',
@@ -288,6 +315,7 @@ class _Catalog extends MusicCatalogService {
   final playlistSearches = <String>[];
   final suggestionRequests = <({
     String query,
+    HttpRequestCancellation? transport,
     bool Function()? isCurrent,
     Completer<List<String>> response,
   })>[];
@@ -395,8 +423,12 @@ class _Catalog extends MusicCatalogService {
   Future<List<String>> searchSuggestions(String query,
       {bool Function()? isCurrent}) {
     final response = Completer<List<String>>();
-    suggestionRequests
-        .add((query: query, isCurrent: isCurrent, response: response));
+    suggestionRequests.add((
+      query: query,
+      isCurrent: isCurrent,
+      response: response,
+      transport: HttpRequestCancellation.current
+    ));
     return response.future;
   }
 
@@ -1240,6 +1272,46 @@ void main() {
     final field = find.byKey(const ValueKey('music-search'));
     const screen = MusicScreen(embedded: true);
 
+    testWidgets('editing a hidden search does not refilter its retained songs',
+        (tester) async {
+      await show(tester, screen: screen);
+      await search(tester, 'sample');
+      final tracks = List.generate(300, _CountedSearchTrack.new);
+      catalog.responses.single.complete(tracks);
+      await tester.pumpAndSettle();
+      await tester.enterText(field, 'sampl');
+      await tester.pump();
+      for (final track in tracks) {
+        track.uploaderReads = 0;
+      }
+      for (final draft in ['samp', 'sam', 'sa', 's']) {
+        await tester.enterText(field, draft);
+        await tester.pump();
+      }
+      expect(tracks.fold<int>(0, (count, track) => count + track.uploaderReads),
+          0);
+      await tester.enterText(field, 'sample');
+      await tester.pump();
+      expect(find.text('Result 0'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+
+    testWidgets(
+        'editing, clearing and disposing abort pending suggestion reads',
+        (tester) async {
+      await show(tester, screen: screen);
+      for (final draft in ['first', 'second', '', 'last']) {
+        final prior = catalog.suggestionRequests.lastOrNull;
+        await tester.enterText(field, draft);
+        if (prior != null) expect(prior.transport?.isCancelled, isTrue);
+        await tester.pump(debounce);
+      }
+      final last = catalog.suggestionRequests.last;
+      expect(last.transport?.isCancelled, isFalse);
+      await tester.pumpWidget(const SizedBox.shrink());
+      expect(last.transport?.isCancelled, isTrue);
+    });
+
     testWidgets(
         'debounces typing and submits a suggestion to the active filter',
         (tester) async {
@@ -1369,6 +1441,30 @@ void main() {
       expect(find.text(second.title), findsOneWidget);
     }, variant: TargetPlatformVariant.only(TargetPlatform.android));
 
+    testWidgets('retyping a pasted link does not revive its submitted lookup',
+        (tester) async {
+      final held = _HeldLinkApp(app.state);
+      held.intentDataStreamSubscription =
+          const Stream<void>.empty().listen((_) {});
+      addTearDown(held.close);
+      await show(tester,
+          screen: BlocProvider<AppCubit>.value(value: held, child: screen));
+      await search(tester, 'old songs');
+      catalog.responses.single.complete([first]);
+      await tester.pumpAndSettle();
+      const address = 'https://other.example/watch?v=firstsong01';
+      await search(tester, address);
+      expect(held.current(), isTrue);
+      await tester.enterText(field, 'another draft');
+      expect(held.current(), isFalse);
+      await tester.enterText(field, address);
+      expect(held.current(), isFalse);
+      held.result.complete(PastedLinkAction.searchAsText);
+      await tester.pumpAndSettle();
+      expect(catalog.searches, ['old songs']);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+
     testWidgets('dismissing suggestions restores the same Online viewport',
         (tester) async {
       addTearDown(tester.view.resetViewInsets);
@@ -1452,6 +1548,7 @@ void main() {
       await tester.enterText(field, 'private library draft');
       await tester.pump(debounce);
       expect(oldSource.isCurrent!(), isFalse);
+      expect(oldSource.transport?.isCancelled, isTrue);
       expect(catalog.suggestionRequests, hasLength(1));
       oldSource.response.complete(['old source suggestion']);
       await tester.pump();
@@ -1469,6 +1566,7 @@ void main() {
       app.setGlobalLoading(true);
       await tester.pump();
       expect(oldSession.isCurrent!(), isFalse);
+      expect(oldSession.transport?.isCancelled, isTrue);
       oldSession.response.complete(['old session suggestion']);
       await tester.pump();
       expect(find.text('old session suggestion'), findsNothing);
@@ -1642,6 +1740,27 @@ void main() {
       expect(find.textContaining('Voice input failed'), findsOneWidget);
       expect(draft(tester), 'typed draft');
       expect(catalog.searches, isEmpty);
+    });
+
+    testWidgets('retyping an edited online draft retires a delayed transcript',
+        (tester) async {
+      final result = Completer<String?>();
+      mockProvider((_) => result.future);
+      await show(tester, screen: const MusicScreen(embedded: true));
+      await tester.pumpAndSettle();
+      await search(tester, 'submitted title');
+      catalog.responses.single.complete([first]);
+      await tester.pumpAndSettle();
+      await tester.enterText(field, 'typed draft');
+      await openConsent(tester);
+      await confirm(tester);
+      expect(field.hitTestable(), findsOneWidget);
+      await tester.enterText(field, 'typed draf');
+      await tester.enterText(field, 'typed draft');
+      result.complete('late transcript');
+      await tester.pumpAndSettle();
+      expect(draft(tester), 'typed draft');
+      expect(catalog.searches, ['submitted title']);
     });
 
     testWidgets('a delayed transcript cannot replace either source draft',
@@ -4635,6 +4754,25 @@ void main() {
             .first);
     expect(find.text('First song'), findsNWidgets(2));
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'typing a search draft keeps the visible public playlist playable',
+      (tester) async {
+    catalog.collection = const MusicCollection(
+        id: 'PLplaylist', title: 'Playlist', tracks: [first, second]);
+    await show(tester, screen: const MusicScreen(playlistId: 'PLplaylist'));
+    await tester.pumpAndSettle();
+    final field = find.byKey(const ValueKey('music-search'));
+    await tester.showKeyboard(field);
+    await tester.pumpAndSettle();
+    await tester.enterText(field, 'another title');
+    await tester.pump();
+    final row = find.byKey(const ValueKey('music-song-0-firstsong01'));
+    expect(row.hitTestable(), findsOneWidget);
+    await tester.tap(row);
+    await tester.pumpAndSettle();
+    expect(player.calls.single.videos.first.videoId, first.videoId);
   });
 
   testWidgets('public playlist Shuffle sends all occurrences to playback',

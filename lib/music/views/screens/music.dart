@@ -1413,6 +1413,7 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
   bool _voiceSearchPending = false;
   bool _onlineVoiceDraftPending = false;
   String _lastOnlineQuery = '';
+  int _onlineDraftRevision = 0;
   int _searchIntentRevision = 0;
   int _searchSessionRevision = 0;
   int _onlineResultRevision = 0;
@@ -1432,6 +1433,7 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
   InvidiousServiceError? _onlineCooldownErrorFor(Server? alternate) =>
       _onlineCooldowns[_cooldownKey(alternate)]?.$1;
   Timer? _suggestionTimer;
+  HttpRequestCancellation? _suggestionTransport;
   int _suggestionRequest = 0;
   var _suggestionDraft = (text: '', composing: false);
   ({List<String> items, bool Function() isCurrent})? _onlineSuggestions;
@@ -1672,6 +1674,8 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
 
   void _clearOnlineSuggestions() {
     _suggestionTimer?.cancel();
+    _suggestionTransport?.cancel();
+    _suggestionTransport = null;
     _suggestionRequest++;
     if (_onlineSuggestions != null) {
       setState(() => _onlineSuggestions = null);
@@ -1686,11 +1690,14 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
     );
     final query = draft.text.trim();
     final listing = _onlineListing;
-    final queryChanged = query != _lastOnlineQuery;
+    final previousQuery = _lastOnlineQuery;
+    final queryChanged = query != previousQuery;
+    if (queryChanged) _onlineDraftRevision++;
     _lastOnlineQuery = query;
     if (queryChanged &&
         listing != null &&
         query != listing.query &&
+        (previousQuery == listing.query || query.isEmpty) &&
         !_browseRequest &&
         !_hasBrowsePage) {
       setState(() {
@@ -1703,7 +1710,11 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
         _retry = null;
       });
     }
-    if (queryChanged && listing != null && query == listing.query) {
+    if (queryChanged &&
+        listing != null &&
+        (query == listing.query ||
+            (ContentLink.completeWebAddress(previousQuery) == null) !=
+                (ContentLink.completeWebAddress(query) == null))) {
       setState(() {});
     }
     if (draft == _suggestionDraft) return;
@@ -1740,9 +1751,10 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
 
     _suggestionTimer = Timer(const Duration(milliseconds: 500), () async {
       if (!canRequest()) return;
+      final transport = _suggestionTransport = HttpRequestCancellation();
       try {
-        final suggestions = await musicCatalogService.searchSuggestions(query,
-            isCurrent: canRequest);
+        final suggestions = await transport.run(() => musicCatalogService
+            .searchSuggestions(query, isCurrent: canRequest));
         if (suggestions.isNotEmpty && canRequest()) {
           setState(() => _onlineSuggestions = (
                 items: suggestions,
@@ -1753,6 +1765,10 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
         // Only a server-wide Retry-After affects subsequent searches.
         _recordOnlineCooldown(error, session,
             connectionCurrent: connectionCurrent());
+      } finally {
+        if (identical(_suggestionTransport, transport)) {
+          _suggestionTransport = null;
+        }
       }
     });
   }
@@ -1817,10 +1833,12 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
     final generation = _generation;
     final intent = _searchIntentRevision;
     final controller = _search;
+    final onlineRevision = _searchingLibrary ? null : _onlineDraftRevision;
     final draft = controller.text;
     bool current() =>
         _active(generation, session) &&
         intent == _searchIntentRevision &&
+        (onlineRevision == null || onlineRevision == _onlineDraftRevision) &&
         controller.text == draft &&
         !_searchingLyrics &&
         TickerMode.of(context) &&
@@ -2042,6 +2060,7 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
     _clearCatalogPagePreview();
     _artistReleaseCooldown?.cancel();
     _suggestionTimer?.cancel();
+    _suggestionTransport?.cancel();
     _artistUploadCooldown?.cancel();
     _onlineSearch.removeListener(_onlineDraftChanged);
     _onlineSearch.dispose();
@@ -2243,9 +2262,11 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
     if (!keepFocus) FocusManager.instance.primaryFocus?.unfocus();
     if (learn && ContentLink.completeWebAddress(query) != null) {
       if (!isPastedLinkSourceActive(context)) return;
+      final draftRevision = _onlineDraftRevision;
       final generation = _generation;
       bool current() =>
           _active(generation, session) &&
+          draftRevision == _onlineDraftRevision &&
           intent == _searchIntentRevision &&
           _onlineSearch.text.trim() == query &&
           isPastedLinkSourceActive(context);
