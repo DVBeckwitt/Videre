@@ -35,6 +35,10 @@ import 'watch_video_actions.dart';
 typedef FlowWatchPanelPresenter = void Function(
     String title, Widget child, bool scrollable);
 
+String _watchCount(BuildContext context, int count) => count < 1000
+    ? MaterialLocalizations.of(context).formatDecimal(count)
+    : compactCurrency.format(count);
+
 /// Flow's continuous watch information, backed by Videre's existing actions.
 class FlowWatchBody extends StatelessWidget {
   final Video video;
@@ -186,7 +190,7 @@ class FlowWatchBody extends StatelessWidget {
     final player = inPlayer ? context.read<PlayerCubit>() : null;
     final metadata = [
       if (viewCount != null && viewCount > 0)
-        video.viewCountText ?? compactCurrency.format(viewCount),
+        video.viewCountText ?? _watchCount(context, viewCount),
       if (video.publishedText?.isNotEmpty == true) video.publishedText!,
       if (video.liveNow == true) locals.streamIsLive,
       '…${MaterialLocalizations.of(context).moreButtonTooltip.toLowerCase()}',
@@ -599,7 +603,7 @@ class _FlowCommentsPreview extends StatelessWidget {
                       Expanded(
                         child: Text(
                           count != null && count > 0
-                              ? '${locals.comments} · ${compactCurrency.format(count)}'
+                              ? '${locals.comments} · ${_watchCount(context, count)}'
                               : locals.comments,
                           style: theme.textTheme.titleSmall,
                         ),

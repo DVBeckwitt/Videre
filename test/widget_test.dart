@@ -3874,6 +3874,8 @@ void main() {
     final service = globals.service as _TestService;
     service.videos[0] = service.videos[0].copyWith(
       lengthSeconds: 95,
+      viewCount: 999,
+      viewCountText: null,
       description: '0:00 Opening frame\n0:32 Camera setup\n1:15 Final frame',
     );
     service.comments = [
@@ -3883,6 +3885,13 @@ void main() {
     await _pumpVideo(tester, const Size(390, 844));
     final rail = find.byKey(const ValueKey('watch-chapter-rail'));
     final comments = find.byKey(const ValueKey('watch-open-comments'));
+    expect(find.descendant(of: comments, matching: find.text('Comments · 1')),
+        findsOneWidget);
+    expect(
+        find.descendant(
+            of: find.byKey(const ValueKey('watch-metadata-line')),
+            matching: find.textContaining('999 · ')),
+        findsOneWidget);
     expect(tester.getBottomLeft(rail).dy,
         lessThanOrEqualTo(tester.getTopLeft(comments).dy));
     await tester.ensureVisible(comments);
