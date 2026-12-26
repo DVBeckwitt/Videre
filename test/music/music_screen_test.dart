@@ -29,6 +29,10 @@ import 'package:clipious/music/models/music_artist_identity.dart';
 import 'package:clipious/music/models/music_artist_page.dart';
 import 'package:clipious/music/models/music_catalog_search.dart';
 import 'package:clipious/music/models/music_charts.dart';
+import 'package:clipious/music/models/music_chart_preferences.dart';
+import 'package:clipious/music/services/music_chart_providers.dart';
+import 'package:clipious/music/views/screens/music_discovery.dart';
+import 'package:clipious/music/views/components/music_ranked_chart.dart';
 import 'package:clipious/music/models/on_device_music_entry.dart';
 import 'package:clipious/music/models/music_collection.dart';
 import 'package:clipious/music/models/music_collection_order.dart';
@@ -116,6 +120,50 @@ const second = MusicTrack(
     artists: ['Artist'],
     albumId: 'MPREalbum',
     albumTitle: 'Album');
+
+class _HeldStoreChart
+    implements RankedMusicChartGenreProvider, AppleStoreSongChart {
+  final requests = <Completer<List<MusicChartEntry>>>[];
+  final guards = <bool Function()>[];
+  @override
+  MusicChartProvider get provider => MusicChartProvider.appleMusic;
+  @override
+  bool supportsMarket(String market) => market == 'CA';
+  @override
+  Set<String> genresForMarket(String market) => {'pop'};
+  @override
+  String? editionLabel(String countryCode) => null;
+  @override
+  Uri? sourcePage(String market) => null;
+  @override
+  Uri? genreSourcePage(String market, String genre) => null;
+  @override
+  Uri? storeFeed(String market, String genre) =>
+      Uri.https('fixture.example', '/$market/$genre');
+  @override
+  Future<List<MusicChartEntry>> fetch(String market,
+          {int limit = 25, required bool Function() isCurrent}) async =>
+      [];
+  @override
+  Future<List<MusicChartEntry>> fetchGenre(String market, String genre,
+      {int limit = 25, required bool Function() isCurrent}) async {
+    expect((market, genre), ('CA', 'pop'));
+    return const [
+      MusicChartEntry(
+          title: 'Published single', artist: 'Artist', rank: 2, genres: {'pop'})
+    ];
+  }
+
+  @override
+  Future<List<MusicChartEntry>> fetchStoreSongs(String market, String genre,
+      {required bool Function() isCurrent}) {
+    expect((market, genre), ('CA', 'pop'));
+    final reply = Completer<List<MusicChartEntry>>();
+    requests.add(reply);
+    guards.add(isCurrent);
+    return reply.future;
+  }
+}
 
 class _SavedPlaylistPages extends Service {
   final pages = <int>[];
@@ -4464,6 +4512,116 @@ void main() {
     expect(player.calls.single.queueTitle, 'Playlist');
     expect(player.calls.single.videos.map((entry) => entry.videoId),
         [first.videoId, second.videoId, first.videoId]);
+  });
+
+  testWidgets('a published chart opens while its Store supplement is pending',
+      (tester) async {
+    final apple = _HeldStoreChart();
+    const primary = Server(id: 'music', url: 'https://music.example');
+    await tester.runAsync(() async {
+      await db.useServer(primary);
+      await const MusicChartPreferences(
+              provider: MusicChartProvider.appleMusic,
+              markets: {MusicChartProvider.appleMusic: 'CA'},
+              genres: {MusicChartProvider.appleMusic: 'pop'})
+          .save(db.forProfile(db.profileId));
+    });
+    app.setServer(primary);
+    await show(tester,
+        screen: Scaffold(
+            body: MusicHomePage(
+                onSearch: () {},
+                onLibrary: () {},
+                chartProviders: MusicChartProviders(providers: [apple]))));
+    final charts = find.byKey(const ValueKey('music-home-filter-charts'));
+    await tester.ensureVisible(charts);
+    await tester.tap(charts);
+    for (var i = 0; i < 10 && apple.requests.isEmpty; i++) {
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+    expect(apple.requests, hasLength(1));
+    final open = find.byKey(const ValueKey('music-home-open-chart'));
+    await tester.ensureVisible(open);
+    await tester.tap(open);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.byType(MusicRankedChartPage), findsOneWidget);
+    expect(find.text('Published single'), findsOneWidget);
+    expect(apple.guards.single(), isTrue);
+    apple.requests.single.complete(const [
+      MusicChartEntry(
+          title: 'Store single',
+          artist: 'Artist',
+          rank: 7,
+          id: '101',
+          genres: {'pop'})
+    ]);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('music-chart-store-section')),
+        findsOneWidget);
+    expect(find.text('Store single'), findsOneWidget);
+
+    // Keep the previous successful Store rows while refreshing this chart
+    // and if the optional feed subsequently fails.
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    final refresh = find.byKey(const ValueKey('music-home-fresh-refresh'));
+    Future<void> refreshStore(int expected) async {
+      await tester.ensureVisible(refresh);
+      await tester.tap(refresh);
+      for (var i = 0; i < 10 && apple.requests.length < expected; i++) {
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+      expect(apple.requests, hasLength(expected));
+    }
+
+    await refreshStore(2);
+    await tester.ensureVisible(open);
+    await tester.tap(open);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.text('Store single'), findsOneWidget);
+    apple.requests.last.completeError(
+        const MusicChartUnavailable(MusicChartFailure.unavailable));
+    await tester.pumpAndSettle();
+    expect(find.text('Store single'), findsOneWidget);
+
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    await refreshStore(3);
+    final genres = find.byKey(const ValueKey('music-home-filter-genres'));
+    await tester.ensureVisible(genres);
+    await tester.tap(genres);
+    await tester.pump();
+    expect(apple.guards.last(), isFalse);
+    apple.requests.last.complete(const [
+      MusicChartEntry(
+          title: 'Retired row',
+          artist: 'Artist',
+          id: '102',
+          rank: 1,
+          genres: {'pop'})
+    ]);
+    await tester.pump();
+    expect(find.text('Retired row'), findsNothing);
+    await tester.ensureVisible(charts);
+    await tester.tap(charts);
+    for (var i = 0; i < 10 && apple.requests.length < 4; i++) {
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+    expect(apple.requests, hasLength(4));
+    await tester.ensureVisible(open);
+    await tester.tap(open);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.text('Store single'), findsOneWidget);
+    expect(find.text('Retired row'), findsNothing);
+    apple.requests.last.complete(const []);
+    await tester.pumpAndSettle();
+    expect(find.text('Store single'), findsNothing);
+    // Let the chart's recording lookups observe disposal and cancel.
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump();
   });
 
   testWidgets('a full Top 100 opens with tracks visible on a phone',

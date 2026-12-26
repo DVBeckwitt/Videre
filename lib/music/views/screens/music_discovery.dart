@@ -3000,7 +3000,10 @@ class _FreshSelectionState extends State<_FreshSelection>
   List<MusicChartEntry> _providerChart = const [];
   MusicChartGenreIndex? _genreIndex;
   MusicChartGenreIndex? _storeIndex;
+  bool _storePrepared = false;
   bool _storeLoading = false;
+  final _supplementRevision = ValueNotifier(0);
+  bool Function()? _fullChartVisible;
   List<MusicChartEntry>? _classifiedChart;
   late MusicChartPreferences _chartPreferences;
   Future<void> _preferencesWrite = Future.value();
@@ -3079,7 +3082,7 @@ class _FreshSelectionState extends State<_FreshSelection>
           if (_chartProvider != MusicChartProvider.youtubeMusic) {
             _cancelChart();
           }
-          if (_genreLoading || _storeLoading) _resetGenreClassification();
+          _suspendGenreRequests();
         }
         if (oldWidget.filter == _DiscoverFilter.charts &&
             _chartFailure != null) {
@@ -3113,7 +3116,7 @@ class _FreshSelectionState extends State<_FreshSelection>
       if (!foreground) {
         if (_loading) _cancel();
         _cancelChart();
-        if (_genreLoading || _storeLoading) _resetGenreClassification();
+        _suspendGenreRequests();
       }
     });
   }
@@ -3126,6 +3129,7 @@ class _FreshSelectionState extends State<_FreshSelection>
     _chartAccess?.removeListener(_chartAccessChanged);
     _preferencesRevision++;
     _genreRevision++;
+    _supplementRevision.dispose();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
@@ -3297,10 +3301,22 @@ class _FreshSelectionState extends State<_FreshSelection>
     return preferred;
   }
 
+  void _suspendGenreRequests() {
+    if (_genreLoading) {
+      _resetGenreClassification();
+    } else if (_storeLoading) {
+      // Retire the pending sales refresh without discarding this same chart's
+      // last successful rows when the user returns to it.
+      _genreRevision++;
+      _storeLoading = false;
+    }
+  }
+
   void _resetGenreClassification() {
     _genreRevision++;
     _genreIndex = null;
     _storeIndex = null;
+    _storePrepared = false;
     _storeLoading = false;
     _classifiedChart = null;
     _genreLoading = false;
@@ -3404,11 +3420,15 @@ class _FreshSelectionState extends State<_FreshSelection>
           _genreIndex = index;
           _classifyChart();
         });
+        _supplementRevision.value++;
       });
     } catch (_) {
       if (current()) _genreFailed = true;
     } finally {
-      if (current()) setState(() => _genreLoading = false);
+      if (current()) {
+        setState(() => _genreLoading = false);
+        _supplementRevision.value++;
+      }
     }
   }
 
@@ -3454,7 +3474,7 @@ class _FreshSelectionState extends State<_FreshSelection>
     setState(() => _chartFailure = null);
     if (refresh) {
       if (_storeLoading) _genreRevision++;
-      _storeIndex = null;
+      _storePrepared = false;
       _storeLoading = false;
       unawaited(_loadAppleGenres(refresh: true));
     }
@@ -3779,7 +3799,8 @@ class _FreshSelectionState extends State<_FreshSelection>
     });
   }
 
-  Widget _buildChart(BuildContext context, _DiscoverySession session) {
+  Widget _buildChart(BuildContext context, _DiscoverySession session,
+      {MusicChartSelection? fullSelection}) {
     final chart = _chart;
     final provider = _chartProvider;
     final market = _chartMarket;
@@ -3835,6 +3856,7 @@ class _FreshSelectionState extends State<_FreshSelection>
     final generation = _chartGeneration;
     final genreRevision = _genreRevision;
     bool sameSource() =>
+        mounted &&
         widget.filter == _DiscoverFilter.charts &&
         generation == _chartGeneration &&
         genreRevision == _genreRevision &&
@@ -3844,6 +3866,8 @@ class _FreshSelectionState extends State<_FreshSelection>
         _chartAccess?.value == accessRevision &&
         _sameScope(session);
     bool current() => sameSource() && _visible;
+    bool supplementVisible() =>
+        _foreground && (_visible || _fullChartVisible?.call() == true);
     // Hidden preloads skip genre matching, and leaving Charts cancels it.
     // Resume only when this chart is visible and still needs a classification.
     final resumeGenre = appleGenreMarket != null &&
@@ -3888,32 +3912,32 @@ class _FreshSelectionState extends State<_FreshSelection>
         storeSource != null &&
         (primaryApple || _genreIndex?.hasPublishedGenre == true) &&
         (entries.isNotEmpty || additional.isNotEmpty) &&
-        entries.length + additional.length < musicChartMaximumLimit &&
+        entries.length + additional.length < musicChartMaximumLimit;
+    final startStore = needsStore &&
         !loading &&
         !_genreLoading &&
         failure == null &&
         !_genreFailed &&
-        (!stock || !_partialChartTracks);
-    final startStore = needsStore &&
-        _storeIndex == null &&
+        (!stock || !_partialChartTracks) &&
+        !_storePrepared &&
         !_storeLoading &&
         widget.filter == _DiscoverFilter.charts &&
-        _visible;
+        supplementVisible();
     if (startStore) {
       WidgetsBinding.instance.addPostFrameCallback((_) async {
-        if (!mounted ||
-            !current() ||
+        bool storeCurrent() => sameSource() && supplementVisible();
+        if (!storeCurrent() ||
             _storeLoading ||
-            _storeIndex != null ||
+            _storePrepared ||
             _chartRequest != null ||
             _genreLoading) {
           return;
         }
         setState(() => _storeLoading = true);
-        List<MusicChartEntry> songs = const [];
+        List<MusicChartEntry>? songs;
         try {
           songs = await store!
-              .fetchStoreSongs(storefront, genre, isCurrent: current);
+              .fetchStoreSongs(storefront, genre, isCurrent: storeCurrent);
         } on MusicChartUnavailable {
           // A separate sales chart is optional. Keep all published songs.
         } on HttpRequestCancelled {
@@ -3922,10 +3946,14 @@ class _FreshSelectionState extends State<_FreshSelection>
           if (mounted && sameSource()) {
             setState(() {
               _storeLoading = false;
-              if (current()) {
-                _storeIndex = MusicChartGenreIndex(const [], songs);
+              if (storeCurrent()) {
+                _storePrepared = true;
+                if (songs != null) {
+                  _storeIndex = MusicChartGenreIndex(const [], songs);
+                }
               }
             });
+            _supplementRevision.value++;
           }
         }
       });
@@ -3945,7 +3973,6 @@ class _FreshSelectionState extends State<_FreshSelection>
     final appleTitle = locals.musicChartFilteredTitle(
         musicChartGenreLabel(genre ?? ''),
         musicChartProviderLabel(MusicChartProvider.appleMusic));
-    final selection = MusicChartSelection();
     MusicRankedChartRows appleRows({bool full = false}) => MusicRankedChartRows(
           key: ValueKey(
               ('genre-supplement', appleGenreMarket, genre, generation)),
@@ -3955,7 +3982,7 @@ class _FreshSelectionState extends State<_FreshSelection>
           chartId:
               '${MusicChartProvider.appleMusic.name}:$appleGenreMarket:$genre',
           title: appleTitle,
-          selection: full ? selection : null,
+          selection: full ? fullSelection : null,
           isCurrent: full ? sameSource : current,
           sliver: full,
         );
@@ -3966,58 +3993,72 @@ class _FreshSelectionState extends State<_FreshSelection>
           profileId: session.app.profileId,
           chartId: chartId,
           title: chartTitle,
-          selection: full ? selection : null,
+          selection: full ? fullSelection : null,
           isCurrent: full ? sameSource : current,
           catalogRecordings: recordings,
           sliver: full,
         );
 
-    void openRankedChart() {
+    if (fullSelection != null) {
+      return MusicRankedChartPage(
+        attribution: edition == null ? sourceName : '$sourceName · $edition',
+        market: marketName,
+        genre: genre,
+        publishedGenre: publishedGenre,
+        appleGenreMarket: appleGenreMarket == null
+            ? null
+            : musicChartCountryLabel(locals, appleGenreMarket),
+        sourcePage: switch ((_provider, market, genre)) {
+          (
+            final RankedMusicChartGenreProvider source,
+            final String market,
+            final String genre
+          )
+              when publishedGenre =>
+            source.genreSourcePage(market, genre),
+          (final source?, final String market, _) => source.sourcePage(market),
+          _ => null,
+        },
+        rows: rows(full: true),
+        storeRows: storeRows.isEmpty
+            ? null
+            : MusicRankedChartRows(
+                key: ValueKey(('store', storefront, genre, generation)),
+                entries: storeRows,
+                database: session.database,
+                profileId: session.app.profileId,
+                chartId: 'itunes:$storefront:$genre',
+                title: storeTitle,
+                selection: fullSelection,
+                isCurrent: sameSource,
+                sliver: true,
+              ),
+        storeSourcePage: storeSource,
+        appleRows: additional.isEmpty ? null : appleRows(full: true),
+        appleSourcePage: apple is RankedMusicChartGenreProvider &&
+                appleGenreMarket != null &&
+                genre != null
+            ? apple.genreSourcePage(appleGenreMarket, genre)
+            : null,
+      );
+    }
+    Future<void> openRankedChart() async {
       if (!current()) return;
-      Navigator.of(context).push<void>(MaterialPageRoute(
-          builder: (_) => MusicRankedChartPage(
-                attribution:
-                    edition == null ? sourceName : '$sourceName · $edition',
-                market: marketName,
-                genre: genre,
-                publishedGenre: publishedGenre,
-                appleGenreMarket: appleGenreMarket == null
-                    ? null
-                    : musicChartCountryLabel(locals, appleGenreMarket),
-                sourcePage: switch ((_provider, market, genre)) {
-                  (
-                    final RankedMusicChartGenreProvider source,
-                    final String market,
-                    final String genre
-                  )
-                      when publishedGenre =>
-                    source.genreSourcePage(market, genre),
-                  (final source?, final String market, _) =>
-                    source.sourcePage(market),
-                  _ => null,
-                },
-                rows: rows(full: true),
-                storeRows: storeRows.isEmpty
-                    ? null
-                    : MusicRankedChartRows(
-                        key: ValueKey(('store', storefront, genre, generation)),
-                        entries: storeRows,
-                        database: session.database,
-                        profileId: session.app.profileId,
-                        chartId: 'itunes:$storefront:$genre',
-                        title: storeTitle,
-                        selection: selection,
-                        isCurrent: sameSource,
-                        sliver: true,
-                      ),
-                storeSourcePage: storeSource,
-                appleRows: additional.isEmpty ? null : appleRows(full: true),
-                appleSourcePage: apple is RankedMusicChartGenreProvider &&
-                        appleGenreMarket != null &&
-                        genre != null
-                    ? apple.genreSourcePage(appleGenreMarket, genre)
-                    : null,
-              )));
+      final selection = MusicChartSelection();
+      final route = MaterialPageRoute<void>(
+          builder: (context) => ValueListenableBuilder<int>(
+              valueListenable: _supplementRevision,
+              builder: (context, _, __) => sameSource()
+                  ? _buildChart(context, session, fullSelection: selection)
+                  : Scaffold(
+                      appBar: AppBar(title: Text(locals.musicTopCharts)))));
+      bool visible() => route.isCurrent && sameSource();
+      _fullChartVisible = visible;
+      try {
+        await Navigator.of(context).push(route);
+      } finally {
+        if (identical(_fullChartVisible, visible)) _fullChartVisible = null;
+      }
     }
 
     return Column(
@@ -4059,17 +4100,13 @@ class _FreshSelectionState extends State<_FreshSelection>
                           _chartGenre == genre);
                 },
           onOpenChart: ranked
-              ? (entries.isEmpty && additional.isEmpty ||
-                      loading ||
-                      _genreLoading ||
-                      startStore ||
-                      _storeLoading
+              ? (entries.isEmpty && additional.isEmpty || loading
                   ? null
                   : openRankedChart)
               : () => _openCharts(context, chart: chart),
           onRefresh: refresh,
         ),
-        if ((additional.isNotEmpty || storeRows.isNotEmpty) && !_genreLoading)
+        if (additional.isNotEmpty || storeRows.isNotEmpty)
           Padding(
             padding: const EdgeInsets.symmetric(vertical: 8),
             child: Text(
@@ -4086,7 +4123,7 @@ class _FreshSelectionState extends State<_FreshSelection>
           ),
         if (ranked && entries.isNotEmpty)
           rows()
-        else if (additional.isNotEmpty && !_genreLoading)
+        else if (additional.isNotEmpty)
           appleRows()
         else if (!ranked && tracks.isNotEmpty)
           MusicDiscoverySongSelection(
