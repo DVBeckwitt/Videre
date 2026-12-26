@@ -8,10 +8,12 @@ import 'package:clipious/router.dart';
 import 'package:clipious/settings/states/channel_notifications.dart';
 import 'package:clipious/utils.dart';
 
+import 'channel_notifications.dart' show notificationListRows;
+
 class PlaylistNotificationList extends StatelessWidget {
   const PlaylistNotificationList({super.key});
 
-  deleteNotification(BuildContext context, PlaylistNotification notif) {
+  void deleteNotification(BuildContext context, PlaylistNotification notif) {
     var cubit = context.read<PlaylistNotificationListCubit>();
     var locals = AppLocalizations.of(context)!;
     okCancelDialog(
@@ -21,54 +23,27 @@ class PlaylistNotificationList extends StatelessWidget {
         () => cubit.deleteNotification(notif));
   }
 
-  openPlaylist(BuildContext context, String playlistId) {
-    service.getPublicPlaylists(playlistId).then((value) => {
-          if (context.mounted)
-            {
-              AutoRouter.of(context).push(
-                  PlaylistViewRoute(playlist: value, canDeleteVideos: false))
-            }
-        });
+  Future<void> openPlaylist(BuildContext context, String playlistId) async {
+    final playlist = await service.getPublicPlaylists(playlistId);
+    if (context.mounted) {
+      AutoRouter.of(context)
+          .push(PlaylistViewRoute(playlist: playlist, canDeleteVideos: false));
+    }
   }
 
   @override
-  Widget build(BuildContext context) {
-    var colors = Theme.of(context).colorScheme;
-    return BlocProvider(
-        create: (context) => PlaylistNotificationListCubit([]),
+  Widget build(BuildContext context) => BlocProvider(
+        create: (_) => PlaylistNotificationListCubit([]),
         child: BlocBuilder<PlaylistNotificationListCubit,
-            List<PlaylistNotification>>(builder: (context, channels) {
-          return Padding(
-            padding: const EdgeInsets.all(8.0),
-            child: ListView.builder(
-              itemCount: channels.length,
-              itemBuilder: (context, index) {
-                var notif = channels[index];
-                return Container(
-                  key: ValueKey(notif.playlistId),
-                  padding:
-                      const EdgeInsets.symmetric(vertical: 5, horizontal: 10),
-                  decoration: BoxDecoration(
-                      color: index % 2 != 0
-                          ? colors.secondaryContainer.withValues(alpha: 0.5)
-                          : colors.surface,
-                      borderRadius: BorderRadius.circular(10)),
-                  child: InkWell(
-                    onTap: () => openPlaylist(context, notif.playlistId),
-                    child: Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Text(notif.playlistName),
-                        IconButton(
-                            onPressed: () => deleteNotification(context, notif),
-                            icon: const Icon(Icons.clear))
-                      ],
-                    ),
-                  ),
-                );
-              },
-            ),
-          );
-        }));
-  }
+            List<PlaylistNotification>>(
+          builder: (context, playlists) => notificationListRows(
+            context,
+            playlists,
+            id: (item) => item.playlistId,
+            title: (item) => item.playlistName,
+            open: (item) => openPlaylist(context, item.playlistId),
+            remove: (item) => deleteNotification(context, item),
+          ),
+        ),
+      );
 }

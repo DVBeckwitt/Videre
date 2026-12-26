@@ -10,7 +10,7 @@ import 'package:clipious/utils.dart';
 class ChannelNotificationList extends StatelessWidget {
   const ChannelNotificationList({super.key});
 
-  deleteNotification(BuildContext context, ChannelNotification notif) {
+  void deleteNotification(BuildContext context, ChannelNotification notif) {
     var cubit = context.read<ChannelNotificationListCubit>();
     var locals = AppLocalizations.of(context)!;
     okCancelDialog(
@@ -21,44 +21,52 @@ class ChannelNotificationList extends StatelessWidget {
   }
 
   @override
-  Widget build(BuildContext context) {
-    var colors = Theme.of(context).colorScheme;
-    return BlocProvider(
-        create: (context) => ChannelNotificationListCubit([]),
+  Widget build(BuildContext context) => BlocProvider(
+        create: (_) => ChannelNotificationListCubit([]),
         child: BlocBuilder<ChannelNotificationListCubit,
-            List<ChannelNotification>>(builder: (context, channels) {
-          return Padding(
-            padding: const EdgeInsets.all(8.0),
-            child: ListView.builder(
-              itemCount: channels.length,
-              itemBuilder: (context, index) {
-                var notif = channels[index];
-                return Container(
-                  key: ValueKey(notif.channelId),
-                  padding:
-                      const EdgeInsets.symmetric(vertical: 5, horizontal: 10),
-                  decoration: BoxDecoration(
-                      color: index % 2 != 0
-                          ? colors.secondaryContainer.withValues(alpha: 0.5)
-                          : colors.surface,
-                      borderRadius: BorderRadius.circular(10)),
-                  child: InkWell(
-                    onTap: () => AutoRouter.of(context)
-                        .push(ChannelRoute(channelId: notif.channelId)),
-                    child: Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Text(notif.channelName),
-                        IconButton(
-                            onPressed: () => deleteNotification(context, notif),
-                            icon: const Icon(Icons.clear))
-                      ],
-                    ),
-                  ),
-                );
-              },
-            ),
-          );
-        }));
-  }
+            List<ChannelNotification>>(
+          builder: (context, channels) => notificationListRows(
+            context,
+            channels,
+            id: (item) => item.channelId,
+            title: (item) => item.channelName,
+            open: (item) => AutoRouter.of(context)
+                .push(ChannelRoute(channelId: item.channelId)),
+            remove: (item) => deleteNotification(context, item),
+          ),
+        ),
+      );
+}
+
+Widget notificationListRows<T>(
+  BuildContext context,
+  List<T> items, {
+  required String Function(T) id,
+  required String Function(T) title,
+  required ValueChanged<T> open,
+  required ValueChanged<T> remove,
+}) {
+  final colors = Theme.of(context).colorScheme;
+  return ListView.builder(
+    padding: const EdgeInsets.all(8),
+    itemCount: items.length,
+    itemBuilder: (context, index) {
+      final item = items[index];
+      return ListTile(
+        key: ValueKey(id(item)),
+        tileColor: index.isOdd
+            ? colors.secondaryContainer.withValues(alpha: 0.5)
+            : colors.surface,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+        contentPadding: const EdgeInsets.symmetric(horizontal: 10),
+        title: Text(title(item), maxLines: 2, overflow: TextOverflow.ellipsis),
+        onTap: () => open(item),
+        trailing: IconButton(
+          tooltip: AppLocalizations.of(context)!.delete,
+          icon: const Icon(Icons.clear),
+          onPressed: () => remove(item),
+        ),
+      );
+    },
+  );
 }

@@ -4,45 +4,38 @@ import 'package:clipious/notifications/models/db/channel_notifications.dart';
 import 'package:clipious/notifications/models/db/playlist_notifications.dart';
 
 abstract class NotificationListCubit<T> extends Cubit<List<T>> {
-  NotificationListCubit(super.initialState);
+  final Future<List<T>> Function() _read;
+  final Future<void> Function(T) _delete;
+  int _revision = 0;
 
-  getNotifications();
-
-  deleteNotification(T notif);
-}
-
-class ChannelNotificationListCubit
-    extends NotificationListCubit<ChannelNotification> {
-  ChannelNotificationListCubit(super.initialState) {
+  NotificationListCubit(super.initialState, this._read, this._delete) {
     getNotifications();
   }
 
-  @override
-  getNotifications() async {
-    emit(List.of(await fileDb.getAllChannelNotifications()));
+  Future<void> getNotifications() async {
+    if (isClosed) return;
+    final revision = ++_revision;
+    final items = await _read();
+    if (!isClosed && revision == _revision) emit(items);
   }
 
-  @override
-  deleteNotification(ChannelNotification notif) async {
-    await fileDb.deleteChannelNotification(notif);
+  Future<void> deleteNotification(T item) async {
+    if (isClosed) return;
+    await _delete(item);
     await getNotifications();
   }
 }
 
+class ChannelNotificationListCubit
+    extends NotificationListCubit<ChannelNotification> {
+  ChannelNotificationListCubit(List<ChannelNotification> initialState)
+      : super(initialState, fileDb.getAllChannelNotifications,
+            fileDb.deleteChannelNotification);
+}
+
 class PlaylistNotificationListCubit
     extends NotificationListCubit<PlaylistNotification> {
-  PlaylistNotificationListCubit(super.initialState) {
-    getNotifications();
-  }
-
-  @override
-  deleteNotification(PlaylistNotification notif) async {
-    await fileDb.deletePlaylistNotification(notif);
-    getNotifications();
-  }
-
-  @override
-  getNotifications() async {
-    emit(List.of(await fileDb.getAllPlaylistNotifications()));
-  }
+  PlaylistNotificationListCubit(List<PlaylistNotification> initialState)
+      : super(initialState, fileDb.getAllPlaylistNotifications,
+            fileDb.deletePlaylistNotification);
 }
