@@ -2507,6 +2507,56 @@ void main() {
     });
   }
 
+  testWidgets('Store supplement reuses a completed genre after switching back',
+      (tester) async {
+    final apple = _PublishedAppleChart()..store = true;
+    await show(tester, chartProviders: MusicChartProviders(providers: [apple]));
+    await selectFilter(tester, 'charts');
+    await chooseChartSource(tester, MusicChartProvider.appleMusic);
+    await chooseChartGenre(tester, 'pop');
+    expect(apple.storeRequests, 1);
+    await chooseChartGenre(tester, 'all');
+    await chooseChartGenre(tester, 'pop');
+    expect(apple.genres, ['US/pop']);
+    expect(apple.storeRequests, 1);
+
+    final open = find.byKey(const ValueKey('music-home-open-chart'));
+    await tester.ensureVisible(open);
+    await tester.tap(open);
+    await tester.pumpAndSettle();
+    expect(find.text('Published Pop row'), findsOneWidget);
+    expect(find.text('Store single'), findsOneWidget);
+  });
+
+  testWidgets('Store supplement checks expiry on visit and honors refresh',
+      (tester) async {
+    var now = DateTime.utc(2026);
+    final apple = _PublishedAppleChart()..store = true;
+    await show(tester,
+        chartProviders:
+            MusicChartProviders(providers: [apple], now: () => now));
+    await selectFilter(tester, 'charts');
+    await chooseChartSource(tester, MusicChartProvider.appleMusic);
+    await chooseChartGenre(tester, 'pop');
+    await selectFilter(tester, 'forYou');
+    await selectFilter(tester, 'charts');
+    expect(apple.storeRequests, 1);
+    await selectFilter(tester, 'forYou');
+    now = now.add(const Duration(minutes: 10));
+    await tester.pumpAndSettle();
+    expect(apple.storeRequests, 1);
+    await selectFilter(tester, 'charts');
+    expect(apple.genres, hasLength(2));
+    expect(apple.storeRequests, 2);
+
+    final refresh = find.byKey(const ValueKey('music-home-fresh-refresh'));
+    await tester.ensureVisible(refresh);
+    await tester.tap(refresh);
+    await tester.pumpAndSettle();
+    expect(apple.genres, hasLength(3));
+    expect(apple.storeRequests, 3);
+  });
+
   testWidgets('Apple Pop displays its published genre list and ranks',
       (tester) async {
     final apple = _PublishedAppleChart();

@@ -3112,6 +3112,7 @@ class _FreshSelectionState extends State<_FreshSelection>
   MusicChartGenreIndex? _storeIndex;
   bool _storePrepared = false;
   bool _storeLoading = false;
+  bool _refreshStore = false;
   final _supplementRevision = ValueNotifier(0);
   bool Function()? _fullChartVisible;
   List<MusicChartEntry>? _classifiedChart;
@@ -3197,6 +3198,7 @@ class _FreshSelectionState extends State<_FreshSelection>
             _chartPrepared = false;
           }
           _suspendGenreRequests();
+          _storePrepared = false;
         }
         if (oldWidget.filter == _DiscoverFilter.charts &&
             _chartFailure != null) {
@@ -3432,6 +3434,7 @@ class _FreshSelectionState extends State<_FreshSelection>
     _storeIndex = null;
     _storePrepared = false;
     _storeLoading = false;
+    _refreshStore = false;
     _classifiedChart = null;
     _genreLoading = false;
     _genreFailed = false;
@@ -3601,6 +3604,7 @@ class _FreshSelectionState extends State<_FreshSelection>
       if (_storeLoading) _genreRevision++;
       _storePrepared = false;
       _storeLoading = false;
+      _refreshStore = true;
       // A new published edition may fill the previous edition's gap.
       if (!publishedStock) unawaited(_loadAppleGenres(refresh: true));
     }
@@ -4059,10 +4063,8 @@ class _FreshSelectionState extends State<_FreshSelection>
     final primaryApple =
         provider == MusicChartProvider.appleMusic && publishedGenre;
     final storefront = primaryApple ? market : appleGenreMarket;
-    final store =
-        apple is AppleStoreSongChart ? apple as AppleStoreSongChart : null;
     final storeSource = storefront != null && genre != null
-        ? store?.storeFeed(storefront, genre)
+        ? _chartProviders.appleStore?.storeFeed(storefront, genre)
         : null;
     final needsStore = genre != null &&
         storefront != null &&
@@ -4093,8 +4095,12 @@ class _FreshSelectionState extends State<_FreshSelection>
         setState(() => _storeLoading = true);
         List<MusicChartEntry>? songs;
         try {
-          songs = await store!
-              .fetchStoreSongs(storefront, genre, isCurrent: storeCurrent);
+          songs = await _chartProviders.fetchChart(
+              MusicChartProvider.appleMusic, storefront,
+              genre: genre,
+              storeSongs: true,
+              refresh: _refreshStore,
+              isCurrent: storeCurrent);
         } on MusicChartUnavailable {
           // A separate sales chart is optional. Keep all published songs.
         } on HttpRequestCancelled {
@@ -4105,6 +4111,7 @@ class _FreshSelectionState extends State<_FreshSelection>
               _storeLoading = false;
               if (storeCurrent()) {
                 _storePrepared = true;
+                _refreshStore = false;
                 if (songs != null) {
                   _storeIndex = MusicChartGenreIndex(const [], songs);
                 }

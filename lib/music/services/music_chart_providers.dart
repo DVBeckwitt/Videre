@@ -34,7 +34,7 @@ final class MusicChartProviders {
 
   final Map<MusicChartProvider, RankedMusicChartProvider> _providers;
   final DateTime Function() _now;
-  final _charts = <(MusicChartProvider, String, String?, int),
+  final _charts = <(MusicChartProvider, String, String?, int, bool),
       ({DateTime expires, List<MusicChartEntry> entries})>{};
 
   void clearCache() => _charts.clear();
@@ -46,6 +46,11 @@ final class MusicChartProviders {
   bool supportsAppleGenreLookup(String countryCode) =>
       forProvider(MusicChartProvider.appleMusic)?.supportsMarket(countryCode) ??
       false;
+
+  AppleStoreSongChart? get appleStore {
+    final apple = forProvider(MusicChartProvider.appleMusic);
+    return apple is AppleStoreSongChart ? apple as AppleStoreSongChart : null;
+  }
 
   /// Select the storefront that supplies genre metadata. A global ranking
   /// stays global; the accompanying classification reports this storefront.
@@ -67,6 +72,7 @@ final class MusicChartProviders {
     MusicChartProvider provider,
     String countryCode, {
     String? genre,
+    bool storeSongs = false,
     bool refresh = false,
     required bool Function() isCurrent,
   }) async {
@@ -77,16 +83,26 @@ final class MusicChartProviders {
     }
     final proxy = NetworkProxy.instance;
     final revision = proxy.revision;
-    final key = (provider, country, genre, revision);
+    final key = (provider, country, genre, revision, storeSongs);
     bool current() =>
         isCurrent() && !proxy.isChanging && proxy.revision == revision;
     if (!current()) throw const HttpRequestCancelled();
+    // iTunes sales and Apple Music rankings have the same market and genre.
+    final store = storeSongs && provider == MusicChartProvider.appleMusic
+        ? appleStore
+        : null;
+    if (storeSongs &&
+        (genre == null || store?.storeFeed(country, genre) == null)) {
+      throw const MusicChartUnavailable(MusicChartFailure.unsupportedGenre);
+    }
     final cached = _charts[key];
     if (!refresh && cached != null && _now().isBefore(cached.expires)) {
       return cached.entries;
     }
     final List<MusicChartEntry> entries;
-    if (genre == null) {
+    if (store != null && genre != null) {
+      entries = await store.fetchStoreSongs(country, genre, isCurrent: current);
+    } else if (genre == null) {
       entries = await source.fetch(country,
           limit: musicChartMaximumLimit, isCurrent: current);
     } else if (source is RankedMusicChartGenreProvider &&
