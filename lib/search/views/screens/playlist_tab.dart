@@ -7,6 +7,7 @@ import 'package:clipious/playlists/views/components/playlist_list.dart';
 import 'package:clipious/search/models/search_type.dart';
 import 'package:clipious/search/states/search.dart';
 import 'package:clipious/search/views/screens/search.dart';
+import 'package:clipious/settings/states/settings.dart';
 import 'package:clipious/utils/models/paginated_list.dart';
 
 @RoutePage()
@@ -17,6 +18,7 @@ class SearchPlaylistTab extends StatelessWidget {
   Widget build(BuildContext context) {
     return Builder(builder: (context) {
       final query = context.select((SearchCubit s) => s.submittedQuery);
+      final country = context.select((SettingsCubit s) => s.state.country.code);
       final sortBy = context.select((SearchCubit s) => s.state.filters.sortBy);
       final date = context.select((SearchCubit s) => s.state.filters.date);
       final duration =
@@ -24,7 +26,7 @@ class SearchPlaylistTab extends StatelessWidget {
 
       return FractionallySizedBox(
         child: PlaylistList(
-            key: ValueKey((query, sortBy, date, duration)),
+            key: ValueKey((query, sortBy, date, duration, country)),
             paginatedList: PageBasedPaginatedList<Playlist>.onDemand(
               getPage: (page) => service
                   .search(query,

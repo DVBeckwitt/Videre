@@ -7,6 +7,7 @@ import 'package:clipious/router.dart';
 import 'package:clipious/search/models/search_type.dart';
 import 'package:clipious/search/states/search.dart';
 import 'package:clipious/search/views/screens/search.dart';
+import 'package:clipious/settings/states/settings.dart';
 import 'package:clipious/utils/models/paginated_list.dart';
 import 'package:clipious/utils/views/components/paginated_list_view.dart';
 import 'package:clipious/videos/views/components/community_browse.dart';
@@ -21,13 +22,14 @@ class SearchChannelTab extends StatelessWidget {
   Widget build(BuildContext context) {
     return Builder(builder: (context) {
       final query = context.select((SearchCubit s) => s.submittedQuery);
+      final country = context.select((SettingsCubit s) => s.state.country.code);
       final sortBy = context.select((SearchCubit s) => s.state.filters.sortBy);
       final date = context.select((SearchCubit s) => s.state.filters.date);
       final duration =
           context.select((SearchCubit s) => s.state.filters.duration);
 
       return PaginatedListView<Channel>(
-          key: ValueKey((query, sortBy, date, duration)),
+          key: ValueKey((query, sortBy, date, duration, country)),
           communityMatch: channelCommunityMatches,
           paginatedList: PageBasedPaginatedList<Channel>.onDemand(
             getPage: (page) => service

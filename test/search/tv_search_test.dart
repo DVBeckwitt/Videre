@@ -184,6 +184,34 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  testWidgets('TV ignores late results from the previous browsing country',
+      (tester) async {
+    await tester.runAsync(() => settings.setUseSearchHistory(false));
+    fakeService.deferred = true;
+    await showSearch(tester);
+    final requests = fakeService.requests;
+    expect(requests, hasLength(3));
+    await tester.runAsync(() => settings.selectCountry('Canada'));
+    await tester.pump();
+    expect(requests, hasLength(6));
+    for (final request in requests.skip(3)) {
+      expect(request.page, 1);
+      request.result.complete(SearchResults());
+    }
+    await tester.pumpAndSettle();
+    for (final request in requests.take(3)) {
+      final results = SearchResults();
+      if (request.type == SearchType.channel) {
+        results.channels.add(Channel('Old creator', 'UCabcdefghijklmnopqrstuv',
+            '', null, [], 0, null, null, false, null, '', null, null));
+      }
+      request.result.complete(results);
+    }
+    await tester.pumpAndSettle();
+    expect(find.text('Old creator'), findsNothing);
+    expect(find.text('Channels'), findsNothing);
+  });
+
   testWidgets('TV section headings belong to the current submission',
       (tester) async {
     fakeService.deferred = true;

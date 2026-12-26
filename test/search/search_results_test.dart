@@ -79,7 +79,7 @@ class _SearchService extends Service {
     return result.future;
   }
 
-  void complete(int index) {
+  void complete(int index, {String? title}) {
     final request = requests[index];
     if (hideFirstPage && request.page == 1) {
       final results = SearchResults()
@@ -92,11 +92,12 @@ class _SearchService extends Service {
       return;
     }
     final results = SearchResults()
-      ..videos.add(Video(videoId: 'result-$index', title: request.label))
-      ..channels.add(Channel(request.label, 'channel-$index', '', null, [], 0,
-          null, null, false, null, '', null, null))
+      ..videos
+          .add(Video(videoId: 'result-$index', title: title ?? request.label))
+      ..channels.add(Channel(title ?? request.label, 'channel-$index', '', null,
+          [], 0, null, null, false, null, '', null, null))
       ..playlists.add(Playlist(
-          title: request.label,
+          title: title ?? request.label,
           playlistId: 'PL-result-$index',
           author: '',
           videoCount: 0));
@@ -539,6 +540,25 @@ void main() {
       expect(fakeService.requests, hasLength(5));
       expect(find.text('dogs-views-week-long'), findsOneWidget);
       await tester.pumpWidget(const SizedBox.shrink());
+    });
+
+    testWidgets(
+        '${type.name} restarts the current query when the browsing country changes',
+        (tester) async {
+      fakeService.deferred = true;
+      await showTab(tester, type);
+      expect(fakeService.requests, hasLength(1));
+      fakeService.complete(0, title: 'Original country');
+      await tester.pumpAndSettle();
+      expect(find.text('Original country'), findsOneWidget);
+      await tester.runAsync(() => settings.selectCountry('Canada'));
+      await tester.pump();
+      expect(fakeService.requests, hasLength(2));
+      expect(fakeService.requests.last.page, 1);
+      expect(find.text('Original country'), findsNothing);
+      fakeService.complete(1, title: 'Canadian result');
+      await tester.pumpAndSettle();
+      expect(find.text('Canadian result'), findsOneWidget);
     });
 
     testWidgets('${type.name} ignores results for replaced criteria',

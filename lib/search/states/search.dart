@@ -30,12 +30,23 @@ class SearchCubit<T extends SearchState> extends Cubit<SearchState> {
   late String _query;
   String _submittedQuery = '';
   Object _resultScope = Object();
+  String? _resultCountry;
   int _suggestionRequest = 0;
 
   String get submittedQuery => _submittedQuery;
-  Object get resultScope => _resultScope;
+  Object resultScopeFor(String country) {
+    if (_resultCountry != country) {
+      _resultCountry = country;
+      _resultScope = Object();
+    }
+    return _resultScope;
+  }
+
   bool isShowingResultsFor(Object scope) =>
-      !isClosed && state.showResults && _resultScope == scope;
+      !isClosed &&
+      state.showResults &&
+      _resultScope == scope &&
+      _resultCountry == settings.state.country.code;
   bool get canRestoreResults =>
       _submittedQuery.isNotEmpty && !state.showResults;
 

@@ -102,7 +102,9 @@ class TvSearchScreen extends StatelessWidget {
                 builder: (context, search) {
               final searchCubit = context.read<SearchCubit>();
               final query = searchCubit.submittedQuery;
-              final scope = searchCubit.resultScope;
+              final country =
+                  context.select((SettingsCubit s) => s.state.country.code);
+              final scope = searchCubit.resultScopeFor(country);
               return BlocBuilder<TvSearchCubit, TvSearchState>(
                 builder: (context, _) {
                   final tvCubit = context.read<TvSearchCubit>();
