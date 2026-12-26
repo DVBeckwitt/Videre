@@ -8,9 +8,11 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:clipious/l10n/generated/app_localizations.dart';
 import 'package:settings_ui/settings_ui.dart';
 
+import '../../../videos/services/watch_history.dart' show hasHistoryAccount;
 import '../../models/db/server.dart';
 import '../screens/add_server.dart';
 import '../screens/settings.dart';
+import 'server_account_dialogs.dart';
 
 class ManagerServersView extends StatelessWidget {
   final bool showAdvanced;
@@ -72,13 +74,15 @@ class ManagerServersView extends StatelessWidget {
                                         CrossAxisAlignment.start,
                                     children: [
                                       Text(
-                                          '${cubit.isLoggedInToServer(s.accountId) ? '${locals.loggedIn}, ' : ''}${locals.tapToManage}'),
+                                          '${hasHistoryAccount(s) ? '${locals.loggedIn}, ' : ''}${locals.tapToManage}'),
                                       if (s.name.isNotEmpty) Text(s.url),
                                       if (!s.inUse)
                                         TextButton(
                                           onPressed: state.switching
                                               ? null
-                                              : () => cubit.switchServer(s),
+                                              : () => runServerAccountAction(
+                                                  context,
+                                                  () => cubit.switchServer(s)),
                                           child: Text(locals.useThisServer),
                                         ),
                                     ],

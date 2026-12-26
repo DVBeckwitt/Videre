@@ -20,14 +20,6 @@ class ServerListSettingsCubit extends Cubit<ServerListSettingsState> {
     if (!isClosed) emit(state.copyWith(dbServers: servers));
   }
 
-  bool isLoggedInToServer(String accountId) {
-    Server server = state.dbServers.firstWhere((s) => s.accountId == accountId,
-        orElse: () => const Server(url: 'notFound'));
-
-    return (server.authToken?.isNotEmpty ?? false) ||
-        (server.sidCookie?.isNotEmpty ?? false);
-  }
-
   Future<Server?> saveServer(Server server,
       {bool Function()? isRouteCurrent, Set<String>? setupDecision}) async {
     bool current() =>

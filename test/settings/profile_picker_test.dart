@@ -13,7 +13,9 @@ import 'package:clipious/settings/states/settings.dart';
 import 'package:clipious/settings/views/components/profile_picker.dart';
 import 'package:clipious/settings/views/components/watch_sync_status.dart';
 import 'package:clipious/settings/views/screens/instances.dart';
+import 'package:clipious/settings/views/screens/manage_servers.dart';
 import 'package:clipious/settings/views/screens/manage_single_server.dart';
+import 'package:clipious/settings/views/tv/screens/manage_servers.dart';
 import 'package:clipious/settings/views/tv/screens/manage_single_server.dart';
 import 'package:clipious/utils/interfaces/db.dart';
 import 'package:clipious/utils/motion.dart';
@@ -33,6 +35,7 @@ class _ProfileApp extends AppCubit {
 
   final switches = <String>[];
   final accountSwitches = <String>[];
+  Future<void>? switchPending;
   final deletions = <String>[];
   Future<void> Function()? beforeProfileSwitch;
   Future<void> Function()? afterProfileSwitch;
@@ -72,6 +75,7 @@ class _ProfileApp extends AppCubit {
   @override
   Future<Server?> switchServer(Server server) async {
     accountSwitches.add(server.accountId);
+    await switchPending;
     await db.useServer(server);
     return server;
   }
@@ -941,6 +945,94 @@ void main() {
   });
 
   for (final tv in [false, true]) {
+    Future<void> activate(WidgetTester tester, Finder target) async {
+      await tester.ensureVisible(target);
+      await tester.pumpAndSettle();
+      if (tv) {
+        final focus = find.ancestor(
+            of: target,
+            matching: find.byWidgetPredicate(
+                (widget) => widget is Focus && widget.onKeyEvent != null));
+        final child = find
+            .descendant(of: focus.first, matching: find.byType(Builder))
+            .first;
+        Focus.of(tester.element(child)).requestFocus();
+        await tester.pumpAndSettle();
+        await tester.sendKeyEvent(LogicalKeyboardKey.select);
+      } else {
+        await tester.tap(target);
+      }
+      await settle(tester);
+    }
+
+    testWidgets('saved account switch failure can be retried, TV=$tv',
+        (tester) async {
+      const first =
+          Server(id: 'one', name: 'First', url: 'https://same.example');
+      const second = Server(
+          id: 'two',
+          name: 'Other',
+          url: 'https://same.example',
+          authToken: 'fixture');
+      await tester.runAsync(() async {
+        await db.upsertServer(first);
+        await db.upsertServer(second);
+        await db.useServer(first);
+      });
+      await tester.pumpWidget(BlocProvider<AppCubit>.value(
+        value: app,
+        child: BlocProvider<SettingsCubit>(
+          create: (_) => TestSettingsCubit(SettingsState.init(), app),
+          child: MaterialApp(
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Navigator(
+                onGenerateRoute: (_) => MaterialPageRoute<void>(
+                    builder: (_) => tv
+                        ? const TvSettingsManageServersScreen()
+                        : const ManageServersScreen())),
+          ),
+        ),
+      ));
+      await settle(tester);
+      final screen =
+          find.byType(tv ? TvSettingsManageServersScreen : ManageServersScreen);
+      final host = tester.element(screen);
+      final locals = AppLocalizations.of(host)!;
+      expect(find.textContaining('${locals.loggedIn},'), findsOneWidget);
+      final use = find.text(locals.useThisServer);
+      for (final covered in [false, true]) {
+        final write = Completer<void>();
+        app.switchPending = write.future;
+        await activate(tester, use);
+        expect(find.byType(LinearProgressIndicator), findsOneWidget);
+        if (covered) {
+          unawaited(showDialog<void>(
+              context: host,
+              builder: (_) => const AlertDialog(title: Text('New dialog'))));
+          await settle(tester);
+        }
+        write.completeError(StateError('Account switch failed'));
+        await settle(tester);
+        expect(tester.takeException(), isNull);
+        expect(find.text(locals.accountActionFailed),
+            covered ? findsNothing : findsOneWidget);
+        if (covered) {
+          expect(find.text('New dialog'), findsOneWidget);
+          Navigator.of(host, rootNavigator: true).pop();
+        } else {
+          await activate(tester, find.text(locals.ok));
+        }
+        await settle(tester);
+        expect(db.getAccount(first.accountId)?.inUse, isTrue);
+        expect(find.byType(LinearProgressIndicator), findsNothing);
+      }
+      app.switchPending = null;
+      await activate(tester, use);
+      expect(app.accountSwitches, ['two', 'two', 'two']);
+      expect(db.getAccount(second.accountId)?.inUse, isTrue);
+    });
+
     for (final action in [
       'Sign in to protected server',
       if (!tv) 'Log in with token',
@@ -972,29 +1064,9 @@ void main() {
           ),
         ));
         await settle(tester);
-        Future<void> activate(Finder target) async {
-          await tester.ensureVisible(target);
-          await tester.pumpAndSettle();
-          if (tv) {
-            final focus = find.ancestor(
-                of: target,
-                matching: find.byWidgetPredicate(
-                    (widget) => widget is Focus && widget.onKeyEvent != null));
-            final child = find
-                .descendant(of: focus.first, matching: find.byType(Builder))
-                .first;
-            Focus.of(tester.element(child)).requestFocus();
-            await tester.pumpAndSettle();
-            await tester.sendKeyEvent(LogicalKeyboardKey.select);
-          } else {
-            await tester.tap(target);
-          }
-          await settle(tester);
-        }
-
-        await activate(find.text(action));
+        await activate(tester, find.text(action));
         if (action == 'Log in with cookie') {
-          await activate(find.text('OK'));
+          await activate(tester, find.text('OK'));
         }
         expect(find.text('Could not update this account. Please try again.'),
             findsOneWidget);

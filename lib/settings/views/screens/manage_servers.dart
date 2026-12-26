@@ -8,14 +8,9 @@ import 'package:clipious/settings/views/components/manager_server_inner.dart';
 import '../../../app/states/app.dart';
 
 @RoutePage()
-class ManageServersScreen extends StatefulWidget {
+class ManageServersScreen extends StatelessWidget {
   const ManageServersScreen({super.key});
 
-  @override
-  ManageServerState createState() => ManageServerState();
-}
-
-class ManageServerState extends State<ManageServersScreen> {
   @override
   Widget build(BuildContext context) {
     var locals = AppLocalizations.of(context)!;

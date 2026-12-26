@@ -6,8 +6,10 @@ import 'package:clipious/l10n/generated/app_localizations.dart';
 import 'package:clipious/router.dart';
 import 'package:clipious/settings/states/settings.dart';
 
+import '../../../../videos/services/watch_history.dart' show hasHistoryAccount;
 import '../../../models/db/server.dart';
 import '../../../states/server_list_settings.dart';
+import '../../components/server_account_dialogs.dart';
 import '../../screens/add_server.dart';
 import '../screens/settings.dart';
 
@@ -59,14 +61,16 @@ class TvManageServersInner extends StatelessWidget {
                 ),
                 title: s.name.isEmpty ? s.url : s.name,
                 description:
-                    '${s.name.isEmpty ? '' : '${s.url}\n'}${cubit.isLoggedInToServer(s.accountId) ? '${locals.loggedIn}, ' : ''}${locals.tapToManage}',
+                    '${s.name.isEmpty ? '' : '${s.url}\n'}${hasHistoryAccount(s) ? '${locals.loggedIn}, ' : ''}${locals.tapToManage}',
                 onSelected: (context) => openServer(context, s),
               ),
               if (!s.inUse)
                 SettingsTile(
                   enabled: !state.switching,
                   title: locals.useThisServer,
-                  onSelected: (_) => cubit.switchServer(s),
+                  onSelected: (_) => runServerAccountAction(
+                      context, () => cubit.switchServer(s),
+                      television: true),
                 ),
             ]),
         SettingsTile(

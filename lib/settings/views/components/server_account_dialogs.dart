@@ -8,6 +8,7 @@ import '../../../network/nerdvpn_access.dart';
 import '../../../utils.dart';
 import '../../../utils/motion.dart';
 import '../../../utils/string.dart';
+import '../../../utils/views/route_visibility.dart';
 import '../../../utils/views/tv/components/tv_button.dart';
 import '../../../utils/views/tv/components/tv_text_field.dart';
 import '../../models/errors/instance_connection_probe_failure.dart';
@@ -178,7 +179,9 @@ Future<void> runServerAccountAction(
         (error is NerdVpnAccessRequired && error.state == 'superseded')) {
       return;
     }
-    if (!context.mounted || ModalRoute.of(context)?.isCurrent == false) return;
+    if (!context.mounted) return;
+    final route = ModalRoute.of(context);
+    if (route != null && !isRouteVisible(route)) return;
     final locals = AppLocalizations.of(context)!;
     final approvalPending =
         error is NerdVpnAccessRequired && error.state == 'waiting';
