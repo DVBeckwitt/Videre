@@ -83,8 +83,7 @@ class SettingsCubit extends Cubit<SettingsState> {
     if (isClosed) return;
     EasyDebounce.cancel(_backgroundRestartDebounce);
     emit(SettingsState.init().copyWith(packageInfo: state.packageInfo));
-    await _getSubscriptionNotification();
-    if (isClosed) return;
+    if (!await _getSubscriptionNotification()) return;
     // Periodic work follows the selected person's notification preference.
     // Reuse the saved permission decision; switching never prompts for access.
     await configureBackgroundService(this);
@@ -1028,14 +1027,24 @@ class SettingsCubit extends Cubit<SettingsState> {
     }
   }
 
-  setSubscriptionsNotifications(bool value) async {
-    await fileDb.setSubscriptionNotifications(value);
-    await _getSubscriptionNotification();
+  Future<void> setSubscriptionsNotifications(bool value) async {
+    final profile = db.profileId;
+    final session = appCubit.state.sessionRevision;
+    if (!_isInteractiveSession(profile, session)) return;
+    await fileDb.forProfile(profile).setSubscriptionNotifications(value);
+    if (_isCurrentSession(profile, session)) {
+      emit(state.copyWith(subscriptionNotifications: value));
+    }
   }
 
-  _getSubscriptionNotification() async {
-    final enabled = await fileDb.getSubscriptionNotifications();
-    if (!isClosed) emit(state.copyWith(subscriptionNotifications: enabled));
+  Future<bool> _getSubscriptionNotification() async {
+    final profile = db.profileId;
+    final session = appCubit.state.sessionRevision;
+    final enabled =
+        await fileDb.forProfile(profile).getSubscriptionNotifications();
+    if (!_isCurrentSession(profile, session)) return false;
+    emit(state.copyWith(subscriptionNotifications: enabled));
+    return true;
   }
 }
 

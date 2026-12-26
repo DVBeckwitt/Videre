@@ -857,6 +857,55 @@ Future<void> main() async {
     expect(settingsCubit.state.backgroundNotifications, isFalse);
   });
 
+  test('subscription alerts follow the foreground profile during mirror repair',
+      () async {
+    final other = await db.createProfile('Other');
+    await db.useProfile(other.id);
+    // The background file can still point at the previous profile.
+    await settingsCubit.setSubscriptionsNotifications(true);
+    expect(await fileDb.forProfile('default').getSubscriptionNotifications(),
+        isFalse);
+    expect(await fileDb.forProfile(other.id).getSubscriptionNotifications(),
+        isTrue);
+    expect(settingsCubit.state.subscriptionNotifications, isTrue);
+    await db.useProfile('default');
+    await settingsCubit.reloadForProfile();
+    expect(settingsCubit.state.subscriptionNotifications, isFalse);
+    await db.useProfile(other.id);
+    await settingsCubit.reloadForProfile();
+    expect(settingsCubit.state.subscriptionNotifications, isTrue);
+  });
+
+  test('subscription alerts cannot publish a write into a later session',
+      () async {
+    final pending = settingsCubit.setSubscriptionsNotifications(true);
+    appCubit.advanceSession();
+    await pending;
+    expect(await fileDb.getSubscriptionNotifications(), isTrue);
+    expect(settingsCubit.state.subscriptionNotifications, isFalse);
+    await settingsCubit.reloadForProfile();
+    expect(settingsCubit.state.subscriptionNotifications, isTrue);
+  });
+
+  test('subscription alerts discard a read from a previous session', () async {
+    await fileDb.setSubscriptionNotifications(true);
+    final reload = settingsCubit.reloadForProfile();
+    appCubit.advanceSession();
+    await reload;
+    expect(settingsCubit.state.subscriptionNotifications, isFalse);
+    expect(workmanager.cancelUniqueCalls, 0);
+    await settingsCubit.reloadForProfile();
+    expect(settingsCubit.state.subscriptionNotifications, isTrue);
+    expect(workmanager.cancelUniqueCalls, 1);
+  });
+
+  test('subscription alerts ignore taps during a profile switch', () async {
+    appCubit.setGlobalLoading(true);
+    await settingsCubit.setSubscriptionsNotifications(true);
+    expect(await fileDb.getSubscriptionNotifications(), isFalse);
+    expect(settingsCubit.state.subscriptionNotifications, isFalse);
+  });
+
   test('profile reload replaces notification work with the selected preference',
       () async {
     await settingsCubit
