@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
 
@@ -100,6 +101,26 @@ import 'package:clipious/player/models/music_startup_budget.dart';
 import 'package:clipious/player/models/music_startup_priority.dart';
 
 import 'held_music_preparer.dart';
+
+class _CountingQueue extends ListBase<Video> {
+  _CountingQueue(this.entries);
+  final List<Video> entries;
+  int visits = 0;
+
+  @override
+  int get length => entries.length;
+  @override
+  set length(int value) => throw UnsupportedError('Read only');
+  @override
+  Video operator [](int index) {
+    visits++;
+    return entries[index];
+  }
+
+  @override
+  void operator []=(int index, Video value) =>
+      throw UnsupportedError('Read only');
+}
 
 class _ArtworkFailurePlayer extends TestPlayerCubit {
   _ArtworkFailurePlayer(super.initialState, super.settings);
@@ -701,6 +722,118 @@ void main() {
     player.playNext();
     await next.timeout(const Duration(seconds: 2));
     expect(player.state.playQueue.toList(), ['c']);
+  });
+
+  group('Previous history lookup', () {
+    const labels = MusicMetadata(title: 'Song', artist: 'Artist');
+    for (final (count, missing) in [
+      (100, 0),
+      (1000, 0),
+      (3000, 0),
+      (1000, 500)
+    ]) {
+      test(
+          'bounds source visits for $count songs and $missing missing downloads',
+          () async {
+        final targetIndex = count - 2 - missing;
+        final rows = List.generate(
+            count,
+            (i) => Video(
+                videoId: 'song-$i',
+                musicMetadata: labels,
+                explicitMusicDownload:
+                    i > targetIndex && i < count - 1 ? 'a' * 64 : null));
+        final queue = _CountingQueue(rows);
+        final fixture = TestPlayerCubit(
+            PlayerState.init(null).copyWith(
+                videos: queue,
+                currentlyPlaying: rows.last,
+                isHidden: false,
+                isAudio: true,
+                playedVideos:
+                    rows.take(count - 1).map(playbackQueueId).toList()),
+            settings);
+        addTearDown(fixture.close);
+        queue.visits = 0;
+        final target = fixture.adjacentMusicEntry(previous: true);
+        final visits = queue.visits;
+        debugPrint(
+            'Previous history: $count rows, $missing missing, $visits source visits');
+        expect(target, same(rows[targetIndex]));
+        expect(visits, inInclusiveRange(1, missing == 0 ? count : count * 2));
+      });
+    }
+
+    test(
+        'offline history follows traversal order and skips a lost device grant',
+        () async {
+      const active = DownloadedVideo(
+          videoId: 'now',
+          title: 'Now',
+          quality: 'audio',
+          lengthSeconds: 60,
+          musicMetadata: labels,
+          audioOnly: true,
+          downloadComplete: true);
+      final original = active.copyWith(videoId: 'saved');
+      final copy = original.copyWith(queueEntryId: 'saved#1');
+      final lost = active.copyWith(videoId: 'device:${'b' * 64}');
+      for (final hidden in [true, false]) {
+        final fixture = TestPlayerCubit(
+            PlayerState.init(null).copyWith(
+                offlineVideos: [copy, original, lost, active],
+                offlineCurrentlyPlaying: active,
+                isHidden: hidden,
+                isAudio: true,
+                playedVideos: ['saved', 'saved#1', lost.videoId, 'removed']),
+            settings);
+        try {
+          expect(fixture.adjacentMusicEntry(previous: true),
+              hidden ? isNull : same(copy));
+        } finally {
+          await fixture.close();
+        }
+      }
+    });
+
+    for (final hasEarlier in [true, false]) {
+      test(
+          'skips inaccessible occurrences and preserves history (earlier=$hasEarlier)',
+          () async {
+        final repeated = videos.first.copyWith(musicMetadata: labels);
+        final missing = videos[1]
+            .copyWith(musicMetadata: labels, explicitMusicDownload: 'a' * 64);
+        final current = videos.last.copyWith(musicMetadata: labels);
+        final songs = [
+          if (hasEarlier) ...[repeated, repeated],
+          missing,
+          current
+        ];
+        await player.playVideo(songs,
+            audio: true, startIndex: songs.length - 1);
+        await player.onProgress(const Duration(seconds: 1));
+        final history = player.state.playedVideos.toList();
+        final adjacent = player.adjacentMusicEntry(previous: true);
+        expect(history.last, 'b');
+        if (hasEarlier) {
+          expect(history, ['a', 'a#1', 'b']);
+          expect(adjacent, same(player.state.videos[1]));
+          final switched = player.stream
+              .firstWhere((state) => state.currentQueueId == 'a#1');
+          player.playPrevious();
+          await switched.timeout(const Duration(seconds: 2));
+          expect(player.state.playedVideos, ['a', 'b']);
+          expect(player.state.playQueue, ['c']);
+        } else {
+          expect(adjacent, isNull);
+          player.playPrevious();
+          expect(player.state.currentQueueId, 'c');
+          expect(player.state.position, Duration.zero);
+          expect(player.state.playedVideos, history);
+          expect(player.state.playQueue, isEmpty);
+        }
+      });
+    }
   });
 
   test('Watch accepts Previous immediately after Next', () async {

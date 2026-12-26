@@ -7321,12 +7321,36 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
     final current = openingMusicEntry;
     final activeId =
         current == null ? state.currentQueueId : playbackQueueId(current);
-    final id = previous
-        ? state.playedVideos.where(_canOpenQueueId).lastOrNull
-        : _nextPlayableQueueId(state, automatic: automatic);
-    if (id == null || id == activeId) return null;
-    final target = _queueEntry(id);
+    final IdedVideo? target;
+    if (previous) {
+      target = _previousPlayableEntry()?.entry;
+      if (target == null || playbackQueueId(target) == activeId) return null;
+    } else {
+      final id = _nextPlayableQueueId(state, automatic: automatic);
+      if (id == null || id == activeId) return null;
+      target = _queueEntry(id);
+    }
     return _isMusicEntry(target) ? target : null;
+  }
+
+  ({int index, IdedVideo entry})? _previousPlayableEntry() {
+    final history = state.playedVideos;
+    Map<String, IdedVideo>? byId;
+    for (var i = history.length - 1; i >= 0; i--) {
+      final id = history[i];
+      final entry = byId == null ? _queueEntry(id) : byId[id];
+      if (entry != null && _canOpenQueueEntry(entry)) {
+        return (index: i, entry: entry);
+      }
+      // Usually the newest occurrence is playable. Index only on a miss so
+      // a string of unavailable files doesn't rescan the queue for each one.
+      if (i > 0 && byId == null) {
+        final entries =
+            state.videos.isNotEmpty ? state.videos : state.offlineVideos;
+        byId = {for (final row in entries.reversed) playbackQueueId(row): row};
+      }
+    }
+    return null;
   }
 
   IdedVideo? _queueEntry(String id, [PlayerState? snapshot]) {
@@ -8316,16 +8340,14 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
     _waitingForPlaylistUserSkip = false;
     Future<void> previous() async {
       final keepPaused = _keepMusicPausedOnSkip;
-      final toPlay = state.playedVideos.where(_canOpenQueueId).lastOrNull;
-      final restartsCurrent = _musicPreviousRestartsCurrent;
+      final toPlay =
+          _musicPreviousRestartsCurrent ? null : _previousPlayableEntry();
       if (keepMediaSessionActive) {
         _takeOverAudioHandoffForSkip(
-            waitForSource: toPlay != null &&
-                !restartsCurrent &&
-                !keepPaused &&
-                shouldStartPlayback);
+            waitForSource:
+                toPlay != null && !keepPaused && shouldStartPlayback);
       }
-      if (toPlay != null && !restartsCurrent) {
+      if (toPlay != null) {
         unawaited(_finishLearning(skipped: true));
         _sessionTransitionPending = true;
         final currentVideoId = _traversalQueueId;
@@ -8334,10 +8356,10 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
           playQueue.addFirst(currentVideoId);
         }
 
-        final playedVideos = List<String>.from(state.playedVideos);
-        playedVideos.removeAt(playedVideos.lastIndexOf(toPlay));
+        final playedVideos = List<String>.from(state.playedVideos)
+          ..removeAt(toPlay.index);
         emit(state.copyWith(playQueue: playQueue, playedVideos: playedVideos));
-        await _switchQueueSuccessor(_queueEntry(toPlay)!,
+        await _switchQueueSuccessor(toPlay.entry,
             automatic: false,
             selectedByUser: true,
             playing: keepPaused ? false : null);
