@@ -6055,6 +6055,17 @@ void main() {
       audio.handleCommand(const MediaCommand(MediaCommandType.pause));
       expect(controller.state.mediaEvent.state, MediaState.error);
 
+      final failure = controller.state.mediaEvent;
+      audio.handleCommand(
+          const MediaCommand(MediaCommandType.speed, value: 1.25));
+      expect(controller.state.speed, 1.25);
+      expect(controller.state.mediaEvent, same(failure));
+      audio.handleCommand(const MediaCommand(MediaCommandType.pitch, value: 5));
+      expect(controller.state.pitchSemitones, 5);
+      audio.setSpeed(1.5);
+      audio.setPitchSemitones(12);
+      expect(controller.state.mediaEvent, same(failure));
+
       audio.onStateStreamChange(
           native_audio.PlayerState(true, ProcessingState.ready));
       audio.onDurationChanged(Duration.zero);

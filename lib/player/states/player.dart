@@ -5321,6 +5321,19 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
     handleMediaEvent(event);
     mapMediaEventToMediaHandler(event);
 
+    // A control acknowledgement can arrive after the decoder failed. Keep
+    // its new setting, but leave the error and Retry action on screen.
+    if (state.mediaEvent.state == MediaState.error &&
+        (event.state == MediaState.ready ||
+            event.state == MediaState.playing) &&
+        const {
+          MediaEventType.seek,
+          MediaEventType.volumeChanged,
+          MediaEventType.speedChanged,
+          MediaEventType.pitchChanged,
+        }.contains(event.type)) {
+      return;
+    }
     emit(state.copyWith(
         mediaEvent: event, bufferedPosition: _bufferAfter(event)));
   }

@@ -3088,6 +3088,15 @@ void main() {
       expect(player.state.isPlaying, isFalse);
       expect(player.state.mediaEvent.state, MediaState.error);
       expect(retryService.retriedVideos, isEmpty);
+      final failure = player.state.mediaEvent;
+      video.handleCommand(const MediaCommand(MediaCommandType.mute));
+      expect(player.state.muted, isTrue);
+      expect(player.state.mediaEvent, same(failure));
+      video.handleCommand(const MediaCommand(MediaCommandType.seek,
+          value: Duration(seconds: 4)));
+      await _flush();
+      expect(player.state.mediaEvent, same(failure));
+      expect(player.state.isPlaying, isFalse);
     } finally {
       await video.close();
     }
