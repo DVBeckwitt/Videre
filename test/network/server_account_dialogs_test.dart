@@ -6,6 +6,7 @@ import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/settings/states/server_settings.dart';
 import 'package:clipious/settings/views/components/server_account_dialogs.dart';
 import 'package:clipious/settings/views/tv/screens/manage_single_server.dart';
+import 'package:clipious/settings/views/screens/manage_single_server.dart';
 import 'package:clipious/utils/views/tv/components/tv_button.dart';
 import 'package:clipious/utils/views/tv/components/tv_text_field.dart';
 import 'package:flutter/material.dart';
@@ -15,7 +16,7 @@ import 'package:flutter_test/flutter_test.dart';
 
 class _PendingCookieSettings extends Cubit<ServerSettingsState>
     implements ServerSettingsCubit {
-  final Future<void> pending;
+  Future<void> pending;
   var saves = 0;
 
   _PendingCookieSettings(this.pending)
@@ -114,6 +115,18 @@ void main() {
     expect(find.text('Saved account'), findsOneWidget);
   });
 
+  List<TextEditingController> fieldControllers(
+          WidgetTester tester, bool television) =>
+      television
+          ? tester
+              .widgetList<TvTextField>(find.byType(TvTextField))
+              .map((f) => f.controller)
+              .toList()
+          : tester
+              .widgetList<TextField>(find.byType(TextField))
+              .map((f) => f.controller!)
+              .toList();
+
   Future<void> enterCredentials(WidgetTester tester, bool television) async {
     const username = 'test-person';
     const password = 'test-päss:word';
@@ -202,6 +215,34 @@ void main() {
     expect(submitted, isFalse);
   });
 
+  Future<void> showCookieHost(
+      WidgetTester tester, _PendingCookieSettings settings,
+      {required bool television}) async {
+    const account = Server(url: 'https://instance.example');
+    final open = television
+        ? const TvManageSingleServerScreen(server: account)
+            .showLogInWithCookiesDialog
+        : const ManageSingleServerScreen(server: account)
+            .showLogInWithCookiesDialog;
+    await tester.pumpWidget(MaterialApp(
+      locale: const Locale('en'),
+      localizationsDelegates: AppLocalizations.localizationsDelegates,
+      supportedLocales: AppLocalizations.supportedLocales,
+      home: BlocProvider<ServerSettingsCubit>.value(
+        value: settings,
+        child: Builder(
+            builder: (context) => Scaffold(
+                  body: TextButton(
+                    onPressed: () => open(context),
+                    child: const Text('Open cookie login'),
+                  ),
+                )),
+      ),
+    ));
+    await tester.tap(find.text('Open cookie login'));
+    await tester.pumpAndSettle();
+  }
+
   for (final fails in [false, true]) {
     testWidgets(
         'TV cookie completion preserves a newer keyboard route (failure: $fails)',
@@ -209,29 +250,19 @@ void main() {
       final saving = Completer<void>();
       final settings = _PendingCookieSettings(saving.future);
       addTearDown(settings.close);
-      const screen = TvManageSingleServerScreen(
-          server: Server(url: 'https://instance.example'));
-      await tester.pumpWidget(MaterialApp(
-        locale: const Locale('en'),
-        localizationsDelegates: AppLocalizations.localizationsDelegates,
-        supportedLocales: AppLocalizations.supportedLocales,
-        home: BlocProvider<ServerSettingsCubit>.value(
-          value: settings,
-          child: Builder(
-              builder: (context) => Scaffold(
-                    body: TextButton(
-                      onPressed: () =>
-                          screen.showLogInWithCookiesDialog(context),
-                      child: const Text('Open cookie login'),
-                    ),
-                  )),
-        ),
-      ));
-      await tester.tap(find.text('Open cookie login'));
-      await tester.pumpAndSettle();
+      await showCookieHost(tester, settings, television: true);
       final fields =
           tester.widgetList<TvTextField>(find.byType(TvTextField)).toList();
       expect(fields, hasLength(2));
+      expect(ModalRoute.of(tester.element(find.byType(TvTextField).first)),
+          isA<MaterialPageRoute<void>>());
+      final fieldContents = find
+          .descendant(
+              of: find.byType(TvTextField).first,
+              matching: find.byType(AnimatedContainer))
+          .first;
+      final usernameFocus = Focus.of(tester.element(fieldContents));
+      expect(usernameFocus.hasPrimaryFocus, isTrue);
       fields[0].controller.text = 'test-person';
       fields[1].controller.text = 'test-password';
       final field = find.byType(TvTextField).last;
@@ -267,11 +298,54 @@ void main() {
       await selectAction(tester, locals.cancel, true);
       await tester.pumpAndSettle();
       expect(find.text('Open cookie login'), findsOneWidget);
+      for (final field in fields) {
+        expect(() => field.controller.addListener(() {}), throwsFlutterError);
+      }
+      expect(() => usernameFocus.addListener(() {}), throwsFlutterError);
     });
   }
 
   for (final television in [false, true]) {
     final platform = television ? 'TV' : 'phone';
+
+    testWidgets('$platform cookie login keeps the form for a deliberate retry',
+        (tester) async {
+      final first = Completer<void>();
+      final settings = _PendingCookieSettings(first.future);
+      addTearDown(settings.close);
+      await showCookieHost(tester, settings, television: television);
+      await enterCredentials(tester, television);
+      final controllers = fieldControllers(tester, television);
+      final locals = AppLocalizations.of(tester.element(television
+          ? find.byType(TvTextField).first
+          : find.byType(TextField).first))!;
+      await selectAction(tester, locals.ok, television);
+      await tester.pump();
+      await selectAction(tester, locals.ok, television);
+      await tester.pump();
+      expect(settings.saves, 1);
+
+      first.completeError(StateError('synthetic failure detail'));
+      await tester.pumpAndSettle();
+      expect(find.text(locals.accountActionFailed), findsOneWidget);
+      expect(find.textContaining('synthetic failure detail'), findsNothing);
+      if (television) {
+        await selectAction(tester, locals.ok, true);
+      } else {
+        await tester.tap(find.text(locals.ok).hitTestable());
+      }
+      await tester.pumpAndSettle();
+      expect(controllers.map((field) => field.text),
+          ['test-person', 'test-päss:word']);
+      settings.pending = Future<void>.value();
+      await selectAction(tester, locals.ok, television);
+      await tester.pumpAndSettle();
+      expect(settings.saves, 2);
+      expect(find.text('Open cookie login'), findsOneWidget);
+      for (final controller in controllers) {
+        expect(() => controller.addListener(() {}), throwsFlutterError);
+      }
+    });
 
     testWidgets(
         '$platform Basic authentication protects input and waits for saving before closing',
@@ -320,9 +394,13 @@ void main() {
           },
           onDialogClosed: () => closed = true);
       await enterCredentials(tester, television);
+      final controllers = fieldControllers(tester, television);
       await selectAction(tester, 'Cancel', television);
       await tester.pumpAndSettle();
 
+      for (final controller in controllers) {
+        expect(() => controller.addListener(() {}), throwsFlutterError);
+      }
       expect(saves, 0);
       expect(closed, isTrue);
       expect(find.byType(AlertDialog), findsNothing);

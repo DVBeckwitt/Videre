@@ -13,12 +13,9 @@ import 'package:clipious/settings/views/components/profile_picker.dart';
 import 'package:clipious/settings/views/components/watch_sync_status.dart';
 import 'package:clipious/settings/views/components/nerdvpn_access_settings.dart';
 import 'package:clipious/network/nerdvpn_access.dart';
-import 'package:clipious/utils/views/tv/components/tv_button.dart';
 import 'package:clipious/utils/views/tv/components/tv_overscan.dart';
 
 import '../../../../app/states/app.dart';
-import '../../../../utils.dart';
-import '../../../../utils/views/tv/components/tv_text_field.dart';
 import '../../../models/db/server.dart';
 import '../../../services/media_companion_probe.dart';
 import '../../../states/server_settings.dart';
@@ -37,107 +34,8 @@ class TvManageSingleServerScreen extends StatelessWidget {
       (key, value) => context.read<ServerSettingsCubit>().addHeader(key, value),
       television: true);
 
-  void showLogInWithCookiesDialog(BuildContext context) async {
-    var locals = AppLocalizations.of(context)!;
-    var textTheme = Theme.of(context).textTheme;
-    TextEditingController userController = TextEditingController();
-    TextEditingController passwordController = TextEditingController();
-    FocusNode focusNode = FocusNode();
-    ColorScheme colors = Theme.of(context).colorScheme;
-
-    var cubit = context.read<ServerSettingsCubit>();
-
-    showTvDialog(
-        context: context,
-        builder: (BuildContext context) => [
-              Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Padding(
-                    padding: const EdgeInsets.all(8.0),
-                    child: TvTextField(
-                        leading: Icon(
-                          Icons.person,
-                          color: colors.secondary,
-                        ),
-                        autofocus: true,
-                        focusNode: focusNode,
-                        textInputAction: TextInputAction.next,
-                        controller: userController,
-                        autocorrect: false,
-                        autofillHints: const [
-                          AutofillHints.username,
-                          AutofillHints.email
-                        ],
-                        decoration: InputDecoration(
-                            label: Text(
-                          locals.username,
-                          style: TextStyle(color: colors.secondary),
-                        ))),
-                  ),
-                  Padding(
-                    padding: const EdgeInsets.all(8.0),
-                    child: TvTextField(
-                      leading: Icon(
-                        Icons.password,
-                        color: colors.secondary,
-                      ),
-                      obscureText: true,
-                      textInputAction: TextInputAction.next,
-                      autocorrect: false,
-                      controller: passwordController,
-                      autofillHints: const [AutofillHints.password],
-                      decoration: InputDecoration(
-                          label: Text(
-                        locals.password,
-                        style: TextStyle(color: colors.secondary),
-                      )),
-                    ),
-                  ),
-                ],
-              )
-            ],
-        actions: [
-          TvButton(
-            onPressed: (context) {
-              Navigator.of(context).pop();
-            },
-            child: Padding(
-              padding:
-                  const EdgeInsets.symmetric(vertical: 8.0, horizontal: 16),
-              child: Text(locals.cancel),
-            ),
-          ),
-          TvButton(
-            onPressed: (context) async {
-              if (cubit.state.authenticating) return;
-              try {
-                await cubit.logInWithCookie(
-                    userController.text, passwordController.text);
-                if (context.mounted &&
-                    ModalRoute.of(context)?.isCurrent == true) {
-                  Navigator.of(context).pop();
-                }
-              } catch (_) {
-                if (context.mounted &&
-                    ModalRoute.of(context)?.isCurrent == true) {
-                  showTvAlertdialog(context, locals.error, [
-                    Text(
-                      locals.accountActionFailed,
-                      style: textTheme.titleLarge,
-                    )
-                  ]);
-                }
-              }
-            },
-            child: Padding(
-              padding:
-                  const EdgeInsets.symmetric(vertical: 8.0, horizontal: 16),
-              child: Text(locals.ok),
-            ),
-          ),
-        ]);
-  }
+  void showLogInWithCookiesDialog(BuildContext context) =>
+      showServerCookieLoginDialog(context, television: true);
 
   Future<void> _accountAction(
           BuildContext context, Future<void> Function() action) =>

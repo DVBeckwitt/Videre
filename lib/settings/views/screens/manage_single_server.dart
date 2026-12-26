@@ -13,7 +13,6 @@ import 'package:clipious/settings/views/components/profile_picker.dart';
 import 'package:clipious/settings/views/components/watch_sync_status.dart';
 import 'package:clipious/settings/views/components/nerdvpn_access_settings.dart';
 import 'package:clipious/network/nerdvpn_access.dart';
-import 'package:clipious/utils.dart';
 import 'package:settings_ui/settings_ui.dart';
 
 import '../../models/db/server.dart';
@@ -34,38 +33,8 @@ class ManageSingleServerScreen extends StatelessWidget {
       (key, value) =>
           context.read<ServerSettingsCubit>().addHeader(key, value));
 
-  void showLogInWithCookiesDialog(BuildContext context) async {
-    var locals = AppLocalizations.of(context)!;
-    var dialogOpen = true;
-    showServerKeyValueDialog(context,
-        field1Title: locals.username,
-        field2Title: locals.password,
-        field1AutofillHints: const [
-          AutofillHints.username,
-          AutofillHints.email
-        ],
-        field2AutofillHints: const [AutofillHints.password],
-        field2Secret: true,
-        okText: locals.ok, onOk: (dialogContext, username, password) async {
-      var cubit = context.read<ServerSettingsCubit>();
-      if (cubit.state.authenticating) return;
-      try {
-        await cubit.logInWithCookie(username, password);
-        if (dialogOpen &&
-            dialogContext.mounted &&
-            ModalRoute.of(dialogContext)?.isCurrent == true) {
-          Navigator.of(dialogContext).pop();
-        }
-      } catch (_) {
-        if (dialogOpen &&
-            dialogContext.mounted &&
-            ModalRoute.of(dialogContext)?.isCurrent == true) {
-          await showAlertDialog(
-              dialogContext, locals.error, [Text(locals.accountActionFailed)]);
-        }
-      }
-    }).whenComplete(() => dialogOpen = false);
-  }
+  void showLogInWithCookiesDialog(BuildContext context) =>
+      showServerCookieLoginDialog(context);
 
   @override
   Widget build(BuildContext context) {
