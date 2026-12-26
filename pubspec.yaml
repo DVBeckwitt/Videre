@@ -25,7 +25,6 @@ dependencies:
   downloadsfolder: 1.2.0
   duration: 4.0.3
   dynamic_color: 1.8.1
-  easy_debounce: 2.0.3
   feedback: 3.2.0
   ffmpeg_kit_flutter_new_audio: 2.5.8
   file: 7.0.1

@@ -843,6 +843,33 @@ Future<void> main() async {
     expect(SettingsState.init().homeTabsLayout.encode(), layout.encode());
   });
 
+  testWidgets('settings controllers share one background restart timer',
+      (tester) async {
+    final first =
+        _BackgroundSettingsCubit(SettingsState.init(), appCubit, tester);
+    addTearDown(first.close);
+    await first
+        .saveSetting(SettingsValue(backgroundNotificationsSettingName, 'true'));
+    final other =
+        _BackgroundSettingsCubit(SettingsState.init(), appCubit, tester);
+    addTearDown(other.close);
+
+    await first.setBackgroundCheckFrequency(2);
+    await tester.pump(const Duration(seconds: 1));
+    await other.setBackgroundCheckFrequency(3);
+    await tester.pump(const Duration(seconds: 1));
+    expect(workmanager.cancelUniqueCalls, 0);
+    await tester.pump(const Duration(seconds: 1));
+    expect(workmanager.registrations, 1);
+
+    await first.setBackgroundCheckFrequency(4);
+    await other.setBackgroundNotifications(false);
+    expect(workmanager.cancelUniqueCalls, 2);
+    await tester.pump(const Duration(seconds: 2));
+    expect(workmanager.cancelUniqueCalls, 2);
+    expect(workmanager.registrations, 1);
+  });
+
   test('disabling notifications cancels a pending frequency restart', () async {
     await settingsCubit
         .saveSetting(SettingsValue(backgroundNotificationsSettingName, 'true'));
@@ -3021,6 +3048,19 @@ class _SessionAppCubit extends TestAppCubit {
 
   void advanceSession() =>
       emit(state.copyWith(sessionRevision: state.sessionRevision + 1));
+}
+
+class _BackgroundSettingsCubit extends TestSettingsCubit {
+  _BackgroundSettingsCubit(super.initialState, super.appCubit, this.tester);
+
+  final WidgetTester tester;
+
+  // Let the database finish its writes on real time while the test advances
+  // the timer that settings starts after each write.
+  @override
+  Future<void> saveSetting(SettingsValue setting) async {
+    await tester.runAsync(() => super.saveSetting(setting));
+  }
 }
 
 class _DelayedSettingsDb implements IDbClient {

@@ -3,7 +3,6 @@ import 'dart:convert';
 import 'dart:typed_data' show Float32List;
 
 import 'package:awesome_notifications/awesome_notifications.dart';
-import 'package:easy_debounce/easy_debounce.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
@@ -58,7 +57,6 @@ part 'settings.freezed.dart';
 
 const skipSteps = [5, 10, 15, 20, 30, 60];
 const defaultStep = 10;
-const _backgroundRestartDebounce = 'restarting-background-service';
 
 enum MusicPreviousTrackPolicy { previousTrack, restartCurrentAfterThreshold }
 
@@ -70,6 +68,8 @@ enum EnableBackGroundNotificationResponse {
 }
 
 class SettingsCubit extends Cubit<SettingsState> {
+  // All settings controllers schedule the same periodic background task.
+  static Timer? _backgroundRestart;
   final AppCubit appCubit;
   bool _backupBusy = false;
   final _pendingSettingWrites = <String, Future<void>>{};
@@ -81,7 +81,7 @@ class SettingsCubit extends Cubit<SettingsState> {
 
   Future<void> reloadForProfile() async {
     if (isClosed) return;
-    EasyDebounce.cancel(_backgroundRestartDebounce);
+    _backgroundRestart?.cancel();
     emit(SettingsState.init().copyWith(packageInfo: state.packageInfo));
     if (!await _getSubscriptionNotification()) return;
     // Periodic work follows the selected person's notification preference.
@@ -316,7 +316,7 @@ class SettingsCubit extends Cubit<SettingsState> {
         }
       }
     } else {
-      EasyDebounce.cancel(_backgroundRestartDebounce);
+      _backgroundRestart?.cancel();
     }
 
     await _set(backgroundNotificationsSettingName, enabled);
@@ -341,8 +341,9 @@ class SettingsCubit extends Cubit<SettingsState> {
     if (!current()) return;
     await _set(backgroundCheckFrequency, hours);
     if (!current() || !state.backgroundNotifications) return;
-    EasyDebounce.debounce(
-        _backgroundRestartDebounce, const Duration(seconds: 2), () {
+    _backgroundRestart?.cancel();
+    _backgroundRestart = Timer(const Duration(seconds: 2), () {
+      _backgroundRestart = null;
       if (current() && state.backgroundNotifications) setupTasks(this);
     });
   }
