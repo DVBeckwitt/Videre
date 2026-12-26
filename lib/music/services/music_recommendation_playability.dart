@@ -55,6 +55,7 @@ typedef _Observation = ({
   bool? playable,
   bool excludedFromDiscovery,
   bool collection,
+  bool metadataOnly,
   DateTime until,
   int? historyRevision,
   ({MusicAudioQuality quality, DateTime at})? opening,
@@ -68,7 +69,7 @@ final class MusicRecommendationPlayability {
       Expando<Map<String, MusicRecommendationPlayability>>();
   static final _testOverrides = Expando<
       ({
-        MusicRecommendationPreflight preflight,
+        MusicRecommendationPreflight? preflight,
         MusicRecommendationPreflight? decodedPreflight,
         DateTime Function()? clock,
         Server primary,
@@ -104,7 +105,7 @@ final class MusicRecommendationPlayability {
 
   @visibleForTesting
   static MusicRecommendationPlayability installForTesting(IDbClient database,
-      {required MusicRecommendationPreflight preflight,
+      {required MusicRecommendationPreflight? preflight,
       MusicRecommendationPreflight? decodedPreflight,
       DateTime Function()? clock,
       Server? primary,
@@ -641,7 +642,9 @@ final class MusicRecommendationPlayability {
       final video = toVideo(candidate);
       if (!_admitted(video, primary)) continue;
       final key = (scope, video.videoId);
-      if (retryFailedProbes && _evidence[key]?.playable != true) {
+      if (retryFailedProbes &&
+          _evidence[key]?.playable != true &&
+          _evidence[key]?.metadataOnly != true) {
         _evidence.remove(key);
       }
       switch (_preference(key)) {
@@ -689,7 +692,10 @@ final class MusicRecommendationPlayability {
       return decoder;
     }
     final observation = _evidence[key];
-    return observation != null && now.isBefore(observation.until)
+    // A collection verdict alone says nothing about an ordinary opening.
+    return observation != null &&
+            !observation.metadataOnly &&
+            now.isBefore(observation.until)
         ? observation
         : null;
   }
@@ -698,6 +704,7 @@ final class MusicRecommendationPlayability {
       {bool fromDecoder = false,
       MusicAudioQuality? opening,
       bool? collection,
+      bool metadataOnly = false,
       bool excludedFromDiscovery = false}) {
     final wasPlayable = _recent(key)?.playable == true;
     final wasCollection = _knownCollection(key);
@@ -718,6 +725,7 @@ final class MusicRecommendationPlayability {
       playable: playable,
       excludedFromDiscovery: excludedFromDiscovery,
       collection: collection ?? wasCollection,
+      metadataOnly: metadataOnly,
       until: now.add(lifetime),
       historyRevision: fromDecoder ? musicHistoryPrivacyRevision.value : null,
       opening: playable == true && opening != null
@@ -814,6 +822,7 @@ final class MusicRecommendationPlayability {
         current();
     bool needsProbe(Video video) =>
         _admitted(video, connection) &&
+        (!discovery || !_knownCollection((scope, video.videoId))) &&
         _recent((scope, video.videoId)) == null &&
         !attempted.contains(video.videoId);
 
@@ -870,9 +879,17 @@ final class MusicRecommendationPlayability {
         final key = (scope, video.videoId);
         if (!needsProbe(video)) continue;
         if (_inFlight[key] case final pending?) {
+          // A discovery-only lookup may already have declined the opening.
+          // Reconsider this ID once it publishes its metadata and releases.
+          if (!discovery && pending.metadataOnly) {
+            needsSlot = true;
+            continue;
+          }
           monitored?.add(pending);
-          pending.waiters
-              ?.add(() => awaitingResult() && _admitted(video, connection));
+          pending.waiters?.add((
+            discovery: discovery,
+            current: () => awaitingResult() && _admitted(video, connection)
+          ));
           attempted.add(video.videoId);
           onProbeConsidered?.call(video.videoId);
         } else if (_inFlight.length < maximumConcurrent) {
@@ -1019,7 +1036,7 @@ final class MusicRecommendationPlayability {
         identical(_inFlight[key], request) &&
         !request.cancel.isCancelled &&
         !waitingForSelectedPlayback &&
-        (current() || request.hasWaiters);
+        (current() || request.hasWaiters());
     void recheck() {
       if (!admitted()) request.cancel.cancel();
     }
@@ -1038,7 +1055,7 @@ final class MusicRecommendationPlayability {
     var excluded = false;
     // Prepared openings may contain only queue metadata. A successful byte
     // check cannot clear an earlier collection verdict for this upload.
-    bool? collection =
+    request.collection =
         preparedProbe != null && isGenreRecordingCollection(video)
             ? true
             : null;
@@ -1056,8 +1073,7 @@ final class MusicRecommendationPlayability {
                     admitted,
                     (quality) => opening = quality,
                     discovery ? () => excluded = true : null,
-                    () => request.metadataServerError = true,
-                    (value) => collection = value),
+                    request),
           ),
         )
             .timeout(
@@ -1072,19 +1088,21 @@ final class MusicRecommendationPlayability {
             primary,
             key,
             result,
-            result == true
+            result == true || request.metadataOnly
                 ? _verifiedLifetime
                 : result == false
                     ? _retryLifetime
                     : unknownLifetime,
             opening: opening,
             excludedFromDiscovery: excluded,
-            collection: collection,
+            collection: request.collection,
+            metadataOnly: request.metadataOnly,
           );
         }
       } on Exception {
         if (admitted() && preparedProbe == null) {
-          _store(primary, key, null, unknownLifetime, collection: collection);
+          _store(primary, key, null, unknownLifetime,
+              collection: request.collection);
         }
       } on StateError {
         // The route or candidate was revoked while resolving this request.
@@ -1105,8 +1123,7 @@ final class MusicRecommendationPlayability {
     bool Function() isCurrent,
     void Function(MusicAudioQuality) onAudioOpening,
     void Function()? excludeFromDiscovery,
-    VoidCallback onMetadataServerError,
-    void Function(bool) classifyCollection,
+    _PendingProbe request,
   ) async {
     final api = globals.service;
     if (!isCurrent()) return null;
@@ -1146,7 +1163,7 @@ final class MusicRecommendationPlayability {
           !error.isGatewayResponse &&
           !error.responseWasHtml &&
           !error.blocksFurtherFeedRequests) {
-        onMetadataServerError();
+        request.metadataServerError = true;
       }
       if (error is Error &&
           error is! StateError &&
@@ -1160,10 +1177,15 @@ final class MusicRecommendationPlayability {
         !automaticMusicCandidate(detail)) {
       return false;
     }
-    classifyCollection(isGenreRecordingCollection(detail));
+    request.collection = isGenreRecordingCollection(detail);
     // Search may omit the category or shorten the description. A conflict
     // removes the card without reporting an audio or decoder failure.
     if (excludeFromDiscovery != null) {
+      if (request.collection == true &&
+          !request.hasWaiters(ordinaryOnly: true)) {
+        request.metadataOnly = true;
+        return null;
+      }
       final genre = detail.genre?.trim().toLowerCase();
       if ((genre != null && genre.isNotEmpty && genre != 'music') ||
           _owner.getAllFilters().any((filter) => filter.filterVideo(detail))) {
@@ -1225,13 +1247,18 @@ final class _PendingProbe {
 
   final cancel = HttpRequestCancellation();
   bool metadataServerError = false;
-  final List<bool Function()>? waiters;
+  bool? collection;
+  bool metadataOnly = false;
+  final List<({bool discovery, bool Function() current})>? waiters;
   late final Future<void> done;
 
-  bool get hasWaiters => waiters?.any((current) => current()) == true;
+  bool hasWaiters({bool ordinaryOnly = false}) =>
+      waiters?.any((waiter) =>
+          (!ordinaryOnly || !waiter.discovery) && waiter.current()) ==
+      true;
 
   void cancelIfUnshared() {
-    if (!hasWaiters) cancel.cancel();
+    if (!hasWaiters()) cancel.cancel();
   }
 }
 

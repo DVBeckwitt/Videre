@@ -74,12 +74,14 @@ final class _Trickle extends http.BaseClient {
 class _GenreMetadata extends Service {
   Video detail = _song;
   int reads = 0;
+  Completer<void>? pending;
 
   @override
   Future<Video> getMusicRecommendationMetadata(String videoId,
       {required Server serverOverride,
       required bool Function() isCurrent}) async {
     reads++;
+    await pending?.future;
     return detail;
   }
 }
@@ -584,6 +586,82 @@ void main() {
       Uri.parse('${_primary.url}/api/v1/videos/${_song.videoId}?local=true')
     ]);
   });
+
+  for (final join in ['none', 'ordinary', 'discovery']) {
+    test('collection metadata skips only discovery openings (waiter: $join)',
+        () async {
+      final database = await SembastSqfDb.createInMemory();
+      await database.upsertServer(_primary);
+      final previousService = globals.service;
+      globals.db = database;
+      final api = _GenreMetadata()
+        ..detail = _song.copyWith(
+            title: 'Late Shift (DJ Set)',
+            adaptiveFormats: [_audio('sample', 'audio/mp4')])
+        ..pending = Completer<void>();
+      globals.service = api;
+      addTearDown(() async {
+        globals.service = previousService;
+        await database.close();
+      });
+      var now = DateTime.utc(2026);
+      final policy = MusicRecommendationPlayability.installForTesting(database,
+          preflight: null, primary: _primary, clock: () => now);
+      var openings = 0;
+      await HttpOverrides.runZoned(() async {
+        final started = Completer<void>();
+        final discovery = policy.filter([_song],
+            toVideo: (v) => v,
+            discovery: true,
+            onProbeConsidered: (_) => started.complete());
+        await started.future;
+        final joined = Completer<void>();
+        Future<Video?> ordinary() => policy.pickPreferred([_song],
+            toVideo: (v) => v,
+            isCurrent: () => true,
+            maximumUnknownProbes: 1,
+            onProbeConsidered: (_) => joined.complete());
+        final waiter = switch (join) {
+          'ordinary' => ordinary(),
+          'discovery' => policy.filter([_song],
+              toVideo: (v) => v,
+              discovery: true,
+              onProbeConsidered: (_) => joined.complete()),
+          _ => null,
+        };
+        if (waiter != null) await joined.future;
+        api.pending!.complete();
+        await discovery;
+        await waiter;
+        expect(openings, join == 'ordinary' ? 1 : 0);
+        expect(policy.isCollectionUpload(_song), isTrue);
+        expect(policy.isKnownUnplayable(_song), isFalse);
+        expect(policy.isKnownPlayable(_song), isFalse);
+        await policy.filter([_song], toVideo: (v) => v, discovery: true);
+        expect(api.reads, 1);
+        if (join == 'discovery') {
+          now = now.add(const Duration(minutes: 9));
+          expect(policy.isCollectionUpload(_song), isFalse);
+          await policy.filter([_song], toVideo: (v) => v, discovery: true);
+          expect(api.reads, 2);
+          expect(openings, 0);
+          expect(policy.isCollectionUpload(_song), isTrue);
+          await database.useServer(
+              const Server(id: 'other', url: 'https://other.example'));
+          expect(policy.isCollectionUpload(_song), isFalse);
+          return;
+        }
+        if (waiter == null) await ordinary();
+        expect(openings, 1);
+        expect(api.reads, join == 'ordinary' ? 1 : 2);
+        expect(policy.isCollectionUpload(_song), isTrue);
+      }, createHttpClient: (_) {
+        openings++;
+        throw const SocketException(
+            'Synthetic opening stopped before transport');
+      });
+    });
+  }
 
   test('genre collection proof refreshes from matching full details', () async {
     final database = await SembastSqfDb.createInMemory();
