@@ -631,6 +631,7 @@ class _MusicPlayerState extends State<MusicPlayer>
       final showQueue =
           wideTouch ? _wideQueueVisible : _queueVisibility == true;
       final sideQueue = wide && showQueue;
+      final nowPlayingVisible = !showQueue || sideQueue;
       final interactiveArtwork =
           wideTouch || sideQueue || (!showQueue && !_draggingQueue);
       final swipeToMinimize = !widget.television &&
@@ -641,7 +642,7 @@ class _MusicPlayerState extends State<MusicPlayer>
           !state.isClosing &&
           MinimizeDragScope.maybeOf(context) != null;
       final allowLocalVideo =
-          onDevice && advisoryQueueId != null && (!showQueue || sideQueue);
+          onDevice && advisoryQueueId != null && nowPlayingVisible;
       final allowOnlineArtwork = pending == null &&
           video != null &&
           !onDevice &&
@@ -651,7 +652,7 @@ class _MusicPlayerState extends State<MusicPlayer>
           !state.isMini &&
           !state.isHidden &&
           !state.isClosing &&
-          (!showQueue || sideQueue);
+          nowPlayingVisible;
       final shortLandscape = !wideTouch &&
           !sideQueue &&
           constraints.maxWidth >= 480 &&
@@ -1003,6 +1004,7 @@ class _MusicPlayerState extends State<MusicPlayer>
                                   ),
                                 ],
                                 _progress(context, player, state,
+                                    visible: nowPlayingVisible,
                                     style: scrubber,
                                     length: video?.lengthSeconds ??
                                         offline?.lengthSeconds,
@@ -1742,7 +1744,8 @@ class _MusicPlayerState extends State<MusicPlayer>
           videoSurfaceBuilder: widget.videoSurfaceBuilder);
 
   Widget _progress(BuildContext context, PlayerCubit player, PlayerState state,
-      {required MusicScrubberStyle style,
+      {required bool visible,
+      required MusicScrubberStyle style,
       required int? length,
       required bool live}) {
     final locals = AppLocalizations.of(context)!;
@@ -1855,6 +1858,7 @@ class _MusicPlayerState extends State<MusicPlayer>
       if (recording == null || !canSeek) return slider(null);
       return _WaveformScrubber(
         key: ValueKey(recordingOwner),
+        visible: visible,
         profileId: session.profileId,
         source: recording.source,
         isCurrent: recordingIsCurrent,
@@ -2291,12 +2295,14 @@ Future<void> _showMusicSleepTimer(
 class _WaveformScrubber extends StatefulWidget {
   const _WaveformScrubber({
     required super.key,
+    required this.visible,
     required this.profileId,
     required this.source,
     required this.isCurrent,
     required this.builder,
   });
 
+  final bool visible;
   final String profileId;
   final MusicWaveformSource source;
   final bool Function() isCurrent;
@@ -2306,22 +2312,49 @@ class _WaveformScrubber extends StatefulWidget {
   State<_WaveformScrubber> createState() => _WaveformScrubberState();
 }
 
-class _WaveformScrubberState extends State<_WaveformScrubber> {
-  late final _request =
-      MusicWaveforms.instance.load(widget.profileId, widget.source);
+class _WaveformScrubberState extends State<_WaveformScrubber>
+    with WidgetsBindingObserver {
+  MusicWaveformRequest? _request;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed &&
+        _request == null &&
+        widget.visible) {
+      setState(() {});
+    }
+  }
 
   @override
   void dispose() {
-    unawaited(_request.cancel());
+    WidgetsBinding.instance.removeObserver(this);
+    unawaited(_request?.cancel());
     super.dispose();
   }
 
   @override
-  Widget build(BuildContext context) => FutureBuilder<List<double>?>(
-        future: _request.peaks,
-        builder: (context, snapshot) =>
-            widget.builder(widget.isCurrent() ? snapshot.data : null),
-      );
+  Widget build(BuildContext context) {
+    final lifecycle = WidgetsBinding.instance.lifecycleState;
+    if (_request == null &&
+        widget.visible &&
+        (lifecycle == null || lifecycle == AppLifecycleState.resumed) &&
+        TickerMode.of(context) &&
+        ModalRoute.isCurrentOf(context) != false &&
+        widget.isCurrent()) {
+      _request = MusicWaveforms.instance.load(widget.profileId, widget.source);
+    }
+    return FutureBuilder<List<double>?>(
+      future: _request?.peaks,
+      builder: (context, snapshot) =>
+          widget.builder(widget.isCurrent() ? snapshot.data : null),
+    );
+  }
 }
 
 class _MusicAdvisoryBadge extends StatelessWidget {

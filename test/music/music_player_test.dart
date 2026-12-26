@@ -860,16 +860,21 @@ void main() {
     });
   }
 
-  testWidgets('Wave follows the mounted song and retires old seeks and peaks',
-      (tester) async {
+  void mockWaveform(Future<Object?> Function(MethodCall) handler) {
     const channel =
         MethodChannel('com.github.dvbeckwitt.videre/music_waveform');
     final messenger =
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(channel, handler);
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+  }
+
+  testWidgets('Wave follows the mounted song and retires old seeks and peaks',
+      (tester) async {
     final extracts = <String, Completer<List<double>>>{};
     final cancelled = <int>{};
     final requests = <String, int>{};
-    messenger.setMockMethodCallHandler(channel, (call) async {
+    mockWaveform((call) async {
       final args = call.arguments as Map;
       final id = args['requestId'] as int;
       if (call.method == 'cancel') {
@@ -882,7 +887,6 @@ void main() {
       requests[uri] = id;
       return (extracts[uri] = Completer<List<double>>()).future;
     });
-    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
 
     MountedMusicWaveform fixture(String name, int revision) => (
           source: (
@@ -2145,6 +2149,107 @@ void main() {
         offlineCurrentlyPlaying: entries.first,
         playQueue: ListQueue.of([entries.last.videoId])));
     return tracks;
+  }
+
+  for (final wide in [false, true]) {
+    testWidgets(
+        'Wave defers hidden tracks until Now Playing returns, wide=$wide',
+        (tester) async {
+      final tracks = await seedDeviceQueue(tester);
+      final first = tracks.first.uri;
+      final second = tracks.last.uri;
+      final revisions = <String>[];
+      final extracts = <String>[];
+      void expectReads(List<String> uris) {
+        expect(extracts, uris);
+        expect(revisions, uris);
+      }
+
+      mockWaveform((call) async {
+        if (call.method == 'cancel') return null;
+        final uri = call.arguments['uri'] as String;
+        if (call.method == 'revision') {
+          revisions.add(uri);
+          return null;
+        }
+        expect(call.method, 'extract');
+        extracts.add(uri);
+        return List.filled(
+            call.arguments['binCount'] as int, uri == first ? .25 : .75);
+      });
+      MountedMusicWaveform recording(String uri, int revision) => (
+            source: (uri: Uri.parse(uri), startUs: null, endUs: null),
+            revision: revision,
+            duration: const Duration(minutes: 3),
+          );
+      final audio = _MountedWaveformAudio()
+        ..mountedMusicWaveform = recording(first, 1);
+      Future<void> playTrack(int index, int revision) async {
+        audio.mountedMusicWaveform = recording(tracks[index].uri, revision);
+        await player.seed(player.state.copyWith(
+            offlineCurrentlyPlaying: player.state.offlineVideos[index]));
+        await tester.pumpAndSettle();
+      }
+
+      player.manualMusicPreparer = audio;
+      await tester.runAsync(() => MusicScrubberStyle.wave.save(db));
+      await pump(tester,
+          size: wide ? const Size(1024, 720) : const Size(390, 844));
+      await tester.pumpAndSettle();
+      final scrubber = find.byType(MusicPlayerScrubber);
+      List<double>? peaks() =>
+          tester.widget<MusicPlayerScrubber>(scrubber).waveformPeaks;
+      final initial = peaks();
+      expect(initial?.first, .25);
+      if (!wide) {
+        await tap(tester, 'music-player-queue');
+        await tap(tester, 'music-player-close-queue');
+        expect(peaks(), same(initial));
+        await tap(tester, 'music-player-queue');
+      }
+      expect(find.byType(MusicQueue), findsOneWidget);
+      await playTrack(1, 2);
+      if (!wide) {
+        expectReads([first]);
+        expect(peaks(), isNull);
+        await tap(tester, 'music-player-close-queue');
+      }
+      expectReads([first, second]);
+      expect(peaks()?.first, .75);
+
+      final navigator = Navigator.of(tester.element(scrubber));
+      unawaited(navigator
+          .push<void>(MaterialPageRoute(builder: (_) => const Scaffold())));
+      await tester.pumpAndSettle();
+      await playTrack(0, 3);
+      await playTrack(1, 4);
+      await playTrack(0, 5);
+      expectReads([first, second]);
+      navigator.pop();
+      await tester.pumpAndSettle();
+      expectReads([first, second, first]);
+      expect(peaks()?.first, .25);
+
+      final binding = tester.binding;
+      final lifecycle = binding.lifecycleState;
+      addTearDown(() => binding.handleAppLifecycleStateChanged(
+          lifecycle ?? AppLifecycleState.resumed));
+      binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      await playTrack(1, 6);
+      expectReads([first, second, first]);
+      expect(peaks(), isNull);
+      binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      final resumed = peaks();
+      expect(resumed?.first, .75);
+      binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      await tester.pump();
+      binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(peaks(), same(resumed));
+      expectReads([first, second, first, second]);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
   }
 
   const songActionsTrack = Video(
