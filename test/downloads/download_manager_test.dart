@@ -51,6 +51,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/foundation.dart';
 import 'package:dio/dio.dart';
+import 'package:downloadsfolder/downloadsfolder_platform_interface.dart';
 import 'package:crypto/crypto.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -69,6 +70,18 @@ class _Player extends Fake implements PlayerCubit {
           bool fromMusic = false,
           bool songTap = false}) async =>
       playback.add(videos);
+}
+
+class _TestDownloadFolder extends DownloadsfolderPlatform {
+  final Directory directory;
+  _TestDownloadFolder(this.directory);
+
+  @override
+  Future<bool> copyFileIntoDownloadFolder(String filePath, String fileName,
+      {File? file, String? desiredExtension}) async {
+    await File(filePath).copy(p.join(directory.path, fileName));
+    return true;
+  }
 }
 
 class _Settings extends Fake implements SettingsCubit {
@@ -4015,6 +4028,111 @@ void main() {
     await db.upsertDownload(savedSong);
     manager.setVideos();
     expect(await manager.copyToDownloadFolder(savedSong), isFalse);
+  });
+
+  test('a legacy Downloads selection follows chapters backfilled by Watch',
+      () async {
+    final saved = video.copyWith(downloadComplete: true);
+    await db.upsertDownload(saved);
+    final file = File(await saved.effectivePath);
+    await file.writeAsBytes([1, 2, 3]);
+    manager.setVideos();
+    final snapshot = manager.state.videos.single;
+    expect(snapshot.chapters, isNull);
+    const chapters = [VideoChapter(title: 'Intro', start: Duration.zero)];
+    await db.backfillDownloadChapters(snapshot, chapters);
+    expect(await manager.verifyPlaybackFile(snapshot), isTrue);
+    final selection = snapshot.copyWith(
+        queueEntryId: 'second-occurrence',
+        explicitMusicDownload: 'selected-rendition');
+    final ready = (await manager.availableForPlayback([selection])).single;
+    expect(ready.queueEntryId, selection.queueEntryId);
+    expect(ready.explicitMusicDownload, selection.explicitMusicDownload);
+    expect(ready.chapters?.single.title, 'Intro');
+    final destination =
+        await Directory(p.join(documentsDirectory.path, 'export')).create();
+    final platform = DownloadsfolderPlatform.instance;
+    DownloadsfolderPlatform.instance = _TestDownloadFolder(destination);
+    addTearDown(() => DownloadsfolderPlatform.instance = platform);
+    expect(await manager.copyToDownloadFolder(snapshot), isTrue);
+    final copy = destination.listSync().whereType<File>().single;
+    expect(await copy.readAsBytes(), [1, 2, 3]);
+    await manager.playAll();
+    final played = (manager.player as _Player).playback.single.single;
+    expect(played.chapters?.single.title, 'Intro');
+    expect(db.getDownloadByVideoId(saved.videoId)?.chapters?.single.title,
+        'Intro');
+
+    // Losing the file must retain the metadata Watch already stored.
+    await file.delete();
+    expect(await manager.verifyPlaybackFile(snapshot), isFalse);
+    final missing = db.getDownloadByVideoId(saved.videoId)!;
+    expect(missing.downloadFailed, isTrue);
+    expect(missing.chapters?.single.title, 'Intro');
+  });
+
+  for (final replace in [false, true]) {
+    test(
+        replace
+            ? 'a missing-file write queued behind a replacement leaves it playable'
+            : 'a missing-file write queued behind Watch keeps the committed chapters',
+        () async {
+      final saved = video.copyWith(
+          downloadComplete: true, folderUri: folder, storageUri: document);
+      await db.upsertDownload(saved);
+      manager.setVideos();
+      final snapshot = manager.state.videos.single;
+      final checking = Completer<void>();
+      final playable = Completer<bool>();
+      messenger.setMockMethodCallHandler(storageChannel, (_) {
+        checking.complete();
+        return playable.future;
+      });
+      final verifying = manager.verifyPlaybackFile(snapshot);
+      await checking.future;
+
+      final holding = Completer<void>();
+      final release = Completer<void>();
+      final lock = (db as SembastSqfDb).db.transaction((_) async {
+        holding.complete();
+        await release.future;
+      });
+      await holding.future;
+      final replacement = saved.copyWith(storageUri: '${document}2');
+      final change = replace
+          ? db.upsertDownload(replacement)
+          : db.backfillDownloadChapters(snapshot,
+              const [VideoChapter(title: 'Intro', start: Duration.zero)]);
+      playable.complete(false);
+      // Let the mocked platform response enqueue the missing-file write.
+      await Future<void>.delayed(Duration.zero);
+      release.complete();
+      await lock;
+      await change;
+      expect(await verifying, isFalse);
+      final current = db.getDownloadByVideoId(saved.videoId)!;
+      if (replace) {
+        expect(current.toJson(), replacement.toJson());
+      } else {
+        expect(current.downloadFailed, isTrue);
+        expect(current.chapters?.single.title, 'Intro');
+      }
+    });
+  }
+
+  test('a conflicting known chapter list is a different Downloads selection',
+      () async {
+    final old = video.copyWith(
+        downloadComplete: true,
+        chapters: const [VideoChapter(title: 'Old', start: Duration.zero)]);
+    await db.upsertDownload(old);
+    await File(await old.effectivePath).writeAsBytes([1]);
+    manager.setVideos();
+    final snapshot = manager.state.videos.single;
+    await db.upsertDownload(old.copyWith(
+        chapters: const [VideoChapter(title: 'New', start: Duration.zero)]));
+    expect(await manager.verifyPlaybackFile(snapshot), isFalse);
+    expect(db.getDownloadByVideoId(old.videoId)?.chapters?.single.title, 'New');
   });
 
   test('Play all skips missing private media and keeps valid legacy files',

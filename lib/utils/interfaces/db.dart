@@ -268,6 +268,12 @@ abstract class IDbClient {
 
   Future<void> upsertDownload(DownloadedVideo vid);
 
+  /// Mark the observed file unavailable only while its saved source still matches.
+  Future<void> markDownloadFileMissing(DownloadedVideo expected,
+          {required String? folderUri, required String? storageUri}) =>
+      throw UnsupportedError(
+          'Download verification requires a writable library');
+
   /// Bind a legacy transfer only if it is still queued when the write runs.
   Future<DownloadedVideo?> bindQueuedDownloadAccount(
           DownloadedVideo job, String accountId) =>

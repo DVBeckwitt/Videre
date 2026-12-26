@@ -2115,6 +2115,33 @@ class SembastSqfDb extends IDbClient {
       });
 
   @override
+  Future<void> markDownloadFileMissing(DownloadedVideo expected,
+          {required String? folderUri, required String? storageUri}) =>
+      _writeProfile((owner, txn) async {
+        if (expected.profileId != owner.profileId) return;
+        final record = owner.downloadedVideosStore.record(expected.videoId);
+        final row = await record.get(txn);
+        if (row == null ||
+            expected.reconcileSavedChapters(
+                    owner._readDownload(expected.videoId, row)) ==
+                null) {
+          return;
+        }
+        await record.update(txn, {
+          'folderUri': folderUri,
+          'storageUri': storageUri,
+          'downloadComplete': false,
+          'downloadFailed': true,
+          'downloadFailureReason': null,
+          'downloadFailureHttpStatus': null,
+          'playbackProvenance': null,
+          'completedAt': null,
+          'providerAddedAt': null,
+          'estimatedAddedAt': null,
+        });
+      });
+
+  @override
   Future<void> upsertDownload(DownloadedVideo vid) async {
     if (vid.profileId != profileId) {
       throw StateError('Download belongs to a different profile');

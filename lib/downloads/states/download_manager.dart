@@ -3640,14 +3640,18 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
     }
   }
 
-  bool _isCurrentDownload(DownloadedVideo video) {
+  DownloadedVideo? _currentDownload(DownloadedVideo video) {
     if (!_current ||
         _switchingProfile ||
         video.profileId != _library.profileId ||
-        _deleting.contains(video.videoId)) return false;
-    final saved = _library.getDownloadByVideoId(video.videoId);
+        _deleting.contains(video.videoId)) {
+      return null;
+    }
     // The Downloads list takes its ID from the database key.
-    return video.hasSameSavedData(saved?.copyWith(videoId: video.videoId));
+    final saved = _library
+        .getDownloadByVideoId(video.videoId)
+        ?.copyWith(videoId: video.videoId);
+    return video.reconcileSavedChapters(saved);
   }
 
   Future<List<DownloadedVideo>> availableForPlayback(
@@ -3657,15 +3661,16 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
         final library = _library;
         final available = <DownloadedVideo>[];
         final inaccessible = <DownloadedVideo, PlatformException>{};
-        for (final video in requested) {
+        for (final snapshot in requested) {
           if (!_current || _switchingProfile) return <DownloadedVideo>[];
-          if (!video.downloadComplete ||
-              video.downloadFailed ||
-              video.storageFailed ||
-              video.authenticationRequired ||
-              !_isCurrentDownload(video)) {
+          if (!snapshot.downloadComplete ||
+              snapshot.downloadFailed ||
+              snapshot.storageFailed ||
+              snapshot.authenticationRequired) {
             continue;
           }
+          final video = _currentDownload(snapshot);
+          if (video == null) continue;
           final uri = video.storageUri;
           final bool playable;
           if (uri == null) {
@@ -3687,45 +3692,42 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
               continue;
             }
           }
-          if (!_isCurrentDownload(video)) continue;
+          final current = _currentDownload(video);
+          if (current == null) continue;
           if (playable) {
-            available.add(video);
+            available.add(current);
           } else {
             final document = uri == null ? null : Uri.parse(uri);
             final treeDocument = document?.pathSegments.firstOrNull == 'tree';
             // The validated document URI retains the destination of a legacy
             // SAF or MediaStore row whose separate folder URI was not saved.
             final folder = video.folderUri ??
-                (document == null
-                    ? null
-                    : document
-                        .replace(
-                            path: document.path
-                                .split('/')
-                                .take(treeDocument ? 3 : 4)
-                                .join('/'))
-                        .toString());
-            await library.upsertDownload(video.copyWith(
+                document
+                    ?.replace(
+                        path: document.path
+                            .split('/')
+                            .take(treeDocument ? 3 : 4)
+                            .join('/'))
+                    .toString();
+            await library.markDownloadFileMissing(current,
                 folderUri: folder,
                 // A published MediaStore item is immutable. Retry creates a
                 // fresh row and leaves the original public file alone.
-                storageUri: treeDocument ? uri : null,
-                downloadFailureReason: null,
-                downloadFailureHttpStatus: null,
-                downloadComplete: false,
-                downloadFailed: true,
-                playbackProvenance: null));
+                storageUri: treeDocument ? uri : null);
             setVideos();
           }
         }
         // Another item may have been removed or replaced during a later check.
-        available.removeWhere((video) => !_isCurrentDownload(video));
-        if (available.isEmpty) {
+        final ready = [
+          for (final video in available)
+            if (_currentDownload(video) case final current?) current
+        ];
+        if (ready.isEmpty) {
           for (final failure in inaccessible.entries) {
-            if (_isCurrentDownload(failure.key)) throw failure.value;
+            if (_currentDownload(failure.key) != null) throw failure.value;
           }
         }
-        return available;
+        return ready;
       });
 
   /// Publishes an existing song without fetching it again or moving the original.
@@ -4035,19 +4037,23 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
     }
   }
 
-  Future<bool> copyToDownloadFolder(DownloadedVideo video) => _mutate(() async {
+  Future<bool> copyToDownloadFolder(DownloadedVideo snapshot) =>
+      _mutate(() async {
         await _ready;
-        if (video.storageUri != null || !_isCurrentDownload(video))
-          return false;
+        final video = _currentDownload(snapshot);
+        if (video == null || video.storageUri != null) return false;
         final file = File(await video.effectivePath);
         final stat = await file.stat();
+        final current = _currentDownload(video);
         if (stat.type != FileSystemEntityType.file ||
             stat.size <= 0 ||
-            !_isCurrentDownload(video)) return false;
+            current == null) {
+          return false;
+        }
         final name =
             '${video.title.replaceAll(RegExp(r'[^a-zA-Z0-9]'), '_').replaceAll(RegExp(r'_{2,}'), '')}_${video.videoId}${p.extension(file.path)}';
         final copied = await copyFileIntoDownloadFolder(file.path, name);
-        return copied == true && _isCurrentDownload(video);
+        return copied == true && _currentDownload(current) != null;
       });
 
   @override

@@ -384,6 +384,15 @@ sealed class DownloadedVideo with _$DownloadedVideo implements IdedVideo {
                   estimatedAddedAt: estimatedAddedAt)
               .toJson());
 
+  /// Keep this queue occurrence when Watch has only enriched a legacy video.
+  DownloadedVideo? reconcileSavedChapters(DownloadedVideo? saved) {
+    if (saved == null) return null;
+    final entry = canBackfillChapters && saved.chapters?.isNotEmpty == true
+        ? copyWith(chapters: saved.chapters)
+        : this;
+    return entry.hasSameSavedData(saved) ? entry : null;
+  }
+
   static final _fileIdPattern = RegExp(r'^[A-Za-z0-9_-]{1,128}$');
 
   /// Remote identifiers must remain a single bounded filesystem component.
