@@ -617,6 +617,62 @@ void main() {
     expect(player.start, 1);
   });
 
+  testWidgets('album selection keeps tag updates but drops a replaced file',
+      (tester) async {
+    rows = [
+      {...editableSong(40, 1), 'visibilityKey': revisionFor(40)},
+      {...editableSong(41, 2), 'visibilityKey': revisionFor(41)},
+    ];
+    await show(tester, fromLibrary: true, anchored: false);
+    await tester.longPress(find.text('Track 1'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Select song'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Track 2'));
+    await tester.pumpAndSettle();
+    expect(find.text('2 selected'), findsOneWidget);
+
+    rows = [
+      {...rows.first, 'title': 'Replacement', 'visibilityKey': revisionFor(42)},
+      {...rows.last, 'title': 'Updated title'},
+    ];
+    await library.refresh();
+    await tester.pumpAndSettle();
+    expect(library.trackById(anchorId)?.title, 'Replacement');
+    expect(find.text('1 selected'), findsOneWidget);
+    bool selected(String title) =>
+        tester.widget<ListTile>(find.widgetWithText(ListTile, title)).selected;
+    expect(selected('Replacement'), isFalse);
+    expect(selected('Updated title'), isTrue);
+  });
+
+  for (final (before, after) in [
+    (40, 41),
+    (null, 41),
+    (40, null),
+    (null, null)
+  ]) {
+    testWidgets('an open album menu checks the file proof ($before to $after)',
+        (tester) async {
+      Map<String, Object> file(int? proof) => {
+            ...editableSong(40, 1),
+            if (proof != null) 'visibilityKey': revisionFor(proof),
+          };
+      rows = [file(before)];
+      await show(tester, fromLibrary: true, anchored: false);
+      await tester.longPress(find.text('Track 1'));
+      await tester.pumpAndSettle();
+      rows = [file(after)];
+      await library.refresh();
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Select song'));
+      await tester.pumpAndSettle();
+      expect(find.text('1 selected'),
+          before == after ? findsOneWidget : findsNothing);
+      expect(player.queue, isEmpty);
+    });
+  }
+
   testWidgets('album batch enqueue keeps display order and current song',
       (tester) async {
     rows = [

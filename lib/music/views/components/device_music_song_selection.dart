@@ -11,24 +11,26 @@ import '../../services/local_music_library.dart';
 import 'music_song_selection_bar.dart';
 import 'device_music_song_actions.dart';
 
-typedef _FileId = (String playbackId, String uri);
+typedef _FileId = (String playbackId, String uri, String? visibilityKey);
 typedef _SongId = ({_FileId file, int? occurrence});
 typedef _SongRow = ({LocalMusicTrack track, _SongId id});
 
 List<_SongRow> _identifyRows(List<LocalMusicTrack> tracks) {
+  // A replacement can inherit the URI and playback ID. Android preserves the
+  // visibility key across verified tag edits to the same recording.
+  final files = [
+    for (final track in tracks)
+      (track.playbackId, track.uri, track.visibilityKey),
+  ];
   final counts = <_FileId, int>{};
-  _FileId file(LocalMusicTrack track) => (track.playbackId, track.uri);
-  for (final track in tracks) {
-    counts.update(file(track), (count) => count + 1, ifAbsent: () => 1);
+  for (final file in files) {
+    counts.update(file, (count) => count + 1, ifAbsent: () => 1);
   }
   return [
-    for (final (index, track) in tracks.indexed)
+    for (final (index, file) in files.indexed)
       (
-        track: track,
-        id: (
-          file: file(track),
-          occurrence: counts[file(track)] == 1 ? null : index,
-        ),
+        track: tracks[index],
+        id: (file: file, occurrence: counts[file] == 1 ? null : index),
       ),
   ];
 }
