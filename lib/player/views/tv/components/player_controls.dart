@@ -646,11 +646,7 @@ class _TvPlayerControlsState extends State<TvPlayerControls> {
                                   ),
                                   if (canChooseInstance)
                                     Shortcuts(
-                                      shortcuts: {
-                                        for (final key in selectKeys)
-                                          SingleActivator(key):
-                                              const ActivateIntent(),
-                                      },
+                                      shortcuts: selectKeyShortcuts,
                                       child: TextButton.icon(
                                         key: const ValueKey(
                                             'player-instance-error-open'),

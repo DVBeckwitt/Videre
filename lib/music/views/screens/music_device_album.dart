@@ -11,7 +11,7 @@ import 'package:clipious/music/models/local_music_track.dart';
 import 'package:clipious/music/models/music_artist_identity.dart';
 import 'package:clipious/music/services/local_music_library.dart';
 import 'package:clipious/music/services/music_library_service.dart';
-import 'package:clipious/utils.dart' show selectKeys;
+import 'package:clipious/utils.dart' show selectKeyShortcuts;
 import 'package:clipious/utils/views/tv/components/tv_overscan.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
@@ -358,10 +358,9 @@ class _MusicDeviceAlbumPageState extends State<MusicDeviceAlbumPage> {
                   ]),
                 ),
               );
-              return Shortcuts(shortcuts: {
-                for (final key in selectKeys)
-                  SingleActivator(key): const ActivateIntent(),
-              }, child: isTv ? TvOverscan(child: page) : page);
+              return Shortcuts(
+                  shortcuts: selectKeyShortcuts,
+                  child: isTv ? TvOverscan(child: page) : page);
             },
           );
         });

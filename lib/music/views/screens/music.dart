@@ -106,7 +106,8 @@ import 'package:clipious/settings/models/errors/invidious_service_error.dart';
 import 'package:clipious/settings/models/instance_activity_preferences.dart';
 import 'package:clipious/settings/states/settings.dart';
 import '../../models/music_layout.dart';
-import 'package:clipious/utils.dart' show DeviceType, getDeviceType, selectKeys;
+import 'package:clipious/utils.dart'
+    show DeviceType, getDeviceType, selectKeyShortcuts;
 import 'package:clipious/utils/models/image_object.dart';
 import 'package:clipious/utils/motion.dart';
 import 'package:clipious/utils/views/components/selected_server.dart';
@@ -3009,10 +3010,7 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
       useRootNavigator: false,
       animationStyle: AppMotion.dialogStyle(context),
       builder: (context) => Shortcuts(
-        shortcuts: {
-          for (final key in selectKeys)
-            SingleActivator(key): const ActivateIntent(),
-        },
+        shortcuts: selectKeyShortcuts,
         child: AlertDialog(
           title: Text(locals.musicArtistChooseChannel),
           scrollable: true,

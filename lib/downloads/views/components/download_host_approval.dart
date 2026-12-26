@@ -3,7 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../../../l10n/generated/app_localizations.dart';
-import '../../../utils.dart' show selectKeys;
+import '../../../utils.dart' show selectKeyShortcuts;
 import '../../../utils/motion.dart';
 import '../../models/download_host_approval.dart';
 
@@ -25,10 +25,7 @@ Future<DownloadHostApproval?> showDownloadHostApproval(
       }
 
       return Shortcuts(
-        shortcuts: {
-          for (final key in selectKeys)
-            SingleActivator(key): const ActivateIntent(),
-        },
+        shortcuts: selectKeyShortcuts,
         child: AlertDialog(
           scrollable: true,
           title: Text(locals.downloadHostApprovalTitle),

@@ -7,7 +7,7 @@ import '../../../l10n/generated/app_localizations.dart';
 import '../../../network/http_request_cancellation.dart';
 import '../../../playlists/models/playlist.dart';
 import '../../../playlists/models/playlist_reference.dart';
-import '../../../utils.dart' show selectKeys;
+import '../../../utils.dart' show selectKeyShortcuts;
 import '../../../videos/models/video.dart';
 import '../../models/music_collection.dart';
 import '../../services/music_catalog_service.dart';
@@ -38,10 +38,7 @@ Future<void> showMusicPlaylistRepair(
   final count = await session.showDialog<int>(
       context,
       (dialog) => Shortcuts(
-            shortcuts: {
-              for (final key in selectKeys)
-                SingleActivator(key): const ActivateIntent(),
-            },
+            shortcuts: selectKeyShortcuts,
             child: _Review(
               reference: reference,
               songs: songs,

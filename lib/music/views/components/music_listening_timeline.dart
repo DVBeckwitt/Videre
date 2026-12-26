@@ -4,7 +4,7 @@ import 'package:clipious/l10n/generated/app_localizations.dart';
 import 'package:clipious/main.dart' show isTv;
 import 'package:clipious/music/services/music_listening_history.dart';
 import 'package:clipious/player/views/components/player_modal_back_handler.dart';
-import 'package:clipious/utils.dart' show selectKeys;
+import 'package:clipious/utils.dart' show selectKeyShortcuts;
 import 'package:clipious/utils/motion.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
@@ -75,10 +75,7 @@ class _ListeningTimelineState extends State<_ListeningTimeline> {
     final events = widget.events;
     final selectedDay = _selectedDay;
     return Shortcuts(
-      shortcuts: {
-        for (final key in selectKeys)
-          SingleActivator(key): const ActivateIntent(),
-      },
+      shortcuts: selectKeyShortcuts,
       child: AlertDialog(
         title: Text(locals.musicListeningTimeline),
         insetPadding: _showCalendar

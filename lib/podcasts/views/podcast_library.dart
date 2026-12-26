@@ -6,7 +6,7 @@ import 'package:clipious/podcasts/models/podcast.dart';
 import 'package:clipious/podcasts/services/podcast_directory.dart';
 import 'package:clipious/podcasts/services/podcast_downloads.dart';
 import 'package:clipious/podcasts/services/podcast_library_service.dart';
-import 'package:clipious/utils.dart' show selectKeys;
+import 'package:clipious/utils.dart' show selectKeyShortcuts;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
@@ -30,9 +30,6 @@ class PodcastLibraryPage extends StatefulWidget {
 }
 
 class _PodcastLibraryPageState extends State<PodcastLibraryPage> {
-  static final _selectShortcuts = <ShortcutActivator, Intent>{
-    for (final key in selectKeys) SingleActivator(key): const ActivateIntent(),
-  };
   late final AppCubit _app = context.read<AppCubit>();
   late final AppState _session = _app.state;
   late final String _profileId = db.profileId;
@@ -105,7 +102,7 @@ class _PodcastLibraryPageState extends State<PodcastLibraryPage> {
     final selected = await showDialog<int>(
       context: context,
       builder: (context) => Shortcuts(
-        shortcuts: _selectShortcuts,
+        shortcuts: selectKeyShortcuts,
         child: SimpleDialog(
           title: Text(locals.podcastAutomaticUpdates),
           children: [
@@ -387,7 +384,7 @@ class _PodcastLibraryPageState extends State<PodcastLibraryPage> {
                       ? CustomScrollView(slivers: [
                           SliverToBoxAdapter(
                             child: Shortcuts(
-                              shortcuts: _selectShortcuts,
+                              shortcuts: selectKeyShortcuts,
                               child: ListTile(
                                 leading: const Icon(Icons.update),
                                 title: Text(locals.podcastAutomaticUpdates),

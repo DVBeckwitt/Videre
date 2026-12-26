@@ -6,7 +6,7 @@ import '../../../app/states/app.dart';
 import '../../../globals.dart' show db;
 import '../../../l10n/generated/app_localizations.dart';
 import '../../../player/views/components/player_modal_back_handler.dart';
-import '../../../utils.dart' show selectKeys;
+import '../../../utils.dart' show selectKeyShortcuts;
 import '../../../utils/motion.dart';
 import '../../../utils/views/tv/components/tv_overscan.dart';
 import '../../models/db/person_profile.dart';
@@ -19,10 +19,6 @@ import '../components/saved_account_setting.dart' show savedAccountLabel;
 import '../components/saved_instance_navigation.dart';
 import '../components/test_all_backups.dart';
 import '../components/unsaved_settings_guard.dart';
-
-final _remoteSelect = <ShortcutActivator, Intent>{
-  for (final key in selectKeys) SingleActivator(key): const ActivateIntent(),
-};
 
 Future<void> openInstancesSettings(BuildContext context,
         {required bool television, InstanceActivity? activity}) =>
@@ -195,7 +191,7 @@ class _InstancesPageState extends State<_InstancesPage> {
         animationStyle: AppMotion.dialogStyle(context),
         builder: (context) => PlayerModalBackHandler(
           child: Shortcuts(
-            shortcuts: _remoteSelect,
+            shortcuts: selectKeyShortcuts,
             child: SimpleDialog(
               title: Text(title),
               children: [
@@ -739,7 +735,7 @@ class _InstancesPageState extends State<_InstancesPage> {
   Widget build(BuildContext context) {
     final activity = widget.activity;
     final page = Shortcuts(
-      shortcuts: _remoteSelect,
+      shortcuts: selectKeyShortcuts,
       child: Scaffold(
         appBar: AppBar(
           title: Text(

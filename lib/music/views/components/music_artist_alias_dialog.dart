@@ -3,7 +3,7 @@ import 'package:clipious/l10n/generated/app_localizations.dart';
 import 'package:clipious/music/models/music_artist_identity.dart';
 import 'package:clipious/music/services/music_library_service.dart';
 import 'package:clipious/player/views/components/player_modal_back_handler.dart';
-import 'package:clipious/utils.dart' show selectKeys;
+import 'package:clipious/utils.dart' show selectKeyShortcuts;
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 
@@ -29,10 +29,7 @@ Future<void> showMusicArtistAliasEditor(
         }
       },
       child: Shortcuts(
-        shortcuts: {
-          for (final key in selectKeys)
-            SingleActivator(key): const ActivateIntent(),
-        },
+        shortcuts: selectKeyShortcuts,
         child: _ArtistAliasDialog(
           originalName: originalName,
           currentAlias: library.artistAlias(identity),

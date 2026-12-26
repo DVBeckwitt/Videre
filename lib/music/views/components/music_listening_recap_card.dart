@@ -9,7 +9,7 @@ import 'package:share_plus/share_plus.dart';
 import '../../../l10n/generated/app_localizations.dart';
 import '../../../main.dart' show isTv;
 import '../../../player/views/components/player_modal_back_handler.dart';
-import '../../../utils.dart' show selectKeys;
+import '../../../utils.dart' show selectKeyShortcuts;
 import '../../models/music_listening_rankings.dart';
 import '../../models/music_listening_recap.dart';
 
@@ -126,10 +126,7 @@ class _MusicListeningRecapCardDialogState
     final recap = widget.recap;
     return PlayerModalBackHandler(
       child: Shortcuts(
-        shortcuts: {
-          for (final key in selectKeys)
-            SingleActivator(key): const ActivateIntent(),
-        },
+        shortcuts: selectKeyShortcuts,
         child: AlertDialog(
           scrollable: true,
           title: Text(locals.musicListeningRecapCardPreview),

@@ -164,10 +164,6 @@ class _TvPlayerSettingsState extends State<TvPlayerSettings> {
                 var cubit = context.read<TvPlayerSettingsCubit>();
 
                 final player = context.read<PlayerCubit>();
-                final recoveryShortcuts = {
-                  for (final key in selectKeys)
-                    SingleActivator(key): const ActivateIntent(),
-                };
                 final qualityUnavailable = playerState.selected == Tabs.video &&
                     quality.data == true &&
                     cubit.player.state.video != null &&
@@ -286,10 +282,7 @@ class _TvPlayerSettingsState extends State<TvPlayerSettings> {
                         children: [
                           if (cubit.player.hasSubtitleTracks)
                             Shortcuts(
-                              shortcuts: {
-                                for (final key in selectKeys)
-                                  SingleActivator(key): const ActivateIntent(),
-                              },
+                              shortcuts: selectKeyShortcuts,
                               child: TextButton.icon(
                                 key:
                                     const ValueKey('player-subtitle-size-open'),
@@ -302,10 +295,7 @@ class _TvPlayerSettingsState extends State<TvPlayerSettings> {
                           if (cubit.player.hasSubtitleTracks &&
                               cubit.player.subtitleTimingTarget != null)
                             Shortcuts(
-                              shortcuts: {
-                                for (final key in selectKeys)
-                                  SingleActivator(key): const ActivateIntent(),
-                              },
+                              shortcuts: selectKeyShortcuts,
                               child: TextButton.icon(
                                 key: const ValueKey(
                                     'player-subtitle-timing-open'),
@@ -325,7 +315,7 @@ class _TvPlayerSettingsState extends State<TvPlayerSettings> {
                           if (context.select((PlayerCubit player) =>
                               player.canReloadCurrentVideo))
                             Shortcuts(
-                              shortcuts: recoveryShortcuts,
+                              shortcuts: selectKeyShortcuts,
                               child: TextButton.icon(
                                 key: const ValueKey('player-reload'),
                                 onPressed: () {

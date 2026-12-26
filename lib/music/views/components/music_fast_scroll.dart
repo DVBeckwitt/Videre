@@ -6,7 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 
 import '../../../l10n/generated/app_localizations.dart';
-import '../../../utils.dart' show selectKeys;
+import '../../../utils.dart' show selectKeyShortcuts;
 import '../../models/local_music_browse.dart';
 import '../../models/local_music_track.dart';
 import '../../models/music_fast_scroll_sections.dart';
@@ -207,7 +207,7 @@ class _MusicFastScrollState extends State<MusicFastScroll> {
       context: context,
       requestFocus: true,
       builder: (context) => Shortcuts(
-        shortcuts: _selectShortcuts,
+        shortcuts: selectKeyShortcuts,
         child: SimpleDialog(
           title: Text(label),
           children: [
@@ -308,7 +308,7 @@ class _MusicFastScrollState extends State<MusicFastScroll> {
           Align(
             alignment: AlignmentDirectional.centerEnd,
             child: Shortcuts(
-              shortcuts: _selectShortcuts,
+              shortcuts: selectKeyShortcuts,
               child: TextButton.icon(
                 key: const ValueKey('music-fast-scroll'),
                 icon: const Icon(Icons.swap_vert),
@@ -328,10 +328,6 @@ class _MusicFastScrollState extends State<MusicFastScroll> {
         ),
       ]);
 }
-
-final _selectShortcuts = {
-  for (final key in selectKeys) SingleActivator(key): const ActivateIntent(),
-};
 
 RenderViewport? _findViewport(RenderObject? root) {
   if (root is RenderViewport) return root;

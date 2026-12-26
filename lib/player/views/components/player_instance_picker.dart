@@ -6,7 +6,7 @@ import '../../../globals.dart' show service;
 import '../../../l10n/generated/app_localizations.dart';
 import '../../../settings/models/db/server.dart';
 import '../../../settings/views/components/saved_account_setting.dart';
-import '../../../utils.dart' show selectKeys;
+import '../../../utils.dart' show selectKeyShortcuts;
 import '../../../utils/motion.dart';
 import '../../../videos/models/video.dart';
 import '../../states/player.dart';
@@ -257,10 +257,7 @@ Future<Server?> pickPlaybackInstance(
             choice.url == current?.url);
         return PlayerModalBackHandler(
           child: Shortcuts(
-            shortcuts: {
-              for (final key in selectKeys)
-                SingleActivator(key): const ActivateIntent(),
-            },
+            shortcuts: selectKeyShortcuts,
             child: AlertDialog(
               scrollable: true,
               title: Text(locals.chooseInstance),

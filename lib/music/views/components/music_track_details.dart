@@ -11,7 +11,7 @@ import 'package:clipious/music/services/on_device_music_downloads.dart';
 import 'package:clipious/music/models/music_recording_rating.dart';
 import 'package:clipious/music/services/music_recording_rating_store.dart';
 import 'package:clipious/player/views/components/player_modal_back_handler.dart';
-import 'package:clipious/utils.dart' show selectKeys;
+import 'package:clipious/utils.dart' show selectKeyShortcuts;
 import 'package:clipious/utils/interfaces/db.dart';
 import 'package:clipious/utils/motion.dart';
 import 'package:clipious/utils/pretty_bytes.dart';
@@ -368,10 +368,7 @@ class _TrackDetailsDialogState extends State<_TrackDetailsDialog> {
           ),
         );
     return Shortcuts(
-      shortcuts: {
-        for (final key in selectKeys)
-          SingleActivator(key): const ActivateIntent(),
-      },
+      shortcuts: selectKeyShortcuts,
       child: CallbackShortcuts(
         bindings: {
           const SingleActivator(LogicalKeyboardKey.arrowUp): () =>

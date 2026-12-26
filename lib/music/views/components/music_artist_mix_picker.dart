@@ -3,7 +3,7 @@ import 'package:clipious/l10n/generated/app_localizations.dart';
 import 'package:clipious/music/models/music_artist.dart';
 import 'package:clipious/music/models/music_catalog_search.dart';
 import 'package:clipious/music/services/music_catalog_service.dart';
-import 'package:clipious/utils.dart' show selectKeys;
+import 'package:clipious/utils.dart' show selectKeyShortcuts;
 import 'package:clipious/utils/motion.dart';
 import 'package:flutter/material.dart';
 
@@ -17,10 +17,7 @@ Future<List<MusicArtist>?> showMusicArtistMixPicker(
     useRootNavigator: false,
     animationStyle: AppMotion.dialogStyle(context),
     builder: (_) => Shortcuts(
-      shortcuts: {
-        for (final key in selectKeys)
-          SingleActivator(key): const ActivateIntent(),
-      },
+      shortcuts: selectKeyShortcuts,
       child: _ArtistMixPicker(initialArtist: initialArtist, isCurrent: current),
     ),
   );

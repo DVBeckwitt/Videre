@@ -2,7 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../../../l10n/generated/app_localizations.dart';
 import '../../../main.dart' show isTv;
-import '../../../utils.dart' show selectKeys;
+import '../../../utils.dart' show selectKeyShortcuts;
 import '../../models/local_music_track.dart';
 import '../../services/local_music_library.dart';
 
@@ -217,10 +217,7 @@ Future<T?> _showSheet<T>(BuildContext context, LocalMusicLibrary library,
     useSafeArea: true,
     isScrollControlled: true,
     builder: (context) => Shortcuts(
-      shortcuts: {
-        for (final key in selectKeys)
-          SingleActivator(key): const ActivateIntent(),
-      },
+      shortcuts: selectKeyShortcuts,
       child: SafeArea(
         top: false,
         child: ListenableBuilder(

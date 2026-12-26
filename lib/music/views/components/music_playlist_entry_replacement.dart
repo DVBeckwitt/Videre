@@ -4,7 +4,7 @@ import 'package:clipious/music/models/music_catalog_search.dart';
 import 'package:clipious/music/models/music_track.dart';
 import 'package:clipious/music/services/music_catalog_service.dart';
 import 'package:clipious/network/network_proxy.dart';
-import 'package:clipious/utils.dart' show selectKeys;
+import 'package:clipious/utils.dart' show selectKeyShortcuts;
 import 'package:clipious/utils/motion.dart';
 import 'package:clipious/videos/models/video.dart';
 import 'package:flutter/material.dart';
@@ -39,10 +39,7 @@ Future<void> showMusicPlaylistEntryReplacement(
         }
       },
       child: Shortcuts(
-        shortcuts: {
-          for (final key in selectKeys)
-            SingleActivator(key): const ActivateIntent(),
-        },
+        shortcuts: selectKeyShortcuts,
         child: _ReplacementDialog(
           original: original,
           isCurrent: current,

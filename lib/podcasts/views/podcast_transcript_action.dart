@@ -4,7 +4,7 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import '../../app/states/app.dart';
 import '../../globals.dart';
 import '../../l10n/generated/app_localizations.dart';
-import '../../utils.dart' show selectKeys;
+import '../../utils.dart' show selectKeyShortcuts;
 import '../../utils/motion.dart';
 import '../../videos/services/transcript_clipboard.dart';
 import '../models/podcast.dart';
@@ -144,10 +144,7 @@ class _PodcastTranscriptActionState extends State<PodcastTranscriptAction> {
           )
         : const Icon(Icons.article_outlined);
     return Shortcuts(
-      shortcuts: {
-        for (final key in selectKeys)
-          SingleActivator(key): const ActivateIntent(),
-      },
+      shortcuts: selectKeyShortcuts,
       child: widget.showLabel
           ? Column(
               mainAxisSize: MainAxisSize.min,

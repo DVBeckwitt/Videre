@@ -4,7 +4,7 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import '../../../app/states/app.dart';
 import '../../../l10n/generated/app_localizations.dart';
 import '../../../main.dart' show isTv;
-import '../../../utils.dart' show selectKeys;
+import '../../../utils.dart' show selectKeyShortcuts;
 import '../../../utils/views/tv/components/tv_overscan.dart';
 import '../../models/local_music_browse.dart';
 import '../../models/local_music_artist.dart';
@@ -496,10 +496,9 @@ class _DeviceCollectionPageState extends State<_DeviceCollectionPage> {
                   ),
                 );
               });
-              return Shortcuts(shortcuts: {
-                for (final key in selectKeys)
-                  SingleActivator(key): const ActivateIntent(),
-              }, child: isTv ? TvOverscan(child: page) : page);
+              return Shortcuts(
+                  shortcuts: selectKeyShortcuts,
+                  child: isTv ? TvOverscan(child: page) : page);
             },
           );
         },

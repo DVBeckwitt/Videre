@@ -1,5 +1,5 @@
 import 'package:clipious/utils/motion.dart';
-import 'package:clipious/utils.dart' show selectKeys;
+import 'package:clipious/utils.dart' show selectKeyShortcuts;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
@@ -124,10 +124,7 @@ class _DownloadFolderDialogState extends State<_DownloadFolderDialog> {
     return PopScope(
       canPop: !_busy,
       child: Shortcuts(
-          shortcuts: {
-            for (final key in selectKeys)
-              SingleActivator(key): const ActivateIntent()
-          },
+          shortcuts: selectKeyShortcuts,
           child: AlertDialog(
             title: Text(locals.downloadFolder),
             content: SingleChildScrollView(

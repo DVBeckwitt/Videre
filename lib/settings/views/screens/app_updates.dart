@@ -3,7 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 
 import '../../../l10n/generated/app_localizations.dart';
-import '../../../utils.dart' show selectKeys;
+import '../../../utils.dart' show selectKeyShortcuts;
 import '../../../utils/views/tv/components/tv_overscan.dart';
 import '../../states/settings.dart';
 
@@ -136,10 +136,9 @@ class _AppUpdatesScreenState extends State<AppUpdatesScreen> {
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 680),
             child: widget.television
-                ? Shortcuts(shortcuts: {
-                    for (final key in selectKeys)
-                      SingleActivator(key): const ActivateIntent()
-                  }, child: TvOverscan(child: content))
+                ? Shortcuts(
+                    shortcuts: selectKeyShortcuts,
+                    child: TvOverscan(child: content))
                 : content,
           ),
         ),

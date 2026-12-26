@@ -26,7 +26,7 @@ import '../../../music/views/components/music_starter_artists.dart';
 import '../../../player/models/music_audio_quality.dart';
 import '../../../player/states/player.dart';
 import '../../models/music_unavailable_song_action.dart';
-import '../../../utils.dart' show selectKeys;
+import '../../../utils.dart' show selectKeyShortcuts;
 import '../../models/db/settings.dart' show musicQueuePrefetchCounts;
 import '../../models/music_settings_group.dart';
 import '../../states/settings.dart';
@@ -352,10 +352,7 @@ class MusicProviderSettings extends StatelessWidget {
             save: settings.setSongTransitionSeconds,
           ),
           Shortcuts(
-            shortcuts: {
-              for (final key in selectKeys)
-                SingleActivator(key): const ActivateIntent(),
-            },
+            shortcuts: selectKeyShortcuts,
             child: SwitchListTile(
               key: const ValueKey('music-preserve-album-transitions-setting'),
               focusNode: _focusFor('music-preserve-album-transitions-setting'),
@@ -486,10 +483,7 @@ class MusicProviderSettings extends StatelessWidget {
               settings.setMusicCollectionDetailSongTapQueueScope(value.scope),
         ),
         Shortcuts(
-          shortcuts: {
-            for (final key in selectKeys)
-              SingleActivator(key): const ActivateIntent()
-          },
+          shortcuts: selectKeyShortcuts,
           child: SwitchListTile(
             key: const ValueKey('music-retain-shuffle-on-song-tap-setting'),
             focusNode: _focusFor('music-retain-shuffle-on-song-tap-setting'),
@@ -545,10 +539,7 @@ class MusicProviderSettings extends StatelessWidget {
           save: settings.setMusicQueuePrefetchCount,
         ),
         Shortcuts(
-          shortcuts: {
-            for (final key in selectKeys)
-              SingleActivator(key): const ActivateIntent()
-          },
+          shortcuts: selectKeyShortcuts,
           child: SwitchListTile(
             key: const ValueKey('music-browse-preload-setting'),
             focusNode: _focusFor('music-browse-preload-setting'),
@@ -563,10 +554,7 @@ class MusicProviderSettings extends StatelessWidget {
           ),
         ),
         Shortcuts(
-          shortcuts: {
-            for (final key in selectKeys)
-              SingleActivator(key): const ActivateIntent()
-          },
+          shortcuts: selectKeyShortcuts,
           child: SwitchListTile(
             key: const ValueKey('music-browse-openings-preload-setting'),
             focusNode: _focusFor('music-browse-openings-preload-setting'),
@@ -582,10 +570,7 @@ class MusicProviderSettings extends StatelessWidget {
         ),
         if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android)
           Shortcuts(
-            shortcuts: {
-              for (final key in selectKeys)
-                SingleActivator(key): const ActivateIntent()
-            },
+            shortcuts: selectKeyShortcuts,
             child: SwitchListTile(
               key: const ValueKey(
                   'music-browse-companion-openings-preload-setting'),
@@ -603,10 +588,7 @@ class MusicProviderSettings extends StatelessWidget {
           ),
         if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android)
           Shortcuts(
-            shortcuts: {
-              for (final key in selectKeys)
-                SingleActivator(key): const ActivateIntent()
-            },
+            shortcuts: selectKeyShortcuts,
             child: SwitchListTile(
               key: const ValueKey('music-paused-preload-setting'),
               focusNode: _focusFor('music-paused-preload-setting'),
@@ -619,10 +601,7 @@ class MusicProviderSettings extends StatelessWidget {
             ),
           ),
         Shortcuts(
-          shortcuts: {
-            for (final key in selectKeys)
-              SingleActivator(key): const ActivateIntent()
-          },
+          shortcuts: selectKeyShortcuts,
           child: SwitchListTile(
             key: const ValueKey('music-remember-queue-after-restart-setting'),
             focusNode: _focusFor('music-remember-queue-after-restart-setting'),
@@ -1025,10 +1004,7 @@ class _MusicChoiceState<T extends Object> extends State<_MusicChoice<T>> {
     final selected = await showDialog<T>(
       context: context,
       builder: (context) => Shortcuts(
-        shortcuts: {
-          for (final key in selectKeys)
-            SingleActivator(key): const ActivateIntent()
-        },
+        shortcuts: selectKeyShortcuts,
         child: SimpleDialog(
           title: Text(options.title),
           children: [
@@ -1077,10 +1053,7 @@ class _MusicChoiceState<T extends Object> extends State<_MusicChoice<T>> {
     return Semantics(
         container: true,
         child: Shortcuts(
-          shortcuts: {
-            for (final key in selectKeys)
-              SingleActivator(key): const ActivateIntent()
-          },
+          shortcuts: selectKeyShortcuts,
           child: ListTile(
             key: widget.tileKey,
             focusNode: widget.focusNode,
@@ -1152,10 +1125,7 @@ class _MusicAndroidSettingsTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Shortcuts(
-        shortcuts: {
-          for (final key in selectKeys)
-            SingleActivator(key): const ActivateIntent(),
-        },
+        shortcuts: selectKeyShortcuts,
         child: ListTile(
           focusNode: focusNode,
           leading: Icon(icon),
@@ -1195,10 +1165,7 @@ class _ProviderSwitch extends StatelessWidget {
       builder: (context, _, child) {
         final active = db.profileId == profile;
         return Shortcuts(
-          shortcuts: {
-            for (final key in selectKeys)
-              SingleActivator(key): const ActivateIntent(),
-          },
+          shortcuts: selectKeyShortcuts,
           child: SwitchListTile(
             key: tileKey,
             focusNode: focusNode,

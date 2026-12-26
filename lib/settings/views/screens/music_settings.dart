@@ -4,7 +4,7 @@ import 'package:flutter/services.dart';
 
 import '../../../downloads/views/components/download_folder.dart';
 import '../../../l10n/generated/app_localizations.dart';
-import '../../../utils.dart' show selectKeys;
+import '../../../utils.dart' show selectKeyShortcuts;
 import '../../../utils/views/tv/components/tv_overscan.dart';
 import '../../models/instance_activity_preferences.dart';
 import '../../models/music_settings_group.dart';
@@ -12,10 +12,6 @@ import '../components/music_provider_settings.dart';
 import 'instances.dart';
 import '../tv/screens/sponsor_block_settings.dart';
 import 'sponsor_block_settings.dart';
-
-final _selectShortcuts = <ShortcutActivator, Intent>{
-  for (final key in selectKeys) SingleActivator(key): const ActivateIntent(),
-};
 
 bool get showsMusicDownloadFolder =>
     !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
@@ -234,7 +230,7 @@ class _MusicSettingsScreenState extends State<MusicSettingsScreen> {
               Navigator.of(context).maybePop(),
         },
         child: Shortcuts(
-          shortcuts: _selectShortcuts,
+          shortcuts: selectKeyShortcuts,
           child: LayoutBuilder(
             builder: (context, constraints) {
               final wide = constraints.maxWidth >=

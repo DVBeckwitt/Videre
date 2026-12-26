@@ -12,7 +12,7 @@ import 'package:clipious/playlists/models/playlist.dart';
 import 'package:clipious/playlists/models/playlist_reference.dart';
 import 'package:clipious/playlists/views/screens/playlist.dart';
 import 'package:clipious/playlists/views/tv/screens/playlist.dart';
-import 'package:clipious/utils.dart' show selectKeys;
+import 'package:clipious/utils.dart' show selectKeyShortcuts;
 import 'package:clipious/utils/views/tv/components/tv_overscan.dart';
 import 'package:clipious/videos/models/video.dart';
 import 'package:clipious/videos/models/music_metadata.dart';
@@ -120,10 +120,7 @@ class _MusicListeningStatisticsPageState
       body: SafeArea(top: false, child: isTv ? TvOverscan(child: body) : body),
     );
     return Shortcuts(
-      shortcuts: {
-        for (final key in selectKeys)
-          SingleActivator(key): const ActivateIntent(),
-      },
+      shortcuts: selectKeyShortcuts,
       child: page,
     );
   }

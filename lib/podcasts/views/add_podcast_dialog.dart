@@ -2,7 +2,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../../l10n/generated/app_localizations.dart';
-import '../../utils.dart' show selectKeys;
+import '../../utils.dart' show selectKeyShortcuts;
 import '../models/podcast.dart';
 import '../services/podcast_directory.dart';
 import '../services/podcast_library_service.dart';
@@ -29,10 +29,6 @@ class AddPodcastDialog extends StatefulWidget {
 }
 
 class _AddPodcastDialogState extends State<AddPodcastDialog> {
-  static final _selectShortcuts = <ShortcutActivator, Intent>{
-    for (final key in selectKeys) SingleActivator(key): const ActivateIntent(),
-  };
-
   final _input = TextEditingController();
   _Mode _mode = _Mode.menu;
   bool _loading = false;
@@ -326,7 +322,7 @@ class _AddPodcastDialogState extends State<AddPodcastDialog> {
         if (didPop) _cancelled = true;
       },
       child: Shortcuts(
-        shortcuts: _selectShortcuts,
+        shortcuts: selectKeyShortcuts,
         child: AlertDialog(
           scrollable: true,
           title: Text(switch (_mode) {

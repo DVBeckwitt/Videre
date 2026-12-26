@@ -58,10 +58,7 @@ Future<void> showMusicPassageBookmarksSheet(
 }
 
 Widget _activateWithRemote(Widget child) => Shortcuts(
-      shortcuts: {
-        for (final key in selectKeys)
-          SingleActivator(key): const ActivateIntent(),
-      },
+      shortcuts: selectKeyShortcuts,
       child: child,
     );
 

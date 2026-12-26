@@ -3,7 +3,7 @@ import 'package:clipious/globals.dart';
 import 'package:clipious/l10n/generated/app_localizations.dart';
 import 'package:clipious/music/services/music_listening_history.dart';
 import 'package:clipious/recommendations/recommendation_service.dart';
-import 'package:clipious/utils.dart' show selectKeys;
+import 'package:clipious/utils.dart' show selectKeyShortcuts;
 import 'package:clipious/utils/motion.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
@@ -21,10 +21,7 @@ class MusicHistoryPrivacy extends StatelessWidget {
         !app.state.globalLoading &&
         !app.state.sessionRecoveryRequired);
     return Shortcuts(
-      shortcuts: {
-        for (final key in selectKeys)
-          SingleActivator(key): const ActivateIntent(),
-      },
+      shortcuts: selectKeyShortcuts,
       child: ListTile(
         key: const ValueKey('music-history-privacy-setting'),
         focusNode: focusNode,
@@ -114,10 +111,7 @@ class _MusicHistoryPrivacyDialogState
   Widget build(BuildContext context) {
     final locals = AppLocalizations.of(context)!;
     return Shortcuts(
-      shortcuts: {
-        for (final key in selectKeys)
-          SingleActivator(key): const ActivateIntent(),
-      },
+      shortcuts: selectKeyShortcuts,
       child: ListenableBuilder(
         listenable: _changes,
         builder: (context, _) => AlertDialog(

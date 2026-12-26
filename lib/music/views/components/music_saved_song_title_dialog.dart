@@ -2,7 +2,7 @@ import 'package:clipious/app/states/app.dart';
 import 'package:clipious/l10n/generated/app_localizations.dart';
 import 'package:clipious/music/models/music_library_entry.dart';
 import 'package:clipious/player/views/components/player_modal_back_handler.dart';
-import 'package:clipious/utils.dart' show selectKeys;
+import 'package:clipious/utils.dart' show selectKeyShortcuts;
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 
@@ -27,10 +27,7 @@ Future<void> showSavedSongTitleEditor(
         }
       },
       child: Shortcuts(
-        shortcuts: {
-          for (final key in selectKeys)
-            SingleActivator(key): const ActivateIntent(),
-        },
+        shortcuts: selectKeyShortcuts,
         child: _SavedSongTitleDialog(
             entry: entry, onSave: onSave, inPlayer: inPlayer),
       ),

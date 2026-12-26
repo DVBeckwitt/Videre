@@ -9,7 +9,7 @@ import '../../../globals.dart';
 import '../../../l10n/generated/app_localizations.dart';
 import '../../../main.dart' show isTv;
 import '../../../settings/models/db/settings.dart';
-import '../../../utils.dart' show selectKeys;
+import '../../../utils.dart' show selectKeyShortcuts;
 import '../../../utils/interfaces/db.dart';
 import '../../../utils/motion.dart';
 import '../../../utils/views/tv/components/tv_overscan.dart';
@@ -273,10 +273,7 @@ class _MusicListeningRecapPageState extends State<MusicListeningRecapPage> {
           )
         : unavailable;
     return Shortcuts(
-      shortcuts: {
-        for (final key in selectKeys)
-          SingleActivator(key): const ActivateIntent(),
-      },
+      shortcuts: selectKeyShortcuts,
       child: Scaffold(
         appBar: AppBar(title: Text(locals.musicListeningRecap)),
         body:

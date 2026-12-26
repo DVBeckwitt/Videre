@@ -13,7 +13,7 @@ import '../../../l10n/generated/app_localizations.dart';
 import '../../../main.dart' show isTv;
 import '../../../player/views/components/player_modal_back_handler.dart';
 import '../../../settings/states/settings.dart';
-import '../../../utils.dart' show selectKeys;
+import '../../../utils.dart' show selectKeyShortcuts;
 import '../../../videos/models/video.dart';
 import '../../models/local_music_browse.dart';
 import '../../models/device_playlist_track.dart';
@@ -1663,10 +1663,8 @@ class _LocalTrackBrowserState extends State<_LocalTrackBrowser> {
   }
 }
 
-Widget _withSelectKeys(Widget child) => Shortcuts(shortcuts: {
-      for (final key in selectKeys)
-        SingleActivator(key): const ActivateIntent(),
-    }, child: child);
+Widget _withSelectKeys(Widget child) =>
+    Shortcuts(shortcuts: selectKeyShortcuts, child: child);
 
 extension on LocalMusicTrackSortField {
   String label(AppLocalizations locals) => switch (this) {

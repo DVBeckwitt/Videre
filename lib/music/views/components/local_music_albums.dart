@@ -4,7 +4,7 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import '../../../app/states/app.dart';
 import '../../../l10n/generated/app_localizations.dart';
 import '../../../main.dart' show isTv;
-import '../../../utils.dart' show selectKeys;
+import '../../../utils.dart' show selectKeyShortcuts;
 import '../../models/local_music_album.dart';
 import '../../models/local_music_album_editions.dart';
 import '../../services/local_music_library.dart';
@@ -41,10 +41,7 @@ Future<void> showLocalMusicAlbums(
     context: context,
     useSafeArea: true,
     builder: (context) => Shortcuts(
-      shortcuts: {
-        for (final key in selectKeys)
-          SingleActivator(key): const ActivateIntent(),
-      },
+      shortcuts: selectKeyShortcuts,
       child: ListenableBuilder(
         listenable: library,
         builder: (sheetContext, _) {

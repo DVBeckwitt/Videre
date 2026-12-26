@@ -64,10 +64,7 @@ class _SubtitleTimingPickerState extends State<_SubtitleTimingPicker> {
     const step = VideoPlayerCubit.subtitleTimingStep;
     const limit = VideoPlayerCubit.subtitleTimingLimit;
     return Shortcuts(
-      shortcuts: {
-        for (final key in selectKeys)
-          SingleActivator(key): const ActivateIntent(),
-      },
+      shortcuts: selectKeyShortcuts,
       child: AlertDialog(
         alignment: Alignment.topCenter,
         scrollable: true,

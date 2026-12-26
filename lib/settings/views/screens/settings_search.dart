@@ -4,7 +4,7 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import '../../../l10n/generated/app_localizations.dart';
 import '../../../music/models/song_transition.dart';
 import '../../../player/states/player.dart';
-import '../../../utils.dart' show selectKeys;
+import '../../../utils.dart' show selectKeyShortcuts;
 import '../../../utils/views/tv/components/tv_overscan.dart';
 import '../../../utils/views/tv/components/tv_text_field.dart';
 import '../../models/general_settings_search_entries.dart';
@@ -12,10 +12,6 @@ import '../../models/music_settings_search_entries.dart';
 import '../../models/settings_search_entry.dart';
 import '../../states/settings.dart';
 import 'music_settings.dart';
-
-final _remoteSelectShortcuts = <ShortcutActivator, Intent>{
-  for (final key in selectKeys) SingleActivator(key): const ActivateIntent(),
-};
 
 void openSettingsSearch(BuildContext context, {required bool television}) {
   Navigator.of(context).push<void>(MaterialPageRoute(
@@ -164,8 +160,7 @@ class _SettingsSearchScreenState extends State<SettingsSearchScreen> {
       appBar: AppBar(title: Text(locals.settingsSearch)),
       body: television
           ? TvOverscan(
-              child:
-                  Shortcuts(shortcuts: _remoteSelectShortcuts, child: content))
+              child: Shortcuts(shortcuts: selectKeyShortcuts, child: content))
           : content,
     );
   }
@@ -242,7 +237,7 @@ class _SettingsSearchDestinationState
 
   @override
   Widget build(BuildContext context) => Shortcuts(
-        shortcuts: _remoteSelectShortcuts,
+        shortcuts: selectKeyShortcuts,
         child: widget.entry.destination(context, _target),
       );
 }

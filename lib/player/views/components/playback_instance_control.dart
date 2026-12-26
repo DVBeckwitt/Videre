@@ -6,7 +6,7 @@ import '../../../l10n/generated/app_localizations.dart';
 import '../../../music/models/music_alternate_upload.dart';
 import '../../../music/services/cached_music.dart';
 import '../../../settings/models/db/server.dart';
-import '../../../utils.dart' show selectKeys;
+import '../../../utils.dart' show selectKeyShortcuts;
 import '../../../utils/motion.dart';
 import '../../../videos/models/ided_video.dart';
 import '../../../videos/models/video.dart';
@@ -24,10 +24,6 @@ typedef PlaybackInstanceMenuAction = ({
   String? detail,
   Future<void> Function() run,
 });
-
-final _remoteShortcuts = <ShortcutActivator, Intent>{
-  for (final key in selectKeys) SingleActivator(key): const ActivateIntent(),
-};
 
 bool _playsFile(Video? video, {required bool offline}) =>
     offline ||
@@ -115,7 +111,7 @@ Future<void> _showReason(BuildContext context, String reason) {
     animationStyle: AppMotion.dialogStyle(context),
     builder: (dialogContext) => PlayerModalBackHandler(
       child: Shortcuts(
-        shortcuts: _remoteShortcuts,
+        shortcuts: selectKeyShortcuts,
         child: AlertDialog(
           title: Text(locals.switchPlaybackInstance),
           content: Text(reason),
@@ -279,7 +275,7 @@ class WatchDetailsInstanceButton extends StatelessWidget {
         ? locals.playbackInstanceLocal
         : _unavailableReason(locals, video);
     return Shortcuts(
-      shortcuts: _remoteShortcuts,
+      shortcuts: selectKeyShortcuts,
       child: TextButton.icon(
         key: const ValueKey('watch-details-instance-quick'),
         onPressed: run ??
@@ -326,7 +322,7 @@ class PlaybackInstanceButton extends StatelessWidget {
               menu.label,
           ].join('. ');
           return Shortcuts(
-            shortcuts: _remoteShortcuts,
+            shortcuts: selectKeyShortcuts,
             child: IconButton(
               tooltip: tooltip,
               focusNode: focusNode,
@@ -336,7 +332,7 @@ class PlaybackInstanceButton extends StatelessWidget {
           );
         }
         return Shortcuts(
-          shortcuts: _remoteShortcuts,
+          shortcuts: selectKeyShortcuts,
           child: Tooltip(
             message: instance.reason ?? menu.label,
             child: ConstrainedBox(
@@ -387,7 +383,7 @@ class PlaybackInstanceMenuTile extends StatelessWidget {
         final item = activePlaybackInstanceMenuAction(sourceContext, player,
             isCurrent: isCurrent, localizations: AppLocalizations.of(context));
         return Shortcuts(
-          shortcuts: _remoteShortcuts,
+          shortcuts: selectKeyShortcuts,
           child: ListTile(
             leading: const Icon(Icons.language),
             title: Text(item.label),

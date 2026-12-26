@@ -4,7 +4,7 @@ import 'package:clipious/main.dart' show isTv;
 import 'package:clipious/music/models/deleted_music_playlist.dart';
 import 'package:clipious/player/views/components/player_modal_back_handler.dart';
 import 'package:clipious/playlists/models/playlist.dart';
-import 'package:clipious/utils.dart' show selectKeys;
+import 'package:clipious/utils.dart' show selectKeyShortcuts;
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 
@@ -74,10 +74,7 @@ Future<T?> _showPlaylistDialog<T>(
       context: context,
       builder: (context) => PlayerModalBackHandler(
         child: Shortcuts(
-          shortcuts: {
-            for (final key in selectKeys)
-              SingleActivator(key): const ActivateIntent(),
-          },
+          shortcuts: selectKeyShortcuts,
           child: builder(context),
         ),
       ),

@@ -4,7 +4,7 @@ import '../../../globals.dart' show db;
 import '../../../l10n/generated/app_localizations.dart';
 import '../../../network/http_request_cancellation.dart';
 import '../../../player/views/components/player_modal_back_handler.dart';
-import '../../../utils.dart' show selectKeys;
+import '../../../utils.dart' show selectKeyShortcuts;
 import '../../../utils/motion.dart';
 import '../../models/instance_activity_preferences.dart';
 import '../../services/backup_playback_probe.dart';
@@ -127,10 +127,7 @@ class _BackupDialogState extends State<_BackupDialog> {
     return PlayerModalBackHandler(
         onBack: _close,
         child: Shortcuts(
-            shortcuts: {
-              for (final key in selectKeys)
-                SingleActivator(key): const ActivateIntent(),
-            },
+            shortcuts: selectKeyShortcuts,
             child: AlertDialog(
               scrollable: true,
               title: Text(locals.instancesTestBackups),

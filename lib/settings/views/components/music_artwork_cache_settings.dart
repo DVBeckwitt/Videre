@@ -9,16 +9,13 @@ import '../../../music/models/music_artwork_cache.dart';
 import '../../../music/services/device_music_artwork_cache.dart';
 import '../../../music/services/music_artwork_cache.dart';
 import '../../../player/notification_artwork_cache.dart';
-import '../../../utils.dart' show selectKeys;
+import '../../../utils.dart' show selectKeyShortcuts;
 import '../../../utils/interfaces/db.dart';
 import '../../../utils/motion.dart';
 import '../../../utils/pretty_bytes.dart';
 
 Widget _selectable(Widget child) => Shortcuts(
-      shortcuts: {
-        for (final key in selectKeys)
-          SingleActivator(key): const ActivateIntent(),
-      },
+      shortcuts: selectKeyShortcuts,
       child: child,
     );
 

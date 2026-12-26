@@ -2,7 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../../../l10n/generated/app_localizations.dart';
 import '../../../main.dart' show isTv;
-import '../../../utils.dart' show selectKeys;
+import '../../../utils.dart' show selectKeyShortcuts;
 import '../../services/local_music_library.dart';
 
 Future<void> showLocalMusicLocations(
@@ -13,10 +13,7 @@ Future<void> showLocalMusicLocations(
     useSafeArea: true,
     isScrollControlled: true,
     builder: (context) => Shortcuts(
-      shortcuts: {
-        for (final key in selectKeys)
-          SingleActivator(key): const ActivateIntent(),
-      },
+      shortcuts: selectKeyShortcuts,
       child: SafeArea(
         top: false,
         child: Column(
@@ -101,10 +98,7 @@ Future<void> _showTagSeparators(
   final separators = await showDialog<String>(
     context: context,
     builder: (context) => Shortcuts(
-      shortcuts: {
-        for (final key in selectKeys)
-          SingleActivator(key): const ActivateIntent(),
-      },
+      shortcuts: selectKeyShortcuts,
       child: StatefulBuilder(
         builder: (context, setDialogState) => AlertDialog(
           scrollable: true,

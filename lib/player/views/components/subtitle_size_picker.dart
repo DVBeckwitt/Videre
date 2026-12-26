@@ -65,10 +65,7 @@ class _SubtitleSizePickerState extends State<_SubtitleSizePicker> {
     final format =
         NumberFormat('0.##', Localizations.localeOf(context).toString());
     return Shortcuts(
-      shortcuts: {
-        for (final key in selectKeys)
-          SingleActivator(key): const ActivateIntent(),
-      },
+      shortcuts: selectKeyShortcuts,
       child: AlertDialog(
         alignment: Alignment.topCenter,
         scrollable: true,

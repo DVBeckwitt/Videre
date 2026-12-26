@@ -4,7 +4,7 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import '../../../app/states/app.dart';
 import '../../../l10n/generated/app_localizations.dart';
 import '../../../main.dart' show isTv;
-import '../../../utils.dart' show selectKeys;
+import '../../../utils.dart' show selectKeyShortcuts;
 import '../../models/local_music_scan_report.dart';
 import '../../services/local_music_library.dart';
 import 'local_music_locations.dart';
@@ -34,10 +34,7 @@ Future<void> showLocalMusicScanReport(
     builder: (sheetContext) {
       final locals = AppLocalizations.of(sheetContext)!;
       return Shortcuts(
-        shortcuts: {
-          for (final key in selectKeys)
-            SingleActivator(key): const ActivateIntent(),
-        },
+        shortcuts: selectKeyShortcuts,
         child: SafeArea(
           top: false,
           child: Column(

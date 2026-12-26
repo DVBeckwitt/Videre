@@ -6,7 +6,7 @@ import '../../../l10n/generated/app_localizations.dart';
 import '../../../main.dart' show isTv;
 import '../../../player/states/player.dart';
 import '../../../recommendations/recommendation_service.dart';
-import '../../../utils.dart' show selectKeys;
+import '../../../utils.dart' show selectKeyShortcuts;
 import '../../models/music_library_entry.dart';
 import '../../models/device_playlist_track.dart';
 import '../../models/local_music_track.dart';
@@ -356,7 +356,5 @@ enum _TrackAction {
   removeKeep
 }
 
-Widget _withSelectKeys(Widget child) => Shortcuts(shortcuts: {
-      for (final key in selectKeys)
-        SingleActivator(key): const ActivateIntent(),
-    }, child: child);
+Widget _withSelectKeys(Widget child) =>
+    Shortcuts(shortcuts: selectKeyShortcuts, child: child);

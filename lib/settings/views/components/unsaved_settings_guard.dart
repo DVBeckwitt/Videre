@@ -2,7 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../../../l10n/generated/app_localizations.dart';
 import '../../../player/views/components/player_modal_back_handler.dart';
-import '../../../utils.dart' show selectKeys;
+import '../../../utils.dart' show selectKeyShortcuts;
 import '../../../utils/motion.dart';
 
 enum _ExitAction { save, discard }
@@ -61,10 +61,7 @@ class _UnsavedSettingsGuardState extends State<UnsavedSettingsGuard> {
           final navigator = Navigator.of(dialogContext);
           return PlayerModalBackHandler(
             child: Shortcuts(
-              shortcuts: {
-                for (final key in selectKeys)
-                  SingleActivator(key): const ActivateIntent(),
-              },
+              shortcuts: selectKeyShortcuts,
               child: AlertDialog(
                 title: Text(locals.settingsSaveChangesTitle),
                 actions: [

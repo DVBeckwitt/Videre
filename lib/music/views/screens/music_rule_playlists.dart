@@ -18,7 +18,7 @@ import 'package:clipious/music/views/components/music_selection_row.dart';
 import 'package:clipious/music/views/components/music_song_hold.dart';
 import 'package:clipious/music/views/components/music_song_selection_bar.dart';
 import 'package:clipious/music/views/screens/music.dart';
-import 'package:clipious/utils.dart' show selectKeys;
+import 'package:clipious/utils.dart' show selectKeyShortcuts;
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:uuid/uuid.dart';
@@ -276,10 +276,7 @@ class _RulePlaylistsPage extends StatelessWidget {
         }
 
         return Shortcuts(
-          shortcuts: {
-            for (final key in selectKeys)
-              SingleActivator(key): const ActivateIntent(),
-          },
+          shortcuts: selectKeyShortcuts,
           child: MusicDerivedSongSelection(
             key: ValueKey((playlist.id, offline.enabled)),
             songs: {for (final row in visible) row.song.id: row.video},

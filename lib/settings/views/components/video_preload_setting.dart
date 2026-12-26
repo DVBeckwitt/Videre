@@ -2,7 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 
 import '../../../l10n/generated/app_localizations.dart';
-import '../../../utils.dart' show selectKeys;
+import '../../../utils.dart' show selectKeyShortcuts;
 import '../../states/settings.dart';
 
 class VideoPreloadSetting extends StatelessWidget {
@@ -31,10 +31,7 @@ class VideoPreloadSetting extends StatelessWidget {
     );
 
     return Shortcuts(
-      shortcuts: {
-        for (final key in selectKeys)
-          SingleActivator(key): const ActivateIntent(),
-      },
+      shortcuts: selectKeyShortcuts,
       child: SwitchListTile(
         key: const ValueKey('video-paused-preload-setting'),
         focusNode: focusNode,

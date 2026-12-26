@@ -5,7 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../../l10n/generated/app_localizations.dart';
-import '../../../utils.dart' show selectKeys;
+import '../../../utils.dart' show selectKeyShortcuts;
 import '../../models/local_music_track.dart';
 import '../../services/local_music_library.dart';
 import '../../services/local_music_lyrics_authoring.dart';
@@ -24,10 +24,7 @@ Future<void> editLocalMusicTags(
     context: context,
     barrierDismissible: false,
     builder: (_) => Shortcuts(
-      shortcuts: {
-        for (final key in selectKeys)
-          SingleActivator(key): const ActivateIntent(),
-      },
+      shortcuts: selectKeyShortcuts,
       child: _TagEditor(
         library: library,
         track: track,
@@ -518,10 +515,7 @@ class _LyricsPreviewState extends State<_LyricsPreview> {
         _descriptor.length <= 256 &&
         !_descriptionControl.hasMatch(_descriptor);
     return Shortcuts(
-      shortcuts: {
-        for (final key in selectKeys)
-          SingleActivator(key): const ActivateIntent(),
-      },
+      shortcuts: selectKeyShortcuts,
       child: AlertDialog(
         title: Text(locals.localMusicEmbedPlainLyrics),
         scrollable: true,

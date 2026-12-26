@@ -218,10 +218,7 @@ class TVSettingsScreen extends StatelessWidget {
                       openSettingsSearch(context, television: true),
                 ),
                 Shortcuts(
-                  shortcuts: {
-                    for (final key in selectKeys)
-                      SingleActivator(key): const ActivateIntent(),
-                  },
+                  shortcuts: selectKeyShortcuts,
                   child: ListTile(
                     key: const ValueKey('open-music-settings'),
                     leading: const Icon(Icons.music_note_outlined),

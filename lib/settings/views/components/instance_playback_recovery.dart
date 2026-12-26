@@ -7,7 +7,7 @@ import '../../../globals.dart' show db;
 import '../../../l10n/generated/app_localizations.dart';
 import '../../../player/models/playback_instance_fallback.dart';
 import '../../../player/models/playback_reliability.dart';
-import '../../../utils.dart' show selectKeys;
+import '../../../utils.dart' show selectKeyShortcuts;
 import '../../../utils/interfaces/db.dart';
 import '../../../utils/motion.dart';
 import '../../../utils/views/tv/components/tv_overscan.dart';
@@ -15,10 +15,6 @@ import '../../models/db/person_profile.dart';
 import '../../models/db/server.dart';
 import '../../models/instance_activity_preferences.dart';
 import 'saved_account_setting.dart';
-
-final _select = <ShortcutActivator, Intent>{
-  for (final key in selectKeys) SingleActivator(key): const ActivateIntent(),
-};
 
 Future<void> showInstancePlaybackRecovery(BuildContext context,
         {required bool television}) =>
@@ -73,7 +69,7 @@ class _InstancePlaybackRecoveryScreenState
       context: context,
       animationStyle: AppMotion.dialogStyle(context),
       builder: (context) => Shortcuts(
-        shortcuts: _select,
+        shortcuts: selectKeyShortcuts,
         child: SimpleDialog(
           title: Text(locals.playbackBackendRetries),
           children: [
@@ -149,7 +145,7 @@ class _InstancePlaybackRecoveryScreenState
       appBar: AppBar(title: Text(locals.instancesPlaybackRecovery)),
       body: SafeArea(
         child: Shortcuts(
-          shortcuts: _select,
+          shortcuts: selectKeyShortcuts,
           child: widget.television ? TvOverscan(child: body) : body,
         ),
       ),
@@ -257,7 +253,7 @@ class _PlaybackReliabilityDialogState
     }
 
     return Shortcuts(
-      shortcuts: _select,
+      shortcuts: selectKeyShortcuts,
       child: CallbackShortcuts(
         bindings: {
           const SingleActivator(LogicalKeyboardKey.arrowUp): () =>

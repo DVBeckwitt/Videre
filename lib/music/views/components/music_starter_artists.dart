@@ -8,7 +8,7 @@ import '../../../app/states/app.dart';
 import '../../../globals.dart';
 import '../../../l10n/generated/app_localizations.dart';
 import '../../../router.dart';
-import '../../../utils.dart' show selectKeys;
+import '../../../utils.dart' show selectKeyShortcuts;
 import '../../../utils/interfaces/db.dart';
 import '../../../utils/motion.dart';
 import '../../../utils/views/components/channel_avatar.dart';
@@ -142,10 +142,7 @@ class _ProfileStarterArtistsState extends State<_ProfileStarterArtists> {
     final locals = AppLocalizations.of(context)!;
     if (widget.settings) {
       return Shortcuts(
-        shortcuts: {
-          for (final key in selectKeys)
-            SingleActivator(key): const ActivateIntent(),
-        },
+        shortcuts: selectKeyShortcuts,
         child: ListTile(
           key: const ValueKey('music-starter-artists-setting'),
           focusNode: widget.focusNode,
@@ -174,10 +171,7 @@ class _ProfileStarterArtistsState extends State<_ProfileStarterArtists> {
                         style: Theme.of(context).textTheme.titleLarge),
                   ),
                   Shortcuts(
-                    shortcuts: {
-                      for (final key in selectKeys)
-                        SingleActivator(key): const ActivateIntent(),
-                    },
+                    shortcuts: selectKeyShortcuts,
                     child: IconButton(
                       key: const ValueKey('music-starter-artists-dismiss'),
                       tooltip:
@@ -390,10 +384,7 @@ class _StarterArtistDialogState extends State<_StarterArtistDialog> {
         setState(() => _invalidated = true);
       },
       child: Shortcuts(
-        shortcuts: {
-          for (final key in selectKeys)
-            SingleActivator(key): const ActivateIntent(),
-        },
+        shortcuts: selectKeyShortcuts,
         child: AlertDialog(
           key: const ValueKey('music-starter-artists-dialog'),
           title: Text(locals.musicStarterArtists),
