@@ -21,8 +21,6 @@ import 'package:clipious/music/services/on_device_music_downloads.dart';
 import 'package:clipious/music/views/components/device_music_artwork.dart';
 import 'package:clipious/music/views/components/local_music_folder.dart';
 import 'package:clipious/player/states/player.dart';
-import 'package:clipious/settings/models/db/app_logs.dart';
-import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/settings/models/db/settings.dart';
 import 'package:clipious/settings/states/settings.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
@@ -32,7 +30,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:sembast/sembast.dart' show Database;
+
+import 'counting_artist_alias_database.dart';
 
 class _App extends Cubit<AppState> implements AppCubit {
   _App()
@@ -141,35 +140,6 @@ class _Downloads extends Cubit<DownloadManagerState>
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
-}
-
-class _CountingDatabase extends Fake implements SembastSqfDb {
-  _CountingDatabase(this.owner);
-
-  final SembastSqfDb owner;
-  int aliasReads = 0;
-
-  @override
-  Database get db => owner.db;
-
-  @override
-  Future<void> upsertServer(Server server) async => owner.upsertServer(server);
-
-  @override
-  Future<void> insertLogs(AppLog log) => owner.insertLogs(log);
-
-  @override
-  String get profileId => owner.profileId;
-
-  @override
-  SembastSqfDb forProfile(String id) =>
-      id == profileId ? this : owner.forProfile(id);
-
-  @override
-  SettingsValue? getSettings(String name) {
-    if (name == musicArtistAliasesSettingName) aliasReads++;
-    return owner.getSettings(name);
-  }
 }
 
 class _Settings extends Cubit<SettingsState> implements SettingsCubit {
@@ -1416,7 +1386,7 @@ void main() {
               'uri': '$tree/document/$index',
               'albumArtist': 'Guest $index',
             });
-    final counted = _CountingDatabase(database.forProfile(database.profileId));
+    final counted = CountingArtistAliasDatabase(database);
     globals.db = counted;
     await show(tester, settings: false);
     expect(library.tracks, hasLength(500));

@@ -15,6 +15,8 @@ import 'package:clipious/music/models/music_collection.dart';
 import 'package:clipious/home/models/db/home_layout.dart';
 import 'package:clipious/l10n/generated/app_localizations.dart';
 import 'package:clipious/main.dart' as app_globals;
+import 'package:clipious/music/models/music_artist.dart';
+import 'package:clipious/music/models/music_artist_identity.dart';
 import 'package:clipious/music/models/music_catalog_search.dart';
 import 'package:clipious/music/models/music_download_order.dart';
 import 'package:clipious/music/models/music_library_entry.dart';
@@ -61,6 +63,7 @@ import 'package:flutter_test/flutter_test.dart';
 
 import '../test_player_cubit.dart';
 import '../test_settings_cubit.dart';
+import 'counting_artist_alias_database.dart';
 import 'music_recommendation_playability_fixture.dart';
 
 const _cacheChannel = MethodChannel('videre/proxy');
@@ -4871,6 +4874,85 @@ void main() {
     await tester
         .tap(find.byKey(const ValueKey('music-library-shortcut-downloads')));
     await tester.pumpAndSettle();
+  }
+
+  for (final source in ['saved-songs', 'local-playlist', 'downloads']) {
+    testWidgets('$source Find shares alias reads and follows live edits',
+        (tester) async {
+      const artist = MusicArtistIdentity.catalog('UC0123456789abcdefghijAB');
+      final songs = List.generate(
+          24,
+          (i) => Video(
+              videoId: 'song${i.toString().padLeft(7, '0')}',
+              title: 'Song $i',
+              musicMetadata: MusicMetadata(
+                  title: 'Song $i',
+                  artist: 'Group',
+                  artistCredits: [
+                    MusicArtistCredit(
+                        name: 'Group',
+                        id: i == 0 ? artist.id : 'UC0123456789abcdefghijCD')
+                  ])));
+      final original = db;
+      final counted = CountingArtistAliasDatabase(db as SembastSqfDb);
+      db = counted;
+      addTearDown(() => db = original);
+      switch (source) {
+        case 'saved-songs':
+          await tester.runAsync(() async {
+            for (final song in songs) {
+              await library.save(MusicLibraryEntry.song(song));
+            }
+          });
+          await show(tester);
+          await tester
+              .tap(find.byKey(const ValueKey('music-library-tab-songs')));
+        case 'local-playlist':
+          final playlist = Playlist(
+              playlistId: 'local:group',
+              title: 'Set',
+              author: '',
+              videoCount: songs.length,
+              videos: songs);
+          await tester.runAsync(() => original.saveSetting(SettingsValue(
+              localPlaylistsSetting, jsonEncode([playlist.toJson()]))));
+          await show(tester);
+          await tester.tap(find.text(playlist.title));
+        case 'downloads':
+          await showDownloads(
+              tester,
+              _Downloads(DownloadManagerState(videos: [
+                for (final song in songs)
+                  downloadedSong(song.videoId, song.title!, 'Group')
+                      .copyWith(musicMetadata: song.musicMetadata),
+              ])));
+      }
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(ValueKey('music-$source-search')));
+      await tester.pumpAndSettle();
+      final query = find.byKey(ValueKey('music-$source-query'));
+      await tester.enterText(query, 'missing');
+      await tester.pumpAndSettle();
+      counted.aliasReads = 0;
+      await tester.enterText(query, 'stage name');
+      await tester.pumpAndSettle();
+      expect(find.text('No results found.'), findsOneWidget);
+      expect(counted.aliasReads, 1);
+      await tester.runAsync(() =>
+          library.setArtistAlias(artist, 'Stage Name', isCurrent: () => true));
+      await tester.pumpAndSettle();
+      expect(find.text('Song 0'), findsOneWidget);
+      expect(find.text('Song 1'), findsNothing);
+      counted.aliasReads = 0;
+      await tester.enterText(query, 'song stage');
+      await tester.pumpAndSettle();
+      expect(find.text('Song 0'), findsOneWidget);
+      expect(counted.aliasReads, 1);
+      await tester.runAsync(
+          () => library.setArtistAlias(artist, null, isCurrent: () => true));
+      await tester.pumpAndSettle();
+      expect(find.text('No results found.'), findsOneWidget);
+    });
   }
 
   testWidgets(

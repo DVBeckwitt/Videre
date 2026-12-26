@@ -132,13 +132,6 @@ bool musicSearchMatchesWithArtistAliases(
 }
 
 Iterable<String> catalogArtistSearchAliases(
-    MusicLibraryService library, Iterable<MusicArtistCredit> credits) sync* {
-  if (credits.isNotEmpty) {
-    yield* _catalogArtistSearchAliases(library.artistAliases, credits);
-  }
-}
-
-Iterable<String> _catalogArtistSearchAliases(
     MusicArtistAliases aliases, Iterable<MusicArtistCredit> credits) sync* {
   if (aliases.isEmpty) return;
   for (final credit in credits) {
@@ -168,7 +161,7 @@ Iterable<String> fileArtistSearchAliases(
       }
     }
   } else {
-    yield* _catalogArtistSearchAliases(
+    yield* catalogArtistSearchAliases(
         aliases, file.download!.musicMetadata!.artistCredits);
   }
 }
@@ -434,7 +427,7 @@ class MusicLibrarySearch extends ChangeNotifier {
               ],
           [
             if (alias != null) alias,
-            ..._catalogArtistSearchAliases(aliases, item.artistCredits),
+            ...catalogArtistSearchAliases(aliases, item.artistCredits),
           ])) {
         continue;
       }
