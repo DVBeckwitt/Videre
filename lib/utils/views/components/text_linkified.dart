@@ -45,25 +45,18 @@ class TextLinkified extends StatefulWidget {
     } else if (link is TimestampElement) {
       final player = this.player;
       final target = video;
-      if (player == null || target == null) return;
-      var split = link.url.split(':');
-      if (split.length >= 2 && split.length <= 3) {
-        bool hours = split.length == 3;
-        Duration position = Duration(
-            hours: hours ? int.parse(split[0]) : 0,
-            minutes: int.parse(split[hours ? 1 : 0]),
-            seconds: int.parse(split[hours ? 2 : 1]));
-        final state = player.state;
-        final online = state.currentlyPlaying;
-        final currentId = online == null
-            ? state.offlineCurrentlyPlaying?.videoId
-            : musicTimelineId(online);
-        if (!state.isClosing && currentId == target.videoId) {
-          // Original upload timestamps cannot be applied after a physical cut.
-          if (!state.hasEditedDownloadTimeline) player.seek(position);
-        } else {
-          player.playVideo([target], startAt: position);
-        }
+      final position = link.position;
+      if (player == null || target == null || position == null) return;
+      final state = player.state;
+      final online = state.currentlyPlaying;
+      final currentId = online == null
+          ? state.offlineCurrentlyPlaying?.videoId
+          : musicTimelineId(online);
+      if (!state.isClosing && currentId == target.videoId) {
+        // Original upload timestamps cannot be applied after a physical cut.
+        if (!state.hasEditedDownloadTimeline) player.seek(position);
+      } else {
+        player.playVideo([target], startAt: position);
       }
     }
   }

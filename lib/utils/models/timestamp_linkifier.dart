@@ -1,70 +1,58 @@
 import 'package:flutter_linkify/flutter_linkify.dart';
 
-final _timeStampRegex = RegExp(
-    r'^(.*?)(((([01])?[0-9]|2[0-3]):)?(([0-5])?[0-9](:[0-5][0-9])))',
-    caseSensitive: false,
-    dotAll: true);
+import 'media_timestamp.dart';
 
 class TimestampLinkifier extends Linkifier {
   const TimestampLinkifier();
+
+  // Keep malformed and oversized fields together so 1:63:12 cannot
+  // accidentally turn into a tappable 63:12 or 3:12.
+  static final _numbers = RegExp(r'\d+(?::\d+)*');
 
   @override
   List<LinkifyElement> parse(
       List<LinkifyElement> elements, LinkifyOptions options) {
     final list = <LinkifyElement>[];
-
-    for (var element in elements) {
-      if (element is TextElement) {
-        var match = _timeStampRegex.firstMatch(element.text);
-
-        if (match == null) {
-          list.add(element);
-        } else {
-          final text = element.text.replaceFirst(match.group(0)!, '');
-
-          // check if there's something in front
-          if (match.group(1)?.isNotEmpty == true) {
-            list.add(TextElement(match.group(1)!));
-          }
-
-          // that's our actual timestamp
-          if (match.group(2)?.isNotEmpty == true) {
-            var originalUrl = match.group(2)!;
-            var originText = originalUrl;
-            String? end;
-
-            if ((options.excludeLastPeriod) &&
-                originalUrl[originalUrl.length - 1] == ".") {
-              end = ".";
-              originText = originText.substring(0, originText.length - 1);
-              originalUrl = originalUrl.substring(0, originalUrl.length - 1);
-            }
-
-            list.add(TimestampElement(originalUrl));
-
-            if (end != null) {
-              list.add(TextElement(end));
-            }
-          }
-
-          if (text.isNotEmpty) {
-            list.addAll(parse([TextElement(text)], options));
-          }
-        }
-      } else {
+    for (final element in elements) {
+      final text = element.text;
+      if (element is! TextElement ||
+          !text.contains(':') && !text.contains('：')) {
         list.add(element);
+        continue;
       }
+      var offset = 0;
+      for (final match in _numbers.allMatches(MediaTimestamp.normalize(text))) {
+        final clock = match[0]!;
+        if (!clock.contains(':')) continue;
+        final position = TimestampElement._parse(clock);
+        if (position == null) continue;
+        if (offset < match.start) {
+          list.add(TextElement(text.substring(offset, match.start)));
+        }
+        list.add(TimestampElement._(
+            text.substring(match.start, match.end), position));
+        offset = match.end;
+      }
+      if (offset < text.length) list.add(TextElement(text.substring(offset)));
     }
-
     return list;
   }
 }
 
-/// Represents an element containing an user tag
 class TimestampElement extends LinkableElement {
   final String timestamp;
+  final Duration? position;
 
-  TimestampElement(this.timestamp) : super(timestamp, timestamp);
+  // Inline links also accept the legacy single-digit minute in 1:2:03.
+  static final _clock = RegExp(r'^\d{1,10}:(?:[0-5]?\d:)?[0-5]\d$');
+  static Duration? _parse(String text) =>
+      _clock.hasMatch(text) ? MediaTimestamp.fromClock(text) : null;
+
+  TimestampElement(String timestamp)
+      : this._(timestamp, _parse(MediaTimestamp.normalize(timestamp)));
+
+  TimestampElement._(this.timestamp, this.position)
+      : super(timestamp, timestamp);
 
   @override
   String toString() {

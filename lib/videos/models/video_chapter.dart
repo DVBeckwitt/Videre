@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import '../../utils/models/media_timestamp.dart';
 import '../../utils/timeline.dart';
 
 /// A named point on the video's playback timeline.
@@ -13,10 +14,7 @@ class VideoChapter {
       activeTimelineIndex(chapters, position.inMicroseconds,
           (chapter) => chapter.start.inMicroseconds);
 
-  // Duration stores signed 64-bit microseconds.
-  static const _maxStartMilliseconds =
-      0x7fffffffffffffff ~/ Duration.microsecondsPerMillisecond;
-  static const _time = r'\d{1,10}:[0-5]\d(?::[0-5]\d)?';
+  static const _time = MediaTimestamp.pattern;
   static const _wrapped =
       '(?:\\[$_time\\]|\\($_time\\)|【$_time】|［$_time］|（$_time）)';
   static final _clock = RegExp('^$_time\$');
@@ -39,14 +37,6 @@ class VideoChapter {
   static final _lineBreaks = RegExp(r'[\u2028\u2029]');
   static final _layoutMarks =
       RegExp(r'[\u200b\u200e\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff]');
-  static final _clockGlyphs = RegExp(r'[٠-٩۰-۹０-９：]');
-
-  // These decimal digit blocks all start at a multiple of 16. Keep a
-  // same-length copy for matching so the displayed title stays unchanged.
-  static String _asciiClock(String text) => text.replaceAllMapped(
-      _clockGlyphs,
-      (match) =>
-          match[0] == '：' ? ':' : (match[0]!.codeUnitAt(0) % 16).toString());
 
   /// Optional chapter data on an instance's video details response.
   static List<VideoChapter> parseList(Object? value) {
@@ -89,10 +79,10 @@ class VideoChapter {
         row['startMs'];
     if (seconds == null && millis == null) {
       // A bare start value without a unit is ambiguous. Accept a clock.
-      final clock = _asciiClock(
+      final clock = MediaTimestamp.normalize(
           _text(row['startTime'] ?? row['start'] ?? row['timeDescription'])
               .trim());
-      return _clock.hasMatch(clock) ? _parseClock(clock) : null;
+      return _clock.hasMatch(clock) ? MediaTimestamp.fromClock(clock) : null;
     }
     final number = switch (seconds ?? millis) {
       num value => value.toDouble(),
@@ -100,7 +90,7 @@ class VideoChapter {
       _ => null,
     };
     if (number == null) return null;
-    return _startFromSeconds(
+    return MediaTimestamp.fromSeconds(
         seconds == null ? number / Duration.millisecondsPerSecond : number);
   }
 
@@ -167,7 +157,7 @@ class VideoChapter {
 
   static ({VideoChapter chapter, int? number, bool titleFirst})?
       _descriptionRow(String line, {required bool allowBareEnd}) {
-    final normalized = _asciiClock(line);
+    final normalized = MediaTimestamp.normalize(line);
     final index = _number.firstMatch(normalized);
     final offset = index?.end ?? 0;
     final body = normalized.substring(offset);
@@ -175,7 +165,7 @@ class VideoChapter {
     final marker = leading ?? _trailing.firstMatch(body);
     if (marker == null) return null;
     final stamp = marker[1] ?? marker[3]!;
-    final start = _parseClock(
+    final start = MediaTimestamp.fromClock(
         _clock.hasMatch(stamp) ? stamp : stamp.substring(1, stamp.length - 1));
     if (start == null) return null;
     final label = leading != null
@@ -186,7 +176,7 @@ class VideoChapter {
         .trim();
     // A second clock or a bare URL gives the chapter no name.
     if (!_named.hasMatch(title) ||
-        _clockLabel.hasMatch(_asciiClock(title)) ||
+        _clockLabel.hasMatch(MediaTimestamp.normalize(title)) ||
         _linkLabel.hasMatch(title)) {
       return null;
     }
@@ -206,20 +196,5 @@ class VideoChapter {
           index == null ? null : int.parse(index[1] ?? index[2] ?? index[3]!),
       titleFirst: leading == null,
     );
-  }
-
-  // Only called for a validated clock. The leading field has at most
-  // ten digits, so both minutes and hours fit while converting to seconds.
-  static Duration? _parseClock(String timestamp) {
-    final seconds = timestamp.split(':').fold(0,
-        (total, part) => total * Duration.secondsPerMinute + int.parse(part));
-    return _startFromSeconds(seconds.toDouble());
-  }
-
-  static Duration? _startFromSeconds(double? seconds) {
-    if (seconds == null || !seconds.isFinite || seconds.isNegative) return null;
-    final milliseconds = seconds * Duration.millisecondsPerSecond;
-    if (milliseconds > _maxStartMilliseconds) return null;
-    return Duration(milliseconds: milliseconds.round());
   }
 }

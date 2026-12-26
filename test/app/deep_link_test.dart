@@ -1676,6 +1676,44 @@ void main() {
     expect(appRouter.stack.map((page) => page.name), [TvHomeRoute.name]);
   });
 
+  testWidgets('chapter timestamps in prose seek the entire displayed clock',
+      (tester) async {
+    const video = Video(videoId: 'lecture');
+    final player = _LinkPlayer(PlayerState.init([video])
+        .copyWith(isPlaying: true, currentlyPlaying: video));
+    const text = '【60:00】 １：０２：０３. ١٢:٣٤ - ۱:۲۳ (1:2:03)';
+    final widget = TextLinkified(text: text, player: player, video: video);
+    await tester.pumpWidget(MaterialApp(home: widget));
+    final context = tester.element(find.byType(TextLinkified));
+    final parts = const TimestampLinkifier()
+        .parse([TextElement(text)], textLinkifyOptions);
+    expect(parts.map((part) => part.text).join(), text);
+    final positions = <int?>[];
+    for (final stamp in parts.whereType<TimestampElement>()) {
+      widget.openLink(context, stamp);
+      positions.add(player.sought?.inSeconds);
+    }
+    expect(positions, [3600, 3723, 754, 83, 3723]);
+  });
+
+  test('malformed clocks in prose never link smaller trailing clocks', () {
+    const text = '1:63:12 1:23:45:06 1:234 9999999999:00:01 1:00: Title';
+    final url = UrlElement('https://example.org/0:42');
+    final parts = const TimestampLinkifier()
+        .parse([TextElement(text), url], textLinkifyOptions);
+    expect(parts.last, same(url));
+    expect(parts.whereType<TimestampElement>().map((p) => p.text), ['1:00']);
+  });
+
+  test('a dense timestamp index preserves each link and all surrounding text',
+      () {
+    final text = List.filled(2000, '2:31').join(' · ');
+    final parts = const TimestampLinkifier()
+        .parse([TextElement(text)], textLinkifyOptions);
+    expect(parts.whereType<TimestampElement>(), hasLength(2000));
+    expect(parts.map((part) => part.text).join(), text);
+  });
+
   testWidgets('description music links use Music and timestamps still seek',
       (tester) async {
     appRouter.dispose();
