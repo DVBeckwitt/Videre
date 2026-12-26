@@ -402,9 +402,10 @@ internal class LocalMusicCatalog(
                 if (cursor.extras.getBoolean(DocumentsContract.EXTRA_LOADING, false) ||
                     cursor.extras.containsKey(DocumentsContract.EXTRA_ERROR)) return@use emptyList()
                 val siblings = sequence {
+                    val relevant = LocalMusicSidecarLyrics.siblingFilter(track.fileName)
                     while (cursor.moveToNext()) {
+                        val name = cursor.getString(1)?.takeIf(relevant) ?: continue
                         val id = cursor.getString(0)?.takeIf(String::isNotEmpty) ?: continue
-                        val name = cursor.getString(1)?.takeIf(String::isNotEmpty) ?: continue
                         val mime = cursor.getString(2).orEmpty()
                         val flags = cursor.numeric(Document.COLUMN_FLAGS) ?: 0L
                         if (mime == Document.MIME_TYPE_DIR ||

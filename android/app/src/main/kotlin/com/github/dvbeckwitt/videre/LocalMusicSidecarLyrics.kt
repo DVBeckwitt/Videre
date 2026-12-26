@@ -17,6 +17,13 @@ internal object LocalMusicSidecarLyrics {
 
     data class Candidate(val id: String, val format: Format)
 
+    /** Include same-stem audio files too. They can make a sidecar ambiguous. */
+    fun siblingFilter(fileName: String): (String) -> Boolean {
+        val stem = fileStem(fileName)
+        val prefix = "$stem."
+        return { name -> name == stem || name.startsWith(prefix) }
+    }
+
     /** Resolve only within the active track's verified directory. */
     fun candidates(trackId: String, fileName: String, siblings: Sequence<Sibling>): List<Candidate> {
         val stem = fileStem(fileName)

@@ -10,6 +10,20 @@ class LocalMusicSidecarLyricsTest {
     private val exact = Sibling("exact", "Song.mp3.LRC", audio = false)
     private val stem = Sibling("stem", "Song.lrc", audio = false)
 
+    @Test fun `early name filter keeps exact stems and ambiguous audio intact`() {
+        for (base in listOf("Song", "Track.1", ".intro", "曲")) {
+            val file = "$base.mp3"
+            val relevant = LocalMusicSidecarLyrics.siblingFilter(file)
+            assertEquals(listOf(base, file, "$base.flac", "$base.LRC", "$file.srt"),
+                listOf("", "${base}2.mp3", base, file, "$base.flac", "$base.LRC", "$file.srt",
+                    "another.$file.lrc").filter(relevant))
+            val siblings = sequenceOf(audio.copy(fileName = file), stem.copy(fileName = "$base.lrc"),
+                Sibling("another", "$base.flac", true), Sibling("unrelated", "extra.mp3", true))
+            assertEquals(emptyList<LocalMusicSidecarLyrics.Candidate>(),
+                LocalMusicSidecarLyrics.candidates(audio.id, file, siblings.filter { relevant(it.fileName) }))
+        }
+    }
+
     @Test fun `uses the exact filename first and then the same stem`() {
         assertEquals(listOf("exact", "stem"), candidates(
             stem, Sibling("case mismatch", "song.mp3.lrc", audio = false), audio, exact,
