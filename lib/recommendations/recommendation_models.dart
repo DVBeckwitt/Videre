@@ -105,8 +105,11 @@ class RecommendationCandidate {
   String get creatorKey =>
       (data['artistKey'] ?? data['authorId'] ?? '') as String;
 
-  static String _text(String? text, int limit) =>
-      String.fromCharCodes((text ?? '').runes.take(limit));
+  static String _text(String? text, int limit) {
+    // A string cannot have more Unicode code points than UTF-16 code units.
+    if (text == null || text.length <= limit) return text ?? '';
+    return String.fromCharCodes(text.runes.take(limit));
+  }
 
   static int? _seconds(int? seconds) =>
       seconds != null && seconds >= 0 && seconds <= 604800 ? seconds : null;
