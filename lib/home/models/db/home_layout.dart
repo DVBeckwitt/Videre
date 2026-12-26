@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:auto_route/auto_route.dart';
 import 'package:clipious/videos/models/video.dart';
 import 'package:clipious/videos/views/components/subscriptions.dart';
@@ -7,13 +9,16 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:clipious/l10n/generated/app_localizations.dart';
 import 'package:freezed_annotation/freezed_annotation.dart';
 import 'package:clipious/router.dart';
+import 'package:sembast/sembast.dart';
 
 import '../../../downloads/states/download_manager.dart';
 import '../../../globals.dart';
 import '../../../main.dart';
 import '../../../playlists/views/components/playlist_list.dart';
 import '../../../settings/states/settings.dart';
+import '../../../utils/interfaces/db.dart';
 import '../../../utils/models/paginated_list.dart';
+import '../../../utils/sembast_sqflite_database.dart';
 import '../../../videos/models/db/history_video_cache.dart';
 import '../../../videos/views/components/history.dart';
 import '../../../videos/views/components/video_list.dart';
@@ -152,17 +157,11 @@ enum HomeDataSource {
           height: compactHeight,
           child: small
               ? VideoList(
-                  scrollDirection: small ? Axis.horizontal : Axis.vertical,
-                  small: small,
+                  scrollDirection: Axis.horizontal,
+                  small: true,
                   animateDownload: true,
-                  paginatedVideoList: PageBasedPaginatedList<Video>(
-                      getItemsFunc: (page, maxResults) => Future.value(db
-                          .getPlaybackHistory(PlaybackHistoryOrigin.video)
-                          .skip((page - 1) * maxResults)
-                          .take(maxResults)
-                          .map((entry) => entry.toVideo())
-                          .toList()),
-                      maxResults: 20),
+                  paginatedVideoList:
+                      _CompactHistoryPages(db.forProfile(db.profileId)),
                 )
               : HistoryView(nestedScroll: nestedScroll),
         ),
@@ -170,6 +169,49 @@ enum HomeDataSource {
         small ? const SizedBox.shrink() : const HomeView(),
       (_) => const SizedBox.shrink()
     };
+  }
+}
+
+class _CompactHistoryPages extends PageBasedPaginatedList<Video>
+    with ChangeNotifier {
+  final IDbClient owner;
+  StreamSubscription<void>? _subscription;
+
+  _CompactHistoryPages(this.owner)
+      : super(
+            maxResults: 20,
+            getItemsFunc: (page, size) async => owner
+                .getPlaybackHistory(PlaybackHistoryOrigin.video)
+                .skip((page - 1) * size)
+                .take(size)
+                .map((entry) => entry.toVideo())
+                .toList());
+
+  @override
+  Listenable get sourceChanges => this;
+
+  @override
+  void addListener(VoidCallback listener) {
+    super.addListener(listener);
+    if (owner case final SembastSqfDb database when _subscription == null) {
+      // Only committed video-history writes affect these pages. Progress and
+      // Music changes use separate stores and leave the shelf in place.
+      _subscription = database
+          .playbackHistoryStore(PlaybackHistoryOrigin.video)
+          .query()
+          .onSnapshotsSync(database.db)
+          .skip(1)
+          .listen((_) => notifyListeners());
+    }
+  }
+
+  @override
+  void removeListener(VoidCallback listener) {
+    super.removeListener(listener);
+    if (!hasListeners) {
+      _subscription?.cancel();
+      _subscription = null;
+    }
   }
 }
 

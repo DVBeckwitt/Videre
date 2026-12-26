@@ -13,6 +13,7 @@ import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/settings/models/errors/invidious_service_error.dart';
 import 'package:clipious/settings/states/settings.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
+import 'package:clipious/utils/states/item_list.dart';
 import 'package:clipious/videos/models/db/history_video_cache.dart';
 import 'package:clipious/videos/models/db/progress.dart';
 import 'package:clipious/videos/models/user_feed.dart';
@@ -123,12 +124,16 @@ Future<void> _pumpConfiguredHome(
     WidgetTester tester, Service feeds, HomeLayout layout,
     {Server? server,
     bool continueWatching = false,
+    List<HistoryVideoCache> history = const [],
     Size viewport = const Size(360, 480)}) async {
   late TestAppCubit app;
   late TestSettingsCubit settings;
   late TestPlayerCubit player;
   await tester.runAsync(() async {
     db = await SembastSqfDb.createInMemory();
+    for (final entry in history) {
+      await db.recordPlaybackHistory(PlaybackHistoryOrigin.video, entry);
+    }
     if (server != null) await db.upsertServer(server);
     service = feeds;
     await db.upsertHomeLayout(layout);
@@ -201,6 +206,40 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Trending in DE'), findsOneWidget);
     expect(find.text('Trending in US'), findsNothing);
+    expect(feeds.popularRequests, 1);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('compact History replaces removed videos and keeps Popular',
+      (tester) async {
+    final feeds = RegionalFeeds();
+    final layout = HomeLayout()
+      ..showBigSource = false
+      ..smallSources = [HomeDataSource.history, HomeDataSource.popular];
+    final first =
+        HistoryVideoCache('history0001', 'Previously watched', 'A', '');
+    final next = HistoryVideoCache('history0002', 'Just watched', 'B', '');
+    await _pumpConfiguredHome(tester, feeds, layout,
+        history: [first], viewport: const Size(390, 800));
+    expect(find.text(first.title), findsOneWidget);
+    final history =
+        tester.element(find.text(first.title)).read<ItemListCubit<Video>>();
+    final initial = history.state;
+    await tester.runAsync(() async {
+      await db.saveProgress(Progress(0.4, first.videoId));
+    });
+    await tester.pumpAndSettle();
+    expect(history.state, same(initial));
+
+    await tester.runAsync(() async {
+      await db.deletePlaybackHistory(
+          PlaybackHistoryOrigin.video, first.videoId);
+      await db.recordPlaybackHistory(PlaybackHistoryOrigin.video, next);
+      playbackHistoryRevision.value++;
+    });
+    await tester.pumpAndSettle();
+    expect(find.text(next.title), findsOneWidget);
+    expect(find.text(first.title), findsNothing);
     expect(feeds.popularRequests, 1);
     await tester.pumpWidget(const SizedBox.shrink());
   });
