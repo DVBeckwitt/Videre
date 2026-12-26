@@ -8,11 +8,14 @@ import 'package:clipious/music/models/music_library_entry.dart';
 import 'package:clipious/music/services/music_library_service.dart';
 import 'package:clipious/music/services/music_visibility.dart';
 import 'package:clipious/music/views/components/music_home_playlists.dart';
+import 'package:clipious/playlists/models/playlist.dart';
 import 'package:clipious/playlists/models/playlist_reference.dart';
 import 'package:clipious/playlists/models/saved_playlist.dart';
 import 'package:clipious/playlists/services/playlist_library_service.dart';
+import 'package:clipious/service.dart';
 import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/settings/states/settings.dart';
+import 'package:clipious/utils/interfaces/db.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
 import 'package:clipious/videos/models/music_metadata.dart';
 import 'package:clipious/videos/models/video.dart';
@@ -31,6 +34,16 @@ class _Settings extends SettingsCubit {
   _Settings(AppCubit app) : super(SettingsState.init(), app);
   @override
   void onReady() {}
+}
+
+class _CountingService extends Service {
+  int localReads = 0;
+
+  @override
+  List<Playlist> getLocalPlaylists({IDbClient? database}) {
+    localReads++;
+    return super.getLocalPlaylists(database: database);
+  }
 }
 
 void main() {
@@ -110,6 +123,58 @@ void main() {
                 db)
             ?.accountId,
         one.accountId);
+  });
+
+  testWidgets('pinned chips share local reads and public pins need none',
+      (tester) async {
+    final previous = service;
+    final counting = _CountingService();
+    service = counting;
+    addTearDown(() => service = previous);
+
+    const public = PlaylistReference(
+        kind: PlaylistSourceKind.public,
+        playlistId: 'PL_public',
+        profileId: 'default',
+        displayTitle: 'Public pin');
+    final pins = await tester.runAsync(() async {
+      final local = <PlaylistReference>[];
+      for (final name in ['First', 'Second']) {
+        final id = await service.createLocalPlaylistWithEntries(name, []);
+        local.add(PlaylistReference(
+            kind: PlaylistSourceKind.local,
+            profileId: db.profileId,
+            playlistId: id!));
+      }
+      return [local.first, public, local.last];
+    });
+    await tester.runAsync(() => settings
+        .updateMusicLayout((layout) => layout.copyWith(homePins: pins!)));
+    await tester.pumpWidget(MultiBlocProvider(
+        providers: [
+          BlocProvider<AppCubit>.value(value: app),
+          BlocProvider<SettingsCubit>.value(value: settings),
+        ],
+        child: const MaterialApp(
+            home: Scaffold(body: MusicHomePinnedPlaylists()))));
+    await tester.pumpAndSettle();
+    expect(find.text('First'), findsOneWidget);
+    expect(find.text('Second'), findsOneWidget);
+    expect(find.text('Public pin'), findsOneWidget);
+
+    final library = MusicLibraryService.forProfile(db, db.profileId);
+    counting.localReads = 0;
+    library.notifyChanged();
+    await tester.pump();
+    expect(counting.localReads, 1);
+
+    await tester.runAsync(() => settings
+        .updateMusicLayout((layout) => layout.copyWith(homePins: [public])));
+    counting.localReads = 0;
+    await tester.pumpAndSettle();
+    expect(find.text('Public pin'), findsOneWidget);
+    expect(find.text('First'), findsNothing);
+    expect(counting.localReads, 0);
   });
 
   testWidgets(
