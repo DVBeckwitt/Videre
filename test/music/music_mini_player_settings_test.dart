@@ -8,6 +8,7 @@ import 'package:clipious/music/models/music_mini_player_preferences.dart';
 import 'package:clipious/music/models/music_song_row_swipe_action.dart';
 import 'package:clipious/music/models/music_song_tap_queue_scope.dart';
 import 'package:clipious/music/models/music_player_appearance.dart';
+import 'package:clipious/music/services/music_lyrics_preferences.dart';
 import 'package:clipious/settings/models/db/settings.dart';
 import 'package:clipious/settings/models/music_unavailable_song_action.dart';
 import 'package:clipious/settings/states/settings.dart';
@@ -58,6 +59,36 @@ void main() {
     ));
     await tester.pumpAndSettle();
   }
+
+  testWidgets(
+      'provider switches retire pending actions during a session change',
+      (tester) async {
+    await showSettings(tester);
+    SwitchListTile tile(String id) =>
+        tester.widget<SwitchListTile>(find.byKey(ValueKey(id)));
+    const key = 'music-lrclib-setting';
+    final oldChange = tile(key).onChanged!;
+    expect(isLrclibEnabled(), isFalse);
+    appCubit.setGlobalLoading(true);
+    oldChange(true);
+    await tester.pumpAndSettle();
+    expect(isLrclibEnabled(), isFalse);
+    for (final id in [
+      key,
+      'music-community-cover-setting',
+      'music-similar-radio-setting',
+      'device-music-artwork-loading-setting',
+    ]) {
+      expect(tile(id).onChanged, isNull, reason: id);
+    }
+
+    appCubit.setGlobalLoading(false);
+    await tester.pumpAndSettle();
+    tile(key).onChanged!(true);
+    await tester.pumpAndSettle();
+    expect(isLrclibEnabled(), isTrue);
+    expect(tile(key).value, isTrue);
+  });
 
   testWidgets('upcoming song buffer defaults to three and saves all choices', (
     tester,
