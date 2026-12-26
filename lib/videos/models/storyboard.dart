@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 /// Invidious's storyboard interval is in milliseconds; dimensions describe a
 /// single frame, while storyboardWidth/Height count columns and rows.
 class Storyboard {
@@ -71,16 +73,18 @@ class Storyboard {
       };
 
   static List<Storyboard> preferredLevels(
-          Iterable<Storyboard> boards, double targetWidth) =>
-      boards.toList()
-        ..sort((a, b) {
-          final aFits = a.width >= targetWidth;
-          final bFits = b.width >= targetWidth;
-          if (aFits != bFits) return aFits ? -1 : 1;
-          return aFits
-              ? a.width.compareTo(b.width)
-              : b.width.compareTo(a.width);
-        });
+      Iterable<Storyboard> boards, double targetWidth,
+      {double maxHeight = double.infinity}) {
+    final width = math.max(1.0, targetWidth);
+    double scale(Storyboard board) =>
+        math.max(board.width / width, board.height / maxHeight);
+    return boards.toList()
+      ..sort((a, b) {
+        final x = scale(a), y = scale(b);
+        if ((x >= 1) != (y >= 1)) return x >= 1 ? -1 : 1;
+        return x >= 1 ? x.compareTo(y) : y.compareTo(x);
+      });
+  }
 
   static Storyboard? select(List<Storyboard> boards, double targetWidth) =>
       preferredLevels(boards, targetWidth).firstOrNull;

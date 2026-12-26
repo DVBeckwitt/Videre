@@ -209,6 +209,37 @@ void main() {
   const blue = [0, 0, 255];
   const yellow = [255, 255, 0];
 
+  for (final ratio in [1.0, 2.0]) {
+    testWidgets(
+        'portrait preview requests a sheet sized for its height at ${ratio}x',
+        (tester) async {
+      tester.view.devicePixelRatio = ratio;
+      addTearDown(tester.view.resetDevicePixelRatio);
+      Storyboard portrait(int width, int height) => Storyboard.fromJson({
+            ...board.toJson(),
+            'width': width,
+            'height': height,
+            'templateUrl': '/sb/i/id/portrait-$width.png',
+          });
+      final expectedWidth = ratio == 1 ? 90 : 180;
+      final expectedUrl =
+          'https://instance.example/sb/i/id/portrait-$expectedWidth.png';
+      final held = Completer<void>();
+      cacheManager.pendingSheets[expectedUrl] = held;
+      await showPreview(
+          tester,
+          video.copyWith(storyboards: [
+            portrait(180, 320),
+            portrait(90, 160),
+          ]),
+          0);
+      expect(cacheManager.requests.map((entry) => entry.url), [expectedUrl]);
+      await tester.pumpWidget(const SizedBox.shrink());
+      held.complete();
+      await settleImage(tester);
+    });
+  }
+
   testWidgets('centers the current tile and reuses its sheet for nearby tiles',
       (tester) async {
     await showPreview(tester, video, 0);
@@ -336,6 +367,20 @@ void main() {
     await expectTiles(tester, [green, blue, null]);
     expect(
         cacheManager.requests.map((r) => r.url), [_secondSheetUrl, detailUrl]);
+  });
+
+  testWidgets('a cached overview includes its already decoded adjacent sheet',
+      (tester) async {
+    await showPreview(tester, twoSheetVideo, 30, duration: 60);
+    await expectTiles(tester, [blue, yellow, red]);
+    final detail = cacheManager.pendingSheets[detailUrl] = Completer();
+    await showPreview(tester, partialDetailVideo, 40, duration: 60);
+    await expectTiles(tester, [yellow, red, green]);
+    expect(cacheManager.requests.map((entry) => entry.url),
+        [_firstSheetUrl, _secondSheetUrl, detailUrl]);
+    detail.complete();
+    await settleImage(tester);
+    await expectTiles(tester, [green, blue, null]);
   });
 
   testWidgets(

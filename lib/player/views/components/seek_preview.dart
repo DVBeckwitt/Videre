@@ -124,6 +124,7 @@ class _StoryboardStrip extends StatefulWidget {
 
 class _StoryboardStripState extends State<_StoryboardStrip> {
   static const _gap = 4.0;
+  static const _maxTileHeight = 120.0;
   late List<Storyboard> _levels = _rankLevels();
   List<int?> _indices = const [];
   final _failedSheets = <(Storyboard, String)>{};
@@ -131,7 +132,8 @@ class _StoryboardStripState extends State<_StoryboardStrip> {
 
   double get _targetWidth => (widget.width - 2 * _gap) * .44;
   List<Storyboard> _rankLevels() => Storyboard.preferredLevels(
-      widget.boards, _targetWidth * widget.pixelRatio);
+      widget.boards, _targetWidth * widget.pixelRatio,
+      maxHeight: _maxTileHeight * widget.pixelRatio);
 
   @override
   void didUpdateWidget(_StoryboardStrip oldWidget) {
@@ -188,7 +190,8 @@ class _StoryboardStripState extends State<_StoryboardStrip> {
     final board = center.storyboard;
     final before = board.frameAt(widget.position, widget.duration, offset: -1);
     final after = board.frameAt(widget.position, widget.duration, offset: 1);
-    final width = math.min(_targetWidth, 120.0 * board.width / board.height);
+    final width =
+        math.min(_targetWidth, _maxTileHeight * board.width / board.height);
     final sideWidth = width * 7 / 11;
     final decodeWidth = math.min(board.width * board.columns,
         (width * board.columns * widget.pixelRatio).ceil());
@@ -200,13 +203,14 @@ class _StoryboardStripState extends State<_StoryboardStrip> {
           if (_containsRow(frame, centerSheet)) {
             crop = _tile(frame, sideWidth, centerSheet);
           }
-        } else if (!cachedOnly) {
+        } else {
           final neighborUrl = invidiousImageUrl(frame.url, widget.server);
           if (neighborUrl != null &&
               neighborUrl.isNotEmpty &&
               !_failedSheets.contains((board, neighborUrl))) {
             crop = _sheet(frame, neighborUrl, decodeWidth,
-                (sheet) => _tile(frame, sideWidth, sheet));
+                (sheet) => _tile(frame, sideWidth, sheet),
+                cachedOnly: cachedOnly);
           }
         }
       }

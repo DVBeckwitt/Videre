@@ -170,6 +170,16 @@ void main() {
     expect(end.column, 1);
   });
 
+  test('compares each storyboard against its own displayed aspect ratio', () {
+    final tall =
+        Storyboard.fromJson({...metadata, 'width': 120, 'height': 240});
+    final wide = Storyboard.fromJson({...metadata, 'width': 144, 'height': 81});
+    expect(Storyboard.preferredLevels([tall, wide], 130, maxHeight: 120),
+        [wide, tall]);
+    expect(Storyboard.preferredLevels([wide, tall], 390, maxHeight: 360),
+        [tall, wide]);
+  });
+
   test('chooses the smallest sufficient frame size with a largest fallback',
       () {
     final boards = [80, 320, 160]
