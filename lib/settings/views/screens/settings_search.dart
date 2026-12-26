@@ -33,14 +33,6 @@ class _SettingsSearchScreenState extends State<SettingsSearchScreen> {
   final _inputFocus = FocusNode();
 
   @override
-  void initState() {
-    super.initState();
-    _query.addListener(_refreshResults);
-  }
-
-  void _refreshResults() => setState(() {});
-
-  @override
   void dispose() {
     _inputFocus.dispose();
     _query.dispose();
@@ -63,30 +55,41 @@ class _SettingsSearchScreenState extends State<SettingsSearchScreen> {
   Widget build(BuildContext context) {
     final locals = AppLocalizations.of(context)!;
     final television = widget.television;
-    final query = _query.text.trim();
     final (showTransitionDuration, showVolumeRise) =
         context.select((SettingsCubit cubit) => (
               cubit.state.songTransitionMode != SongTransitionMode.seamless,
               cubit.state.musicPauseAtZeroVolume,
             ));
-    final results = query.isEmpty
-        ? const <SettingsSearchEntry>[]
-        : searchSettings(query, [
-            ...musicSettingsSearchEntries(
-              locals,
-              television: television,
-              direction: Directionality.of(context),
-              showTransitionDuration: showTransitionDuration,
-              showVolumeRise: showVolumeRise,
-              showReplayGain: context
-                      .read<PlayerCubit?>()
-                      ?.musicSound
-                      .replayGainSupported ??
-                  false,
-              showDownloadFolder: showsMusicDownloadFolder,
-            ),
-            ...generalSettingsSearchEntries(locals, television: television),
-          ]);
+    // Build the localized index on the first query. A change to the settings
+    // or dependencies above creates a new index even while a query is open.
+    final direction = Directionality.of(context);
+    final replayGain = context.select((PlayerCubit? player) =>
+        player?.musicSound.replayGainSupported ?? false);
+    late final entries = [
+      ...musicSettingsSearchEntries(
+        locals,
+        television: television,
+        direction: direction,
+        showTransitionDuration: showTransitionDuration,
+        showVolumeRise: showVolumeRise,
+        showReplayGain: replayGain,
+        showDownloadFolder: showsMusicDownloadFolder,
+      ),
+      ...generalSettingsSearchEntries(locals, television: television),
+    ];
+    return ValueListenableBuilder<TextEditingValue>(
+      valueListenable: _query,
+      builder: (_, value, __) {
+        final query = value.text.trim();
+        return _buildSearch(locals, query,
+            query.isEmpty ? const [] : searchSettings(query, entries));
+      },
+    );
+  }
+
+  Widget _buildSearch(AppLocalizations locals, String query,
+      List<SettingsSearchEntry> results) {
+    final television = widget.television;
     final clear = _query.text.isEmpty
         ? null
         : IconButton(

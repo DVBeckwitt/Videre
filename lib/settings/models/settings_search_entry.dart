@@ -9,14 +9,20 @@ class SettingsSearchEntry {
   final List<String> keywords;
   final Widget Function(BuildContext, FocusNode) destination;
 
-  const SettingsSearchEntry({
+  SettingsSearchEntry({
     required this.id,
     required this.title,
     required this.category,
     this.description,
-    this.keywords = const [],
+    List<String> keywords = const [],
     required this.destination,
-  });
+  }) : keywords = List.unmodifiable(keywords);
+
+  late final _titleWords = _words(title);
+  late final _title = _titleWords.join(' ');
+  late final _keywords = keywords.expand(_words).join(' ');
+  late final _description = _words(description ?? '').join(' ');
+  late final _category = _words(category).join(' ');
 }
 
 final _wordSeparator = RegExp(r'[^\p{L}\p{M}\p{N}]+', unicode: true);
@@ -33,20 +39,15 @@ List<SettingsSearchEntry> searchSettings(
 
   final matches = <({SettingsSearchEntry entry, int score, int index})>[];
   for (final (index, entry) in entries.indexed) {
-    final titleWords = _words(entry.title);
-    final title = titleWords.join(' ');
-    final keywords = entry.keywords.expand(_words).join(' ');
-    final description = _words(entry.description ?? '').join(' ');
-    final category = _words(entry.category).join(' ');
     var score = 0;
     for (final term in terms) {
       final termScore = switch (term) {
-        _ when titleWords.contains(term) => 12,
-        _ when titleWords.any((word) => word.startsWith(term)) => 9,
-        _ when title.contains(term) => 7,
-        _ when keywords.contains(term) => 5,
-        _ when description.contains(term) => 3,
-        _ when category.contains(term) => 1,
+        _ when entry._titleWords.contains(term) => 12,
+        _ when entry._titleWords.any((word) => word.startsWith(term)) => 9,
+        _ when entry._title.contains(term) => 7,
+        _ when entry._keywords.contains(term) => 5,
+        _ when entry._description.contains(term) => 3,
+        _ when entry._category.contains(term) => 1,
         _ => 0,
       };
       if (termScore == 0) {
