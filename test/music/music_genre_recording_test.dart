@@ -289,6 +289,45 @@ void main() {
     }
   });
 
+  for (final html in [false, true]) {
+    test('localized tracklists exclude trusted uploads (HTML: $html)', () {
+      final recording =
+          upload.copyWith(title: 'Evening Air', lengthSeconds: 4808);
+      expect(isGenreRecording(recording, trustedGenreList: true), isTrue);
+      for (final text in [
+        'Tracklist:\n００：００ Iris – Blue Room\n０６：１７ Coast – Sundown',
+        'Tracklist：\nIris – Blue Room [۰۰:۰۰]\nCoast – Sundown [۰۶:۱۷]',
+        '٠٠:٠٠ Iris – Blue Room\n٠٦:١٧ Coast – Sundown\n١١:٠٢ Birch – Wind',
+      ]) {
+        final video = html
+            ? recording.copyWith(
+                descriptionHtml:
+                    text.replaceAll('\n', '<br>').replaceAll(':', '&#58;'))
+            : recording.copyWith(description: text);
+        expect(video.chaptersFor(const Duration(seconds: 4808)), isNotEmpty,
+            reason: text);
+        expect(isGenreRecording(video, trustedGenreList: true), isFalse,
+            reason: text);
+      }
+    });
+  }
+
+  test('localized clocks preserve movements and reject malformed lists', () {
+    for (final text in [
+      '００：００ I. Allegro – Con brio\n０６：１７ II. Adagio – Cantabile',
+      '００：００ Suite ９ – Dawn\n０６：１７ Suite ９ – Dusk',
+      '００：００ Iris – Blue Room\n０６：６０ Coast – Sundown',
+      '００：００ Iris – Blue Room\n０：０６：６０ Coast – Sundown',
+      '０６：１７ Iris – Blue Room\n００：００ Coast – Sundown',
+    ]) {
+      expect(
+          isGenreRecordingCollection(upload.copyWith(
+              title: 'Suite ９', description: 'Tracklist:\n$text')),
+          isFalse,
+          reason: text);
+    }
+  });
+
   test('HTML-only descriptions can identify genre tracklists', () {
     const markup = '<p>Tracklist:</p><p>0:41 Blue Room<br>6:17 Sundown</p>';
     expect(isGenreRecordingCollection(upload.copyWith(descriptionHtml: markup)),

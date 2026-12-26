@@ -42,7 +42,7 @@ GenreSearchEvidence genreSearchEvidence(Video video, String genre) {
     return GenreSearchEvidence.conflict;
   }
 
-  final (title, _) =
+  final (title, artist) =
       musicRecordingIdentity(video.title ?? '', video.author ?? '');
   bool collision(String name) {
     final label = musicRecordingLabel(name);
@@ -52,14 +52,16 @@ GenreSearchEvidence genreSearchEvidence(Video video, String genre) {
             label.split(_qualifier).first.split(_separator).last.trim());
   }
 
-  final titleOnly =
-      collision(title) || collision(video.musicMetadata?.title ?? '');
+  final metadata = video.musicMetadata;
+  final nameOnly = collision(title) ||
+      styles.contains(musicRecordingLabel(artist)) ||
+      metadata != null &&
+          (collision(metadata.title) ||
+              styles.contains(musicRecordingLabel(metadata.artist)));
   for (final keyword in video.keywords.map(musicRecordingLabel)) {
-    if ((!titleOnly && styles.contains(keyword)) || musicPhrase(keyword)) {
+    if ((!nameOnly && styles.contains(keyword)) || musicPhrase(keyword)) {
       return GenreSearchEvidence.match;
     }
   }
-  return titleOnly
-      ? GenreSearchEvidence.titleOnly
-      : GenreSearchEvidence.unknown;
+  return nameOnly ? GenreSearchEvidence.titleOnly : GenreSearchEvidence.unknown;
 }

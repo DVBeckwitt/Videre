@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import '../../utils/models/media_timestamp.dart';
 import '../../videos/models/video.dart';
 import '../../videos/models/video_chapter.dart';
 import 'music_discovery_sources.dart';
@@ -79,10 +80,10 @@ final _tracklist = RegExp(
     r'^[ \t]*(?:track[ \t]*list(?:ing)?|set[ \t]*list)[ \t]*:?[ \t]*\r?$',
     multiLine: true,
     caseSensitive: false);
-const _time = r'\d{1,3}(?::[0-5]\d){1,2}';
+const _time = MediaTimestamp.pattern;
 const _wrappedTime = '\\[$_time\\]|\\($_time\\)';
 final _timeFirst =
-    RegExp('^($_wrappedTime|$_time)' r'(?:\s*[-–—|:]\s*|\s+)(\S.*)$');
+    RegExp('^($_wrappedTime|$_time)' r'(?!:\d)(?:\s*[-–—|:]\s*|\s+)(\S.*)$');
 final _timeLast = RegExp(r'^(.+?)\s+' '($_wrappedTime)' r'$');
 final _listNumber = RegExp(r'^(?:\d{1,3}[.)]|[-*•])\s+');
 final _numbered = RegExp(r'^(\d{1,3})[.)]\s+(\S.*)$');
@@ -124,8 +125,9 @@ bool _creditedChapters(List<VideoChapter> chapters, Video video,
   if (chapters.length < (explicit ? 2 : 3)) return false;
   final artists = <String>{};
   final titles = <(String?, String)>{};
-  String? label(String? value) =>
-      value == null || value.length > 512 ? null : value.trim().toLowerCase();
+  String? label(String? value) => value == null || value.length > 512
+      ? null
+      : MediaTimestamp.normalize(value).trim().toLowerCase();
   final uploader = label(video.author)?.replaceFirst(_topic, '');
   final artist = label(video.musicMetadata?.artist)?.replaceFirst(_topic, '');
   final work = label(video.musicMetadata?.title ?? video.title);
@@ -138,12 +140,12 @@ bool _creditedChapters(List<VideoChapter> chapters, Video video,
   var previous = const Duration(microseconds: -1);
   for (final chapter in chapters.take(128)) {
     if (chapter.start <= previous ||
-        duration != null && chapter.start.inSeconds >= duration ||
-        chapter.title.length > 512) {
+        duration != null && chapter.start.inSeconds >= duration) {
       continue;
     }
+    final title = label(chapter.title);
+    if (title == null) continue;
     previous = chapter.start;
-    final title = chapter.title.trim().toLowerCase();
     final credit = _recordingCredit(title);
     if (credit == null) continue;
     final (name, song) = credit;
@@ -181,11 +183,9 @@ VideoChapter? _timedEntry(String line, {required bool explicit}) {
   final time = stamp.startsWith('[') || stamp.startsWith('(')
       ? stamp.substring(1, stamp.length - 1)
       : stamp;
-  final seconds =
-      time.split(':').fold(0, (n, part) => n * 60 + int.parse(part));
-  return VideoChapter(
-      title: match[leading != null ? 2 : 1]!,
-      start: Duration(seconds: seconds));
+  final start = MediaTimestamp.fromClock(time);
+  if (start == null) return null;
+  return VideoChapter(title: match[leading != null ? 2 : 1]!, start: start);
 }
 
 bool _timedTracklist(String text, Video video, {required bool explicit}) {
@@ -265,13 +265,15 @@ bool _listsMultipleTracks(Video video) {
       markup.length <= 16384 &&
       raw.length <= 8192 &&
       raw.trim().isEmpty &&
-      (_clockHint.hasMatch(markup) || _listHint.hasMatch(markup) || bundle)) {
+      (MediaTimestamp.possibleClock.hasMatch(markup) ||
+          _listHint.hasMatch(markup) ||
+          bundle)) {
     raw = video.displayDescription;
   }
   if (raw.isEmpty) return _creditedChapters(video.chapters, video);
-  final description = raw.length <= 8192
+  final description = MediaTimestamp.normalize(raw.length <= 8192
       ? raw
-      : raw.substring(0, raw.lastIndexOf('\n', 8192) + 1);
+      : raw.substring(0, raw.lastIndexOf('\n', 8192) + 1));
   final duration = video.lengthSeconds ?? 0;
   final header = _tracklist.firstMatch(description) ??
       (bundle ? _bundleList.firstMatch(description) : null);
