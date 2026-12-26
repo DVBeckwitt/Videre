@@ -3992,6 +3992,42 @@ void main() {
     await pressAndroidBack(tester);
   });
 
+  testWidgets('device seek lyrics read once per scrub and retire late results',
+      (tester) async {
+    var reads = 0;
+    final pending = Completer<Object?>();
+    await seedDeviceQueue(tester, readLyrics: (_) async {
+      if (++reads == 2) return pending.future;
+      return {
+        'timedSidecar': [
+          {'startMs': 1000, 'endMs': 2250, 'text': 'Amber 北'},
+          {'startMs': 5000, 'endMs': 6500, 'text': 'Moss'},
+        ]
+      };
+    });
+    await tester.runAsync(player.prepareMusicSeekLyrics);
+    for (final milliseconds in [1000, 1250, 2249]) {
+      expect(
+          player.musicLyricAt(Duration(milliseconds: milliseconds)), 'Amber 北');
+    }
+    expect(player.musicLyricAt(const Duration(milliseconds: 2250)), isNull);
+    expect(player.musicLyricAt(const Duration(milliseconds: 5100)), 'Moss');
+    expect(reads, 1);
+
+    final staleRead = player.prepareMusicSeekLyrics();
+    await tester.pump();
+    expect(reads, 2);
+    await player.seed(player.state
+        .copyWith(offlineCurrentlyPlaying: player.state.offlineVideos.last));
+    pending.complete({'sidecar': '[00:01]Retired'});
+    await staleRead;
+    expect(player.musicLyricAt(const Duration(milliseconds: 1500)), isNull);
+    await tester.runAsync(player.prepareMusicSeekLyrics);
+    expect(player.musicLyricAt(const Duration(milliseconds: 1500)), 'Amber 北');
+    await tester.runAsync(LocalMusicLibrary.instance.disable);
+    expect(player.musicLyricAt(const Duration(milliseconds: 1500)), isNull);
+  });
+
   testWidgets(
       'device queue plays the selected local track and retains speed and pitch',
       (tester) async {
@@ -4513,6 +4549,49 @@ void main() {
     });
   }
 
+  testWidgets('Lyrics keeps the remote step and highlighted row together',
+      (tester) async {
+    await tester.runAsync(() => setLrclibEnabled(true));
+    await pump(tester,
+        child: MusicPlayer(
+            lyricsLoader: (_, __, ___) async => const MusicLyrics.synced([
+                  (start: Duration.zero, text: 'First row'),
+                  (start: Duration(seconds: 31), text: 'Second row'),
+                ])));
+    await tap(tester, 'music-player-lyrics');
+    await tester.pumpAndSettle();
+    final progress = find.byKey(const ValueKey('music-lyrics-position'));
+    final focus = Focus.of(tester.element(find
+        .descendant(
+            of: progress, matching: find.byType(CompositedTransformTarget))
+        .last));
+    focus.requestFocus();
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    await tester.pump();
+    final preview = find.byKey(const ValueKey('music-lyrics-seek-preview'));
+    expect(player.sought, greaterThan(const Duration(seconds: 30)));
+    expect(tester.widget<Text>(preview).data, contains('Second row'));
+    expect(tester.widget<Slider>(progress).value,
+        player.sought!.inMilliseconds.toDouble());
+    expect(
+        tester
+            .widget<ListTile>(find.widgetWithText(ListTile, 'Second row'))
+            .selected,
+        isTrue);
+    await tester.pump(const Duration(milliseconds: 1300));
+    expect(preview, findsNothing);
+    final node = tester.semantics.find(progress);
+    tester.semantics
+        .decrease(find.semantics.byPredicate((item) => item.id == node.id));
+    await tester.pump();
+    expect(tester.widget<Text>(preview).data, contains('First row'));
+    expect(tester.widget<Slider>(progress).value,
+        player.sought!.inMilliseconds.toDouble());
+    await tester.pump(const Duration(milliseconds: 1300));
+    expect(preview, findsNothing);
+  });
+
   testWidgets('Lyrics retires a scrub when the next song starts',
       (tester) async {
     await tester.runAsync(() => setLrclibEnabled(true));
@@ -4525,6 +4604,8 @@ void main() {
       return const MusicLyrics.synced([
         (start: Duration(seconds: 30), text: 'At playback'),
         (start: Duration(seconds: 60), text: 'At scrub'),
+      ], breakStarts: [
+        Duration(seconds: 45)
       ]);
     }));
     await tap(tester, 'music-player-lyrics');
@@ -4535,6 +4616,14 @@ void main() {
     final target = find.widgetWithText(ListTile, 'At scrub');
     expect(tester.widget<ListTile>(target).selected, isFalse);
     slider.onChangeStart!(30000);
+    slider.onChanged!(45000);
+    await tester.pumpAndSettle();
+    expect(tester.widget<Text>(preview).data, '00:45');
+    expect(
+        tester
+            .widget<ListTile>(find.widgetWithText(ListTile, 'At playback'))
+            .selected,
+        isFalse);
     slider.onChanged!(62000);
     await tester.pumpAndSettle();
     expect(player.sought, isNull);
@@ -4543,6 +4632,7 @@ void main() {
     slider.onChangeEnd!(62000);
     await tester.pumpAndSettle();
     expect(player.sought, const Duration(seconds: 62));
+    await tester.pump(const Duration(milliseconds: 1300));
     expect(preview, findsNothing);
 
     final cancelled = await tester.startGesture(tester.getCenter(progress));
@@ -9193,6 +9283,55 @@ void main() {
             .widget<Slider>(find.byKey(const ValueKey('music-player-progress')))
             .value,
         0);
+  });
+
+  testWidgets(
+      'full player previews the proposed lyric without changing playback',
+      (tester) async {
+    await pump(tester);
+    final changes = ChangeNotifier();
+    addTearDown(changes.dispose);
+    player.publishResolvedMusicLyrics(
+      const MusicLyrics.synced([
+        (start: Duration(seconds: 20), text: 'At the window'),
+        (start: Duration(seconds: 60), text: 'Across the water'),
+      ], breakStarts: [
+        Duration(seconds: 65)
+      ], displayTextByCue: {
+        1: 'Across the water\nunder the moon'
+      }),
+      const Duration(seconds: 2),
+      mayRead: () => true,
+      sourceChanges: changes,
+    );
+    final progress = find.byKey(const ValueKey('music-player-progress'));
+    final hint = find.byKey(const ValueKey('music-player-scrub-preview'));
+    final cue = find.byKey(const ValueKey('music-player-scrub-lyric'));
+    final rect = tester.getRect(progress);
+    final slider = tester.widget<Slider>(progress);
+    slider.onChanged!(61700);
+    await tester.pumpAndSettle();
+    expect(tester.widget<Text>(cue).data, 'At the window');
+    slider.onChanged!(62700);
+    await tester.pumpAndSettle();
+    expect(tester.widget<Text>(cue).data, 'Across the water\nunder the moon');
+    expect(
+        tester
+            .widget<Text>(find.byKey(const ValueKey('music-player-scrub-time')))
+            .data,
+        '01:02.7');
+    expect(tester.getRect(progress), rect);
+    expect(player.sought, isNull);
+    expect(player.currentMusicLyric.value, 'At the window');
+    slider.onChanged!(68700);
+    await tester.pumpAndSettle();
+    expect(cue, findsNothing);
+    expect(hint, findsOneWidget);
+    await player.seed(player.state.copyWith(currentlyPlaying: next));
+    await tester.pumpAndSettle();
+    expect(hint, findsNothing);
+    slider.onChangeEnd!(68700);
+    expect(player.sought, isNull);
   });
 
   testWidgets('rotation cancels an unfinished seek without moving the song',

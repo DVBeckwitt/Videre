@@ -461,7 +461,6 @@ class _MusicPlayerState extends State<MusicPlayer>
       MusicQueue(onSwipeDown: () => _setQueueVisible(false));
   late final _wideQueue =
       MusicQueue(onSwipeDown: () => _setWideQueueVisible(false));
-  (Object, double)? _seekPosition;
   (int, MusicNowPlayingStyle)? _layoutMode;
   Size? _seekViewport;
   int _layoutRevision = 0;
@@ -667,7 +666,6 @@ class _MusicPlayerState extends State<MusicPlayer>
       if (_seekViewport != constraints.biggest || _layoutMode != mode) {
         _seekViewport = constraints.biggest;
         _layoutRevision++;
-        _seekPosition = null;
       }
       if (_layoutMode != mode) {
         _layoutMode = mode;
@@ -1788,7 +1786,6 @@ class _MusicPlayerState extends State<MusicPlayer>
           duration > 0 &&
           !live &&
           seekAllowed();
-      if (!canSeek) _seekPosition = null;
       final recordingOwner = (
         queueId,
         playlistGeneration,
@@ -1797,85 +1794,71 @@ class _MusicPlayerState extends State<MusicPlayer>
         session.sessionRevision,
         recording,
       );
-      final owner = (recordingOwner, layoutRevision, style);
+      final owner = (recordingOwner, layoutRevision, style, canSeek);
       final maxPosition = math.max(1, duration).toDouble();
       final elapsed = opening ? 0 : state.position.inMilliseconds;
-      final preview = _seekPosition;
-      final position = (preview?.$1 == owner ? preview!.$2 : elapsed.toDouble())
-          .clamp(0.0, maxPosition);
+      final position = elapsed.toDouble().clamp(0.0, maxPosition);
       bool recordingIsCurrent() =>
           isCurrent() &&
+          !player.state.isHidden &&
+          !player.state.isMini &&
           seekAllowed() &&
           (style != MusicScrubberStyle.wave ||
               MusicScrubberStyle.forDatabase(db) == style &&
-                  !player.state.isHidden &&
-                  !player.state.isMini &&
                   identical(player.manualMusicPreparer, preparer) &&
                   audio?.mountedMusicWaveform == recording);
 
+      Widget footer(double position) => SizedBox(
+          width: double.infinity,
+          child: ValueListenableBuilder(
+              valueListenable: player.musicAbRepeat,
+              builder: (context, repeat, _) => Wrap(
+                      alignment: WrapAlignment.spaceBetween,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      spacing: 16,
+                      children: [
+                        Text(prettyDurationCustom(Duration(
+                            milliseconds: duration > 0
+                                ? position.round()
+                                : math.max(0, elapsed)))),
+                        if (!opening &&
+                            seekAllowed() &&
+                            !live &&
+                            repeat != null &&
+                            repeat.generation ==
+                                player.backendPlaybackGeneration)
+                          MusicAbRepeatControl(
+                              key: ValueKey(
+                                  (repeat.generation, repeat.sourceRevision)),
+                              controls: repeat),
+                        Text(duration > 0
+                            ? prettyDurationCustom(
+                                Duration(milliseconds: duration))
+                            : '--:--'),
+                      ])));
       Widget slider(List<double>? peaks) => MusicPlayerScrubber(
-            // Retire gestures that belonged to the previous track or layout.
             key: ValueKey(owner),
             style: style,
             waveformPeaks: peaks,
             semanticLabel: locals.musicPosition,
             maxPosition: maxPosition,
             position: position,
-            onChanged: !canSeek
-                ? null
-                : (value) {
-                    if (recordingIsCurrent()) {
-                      setState(() => _seekPosition = (owner, value));
-                    }
-                  },
+            isCurrent: recordingIsCurrent,
+            lyricAt: player.musicLyricAt,
+            prepareLyrics: player.prepareMusicSeekLyrics,
+            footer: footer,
             onChangeEnd: !canSeek
                 ? null
-                : (value) {
-                    if (!recordingIsCurrent()) return;
-                    player.seek(Duration(milliseconds: value.round()));
-                    setState(() => _seekPosition = null);
-                  },
+                : (value) => player.seek(Duration(milliseconds: value.round())),
           );
-      return Column(children: [
-        if (recording == null || !canSeek)
-          slider(null)
-        else
-          _WaveformScrubber(
-            key: ValueKey(recordingOwner),
-            profileId: session.profileId,
-            source: recording.source,
-            isCurrent: recordingIsCurrent,
-            builder: slider,
-          ),
-        SizedBox(
-            width: double.infinity,
-            child: ValueListenableBuilder(
-                valueListenable: player.musicAbRepeat,
-                builder: (context, repeat, _) => Wrap(
-                        alignment: WrapAlignment.spaceBetween,
-                        crossAxisAlignment: WrapCrossAlignment.center,
-                        spacing: 16,
-                        children: [
-                          Text(prettyDurationCustom(Duration(
-                              milliseconds: duration > 0
-                                  ? position.round()
-                                  : math.max(0, elapsed)))),
-                          if (!opening &&
-                              seekAllowed() &&
-                              !live &&
-                              repeat != null &&
-                              repeat.generation ==
-                                  player.backendPlaybackGeneration)
-                            MusicAbRepeatControl(
-                                key: ValueKey(
-                                    (repeat.generation, repeat.sourceRevision)),
-                                controls: repeat),
-                          Text(duration > 0
-                              ? prettyDurationCustom(
-                                  Duration(milliseconds: duration))
-                              : '--:--'),
-                        ]))),
-      ]);
+      if (recording == null || !canSeek) return slider(null);
+      return _WaveformScrubber(
+        key: ValueKey(recordingOwner),
+        profileId: session.profileId,
+        source: recording.source,
+        isCurrent: recordingIsCurrent,
+        builder: slider,
+      );
     }
 
     if (opening ||

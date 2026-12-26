@@ -1,12 +1,11 @@
 import 'package:clipious/app/states/app.dart';
 import 'package:clipious/globals.dart' show db;
 import 'package:clipious/l10n/generated/app_localizations.dart';
-import 'package:clipious/music/models/local_music_track.dart';
+import 'package:clipious/music/models/music_alternate_upload.dart';
 import 'package:clipious/music/models/music_lyrics.dart';
 import 'package:clipious/music/services/local_music_library.dart';
 import 'package:clipious/music/services/local_music_lyrics_authoring.dart';
 import 'package:clipious/music/services/local_music_timed_lyrics.dart';
-import 'package:clipious/music/services/lrc_lyrics.dart';
 import 'package:clipious/music/services/music_lyric_share_artwork.dart';
 import 'package:clipious/music/services/music_lyrics_corrections.dart';
 import 'package:clipious/music/services/music_lyrics_preferences.dart';
@@ -185,7 +184,7 @@ typedef _PlayingLyricsSong = ({
 });
 
 MusicMetadata? _musicMetadata(PlayerState state) =>
-    state.currentlyPlaying?.musicMetadata ??
+    state.currentlyPlaying?.soundingMusicVersion.musicMetadata ??
     state.offlineCurrentlyPlaying?.musicMetadata;
 
 _PlayingLyricsSong? _activeSong(PlayerCubit player) {
@@ -196,10 +195,10 @@ _PlayingLyricsSong? _activeSong(PlayerCubit player) {
       player.openingMusicEntry != null) {
     return null;
   }
-  final video = state.currentlyPlaying;
+  final video = state.currentlyPlaying?.soundingMusicVersion;
   final offline = state.offlineCurrentlyPlaying;
   final videoId = video?.videoId ?? offline?.videoId;
-  final track = _musicMetadata(state);
+  final track = video?.musicMetadata ?? offline?.musicMetadata;
   if (videoId == null || track == null) return null;
   return (
     generation: player.backendPlaybackGeneration,
@@ -282,41 +281,19 @@ class _FollowingLyricsReader extends StatelessWidget {
       builder: (context, _) {
         final consent = lrclibPreferenceRevision.value;
         final selection = library.selectionId;
-        final indexedTrack = localMusicTrackForPlayback(song.videoId);
-        final root = indexedTrack != null && !indexedTrack.isCueTrack
-            ? library.approvedRootForTrack(indexedTrack)
-            : null;
-        final localTrack = local &&
-                root != null &&
-                indexedTrack != null &&
-                indexedTrack.uri == song.storageUri &&
-                library.acceptsSessionSelection(selection)
-            ? indexedTrack
-            : null;
+        final source =
+            local ? localMusicLyricSource(song.videoId, song.storageUri) : null;
+        final localTrack = source?.track;
+        final root = source?.root;
         final localDuration = localTrack != null && localTrack.durationMs > 0
             ? Duration(milliseconds: localTrack.durationMs)
             : null;
-
-        bool sameLocalGrant() {
-          if (localTrack == null) return true;
-          final currentTrack = localMusicTrackForPlayback(song.videoId);
-          if (currentTrack == null ||
-              currentTrack.playbackId != localTrack.playbackId ||
-              currentTrack.uri != localTrack.uri) {
-            return false;
-          }
-          final currentRoot = library.approvedRootForTrack(currentTrack);
-          return library.acceptsSessionSelection(selection) &&
-              currentRoot != null &&
-              currentRoot.uri == root?.uri &&
-              currentRoot.selectionId == root?.selectionId;
-        }
 
         bool isCurrent() =>
             ownsSession() &&
             _activeSong(player) == song &&
             (local
-                ? sameLocalGrant()
+                ? source?.mayRead() ?? true
                 : lrclibPreferenceRevision.value == consent);
 
         final authoring = localTrack == null
@@ -343,8 +320,12 @@ class _FollowingLyricsReader extends StatelessWidget {
           recordingId: local ? localMusicTrackId(song.videoId) : song.videoId,
           load: (retired) {
             if (local) {
-              return _loadLocalLyrics(localTrack, localDuration, locals,
-                  authoring: authoring);
+              return loadLocalMusicLyrics(localTrack, localDuration,
+                  authoring: authoring,
+                  authoredSource: locals.musicLyricsAuthoredSource,
+                  authoredPlainSource: locals.musicLyricsAuthoredPlainSource,
+                  sidecarSource: locals.musicLyricsSidecarSource,
+                  embeddedSource: locals.musicLyricsEmbeddedSource);
             }
             if (!isLrclibEnabled()) {
               return Future.value(const MusicLyrics.unavailable());
@@ -390,41 +371,4 @@ class _FollowingLyricsReader extends StatelessWidget {
       },
     );
   }
-}
-
-Future<MusicLyrics> _loadLocalLyrics(
-    LocalMusicTrack? track, Duration? duration, AppLocalizations locals,
-    {required LocalMusicLyricsAuthoring? authoring}) async {
-  if (track == null) return const MusicLyrics.unavailable();
-  final lyrics = await LocalMusicLibrary.instance.readTrackLyrics(track);
-  if (lyrics == null) return const MusicLyrics.unavailable();
-  final authored = authoring?.load(source: locals.musicLyricsAuthoredSource);
-  if (authored != null) return authored;
-  if (authoring?.readPlainDraft() case final plain?) {
-    return MusicLyrics.plain(plain,
-        source: locals.musicLyricsAuthoredPlainSource);
-  }
-  final timedSidecar = decodeLocalTimedLyrics(
-    lyrics.timedSidecar,
-    source: locals.musicLyricsSidecarSource,
-  );
-  if (timedSidecar != null) return timedSidecar;
-  for (final (text, source) in [
-    (lyrics.sidecar, locals.musicLyricsSidecarSource),
-    (lyrics.embedded, locals.musicLyricsEmbeddedSource),
-  ]) {
-    final parsed = parseLocalLrc(text, playbackDuration: duration);
-    final cues = parsed.cues;
-    if (duration != null && cues.isNotEmpty && cues.last.start <= duration) {
-      return MusicLyrics.synced(cues,
-          source: source,
-          wordsByCue: parsed.wordsByCue,
-          displayTextByCue: parsed.displayTextByCue,
-          breakStarts: parsed.breakStarts);
-    }
-    if (parsed.plain.isNotEmpty) {
-      return MusicLyrics.plain(parsed.plain, source: source);
-    }
-  }
-  return const MusicLyrics.unavailable();
 }

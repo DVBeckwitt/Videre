@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:clipious/music/models/music_player_appearance.dart';
 import 'package:clipious/music/views/components/music_player_scrubber.dart';
 import 'package:flutter/material.dart';
@@ -7,6 +9,131 @@ import 'package:flutter_test/flutter_test.dart';
 
 void main() {
   final progress = find.byKey(const ValueKey('music-player-progress'));
+  final hint = find.byKey(const ValueKey('music-player-scrub-preview'));
+  final cue = find.byKey(const ValueKey('music-player-scrub-lyric'));
+
+  for (final style in MusicScrubberStyle.values) {
+    testWidgets(
+        '${style.name} shows precise time and only the current lyric while dragging',
+        (tester) async {
+      final commits = <double>[];
+      var prepares = 0;
+      var latest = 0.0;
+      await tester.pumpWidget(MaterialApp(
+          home: Scaffold(
+              body: Center(
+        child: SizedBox(
+            width: 340,
+            child: MusicPlayerScrubber(
+              style: style,
+              semanticLabel: 'Playback position',
+              position: 10000,
+              maxPosition: 100000,
+              onChanged: (value) => latest = value,
+              onChangeEnd: commits.add,
+              prepareLyrics: () async {
+                prepares++;
+              },
+              lyricAt: (time) =>
+                  time.inSeconds < 60 ? 'The lantern turns' : null,
+            )),
+      ))));
+      final track = tester.getRect(progress);
+      expect(prepares, 0);
+      final drag = await tester
+          .startGesture(track.centerLeft + Offset(track.width * .3, 0));
+      await drag.moveBy(const Offset(20, 0));
+      await tester.pumpAndSettle();
+      expect(hint, findsOneWidget);
+      expect(tester.widget<Text>(cue).data, 'The lantern turns');
+      final time = Duration(milliseconds: latest.round());
+      final expected =
+          '00:${time.inSeconds.toString().padLeft(2, '0')}.${(time.inMilliseconds ~/ 100) % 10}';
+      expect(
+          tester
+              .widget<Text>(
+                  find.byKey(const ValueKey('music-player-scrub-time')))
+              .data,
+          expected);
+      expect(tester.getRect(progress), track);
+      await drag.moveBy(const Offset(130, 0));
+      await tester.pumpAndSettle();
+      expect(prepares, 1);
+      expect(hint, findsOneWidget);
+      expect(cue, findsNothing);
+      expect(commits, isEmpty);
+      await drag.up();
+      await tester.pumpAndSettle();
+      expect(hint, findsNothing);
+      expect(commits, [latest]);
+      final cancelled = await tester.startGesture(track.center);
+      await cancelled.moveBy(const Offset(-22, 0));
+      await tester.pumpAndSettle();
+      expect(cue, findsOneWidget);
+      await cancelled.cancel();
+      await tester.pumpAndSettle();
+      expect(commits, hasLength(1));
+      expect(hint, findsNothing);
+      expect(tester.takeException(), isNull);
+    });
+  }
+
+  testWidgets('an arrow seek keeps the lyric hint readable after release',
+      (tester) async {
+    final commits = <double>[];
+    await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+            body: Center(
+                child: MusicPlayerScrubber(
+      style: MusicScrubberStyle.continuous,
+      semanticLabel: 'Playback position',
+      position: 10000,
+      maxPosition: 100000,
+      onChangeEnd: commits.add,
+      lyricAt: (_) => 'Open sky',
+    )))));
+    await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+    await tester.pumpAndSettle();
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    await tester.pump(const Duration(milliseconds: 150));
+    expect(commits, hasLength(1));
+    expect(tester.widget<Text>(cue).data, 'Open sky');
+    await tester.pump(const Duration(milliseconds: 1300));
+    await tester.pump();
+    expect(hint, findsNothing);
+  });
+
+  testWidgets('a held scrub updates when local lyrics finish preparing',
+      (tester) async {
+    final ready = Completer<void>();
+    var hasLyrics = false;
+    await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+            body: Center(
+      child: MusicPlayerScrubber(
+          style: MusicScrubberStyle.gapped,
+          semanticLabel: 'Playback position',
+          position: 0,
+          maxPosition: 120000,
+          onChangeEnd: (_) {},
+          prepareLyrics: () async {
+            await ready.future;
+            hasLyrics = true;
+          },
+          lyricAt: (_) => hasLyrics ? 'The bridge is quiet' : null),
+    ))));
+    final gesture = await tester.startGesture(tester.getCenter(progress));
+    await gesture.moveBy(const Offset(35, 0));
+    await tester.pumpAndSettle();
+    expect(hint, findsOneWidget);
+    expect(cue, findsNothing);
+    ready.complete();
+    await tester.pumpAndSettle();
+    expect(tester.widget<Text>(cue).data, 'The bridge is quiet');
+    await gesture.cancel();
+    await tester.pumpAndSettle();
+    expect(hint, findsNothing);
+  });
 
   for (final style in MusicScrubberStyle.values) {
     testWidgets('${style.name} supports accessible and release-only seeking', (

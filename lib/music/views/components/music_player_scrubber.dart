@@ -1,21 +1,27 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:clipious/music/models/music_player_appearance.dart';
-import 'package:clipious/utils.dart';
+import 'package:clipious/utils/media_duration.dart';
+import 'package:clipious/utils/motion.dart';
 import 'package:flutter/material.dart';
 
 /// The position slider changes its track and thumb with the player's style.
 /// Flutter owns pointer gestures, focus, keyboard input, and slider semantics.
-class MusicPlayerScrubber extends StatelessWidget {
+class MusicPlayerScrubber extends StatefulWidget {
   const MusicPlayerScrubber({
     super.key,
     required this.style,
     required this.semanticLabel,
     required this.maxPosition,
     required this.position,
-    required this.onChanged,
+    this.onChanged,
     required this.onChangeEnd,
     this.waveformPeaks,
+    this.lyricAt,
+    this.prepareLyrics,
+    this.isCurrent,
+    this.footer,
   });
 
   final MusicScrubberStyle style;
@@ -24,9 +30,76 @@ class MusicPlayerScrubber extends StatelessWidget {
   final double position;
   final ValueChanged<double>? onChanged;
   final ValueChanged<double>? onChangeEnd;
+  final String? Function(Duration position)? lyricAt;
+  final Future<void> Function()? prepareLyrics;
+  final bool Function()? isCurrent;
+  final Widget Function(double position)? footer;
 
   /// Absolute amplitude peaks from 0 to 1 in playback order.
   final List<double>? waveformPeaks;
+
+  @override
+  State<MusicPlayerScrubber> createState() => _MusicPlayerScrubberState();
+}
+
+class _MusicPlayerScrubberState extends State<MusicPlayerScrubber> {
+  final _overlay = OverlayPortalController();
+  double? _preview;
+  double? _keyHint;
+  Timer? _hintTimer;
+  int? _pointer;
+  bool _pointerScrub = false;
+  int _gesture = 0;
+
+  bool get _current => mounted && widget.isCurrent?.call() != false;
+
+  Future<void> _prepare(int gesture, Future<void> Function() prepare) async {
+    await prepare();
+    if (_current && gesture == _gesture && _overlay.isShowing) setState(() {});
+  }
+
+  void _update(double value) {
+    if (!_current) return;
+    final starting = _preview == null && _keyHint == null;
+    if (_preview == null) _pointerScrub = _pointer != null;
+    _hintTimer?.cancel();
+    _keyHint = null;
+    setState(() => _preview = value);
+    if (starting && widget.lyricAt != null) {
+      _overlay.show();
+      final prepare = widget.prepareLyrics;
+      if (prepare != null) unawaited(_prepare(_gesture, prepare));
+    }
+  }
+
+  void _cancel() {
+    if (!mounted) return;
+    _hintTimer?.cancel();
+    _keyHint = null;
+    _gesture++;
+    if (_overlay.isShowing) _overlay.hide();
+    setState(() => _preview = null);
+  }
+
+  void _finish(double value) {
+    if (!_current || _preview == null) return;
+    if (!_pointerScrub && widget.lyricAt != null) {
+      // A keyboard or accessibility step starts and finishes in one frame.
+      // Keep its hint readable while the slider resumes following playback.
+      _keyHint = value;
+      setState(() => _preview = null);
+      _hintTimer = Timer(const Duration(milliseconds: 1200), _cancel);
+    } else {
+      _cancel();
+    }
+    widget.onChangeEnd?.call(value);
+  }
+
+  @override
+  void dispose() {
+    _hintTimer?.cancel();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -37,9 +110,9 @@ class MusicPlayerScrubber extends StatelessWidget {
       thumbColor: foreground,
     );
     const SliderTrackShape regularTrack = RoundedRectSliderTrackShape();
-    final peaks = waveformPeaks;
+    final peaks = widget.waveformPeaks;
     final hasWaveform = peaks != null && peaks.isNotEmpty;
-    final scrubberTheme = switch (style) {
+    final scrubberTheme = switch (widget.style) {
       MusicScrubberStyle.gapped => theme.copyWith(
           trackHeight: 12,
           trackShape: const GappedSliderTrackShape(),
@@ -61,23 +134,140 @@ class MusicPlayerScrubber extends StatelessWidget {
         ),
     };
 
-    return MergeSemantics(
+    final position =
+        (_preview ?? widget.position).clamp(0.0, widget.maxPosition);
+    final enabled = widget.onChangeEnd != null || widget.onChanged != null;
+    final slider = MergeSemantics(
       child: Semantics(
-        label: semanticLabel,
+        label: widget.semanticLabel,
         child: SliderTheme(
           data: scrubberTheme,
           child: Slider(
             key: const ValueKey('music-player-progress'),
-            max: maxPosition,
+            max: widget.maxPosition,
             value: position,
-            semanticFormatterCallback: (value) =>
-                prettyDurationCustom(Duration(milliseconds: value.round())),
-            onChanged: onChanged,
-            onChangeEnd: onChangeEnd,
+            semanticFormatterCallback: (value) {
+              final time = Duration(milliseconds: value.round());
+              final cue = _preview == value || _keyHint == value
+                  ? widget.lyricAt?.call(time)
+                  : null;
+              return cue == null || cue.isEmpty
+                  ? prettyDurationCustom(time)
+                  : '${prettyDurationCustom(time)} · $cue';
+            },
+            onChangeStart: enabled ? _update : null,
+            onChanged: !enabled
+                ? null
+                : (value) {
+                    if (!_current) return;
+                    _update(value);
+                    widget.onChanged?.call(value);
+                  },
+            onChangeEnd: enabled ? _finish : null,
           ),
         ),
       ),
     );
+    final track = OverlayPortal.overlayChildLayoutBuilder(
+      controller: _overlay,
+      overlayChildBuilder: (context, info) {
+        final value = _preview ?? _keyHint;
+        if (value == null || !_current) return const SizedBox.shrink();
+        final time = Duration(milliseconds: value.round());
+        final bounds = MatrixUtils.transformRect(
+            info.childPaintTransform, Offset.zero & info.childSize);
+        final rtl = Directionality.of(context) == TextDirection.rtl;
+        final fraction = (value / widget.maxPosition).clamp(0.0, 1.0);
+        final x = bounds.left + bounds.width * (rtl ? 1 - fraction : fraction);
+        return IgnorePointer(
+            child: ExcludeSemantics(
+                child: CustomSingleChildLayout(
+          delegate: _ScrubPreviewPosition(
+              Offset(x, bounds.center.dy), bounds.height / 2),
+          child: _ScrubPreview(time: time, lyric: widget.lyricAt?.call(time)),
+        )));
+      },
+      child: Listener(
+          onPointerDown: (event) => _pointer ??= event.pointer,
+          onPointerUp: (event) {
+            if (_pointer == event.pointer) _pointer = null;
+          },
+          onPointerCancel: (event) {
+            if (_pointer != event.pointer) return;
+            _pointer = null;
+            _cancel();
+          },
+          child: slider),
+    );
+    final footer = widget.footer;
+    return footer == null ? track : Column(children: [track, footer(position)]);
+  }
+}
+
+class _ScrubPreviewPosition extends SingleChildLayoutDelegate {
+  const _ScrubPreviewPosition(this.target, this.clearance);
+  final Offset target;
+  final double clearance;
+
+  @override
+  BoxConstraints getConstraintsForChild(BoxConstraints parent) =>
+      BoxConstraints(
+          maxWidth: math.min(300, math.max(0, parent.maxWidth - 24)));
+
+  @override
+  Offset getPositionForChild(Size size, Size childSize) => positionDependentBox(
+      size: size,
+      childSize: childSize,
+      target: target,
+      preferBelow: false,
+      verticalOffset: clearance + 2);
+
+  @override
+  bool shouldRelayout(_ScrubPreviewPosition oldDelegate) =>
+      target != oldDelegate.target || clearance != oldDelegate.clearance;
+}
+
+class _ScrubPreview extends StatelessWidget {
+  const _ScrubPreview({required this.time, required this.lyric});
+  final Duration time;
+  final String? lyric;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final text = lyric;
+    final label =
+        '${prettyDurationCustom(time)}.${time.inMilliseconds.remainder(1000) ~/ 100}';
+    return TweenAnimationBuilder<double>(
+        tween: Tween(begin: 0, end: 1),
+        duration:
+            AppMotion.fadeDuration(context, const Duration(milliseconds: 100)),
+        builder: (context, opacity, child) =>
+            Opacity(opacity: opacity, child: child),
+        child: Material(
+          key: const ValueKey('music-player-scrub-preview'),
+          color: colors.inverseSurface,
+          elevation: 4,
+          borderRadius: BorderRadius.circular(14),
+          child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+              child: Column(mainAxisSize: MainAxisSize.min, children: [
+                Text(label,
+                    key: const ValueKey('music-player-scrub-time'),
+                    style: theme.textTheme.labelLarge?.copyWith(
+                        color: colors.onInverseSurface,
+                        fontFeatures: const [FontFeature.tabularFigures()])),
+                if (text != null && text.isNotEmpty)
+                  Text(text,
+                      key: const ValueKey('music-player-scrub-lyric'),
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      textAlign: TextAlign.center,
+                      style: theme.textTheme.bodyMedium
+                          ?.copyWith(color: colors.onInverseSurface)),
+              ])),
+        ));
   }
 }
 

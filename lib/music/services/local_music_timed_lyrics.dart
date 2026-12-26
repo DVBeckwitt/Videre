@@ -1,4 +1,9 @@
+import '../../player/models/local_music_playback.dart';
+import '../models/local_music_track.dart';
 import '../models/music_lyrics.dart';
+import 'local_music_library.dart';
+import 'local_music_lyrics_authoring.dart';
+import 'lrc_lyrics.dart';
 
 /// Decodes the structured sidecar returned by the Android library.
 MusicLyrics? decodeLocalTimedLyrics(Object? value, {required String source}) {
@@ -82,3 +87,79 @@ List<MusicLyricTranslation> _decodeTranslations(Object? value) {
 
 String? _nonemptyString(Object? value) =>
     value is String && value.trim().isNotEmpty ? value : null;
+
+/// A grant captured for the actual file being played. Revalidate it before
+/// showing words after an asynchronous read or a library change.
+typedef LocalMusicLyricSource = ({
+  LocalMusicTrack track,
+  LocalMusicRoot root,
+  bool Function() mayRead,
+});
+
+LocalMusicLyricSource? localMusicLyricSource(String id, String? storageUri) {
+  final library = LocalMusicLibrary.instance;
+  final track = localMusicTrackForPlayback(id);
+  if (track == null || track.isCueTrack || track.uri != storageUri) return null;
+  final root = library.approvedRootForTrack(track);
+  final selection = library.selectionId;
+  if (root == null || !library.acceptsSessionSelection(selection)) return null;
+  bool mayRead() {
+    final current = localMusicTrackForPlayback(id);
+    if (current == null ||
+        current.playbackId != track.playbackId ||
+        current.uri != track.uri) {
+      return false;
+    }
+    final grant = library.approvedRootForTrack(current);
+    return library.acceptsSessionSelection(selection) &&
+        grant != null &&
+        grant.uri == root.uri &&
+        grant.selectionId == root.selectionId;
+  }
+
+  return (track: track, root: root, mayRead: mayRead);
+}
+
+Future<MusicLyrics> loadLocalMusicLyrics(
+  LocalMusicTrack? track,
+  Duration? duration, {
+  required LocalMusicLyricsAuthoring? authoring,
+  String authoredSource = '',
+  String authoredPlainSource = '',
+  String sidecarSource = '',
+  String embeddedSource = '',
+}) async {
+  if (track == null) return const MusicLyrics.unavailable();
+  final lyrics = await LocalMusicLibrary.instance
+      .readTrackLyrics(track)
+      .onError<TypeError>((_, __) => null); // Malformed platform payload.
+  if (lyrics == null) return const MusicLyrics.unavailable();
+  final authored = authoring?.load(source: authoredSource);
+  if (authored != null) return authored;
+  if (authoring?.readPlainDraft() case final plain?) {
+    return MusicLyrics.plain(plain, source: authoredPlainSource);
+  }
+  final timedSidecar = decodeLocalTimedLyrics(
+    lyrics.timedSidecar,
+    source: sidecarSource,
+  );
+  if (timedSidecar != null) return timedSidecar;
+  for (final (text, source) in [
+    (lyrics.sidecar, sidecarSource),
+    (lyrics.embedded, embeddedSource),
+  ]) {
+    final parsed = parseLocalLrc(text, playbackDuration: duration);
+    final cues = parsed.cues;
+    if (duration != null && cues.isNotEmpty && cues.last.start <= duration) {
+      return MusicLyrics.synced(cues,
+          source: source,
+          wordsByCue: parsed.wordsByCue,
+          displayTextByCue: parsed.displayTextByCue,
+          breakStarts: parsed.breakStarts);
+    }
+    if (parsed.plain.isNotEmpty) {
+      return MusicLyrics.plain(parsed.plain, source: source);
+    }
+  }
+  return const MusicLyrics.unavailable();
+}

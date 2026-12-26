@@ -7,14 +7,22 @@ import 'package:clipious/downloads/models/downloaded_video.dart';
 import 'package:clipious/globals.dart';
 import 'package:clipious/home/models/db/home_layout.dart';
 import 'package:clipious/l10n/generated/app_localizations.dart';
+import 'package:clipious/music/models/music_alternate_upload.dart';
 import 'package:clipious/music/models/music_artist.dart';
 import 'package:clipious/music/models/music_artist_identity.dart';
 import 'package:clipious/music/models/music_library_entry.dart';
 import 'package:clipious/music/models/music_lyrics.dart';
+import 'package:clipious/music/models/music_lyrics_match.dart';
 import 'package:clipious/music/models/music_mini_player_preferences.dart';
+import 'package:clipious/music/services/local_music_library.dart';
+import 'package:clipious/music/services/local_music_lyrics_authoring.dart';
 import 'package:clipious/music/services/music_library_service.dart';
+import 'package:clipious/music/services/music_lyrics_corrections.dart';
+import 'package:clipious/music/services/music_lyrics_reader_preferences.dart';
+import 'package:clipious/music/services/music_offline_lyrics.dart';
 import 'package:clipious/music/views/components/music_mini_player.dart';
 import 'package:clipious/player/models/media_command.dart';
+import 'package:clipious/player/models/local_music_playback.dart';
 import 'package:clipious/player/models/media_event.dart';
 import 'package:clipious/player/models/music_selection_feedback.dart';
 import 'package:clipious/player/models/backend_playback.dart';
@@ -541,6 +549,192 @@ void main() {
         findsOneWidget);
     expect(player.expandCalls, 1);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('overlapping scrubs share the current device lyric read',
+      (tester) async {
+    const channel = MethodChannel('com.github.dvbeckwitt.videre/local_music');
+    const tree =
+        'content://com.android.externalstorage.documents/tree/primary%3AMusic';
+    final library = LocalMusicLibrary.instance;
+    final messenger = tester.binding.defaultBinaryMessenger;
+    final responses = <Completer<Object?>>[];
+    Map<String, String>? folder;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      switch (call.method) {
+        case 'getFolder':
+          return folder;
+        case 'pickFolder':
+          return folder = {'uri': tree, 'name': 'Music'};
+        case 'checkFolderAccess':
+          return folder != null;
+        case 'listTracks':
+          return [
+            {
+              'uri': '$tree/document/primary%3AMusic%2Ftest.ogg',
+              'title': 'Test',
+              'artist': 'Example',
+              'durationMs': 180000
+            }
+          ];
+        case 'readTrackLyrics':
+          final response = Completer<Object?>();
+          responses.add(response);
+          return response.future;
+        case 'forgetFolder':
+          folder = null;
+      }
+      return null;
+    });
+    addTearDown(() async {
+      await library.disable();
+      messenger.setMockMethodCallHandler(channel, null);
+    });
+    expect(await tester.runAsync(library.chooseFolder), isTrue);
+    final track = library.tracks.single;
+    final file = localMusicPlaybackEntry(track, db.profileId);
+    await player.seed(player.state.copyWith(
+        currentlyPlaying: null,
+        offlineVideos: [file],
+        offlineCurrentlyPlaying: file));
+    final authoring = LocalMusicLyricsAuthoring.forTrack(
+        database: db, track: track, isCurrent: () => true)!;
+    const draft = '[00:01.00]Edited during read';
+    const at = Duration(seconds: 2);
+
+    final first = player.prepareMusicSeekLyrics();
+    final second = player.prepareMusicSeekLyrics();
+    await tester.pump();
+    final overlapping = responses.length;
+    expect(
+        await tester.runAsync(() => authoring.save(draft, previousDraft: null)),
+        isTrue);
+    // The audio is readable with no native lyrics. Authored words still apply.
+    for (final response in responses) {
+      response.complete(<String, String>{});
+    }
+    await Future.wait([first, second]);
+    expect(overlapping, 1);
+    expect(player.musicLyricAt(at), 'Edited during read');
+
+    final unreadable = player.prepareMusicSeekLyrics();
+    await tester.pump();
+    expect(responses.length, 2);
+    responses.last.complete(null);
+    await unreadable;
+    expect(player.musicLyricAt(at), isNull);
+    expect(await tester.runAsync(() => authoring.remove(previousDraft: draft)),
+        isTrue);
+
+    final old = player.prepareMusicSeekLyrics();
+    await tester.pump();
+    final oldRead = responses.last;
+    app.changeSession();
+    final current = player.prepareMusicSeekLyrics();
+    await tester.pump();
+    expect(responses.length, 4);
+    responses.last.complete({'sidecar': '[00:01.00]Current session'});
+    await current;
+    oldRead.complete({'sidecar': '[00:01.00]Retired session'});
+    await old;
+    expect(player.musicLyricAt(at), 'Current session');
+
+    final malformed = player.prepareMusicSeekLyrics();
+    await tester.pump();
+    responses.last.complete({'sidecar': 55});
+    await malformed;
+    expect(player.musicLyricAt(at), isNull);
+    expect(player.sought, isNull);
+
+    final revoked = player.prepareMusicSeekLyrics();
+    await tester.pump();
+    await tester.runAsync(library.disable);
+    responses.last.complete({'sidecar': '[00:01.00]Revoked'});
+    await revoked;
+    expect(player.musicLyricAt(at), isNull);
+  });
+
+  testWidgets('seek lyrics use saved timings without advancing the live lyric',
+      (tester) async {
+    final owner = db.forProfile(db.profileId);
+    const lyrics = MusicLyrics.synced([
+      (start: Duration(seconds: 1), text: '試験'),
+      (start: Duration(seconds: 4), text: 'Delta'),
+    ], breakStarts: [
+      Duration(seconds: 2)
+    ], displayTextByCue: {
+      0: '試験\nBeta'
+    });
+    await tester.runAsync(() async {
+      await MusicOfflineLyrics(owner).save(song.videoId, lyrics,
+          track: song.musicMetadata!, durationSeconds: song.lengthSeconds);
+      await MusicLyricsTimingPreference(owner, song.videoId).save(300);
+    });
+    await player.prepareMusicSeekLyrics();
+    expect(player.musicLyricAt(const Duration(milliseconds: 1299)), isNull);
+    expect(player.musicLyricAt(const Duration(milliseconds: 1300)), '試験\nBeta');
+    expect(player.musicLyricAt(const Duration(milliseconds: 2300)), isNull);
+    expect(player.musicLyricAt(const Duration(milliseconds: 4300)), 'Delta');
+    expect(player.currentMusicLyric.value, isNull);
+    expect(player.sought, isNull);
+    app.changeSession();
+    expect(player.musicLyricAt(const Duration(seconds: 5)), isNull);
+
+    final edited = DownloadedVideo(
+        videoId: song.videoId,
+        title: 'Edited download',
+        quality: 'Audio',
+        lengthSeconds: song.lengthSeconds!,
+        musicMetadata: song.musicMetadata,
+        sponsorEditSignature: 'removed-segment');
+    await player.seed(player.state
+        .copyWith(currentlyPlaying: null, offlineCurrentlyPlaying: edited));
+    await player.prepareMusicSeekLyrics();
+    expect(player.musicLyricAt(const Duration(seconds: 5)), isNull);
+
+    // The same queue row can switch to a different audible performance.
+    await player.seed(player.state.copyWith(
+        offlineCurrentlyPlaying: null,
+        currentlyPlaying: const MusicAlternateUpload(next, sameRecording: false)
+            .playbackFor(song)));
+    expect(player.musicLyricAt(const Duration(seconds: 5)), isNull);
+    await player.prepareMusicSeekLyrics();
+    expect(player.musicLyricAt(const Duration(seconds: 5)), isNull);
+    await player.seed(player.state.copyWith(
+        currentlyPlaying: const MusicAlternateUpload(next).playbackFor(song)));
+    await player.prepareMusicSeekLyrics();
+    expect(player.musicLyricAt(const Duration(seconds: 5)), 'Delta');
+
+    await tester.runAsync(() => MusicLyricsCorrections(owner).save(
+        song.videoId, const MusicLyricsCorrection(MusicLyrics.unavailable())));
+    await player.prepareMusicSeekLyrics();
+    expect(player.musicLyricAt(const Duration(seconds: 5)), isNull);
+  });
+
+  testWidgets('seek lyrics honor a resolved cue end, access and occurrence',
+      (tester) async {
+    var permitted = true;
+    player.publishResolvedMusicLyrics(
+        const MusicLyrics.synced([
+          (start: Duration(seconds: 2), text: 'Overlap'),
+          (start: Duration(seconds: 3), text: 'Brief'),
+        ], metadataByCue: {
+          0: MusicLyricCueMetadata(end: Duration(seconds: 6)),
+          1: MusicLyricCueMetadata(end: Duration(seconds: 4)),
+        }),
+        const Duration(seconds: -1),
+        mayRead: () => permitted,
+        sourceChanges: Listenable.merge(const []));
+    await player.prepareMusicSeekLyrics();
+    expect(player.musicLyricAt(const Duration(seconds: 2)), 'Brief');
+    expect(player.musicLyricAt(const Duration(seconds: 3)), 'Overlap');
+    expect(player.musicLyricAt(const Duration(seconds: 5)), isNull);
+    expect(player.currentMusicLyric.value, isNull);
+    permitted = false;
+    expect(player.musicLyricAt(const Duration(seconds: 2)), isNull);
+    permitted = true;
+    await player.seed(player.state.copyWith(currentlyPlaying: next));
+    expect(player.musicLyricAt(const Duration(seconds: 2)), isNull);
   });
 
   testWidgets('an overflowing lyric keeps its place without Song details',

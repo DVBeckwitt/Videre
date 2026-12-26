@@ -81,6 +81,11 @@ import '../../music/models/song_transition.dart';
 import '../../music/services/android_auto_music.dart';
 import '../../music/services/browse_music_opening.dart';
 import '../../music/services/local_music_library.dart';
+import '../../music/services/local_music_lyrics_authoring.dart';
+import '../../music/services/local_music_timed_lyrics.dart';
+import '../../music/services/music_lyrics_corrections.dart';
+import '../../music/services/music_lyrics_reader_preferences.dart';
+import '../../music/services/music_offline_lyrics.dart';
 import '../../music/services/music_home_widget.dart';
 import '../../music/services/music_library_service.dart';
 import '../../music/services/music_visibility.dart';
@@ -169,6 +174,7 @@ part 'music_requests.dart';
 part 'music_song_radio.dart';
 part 'music_mix_queue.dart';
 part 'music_selection.dart';
+part 'music_seek_lyrics.dart';
 part 'android_music_resumption.dart';
 part 'suspended_music.dart';
 
@@ -1826,6 +1832,14 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
   /// Listeners are notified when the displayed text changes.
   ValueListenable<String?> get currentMusicLyric => _currentMusicLyric;
 
+  ({
+    MusicLyrics lyrics,
+    Duration delay,
+    bool Function() mayRead
+  })? _localSeekLyrics;
+  ({bool Function() mayRead, Future<MusicLyrics> read})? _pendingSeekLyrics;
+  int _seekLyricsRevision = 0;
+
   void publishResolvedMusicLyrics(
     MusicLyrics? lyrics,
     Duration delay, {
@@ -1857,6 +1871,9 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
   }
 
   void _clearResolvedMusicLyrics() {
+    _seekLyricsRevision++;
+    _localSeekLyrics = null;
+    _pendingSeekLyrics = null;
     _resolvedMusicLyrics?.sourceChanges.removeListener(_refreshMusicLyric);
     _resolvedMusicLyrics = null;
     unawaited(_musicLyricsSession?.cancel());
