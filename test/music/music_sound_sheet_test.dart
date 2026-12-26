@@ -1,9 +1,11 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:clipious/app/states/app.dart';
 import 'package:clipious/globals.dart';
 import 'package:clipious/home/models/db/home_layout.dart';
 import 'package:clipious/l10n/generated/app_localizations.dart';
+import 'package:clipious/main.dart' as app_main show isTv;
 import 'package:clipious/music/models/replay_gain.dart';
 import 'package:clipious/music/services/music_replay_gain_preferences.dart';
 import 'package:clipious/music/services/music_output_presets.dart';
@@ -15,6 +17,7 @@ import 'package:clipious/settings/states/settings.dart';
 import 'package:clipious/videos/models/music_metadata.dart';
 import 'package:clipious/videos/models/video.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import '../test_app_cubit.dart';
@@ -25,6 +28,7 @@ class _Equalizer implements MusicEqualizerBackend {
   final changes = StreamController<int?>.broadcast(sync: true);
   final writes = <({int session, int band, double gain})>[];
   final levels = <int, double>{0: 0, 1: 0, 2: 0};
+  List<double> frequencies = const [60, 1000, 8000];
   double minimum = -12;
   double maximum = 12;
   int currentSession = 7;
@@ -32,6 +36,7 @@ class _Equalizer implements MusicEqualizerBackend {
   bool failRead = false;
   bool failDisable = false;
   int? failBand;
+  Future<void>? pendingGain;
 
   @override
   int get sessionId => currentSession;
@@ -47,9 +52,8 @@ class _Equalizer implements MusicEqualizerBackend {
     _check(session);
     if (failRead) throw UnsupportedError('Device has no equalizer');
     return MusicEqualizerParameters(minimum, maximum, [
-      MusicEqualizerBand(0, 60, levels[0]!),
-      MusicEqualizerBand(1, 1000, levels[1]!),
-      MusicEqualizerBand(2, 8000, levels[2]!),
+      for (final (index, frequency) in frequencies.indexed)
+        MusicEqualizerBand(index, frequency, levels[index]!),
     ]);
   }
 
@@ -62,6 +66,7 @@ class _Equalizer implements MusicEqualizerBackend {
 
   @override
   Future<void> setGain(int band, double gain, int session) async {
+    if (pendingGain case final pending?) await pending;
     _check(session);
     if (band == failBand) throw StateError('Band change rejected');
     if (gain < minimum || gain > maximum) throw RangeError.value(gain);
@@ -133,25 +138,39 @@ void main() {
   });
 
   Future<void> show(WidgetTester tester,
-      {bool fullSheet = false, double scale = 1, double width = 390}) async {
+      {bool fullSheet = false,
+      bool modal = false,
+      String? fontFamily,
+      Locale? locale,
+      double scale = 1,
+      double width = 390,
+      double height = 900}) async {
     tester.view.devicePixelRatio = 1;
-    tester.view.physicalSize = Size(width, 900);
+    tester.view.physicalSize = Size(width, height);
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
     await tester.pumpWidget(MaterialApp(
+      theme: fontFamily == null ? null : ThemeData(fontFamily: fontFamily),
+      locale: locale,
       localizationsDelegates: AppLocalizations.localizationsDelegates,
       supportedLocales: AppLocalizations.supportedLocales,
       builder: (context, child) => MediaQuery(
           data: MediaQuery.of(context)
               .copyWith(textScaler: TextScaler.linear(scale)),
           child: child!),
-      home: Scaffold(
-          body: fullSheet
-              ? MusicSoundSheet(player: player)
-              : SingleChildScrollView(
-                  child: MusicEqualizerControls(
-                      controller: controller, isCurrent: () => true))),
+      home: modal
+          ? const Scaffold()
+          : Scaffold(
+              body: fullSheet
+                  ? MusicSoundSheet(player: player)
+                  : SingleChildScrollView(
+                      child: MusicEqualizerControls(
+                          controller: controller, isCurrent: () => true))),
     ));
+    if (modal) {
+      unawaited(
+          showMusicSoundSheet(tester.element(find.byType(Scaffold)), player));
+    }
     await tester.pumpAndSettle();
   }
 
@@ -162,6 +181,342 @@ void main() {
     await tester.tap(target);
     await tester.pumpAndSettle();
   }
+
+  for (final (size, scale) in [
+    (const Size(360, 672), 1.0),
+    (const Size(672, 320), 1.0),
+    (const Size(672, 320), 2.5),
+    (const Size(320, 640), 2.5),
+    (const Size(1024, 768), 1.0),
+  ]) {
+    testWidgets('Sound shortcuts stay accessible at $size, text $scale',
+        (tester) async {
+      await show(tester,
+          modal: true, width: size.width, height: size.height, scale: scale);
+      final scroll = find.byKey(const ValueKey('music-sound-scroll'));
+      final scrollbar =
+          find.ancestor(of: scroll, matching: find.byType(RawScrollbar));
+      expect(scrollbar, findsOneWidget);
+      final thumb = tester.widget<RawScrollbar>(scrollbar);
+      expect(thumb.thumbVisibility, isTrue);
+      expect(thumb.interactive, isTrue);
+      final position = thumb.controller!.position;
+      expect(position.maxScrollExtent, greaterThan(0));
+      final shortcuts = [
+        'Music volume',
+        'Playback speed',
+        'Pitch',
+        'Skip silence',
+        'ReplayGain',
+        'Equalizer',
+      ];
+      void expectShortcuts() {
+        for (final label in shortcuts) {
+          final shortcut = find.byTooltip(label);
+          expect(shortcut.hitTestable(), findsOneWidget, reason: label);
+          expect(tester.getSize(shortcut).shortestSide,
+              greaterThanOrEqualTo(kMinInteractiveDimension),
+              reason: label);
+        }
+      }
+
+      Future<void> jump(String label, String target) async {
+        expectShortcuts();
+        final shortcut = find.byTooltip(label);
+        await tester.tap(shortcut);
+        await tester.pumpAndSettle();
+        final button =
+            find.descendant(of: shortcut, matching: find.byType(IconButton));
+        expect(tester.widget<IconButton>(button).isSelected, isTrue);
+        final control = find.byKey(ValueKey(target));
+        expect(control.hitTestable(), findsOneWidget,
+            reason:
+                '$label ${tester.getRect(control)} in ${tester.getRect(scroll)}');
+      }
+
+      await jump('Equalizer', 'music-equalizer-enabled');
+      final offset = position.pixels;
+      await tester.tap(find.byKey(const ValueKey('music-equalizer-enabled')));
+      await tester.pumpAndSettle();
+      expect(backend.enabled, isTrue);
+      expect(position.pixels, offset);
+      await jump('ReplayGain', 'music-replaygain-off');
+      await jump('Skip silence', 'music-skip-silence');
+      await jump('Pitch', 'playback-pitch-increase');
+      await tester.tap(find.byKey(const ValueKey('playback-pitch-increase')));
+      await tester.pumpAndSettle();
+      expect(player.requestedPitch, 1);
+      await jump('Playback speed', 'playback-speed-increase');
+      await jump('Music volume', 'music-playback-volume');
+      expect(position.pixels, 0);
+      expect(tester.takeException(), isNull);
+    });
+  }
+
+  testWidgets('Equalizer jump reveals all five phone bands and output controls',
+      (tester) async {
+    const family = 'SoundTestRoboto';
+    await tester.runAsync(() async {
+      final font = FontLoader(family)
+        ..addFont(File('submodules/flutter/engine/src/flutter/txt/third_party/'
+                'fonts/Roboto-Regular.ttf')
+            .readAsBytes()
+            .then(ByteData.sublistView));
+      await font.load();
+    });
+    backend.frequencies = const [60, 230, 910, 3600, 14000];
+    backend.levels.addAll({3: 0, 4: 0});
+    outputs.add(const MusicOutput('speaker', 'Device speaker'));
+    await show(tester,
+        modal: true, width: 360, height: 672, fontFamily: family);
+    await tester.tap(find.byTooltip('Equalizer'));
+    await tester.pumpAndSettle();
+    final bands = find.descendant(
+        of: find.byType(MusicEqualizerControls), matching: find.byType(Slider));
+    void expectBandsVisible() {
+      final viewport =
+          tester.getRect(find.byKey(const ValueKey('music-sound-scroll')));
+      expect(bands.hitTestable(), findsNWidgets(5),
+          reason: 'Last slider ${tester.getRect(bands.last)} in $viewport');
+      for (var i = 0; i < 5; i++) {
+        final row = tester.getRect(bands.at(i));
+        expect(row.height, greaterThanOrEqualTo(kMinInteractiveDimension));
+        expect(row.bottom, lessThanOrEqualTo(viewport.bottom));
+      }
+    }
+
+    expectBandsVisible();
+    for (final key in [
+      'music-equalizer-enabled',
+      'music-output-preset-save',
+      'music-equalizer-bass',
+      'music-equalizer-treble',
+      'music-equalizer-reset',
+    ]) {
+      expect(find.byKey(ValueKey(key)).hitTestable(), findsOneWidget);
+    }
+    await tester.tap(find.byKey(const ValueKey('music-equalizer-bass')));
+    await tester.pumpAndSettle();
+    expect(backend.levels.values, [4, 4, 0, 0, 0]);
+    expectBandsVisible();
+    tester.view.physicalSize = const Size(672, 320);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Equalizer'));
+    await tester.pumpAndSettle();
+    tester.view.physicalSize = const Size(360, 672);
+    await tester.pumpAndSettle();
+    expectBandsVisible();
+    expect(backend.levels.values, [4, 4, 0, 0, 0]);
+    await tester.drag(bands.last, const Offset(36, 0));
+    await tester.pumpAndSettle();
+    expect(backend.levels[4], greaterThan(0));
+    await tester.runAsync(controller.saveOutputPreset);
+    await tester.pumpAndSettle();
+    expect(
+        find.byKey(const ValueKey('music-output-preset-forget')).hitTestable(),
+        findsOneWidget);
+    expectBandsVisible();
+  });
+
+  testWidgets(
+      'Sound leaves manual scrolling and covered panels alone on resize',
+      (tester) async {
+    await show(tester, modal: true, width: 672, height: 360);
+    final panel = find.byKey(const ValueKey('music-sound-scroll'));
+    final bar = find.ancestor(of: panel, matching: find.byType(RawScrollbar));
+    final position = tester.widget<RawScrollbar>(bar).controller!.position;
+    await tester.tap(find.byTooltip('ReplayGain'));
+    await tester.pumpAndSettle();
+    final selected = position.pixels;
+    final navigator = Navigator.of(tester.element(panel));
+    unawaited(navigator
+        .push<void>(MaterialPageRoute(builder: (_) => const Scaffold())));
+    await tester.pumpAndSettle();
+    tester.view.physicalSize = const Size(672, 320);
+    await tester.pumpAndSettle();
+    expect(position.pixels, selected);
+    navigator.pop();
+    await tester.pumpAndSettle();
+
+    await tester.drag(panel, const Offset(0, 120));
+    await tester.pumpAndSettle();
+    final manual = position.pixels;
+    expect(manual, lessThan(selected));
+    tester.view.physicalSize = const Size(672, 360);
+    await tester.pumpAndSettle();
+    expect(position.pixels, manual);
+  });
+
+  testWidgets('revealing a focused control supersedes the last Sound shortcut',
+      (tester) async {
+    await show(tester, modal: true, width: 360, height: 672);
+    await tester.tap(find.byTooltip('Equalizer'));
+    await tester.pumpAndSettle();
+    final pitch = find.byKey(const ValueKey('playback-pitch-increase'));
+    await tester.ensureVisible(pitch);
+    await tester.pumpAndSettle();
+    await tester.tap(pitch);
+    await tester.pumpAndSettle();
+    expect(player.requestedPitch, 1);
+    expect(pitch.hitTestable(), findsOneWidget);
+    expect(
+        tester
+            .widget<IconButton>(find.descendant(
+                of: find.byTooltip('Equalizer'),
+                matching: find.byType(IconButton)))
+            .isSelected,
+        isFalse);
+  });
+
+  testWidgets('Equalizer stays visible when the audio session arrives late',
+      (tester) async {
+    backend.currentSession = 0;
+    backend.changes.add(0);
+    await show(tester, modal: true, width: 360, height: 672);
+    expect(controller.waiting, isTrue);
+    await tester.tap(find.byTooltip('Equalizer'));
+    await tester.pumpAndSettle();
+    await tester.runAsync(() async {
+      backend.replaceSession();
+      await Future<void>.delayed(Duration.zero);
+    });
+    await tester.pumpAndSettle();
+    expect(controller.waiting, isFalse);
+    expect(find.byKey(const ValueKey('music-equalizer-bass')).hitTestable(),
+        findsOneWidget);
+    expect(find.byType(Slider).last.hitTestable(), findsOneWidget);
+  });
+
+  testWidgets('an active equalizer drag survives the compact layout change',
+      (tester) async {
+    await controller.open();
+    await controller.setEnabled(true);
+    await show(tester, width: 360);
+    final slider = find.byType(Slider).first;
+    final drag = await tester.startGesture(tester.getCenter(slider));
+    await drag.moveBy(const Offset(50, 0));
+    await tester.pump();
+    tester.view.physicalSize = const Size(250, 900);
+    await tester.pump();
+    await drag.up();
+    await tester.pumpAndSettle();
+    expect(backend.levels[0], greaterThan(0));
+    expect(tester.widget<Slider>(slider).value, backend.levels[0]);
+  });
+
+  testWidgets('disabling the equalizer during a drag discards unsaved gain',
+      (tester) async {
+    await controller.open();
+    await controller.setEnabled(true);
+    await show(tester);
+    final slider = find.byType(Slider).first;
+    final drag = await tester.startGesture(tester.getCenter(slider));
+    await drag.moveBy(const Offset(50, 0));
+    await tester.pump();
+    expect(tester.widget<Slider>(slider).value, greaterThan(0));
+    await tester.tap(find.byKey(const ValueKey('music-equalizer-enabled')));
+    await tester.pumpAndSettle();
+    expect(backend.enabled, isFalse);
+    await drag.up();
+    await tester.pumpAndSettle();
+    expect(backend.writes, isEmpty);
+    expect(backend.levels[0], 0);
+    expect(tester.widget<Slider>(slider).value, 0);
+  });
+
+  testWidgets('retired Sound shortcuts cannot act after dismissal',
+      (tester) async {
+    await show(tester, modal: true);
+    final button = find.descendant(
+        of: find.byTooltip('ReplayGain'), matching: find.byType(IconButton));
+    final jump = tester.widget<IconButton>(button).onPressed!;
+    Navigator.of(tester.element(button)).pop();
+    await tester.pumpAndSettle();
+    jump();
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('Equalizer announces band gain and each adjustment in decibels',
+      (tester) async {
+    await controller.open();
+    await controller.setEnabled(true);
+    await show(tester);
+    final band =
+        tester.getSemantics(find.byType(Slider).first).getSemanticsData();
+    expect(band.value, '+0 dB');
+    expect(band.label, contains('60 Hz'));
+    expect(band.decreasedValue, '-1 dB');
+    expect(band.increasedValue, '+1 dB');
+  });
+
+  testWidgets('RTL places frequency and gain to the right of the slider',
+      (tester) async {
+    await controller.open();
+    await show(tester, locale: const Locale('ar'), width: 360);
+    final label = find.textContaining('Hz').first;
+    final slider = find.byType(Slider).first;
+    expect(Directionality.of(tester.element(label)), TextDirection.rtl);
+    expect(tester.getRect(label).left,
+        greaterThanOrEqualTo(tester.getRect(slider).right));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('Sound preset changes keep controls and scrolling stable',
+      (tester) async {
+    await show(tester, modal: true, width: 360, height: 672);
+    final scroll = find.byKey(const ValueKey('music-sound-scroll'));
+    final bass = find.byKey(const ValueKey('music-equalizer-bass'));
+    final treble = find.byKey(const ValueKey('music-equalizer-treble'));
+    await tester.tap(find.byTooltip('Equalizer'));
+    await tester.pumpAndSettle();
+    expect(bass.hitTestable(), findsOneWidget);
+    expect(treble.hitTestable(), findsOneWidget);
+
+    final write = Completer<void>();
+    backend.pendingGain = write.future;
+    final initial = tester.getRect(treble);
+    await tester.tap(bass);
+    await tester.pump();
+    final applying = tester.getRect(treble);
+    expect(
+        find.byKey(const ValueKey('music-equalizer-loading')), findsOneWidget);
+    write.complete();
+    await tester.pumpAndSettle();
+    expect(backend.levels[0], 4);
+    expect(applying, initial);
+    expect(tester.getRect(treble), initial);
+    await tester.tap(treble);
+    await tester.pumpAndSettle();
+    expect(backend.levels[2], 4);
+
+    await tester.drag(scroll, const Offset(0, -360));
+    await tester.pumpAndSettle();
+    final high = find.byType(Slider).last;
+    expect(high.hitTestable(), findsOneWidget);
+    await tester.drag(high, const Offset(-40, 0));
+    await tester.pumpAndSettle();
+    expect(backend.levels[2], lessThan(4));
+    await tester.tap(find.byTooltip('Playback speed'));
+    await tester.pumpAndSettle();
+    final faster = find.byKey(const ValueKey('playback-speed-preset-1.5'));
+    expect(faster.hitTestable(), findsOneWidget);
+    await tester.tap(faster);
+    await tester.pumpAndSettle();
+    expect(player.requestedSpeed, 1.5);
+    expect(faster.hitTestable(), findsOneWidget);
+  });
+
+  testWidgets('TV Sound keeps direct access to the original controls',
+      (tester) async {
+    final previous = app_main.isTv;
+    app_main.isTv = true;
+    addTearDown(() => app_main.isTv = previous);
+    await show(tester, modal: true);
+    expect(find.byTooltip('Equalizer'), findsNothing);
+    expect(find.textContaining('60 Hz ·'), findsOneWidget);
+    await tap(tester, 'music-equalizer-bass');
+    expect(backend.levels[0], 4);
+  });
 
   testWidgets('Bass, Treble and Reset apply actual backend band values',
       (tester) async {
@@ -481,6 +836,7 @@ void main() {
       (tester) async {
     await controller.open();
     await show(tester, width: 320, scale: 2.5);
+    expect(find.textContaining('60 Hz ·'), findsOneWidget);
     expect(tester.takeException(), isNull);
     await tap(tester, 'music-equalizer-treble');
     await tester.ensureVisible(find.byType(Slider).last);

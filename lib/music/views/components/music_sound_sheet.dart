@@ -2,13 +2,16 @@ import 'dart:async';
 
 import 'package:clipious/globals.dart';
 import 'package:clipious/l10n/generated/app_localizations.dart';
+import 'package:clipious/main.dart' show isTv;
 import 'package:clipious/music/services/music_sound_controller.dart';
+import 'package:clipious/music/views/components/music_fast_scroll.dart';
 import 'package:clipious/music/views/components/music_replay_gain_controls.dart';
 import 'package:clipious/player/states/player.dart';
 import 'package:clipious/player/views/components/playback_speed_controls.dart';
 import 'package:clipious/player/views/components/player_modal_back_handler.dart';
 import 'package:clipious/settings/states/settings.dart';
 import 'package:clipious/utils.dart';
+import 'package:clipious/utils/motion.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
@@ -35,11 +38,20 @@ class MusicSoundSheet extends StatefulWidget {
 class _MusicSoundSheetState extends State<MusicSoundSheet> {
   late final _profile = db.profileId;
   late final _generation = widget.player.backendPlaybackGeneration;
+  final _volume = GlobalKey();
+  final _speed = GlobalKey();
+  final _pitch = GlobalKey();
+  final _silence = GlobalKey();
+  final _gain = GlobalKey();
+  final _gainMode = FocusNode();
+  final _equalizer = GlobalKey();
+  late GlobalKey? _selected = _volume;
 
   bool get _supportsAndroidAudio =>
       !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
 
   bool get _current =>
+      mounted &&
       !widget.player.isClosed &&
       db.profileId == _profile &&
       widget.player.backendPlaybackGeneration == _generation &&
@@ -54,6 +66,108 @@ class _MusicSoundSheetState extends State<MusicSoundSheet> {
   }
 
   @override
+  void dispose() {
+    _gainMode.dispose();
+    super.dispose();
+  }
+
+  void _jump(GlobalKey key, {bool animate = true}) {
+    if (!_current || ModalRoute.isCurrentOf(context) == false) return;
+    final destination = key == _gain
+        ? _gainMode.context ?? key.currentContext
+        : key.currentContext;
+    if (destination == null || !destination.mounted) return;
+    Scrollable.ensureVisible(destination,
+        alignment: key == _volume || key == _equalizer ? 0 : .5,
+        duration: animate ? AppMotion.duration(context) : Duration.zero,
+        curve: Curves.easeOut);
+    // The scroll-start notification clears the old shortcut synchronously.
+    if (_selected != key) setState(() => _selected = key);
+  }
+
+  Widget _panel({required Widget child}) {
+    final scroll = SingleChildScrollView(
+      key: const ValueKey('music-sound-scroll'),
+      child: child,
+    );
+    if (isTv || !_current) return scroll;
+    final locals = AppLocalizations.of(context)!;
+    final theme = Theme.of(context);
+    final sections = [
+      (Icons.volume_up_rounded, locals.musicPlaybackVolume, _volume),
+      (Icons.speed_rounded, locals.playbackSpeed, _speed),
+      if (_supportsAndroidAudio) ...[
+        (Icons.music_note_rounded, locals.playbackPitch, _pitch),
+        (Icons.fast_forward_rounded, locals.musicSkipSilence, _silence),
+      ],
+      (Icons.tune_rounded, locals.musicReplayGain, _gain),
+      (Icons.equalizer_rounded, locals.musicEqualizer, _equalizer),
+    ];
+
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 24),
+          child:
+              Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
+            Flexible(
+                child: Text(locals.musicSound,
+                    style: theme.textTheme.titleMedium,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis)),
+            for (final (_, label, key) in sections)
+              if (key == _selected)
+                Flexible(
+                    child: Text(label,
+                        style: theme.textTheme.labelLarge,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis)),
+          ]),
+        ),
+        Wrap(alignment: WrapAlignment.spaceEvenly, children: [
+          for (final (icon, label, key) in sections)
+            Tooltip(
+              message: label,
+              child: IconButton(
+                isSelected: key == _selected,
+                style: IconButton.styleFrom(
+                  minimumSize: const Size.square(kMinInteractiveDimension),
+                  backgroundColor: key == _selected
+                      ? theme.colorScheme.secondaryContainer
+                      : null,
+                ),
+                onPressed: () => _jump(key),
+                icon: Icon(icon),
+              ),
+            ),
+        ]),
+        const Divider(height: 1),
+        Flexible(
+            child: NotificationListener<ScrollStartNotification>(
+          onNotification: (start) {
+            if (start.depth == 0 && _selected != null) {
+              setState(() => _selected = null);
+            }
+            return false;
+          },
+          child: NotificationListener<ScrollMetricsNotification>(
+            onNotification: (change) {
+              final selected = _selected;
+              if (change.depth == 0 && selected != null) {
+                _jump(selected, animate: false);
+              }
+              return false;
+            },
+            child: MusicScrollThumb(child: scroll),
+          ),
+        )),
+      ],
+    );
+  }
+
+  @override
   Widget build(BuildContext context) => StreamBuilder<PlayerState>(
       stream: widget.player.stream,
       initialData: widget.player.state,
@@ -63,17 +177,17 @@ class _MusicSoundSheetState extends State<MusicSoundSheet> {
         final settings = widget.player.settings;
         return SafeArea(
           top: false,
-          child: SingleChildScrollView(
-            key: const ValueKey('music-sound-scroll'),
+          child: _panel(
             child: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(24, 0, 24, 20),
-                  child: Text(locals.musicSound,
-                      style: Theme.of(context).textTheme.headlineSmall),
-                ),
+                if (isTv || !_current)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(24, 0, 24, 20),
+                    child: Text(locals.musicSound,
+                        style: Theme.of(context).textTheme.headlineSmall),
+                  ),
                 if (!_current)
                   Padding(
                     padding: const EdgeInsets.all(24),
@@ -81,6 +195,7 @@ class _MusicSoundSheetState extends State<MusicSoundSheet> {
                   )
                 else ...[
                   StreamBuilder<SettingsState>(
+                    key: _volume,
                     stream: widget.player.settings.stream,
                     initialData: widget.player.settings.state,
                     builder: (context, snapshot) {
@@ -119,6 +234,8 @@ class _MusicSoundSheetState extends State<MusicSoundSheet> {
                     },
                   ),
                   PlaybackSpeedControls(
+                    speedControlKey: isTv ? null : _speed,
+                    pitchControlKey: isTv ? null : _pitch,
                     initialSpeed: state.speed,
                     onChanged: (value) {
                       if (_current) widget.player.setSpeed(value);
@@ -134,6 +251,7 @@ class _MusicSoundSheetState extends State<MusicSoundSheet> {
                   ),
                   if (_supportsAndroidAudio)
                     BlocSelector<SettingsCubit, SettingsState, bool>(
+                      key: _silence,
                       bloc: settings,
                       selector: (state) => state.musicSkipSilence,
                       builder: (context, enabled) => SwitchListTile.adaptive(
@@ -152,10 +270,13 @@ class _MusicSoundSheetState extends State<MusicSoundSheet> {
                     ),
                   const Divider(),
                   MusicReplayGainControls(
+                      key: _gain,
+                      replayGainFocusNode: isTv ? null : _gainMode,
                       controller: widget.player.musicSound,
                       isCurrent: () => _current),
                   const Divider(),
                   MusicEqualizerControls(
+                      key: _equalizer,
                       controller: widget.player.musicSound,
                       isCurrent: () => _current),
                 ],
@@ -265,10 +386,14 @@ class MusicEqualizerControls extends StatelessWidget {
                   ],
                 ),
               ],
-              const SizedBox(height: 12),
-              if (controller.busy || controller.savingOutputPreset)
-                const LinearProgressIndicator(
-                    key: ValueKey('music-equalizer-loading')),
+              SizedBox(
+                height: 12,
+                child: controller.busy || controller.savingOutputPreset
+                    ? const Center(
+                        child: LinearProgressIndicator(
+                            key: ValueKey('music-equalizer-loading')))
+                    : null,
+              ),
               if (!controller.supported)
                 Text(locals.musicEqualizerUnavailable)
               else if (controller.waiting)
@@ -374,30 +499,48 @@ class _BandControlState extends State<_BandControl> {
     final parameters = widget.parameters;
     final value = (_draft ?? widget.band.gain)
         .clamp(parameters.minimum, parameters.maximum);
-    final gain =
-        NumberFormat('+0.#;-0.#', Localizations.localeOf(context).toString())
-            .format(value);
-    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-      Text('${widget.label} · $gain dB'),
-      Semantics(
-        label: widget.label,
-        child: Slider(
-          min: parameters.minimum,
-          max: parameters.maximum,
-          divisions:
-              (parameters.maximum - parameters.minimum).round().clamp(1, 1000),
-          value: value,
-          label: '$gain dB',
-          onChanged:
-              widget.enabled ? (value) => setState(() => _draft = value) : null,
-          onChangeEnd: widget.enabled
-              ? (value) async {
-                  await widget.onChanged(value);
-                  if (mounted) setState(() => _draft = null);
-                }
-              : null,
-        ),
-      ),
-    ]);
+    final format =
+        NumberFormat('+0.#;-0.#', Localizations.localeOf(context).toString());
+    String gainLabel(double gain) => '${format.format(gain)} dB';
+    final gain = gainLabel(value);
+    final slider = Slider(
+      min: parameters.minimum,
+      max: parameters.maximum,
+      divisions:
+          (parameters.maximum - parameters.minimum).round().clamp(1, 1000),
+      value: value,
+      label: '${widget.label} · $gain',
+      semanticFormatterCallback: gainLabel,
+      onChanged:
+          widget.enabled ? (value) => setState(() => _draft = value) : null,
+      onChangeEnd: (value) async {
+        if (widget.enabled) await widget.onChanged(value);
+        if (mounted) setState(() => _draft = null);
+      },
+    );
+    final style = DefaultTextStyle.of(context).style;
+    final lineHeight =
+        MediaQuery.textScalerOf(context).scale(style.fontSize ?? 14) *
+            (style.height ?? 1);
+    return LayoutBuilder(builder: (context, constraints) {
+      const labelWidth = 80.0;
+      const minimumSliderWidth = 3 * kMinInteractiveDimension;
+      final compact = !isTv &&
+          2 * lineHeight <= kMinInteractiveDimension &&
+          constraints.maxWidth >= labelWidth + minimumSliderWidth;
+      return Flex(
+        direction: compact ? Axis.horizontal : Axis.vertical,
+        crossAxisAlignment:
+            compact ? CrossAxisAlignment.center : CrossAxisAlignment.stretch,
+        children: [
+          SizedBox(
+            width: compact ? labelWidth : null,
+            child: Text(
+                compact ? '${widget.label}\n$gain' : '${widget.label} · $gain'),
+          ),
+          Expanded(flex: compact ? 1 : 0, child: slider),
+        ],
+      );
+    });
   }
 }

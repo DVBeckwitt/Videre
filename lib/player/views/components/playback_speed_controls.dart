@@ -39,6 +39,8 @@ class PlaybackSpeedControls extends StatefulWidget {
   final int initialPitchSemitones;
   final ValueChanged<int>? onPitchChanged;
   final bool compact;
+  final Key? speedControlKey;
+  final Key? pitchControlKey;
 
   const PlaybackSpeedControls({
     super.key,
@@ -47,6 +49,8 @@ class PlaybackSpeedControls extends StatefulWidget {
     this.initialPitchSemitones = 0,
     this.onPitchChanged,
     this.compact = false,
+    this.speedControlKey,
+    this.pitchControlKey,
   });
 
   @override
@@ -131,6 +135,7 @@ class _PlaybackSpeedControlsState extends State<PlaybackSpeedControls> {
                 const SizedBox(height: 20),
               ],
               Container(
+                key: widget.speedControlKey,
                 padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
                 decoration: BoxDecoration(
                   color: colors.secondaryContainer,
@@ -261,6 +266,7 @@ class _PlaybackSpeedControlsState extends State<PlaybackSpeedControls> {
                     textAlign: TextAlign.center),
                 const SizedBox(height: 16),
                 Container(
+                  key: widget.pitchControlKey,
                   padding: const EdgeInsets.all(8),
                   decoration: BoxDecoration(
                     color: colors.secondaryContainer,
