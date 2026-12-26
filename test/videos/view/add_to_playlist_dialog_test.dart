@@ -197,11 +197,15 @@ void main() {
 
     expect(find.text('Another dialog'), findsOneWidget);
     expect(results, isEmpty);
+    expect(find.byType(SnackBar, skipOffstage: false), findsNothing);
     expect(tester.takeException(), isNull);
 
     Navigator.of(pickerContext).pop();
     await tester.pumpAndSettle();
     expect(find.byType(AddToPlaylistDialog), findsOneWidget);
+    final saved = find.widgetWithText(FilledButton, 'Saved videos');
+    expect(tester.widget<FilledButton>(saved).onPressed, isNull);
+    expect(find.byIcon(Icons.check), findsOneWidget);
     Navigator.of(pickerContext).pop();
     await tester.pumpAndSettle();
     expect(results, [null]);

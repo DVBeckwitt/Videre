@@ -139,6 +139,7 @@ class AddToPlaylistDialog extends StatefulWidget {
 
 class _AddToPlaylistDialogState extends State<AddToPlaylistDialog> {
   bool saving = false;
+  final _added = <String>{};
 
   bool _canSave(BuildContext context) {
     if (!context.mounted) return false;
@@ -150,7 +151,7 @@ class _AddToPlaylistDialogState extends State<AddToPlaylistDialog> {
   }
 
   Future<void> addToPlaylist(BuildContext context, String playlistId) async {
-    if (saving || !_canSave(context)) return;
+    if (saving || _added.contains(playlistId) || !_canSave(context)) return;
     setState(() => saving = true);
     var locals = AppLocalizations.of(context)!;
     final scaffoldMessenger = ScaffoldMessenger.of(context);
@@ -158,12 +159,16 @@ class _AddToPlaylistDialogState extends State<AddToPlaylistDialog> {
     try {
       await widget.onAdd(playlistId);
       if (!context.mounted) return;
-      if (!_canSave(context)) {
-        // The save committed. Remove just this covered sheet without
-        // notifying a parent menu that might dismiss the newer dialog.
-        if (route != null && route.isActive) {
-          route.navigator?.removeRoute(route);
-        }
+      if (route == null || !route.isCurrent) {
+        // Another route owns this navigator. Keep the picker in its stack
+        // and remember the successful write if the user returns.
+        _added.add(playlistId);
+        return;
+      }
+      if (!isRouteVisible(route) || widget.isCurrent?.call() == false) {
+        // Dismiss only the top sheet in this navigator, without a success
+        // signal that could close a newer dialog in an enclosing navigator.
+        Navigator.pop(context);
         return;
       }
       scaffoldMessenger.showSnackBar(SnackBar(
@@ -221,7 +226,7 @@ class _AddToPlaylistDialogState extends State<AddToPlaylistDialog> {
         Expanded(
           child: ListView(
             children: widget.playlists.map((p) {
-              bool inPlaylist =
+              final inPlaylist = _added.contains(p.playlistId) ||
                   p.videos.any((element) => element.videoId == widget.videoId);
               return FilledButton.tonal(
                   onPressed: inPlaylist || saving || p.isEditLocked

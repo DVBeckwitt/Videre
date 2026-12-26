@@ -190,6 +190,14 @@ class _Player extends Cubit<PlayerState> implements PlayerCubit {
   bool canPlayVideoOnInstance(Video video) => false;
 
   @override
+  bool canAppendWatchVideos(List<Video> videos) =>
+      state.videos.isNotEmpty &&
+      videos.any((v) =>
+          !v.filtered &&
+          !v.filterHide &&
+          state.videos.every((item) => item.videoId != v.videoId));
+
+  @override
   bool get canChangePlaybackInstance => false;
 
   @override
