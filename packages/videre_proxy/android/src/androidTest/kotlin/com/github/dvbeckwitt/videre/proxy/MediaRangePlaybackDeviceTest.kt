@@ -10,7 +10,7 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Response
-import okhttp3.ResponseBody
+import okhttp3.ResponseBody.Companion.asResponseBody
 import okhttp3.ResponseBody.Companion.toResponseBody
 import okio.Buffer
 import org.junit.Assert.assertEquals
@@ -132,12 +132,7 @@ class MediaRangePlaybackDeviceTest {
                     val request = chain.request()
                     requests.add(request.header("Range"))
                     val bytes = if (request.cacheControl.noCache) full else invalid
-                    val body = object : ResponseBody() {
-                        private val buffer = Buffer().writeUtf8(bytes)
-                        override fun contentType() = null
-                        override fun contentLength() = -1L
-                        override fun source() = buffer
-                    }
+                    val body = Buffer().writeUtf8(bytes).asResponseBody(null, -1)
                     Response.Builder().request(request).protocol(Protocol.HTTP_1_1).message("fixture")
                         .code(200).body(body).build()
                 }.build()
@@ -293,11 +288,9 @@ class MediaRangePlaybackDeviceTest {
                     revalidations.add(retry)
                     val target = request.newBuilder()
                         .url("https://instance.example/videoplayback?range=0-11").build()
-                    val body = if (chunked) object : ResponseBody() {
-                        private val buffer = Buffer().writeUtf8(if (retry) "0123456789ab" else "0123456789ab0123")
-                        override fun contentType() = null
-                        override fun contentLength() = -1L
-                        override fun source() = buffer
+                    val body = if (chunked) {
+                        Buffer().writeUtf8(if (retry) "0123456789ab" else "0123456789ab0123")
+                            .asResponseBody(null, -1)
                     } else "0123456789ab".toResponseBody()
                     Response.Builder().request(target).protocol(Protocol.HTTP_1_1)
                         .message("fixture").code(200).body(body).build()
@@ -317,12 +310,8 @@ class MediaRangePlaybackDeviceTest {
                 val request = chain.request()
                 check(request.header("Range") == "bytes=4-")
                 Response.Builder().request(request).protocol(Protocol.HTTP_1_1).message("fixture")
-                    .code(206).header("Content-Range", "bytes 4-7/8").body(object : ResponseBody() {
-                        private val buffer = Buffer().writeUtf8("bbbbaaaa")
-                        override fun contentType() = null
-                        override fun contentLength() = -1L
-                        override fun source() = buffer
-                    }).build()
+                    .code(206).header("Content-Range", "bytes 4-7/8")
+                    .body(Buffer().writeUtf8("bbbbaaaa").asResponseBody(null, -1)).build()
             }.build()
         assertEquals("bbbb", read(client, DataSpec.Builder().setUri(uri).setPosition(4).build()))
     }

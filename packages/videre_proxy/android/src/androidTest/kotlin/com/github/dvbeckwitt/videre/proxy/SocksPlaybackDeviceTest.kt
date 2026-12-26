@@ -29,8 +29,6 @@ import java.net.ServerSocket
 import java.net.Socket
 import java.net.URI
 import java.net.UnknownHostException
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
 import java.security.KeyStore
 import java.util.Collections
 import java.util.Locale
@@ -283,7 +281,7 @@ class SocksPlaybackDeviceTest {
         val gateway = "v1.11111111-1111-5111-8111-111111111112." + instance.encodeUtf8().base64Url()
         val grant = mapOf("origin" to instance, "gatewayContext" to gateway, "origins" to listOf(companion))
         val headers = mapOf("X-Instance-Key" to "fixture")
-        val bytes = preparedAudioWav()
+        val bytes = pcmWav(14) { second -> if (second < 10) 200 else 1000 }
         val tenSeconds = 44L + 10L * 8000 * 2
         val checkLength = 4096L
         val resources = mapOf(
@@ -346,21 +344,6 @@ class SocksPlaybackDeviceTest {
             PlaybackMediaCache.removeProfile(profile)
             PlaybackMediaCache.configure(savedCache)
         }
-    }
-
-    private fun preparedAudioWav(): ByteArray {
-        val rate = 8000
-        val frames = 14 * rate
-        val length = frames * 2
-        return ByteBuffer.allocate(44 + length).order(ByteOrder.LITTLE_ENDIAN).apply {
-            put("RIFF".toByteArray()).putInt(36 + length).put("WAVEfmt ".toByteArray())
-            putInt(16).putShort(1).putShort(1).putInt(rate).putInt(rate * 2)
-            putShort(2).putShort(16).put("data".toByteArray()).putInt(length)
-            repeat(frames) { frame ->
-                val period = if (frame < 10 * rate) 40 else 8
-                putShort(if (frame % period < period / 2) 4096 else -4096)
-            }
-        }.array()
     }
 
     private fun companionFixtureTls(): SSLSocketFactory {

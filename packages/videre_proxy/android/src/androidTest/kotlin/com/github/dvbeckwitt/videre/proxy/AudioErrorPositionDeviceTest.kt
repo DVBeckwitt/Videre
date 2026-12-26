@@ -22,7 +22,6 @@ import io.flutter.plugin.common.MethodChannel
 import io.flutter.plugin.common.StandardMethodCodec
 import java.io.IOException
 import java.nio.ByteBuffer
-import java.nio.ByteOrder
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -178,12 +177,7 @@ class AudioErrorPositionDeviceTest {
 
     // Twelve seconds of silent mono PCM. Only the seek map differs between the two cases.
     private fun silentWav(uri: String, seekable: Boolean): MediaSource {
-        val length = 12 * 8000 * 2
-        val bytes = ByteBuffer.allocate(44 + length).order(ByteOrder.LITTLE_ENDIAN).apply {
-            put("RIFF".toByteArray()).putInt(36 + length).put("WAVEfmt ".toByteArray())
-            putInt(16).putShort(1).putShort(1).putInt(8000).putInt(16000)
-            putShort(2).putShort(16).put("data".toByteArray()).putInt(length)
-        }.array()
+        val bytes = pcmWav(12)
         return ProgressiveMediaSource.Factory({ ByteArrayDataSource(bytes) }, ExtractorsFactory {
             val wav = WavExtractor()
             arrayOf<Extractor>(object : Extractor by wav {

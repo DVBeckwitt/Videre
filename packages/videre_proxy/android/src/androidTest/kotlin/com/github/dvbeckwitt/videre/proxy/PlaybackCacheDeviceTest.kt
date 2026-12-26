@@ -43,7 +43,7 @@ import java.util.concurrent.atomic.AtomicReference
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Response
-import okhttp3.ResponseBody
+import okhttp3.ResponseBody.Companion.asResponseBody
 import okhttp3.ResponseBody.Companion.toResponseBody
 import okio.Buffer
 import okio.ByteString.Companion.encodeUtf8
@@ -224,21 +224,6 @@ class PlaybackCacheDeviceTest {
         }
     }
 
-    private fun toneWav(pitchAtSecond: (Int) -> Int): ByteArray {
-        val sampleRate = 8000
-        val seconds = 14
-        val dataSize = seconds * sampleRate * 2
-        return ByteBuffer.allocate(44 + dataSize).order(ByteOrder.LITTLE_ENDIAN).apply {
-            put("RIFF".toByteArray()).putInt(dataSize + 36).put("WAVEfmt ".toByteArray())
-            putInt(16).putShort(1).putShort(1).putInt(sampleRate).putInt(sampleRate * 2)
-            putShort(2).putShort(16).put("data".toByteArray()).putInt(dataSize)
-            repeat(seconds * sampleRate) { frame ->
-                val pitch = pitchAtSecond(frame / sampleRate)
-                putShort(if (frame % (sampleRate / pitch) < sampleRate / pitch / 2) 4096 else -4096)
-            }
-        }.array()
-    }
-
     @Test(timeout = 60000)
     fun largeChunkedAudioSliceRendersTheSecondTone() {
         assertSecondToneFor(SliceResponse.CHUNKED)
@@ -259,8 +244,8 @@ class PlaybackCacheDeviceTest {
     private fun assertSecondToneFor(scenario: SliceResponse) {
         // Each URL-addressed segment is a complete WAV. Ignoring the second
         // slice gives the player another valid opening tone at the same clock.
-        val opening = toneWav { 200 }
-        val next = toneWav { 1000 }
+        val opening = pcmWav(14) { 200 }
+        val next = pcmWav(14) { 1000 }
         val total = opening.size + next.size
         val range = "${opening.size}-${total - 1}"
         val slice = if (scenario == SliceResponse.PAST_KNOWN_END) {
@@ -280,12 +265,7 @@ class PlaybackCacheDeviceTest {
             if (retry) {
                 response.code(206).header("Content-Range", "bytes $range/$total").body(next.toResponseBody())
             } else if (scenario == SliceResponse.CHUNKED) {
-                response.code(200).body(object : ResponseBody() {
-                    private val bytes = Buffer().write(opening).write(next)
-                    override fun contentType() = null
-                    override fun contentLength() = -1L
-                    override fun source() = bytes
-                })
+                response.code(200).body(Buffer().write(opening).write(next).asResponseBody(null, -1))
             } else {
                 response.code(200).body((opening + next).toResponseBody())
             }
@@ -332,7 +312,7 @@ class PlaybackCacheDeviceTest {
 
     private fun assertUpgradedPlayback(legacyVersion: String) {
         val sampleRate = 8000
-        val wav = toneWav { second ->
+        val wav = pcmWav(14) { second ->
             when (second) {
                 in 0..2 -> 200
                 in 3..10 -> 500
