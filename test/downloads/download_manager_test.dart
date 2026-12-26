@@ -4125,6 +4125,45 @@ void main() {
   });
 
   group('single download deletion', () {
+    test('account binding preserves new labels and never revives deleted jobs',
+        () async {
+      // This test owns the claim. Keep Android's Wi-Fi worker paused.
+      await reopenWifiManager(const Stream.empty());
+      final updated = video.copyWith(title: 'New title');
+      await db.upsertDownload(updated);
+      final claimed = updated.copyWith(accountId: 'first');
+      expect(await db.bindQueuedDownloadAccount(video, 'first'), claimed);
+      expect(await db.bindQueuedDownloadAccount(video, 'second'), isNull);
+      expect(db.getDownloadByVideoId(video.videoId), claimed);
+      await db.deleteDownload(claimed);
+      expect(await db.bindQueuedDownloadAccount(video, 'first'), isNull);
+      expect(db.getDownloadByVideoId(video.videoId), isNull);
+    });
+
+    test('resuming a legacy job cannot overwrite a completed replacement',
+        () async {
+      final wifi = StreamController<bool>(sync: true);
+      addTearDown(wifi.close);
+      await reopenWifiManager(wifi.stream);
+      await waitFor((s) => s.waitingForWifi);
+      var requests = 0;
+      mediaServer!.listen((request) {
+        requests++;
+        request.response.statusCode = HttpStatus.forbidden;
+        unawaited(request.response.close());
+      });
+      final published = video.copyWith(
+          downloadComplete: true, completedAt: DateTime.utc(2026, 1, 2));
+      // Start account resolution, then queue a newer write before it returns.
+      wifi.add(true);
+      expect(manager.state.downloadProgresses, contains(video.videoId));
+      await db.upsertDownload(published);
+      await waitFor((s) => s.downloadProgresses.isEmpty);
+      expect(requests, 0);
+      expect(db.getDownloadByVideoId(video.videoId), published);
+      expect(manager.state.videos, [published]);
+    });
+
     test('a menu cannot delete an identical job re-enqueued while open',
         () async {
       const catalog = Video(videoId: 'another-video', title: 'Another video');

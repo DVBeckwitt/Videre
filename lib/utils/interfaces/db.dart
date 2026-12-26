@@ -276,6 +276,11 @@ abstract class IDbClient {
 
   Future<void> upsertDownload(DownloadedVideo vid);
 
+  /// Bind a legacy transfer only if it is still queued when the write runs.
+  Future<DownloadedVideo?> bindQueuedDownloadAccount(
+          DownloadedVideo job, String accountId) =>
+      throw UnsupportedError('Queued downloads require a writable library');
+
   /// Stores the first observed date of this kind for a matching legacy file.
   Future<DateTime?> backfillMusicDownloadDate(
           DownloadedVideo expected, DateTime date,

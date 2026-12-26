@@ -2014,8 +2014,10 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
         // request. All later retries and restarts resolve this same account.
         final account = await library.getCurrentlySelectedServer();
         if (token.isCancelled) throw token.cancelError!;
-        video = video.copyWith(accountId: account.accountId);
-        await library.upsertDownload(video);
+        final bound =
+            await library.bindQueuedDownloadAccount(video, account.accountId);
+        if (bound == null) return;
+        video = bound;
       }
       if (video.folderUri != null) {
         failureStage = DownloadFailureReason.save;

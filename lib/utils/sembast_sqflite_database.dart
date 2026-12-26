@@ -2061,6 +2061,25 @@ class SembastSqfDb extends IDbClient {
   }
 
   @override
+  Future<DownloadedVideo?> bindQueuedDownloadAccount(
+          DownloadedVideo job, String accountId) =>
+      _writeProfile((owner, txn) async {
+        final record = owner.downloadedVideosStore.record(job.videoId);
+        final saved = await record.get(txn);
+        if (saved == null || job.profileId != owner.profileId) return null;
+        final current = owner._readDownload(job.videoId, saved);
+        if (current.accountId != null ||
+            current.notificationTicket != job.notificationTicket ||
+            current.downloadComplete ||
+            current.downloadFailed ||
+            current.authenticationRequired) {
+          return null;
+        }
+        await record.update(txn, {'accountId': accountId});
+        return current.copyWith(accountId: accountId);
+      });
+
+  @override
   Future<void> upsertDownload(DownloadedVideo vid) async {
     if (vid.profileId != profileId) {
       throw StateError('Download belongs to a different profile');
