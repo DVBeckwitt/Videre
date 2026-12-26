@@ -307,13 +307,25 @@ class DownloadedVideoView extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final locals = AppLocalizations.of(context)!;
-    final cubit = context.watch<DownloadManagerCubit>();
-    final state = cubit.state;
-    final progress = state.downloadProgresses[video.videoId];
-    final paused = state.pausedVideoIds.contains(video.videoId);
-    final waitingForWifi = state.waitingForWifiFor(video);
-    final waitingForNetwork = state.waitingForNetworkFor(video);
-    final waitingForSpace = state.waitingForSpaceFor(video);
+    final (
+      progress,
+      paused,
+      retryAt,
+      waitingForWifi,
+      waitingForNetwork,
+      waitingForSpace
+    ) = context.select((DownloadManagerCubit cubit) {
+      final state = cubit.state;
+      final paused = state.pausedVideoIds.contains(video.videoId);
+      return (
+        state.downloadProgresses[video.videoId],
+        paused,
+        paused ? cubit.retryAtFor(video) : null,
+        state.waitingForWifiFor(video),
+        state.waitingForNetworkFor(video),
+        state.waitingForSpaceFor(video),
+      );
+    });
     final pending = !video.downloadComplete && !video.downloadFailed;
     Widget label(String text) =>
         Text(text, style: Theme.of(context).textTheme.bodySmall);
@@ -324,7 +336,7 @@ class DownloadedVideoView extends StatelessWidget {
       status = label(downloadFailureLabel(video, locals));
     } else if (paused) {
       status = DownloadRetryAvailability(
-        retryAt: cubit.retryAtFor(video),
+        retryAt: retryAt,
         builder: (context, waitUntil) => label(waitUntil == null
             ? locals.downloadPaused
             : locals.downloadResumeAfter(waitUntil)),

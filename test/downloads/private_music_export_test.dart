@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:io';
 import 'dart:ui' show PointerDeviceKind;
 
@@ -23,6 +24,7 @@ import 'package:clipious/videos/models/music_metadata.dart';
 import 'package:clipious/videos/models/sponsor_segment.dart';
 import 'package:clipious/videos/models/sponsor_segment_types.dart';
 import 'package:clipious/videos/models/video_chapter.dart';
+import 'package:clipious/videos/views/components/compact_video.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
@@ -80,6 +82,17 @@ class _RemovalApproval extends Fake implements MusicDownloadDeletionApproval {
   _RemovalApproval(List<DownloadedVideo> rows) : rows = List.unmodifiable(rows);
 
   final List<DownloadedVideo> rows;
+}
+
+class _CountingFiles extends UnmodifiableListView<DownloadedVideo> {
+  _CountingFiles(super.source);
+  int reads = 0;
+
+  @override
+  DownloadedVideo operator [](int index) {
+    reads++;
+    return super[index];
+  }
 }
 
 class _Downloads extends Cubit<DownloadManagerState>
@@ -337,6 +350,56 @@ void main() {
       }
     });
   }
+
+  testWidgets('transfer progress only rebuilds its download row',
+      (tester) async {
+    final app = _App();
+    addTearDown(app.close);
+    final active = _song.copyWith(downloadComplete: false);
+    final files = _CountingFiles([
+      active,
+      for (var i = 1; i < 500; i++)
+        _song.copyWith(videoId: 'song${i.toString().padLeft(7, '0')}'),
+    ]);
+    downloads.setPending(DownloadManagerState(videos: files));
+    await tester.pumpWidget(MultiBlocProvider(
+      providers: [
+        BlocProvider<AppCubit>.value(value: app),
+        BlocProvider<DownloadManagerCubit>.value(value: downloads),
+      ],
+      child: const MaterialApp(
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: DownloadManagerScreen(),
+      ),
+    ));
+    await tester.pumpAndSettle();
+    final locals = AppLocalizations.of(
+        tester.element(find.byType(DownloadManagerScreen)))!;
+    final idle = find.byWidgetPredicate((widget) =>
+        widget is CompactVideo &&
+        widget.offlineVideo?.videoId == 'song0000001');
+    final original = tester.widget<CompactVideo>(idle);
+    final token = CancelToken();
+    files.reads = 0;
+    for (final count in [10, 20, 30, 40]) {
+      final progress = DownloadProgress(token, count: count, total: 100);
+      downloads.setPending(downloads.state
+          .copyWith(downloadProgresses: {active.videoId: progress}));
+      await tester.pump();
+      await tester.pump();
+      expect(find.text(progress.label(locals)), findsOneWidget);
+    }
+    expect(files.reads, 0);
+    expect(tester.widget<CompactVideo>(idle), same(original));
+    downloads.setPending(downloads.state.copyWith(
+        wifiOnly: true, waitingForWifi: true, downloadProgresses: const {}));
+    await tester.pumpAndSettle();
+    expect(find.text(locals.downloadsWaitingForWifi), findsNWidgets(2));
+    downloads.setPending(const DownloadManagerState());
+    await tester.pumpAndSettle();
+    expect(find.text(locals.noDownloadedVideos), findsOneWidget);
+  });
 
   testWidgets(
       'Holding a downloaded song opens actions, explicit selection exits with Back and confirmation '

@@ -32,7 +32,12 @@ class DownloadManagerScreen extends StatelessWidget {
       final state = app.state;
       return (state.profileId, state.sessionRevision, state.server);
     });
-    final manager = context.watch<DownloadManagerCubit>();
+    // Rows follow their own transfers. Progress alone must not fingerprint
+    // every completed song or rebuild the selection controls.
+    final (manager, _, _, _) = context.select((DownloadManagerCubit manager) {
+      final state = manager.state;
+      return (manager, state.videos, state.wifiOnly, state.waitingForWifi);
+    });
     return _DownloadManagerView(
       key: ValueKey((db, owner, manager)),
       profileId: owner.$1,
