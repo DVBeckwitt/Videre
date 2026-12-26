@@ -58,6 +58,8 @@ import '../../downloads/services/download_playback_source.dart';
 import '../../downloads/services/download_storage.dart';
 import '../../downloads/services/explicit_music_download.dart';
 import '../../music/services/music_chart_playback.dart';
+import '../../music/services/music_genre_recording.dart'
+    show isGenreRecordingCollection;
 import '../../music/models/device_playlist_track.dart';
 import '../../music/models/device_music_artwork_preferences.dart';
 import '../../music/models/music_alternate_upload.dart';

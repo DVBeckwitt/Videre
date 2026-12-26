@@ -514,7 +514,9 @@ extension _MusicUploadRecovery on PlayerCubit {
                   active: active,
                   backendRequest: temporary ? failedRoute : route);
               if (!active()) break;
-              if (playable == null || !isKnownPublicRecording(playable)) {
+              if (playable == null ||
+                  !isKnownPublicRecording(playable) ||
+                  isGenreRecordingCollection(playable)) {
                 continue;
               }
               return MusicAlternateUploadResult(

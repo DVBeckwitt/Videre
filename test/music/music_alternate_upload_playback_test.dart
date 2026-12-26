@@ -8,12 +8,16 @@ import 'package:clipious/home/models/db/home_layout.dart';
 import 'package:clipious/main.dart' as app_main;
 import 'package:clipious/music/models/music_alternate_upload.dart';
 import 'package:clipious/music/models/music_library_entry.dart';
+import 'package:clipious/music/models/music_track.dart';
 import 'package:clipious/music/models/music_version_origin.dart';
+import 'package:clipious/music/models/ranked_music_chart.dart';
 import 'package:clipious/music/services/invidious_music_catalog_service.dart';
 import 'package:clipious/music/services/music_availability_history.dart';
 import 'package:clipious/music/services/music_catalog_service.dart';
+import 'package:clipious/music/services/music_chart_playback.dart';
 import 'package:clipious/music/services/music_library_service.dart';
 import 'package:clipious/music/services/music_playlist_versions.dart';
+import 'package:clipious/music/services/music_recommendation_playability.dart';
 import 'package:clipious/network/activity_instance_route.dart';
 import 'package:clipious/player/models/backend_playback.dart';
 import 'package:clipious/player/models/media_command.dart';
@@ -41,6 +45,7 @@ import 'package:clipious/videos/models/music_metadata.dart';
 import 'package:clipious/videos/models/sponsor_segment.dart';
 import 'package:clipious/videos/models/sponsor_segment_types.dart';
 import 'package:clipious/videos/models/video.dart';
+import 'package:clipious/videos/models/video_chapter.dart';
 import 'package:clipious/videos/models/watch_video_selection.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -178,9 +183,19 @@ class _CandidatePreparer extends HeldMusicPreparer {
 
 class _Catalog extends MusicCatalogService {
   final requests = <Video>[];
+  final chartCopies = <MusicTrack>[];
   final savedRequests = <(String, Server)>[];
   FutureOr<Video?> Function()? preferred;
   late MusicAlternateUploadResult result;
+
+  @override
+  Future<List<MusicTrack>> searchRankedChartCandidates(
+          String query, bool Function() isCurrent,
+          {required bool Function(MusicTrack) isPlausible,
+          MusicChartSearchPage? listings,
+          bool Function(MusicTrack)? isPreferred,
+          required Comparator<MusicTrack> compare}) async =>
+      chartCopies.where(isPlausible).toList();
 
   @override
   Future<MusicAlternateUploadResult> prepareSavedSong(Video original,
@@ -489,6 +504,46 @@ void main() {
     expect(musicTimelineId(playing), _otherId);
     player.setEvent(const MediaEvent(state: MediaState.ready));
     expect(player.musicSelectionFeedback.value, isNull);
+  });
+
+  test('chart recovery rejects a fresh multi-song chapter list', () async {
+    const chart =
+        MusicChartEntry(title: 'First light', artist: 'Artist', rank: 1);
+    for (final id in [_song.videoId, _otherId]) {
+      catalog.chartCopies.add(MusicTrack(
+          videoId: id,
+          title: chart.title,
+          artists: [chart.artist],
+          isArtTrack: true,
+          isListed: true));
+    }
+    final proof = MusicRecommendationPlayability.installForTesting(db,
+        preflight: (_, __, ___) async => true);
+    await proof.filter(catalog.chartCopies, toVideo: (song) => song.toVideo());
+    final chartPlayer =
+        MusicChartPreparation.forProfile(db, db.profileId, catalog);
+    final selection = (await chartPlayer.playbackCandidates(chart,
+            preferred: catalog.chartCopies.first.toVideo(),
+            isCurrent: () => true))
+        .first;
+    expect(
+        chartPlayer.recoveryEquivalents(selection)!.single.videoId, _otherId);
+    api.loadedFor[_otherId] = alternate.copyWith(isListed: true, chapters: [
+      for (var i = 0; i < 3; i++)
+        VideoChapter(
+            title: 'Artist $i - Song $i', start: Duration(seconds: 60 * i))
+    ]);
+    await seedActiveQueue();
+    final previous = player.state;
+    await playTapped(selection);
+    expect(api.metadata, [_song.videoId, _otherId]);
+    expect(player.state.currentlyPlaying, same(previous.currentlyPlaying));
+    expect(player.state.playQueue, orderedEquals(previous.playQueue));
+    expect(catalog.requests, isEmpty);
+
+    await playTapped(catalog.chartCopies.last.toVideo());
+    expect(player.state.currentlyPlaying?.videoId, _otherId);
+    expect(player.state.currentlyPlaying?.chapters, hasLength(3));
   });
 
   test('public Topic 404 preserves the queue and can try B exactly once',
