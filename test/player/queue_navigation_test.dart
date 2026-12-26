@@ -574,6 +574,36 @@ void main() {
     }
   });
 
+  test('Android publishes the current buffer across pause and source changes',
+      () async {
+    final playing = _SessionPlayer(PlayerState.init(null), settings);
+    playing.audioSession = await AudioSession.instance;
+    final session = app_main.mediaHandler = MediaHandler(playing);
+    addTearDown(playing.close);
+    const buffered = Duration(seconds: 24);
+    const update = MediaEvent(
+        state: MediaState.playing,
+        type: MediaEventType.bufferChanged,
+        value: buffered);
+    const paused =
+        MediaEvent(state: MediaState.pause, type: MediaEventType.pause);
+    await playing.playVideo(videos);
+    playing.setEvent(update);
+    expect(session.playbackState.value.bufferedPosition, buffered);
+    expect(playing.state.bufferedPosition, buffered);
+    playing.setEvent(paused);
+    expect(session.playbackState.value.bufferedPosition, buffered);
+    expect(session.playbackState.value.playing, isFalse);
+    playing.setEvent(const MediaEvent(state: MediaState.loading));
+    expect(session.playbackState.value.bufferedPosition, Duration.zero);
+    playing.setEvent(update);
+    await playing.skipToVideo(1);
+    expect(playing.state.currentlyPlaying?.videoId, 'b');
+    playing.setEvent(paused);
+    expect(session.playbackState.value.bufferedPosition, Duration.zero);
+    expect(playing.state.bufferedPosition, Duration.zero);
+  });
+
   const requestAlbumSong = Video(
     videoId: 'albumSong',
     musicMetadata: MusicMetadata(title: 'Album song', artist: 'Artist'),

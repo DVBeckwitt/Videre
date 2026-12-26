@@ -5294,7 +5294,23 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
     handleMediaEvent(event);
     mapMediaEventToMediaHandler(event);
 
-    emit(state.copyWith(mediaEvent: event));
+    emit(state.copyWith(
+        mediaEvent: event, bufferedPosition: _bufferAfter(event)));
+  }
+
+  // Android receives the event before the matching PlayerState is emitted.
+  Duration _bufferAfter(MediaEvent event) {
+    if (event.state == MediaState.loading ||
+        event.state == MediaState.idle ||
+        event.state == MediaState.error ||
+        event.state == MediaState.completed) {
+      return Duration.zero;
+    }
+    if (event.type == MediaEventType.bufferChanged) {
+      final end = event.value;
+      return end is Duration && !end.isNegative ? end : Duration.zero;
+    }
+    return state.bufferedPosition;
   }
 
   void _clearMetadataRetry() {
@@ -5450,7 +5466,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
                 : processingState,
         playing: playing,
         updatePosition: state.position,
-        bufferedPosition: state.bufferedPosition,
+        bufferedPosition: _bufferAfter(event),
         speed: state.speed,
         queueIndex: carQueueId ?? currentIndex,
         shuffleMode: controlsQueue
@@ -6440,7 +6456,10 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
         type: MediaEventType.miniDisplayChanged,
         value: state.isMini);
     emit(state.copyWith(
-        isClosing: true, requestedBackend: null, backendRecovery: null));
+        isClosing: true,
+        bufferedPosition: Duration.zero,
+        requestedBackend: null,
+        backendRecovery: null));
     cancelSleep();
     Future.delayed(
       animationDuration * 1.5,
@@ -10511,6 +10530,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
       if (preparedMusic == null && !stagedQueue && !nativeMusicBoundary) {
         emit(state.copyWith(
             mediaEvent: mediaEvent,
+            bufferedPosition: Duration.zero,
             videos: videos,
             currentlyPlaying: currentlyPlaying,
             offlineVideos: offlineVideos,
@@ -10795,6 +10815,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
               ? const MediaEvent(state: MediaState.ready)
               : snapshot.mediaEvent,
           position: resumeAt,
+          bufferedPosition: Duration.zero,
           startAt: startAt,
           sponsorSegments: initialSegments,
           nextSegment: const Pair(0, 0),
@@ -16195,7 +16216,11 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
       _progressGeneration++;
       // The replacement decoder reads its starting position when it mounts.
       videoDragCancelled();
-      emit(state.copyWith(isAudio: value, startAt: startAt, position: startAt));
+      emit(state.copyWith(
+          isAudio: value,
+          startAt: startAt,
+          position: startAt,
+          bufferedPosition: Duration.zero));
       if (resumeVideo) play();
       if (_playlistReference != null) {
         unawaited(saveProgress(state.position.inSeconds));

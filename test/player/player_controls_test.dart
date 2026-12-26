@@ -1391,6 +1391,20 @@ void main() {
     await second.close();
   });
 
+  testWidgets('reopened controls show the current buffer only until a new load',
+      (tester) async {
+    const end = Duration(seconds: 33);
+    player.setEvent(const MediaEvent(
+        state: MediaState.playing,
+        type: MediaEventType.bufferChanged,
+        value: end));
+    final controls = PlayerControlsCubit(const PlayerControlsState(), player);
+    expect(controls.state.buffer, end);
+    controls.onStreamEvent(const MediaEvent(state: MediaState.loading));
+    expect(controls.state.buffer, Duration.zero);
+    await controls.close();
+  });
+
   testWidgets('paused decoder readiness clears the loading overlay',
       (tester) async {
     final controls = PlayerControlsCubit(const PlayerControlsState(), player);

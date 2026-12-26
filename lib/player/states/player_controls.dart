@@ -38,6 +38,7 @@ class PlayerControlsCubit extends Cubit<PlayerControlsState>
 
     emit(state.copyWith(
         duration: player.duration,
+        buffer: player.state.bufferedPosition,
         errored: player.playbackStatus == MediaState.error,
         muted: player.state.muted,
         fullScreenState: player.state.fullScreenState));
@@ -51,7 +52,7 @@ class PlayerControlsCubit extends Cubit<PlayerControlsState>
         setBuffer(event.value ?? Duration.zero);
         break;
       case MediaState.loading:
-        emit(state.copyWith(buffering: true));
+        emit(state.copyWith(buffering: true, buffer: Duration.zero));
         break;
       case MediaState.ready:
         // A paused decoder need not emit progress after loading completes.
