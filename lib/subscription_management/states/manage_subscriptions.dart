@@ -92,7 +92,7 @@ class ManageSubscriptionCubit extends Cubit<ManageSubscriptionsState> {
       isLoggedIn = await service.hasSubscriptionAccount();
       if (!current()) return;
       final subs = isLoggedIn
-          ? (await service.getSubscriptions()).sortBy((e) => e.author).toList()
+          ? (await service.getSubscriptions()).sortBy((e) => e.author)
           : <Subscription>[];
       if (current()) {
         emit(

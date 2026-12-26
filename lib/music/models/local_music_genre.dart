@@ -1,8 +1,5 @@
 import 'local_music_track.dart';
 
-String? localMusicGenreKey(LocalMusicTrack track) =>
-    track.genre?.trim().toLowerCase();
-
 String localMusicGenreNameKey(String name) => name.trim().toLowerCase();
 
 /// Retains the first display spelling for each device genre key.

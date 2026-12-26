@@ -4,8 +4,6 @@ import 'package:freezed_annotation/freezed_annotation.dart';
 
 part 'tv_video.freezed.dart';
 
-double defaultBottomOffset = -400;
-
 class TvVideoCubit extends Cubit<TvVideoState> {
   final ScrollController scrollController;
 
@@ -13,13 +11,12 @@ class TvVideoCubit extends Cubit<TvVideoState> {
       : scrollController = scrollController ?? ScrollController();
 
   @override
-  close() async {
+  Future<void> close() {
     scrollController.dispose();
-    super.close();
+    return super.close();
   }
 
   scrollUp({Duration duration = const Duration(milliseconds: 125)}) {
-    var state = this.state.copyWith();
     if (scrollController.hasClients) {
       if (duration == Duration.zero) {
         scrollController.jumpTo(0);

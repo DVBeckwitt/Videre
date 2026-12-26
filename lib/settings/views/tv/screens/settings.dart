@@ -6,7 +6,6 @@ import 'package:clipious/settings/views/components/profile_picker.dart';
 import 'package:clipious/app/states/app.dart';
 import 'package:clipious/globals.dart';
 import 'package:clipious/home/views/screens/home_tabs_editor.dart';
-import 'package:clipious/extensions.dart';
 import 'package:clipious/router.dart';
 import 'package:clipious/utils.dart';
 import 'package:clipious/utils/views/tv/components/tv_button.dart';
@@ -88,8 +87,10 @@ class TVSettingsScreen extends StatelessWidget {
           ThemeMode.values.map((e) => cubit.getThemeLabel(locals, e)).toList(),
       selected: cubit.getThemeLabel(locals, cubit.state.themeMode),
       onSelect: (String selected) {
-        ThemeMode? theme = ThemeMode.values.firstWhereOrNull(
-            (element) => cubit.getThemeLabel(locals, element) == selected);
+        final theme = ThemeMode.values
+            .where(
+                (element) => cubit.getThemeLabel(locals, element) == selected)
+            .firstOrNull;
         cubit.setThemeMode(theme);
       },
     ));
