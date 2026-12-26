@@ -12,8 +12,7 @@ final _topic = RegExp(r'\s+[-–—]\s+Topic$', caseSensitive: false);
 final _vevo = RegExp(r'vevo$', caseSensitive: false);
 final _officialAudio = RegExp(r'\bofficial audio\b', caseSensitive: false);
 final _terminalPunctuation = RegExp(r'[.!]+$');
-final _editionSuffix = RegExp(
-    r'\s*(?:[-\u2013\u2014]\s*|[\[(])(?:live|remix|remaster(?:ed)?|cover|instrumental|karaoke|acoustic|re-?recorded|sped up|slowed|radio edit|single version)\b.*$',
+final _editionSuffix = RegExp(r'\s*(?:[-–—]\s*|[\[(])' + _qualifier + r'\b.*$',
     caseSensitive: false);
 // Only a mastering credit, with an optional year. A performance qualifier
 // such as live, remix or re-recorded cannot be hidden in this suffix.

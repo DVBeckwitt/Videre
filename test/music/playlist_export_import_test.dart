@@ -161,8 +161,8 @@ void main() {
     final probes = <String>[];
     late _Catalog catalog;
 
-    Future<PlaylistImportMatch> match(
-        List<MusicTrack> Function(String) lookup) async {
+    Future<PlaylistImportMatch> match(List<MusicTrack> Function(String) lookup,
+        {PlaylistExportTrack? requested}) async {
       final db = globals.db = await SembastSqfDb.createInMemory();
       addTearDown(db.close);
       probes.clear();
@@ -176,8 +176,36 @@ void main() {
           catalog: catalog,
           database: db,
           profileId: db.profileId,
-          isCurrent: () => true).match(row);
+          isCurrent: () => true).match(requested ?? row);
     }
+
+    test('a declared remaster keeps its year across import title separators',
+        () async {
+      const requested = (
+        title: 'Title - 2019 Remaster',
+        artist: 'Artist',
+        album: 'Record',
+        durationSeconds: 195,
+        sourceId: null
+      );
+      MusicTrack edition(int year) => MusicTrack(
+          videoId: 'edition$year',
+          title: 'Title ($year Remaster)',
+          artists: const ['Artist'],
+          albumTitle: 'Record',
+          durationSeconds: 195,
+          isListed: true,
+          isArtTrack: true);
+      final found = await match((_) => [edition(2020), edition(2019)],
+          requested: requested);
+      expect(found.selected?.videoId, 'edition2019');
+      expect(probes, ['edition2019']);
+      final different =
+          await match((_) => [edition(2020)], requested: requested);
+      expect(different.status, PlaylistMatchStatus.review);
+      expect(different.selected, isNull);
+      expect(probes, isEmpty);
+    });
 
     test('a crowded generic search can resolve against the exact album',
         () async {
