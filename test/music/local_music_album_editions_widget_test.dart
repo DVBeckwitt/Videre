@@ -9,6 +9,7 @@ import 'package:clipious/main.dart' as app_globals;
 import 'package:clipious/music/models/local_music_track.dart';
 import 'package:clipious/music/services/local_music_library.dart';
 import 'package:clipious/music/views/components/local_music_albums.dart';
+import 'package:clipious/music/views/components/local_music_album_editions_dialog.dart';
 import 'package:clipious/player/states/player.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
 import 'package:flutter/foundation.dart' show listEquals;
@@ -16,6 +17,17 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+class _CountingLibrary extends LocalMusicLibrary {
+  _CountingLibrary() : super(visibilityDatabase: () => db);
+  int visibleReads = 0;
+
+  @override
+  List<LocalMusicTrack> get visibleTracks {
+    visibleReads++;
+    return super.visibleTracks;
+  }
+}
 
 class _App extends Cubit<AppState> implements AppCubit {
   _App() : super(AppState(0, null, HomeLayout(), profileId: db.profileId));
@@ -65,6 +77,7 @@ void main() {
   late _Player player;
   late LocalMusicLibrary library;
   late bool remasterAvailable;
+  var extraAlbums = 0;
 
   Map<String, Object> track(String uri, String title, String album,
           String albumKey, String folder) =>
@@ -92,6 +105,7 @@ void main() {
     player = _Player();
     library = LocalMusicLibrary(visibilityDatabase: () => db);
     remasterAvailable = true;
+    extraAlbums = 0;
     messenger.setMockMethodCallHandler(channel, (call) async {
       switch (call.method) {
         case 'getFolder':
@@ -111,6 +125,13 @@ void main() {
                   'Original masters'),
               track('$originalRoot/document/another.flac', 'Another concert',
                   'Live Again', unrelatedKey, 'Original masters'),
+              for (var i = 0; i < extraAlbums; i++)
+                track(
+                    '$originalRoot/document/extra-$i.flac',
+                    'Track $i',
+                    'Extra $i',
+                    i.toRadixString(16).padLeft(64, '0'),
+                    'Original masters'),
             ];
           }
           return [
@@ -217,6 +238,67 @@ void main() {
     await choosePreferred(tester, remasterKey);
     await save(tester);
   }
+
+  testWidgets('edition search filters without regrouping while grants change',
+      (tester) async {
+    final counted = _CountingLibrary();
+    addTearDown(counted.dispose);
+    extraAlbums = 500;
+    await counted.refresh();
+    await tester.pumpWidget(MaterialApp(
+      localizationsDelegates: AppLocalizations.localizationsDelegates,
+      supportedLocales: AppLocalizations.supportedLocales,
+      home: Builder(
+          builder: (context) => TextButton(
+              onPressed: () => showLocalMusicAlbumEditions(context,
+                  library: counted,
+                  anchorKey: originalKey,
+                  group: null,
+                  isCurrent: () => true),
+              child: const Text('Edit'))),
+    ));
+    await tester.tap(find.text('Edit'));
+    await tester.pumpAndSettle();
+    await tester.tap(inManager(find.text('Add edition')));
+    await tester.pumpAndSettle();
+    final reads = counted.visibleReads;
+    final field = find.byType(TextField);
+    for (final query in [
+      'r',
+      're',
+      'rem',
+      'rema',
+      'remas',
+      'remast',
+      'remaste',
+      'remaster'
+    ]) {
+      await tester.enterText(field, query);
+      await tester.pump();
+    }
+    expect(editionRow(remasterKey), findsOneWidget);
+    expect(editionRow(unrelatedKey), findsNothing);
+    expect(counted.visibleReads, reads);
+
+    remasterAvailable = false;
+    await counted.revalidate();
+    await tester.pumpAndSettle();
+    expect(editionRow(remasterKey), findsNothing);
+    remasterAvailable = true;
+    await counted.revalidate();
+    await counted.refresh();
+    await tester.pumpAndSettle();
+    expect(editionRow(remasterKey), findsOneWidget);
+    expect(editionRow(unrelatedKey), findsNothing);
+    final title = find.descendant(
+        of: editionRow(remasterKey), matching: find.text('Live'));
+    Focus.of(tester.element(title)).requestFocus();
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(editionRow(originalKey), findsOneWidget);
+    expect(editionRow(remasterKey), findsOneWidget);
+  });
 
   testWidgets('groups exact editions, keeps exact playback, and can ungroup',
       (tester) async {
