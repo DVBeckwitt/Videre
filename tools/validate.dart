@@ -154,6 +154,7 @@ const strictValidationTargets = [
   './test/utils/item_list_test.dart',
   './test/utils/select_list_test.dart',
   './test/utils/motion_test.dart',
+  './test/utils/pretty_bytes_test.dart',
   './test/playlists',
   './test/player/playlist_playback_test.dart',
   './test/videos/view/video_autoplay_test.dart',

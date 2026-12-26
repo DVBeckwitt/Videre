@@ -1,164 +1,70 @@
-import 'dart:math';
-
 import 'package:intl/intl.dart';
 
-const byteUnits = [
-  'B',
-  'KB',
-  'MB',
-  'GB',
-  'TB',
-  'PB',
-  'EB',
-  'ZB',
-  'YB',
-];
+const _prefixes = ['', 'K', 'M', 'G', 'T', 'P', 'E', 'Z', 'Y'];
+({String locale, NumberFormat format})? _lastDecimal;
 
-const bibyteUnits = [
-  'B',
-  'KiB',
-  'MiB',
-  'GiB',
-  'TiB',
-  'PiB',
-  'EiB',
-  'ZiB',
-  'YiB',
-];
-
-const bitUnits = [
-  'b',
-  'Kbit',
-  'Mbit',
-  'Gbit',
-  'Tbit',
-  'Pbit',
-  'Ebit',
-  'Zbit',
-  'Ybit',
-];
-
-const bibitUnits = [
-  'b',
-  'Kibit',
-  'Mibit',
-  'Gibit',
-  'Tibit',
-  'Pibit',
-  'Eibit',
-  'Zibit',
-  'Yibit',
-];
-
-double log10(num x) => log(x) / ln10;
-
-var removeTrailingZerosRegex = RegExp(r'([.]*0)(?!.*\d)');
-
-String toLocaleString(double number, String? locale, int? minimumFractionDigits,
-    int? maximumFractionDigits) {
-  if (locale == null) {
-    return number.toString().replaceAll(removeTrailingZerosRegex, '');
-  }
-  final formatter = NumberFormat(null, locale);
-  if (maximumFractionDigits != null) {
-    formatter.minimumFractionDigits = minimumFractionDigits!;
-  }
-  if (minimumFractionDigits != null) {
-    formatter.maximumFractionDigits = maximumFractionDigits!;
-  }
-  return formatter.format(number);
+/// Keep the active locale's formatter for successive download progress labels.
+NumberFormat _decimal(String locale) {
+  final last = _lastDecimal;
+  if (last != null && last.locale == locale) return last.format;
+  final format = NumberFormat.decimalPattern(locale);
+  _lastDecimal = (locale: locale, format: format);
+  return format;
 }
 
+/// Format bytes or a bitrate already expressed in bits. Decimal file sizes
+/// use powers of 1000, binary cache limits use powers of 1024.
 String prettyBytes(
   double number, {
-  /// Include plus sign for positive numbers. If the difference is exactly zero a space character will be prepended instead for better alignment.
-  /// Default: false.
   bool? signed,
-
-  /// - If `null`: Output won't be localized.
-  /// - If `string`: Expects a [BCP 47 language tag](https://en.wikipedia.org/wiki/IETF_language_tag) (For example: `en`, `de`, …)
-  /// @default null
   String? locale,
-
-  /// Format the number as [bits](https://en.wikipedia.org/wiki/Bit) instead of [bytes](https://en.wikipedia.org/wiki/Byte). This can be useful when, for example, referring to [bit rate](https://en.wikipedia.org/wiki/Bit_rate).
-  /// Default: false.
-  /// @example
-  /// ```
-  /// prettyBytes(1337, bits: true);
-  /// //=> '1.34 kbit'
-  /// ```
   bool? bits,
-
-  /// Format the number using the [Binary Prefix](https://en.wikipedia.org/wiki/Binary_prefix) instead of the [SI Prefix](https://en.wikipedia.org/wiki/SI_prefix). This can be useful for presenting memory amounts. However, this should not be used for presenting file sizes.
-  /// Default: false.
-  /// @example
-  /// ```
-  /// prettyBytes(1000, binary: true);
-  /// //=> '1000 bit'
-  /// prettyBytes(1024, binary: true);
-  /// //=> '1 kiB'
-  /// ```
   bool? binary,
-
-  /// The minimum number of fraction digits to display.
-  /// If neither `minimumFractionDigits` or `maximumFractionDigits` are set, the default behavior is to round to 3 significant digits.
-  /// @default null
-  /// ```
-  /// // Show the number with at least 3 fractional digits
-  /// prettyBytes(1900, {minimumFractionDigits: 3});
-  /// //=> '1.900 kB'
-  /// prettyBytes(1900);
-  /// //=> '1.9 kB'
-  /// ```
   int? minimumFractionDigits,
-
-  /// The maximum number of fraction digits to display.
-  /// If neither `minimumFractionDigits` or `maximumFractionDigits` are set, the default behavior is to round to 3 significant digits.
-  /// @default null
-  /// ```
-  /// // Show the number with at most 1 fractional digit
-  /// prettyBytes(1920, {maximumFractionDigits: 1});
-  /// //=> '1.9 kB'
-  /// prettyBytes(1920);
-  /// //=> '1.92 kB'
-  /// ```
   int? maximumFractionDigits,
 }) {
-  final units = (bits == true)
-      ? (binary == true ? bibitUnits : bitUnits)
-      : (binary == true ? bibyteUnits : byteUnits);
-
-  if (signed == true && number == 0) {
-    return ' 0 ${units[0]}';
+  final base = binary == true ? 1024 : 1000;
+  final sign = switch (number) {
+    < 0 => '-',
+    _ when signed != true => '',
+    0 => ' ',
+    _ => '+',
+  };
+  var value = number.abs();
+  var index = 0;
+  while (value >= base && index < _prefixes.length - 1) {
+    value /= base;
+    index++;
   }
 
-  final isNegative = number < 0;
-  final prefix = isNegative ? '-' : (signed == true ? '+' : '');
-
-  if (isNegative) {
-    number = -number;
+  final String label;
+  if (minimumFractionDigits != null || maximumFractionDigits != null) {
+    final format = NumberFormat.decimalPattern(locale ?? 'en');
+    if (locale == null) format.turnOffGrouping();
+    if (minimumFractionDigits != null) {
+      format.minimumFractionDigits = minimumFractionDigits;
+    }
+    if (maximumFractionDigits != null) {
+      format.maximumFractionDigits = maximumFractionDigits;
+    }
+    label = format.format(value);
+  } else {
+    if (value >= 1) value = double.parse(value.toStringAsPrecision(3));
+    // Rounding 999.5 KB to three significant digits crosses a unit boundary.
+    if (value >= base && index < _prefixes.length - 1) {
+      value /= base;
+      index++;
+    }
+    if (locale != null) {
+      label = _decimal(locale).format(value);
+    } else {
+      final text = value.toString();
+      label = text.endsWith('.0') ? text.substring(0, text.length - 2) : text;
+    }
   }
 
-  if (number < 1) {
-    final numberStr = toLocaleString(
-        number, locale, minimumFractionDigits, maximumFractionDigits);
-    return '$prefix$numberStr ${units[0]}';
-  }
-
-  final exponent = min(
-          (binary != null ? log(number) / log(1024) : log10(number) / 3)
-              .floorToDouble(),
-          (units.length - 1).toDouble())
-      .toInt();
-  number /= pow(binary != null ? 1024 : 1000, exponent);
-  if (minimumFractionDigits == null && maximumFractionDigits == null) {
-    number = double.parse(number.toStringAsPrecision(3));
-  }
-
-  final numberStr = toLocaleString(
-      number, locale, minimumFractionDigits, maximumFractionDigits);
-
-  final unit = units[exponent];
-
-  return '$prefix$numberStr $unit';
+  final unit = index == 0
+      ? (bits == true ? 'b' : 'B')
+      : '${_prefixes[index]}${binary == true ? 'i' : ''}${bits == true ? 'bit' : 'B'}';
+  return '$sign$label $unit';
 }
