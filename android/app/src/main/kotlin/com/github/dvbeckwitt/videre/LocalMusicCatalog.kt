@@ -37,7 +37,8 @@ internal data class LocalMusicScanResult(
 )
 
 internal class LocalMusicCatalog(
-    private val context: Context, cache: File, indexFile: File, visibilityAliasFile: File,
+    private val context: Context, cache: File, private val indexFile: File, visibilityAliasFile: File,
+    private val trackLookup: LocalMusicTrackLookup,
     private val loadCovers: Boolean = true,
     private val tagSeparators: String = "",
 ) {
@@ -360,7 +361,7 @@ internal class LocalMusicCatalog(
     private fun <T> readVerifiedTrack(
         source: Uri, trackUri: String, trackId: String, read: (LocalMusicRow, Uri) -> T?,
     ): T? {
-        val track = index.read(source.toString()).tracks[trackUri] ?: return null
+        val track = trackLookup.read(indexFile, source.toString(), trackUri) ?: return null
         if (trackId != track.playbackId) return null
         val uri = Uri.parse(track.uri)
         if (!sameRecording(source, uri, track)) return null

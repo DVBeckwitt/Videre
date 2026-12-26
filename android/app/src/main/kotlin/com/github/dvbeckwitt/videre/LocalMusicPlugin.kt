@@ -52,6 +52,7 @@ class LocalMusicPlugin : FlutterPlugin, ActivityAware, PluginRegistry.ActivityRe
     private var watchId: Int? = null
     private val observedCatalogs = mutableMapOf<String, ObservedCatalog>()
     private val worker = Executors.newSingleThreadExecutor()
+    private val trackLookup = LocalMusicTrackLookup()
     private val accessWorker = Executors.newSingleThreadExecutor()
     private val playbackProbeWorker = Executors.newSingleThreadExecutor()
     private var playbackProbe: CancellationSignal? = null
@@ -1280,7 +1281,8 @@ class LocalMusicPlugin : FlutterPlugin, ActivityAware, PluginRegistry.ActivityRe
     private fun catalog(source: Uri, selectionId: String?, loadCovers: Boolean = true): LocalMusicCatalog {
         val key = cacheKey(source, selectionId)
         val visibilityAliases = File(context.noBackupFilesDir, "music-visibility-${cacheKey(source, null)}.json")
-        return LocalMusicCatalog(context, coverDirectory(key), indexFile(key), visibilityAliases, loadCovers, tagSeparators())
+        return LocalMusicCatalog(context, coverDirectory(key), indexFile(key), visibilityAliases,
+            trackLookup, loadCovers, tagSeparators())
     }
 
     private fun pendingRenames(): List<Map<String, String>> =

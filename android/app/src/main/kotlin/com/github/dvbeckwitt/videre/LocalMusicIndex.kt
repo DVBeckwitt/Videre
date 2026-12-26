@@ -1,5 +1,7 @@
 package com.github.dvbeckwitt.videre
 
+import android.system.ErrnoException
+import android.system.Os
 import android.util.AtomicFile
 import org.json.JSONArray
 import org.json.JSONException
@@ -7,6 +9,7 @@ import org.json.JSONObject
 import java.io.File
 import java.io.FileNotFoundException
 import java.io.IOException
+import java.lang.ref.SoftReference
 import java.math.BigInteger
 import java.security.MessageDigest
 
@@ -364,6 +367,35 @@ internal data class LocalMusicSnapshot(
     val unacknowledged: List<LocalMusicUriChange> = emptyList(),
     val moves: LocalMusicMoves = LocalMusicMoves(),
 )
+
+/** The catalog worker probes one track at a time during lyrics searches.
+ * Reuse at most one selected root. Never cache access checks or file contents. */
+internal class LocalMusicTrackLookup {
+    private class Entry(
+        val file: File, val source: String, val revision: String, val tracks: Map<String, LocalMusicRow>,
+    )
+    private var last: SoftReference<Entry>? = null
+
+    fun read(file: File, source: String, uri: String): LocalMusicRow? {
+        val before = revision(file)
+        val entry = last?.get()
+        if (entry != null && entry.file == file && entry.source == source && before == entry.revision) {
+            return entry.tracks[uri]
+        }
+        last = null
+        val tracks = LocalMusicIndex(file).read(source).tracks
+        if (tracks.isNotEmpty() && before != null && before == revision(file)) {
+            last = SoftReference(Entry(file, source, before, tracks))
+        }
+        return tracks[uri]
+    }
+
+    private fun revision(file: File) = try {
+        Os.stat(file.path).localMusicRevision()
+    } catch (_: ErrnoException) {
+        null
+    }
+}
 
 /** The metadata cache and any pending rename are committed in the same file. */
 internal class LocalMusicIndex(file: File) {

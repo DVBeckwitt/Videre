@@ -8,13 +8,10 @@ import android.media.MediaDataSource
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.net.Uri
-import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.provider.DocumentsContract
 import android.system.Os
-import android.system.OsConstants
-import android.system.StructStat
 import java.io.File
 import java.io.FileDescriptor
 
@@ -59,7 +56,7 @@ internal class LocalMusicWaveform(private val context: Context) {
         return descriptor.use { asset ->
             cancellation.check()
             val stat = Os.fstat(asset.fileDescriptor)
-            if (!stat.isRegularAudioFile()) return@use null
+            if (!stat.isRegularMusicFile()) return@use null
             val offset = asset.startOffset
             if (offset < 0 || offset >= stat.st_size) return@use null
             val available = stat.st_size - offset
@@ -225,18 +222,8 @@ internal class LocalMusicWaveform(private val context: Context) {
     }
 
     private data class AudioFile(val descriptor: FileDescriptor, val offset: Long, val length: Long) {
-        fun revision(allowCoarse: Boolean = false): String? {
-            val stat = Os.fstat(descriptor)
-            if (!stat.isRegularAudioFile()) return null
-            // API 24–26 can detect some changes during decoding. Their
-            // second-precision timestamps cannot safely key the cache.
-            val nanos = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1
-            if (!nanos && !allowCoarse) return null
-            val modifiedNanos = if (nanos) stat.st_mtim.tv_nsec else 0
-            val changedNanos = if (nanos) stat.st_ctim.tv_nsec else 0
-            return listOf(stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime, modifiedNanos,
-                stat.st_ctime, changedNanos, offset, length).joinToString("/")
-        }
+        fun revision(allowCoarse: Boolean = false): String? =
+            Os.fstat(descriptor).localMusicRevision(allowCoarse)?.let { "$it/$offset/$length" }
     }
 
     private data class PcmFormat(val sampleRate: Int, val channels: Int, val floatPcm: Boolean) {
@@ -261,6 +248,3 @@ internal class LocalMusicWaveform(private val context: Context) {
         const val DECODER_STALL_MS = 3_000L
     }
 }
-
-private fun StructStat.isRegularAudioFile() =
-    OsConstants.S_ISREG(st_mode) && st_ino != 0L && st_nlink > 0
