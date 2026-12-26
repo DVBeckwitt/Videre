@@ -430,43 +430,80 @@ void main() {
     });
   }
 
-  testWidgets('TV Recommended dismisses a recording with the D-pad',
-      (tester) async {
-    const first = Video(videoId: 'related0001', title: 'Hide this recording');
-    const other =
-        Video(videoId: 'related0002', title: 'Another recommendation');
-    service = _Service(recommendations: const [first, other]);
-    final router = _Router();
-    addTearDown(router.dispose);
-    await mount(
-      tester,
-      StackRouterScope(
-        controller: router,
-        stateHash: 0,
-        child: const TvVideoScreen(videoId: 'video'),
-      ),
-      const Size(1280, 900),
-    );
+  for (final ranked in [false, true]) {
+    testWidgets(
+        'TV Recommended dismisses a recording with the D-pad (ranked: $ranked)',
+        (tester) async {
+      const first = Video(videoId: 'related0001', title: 'Hide this recording');
+      const other =
+          Video(videoId: 'related0002', title: 'Another recommendation');
+      const channel = MethodChannel('videre/recommendations');
+      final messenger = tester.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        if (!ranked) throw MissingPluginException();
+        final candidates = (call.arguments as Map)['candidates'] as List;
+        return {
+          'state': <String, Object?>{},
+          'ranked': [
+            for (final row in candidates)
+              {'id': row['id'], 'score': 1.0, 'reason': 'Related'},
+          ],
+        };
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      service = _Service(recommendations: const [first, other]);
+      final router = _Router();
+      addTearDown(router.dispose);
+      await mount(
+        tester,
+        StackRouterScope(
+          controller: router,
+          stateHash: 0,
+          child: const TvVideoScreen(videoId: 'video'),
+        ),
+        const Size(1280, 900),
+      );
 
-    final card = find.byKey(const ValueKey('video-item-related0001'));
-    final action =
-        find.byKey(const ValueKey('video-not-interested-related0001'));
-    expect(card, findsOneWidget);
-    expect(action, findsOneWidget);
-    await tester.ensureVisible(action);
-    final label =
-        find.descendant(of: action, matching: find.text('Not interested'));
-    Focus.of(tester.element(label)).requestFocus();
-    await tester.pump();
-    await tester.sendKeyEvent(LogicalKeyboardKey.select);
-    await tester.pumpAndSettle();
-    expect(card, findsNothing);
-    expect(
-        find.byKey(const ValueKey('video-item-related0002')), findsOneWidget);
-    expect(router.playback, isNull);
-    expect(tester.takeException(), isNull);
-    await tester.pumpWidget(const SizedBox.shrink());
-  });
+      final card = find.byKey(const ValueKey('video-item-related0001'));
+      final action =
+          find.byKey(const ValueKey('video-not-interested-related0001'));
+      expect(card, findsOneWidget);
+      await tester.ensureVisible(card);
+      final title =
+          find.descendant(of: card, matching: find.text(first.title!));
+      Focus.of(tester.element(title)).requestFocus();
+      await tester.pump();
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.pumpAndSettle();
+      if (ranked) {
+        expect(action, findsNothing);
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+        await tester.pumpAndSettle();
+        final menu = find.descendant(
+            of: find.byKey(ValueKey(first.videoId)),
+            matching: find.byIcon(Icons.tune_rounded));
+        expect(Focus.of(tester.element(menu)).hasFocus, isTrue);
+        await tester.sendKeyEvent(LogicalKeyboardKey.select);
+        await tester.pumpAndSettle();
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+        await tester.pumpAndSettle();
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+        await tester.pumpAndSettle();
+      }
+      expect(action, findsOneWidget);
+      final label =
+          find.descendant(of: action, matching: find.text('Not interested'));
+      expect(Focus.of(tester.element(label)).hasFocus, isTrue);
+      await tester.sendKeyEvent(LogicalKeyboardKey.select);
+      await tester.pumpAndSettle();
+      expect(card, findsNothing);
+      expect(
+          find.byKey(const ValueKey('video-item-related0002')), findsOneWidget);
+      expect(router.playback, isNull);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
 
   testWidgets('TV reveals masked related videos without ranking them',
       (tester) async {
