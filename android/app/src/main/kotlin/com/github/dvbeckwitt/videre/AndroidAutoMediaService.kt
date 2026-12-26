@@ -1,11 +1,13 @@
 package com.github.dvbeckwitt.videre
 
 import android.app.ActivityManager
+import android.app.NotificationManager
 import android.content.ComponentName
 import android.content.ContentResolver
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
@@ -15,7 +17,9 @@ import android.os.SystemClock
 import android.support.v4.media.MediaBrowserCompat.MediaItem
 import android.support.v4.media.MediaDescriptionCompat
 import android.support.v4.media.MediaMetadataCompat.METADATA_KEY_DURATION
+import android.util.Log
 import androidx.media.MediaBrowserServiceCompat
+import androidx.media.app.NotificationCompat.MediaStyle
 import androidx.media.utils.MediaConstants.BROWSER_ROOT_HINTS_KEY_CUSTOM_BROWSER_ACTION_LIMIT
 import androidx.media.utils.MediaConstants.BROWSER_SERVICE_EXTRAS_KEY_CUSTOM_BROWSER_ACTION_ROOT_LIST
 import androidx.media.utils.MediaConstants.BROWSER_SERVICE_EXTRAS_KEY_SEARCH_SUPPORTED
@@ -244,7 +248,27 @@ internal class AndroidAutoMediaPlugin : FlutterPlugin {
     private val main = Handler(Looper.getMainLooper())
     private var channel: MethodChannel? = null
 
+    // After a long pause Android can kill the app on task removal before
+    // either teardown callback runs. Only clean up a previous process's card.
+    private fun clearOrphanedPlaybackNotification(context: Context) {
+        if (AudioServiceAccess.current() != null) return
+        try {
+            val manager = context.getSystemService(NotificationManager::class.java) ?: return
+            val record = manager.activeNotifications.firstOrNull {
+                it.tag == null && it.id == 1124 // audio_service 0.18.18
+            } ?: return
+            val notification = record.notification
+            if (Build.VERSION.SDK_INT >= 26 &&
+                notification.channelId != "com.github.dvbeckwitt.videre.channel.audio"
+            ) return
+            if (MediaStyle.getMediaSession(notification) != null) manager.cancel(record.id)
+        } catch (error: Exception) {
+            Log.w("Videre", "Could not check for a stale playback notification", error)
+        }
+    }
+
     override fun onAttachedToEngine(binding: FlutterPlugin.FlutterPluginBinding) {
+        clearOrphanedPlaybackNotification(binding.applicationContext)
         channel = MethodChannel(binding.binaryMessenger, "videre/car_media").also {
             browserChannel = it
             it.setMethodCallHandler { call, result ->
