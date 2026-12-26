@@ -2526,6 +2526,74 @@ void main() {
       expect((service as _GuestService).requestedVideoIds, isEmpty);
     });
 
+    for (final change in ['none', 'hidden', 'new grant', 'download', 'stale']) {
+      test('mixed queue rechecks every original row before commit ($change)',
+          () async {
+        final songs = await openDeviceFolder();
+        const file = DownloadedVideo(
+          videoId: 'recording',
+          title: 'Recording',
+          audioOnly: true,
+          downloadComplete: true,
+          lengthSeconds: 120,
+          quality: 'audio',
+          storageUri: 'content://files/recording',
+          musicMetadata: MusicMetadata(title: 'Recording', artist: 'Band'),
+        );
+        final proof = 'c' * 64;
+        await db.upsertDownload(file);
+        player.audioSession = await AudioSession.instance;
+        app_main.mediaHandler = MediaHandler(player);
+        await player.playVideo([
+          const Video(
+              videoId: 'online',
+              musicMetadata: MusicMetadata(title: 'Online', artist: 'Band')),
+        ], audio: true);
+        player.reportDecoderPlay();
+        final preparer = HeldMusicPreparer();
+        player.manualMusicPreparer = preparer;
+        var current = true;
+        final rows = [
+          OnDeviceMusicEntry.device(songs.first),
+          OnDeviceMusicEntry.download(file, proof),
+          OnDeviceMusicEntry.device(songs.last),
+        ];
+        final selection =
+            player.playOnDeviceMusic(rows, isCurrent: () => current);
+        final selected =
+            await preparer.started.future.timeout(const Duration(seconds: 3));
+        expect(selected.videoId, songs.first.playbackId);
+        rows.clear();
+        final library = LocalMusicLibrary.instance;
+        switch (change) {
+          case 'hidden':
+            expect(await library.hideTrack(songs.last), isNotNull);
+          case 'new grant':
+            await library.disable();
+            await library.chooseFolder();
+            if (!library.loaded) await library.refresh();
+            expect(library.visibleTrackById(songs.last.playbackId), isNotNull);
+          case 'download':
+            await db.upsertDownload(
+                file.copyWith(storageUri: 'content://files/replaced'));
+          case 'stale':
+            current = false;
+        }
+        preparer.requests[selected.videoId]!.complete(true);
+        await selection;
+        if (change == 'none') {
+          expect(player.state.offlineVideos.map(playbackQueueId),
+              [songs.first.playbackId, file.videoId, songs.last.playbackId]);
+          expect(player.state.offlineVideos[1].explicitMusicDownload,
+              musicDownloadFileFingerprint(file, proof));
+        } else {
+          expect(player.state.currentQueueId, 'online');
+          expect(player.state.offlineVideos, isEmpty);
+          expect(player.state.isPlaying, isTrue);
+        }
+      });
+    }
+
     for (final grant in ['unchanged', 'revoked', 'replaced']) {
       test('manual Music selection rechecks the device folder ($grant)',
           () async {

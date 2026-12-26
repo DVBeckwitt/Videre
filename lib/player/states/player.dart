@@ -11491,9 +11491,8 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
     final requested = List.of(tracks);
     final library = LocalMusicLibrary.instance;
     final selection = library.selectionId;
-    List<DownloadedVideo>? resolve() =>
+    final files =
         _resolveOnDeviceMusic(requested, selection, isCurrent: isCurrent);
-    final files = resolve();
     if (files == null) {
       if (isCurrent?.call() != false) {
         _reportUnavailableLocalMusic(songTap: songTap);
@@ -11512,7 +11511,10 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
         collectionDetail: collectionDetail,
         retainQueueOrder: retainQueueOrder,
         shuffleOnce: shuffleOnce,
-        canCommit: () => resolve() != null,
+        canCommit: () =>
+            _resolveOnDeviceMusic(requested, selection,
+                isCurrent: isCurrent, revalidate: files) !=
+            null,
         bindQueue: () {
           _bindOfflineQueue(
               queueTitle: queueTitle,
@@ -11523,7 +11525,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
 
   List<DownloadedVideo>? _resolveOnDeviceMusic(
       List<OnDeviceMusicEntry> tracks, String? selectionId,
-      {bool Function()? isCurrent}) {
+      {bool Function()? isCurrent, List<DownloadedVideo>? revalidate}) {
     if (tracks.isEmpty ||
         isClosed ||
         _isDisposing ||
@@ -11534,23 +11536,32 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
       return null;
     }
     final library = LocalMusicLibrary.instance;
-    final resolved = <DownloadedVideo>[];
-    for (final entry in tracks) {
-      if (entry.deviceTrack case final device?) {
-        if (!library.acceptsSessionSelection(selectionId)) return null;
-        final track = library.visibleTrackById(device.playbackId);
+    // Commit guards must recheck every original row, including moved-file
+    // aliases. Only the first pass needs to construct queue entries.
+    final resolved = revalidate ?? <DownloadedVideo>[];
+    final acceptsDevice = library.acceptsSessionSelection(selectionId);
+    for (var i = 0; i < tracks.length; i++) {
+      final entry = tracks[i];
+      if (entry.deviceTrack != null) {
+        if (!acceptsDevice) return null;
+        final track = library.visibleTrackById(entry.id);
         if (track == null) return null;
-        resolved
-            .add(localMusicPlaybackEntry(track, _profileDatabase.profileId));
+        if (revalidate == null) {
+          resolved
+              .add(localMusicPlaybackEntry(track, _profileDatabase.profileId));
+        }
       } else {
         final download = entry.download!;
-        final fingerprint =
-            musicDownloadFileFingerprint(download, entry.downloadFileProof!);
+        final fingerprint = revalidate == null
+            ? musicDownloadFileFingerprint(download, entry.downloadFileProof!)
+            : revalidate[i].explicitMusicDownload;
         if (fingerprint == null) return null;
         final saved = readyMusicDownload(_profileDatabase, download.videoId,
             fingerprint: fingerprint);
         if (saved == null) return null;
-        resolved.add(saved.copyWith(explicitMusicDownload: fingerprint));
+        if (revalidate == null) {
+          resolved.add(saved.copyWith(explicitMusicDownload: fingerprint));
+        }
       }
     }
     return resolved;
