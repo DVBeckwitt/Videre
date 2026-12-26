@@ -2762,11 +2762,10 @@ class MusicLibraryActions extends StatefulWidget {
         recommendationSourceKey: recommendationSourceKey);
     if (!session.isCurrent || canSave?.call() == false) return false;
     final locals = AppLocalizations.of(context)!;
-    final navigator = Navigator.of(context, rootNavigator: false);
     final selected = List<Video>.unmodifiable(videos);
-    final route = DialogRoute<_SaveMusicResult>(
-      context: context,
-      builder: (_) => _SaveMusicDialog(
+    final result = await session.showDialog<_SaveMusicResult>(
+      context,
+      (_) => _SaveMusicDialog(
         session: session,
         videos: selected,
         creating: creating,
@@ -2775,28 +2774,15 @@ class MusicLibraryActions extends StatefulWidget {
         canSave: canSave,
       ),
     );
-    final changes = app.stream.listen((_) {
-      if (!session.isCurrent && route.isActive && navigator.mounted) {
-        navigator.removeRoute(route);
-      }
-    });
-    try {
-      final result = await navigator.push(route);
-      if (result != null &&
-          (!creating || selected.isNotEmpty) &&
-          context.mounted &&
-          session.isCurrent) {
-        final message = result == _SaveMusicResult.saved
-            ? locals.musicSavedToPlaylist
-            : locals.musicPlaylistNoSongsAdded;
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text(message)));
-      }
-      return result == _SaveMusicResult.saved;
-    } finally {
-      await changes.cancel();
+    if (result == null || !session.isCurrent) return false;
+    if ((!creating || selected.isNotEmpty) && context.mounted) {
+      final message = result == _SaveMusicResult.saved
+          ? locals.musicSavedToPlaylist
+          : locals.musicPlaylistNoSongsAdded;
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(message)));
     }
+    return result == _SaveMusicResult.saved;
   }
 
   static Future<int> download(BuildContext context, List<Video> videos,
@@ -3432,52 +3418,48 @@ class _SaveMusicDialogState extends State<_SaveMusicDialog> {
     super.dispose();
   }
 
-  Future<bool?> _chooseDuplicates() async {
-    final session = widget.session;
+  Future<bool?> _chooseDuplicates() {
     final navigator = Navigator.of(context);
     final locals = AppLocalizations.of(context)!;
-    final route = DialogRoute<bool>(
-      context: context,
-      builder: (_) {
-        final dialog = AlertDialog(
-          title: Text(locals.musicPlaylistDuplicateTitle),
-          content: Text(locals.musicPlaylistDuplicateMessage),
-          actions: [
-            TextButton(
-              onPressed: () => navigator.pop(),
-              child: Text(locals.cancel),
-            ),
-            TextButton(
-              onPressed: () => navigator.pop(false),
-              child: Text(locals.musicPlaylistSkipDuplicates),
-            ),
-            TextButton(
-              onPressed: () => navigator.pop(true),
-              child: Text(locals.musicPlaylistAddDuplicates),
-            ),
-          ],
-        );
-        return widget.inPlayer
-            ? PlayerModalBackHandler(priority: 5, child: dialog)
-            : dialog;
-      },
-    );
-    final changes = session.app.stream.listen((_) {
-      if (!session.isCurrent && route.isActive && navigator.mounted) {
-        navigator.removeRoute(route);
-      }
+    return widget.session.showDialog<bool>(context, (_) {
+      final dialog = AlertDialog(
+        title: Text(locals.musicPlaylistDuplicateTitle),
+        content: Text(locals.musicPlaylistDuplicateMessage),
+        actions: [
+          TextButton(
+            onPressed: () => navigator.pop(),
+            child: Text(locals.cancel),
+          ),
+          TextButton(
+            onPressed: () => navigator.pop(false),
+            child: Text(locals.musicPlaylistSkipDuplicates),
+          ),
+          TextButton(
+            onPressed: () => navigator.pop(true),
+            child: Text(locals.musicPlaylistAddDuplicates),
+          ),
+        ],
+      );
+      return widget.inPlayer
+          ? PlayerModalBackHandler(priority: 5, child: dialog)
+          : dialog;
     });
-    try {
-      return await navigator.push(route);
-    } finally {
-      await changes.cancel();
-    }
   }
 
   Future<void> _save([String? playlistId]) async {
     if (_busy || !widget.session.isCurrent) return;
+    final route = ModalRoute.of<_SaveMusicResult>(context)!;
+    void close([_SaveMusicResult? result]) {
+      if (!route.isActive) return;
+      if (route.isCurrent) {
+        route.navigator!.pop(result);
+      } else {
+        route.navigator!.removeRoute(route, result);
+      }
+    }
+
     if (widget.canSave?.call() == false) {
-      Navigator.of(context).pop();
+      close();
       return;
     }
     final name = _name.text.trim();
@@ -3504,11 +3486,14 @@ class _SaveMusicDialogState extends State<_SaveMusicDialog> {
           : widget.videos.any((video) => !ids.add(video.videoId))
               ? await _chooseDuplicates()
               : false;
-      if (allowDuplicates == null || !mounted || !widget.session.isCurrent) {
+      if (allowDuplicates == null ||
+          !mounted ||
+          !route.isActive ||
+          !widget.session.isCurrent) {
         return;
       }
       if (widget.canSave?.call() == false) {
-        Navigator.of(context).pop();
+        close();
         return;
       }
       setState(() => _phase = _SaveMusicPhase.writing);
@@ -3533,7 +3518,7 @@ class _SaveMusicDialogState extends State<_SaveMusicDialog> {
             changed > 0 ? _SaveMusicResult.saved : _SaveMusicResult.unchanged;
       }
       if (mounted && widget.session.isCurrent) {
-        Navigator.of(context).pop(result);
+        close(result);
       }
     } catch (_) {
       if (mounted && widget.session.isCurrent) setState(() => _failed = true);

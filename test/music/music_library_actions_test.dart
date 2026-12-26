@@ -3946,6 +3946,54 @@ void main() {
     expect(entries.map((video) => video.indexId).toSet(), hasLength(3));
   });
 
+  for (final switchProfile in [false, true]) {
+    testWidgets(
+        'covered save closes only its own dialog (profile change=$switchProfile)',
+        (tester) async {
+      final paused = _PausedLibrary();
+      service = paused;
+      await show(tester,
+          body: Navigator(
+              onGenerateRoute: (_) => MaterialPageRoute<void>(
+                  builder: (_) =>
+                      const Scaffold(body: Text('Nested library')))));
+      final page = tester.element(find.text('Nested library'));
+      final navigator = Navigator.of(page);
+      bool? saved;
+      unawaited(MusicLibraryActions.save(page, [first, second])
+          .then<void>((result) => saved = result));
+      await tester.pumpAndSettle();
+      await tester.runAsync(() => tester.tap(find.text('Watch Later')));
+      await tester.pump();
+      expect(paused.appendStarted.isCompleted, isTrue);
+
+      final newer = showDialog<Object?>(
+          context: page,
+          useRootNavigator: false,
+          builder: (_) => const AlertDialog(title: Text('New dialog')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      final cover = ModalRoute.of(tester.element(find.text('New dialog')))!;
+      if (switchProfile) {
+        final next = (await tester.runAsync(() => db.createProfile('Other')))!;
+        await tester.runAsync(() => db.useProfile(next.id));
+        app.profileChanged(next.id);
+        await tester.pump();
+      }
+      paused.release.complete();
+      await waitForSaveFlow(
+          tester, () => saved != null || !cover.isCurrent, 'Covered save');
+      expect(cover.isCurrent, isTrue);
+      expect(saved, !switchProfile);
+      expect(storedPlaylist(localWatchLaterId).videos.map((v) => v.videoId),
+          switchProfile ? isEmpty : [first.videoId, second.videoId]);
+      navigator.pop(42);
+      await tester.pumpAndSettle();
+      expect(await newer, 42);
+      expect(navigator.canPop(), isFalse);
+    });
+  }
+
   testWidgets('switching profiles dismisses both save and duplicate dialogs', (
     tester,
   ) async {
