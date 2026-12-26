@@ -3730,7 +3730,9 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
         tracks.insert(0, replacement);
         await controller.setupSubtitleSource(replacement);
       } else if (previous != null &&
-          identical(controller.betterPlayerSubtitlesSource, previous)) {
+          controller.betterPlayerSubtitlesSource is _WatchLocalSubtitleSource) {
+        // A failed replacement can leave the preceding attachment's cues
+        // on screen even though the menu already points to the new file.
         final off = tracks
             .where(
                 (track) => track.type == BetterPlayerSubtitlesSourceType.none)

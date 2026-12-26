@@ -1118,6 +1118,7 @@ void main() {
     var bytes = Uint8List.fromList(utf8
         .encode('\uFEFF1\r\n00:00:00,000 --> 00:00:05,000\r\nLocal caption'));
     var readable = true;
+    var readableAfterSave = true;
     var saves = 0;
     messenger.setMockMethodCallHandler(documents, (call) async {
       if (['attachment', 'pick', 'read', 'remove'].contains(call.method)) {
@@ -1134,7 +1135,7 @@ void main() {
           saves++;
           attachedName = name;
           attachedBytes = bytes;
-          readable = true;
+          readable = readableAfterSave;
           return null;
         case 'discardPick':
           return null;
@@ -1205,9 +1206,43 @@ void main() {
     expect(await reopened.removeLocalSubtitle(), WatchLocalSubtitleResult.done);
     expect(reopened.localSubtitleName, isNull);
     expect(controller.subtitlesLines, isEmpty);
+
+    expect(await reopened.pickLocalSubtitle(), WatchLocalSubtitleResult.done);
+    final selectedLocal = controller.betterPlayerSubtitlesSource!;
+    name = 'revoked.vtt';
+    bytes = Uint8List.fromList(
+        utf8.encode('WEBVTT\n\n00:00:00.000 --> 00:00:05.000\nNew caption'));
+    readableAfterSave = false;
+    expect(await reopened.pickLocalSubtitle(), WatchLocalSubtitleResult.done);
+    expect(attachedName, name);
+    expect(reopened.localSubtitleName, name);
+    expect(tracks, isNot(contains(selectedLocal)));
+    expect(reopened.state.subtitleFailed, isTrue);
+    expect(controller.betterPlayerSubtitlesSource, same(selectedLocal));
+    expect(controller.subtitlesLines.single.texts, ['Replacement']);
+    expect(await reopened.removeLocalSubtitle(), WatchLocalSubtitleResult.done);
+    expect(attachedName, isNull);
+    expect(reopened.localSubtitleName, isNull);
+    expect(controller.subtitlesLines, isEmpty);
+    expect(controller.betterPlayerSubtitlesSource?.type,
+        BetterPlayerSubtitlesSourceType.none);
+    expect(reopened.state.subtitleFailed, isFalse);
     expect(tracks, contains(french));
     await controller.setupSubtitleSource(french);
     expect(controller.subtitlesLines.single.texts, ['Bonjour']);
+
+    final remote = BetterPlayerSubtitlesSource(
+        type: BetterPlayerSubtitlesSourceType.network,
+        name: 'English',
+        contentLoader: () async =>
+            'WEBVTT\n\n00:00:00.000 --> 00:00:05.000\nServer caption');
+    tracks.add(remote);
+    await controller.setupSubtitleSource(remote);
+    expect(await reopened.pickLocalSubtitle(), WatchLocalSubtitleResult.done);
+    expect(reopened.state.subtitleFailed, isTrue);
+    expect(await reopened.removeLocalSubtitle(), WatchLocalSubtitleResult.done);
+    expect(controller.betterPlayerSubtitlesSource, same(remote));
+    expect(controller.subtitlesLines.single.texts, ['Server caption']);
     expect(sources, [download.storageUri, download.storageUri]);
   });
 
