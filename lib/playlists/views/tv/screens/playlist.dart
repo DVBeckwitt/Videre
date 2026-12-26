@@ -8,6 +8,7 @@ import 'package:clipious/player/states/player.dart';
 import 'package:clipious/player/views/tv/screens/tv_player_view.dart';
 import 'package:clipious/router.dart';
 import 'package:clipious/utils/motion.dart';
+import 'package:clipious/utils/views/route_visibility.dart';
 import 'package:clipious/utils/views/tv/components/tv_overscan.dart';
 import 'package:clipious/videos/models/video.dart';
 import 'package:clipious/videos/models/watch_video_selection.dart';
@@ -39,13 +40,19 @@ class TvPlaylistScreen extends PlaylistViewScreen {
       bool acceptMissing = false,
       bool fromBeginning = false,
       bool? audio}) async {
+    final route = ModalRoute.of(context);
     final request = await context.read<PlaylistCubit>().playbackRequest(
         video: video,
         resume: resume,
         acceptMissing: acceptMissing,
         fromBeginning: fromBeginning,
         audio: audio);
-    if (request == null || !context.mounted) return;
+    if (request == null ||
+        !context.mounted ||
+        route == null ||
+        !isRouteVisible(route)) {
+      return;
+    }
     await AutoRouter.of(context).push(TvPlayerRoute(
         videos: request.videos,
         playlistReference: request.reference,
@@ -54,6 +61,20 @@ class TvPlaylistScreen extends PlaylistViewScreen {
         skipUnavailableOnStart: video == null,
         startAt: request.startAt,
         audio: request.audio));
+  }
+
+  Future<void> _openDetails(BuildContext context, Video video) async {
+    final route = ModalRoute.of(context);
+    final entry = await context.read<PlaylistCubit>().prepareWatchEntry(video);
+    if (entry == null ||
+        !context.mounted ||
+        route == null ||
+        !isRouteVisible(route)) {
+      return;
+    }
+    await AutoRouter.of(context).push(TvVideoRoute(
+        videoId: entry.videoId,
+        selection: WatchVideoSelection.fromVideo(entry)));
   }
 
   Future<void> _chooseInstance(BuildContext context, Video video) async {
@@ -197,8 +218,9 @@ class TvPlaylistScreen extends PlaylistViewScreen {
                                                 ]),
                                                 Focus(
                                                   onFocusChange: (focused) {
-                                                    if (focused)
+                                                    if (focused) {
                                                       cubit.setShowImage(true);
+                                                    }
                                                   },
                                                   child:
                                                       PlaylistPlaybackActions(
@@ -269,25 +291,10 @@ class TvPlaylistScreen extends PlaylistViewScreen {
                                                                       )),
                                                         ),
                                                         TextButton.icon(
-                                                          onPressed: () async {
-                                                            final entry =
-                                                                await cubit
-                                                                    .prepareWatchEntry(
-                                                                        video);
-                                                            if (entry == null ||
-                                                                !context
-                                                                    .mounted) {
-                                                              return;
-                                                            }
-                                                            await AutoRouter.of(
-                                                                    context)
-                                                                .push(TvVideoRoute(
-                                                                    videoId: entry
-                                                                        .videoId,
-                                                                    selection: WatchVideoSelection
-                                                                        .fromVideo(
-                                                                            entry)));
-                                                          },
+                                                          onPressed: () =>
+                                                              _openDetails(
+                                                                  context,
+                                                                  video),
                                                           icon: const Icon(Icons
                                                               .info_outline),
                                                           label: Text(locals

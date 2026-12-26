@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:auto_route/auto_route.dart';
 import 'package:clipious/app/states/app.dart';
 import 'package:clipious/globals.dart';
 import 'package:clipious/home/models/db/home_layout.dart';
@@ -12,7 +13,9 @@ import 'package:clipious/playlists/models/playlist_reference.dart';
 import 'package:clipious/playlists/views/tv/screens/playlist.dart';
 import 'package:clipious/router.dart';
 import 'package:clipious/settings/models/db/server.dart';
+import 'package:clipious/settings/models/db/settings.dart';
 import 'package:clipious/settings/states/settings.dart';
+import 'package:clipious/utils/interfaces/db.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
 import 'package:clipious/videos/models/video.dart';
 import 'package:clipious/videos/views/tv/components/video_item.dart';
@@ -41,6 +44,47 @@ class _Player extends TestPlayerCubit {
   Future<List<Server>> playbackInstanceChoicesForVideo(Video video) async {
     pickerEntries.add(video.queueEntryId);
     return [_choice];
+  }
+}
+
+class _PendingServer extends Fake implements IDbClient {
+  final IDbClient owner;
+  _PendingServer(this.owner);
+  final selected = Completer<Server>();
+
+  @override
+  String get profileId => owner.profileId;
+
+  @override
+  IDbClient forProfile(String id) =>
+      id == profileId ? this : owner.forProfile(id);
+
+  @override
+  SettingsValue? getSettings(String name) => owner.getSettings(name);
+
+  @override
+  double getVideoProgress(String videoId) => owner.getVideoProgress(videoId);
+
+  @override
+  Server? getAccount(String accountId) => owner.getAccount(accountId);
+
+  @override
+  Future<void> upsertServer(Server server) async => owner.upsertServer(server);
+
+  @override
+  Future<Server> getCurrentlySelectedServer() => selected.future;
+}
+
+class _RouteRecorder extends AppRouter {
+  _RouteRecorder() : super(hasServer: true);
+
+  final pushes = <PageRouteInfo>[];
+
+  @override
+  Future<T?> push<T extends Object?>(PageRouteInfo route,
+      {OnNavigationFailure? onFailure}) async {
+    pushes.add(route);
+    return null;
   }
 }
 
@@ -124,6 +168,91 @@ void main() {
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox());
   });
+
+  for (final details in [false, true]) {
+    final action = details ? 'details' : 'playback';
+    testWidgets(
+        'TV playlist $action waits for a visible route before navigating',
+        (tester) async {
+      final original = db;
+      await tester.runAsync(() async => original.upsertServer(_choice));
+      final pending = _PendingServer(original.forProfile(original.profileId));
+      db = pending;
+      addTearDown(() => db = original);
+      final router = _RouteRecorder();
+      const row = Video(
+          videoId: 'example',
+          title: 'Example',
+          queueEntryId: 'selected',
+          isListed: true);
+      const playlist = Playlist(
+          title: 'Test playlist',
+          playlistId: 'local:review',
+          author: '',
+          videoCount: 1,
+          videos: [row]);
+      await tester.pumpWidget(MultiBlocProvider(
+        providers: [
+          BlocProvider<AppCubit>.value(value: app),
+          BlocProvider<SettingsCubit>.value(value: settings),
+          BlocProvider<PlayerCubit>.value(value: player),
+        ],
+        child: MaterialApp(
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Navigator(
+                onGenerateRoute: (_) => MaterialPageRoute<void>(
+                    builder: (_) => StackRouterScope(
+                        controller: router,
+                        stateHash: 0,
+                        child: const TvPlaylistScreen(
+                            playlist: playlist, canDeleteVideos: false))))),
+      ));
+      await tester.pump();
+
+      final card = find.byType(TvVideoItem);
+      final detailsLabel =
+          AppLocalizations.of(tester.element(card))!.playlistViewDetails;
+      final control = details
+          ? find.text(detailsLabel)
+          : find
+              .descendant(of: card, matching: find.byType(GestureDetector))
+              .first;
+      Future<void> select() async {
+        await tester.sendKeyEvent(LogicalKeyboardKey.select);
+        await tester.pump();
+      }
+
+      Focus.of(tester.element(control)).requestFocus();
+      await tester.pump();
+      await select();
+      expect(router.pushes, isEmpty);
+      unawaited(showDialog<void>(
+          context: tester.element(control),
+          builder: (_) => const AlertDialog(title: Text('Newer dialog'))));
+      await tester.pump();
+      pending.selected.complete(_choice);
+      await tester.pumpAndSettle();
+      expect(find.text('Newer dialog').hitTestable(), findsOneWidget);
+      expect(router.pushes, isEmpty);
+
+      Navigator.pop(tester.element(find.text('Newer dialog')));
+      await tester.pumpAndSettle();
+      await select();
+      final route = router.pushes.single;
+      if (details) {
+        expect(route.routeName, TvVideoRoute.name);
+        expect((route.args as TvVideoRouteArgs).videoId, row.videoId);
+      } else {
+        expect(route.routeName, TvPlayerRoute.name);
+        final args = route.args as TvPlayerRouteArgs;
+        expect(args.skipUnavailableOnStart, isFalse);
+        expect(args.videos[args.startIndex].queueEntryId, row.queueEntryId);
+        expect(args.playlistReference?.playlistId, playlist.playlistId);
+      }
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
 
   testWidgets('TV held Select opens an instance for the exact playlist row',
       (tester) async {
