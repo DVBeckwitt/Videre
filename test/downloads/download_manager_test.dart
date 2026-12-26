@@ -4124,6 +4124,96 @@ void main() {
     expect(manager.state.videos, isEmpty);
   });
 
+  group('single download deletion', () {
+    test('a menu cannot delete an identical job re-enqueued while open',
+        () async {
+      const catalog = Video(videoId: 'another-video', title: 'Another video');
+      Future<bool> enqueue() =>
+          manager.addDownload(catalog.videoId, video: catalog);
+      expect(await enqueue(), isTrue);
+      final original = db.getDownloadByVideoId(catalog.videoId)!;
+      final remove = manager.captureVideoDeletion(original);
+      expect(await manager.deleteVideo(original), isTrue);
+      expect(await enqueue(), isTrue);
+      final replacement = db.getDownloadByVideoId(catalog.videoId)!;
+      expect(replacement.toJson(), original.toJson());
+
+      expect(await remove(), isFalse);
+      expect(db.getDownloadByVideoId(catalog.videoId), replacement);
+      expect(await manager.captureVideoDeletion(replacement)(), isTrue);
+    });
+
+    test('a menu still removes the same job after publication', () async {
+      final queued = video.copyWith(folderUri: folder);
+      await db.upsertDownload(queued);
+      final remove = manager.captureVideoDeletion(queued);
+      final completed = queued.copyWith(
+          title: 'Resolved',
+          downloadComplete: true,
+          completedAt: DateTime.utc(2026, 1, 2),
+          storageUri: document);
+      await db.upsertDownload(completed);
+      manager.setVideos();
+      final removed = <String>[];
+      messenger.setMockMethodCallHandler(storageChannel, (call) async {
+        expect(call.method, 'deleteDocument');
+        removed.add(call.arguments['uri'] as String);
+        return null;
+      });
+
+      expect(await remove(), isTrue);
+      expect(removed, [document]);
+      expect(db.getDownloadByVideoId(video.videoId), isNull);
+    });
+
+    test('a stale completed row cannot remove the replacement document',
+        () async {
+      final first = video.copyWith(
+          downloadComplete: true,
+          completedAt: DateTime.utc(2026, 1, 1),
+          folderUri: folder,
+          storageUri: document);
+      await db.upsertDownload(first);
+      manager.setVideos();
+      final stale = manager.state.videos.single;
+      final remove = manager.captureVideoDeletion(stale);
+      final replacement = first.copyWith(
+          completedAt: DateTime.utc(2026, 1, 2),
+          storageUri: '$document.replacement');
+      await db.upsertDownload(replacement);
+      manager.setVideos();
+      final removed = <String>[];
+      messenger.setMockMethodCallHandler(storageChannel, (call) async {
+        expect(call.method, 'deleteDocument');
+        removed.add(call.arguments['uri'] as String);
+        return null;
+      });
+
+      expect(await remove(), isFalse);
+      expect(await manager.deleteVideo(stale), isFalse);
+      expect(removed, isEmpty);
+      expect(db.getDownloadByVideoId(video.videoId), replacement);
+      expect(manager.state.videos, [replacement]);
+      expect(await manager.deleteVideo(replacement), isTrue);
+      expect(removed, [replacement.storageUri]);
+    });
+
+    test('a stale private download cannot remove new bytes at the same path',
+        () async {
+      final first = video.copyWith(
+          downloadComplete: true, completedAt: DateTime.utc(2026, 1, 1));
+      final replacement = first.copyWith(completedAt: DateTime.utc(2026, 1, 2));
+      await db.upsertDownload(replacement);
+      manager.setVideos();
+      final media = File(await replacement.downloadPath);
+      await media.writeAsBytes([4, 5, 6]);
+
+      expect(await manager.deleteVideo(first), isFalse);
+      expect(await media.readAsBytes(), [4, 5, 6]);
+      expect(db.getDownloadByVideoId(video.videoId), replacement);
+    });
+  });
+
   group('deleteDownloadSelection', () {
     test('removes confirmed finished and paused downloads and keeps new jobs',
         () async {

@@ -133,6 +133,7 @@ class DownloadedVideoView extends StatelessWidget {
       }
     }
 
+    final delete = cubit.captureVideoDeletion(video);
     final formatSource =
         video.needsFormatChoice ? cubit.formatChoiceSource(video) : null;
     final transcriptAction = VideoMenuTranscriptAction.supportsDownload(video)
@@ -273,7 +274,7 @@ class DownloadedVideoView extends StatelessWidget {
                 Navigator.of(ctx).pop();
                 final bool removed;
                 try {
-                  removed = await cubit.deleteVideo(video);
+                  removed = await delete();
                 } catch (error) {
                   if (context.mounted) {
                     ScaffoldMessenger.of(context).showSnackBar(SnackBar(
@@ -291,6 +292,9 @@ class DownloadedVideoView extends StatelessWidget {
                     cubit.isMusicDownloadRequiredByPlaylist(video.videoId)) {
                   ScaffoldMessenger.of(context).showSnackBar(SnackBar(
                       content: Text(locals.musicDownloadHeldByPlaylist)));
+                } else if (context.mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(content: Text(locals.downloadsClearFailed)));
                 }
               },
             ),

@@ -101,6 +101,18 @@ class _Downloads extends Cubit<DownloadManagerState>
   String? sourceName(DownloadedVideo video, String accountId) =>
       sourceNames[accountId];
 
+  Object job = Object();
+
+  @override
+  Future<bool> Function() captureVideoDeletion(DownloadedVideo video) {
+    final original = job;
+    return () async {
+      if (original != job) return false;
+      actions.add('delete');
+      return true;
+    };
+  }
+
   @override
   bool canPlayAll() => false;
 
@@ -232,6 +244,24 @@ void main() {
     await tester.pumpAndSettle();
     return locals;
   }
+
+  testWidgets('download options bind Delete to the job present when opened',
+      (tester) async {
+    final video = _song.copyWith(downloadComplete: false);
+    final locals = await openSheet(tester, video);
+    downloads.job = Object();
+    await tester.tap(find.text(locals.delete));
+    await tester.pumpAndSettle();
+    expect(downloads.actions, isEmpty);
+    expect(find.text(locals.downloadsClearFailed), findsOneWidget);
+    expect(find.text(locals.videoDeleted), findsNothing);
+
+    await tester.tap(find.byTooltip(locals.downloads));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(locals.delete));
+    await tester.pumpAndSettle();
+    expect(downloads.actions, ['delete']);
+  });
 
   for (final replaceSource in [false, true]) {
     testWidgets(

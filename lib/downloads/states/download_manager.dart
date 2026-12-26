@@ -3444,12 +3444,44 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
     return removed;
   }
 
-  Future<bool> deleteVideo(DownloadedVideo video) {
-    final token = CancelToken();
-    return DownloadStopPending.wait(
-        _queueOfflineMusicWork(() => _deleteVideo(video, cancelToken: token),
-            boundAdmission: true),
-        onTimeout: token.cancel);
+  Future<bool> deleteVideo(DownloadedVideo video) =>
+      captureVideoDeletion(video)();
+
+  /// Bind the options sheet to this job before the user taps Delete. Unlike
+  /// Clear downloads, a single explicit deletion can remove discovery copies.
+  Future<bool> Function() captureVideoDeletion(DownloadedVideo video) {
+    if (!DownloadedVideo.isSafeFileId(video.videoId) ||
+        !DownloadedVideo.isSafeFileId(video.profileId)) {
+      return () async =>
+          throw const FormatException('Invalid download identity');
+    }
+    if (!_current ||
+        _switchingProfile ||
+        video.profileId != _library.profileId) {
+      return () async => false;
+    }
+    final saved = _library.getDownloadByVideoId(video.videoId);
+    if (saved == null || !_sameDownloadJob(video, saved)) {
+      return () async => false;
+    }
+    final generation = _generation;
+    final incarnation =
+        _deletionIncarnations.putIfAbsent(video.videoId, Object.new);
+    return () {
+      final token = CancelToken();
+      return DownloadStopPending.wait(
+          _queueOfflineMusicWork(
+              () => _deleteVideo(saved,
+                  cancelToken: token,
+                  sourceMatches: (latest) => _sameDownloadJob(saved, latest),
+                  selectionIsCurrent: () =>
+                      _canUpdateOfflineMusic &&
+                      generation == _generation &&
+                      identical(
+                          _deletionIncarnations[video.videoId], incarnation)),
+              boundAdmission: true),
+          onTimeout: token.cancel);
+    };
   }
 
   Future<bool> _deleteVideo(DownloadedVideo requested,
