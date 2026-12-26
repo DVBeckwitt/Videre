@@ -13,6 +13,7 @@ import 'package:clipious/music/models/music_artist_identity.dart';
 import 'package:clipious/music/models/music_library_entry.dart';
 import 'package:clipious/music/models/music_lyrics.dart';
 import 'package:clipious/music/models/music_lyrics_match.dart';
+import 'package:clipious/music/models/music_search_text.dart';
 import 'package:clipious/music/models/music_song_selection.dart';
 import 'package:clipious/music/services/local_music_library.dart';
 import 'package:clipious/music/services/local_music_lyrics_authoring.dart';
@@ -28,6 +29,7 @@ import 'package:clipious/service.dart';
 import 'package:clipious/settings/models/db/settings.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
 import 'package:clipious/videos/models/music_metadata.dart';
+import 'package:diacritic/diacritic.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
@@ -118,6 +120,17 @@ void main() {
               MusicLibrarySearchType.categories}) =>
       reader.search(query,
           database: database, profileId: database.profileId, types: types);
+
+  test('search preserves ASCII punctuation and folds accents after a prefix',
+      () {
+    final ascii = String.fromCharCodes(List.generate(128, (i) => i));
+    expect(normalizeMusicSearchText(ascii), ascii.toLowerCase());
+    final latin = String.fromCharCodes(List.generate(256, (i) => i));
+    expect(
+        normalizeMusicSearchText(latin), removeDiacritics(latin.toLowerCase()));
+    expect(musicSearchTerms('  B-SIDE   Cafe\u0301  Nº2  À  東京  🎼 '),
+        ['b-side', 'cafe', 'nº2', 'a', '東京', '🎼']);
+  });
 
   test('matches saved songs and Music playlists within the active profile',
       () async {
