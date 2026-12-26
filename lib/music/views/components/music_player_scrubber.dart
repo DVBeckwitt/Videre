@@ -5,6 +5,7 @@ import 'package:clipious/music/models/music_player_appearance.dart';
 import 'package:clipious/utils/media_duration.dart';
 import 'package:clipious/utils/motion.dart';
 import 'package:clipious/utils/views/components/seek_slider_track.dart';
+import 'package:flutter/gestures.dart' show computeHitSlop;
 import 'package:flutter/material.dart';
 
 /// The position slider changes its track and thumb with the player's style.
@@ -49,6 +50,8 @@ class _MusicPlayerScrubberState extends State<MusicPlayerScrubber> {
   double? _keyHint;
   Timer? _hintTimer;
   final _pointers = <int>{};
+  Offset? _pointerOrigin;
+  bool _ignoreDrag = false;
   Rect? _dragTrack;
   double? _dragTarget;
   int _gesture = 0;
@@ -140,8 +143,9 @@ class _MusicPlayerScrubberState extends State<MusicPlayerScrubber> {
     };
 
     final rtl = Directionality.of(context) == TextDirection.rtl;
+    final gestures = MediaQuery.gestureSettingsOf(context);
     void start(double value) {
-      if (!_current) return;
+      if (!_current || _ignoreDrag) return;
       if (_pointers.isNotEmpty) {
         _dragTrack = seekSliderTrack(context, scrubberTheme);
       }
@@ -149,7 +153,7 @@ class _MusicPlayerScrubberState extends State<MusicPlayerScrubber> {
     }
 
     void change(double value) {
-      if (_preview == value || !_current) return;
+      if (_preview == value || !_current || _ignoreDrag) return;
       if (_preview == null && _pointers.isNotEmpty) return;
       _update(value);
       widget.onChanged?.call(value);
@@ -159,6 +163,17 @@ class _MusicPlayerScrubberState extends State<MusicPlayerScrubber> {
     // recognizer starts counting deltas. Keep the target under the finger.
     void follow(PointerEvent event) {
       if (!_pointers.contains(event.pointer) || _pointers.length != 1) return;
+      if (_pointerOrigin case final origin?) {
+        final delta = event.position - origin;
+        if (math.max(delta.dx.abs(), delta.dy.abs()) >
+            computeHitSlop(event.kind, gestures)) {
+          _pointerOrigin = null;
+          if (delta.dy.abs() > delta.dx.abs()) {
+            _ignoreDrag = true;
+            return _cancel();
+          }
+        }
+      }
       if (_preview == null) return;
       final track = _dragTrack;
       if (track == null || track.width <= 0) return;
@@ -166,6 +181,17 @@ class _MusicPlayerScrubberState extends State<MusicPlayerScrubber> {
           ((event.localPosition.dx - track.left) / track.width).clamp(0.0, 1.0);
       _dragTarget = (rtl ? 1 - t : t) * widget.maxPosition;
       change(_dragTarget!);
+    }
+
+    void release(PointerEvent event) {
+      if (!_pointers.remove(event.pointer)) return;
+      if (event is PointerCancelEvent) _cancel();
+      if (_pointers.isEmpty && _ignoreDrag) {
+        // Slider can resolve a pending tap later in this same pointer dispatch.
+        scheduleMicrotask(() {
+          if (_pointers.isEmpty) _ignoreDrag = false;
+        });
+      }
     }
 
     final position =
@@ -219,15 +245,18 @@ class _MusicPlayerScrubberState extends State<MusicPlayerScrubber> {
         )));
       },
       child: Listener(
-          onPointerDown: (event) => _pointers.add(event.pointer),
+          onPointerDown: (event) {
+            _pointers.add(event.pointer);
+            _ignoreDrag = _pointers.length != 1;
+            _pointerOrigin = _ignoreDrag ? null : event.position;
+            if (_ignoreDrag) _cancel();
+          },
           onPointerMove: follow,
           onPointerUp: (event) {
             follow(event);
-            _pointers.remove(event.pointer);
+            release(event);
           },
-          onPointerCancel: (event) {
-            if (_pointers.remove(event.pointer)) _cancel();
-          },
+          onPointerCancel: release,
           child: slider),
     );
     final footer = widget.footer;

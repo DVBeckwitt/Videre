@@ -5954,6 +5954,7 @@ void main() {
   ]) {
     testWidgets('Sound and Versions stay pinned at $size scale $scale',
         (tester) async {
+      player.seekZone = await tester.runAsync(() async => Zone.current);
       final previous = musicCatalogService;
       final catalog = _PerformancesCatalog();
       musicCatalogService = catalog;
@@ -5984,6 +5985,7 @@ void main() {
       final viewport = find.byKey(const ValueKey('music-now-playing-scroll'));
       await tester.drag(viewport, const Offset(0, -320));
       await tester.pumpAndSettle();
+      expect(player.sought, isNull);
       checkActions();
       final rail = find.byKey(const ValueKey('music-player-actions'));
       await tester.drag(rail, const Offset(-300, 0));

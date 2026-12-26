@@ -12,6 +12,89 @@ void main() {
   final hint = find.byKey(const ValueKey('music-player-scrub-preview'));
   final cue = find.byKey(const ValueKey('music-player-scrub-lyric'));
 
+  Future<List<double>> mountScrubber(WidgetTester tester,
+      {MusicScrubberStyle style = MusicScrubberStyle.gapped,
+      bool scrollable = false}) async {
+    final commits = <double>[];
+    final slider = MusicPlayerScrubber(
+      style: style,
+      semanticLabel: 'Playback position',
+      position: 30000,
+      maxPosition: 225000,
+      onChangeEnd: commits.add,
+      lyricAt: (_) => 'Preview',
+    );
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: scrollable
+            ? ListView(children: [slider, const SizedBox(height: 800)])
+            : Center(child: slider),
+      ),
+    ));
+    return commits;
+  }
+
+  testWidgets(
+      'vertical swipes on a fitted player never jump to the tap position',
+      (tester) async {
+    final commits = await mountScrubber(tester);
+    await tester.drag(progress, const Offset(0, -320));
+    await tester.pumpAndSettle();
+    expect(commits, isEmpty);
+    final drag = await tester.startGesture(tester.getCenter(progress));
+    await tester.pump(const Duration(milliseconds: 150));
+    expect(hint, findsOneWidget);
+    await drag.moveBy(const Offset(6, 40));
+    await drag.moveBy(const Offset(90, 60));
+    await drag.up();
+    await tester.pumpAndSettle();
+    expect(hint, findsNothing);
+    expect(commits, isEmpty);
+    await tester.tap(progress);
+    await tester.pumpAndSettle();
+    expect(commits, [112500]);
+  });
+
+  for (final horizontal in [true, false]) {
+    testWidgets(
+        'small diagonal motion does not lock a later '
+        '${horizontal ? 'seek' : 'scroll'}', (tester) async {
+      final commits =
+          await mountScrubber(tester, style: MusicScrubberStyle.continuous);
+      final drag = await tester.startGesture(tester.getCenter(progress));
+      await tester.pump(const Duration(milliseconds: 150));
+      await drag
+          .moveBy(horizontal ? const Offset(12, -15) : const Offset(15, -12));
+      await drag
+          .moveBy(horizontal ? const Offset(140, 0) : const Offset(0, -180));
+      await drag.up();
+      await tester.pumpAndSettle();
+      if (horizontal) {
+        expect(commits.single, greaterThan(112500));
+      } else {
+        expect(commits, isEmpty);
+      }
+    });
+  }
+
+  testWidgets(
+      'a second quick touch cancels a pending tap but not keyboard seek',
+      (tester) async {
+    final commits = await mountScrubber(tester, scrollable: true);
+    final point = tester.getCenter(progress);
+    final first = await tester.startGesture(point);
+    final second = await tester.startGesture(point + const Offset(50, 0));
+    await second.up();
+    await first.up();
+    await tester.pumpAndSettle();
+    expect(commits, isEmpty);
+    await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+    await tester.pumpAndSettle();
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    await tester.pumpAndSettle();
+    expect(commits.single, greaterThan(30000));
+  });
+
   testWidgets('scrolling the player from a held preview does not seek',
       (tester) async {
     final commits = <double>[];
