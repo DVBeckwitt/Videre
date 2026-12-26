@@ -152,6 +152,8 @@ void main() {
                 _track('東京', '試験音楽', genres: [
                   {'genreId': '27', 'name': 'J-Pop'},
                   {'genreId': '14', 'name': 'ポップ'},
+                  {'genreId': 21, 'name': 'Rock'},
+                  {'genreId': '021', 'name': 'Rock'},
                   {'genreId': '34', 'name': 'ミュージック'},
                 ]),
               ]));

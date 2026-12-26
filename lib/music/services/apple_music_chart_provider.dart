@@ -130,165 +130,43 @@ final class AppleMusicChartProvider
 
   // Apple publishes different genre menus by storefront. These IDs come from
   // the public Top Songs category pickers, intersected with the names above.
-  static const _commonGenreIds = {'7', '14', '17', '18', '20', '21', '51'};
-  static const _fullGenreMenu = {
-    '2',
-    '4',
-    '5',
-    '6',
-    '8',
-    '10',
-    '11',
-    '12',
-    '15',
-    '16',
-    '19',
-    '22',
-    '24',
-    '1153'
-  };
-  static const _australiaAndNewZealand = {
-    '2',
-    '4',
-    '5',
-    '6',
-    '10',
-    '15',
-    '19',
-    '24',
-    '1153'
-  };
-  static const _britainAndIreland = {
-    '2',
-    '4',
-    '5',
-    '6',
-    '10',
-    '11',
-    '15',
-    '16',
-    '19',
-    '24',
-    '1153'
-  };
-  static const _hongKongAndTaiwan = {'2', '5', '8', '10', '11', '15', '27'};
-  static const _storefrontGenreIds = <String, Set<String>>{
+  static const _commonGenreIds = [7, 14, 17, 18, 20, 21, 51];
+  static const _fullIds = [2, 4, 5, 6, 8, 10, 11, 12, 15, 16, 19, 22, 24, 1153];
+  static const _australiaAndNewZealand = [2, 4, 5, 6, 10, 15, 19, 24, 1153];
+  static const _britainAndIreland = [2, 4, 5, 6, 10, 11, 15, 16, 19, 24, 1153];
+  static const _hongKongAndTaiwan = [2, 5, 8, 10, 11, 15, 27];
+  static const _storefrontGenreIds = <String, List<int>>{
     'AU': _australiaAndNewZealand,
-    'BR': {
-      '4',
-      '8',
-      '10',
-      '11',
-      '12',
-      '15',
-      '16',
-      '19',
-      '22',
-      '24',
-      '1153',
-      '1223',
-      '1228',
-      '1229'
-    },
-    'CA': {
-      '4',
-      '5',
-      '6',
-      '8',
-      '10',
-      '12',
-      '15',
-      '16',
-      '19',
-      '22',
-      '24',
-      '1153'
-    },
-    'CN': {
-      '2',
-      '4',
-      '5',
-      '6',
-      '8',
-      '10',
-      '11',
-      '12',
-      '15',
-      '16',
-      '22',
-      '24',
-      '1153'
-    },
-    'DE': {'2', '4', '5', '10', '11', '12', '15', '16', '19', '24', '1153'},
-    'ES': _fullGenreMenu,
-    'FR': {
-      '2',
-      '4',
-      '5',
-      '8',
-      '10',
-      '11',
-      '12',
-      '15',
-      '16',
-      '19',
-      '24',
-      '1153'
-    },
+    'BR': [4, 8, 10, 11, 12, 15, 16, 19, 22, 24, 1153, 1223, 1228, 1229],
+    'CA': [4, 5, 6, 8, 10, 12, 15, 16, 19, 22, 24, 1153],
+    'CN': [2, 4, 5, 6, 8, 10, 11, 12, 15, 16, 22, 24, 1153],
+    'DE': [2, 4, 5, 10, 11, 12, 15, 16, 19, 24, 1153],
+    'ES': _fullIds,
+    'FR': [2, 4, 5, 8, 10, 11, 12, 15, 16, 19, 24, 1153],
     'GB': _britainAndIreland,
     'HK': _hongKongAndTaiwan,
     'IE': _britainAndIreland,
-    'IN': {'5', '8', '11'},
-    'IT': _fullGenreMenu,
-    'JP': {'4', '5', '8', '11', '15', '16', '24', '27', '1153'},
-    'KR': _fullGenreMenu,
-    'MX': _fullGenreMenu,
-    'NL': _fullGenreMenu,
+    'IN': [5, 8, 11],
+    'IT': _fullIds,
+    'JP': [4, 5, 8, 11, 15, 16, 24, 27, 1153],
+    'KR': _fullIds,
+    'MX': _fullIds,
+    'NL': _fullIds,
     'NZ': _australiaAndNewZealand,
-    'SE': _fullGenreMenu,
-    'TR': {
-      '2',
-      '4',
-      '5',
-      '6',
-      '10',
-      '11',
-      '12',
-      '15',
-      '16',
-      '19',
-      '24',
-      '1153',
-      '1223',
-      '1228',
-      '1229'
-    },
+    'SE': _fullIds,
+    'TR': [2, 4, 5, 6, 10, 11, 12, 15, 16, 19, 24, 1153, 1223, 1228, 1229],
     'TW': _hongKongAndTaiwan,
-    'US': _fullGenreMenu,
-    'ZA': {
-      '2',
-      '4',
-      '5',
-      '6',
-      '10',
-      '11',
-      '12',
-      '15',
-      '16',
-      '19',
-      '22',
-      '24',
-      '1153'
-    },
+    'US': _fullIds,
+    'ZA': [2, 4, 5, 6, 10, 11, 12, 15, 16, 19, 22, 24, 1153],
   };
   static final _genreIdByName = {
     for (final entry in genreNames.entries) entry.value: entry.key,
   };
   static final _genresByMarket = {
     for (final entry in _storefrontGenreIds.entries)
-      entry.key: Set<String>.unmodifiable({
-        for (final id in {..._commonGenreIds, ...entry.value}) genreNames[id]!,
-      }),
+      entry.key: Set<String>.unmodifiable(_commonGenreIds
+          .followedBy(entry.value)
+          .map((id) => genreNames[id.toString()]!)),
   };
 
   static final _catalogId = RegExp(r'^[0-9]{1,24}$');
