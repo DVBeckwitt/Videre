@@ -365,6 +365,12 @@ void main() {
       expect(chapter('Part 17').hitTestable(), findsOneWidget);
       expect(
           tester.getBottomLeft(chapter('Part 17')).dy, lessThanOrEqualTo(440));
+      await tester.enterText(search, 'missing');
+      await tester.pumpAndSettle();
+      final empty = find
+          .text(AppLocalizations.of(tester.element(search))!.musicNoResults);
+      expect(tester.getTopLeft(empty).dy, greaterThanOrEqualTo(180));
+      expect(tester.getBottomLeft(empty).dy, lessThanOrEqualTo(440));
       await tester.pumpWidget(const SizedBox.shrink());
     });
   }

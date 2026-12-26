@@ -332,6 +332,7 @@ class _WatchChapterRowsState extends State<WatchChapterRows> {
       rows,
       if (matches?.isEmpty == true)
         Center(
+            heightFactor: widget.inline ? 1 : null,
             child: Padding(
                 padding: const EdgeInsets.all(16),
                 child: Text(locals.musicNoResults))),
