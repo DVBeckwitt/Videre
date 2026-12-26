@@ -75,9 +75,6 @@ class TvGridScreen extends StatelessWidget {
                         : null;
                 Widget buildRows(int? focusedIndex,
                     VoidCallback Function(VoidCallback) trackPage) {
-                  final itemIndices = {
-                    for (var i = 0; i < items.length; i++) items.keyAt(i): i
-                  };
                   final actions = <Widget>[
                     if (namedFeed != null)
                       SubscriptionGroupPageAction(
@@ -129,6 +126,11 @@ class TvGridScreen extends StatelessWidget {
                                   padding: const EdgeInsets.all(16),
                                   child: Text(locals.retry)))),
                   ];
+                  final childIndices = {
+                    for (var i = 0; i < items.length; i++) items.keyAt(i): i,
+                    for (var i = 0; i < actions.length; i++)
+                      actions[i].key!: items.length + i,
+                  };
                   return Column(children: [
                     Row(
                       children: [
@@ -191,12 +193,8 @@ class TvGridScreen extends StatelessWidget {
                             : GridView.builder(
                                 controller: cubit.scrollController,
                                 gridDelegate: TvVideoGridDelegate(context),
-                                findChildIndexCallback: (key) => key ==
-                                            const ValueKey(
-                                                'group-page-action') &&
-                                        namedFeed != null
-                                    ? items.length
-                                    : itemIndices[key],
+                                findChildIndexCallback: (key) =>
+                                    childIndices[key],
                                 itemCount: items.length +
                                     actions.length +
                                     (state.loading && namedFeed == null

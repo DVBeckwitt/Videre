@@ -385,6 +385,50 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  testWidgets('TV grid retains remote focus when a page moves its footer',
+      (tester) async {
+    final previousTv = app_main.isTv;
+    app_main.isTv = true;
+    addTearDown(() => app_main.isTv = previousTv);
+    fake.failUploads = true;
+    final feed = PodcastFeed(
+      id: 'a' * 64,
+      title: 'Local fixture',
+      feedUrl: 'https://publisher.example/rss',
+      episodes: [
+        for (var i = 0; i < 51; i++)
+          PodcastEpisode(
+              id: i.toRadixString(16).padLeft(64, '0'),
+              title: 'Episode $i',
+              mediaUrl: 'https://publisher.example/$i.mp4',
+              mimeType: 'video/mp4'),
+      ],
+    );
+    await tester.runAsync(() => database.saveSetting(SettingsValue(
+        podcastLibrarySettingName,
+        jsonEncode({
+          'version': 1,
+          'feeds': [feed.toJson()]
+        }))));
+    await pumpSubscriptions(tester, televisionGrid: true);
+    final scroll = tester.widget<GridView>(find.byType(GridView)).controller!;
+    scroll.jumpTo(scroll.position.maxScrollExtent);
+    await tester.pumpAndSettle();
+    final more = find.text('Load more');
+    final focus = Focus.of(tester.element(more));
+    focus.requestFocus();
+    await tester.pump();
+    expect(focus.hasPrimaryFocus, isTrue);
+    await tester.sendKeyEvent(LogicalKeyboardKey.select);
+    await tester.pumpAndSettle();
+    expect(more, findsNothing);
+    final retry = find.text('Retry');
+    expect(retry, findsOneWidget);
+    expect(Focus.of(tester.element(retry)), same(focus));
+    expect(focus.hasPrimaryFocus, isTrue);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   for (final tvLayout in ['phone', 'TV strip', 'TV grid']) {
     testWidgets(
         'subscriptions explains denied access and retries page one on $tvLayout',
