@@ -77,8 +77,10 @@ class _TvPlayerControlsState extends State<TvPlayerControls> {
               .select((PlayerCubit value) => value.state.videos.length > 1);
           var isPlaying =
               context.select((PlayerCubit value) => value.state.isPlaying);
-          var position =
-              context.select((PlayerCubit value) => value.state.position);
+          final visible = playerState.controlsOpacity > 0;
+          final position = context.select((PlayerCubit value) =>
+                  visible ? value.state.position : null) ??
+              player.state.position;
           final failureReason = context
               .select((PlayerCubit value) => value.playbackFailureReason);
           final recordingFailure = context
@@ -89,7 +91,7 @@ class _TvPlayerControlsState extends State<TvPlayerControls> {
           final recovery = context
               .select((PlayerCubit cubit) => cubit.state.backendRecovery);
           final failedRecovery = recovery?.phase == BackendRecoveryPhase.failed;
-          final timelineVisible = playerState.controlsOpacity > 0 &&
+          final timelineVisible = visible &&
               !playerState.showSettings &&
               !playerState.showQueue &&
               !errored &&
@@ -413,6 +415,7 @@ class _TvPlayerControlsState extends State<TvPlayerControls> {
                                         )
                                       : Expanded(
                                           child: _TvProgress(
+                                            key: ValueKey(visible),
                                             progress: player.progress,
                                             duration: player.duration,
                                             chapters: chapters,
@@ -634,6 +637,7 @@ Widget _chapterButton(String label, VoidCallback? activate) {
 
 class _TvProgress extends StatelessWidget {
   const _TvProgress({
+    super.key,
     required this.progress,
     required this.duration,
     required this.chapters,

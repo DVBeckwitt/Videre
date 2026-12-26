@@ -236,6 +236,47 @@ void main() {
     await tester.pumpAndSettle();
   }
 
+  testWidgets('hidden TV controls skip ticks and reveal the current playhead',
+      (tester) async {
+    addTearDown(() => tester.runAsync(player.close));
+    await showPlayer(tester);
+    await pressRemote(tester, LogicalKeyboardKey.select);
+    await tester.pump(controlFadeOut);
+    await tester.pumpAndSettle();
+    expect(find.byType(WatchChapterMarkers), findsNothing);
+
+    final overlay = tester.element(
+        find.byType(BlocBuilder<TvPlayerControlsCubit, TvPlayerControlsState>));
+    var builds = 0;
+    final previous = debugOnRebuildDirtyWidget;
+    addTearDown(() => debugOnRebuildDirtyWidget = previous);
+    debugOnRebuildDirtyWidget = (element, _) {
+      if (element == overlay) builds++;
+    };
+    for (final seconds in [8, 20, 31, 45]) {
+      player.tick(Duration(seconds: seconds));
+      await tester.pump();
+    }
+    await tester.pumpAndSettle();
+    expect(builds, 0);
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.select);
+    await tester.pump();
+    expect(find.text('00:45 / 01:00'), findsOneWidget);
+    expect(find.text('00:35 · Second section'), findsOneWidget);
+    final bar = find.descendant(
+        of: find.byType(AnimatedFractionallySizedBox),
+        matching: find.byType(FractionallySizedBox));
+    expect(tester.widget<FractionallySizedBox>(bar).widthFactor, .75);
+    player.tick(const Duration(seconds: 18));
+    await tester.pumpAndSettle();
+    expect(find.text('00:18 / 01:00'), findsOneWidget);
+    expect(find.text('00:15 · First section'), findsOneWidget);
+    expect(tester.widget<FractionallySizedBox>(bar).widthFactor, .3);
+    expect(player.state.isPlaying, isFalse);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('TV held seek previews the target chapter on the marked track',
       (tester) async {
     addTearDown(() => tester.runAsync(player.close));
