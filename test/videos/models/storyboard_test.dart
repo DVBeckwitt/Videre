@@ -57,6 +57,11 @@ void main() {
     final end = board.frameAt(const Duration(hours: 1), duration)!;
     expect(end.column, 0);
     expect(end.row, 1);
+    const boundary = Duration(seconds: 1);
+    expect(board.frameAt(boundary, boundary)!.column, 0);
+    expect(
+        board.frameAt(boundary, const Duration(microseconds: 1000001))!.column,
+        1);
   });
 
   test('finds adjacent tiles on either side of a sheet boundary', () {
@@ -131,6 +136,28 @@ void main() {
     expect(frame.url, 'https://i.ytimg.com/sb/id/L2/M1.jpg?sig=a%2Fb');
     expect(frame.column, 1);
     expect(frame.row, 0);
+  });
+
+  test('uniform overviews preserve fractional frame boundaries', () {
+    final board = Storyboard.fromJson({...metadata, 'interval': 0, 'count': 4});
+    const length = Duration(milliseconds: 1001);
+    for (final (ms, index) in [
+      (250, 0),
+      (251, 1),
+      (500, 1),
+      (501, 2),
+      (750, 2),
+      (751, 3),
+      (1001, 3)
+    ]) {
+      final frame = board.frameAt(Duration(milliseconds: ms), length)!;
+      expect((frame.column, frame.row), (index % 2, index ~/ 2),
+          reason: 'at $ms ms');
+    }
+    final huge =
+        Storyboard.fromJson({...metadata, 'interval': 0, 'count': 1 << 62});
+    final last = huge.frameAt(length, length)!;
+    expect((last.column, last.row), (1, 1));
   });
 
   test('never requests nonexistent sheets or invalidates signed query text',

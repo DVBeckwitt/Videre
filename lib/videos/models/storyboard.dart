@@ -70,33 +70,75 @@ class Storyboard {
         'storyboardCount': sheets,
       };
 
-  static Storyboard? select(List<Storyboard> boards, double targetWidth) {
-    final sorted = List<Storyboard>.of(boards)
-      ..sort((a, b) => a.width.compareTo(b.width));
-    return sorted.where((board) => board.width >= targetWidth).firstOrNull ??
-        sorted.lastOrNull;
-  }
+  static List<Storyboard> preferredLevels(
+          Iterable<Storyboard> boards, double targetWidth) =>
+      boards.toList()
+        ..sort((a, b) {
+          final aFits = a.width >= targetWidth;
+          final bFits = b.width >= targetWidth;
+          if (aFits != bFits) return aFits ? -1 : 1;
+          return aFits
+              ? a.width.compareTo(b.width)
+              : b.width.compareTo(a.width);
+        });
 
-  StoryboardFrame? frameAt(Duration position, Duration duration,
-      {int offset = 0}) {
-    // Older instances can leave the evenly spaced overview interval at zero.
-    final length = duration.inMilliseconds;
-    final step = interval > 0 ? interval : length ~/ count;
-    if (step <= 0) return null;
+  static Storyboard? select(List<Storyboard> boards, double targetWidth) =>
+      preferredLevels(boards, targetWidth).firstOrNull;
+
+  int _frameCount(Duration duration) {
     final perSheet = columns * rows;
     // Cap before multiplying: malformed counts must not overflow the limit.
     var frames = sheets > count ~/ perSheet ? count : perSheet * sheets;
-    if (length > 0) {
-      final playableFrames = (length - 1) ~/ step + 1;
+    final length = duration.inMicroseconds;
+    if (length > 0 && interval > 0) {
+      final playableFrames =
+          (length - 1) ~/ Duration.microsecondsPerMillisecond ~/ interval + 1;
       if (playableFrames < frames) frames = playableFrames;
     }
-    final center = (position.inMilliseconds ~/ step).clamp(0, frames - 1);
+    return frames;
+  }
+
+  /// The tile covering this time. A partial level cannot supply later frames.
+  int? indexAt(Duration position, Duration duration, {bool nearest = false}) {
+    final length = duration.inMicroseconds;
+    if (interval == 0 && length <= 0) return null;
+    if (position <= Duration.zero) return 0;
+    final time = length > 0 && position.inMicroseconds >= length
+        ? length - 1
+        : position.inMicroseconds;
+    final int index;
+    if (interval > 0) {
+      index = time ~/ Duration.microsecondsPerMillisecond ~/ interval;
+    } else {
+      // An older overview spans the entire duration, including the fractional
+      // remainder between frames. Avoid overflow on malformed, huge counts.
+      index = time <= 0x1fffffffffffff ~/ count
+          ? time * count ~/ length
+          : (BigInt.from(time) * BigInt.from(count) ~/ BigInt.from(length))
+              .toInt();
+    }
+    final frames = _frameCount(duration);
+    return index < frames
+        ? index
+        : nearest
+            ? frames - 1
+            : null;
+  }
+
+  static final _sheetPlaceholder = RegExp(r'\$M|%24M', caseSensitive: false);
+
+  StoryboardFrame? frameAt(Duration position, Duration duration,
+      {int offset = 0}) {
+    final center = indexAt(position, duration, nearest: true);
+    if (center == null) return null;
     // Resolve neighbors from the clamped center without repeating edge frames.
-    if (offset < -center || offset >= frames - center) return null;
+    if (offset < -center || offset >= _frameCount(duration) - center) {
+      return null;
+    }
     final index = center + offset;
+    final perSheet = columns * rows;
     final sheet = index ~/ perSheet;
-    final url = templateUrl.replaceAll(
-        RegExp(r'\$M|%24M', caseSensitive: false), '$sheet');
+    final url = templateUrl.replaceAll(_sheetPlaceholder, '$sheet');
     if (sheet > 0 && url == templateUrl) return null;
     return StoryboardFrame(
         this, url, index % columns, (index % perSheet) ~/ columns);
