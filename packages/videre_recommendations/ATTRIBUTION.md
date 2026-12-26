@@ -6,6 +6,20 @@ Flow / A-EDev, originally imported at revision
 Flow's GPL v3 text is retained in `LICENSE`; original source notices remain in
 the derived Kotlin files. Videre's adapters do not imply endorsement by Flow.
 
+## Music Discover and local listening review, December 26, 2026
+
+The [Flow comparison](https://github.com/Flow-Tube/Flow/compare/80a3ee129d3cf5d5430fe126bce706181b06736b...d1d48ef7fd7fca6efae2729e61a7549479972959)
+leaves the Music Home interest feed, search paging and song ranker unchanged.
+Videre now resumes each restored interest with its own exclusion list and
+reapplies the current artist cooldown to retained songs.
+
+The listening summary adapts the credit matching in
+[LocalListenArtist](https://github.com/Flow-Tube/Flow/blob/d1d48ef7fd7fca6efae2729e61a7549479972959/app/src/main/java/io/github/aedev/flow/data/recommendation/music/LocalListenArtist.kt).
+Videre already counted device plays. It now combines a device artist tag with
+a channel only when the selected profile and period identify a single artist.
+Missing or ambiguous credits never create a channel link. This change stays
+in `music_listening_rankings.dart` and leaves recommendation learning alone.
+
 ## Upstream recommendation changes through December 2, 2026
 
 The comparison with Flow `main` at `bcddece4` covers the video scorer,

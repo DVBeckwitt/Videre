@@ -6,6 +6,12 @@ as its interaction reference. These are Flutter implementations over Videre's
 existing player, catalog, library and profile services. Muzza's Kotlin services,
 network clients, assets and branding are not embedded in this UI.
 
+The December 26, 2026 [Muzza review](https://github.com/Maloy-Android/Muzza/compare/9e6cdc6be158e9699cf689970f30f279dddc2895...0112d52fe9d35f573cf19468b47b9963a5a71d55)
+found a new loading placeholder in Explore and no changes to the Home ranker.
+Videre loads its Music shelves independently so a slow provider can leave
+other songs visible. [Flow attribution](../packages/videre_recommendations/ATTRIBUTION.md)
+tracks the separate recommendation and listening-history changes.
+
 | Muzza reference | Videre implementation | Adaptation |
 |---|---|---|
 | [HomeScreen](https://github.com/Maloy-Android/Muzza/blob/9e6cdc6be158e9699cf689970f30f279dddc2895/app/src/main/java/com/maloy/muzza/ui/screens/HomeScreen.kt) and [HomeViewModel](https://github.com/Maloy-Android/Muzza/blob/9e6cdc6be158e9699cf689970f30f279dddc2895/app/src/main/java/com/maloy/muzza/viewmodels/HomeViewModel.kt) | `lib/music/views/components/music_recommendation_shelves.dart`, `lib/music/views/screens/music_discovery.dart` | Compact four-row Quick Picks use the local Flow music ranker. Keep Listening uses this profile's actual music history. Discover automatically fetches a bounded selection through Invidious and ranks it locally. |
