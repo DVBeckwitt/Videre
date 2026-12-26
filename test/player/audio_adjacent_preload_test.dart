@@ -196,6 +196,7 @@ class _Decoder {
   bool playing = false;
   bool advanceNativePosition = true;
   int nativeProgressReads = 0;
+  Map<String, Object?> Function()? progressOverride;
   String? sourceId;
   int? loadRevision;
   int idleReads = 0;
@@ -418,6 +419,7 @@ void main() {
               'suppressionReason': 0,
               'seekPending': false,
               'hasError': false,
+              ...?decoder.progressOverride?.call(),
             };
           }
           return <String, Object?>{};
@@ -830,6 +832,62 @@ void main() {
       player.isCommittingMusicSelection = false;
       player.committedCommand = null;
     }
+  }
+
+  for (final (scenario, gap, movement, accepts) in [
+    ('400ms', 400, 400, true),
+    ('700ms', 700, 700, true),
+    ('position jump', 600, 4000, false),
+    ('stale time', 2100, 2100, false),
+    ('unchanged position', 500, 0, false),
+    ('seek pending', 500, 500, false),
+    ('silent or stopped decoder', 500, 500, false),
+    ('source changed', 500, 500, false),
+    ('configured ramp', 500, 500, false),
+  ]) {
+    test('manual handoff with sparse native progress: $scenario', () async {
+      if (scenario == 'configured ramp') {
+        await settings.setManualReadyCrossfadeSeconds(1);
+      }
+      final outgoing = loaded('current').single;
+      player.publish([next]);
+      await _until(() => player.isMusicStandbyBuffered!(next), 'Standby ready');
+      final incoming = loaded('next').single;
+      final beforePauses = incoming.pauses;
+      var samples = 0;
+      incoming.progressOverride = () {
+        if (!incoming.playing) return {};
+        final second = samples++ > 0;
+        return {
+          'sampledAtMillis': 1000 + (second ? gap : 0),
+          'positionMillis': second ? movement : 0,
+          'seekPending': second && scenario == 'seek pending',
+          'isPlaying':
+              incoming.playing && scenario != 'silent or stopped decoder',
+          'sourceRevision': second && scenario == 'source changed' ? 2 : 1,
+        };
+      };
+      player.captureManualMusicReadiness!();
+      bool? admitted;
+      final pending = audio
+          .prepareMusicSelection(next, Duration.zero, () => true)
+          .then((value) => admitted = value);
+      try {
+        // Only the first two reports can prove movement. The third repeats
+        // the second record and cannot turn a rejected pair into a pass.
+        await _until(() => admitted != null || samples >= 3, 'Pair evaluated');
+        expect(admitted == true, accepts);
+        expect(incoming.seeks, isEmpty);
+        if (accepts) {
+          expect(incoming.playVolumes, [1.0]);
+          expect(incoming.pauses, beforePauses);
+          expect(outgoing.volume, 0);
+        }
+      } finally {
+        audio.cancelMusicSelection();
+        await pending;
+      }
+    });
   }
 
   for (final recover in [false, true]) {

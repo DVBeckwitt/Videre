@@ -473,13 +473,22 @@ extension _ManualCrossfadePlayback on _SongTransitionPlayback {
     }
     final intervalUs =
         (sample.sampledAtMillis - previous.sampledAtMillis) * 1000;
-    if (intervalUs > _SongTransitionPlayback._sampleLimit.inMicroseconds) {
-      return;
-    }
     // A position jump (seek, skip-silence, or stale reply) cannot advance
     // the mix by more than the actual time separating fresh native samples.
     final mediaUs = (sample.position - previous.position).inMicroseconds;
-    fade.confirmedUs += (mediaUs / fade.incoming.speed).clamp(0, intervalUs);
+    final playedUs = mediaUs / fade.incoming.speed;
+    if (intervalUs > _SongTransitionPlayback._sampleLimit.inMicroseconds) {
+      // Off has no ramp to time. A delayed poll can still prove playback
+      // before the cut's stall deadline, provided the playhead kept pace.
+      if (!fade.immediate ||
+          intervalUs > const Duration(seconds: 2).inMicroseconds ||
+          playedUs < _SongTransitionPlayback._sampleInterval.inMicroseconds ||
+          playedUs >
+              intervalUs + const Duration(milliseconds: 20).inMicroseconds) {
+        return;
+      }
+    }
+    fade.confirmedUs += playedUs.clamp(0, intervalUs);
     if (!fade.advancing.isCompleted) {
       if (fade.silentRetry) {
         await _finishSilentCut(fade);
