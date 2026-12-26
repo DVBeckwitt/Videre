@@ -299,6 +299,7 @@ void main() {
   late Map<int, Completer<void>> heldSeeks;
   late List<int> seeks;
   late List<double> speeds;
+  Completer<void>? heldSpeed;
   late List<double> pitches;
   late int createCalls;
   late int disposeCalls;
@@ -367,6 +368,7 @@ void main() {
     heldSeeks = {};
     seeks = [];
     speeds = [];
+    heldSpeed = null;
     pitches = [];
     createCalls = 0;
     disposeCalls = 0;
@@ -397,6 +399,7 @@ void main() {
           pitches.add((call.arguments['pitch'] as num).toDouble());
         case 'setSpeed':
           speeds.add((call.arguments['speed'] as num).toDouble());
+          if (heldSpeed != null) await heldSpeed!.future;
         case 'play':
           if (rejectPlay) throw PlatformException(code: 'PlayUnavailable');
           playCalls++;
@@ -2477,6 +2480,7 @@ void main() {
     try {
       await video.playVideo(false, startAt: const Duration(seconds: 12));
       expect(sources.single['initialPositionMs'], 12000);
+      expect(sources.single['startPlaying'], isTrue);
       expect(video.position(), const Duration(seconds: 12));
       expect(player.state.position, const Duration(seconds: 12));
       expect(seeks, isEmpty);
@@ -2484,6 +2488,7 @@ void main() {
       video.switchVideo(_video('replacement', BackendPlayback(preferred)));
       await _flush();
       expect(sources.last['initialPositionMs'], 0);
+      expect(sources.last['startPlaying'], isNull);
       expect(video.position(), Duration.zero);
       expect(seeks, isEmpty);
     } finally {
@@ -3595,6 +3600,81 @@ void main() {
             selector.selectedValue(await db.getCurrentlySelectedServer()), '0');
       } finally {
         if (!releaseAlternate.isCompleted) releaseAlternate.complete();
+        await video.close();
+      }
+    });
+  }
+
+  test('Watch HLS first load seeks once before playing', () async {
+    final video = savedCubit(_video('video', null)
+        .copyWith(hlsUrl: 'https://instance.example/playlist.m3u8'));
+    try {
+      await video.playVideo(false, startAt: const Duration(seconds: 10));
+      expect(sources.single['initialPositionMs'], isNull);
+      expect(sources.single['startPlaying'], isNull);
+      expect(seeks, [10000]);
+      expect(playCalls, 1);
+      expect(nativePlaying, isTrue);
+    } finally {
+      await video.close();
+    }
+  });
+
+  test('Watch HLS recovery seeks only to the failed playhead', () async {
+    final original = _video('video', null);
+    final video = savedCubit(original);
+    player.refreshResults.add(
+        original.copyWith(hlsUrl: 'https://instance.example/playlist.m3u8'));
+    try {
+      await video.playVideo(false, startAt: const Duration(seconds: 10));
+      nativePosition = 20240;
+      await error(retryable: true, errorPositionMs: nativePosition);
+      await _flush();
+      expect(sources.last['uri'], contains('playlist.m3u8'));
+      expect(seeks, [20240]);
+      expect(nativePlaying, isTrue);
+    } finally {
+      await video.close();
+    }
+  });
+
+  for (final interrupt in [false, true]) {
+    test(
+        'Watch HLS recovery retains the latest position during speed setup, interrupt=$interrupt',
+        () async {
+      final original = _video('video', null);
+      final video = savedCubit(original);
+      player.refreshResults.addAll([
+        original.copyWith(hlsUrl: 'https://instance.example/playlist.m3u8'),
+        original,
+      ]);
+      final restore = Completer<void>();
+      try {
+        await video.playVideo(false, startAt: const Duration(seconds: 10));
+        nativePosition = 20240;
+        heldSpeed = restore;
+        await error(retryable: true, errorPositionMs: nativePosition);
+        await _flush();
+        expect(sources.last['uri'], contains('playlist.m3u8'));
+        if (interrupt) {
+          // This decoder failed before it acknowledged its resume target.
+          await error(retryable: true, errorPositionMs: 0);
+          await _flush();
+        } else {
+          await video.seek(const Duration(seconds: 32));
+        }
+        restore.complete();
+        await _flush();
+        if (interrupt) {
+          expect(sources, hasLength(3));
+          expect(sources.last['initialPositionMs'], 20240);
+        } else {
+          expect(nativePosition, 32000);
+          expect(seeks, [32000]);
+        }
+        expect(nativePlaying, isTrue);
+      } finally {
+        if (!restore.isCompleted) restore.complete();
         await video.close();
       }
     });

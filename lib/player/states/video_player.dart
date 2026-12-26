@@ -836,7 +836,7 @@ int? _watchPreviewDashHeight(BetterPlayerDataSource source, int? quality) =>
 }
 
 BetterPlayerConfiguration _watchControllerConfiguration(
-        SettingsCubit settings, Widget overlay, {Duration? startAt}) =>
+        SettingsCubit settings, Widget overlay) =>
     BetterPlayerConfiguration(
         overlay: overlay,
         deviceOrientationsOnFullScreen: const [
@@ -853,7 +853,6 @@ BetterPlayerConfiguration _watchControllerConfiguration(
         ],
         handleLifecycle: false,
         expandToFill: false,
-        startAt: startAt,
         autoPlay: false,
         allowedScreenSleep: false,
         fit: BoxFit.contain,
@@ -2012,6 +2011,7 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
 
   Future<void> _setupPlaybackSource(
       {bool seekAfterSetup = true,
+      bool allowEarlyStart = false,
       bool adoptedPausedSource = false,
       bool recoverUnsigned = false}) async {
     unawaited(_nativePositionSubscription?.cancel());
@@ -2279,7 +2279,7 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
     StreamSubscription<Object?>? startupOwner;
     final earlyStartEligible = nativeStart != null &&
         sourceIndex == 0 &&
-        !seekAfterSetup &&
+        allowEarlyStart &&
         !_recoveringInitializedPlayback &&
         _pendingInstanceFallback == null &&
         state.video?.isUpcoming != true &&
@@ -2511,11 +2511,20 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
             type: MediaEventType.progress,
             value: position()));
       }
+      // A controller-wide startAt would seek every HLS replacement back to
+      // the first source's start. Resume only this load, unless the user
+      // already sought while its playback speed was being restored.
+      final resumeRevision = _seekRevision;
       await _initialSpeedApplication;
-      if (!_isCurrentAttempt(generation, sourceIndex)) return;
+      if (!_isCurrentAttempt(generation, sourceIndex) ||
+          _backendRecoveryPending ||
+          _terminalErrorSent) {
+        return;
+      }
       final pendingSeek = _pendingSeek;
-      if ((nativeStart == null && seekAfterSetup) || pendingSeek != null) {
-        await seek(pendingSeek ?? _playbackStartAt);
+      if (resumeRevision == _seekRevision &&
+          ((nativeStart == null && seekAfterSetup) || pendingSeek != null)) {
+        await _seek(pendingSeek ?? _playbackStartAt, restorePlayIntent: false);
       }
       if (!_isCurrentAttempt(generation, sourceIndex) ||
           _backendRecoveryPending ||
@@ -2963,9 +2972,8 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
         }
       }
       if (!_isCurrentAttempt(generation, 0)) return;
-      videoController ??= BetterPlayerController(_watchControllerConfiguration(
-          settings, _watchOverlay(),
-          startAt: startAt));
+      videoController ??= BetterPlayerController(
+          _watchControllerConfiguration(settings, _watchOverlay()));
       if (!reusedController) {
         videoController!.setBetterPlayerGlobalKey(newState.key);
       }
@@ -2983,7 +2991,8 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
           : null;
       try {
         await _setupPlaybackSource(
-            seekAfterSetup: reusedController,
+            seekAfterSetup: reusedController || startAt != null,
+            allowEarlyStart: !reusedController,
             adoptedPausedSource: adoptedPausedSource);
       } finally {
         release?.call();
@@ -3085,7 +3094,11 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
   }
 
   @override
-  Future<void> seek(Duration position) async {
+  Future<void> seek(Duration position) =>
+      _seek(position, restorePlayIntent: true);
+
+  Future<void> _seek(Duration position,
+      {required bool restorePlayIntent}) async {
     _cancelRewindHold?.call();
     final controller = videoController;
     final nativeDuration = controller?.videoPlayerController?.value.duration;
@@ -3119,7 +3132,7 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
     _pendingSeek = null;
     // Native seek completion may restore the pre-seek playing value. A user
     // pause/play made while the seek was pending must take precedence.
-    if (controller?.isPlaying() != _shouldPlay) {
+    if (restorePlayIntent && controller?.isPlaying() != _shouldPlay) {
       if (_shouldPlay) {
         await controller?.play();
       } else {
