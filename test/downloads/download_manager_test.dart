@@ -99,6 +99,28 @@ class _DownloadTestBinding extends AutomatedTestWidgetsFlutterBinding {
 
 class _DirectHttpOverrides extends HttpOverrides {}
 
+class _ArtworkDeadline implements Timer {
+  _ArtworkDeadline(this.remaining, this.onTimeout);
+  Duration remaining;
+  final void Function() onTimeout;
+
+  @override
+  bool isActive = true;
+  @override
+  int tick = 0;
+  @override
+  void cancel() => isActive = false;
+
+  void elapse(Duration elapsed) {
+    if (!isActive) return;
+    remaining -= elapsed;
+    if (remaining > Duration.zero) return;
+    isActive = false;
+    tick++;
+    onTimeout();
+  }
+}
+
 /// Route this test's one public HTTPS media origin to its loopback fixture.
 class _FixtureMediaClient extends GatewayHttpClient {
   final HttpClient client;
@@ -8075,16 +8097,20 @@ void main() {
     final audio = video.copyWith(audioOnly: true);
     await db.upsertDownload(audio);
     manager.setVideos();
+    final artworkStarted = Completer<void>();
     final releaseArtwork = Completer<void>();
     addTearDown(() {
       if (!releaseArtwork.isCompleted) releaseArtwork.complete();
     });
     var mediaRequests = 0;
     var metadataRequests = 0;
+    var artworkRequests = 0;
     final remote = await audioVideoWithArtwork(
         onArtwork: (request) async {
+          artworkRequests++;
           request.response.add([10, 11]);
           await request.response.flush();
+          if (!artworkStarted.isCompleted) artworkStarted.complete();
           await releaseArtwork.future;
           await request.response.close();
         },
@@ -8094,13 +8120,46 @@ void main() {
       return remote;
     });
 
-    await manager.setWifiOnly(false);
-    await waitFor((state) => state.videos.single.downloadComplete,
-        timeout: const Duration(seconds: 8));
+    const deadline = Duration(seconds: 5);
+    const watchdog = Duration(seconds: 8);
+    final scheduled = <_ArtworkDeadline>[];
+    final timers = ZoneSpecification(
+        createTimer: (self, delegate, zone, duration, callback) {
+      if (duration != deadline) {
+        return delegate.createTimer(zone, duration, callback);
+      }
+      // This private audio job schedules one five-second timer. Its real
+      // cancellation callback still runs in the download's original zone.
+      final timer = _ArtworkDeadline(duration, zone.bindCallback(callback));
+      scheduled.add(timer);
+      return timer;
+    });
+    Future<void> finishDownload() async {
+      await runZoned(() => manager.setWifiOnly(false),
+          zoneSpecification: timers);
+      await artworkStarted.future;
+      await waitFor((state) =>
+          state.downloadProgresses[audio.videoId]?.phase ==
+          DownloadPhase.finishing);
+      final timer = scheduled.single;
+      timer.elapse(deadline - const Duration(milliseconds: 1));
+      expect(timer.isActive, isTrue);
+      expect(manager.state.videos.single.downloadComplete, isFalse);
+      timer.elapse(const Duration(milliseconds: 1));
+      expect(timer.tick, 1);
+      await waitFor((state) => state.videos.single.downloadComplete,
+          timeout: watchdog);
+    }
+
+    await finishDownload().timeout(watchdog);
 
     expect(metadataRequests, 1);
     expect(mediaRequests, 1);
+    expect(artworkRequests, 1);
+    expect(scheduled, hasLength(1));
     expect(manager.state.videos.single.downloadFailed, isFalse);
+    expect(await File(await audio.downloadPath).readAsBytes(),
+        [0, 1, 2, 3, 4, 5, 6, 7]);
     final path = await audio.thumbnailPath;
     expect(await File(path).exists(), isFalse);
     expect(await File('$path.part').exists(), isFalse);
