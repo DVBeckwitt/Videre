@@ -54,10 +54,14 @@ class PlaylistImportMatcher {
       return result(PlaylistMatchStatus.unavailable);
     }
     final query = '$title $artist';
+    final listings = MusicChartSearchPage(query);
     final topicQuery = '$query Topic';
     final album = row.album;
     final albumLabel = album == null ? null : musicRecordingLabel(album);
     final attempted = <String>{};
+    bool individual(MusicTrack track) =>
+        !_playability.isCollectionUpload(track.toVideo());
+    var openedCollection = false;
     var crowded = false;
     for (final search in {
       query,
@@ -68,6 +72,7 @@ class PlaylistImportMatcher {
       final List<MusicTrack> tracks;
       try {
         tracks = await catalog.searchChartRecordingCandidates(search, isCurrent,
+            listings: listings,
             isPlausible: (track) =>
                 plausibleMusicRecordingAlternate(track, title));
       } on MusicChartRecordingAmbiguous {
@@ -97,11 +102,14 @@ class PlaylistImportMatcher {
       }
       // A crowded search supplies no release evidence. A verified exact album
       // can resolve it. Weaker matches need every search to finish unambiguously.
-      if (sameAlbum.isEmpty &&
+      final exactAlbum = sameAlbum.values.where(individual).toList();
+      if (exactAlbum.isEmpty &&
           (crowded || album != null && search != topicQuery)) {
         continue;
       }
-      final preferred = sameAlbum.isEmpty ? matches.values : sameAlbum.values;
+      final preferred = exactAlbum.isEmpty
+          ? matches.values.where(individual).toList()
+          : exactAlbum;
       if (preferred.isEmpty) continue;
 
       // Two cuts can each be within three seconds of the export while
@@ -114,16 +122,26 @@ class PlaylistImportMatcher {
         for (final track in preferred)
           if (attempted.length < 4 && attempted.add(track.videoId)) track,
       ];
-      final playable = await _playability.pickPreferred(copies,
-          toVideo: (track) => track.toVideo(),
-          isCurrent: isCurrent,
-          retryFailedProbes: retry);
-      if (!isCurrent()) return result(PlaylistMatchStatus.unavailable);
-      if (playable != null) {
-        return result(PlaylistMatchStatus.matched, playable.toVideo());
+      var retryOpening = retry;
+      while (copies.isNotEmpty) {
+        final playable = await _playability.pickPreferred(copies,
+            toVideo: (track) => track.toVideo(),
+            isCurrent: isCurrent,
+            retryFailedProbes: retryOpening);
+        retryOpening = false;
+        if (!isCurrent()) return result(PlaylistMatchStatus.unavailable);
+        if (playable == null) break;
+        if (individual(playable)) {
+          return result(PlaylistMatchStatus.matched, playable.toVideo());
+        }
+        // Opening details can identify a set that its catalog row did not.
+        // Give the remaining verified copies their turn within the same budget.
+        openedCollection = true;
+        copies.remove(playable);
       }
     }
-    return result(alternatives.keys.any((id) => !attempted.contains(id))
+    return result(openedCollection ||
+            alternatives.keys.any((id) => !attempted.contains(id))
         ? PlaylistMatchStatus.review
         : PlaylistMatchStatus.unavailable);
   }

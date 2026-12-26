@@ -139,7 +139,7 @@ class MusicChartRecordingAmbiguous extends MusicCatalogException {
       : super('Too many possible matches for this chart recording.');
 }
 
-/// One chart preparation can reuse its original listings and skip recordings
+/// One recording lookup can reuse its original listings and skip recordings
 /// the same connection has definitively reported missing.
 final class MusicChartSearchPage {
   final String baseQuery;
@@ -300,7 +300,8 @@ abstract class MusicCatalogService {
 
   Future<List<MusicTrack>> searchChartRecordingCandidates(
       String query, bool Function() isCurrent,
-      {required bool Function(MusicTrack) isPlausible}) async {
+      {MusicChartSearchPage? listings,
+      required bool Function(MusicTrack) isPlausible}) async {
     final page = await searchVerifiedSongsPage(query, 1, isCurrent: isCurrent);
     return page.hits
         .whereType<MusicCatalogSongHit>()
@@ -320,7 +321,7 @@ abstract class MusicCatalogService {
           bool Function(MusicTrack)? isPreferred,
           required Comparator<MusicTrack> compare}) =>
       searchChartRecordingCandidates(query, isCurrent,
-          isPlausible: isPlausible);
+          listings: listings, isPlausible: isPlausible);
 
   /// Bounded discovery using verified-publisher listings, credited releases
   /// or a full Invidious category lookup for ambiguous results. An

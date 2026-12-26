@@ -614,9 +614,13 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
   @override
   Future<List<MusicTrack>> searchChartRecordingCandidates(
       String query, bool Function() isCurrent,
-      {required bool Function(MusicTrack) isPlausible}) async {
+      {MusicChartSearchPage? listings,
+      required bool Function(MusicTrack) isPlausible}) async {
     final page = await _searchPage(query, MusicCatalogSearchType.songs, 1,
-        isCurrent: isCurrent, verifySongs: true, chartCandidate: isPlausible);
+        isCurrent: isCurrent,
+        verifySongs: true,
+        chartListings: listings,
+        chartCandidate: isPlausible);
     return page.hits
         .whereType<MusicCatalogSongHit>()
         .map((hit) => hit.track)

@@ -6,7 +6,9 @@ import 'package:clipious/music/services/music_catalog_service.dart';
 import 'package:clipious/music/services/music_recommendation_playability.dart';
 import 'package:clipious/music/services/playlist_export.dart';
 import 'package:clipious/music/services/playlist_import_matcher.dart';
+import 'package:clipious/player/models/backend_playback.dart';
 import 'package:clipious/service.dart';
+import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -84,7 +86,8 @@ class _Catalog extends MusicCatalogService {
   @override
   Future<List<MusicTrack>> searchChartRecordingCandidates(
       String query, bool Function() isCurrent,
-      {required bool Function(MusicTrack) isPlausible}) async {
+      {MusicChartSearchPage? listings,
+      required bool Function(MusicTrack) isPlausible}) async {
     queries.add(query);
     return lookup(query).where(isPlausible).toList();
   }
@@ -92,6 +95,54 @@ class _Catalog extends MusicCatalogService {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  for (final (known, hasSingle) in [
+    (true, true),
+    (false, true),
+    (false, false)
+  ]) {
+    test(
+        'playlist import avoids a confirmed set ${known ? "before" : "during"} opening '
+        '${hasSingle ? "with a playable single" : "when only the set is available"}',
+        () async {
+      final db = globals.db = await SembastSqfDb.createInMemory();
+      addTearDown(db.close);
+      final server = Server(
+          url: 'https://music.fixture.invalid',
+          inUse: true,
+          profileId: db.profileId);
+      await db.upsertServer(server);
+      late MusicRecommendationPlayability policy;
+      void confirmSet() => policy.recordPlayback(
+          _failed.toVideo().copyWith(title: 'Artist – Full DJ Set'),
+          BackendPlayback(server),
+          MusicPlayabilityOutcome.played);
+      policy = MusicRecommendationPlayability.installForTesting(db,
+          primary: server, preflight: (candidate, _, __) async {
+        if (candidate.videoId == _failed.videoId) confirmSet();
+        return true;
+      });
+      if (known) {
+        confirmSet();
+        expect(policy.isCollectionUpload(_failed.toVideo()), isTrue);
+      }
+      final matcher = PlaylistImportMatcher(
+          catalog: _Catalog([_failed, if (hasSingle) _studio]),
+          database: db,
+          profileId: db.profileId,
+          isCurrent: () => true);
+      final result =
+          await matcher.match(PlaylistExport.parse(_apple).single.tracks.first);
+      expect(policy.isCollectionUpload(_failed.toVideo()), isTrue);
+      expect(result.selected?.videoId, hasSingle ? _studio.videoId : null);
+      expect(result.status,
+          hasSingle ? PlaylistMatchStatus.matched : PlaylistMatchStatus.review);
+      expect(result.alternates, contains(_failed));
+      expect(
+          (await matcher.choose(_failed))?.musicMetadata?.versionOrigin?.manual,
+          isTrue);
+    });
+  }
 
   group('import album selection', () {
     final row = PlaylistExport.parse(_apple).single.tracks.first;

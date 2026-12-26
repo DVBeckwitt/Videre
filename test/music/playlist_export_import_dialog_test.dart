@@ -42,7 +42,8 @@ class _Catalog extends MusicCatalogService {
   @override
   Future<List<MusicTrack>> searchChartRecordingCandidates(
       String query, bool Function() isCurrent,
-      {required bool Function(MusicTrack) isPlausible}) async {
+      {MusicChartSearchPage? listings,
+      required bool Function(MusicTrack) isPlausible}) async {
     queries.add(query);
     await beforeSearch?.call(query);
     final title = query.split(' ').first;
