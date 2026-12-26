@@ -280,10 +280,10 @@ class PlaylistLoadSession {
     _nextPage = 1;
     _filtered = 0;
     _pageSignatures.clear();
-    await _load(forceRefresh: true);
+    await _load();
   }
 
-  Future<void> _load({bool forceRefresh = false}) async {
+  Future<void> _load() async {
     if (_disposed || _loading) return;
     final generation = _generation;
     final retryPage = _error == null ? null : _nextPage;
@@ -340,7 +340,9 @@ class PlaylistLoadSession {
       if (!_current(generation)) return;
       if (!_ready.isCompleted) _ready.complete();
       _publish();
-      if (!forceRefresh &&
+      // After a refresh, even a full snapshot can predate an edit. Its
+      // count cannot satisfy a retry of the failed first page.
+      if (generation == 0 &&
           !_refreshOnOpen &&
           _nextPage == 1 &&
           _playlist.videos.length >= _playlist.videoCount) {

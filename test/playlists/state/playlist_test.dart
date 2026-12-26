@@ -139,6 +139,29 @@ void main() {
     expect(cubit.state.playlist.videoCount, 0);
   });
 
+  test('retry reloads page one when the refresh after deletion failed',
+      () async {
+    final removal = cubit.removeVideoFromPlayList(video);
+    await waitForDeletion(1);
+    playlists.deletions.single.complete();
+    await waitForPages(1);
+    playlists.pages.single.completeError(StateError('offline'));
+    await removal;
+    expect(cubit.state.error, isNotEmpty);
+    expect(cubit.loader.complete, isFalse);
+
+    final retry = cubit.getAllVideos();
+    await waitForPages(2);
+    expect(playlists.requestedPages, [1, 1]);
+    playlists.pages.last.complete(playlist.copyWith(videoCount: 0, videos: []));
+    await retry;
+    expect(playlists.deletions, hasLength(1));
+    expect(cubit.state.error, isEmpty);
+    expect(cubit.loader.complete, isTrue);
+    expect(cubit.state.playlist.videos, isEmpty);
+    expect(cubit.loader.videos, isEmpty);
+  });
+
   test('successful deletion invalidates a late page from the previous list',
       () async {
     const survivor = Video(videoId: 'survivor', indexId: 'survivor');
