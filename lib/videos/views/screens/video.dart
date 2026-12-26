@@ -355,7 +355,7 @@ class _VideoScreenState extends State<VideoScreen> {
                     videoState.error.isNotEmpty
                 ? null
                 : (Duration position) =>
-                    cubit.playVideo(false, startAt: position);
+                    cubit.playOrRestartVideo(false, startAt: position);
             if (_notes case final notes?) {
               return _notesView(
                 context,

@@ -1,9 +1,11 @@
+import 'package:clipious/app/states/app.dart';
 import 'package:clipious/globals.dart';
 import 'package:clipious/l10n/generated/app_localizations.dart';
 import 'package:clipious/player/states/player.dart';
 import 'package:clipious/player/views/components/player_modal_back_handler.dart';
 import 'package:clipious/utils.dart';
 import 'package:clipious/utils/motion.dart';
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
@@ -14,41 +16,74 @@ class WatchChapterList extends StatelessWidget {
   final PlayerCubit player;
   final List<VideoChapter> chapters;
   final bool Function() isCurrent;
-  final bool showHeading;
   final bool tv;
-  final bool inline;
+  final bool closeOnJump;
 
   const WatchChapterList({
     super.key,
     required this.player,
     required this.chapters,
     required this.isCurrent,
-    required this.showHeading,
     this.tv = false,
-    this.inline = false,
+    this.closeOnJump = true,
   });
 
   static Future<void> showOffline(BuildContext context,
       {bool tv = false}) async {
     final player = context.read<PlayerCubit>();
     if (!player.canOpenOfflineChapters) return;
-    final profile = db.profileId;
+    // The existing offline mini-player picker stays open for repeated jumps.
+    await showCurrent(context, tv: tv, closeOnJump: tv);
+  }
+
+  static Future<void> showCurrent(BuildContext context,
+      {bool tv = false, bool closeOnJump = true}) async {
+    final player = context.read<PlayerCubit>();
+    if (!player.canOpenWatchChapters) return;
+    final app = player.settings.appCubit;
+    final database = db;
+    final profile = database.profileId;
+    final appProfile = app.state.profileId;
+    final revision = app.state.sessionRevision;
+    final videoId = player.state.currentlyPlaying?.videoId;
     final occurrence = player.playbackOccurrenceRevision;
     final queueId = player.state.currentQueueId;
     final download = player.state.offlineCurrentlyPlaying;
+    final chapters = player.watchChapters;
 
-    final panel = WatchChapterList(
-      player: player,
-      chapters: player.watchChapters,
-      isCurrent: () =>
-          !player.isClosed &&
-          db.profileId == profile &&
-          player.playbackOccurrenceRevision == occurrence &&
-          player.state.currentQueueId == queueId &&
-          player.state.offlineCurrentlyPlaying == download &&
-          player.canOpenOfflineChapters,
-      showHeading: true,
-      tv: tv,
+    bool sameSession() =>
+        !app.isClosed &&
+        identical(db, database) &&
+        database.profileId == profile &&
+        app.state.profileId == appProfile &&
+        app.state.sessionRevision == revision &&
+        !app.state.globalLoading &&
+        !app.state.sessionRecoveryRequired;
+    if (!sameSession()) return;
+    final panel = BlocListener<AppCubit, AppState>(
+      bloc: app,
+      listener: (context, _) {
+        if (sameSession()) return;
+        final route = ModalRoute.of(context);
+        if (route != null && route.isActive) {
+          route.navigator!.removeRoute(route);
+        }
+      },
+      child: WatchChapterList(
+        player: player,
+        chapters: chapters,
+        isCurrent: () =>
+            !player.isClosed &&
+            sameSession() &&
+            player.state.currentlyPlaying?.videoId == videoId &&
+            player.playbackOccurrenceRevision == occurrence &&
+            player.state.currentQueueId == queueId &&
+            player.state.offlineCurrentlyPlaying == download &&
+            player.canOpenWatchChapters &&
+            listEquals(chapters, player.watchChapters),
+        tv: tv,
+        closeOnJump: closeOnJump,
+      ),
     );
 
     if (tv) {
@@ -90,9 +125,13 @@ class WatchChapterList extends StatelessWidget {
         isScrollControlled: true,
         showDragHandle: true,
         builder: (context) => PlayerModalBackHandler(
-          child: SizedBox(
-            height: MediaQuery.sizeOf(context).height * .72,
-            child: panel,
+          child: Padding(
+            padding: EdgeInsets.only(
+                bottom: MediaQuery.viewInsetsOf(context).bottom),
+            child: SizedBox(
+              height: MediaQuery.sizeOf(context).height * .72,
+              child: panel,
+            ),
           ),
         ),
       );
@@ -101,7 +140,6 @@ class WatchChapterList extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final colors = Theme.of(context).colorScheme;
     final locals = AppLocalizations.of(context)!;
     return BlocSelector<PlayerCubit, PlayerState, ({bool enabled, int active})>(
       bloc: player,
@@ -115,40 +153,22 @@ class WatchChapterList extends StatelessWidget {
         );
       },
       builder: (context, selection) {
-        final rows = ListView.builder(
-          key: const ValueKey('watch-chapter-list'),
-          shrinkWrap: inline,
-          primary: inline ? false : null,
-          physics: inline ? const NeverScrollableScrollPhysics() : null,
-          padding: inline ? EdgeInsets.zero : null,
-          itemCount: chapters.length,
-          itemBuilder: (context, index) {
-            final chapter = chapters[index];
-            return ListTile(
-              autofocus: tv && index == 0,
-              title: Text(chapter.title),
-              trailing: Text(prettyDurationCustom(chapter.start)),
-              selected: index == selection.active,
-              selectedColor: colors.onSecondaryContainer,
-              selectedTileColor: colors.secondaryContainer,
-              enabled: selection.enabled,
-              onTap: selection.enabled
-                  ? () {
-                      if (!isCurrent()) return;
-                      if (inline) {
-                        player.seekWatchChapter(chapter.start,
-                            isCurrent: isCurrent);
-                      } else {
-                        player.seek(chapter.start);
-                      }
-                      if (tv) Navigator.of(context).pop();
-                    }
-                  : null,
-            );
-          },
+        final rows = WatchChapterRows(
+          chapters: chapters,
+          active: selection.active,
+          tv: tv,
+          onJump: !selection.enabled
+              ? null
+              : (position) {
+                  if (!context.mounted ||
+                      ModalRoute.isCurrentOf(context) != true ||
+                      !isCurrent()) {
+                    return;
+                  }
+                  player.seekWatchChapter(position, isCurrent: isCurrent);
+                  if (closeOnJump) Navigator.of(context).pop();
+                },
         );
-        if (inline) return rows;
-
         final current = selection.active < 0
             ? null
             : Text(
@@ -159,23 +179,163 @@ class WatchChapterList extends StatelessWidget {
               );
         return Column(
           children: [
-            if (showHeading || current != null)
+            if (MediaQuery.viewInsetsOf(context).bottom == 0)
               ListTile(
-                title: showHeading ? Text(locals.videoChapters) : current,
-                subtitle: showHeading ? current : null,
-                trailing: showHeading
-                    ? IconButton(
-                        tooltip:
-                            MaterialLocalizations.of(context).closeButtonLabel,
-                        icon: const Icon(Icons.close_rounded),
-                        onPressed: () => Navigator.of(context).pop(),
-                      )
-                    : null,
+                title: Text(locals.videoChapters),
+                subtitle: current,
+                trailing: IconButton(
+                  tooltip: MaterialLocalizations.of(context).closeButtonLabel,
+                  icon: const Icon(Icons.close_rounded),
+                  onPressed: () => Navigator.of(context).pop(),
+                ),
               ),
             Expanded(child: rows),
           ],
         );
       },
+    );
+  }
+}
+
+class WatchChapterRows extends StatefulWidget {
+  const WatchChapterRows(
+      {super.key,
+      required this.chapters,
+      required this.active,
+      required this.onJump,
+      this.inline = false,
+      this.tv = false});
+
+  final List<VideoChapter> chapters;
+  final int active;
+  final ValueChanged<Duration>? onJump;
+  final bool inline;
+  final bool tv;
+
+  @override
+  State<WatchChapterRows> createState() => _WatchChapterRowsState();
+}
+
+class _WatchChapterRowsState extends State<WatchChapterRows> {
+  // Focus the current chapter when opening, without pulling focus back as
+  // playback advances while the viewer is browsing the list.
+  late final _initial = widget.active < 0 ? 0 : widget.active;
+  ScrollController? _scroll;
+  final _search = TextEditingController();
+
+  void _filter(String value) {
+    if (_scroll?.hasClients == true) _scroll!.jumpTo(0);
+    setState(() {});
+  }
+
+  @override
+  void dispose() {
+    _scroll?.dispose();
+    _search.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    final searchable = widget.chapters.length >= 8;
+    final extent = widget.tv || searchable
+        ? 24 + 3 * MediaQuery.textScalerOf(context).scale(16)
+        : null;
+    if (extent != null) {
+      _scroll ??= ScrollController(
+          keepScrollOffset: false, initialScrollOffset: _initial * extent);
+    }
+    final query = _search.text.trim().toLowerCase();
+    final matches = query.isEmpty
+        ? null
+        : [
+            for (final (index, chapter) in widget.chapters.indexed)
+              if (chapter.title.toLowerCase().contains(query) ||
+                  prettyDurationCustom(chapter.start).contains(query))
+                index,
+          ];
+    final rows = ListView.builder(
+      key: const ValueKey('watch-chapter-list'),
+      controller: _scroll,
+      itemExtent: extent,
+      shrinkWrap: widget.inline,
+      primary: widget.inline ? false : null,
+      physics: widget.inline && !searchable
+          ? const NeverScrollableScrollPhysics()
+          : null,
+      padding: EdgeInsets.zero,
+      itemCount: matches?.length ?? widget.chapters.length,
+      itemBuilder: (context, position) {
+        final index = matches?[position] ?? position;
+        final chapter = widget.chapters[index];
+        final jump = widget.onJump;
+        return ListTile(
+          autofocus: widget.tv && query.isEmpty && index == _initial,
+          title: extent == null
+              ? Text(chapter.title)
+              : Tooltip(
+                  message: chapter.title,
+                  excludeFromSemantics: true,
+                  child: Text(chapter.title,
+                      maxLines: 2, overflow: TextOverflow.ellipsis)),
+          trailing: Text(prettyDurationCustom(chapter.start)),
+          selected: index == widget.active,
+          selectedColor: colors.onSecondaryContainer,
+          selectedTileColor: colors.secondaryContainer,
+          enabled: jump != null,
+          onTap: jump == null
+              ? null
+              : () {
+                  if (_search.text.isNotEmpty) FocusScope.of(context).unfocus();
+                  jump(chapter.start);
+                },
+        );
+      },
+    );
+    if (!searchable) return rows;
+    final locals = AppLocalizations.of(context)!;
+    final results = matches?.isEmpty == true
+        ? Center(
+            child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Text(locals.musicNoResults)))
+        : rows;
+    return Column(
+      mainAxisSize: widget.inline ? MainAxisSize.min : MainAxisSize.max,
+      children: [
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+          child: TextField(
+            key: const ValueKey('watch-chapter-search'),
+            controller: _search,
+            onChanged: _filter,
+            textInputAction: TextInputAction.search,
+            decoration: InputDecoration(
+              isDense: true,
+              hintText: locals.search,
+              prefixIcon: const Icon(Icons.search_rounded),
+              suffixIcon: _search.text.isEmpty
+                  ? null
+                  : IconButton(
+                      tooltip:
+                          MaterialLocalizations.of(context).clearButtonTooltip,
+                      icon: const Icon(Icons.clear_rounded),
+                      onPressed: () {
+                        _search.clear();
+                        _filter('');
+                      },
+                    ),
+            ),
+          ),
+        ),
+        if (widget.inline)
+          ConstrainedBox(
+              constraints: BoxConstraints(maxHeight: 4 * extent!),
+              child: results)
+        else
+          Expanded(child: results),
+      ],
     );
   }
 }

@@ -183,9 +183,7 @@ class FlowWatchBody extends StatelessWidget {
     final channel = video.author ?? '';
     final title = video.title ?? '';
     final viewCount = video.viewCount;
-    final chapters = inPlayer
-        ? context.read<PlayerCubit>().watchChapters
-        : const <VideoChapter>[];
+    final player = inPlayer ? context.read<PlayerCubit>() : null;
     final metadata = [
       if (viewCount != null && viewCount > 0)
         video.viewCountText ?? compactCurrency.format(viewCount),
@@ -445,10 +443,15 @@ class FlowWatchBody extends StatelessWidget {
                 showDislikes ? estimatedLikes : null),
           if (extraAction case final action?)
             Align(alignment: AlignmentDirectional.centerStart, child: action),
-          if (chapters.isNotEmpty) ...[
-            const SizedBox(height: 12),
-            WatchChaptersSection(videoId: video.videoId, chapters: chapters),
-          ],
+          if (player != null)
+            BlocSelector<PlayerCubit, PlayerState, List<VideoChapter>>(
+              bloc: player,
+              selector: (_) => player.watchChapters,
+              builder: (_, chapters) => WatchChaptersSection(
+                  videoId: video.videoId, chapters: chapters),
+            )
+          else
+            WatchChaptersSection.preview(video, onStartAt),
           if (!distractionFree)
             WatchPlaybackExtras(
               key: ValueKey(video.videoId),

@@ -187,6 +187,9 @@ class _Player extends Cubit<PlayerState> implements PlayerCubit {
   bool rejectWatchHandoff = false;
 
   @override
+  late final SettingsCubit settings;
+
+  @override
   bool canPlayVideoOnInstance(Video video) => false;
 
   @override
@@ -216,7 +219,7 @@ class _Player extends Cubit<PlayerState> implements PlayerCubit {
   RecordingPlaybackFailure? get recordingPlaybackFailure => null;
 
   @override
-  void showBigPlayer() {}
+  void showBigPlayer() => emit(state.copyWith(isMini: false, isHidden: false));
 
   @override
   void seek(Duration position) => sought = position;
@@ -270,7 +273,8 @@ class _Player extends Cubit<PlayerState> implements PlayerCubit {
       bool collectionDetail = false}) async {
     playRequests.add(videos);
     startPositions.add(startAt);
-    emit(state.copyWith(videos: videos, currentlyPlaying: videos.first));
+    emit(state.copyWith(
+        videos: videos, currentlyPlaying: videos[startIndex ?? 0]));
   }
 
   @override
@@ -292,6 +296,7 @@ void main() {
     downloads = _Downloads();
     player = _Player();
     app = TestAppCubit(AppState(0, null, HomeLayout()));
+    player.settings = _Settings(false, app);
     app.intentDataStreamSubscription =
         const Stream<void>.empty().listen((_) {});
   });
@@ -640,15 +645,12 @@ void main() {
     });
   }
 
-  testWidgets('Watch preview restart buttons honor the requested playback mode',
-      (tester) async {
+  const timestamp = Duration(seconds: 23);
+  Future<void> showPreview(WidgetTester tester, Video details) async {
     tester.view.physicalSize = const Size(390, 844);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
-    await player.playVideo([_details, _next], audio: false);
-    final queue = player.state.videos;
-    const timestamp = Duration(seconds: 23);
     final router = RootStackRouter.build(routes: [
       AutoRoute(page: VideoRoute.page, path: '/', children: [
         AutoRoute(page: VideoInfoRoute.page),
@@ -676,12 +678,67 @@ void main() {
       ),
     ));
     await tester.pump();
-    metadata.response.complete(_details);
+    metadata.response.complete(details);
     for (var i = 0; i < 5; i++) {
       await tester.runAsync(() => Future<void>.delayed(Duration.zero));
       await tester.pump(const Duration(milliseconds: 100));
     }
     await tester.pumpAndSettle();
+  }
+
+  for (final sameSource in [true, false]) {
+    testWidgets(
+        sameSource
+            ? 'Watch preview chapter reopens the focused queue occurrence'
+            : 'Watch preview chapter starts fresh on a different account',
+        (tester) async {
+      final current = _details.copyWith(
+          queueEntryId: 'focused',
+          watchSource: sameSource
+              ? null
+              : WatchVideoAccount.fromServer(
+                  const Server(url: 'https://other.invalid', id: 'other')));
+      final queue = [current.copyWith(queueEntryId: 'earlier'), _next, current];
+      await player.playVideo(queue, audio: false, startIndex: 2);
+      await showPreview(tester,
+          _details.copyWith(description: '0:00 Opening\n0:30 Second chapter'));
+      final cubit = tester
+          .element(find.byType(BlocConsumer<VideoCubit, VideoState>))
+          .read<VideoCubit>();
+      await cubit.playOrRestartVideo(false,
+          startAt: const Duration(seconds: -1));
+      await cubit.playOrRestartVideo(false,
+          startAt: const Duration(seconds: 90));
+      expect(player.playRequests, hasLength(1));
+      expect(player.sought, isNull);
+      expect(player.state.isMini, isTrue);
+      expect(player.state.currentQueueId, 'focused');
+      final jump = find.byKey(const ValueKey(('watch-chapter-jump', 1)));
+      await tester.ensureVisible(jump);
+      await tester.tap(jump);
+      await tester.pumpAndSettle();
+      const chapter = Duration(seconds: 30);
+      if (sameSource) {
+        expect(player.playRequests, hasLength(1));
+        expect(player.state.videos, queue);
+        expect(player.state.currentQueueId, 'focused');
+        expect(player.state.isMini, isFalse);
+        expect(player.sought, chapter);
+      } else {
+        expect(player.playRequests, hasLength(2));
+        expect(player.startPositions.last, chapter);
+        expect(player.playRequests.last.single.watchSource, isNull);
+        expect(player.sought, isNull);
+      }
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
+  testWidgets('Watch preview restart buttons honor the requested playback mode',
+      (tester) async {
+    await player.playVideo([_details, _next], audio: false);
+    final queue = player.state.videos;
+    await showPreview(tester, _details);
 
     await tester.tap(find.byTooltip('Restart as audio'));
     await tester.pumpAndSettle();

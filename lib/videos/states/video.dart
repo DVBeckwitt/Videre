@@ -893,19 +893,25 @@ class VideoCubit extends Cubit<VideoState> {
         requested;
   }
 
-  Future<void> playOrRestartVideo(bool? audio) async {
-    if (canRestartVideo(player.state.currentlyPlaying)) {
-      restartVideo(audio);
+  Future<void> playOrRestartVideo(bool? audio, {Duration? startAt}) async {
+    if (isClosed) return;
+    if (startAt != null &&
+        (startAt.isNegative ||
+            startAt >= Duration(seconds: state.video?.lengthSeconds ?? 0))) {
       return;
     }
-    await playVideo(audio);
+    if (canRestartVideo(player.state.currentlyPlaying)) {
+      restartVideo(audio, startAt: startAt);
+      return;
+    }
+    await playVideo(audio, startAt: startAt);
   }
 
-  void restartVideo(bool? audio) {
+  void restartVideo(bool? audio, {Duration? startAt}) {
     if (state.video != null) {
       player.showBigPlayer();
       // The replacement decoder starts at the requested seek position.
-      player.seek(startAt ?? Duration.zero);
+      player.seek(startAt ?? this.startAt ?? Duration.zero);
       if (audio != null && player.state.isAudio != audio) {
         player.switchAudio(audio);
       }

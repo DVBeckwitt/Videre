@@ -8,6 +8,7 @@ import 'package:clipious/utils.dart';
 import '../../models/video.dart';
 import '../../states/video.dart';
 import '../components/info.dart';
+import '../components/watch_chapters_section.dart';
 
 @RoutePage()
 class VideoInfoTab extends StatelessWidget {
@@ -34,12 +35,25 @@ class VideoInfoTab extends StatelessWidget {
               context.read<PlayerCubit>().showMiniPlayer();
               AutoRouter.of(context).maybePop();
             },
-            child: VideoInfo(
-              video: video!,
-              dislikes: currentDislikes,
-              estimatedLikes: estimatedLikes,
-              titleAndChannelInfo: titleAndChannelInfo,
-            ),
+            child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  WatchChaptersSection.preview(video!, (position) async {
+                    final cubit = context.read<VideoCubit>();
+                    final state = cubit.state;
+                    if (state.video?.videoId == video!.videoId &&
+                        !state.loadingVideo &&
+                        state.error.isEmpty) {
+                      await cubit.playOrRestartVideo(false, startAt: position);
+                    }
+                  }),
+                  VideoInfo(
+                    video: video!,
+                    dislikes: currentDislikes,
+                    estimatedLikes: estimatedLikes,
+                    titleAndChannelInfo: titleAndChannelInfo,
+                  ),
+                ]),
           );
   }
 }
