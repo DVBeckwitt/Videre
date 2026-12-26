@@ -10,11 +10,15 @@ const _id = '11e82616-455f-c088-9d6f-aa1c026db3d8';
 const _week = 'Week of December 14, 2026';
 const _global = 'https://soundcharts.com/en/charts/amazon/worldwide';
 
+String _song(int id) => id == 1
+    ? '/en/song/$_id'
+    : '/en/song/11e82616-455f-c088-9d6f-${id.toString().padLeft(12, '0')}';
+
 String _row(int rank,
         {String title = 'Café &amp; 東京',
         String artist = 'A &amp; B',
-        String href = '/en/song/$_id'}) =>
-    '<a class="rank" href="$href"><span class="rank__position">$rank</span>'
+        String? href}) =>
+    '<a class="rank" href="${href ?? _song(rank)}"><span class="rank__position">$rank</span>'
     '<span class="rank__name">$title</span>'
     '<span class="rank__artists">$artist</span></a>';
 
@@ -39,7 +43,8 @@ Matcher _fails(MusicChartFailure reason) => throwsA(isA<MusicChartUnavailable>()
     .having((error) => error.reason, 'reason', reason));
 
 void main() {
-  test('preserves published ranks, repeat recordings, credits and edition',
+  test(
+      'preserves published ranks, distinct editions with identical credits and week',
       () async {
     var week = _week;
     final chart = _provider((request) async {
@@ -53,6 +58,7 @@ void main() {
     final rows = await chart.fetch(' global ', isCurrent: () => true);
     expect(rows.map((r) => (r.rank, r.title, r.artist)),
         [(1, 'Café & 東京', 'A & B'), (2, 'Café & 東京', 'A & B')]);
+    expect(rows.first.id, isNot(rows.last.id));
     expect(rows.first.sourceUrl.toString(),
         'https://soundcharts.com/en/song/$_id');
     expect(rows.first.genres, isEmpty);
@@ -60,6 +66,60 @@ void main() {
     week = 'Week of December 21, 2026';
     await chart.fetch('GLOBAL', isCurrent: () => true);
     expect(chart.editionLabel('GLOBAL'), '$week · via Soundcharts');
+  });
+
+  const duplicates = {30: 10, 38: 8, 42: 22};
+  final firstFifty = [
+    for (var rank = 1; rank <= 50; rank++)
+      _row(rank, title: 'Row $rank', href: _song(duplicates[rank] ?? rank)),
+  ].join();
+  final originalRanks = [
+    for (var rank = 1; rank <= 50; rank++)
+      if (!duplicates.containsKey(rank)) rank,
+  ];
+
+  test('Amazon fills exact ID repeats from later public ranks in one request',
+      () async {
+    var calls = 0;
+    final chart = _provider((request) async {
+      calls++;
+      expect(request.url.toString(), _global);
+      return _page(
+          _chart(firstFifty + _row(51) + _row(52) + _row(53) + _row(54)));
+    });
+    final rows = await chart.fetch('GLOBAL', limit: 50, isCurrent: () => true);
+    expect(rows.map((row) => row.rank), [...originalRanks, 51, 52, 53]);
+    expect(rows.map((row) => row.id).toSet(), hasLength(50));
+    expect(rows[9].title, 'Row 10');
+    expect(rows.last.sourceUrl?.path, _song(53));
+    expect(calls, 1);
+  });
+
+  test('Amazon keeps the disclosed ranks when extra rows are unusable',
+      () async {
+    var calls = 0;
+    final chart = _provider((_) async {
+      calls++;
+      return _page(_chart(firstFifty +
+          _row(51, title: '????') +
+          _row(52, href: '/en/private') +
+          _row(53, artist: '') +
+          _row(54, href: _song(10)) +
+          _row(55, href: 'https://example.org${_song(55)}') +
+          _row(56).replaceFirst('<a ', '<a hidden ') +
+          _row(20)));
+    });
+    final rows = await chart.fetch('GLOBAL', limit: 50, isCurrent: () => true);
+    expect(rows.map((row) => row.rank), originalRanks);
+    expect(calls, 1);
+  });
+
+  test('Amazon skips masked extra rows before a distinct public recording',
+      () async {
+    final chart = _provider((_) async => _page(_chart(
+        _row(1) + _row(2, href: _song(1)) + _row(3, artist: '???') + _row(4))));
+    final rows = await chart.fetch('GLOBAL', limit: 2, isCurrent: () => true);
+    expect(rows.map((row) => row.rank), [1, 4]);
   });
 
   test(

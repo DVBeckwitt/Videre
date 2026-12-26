@@ -12,6 +12,7 @@ class AmazonMusicChartProvider implements RankedMusicChartProvider {
 
   static final _global =
       Uri.https('soundcharts.com', '/en/charts/amazon/worldwide');
+  static const _publishedLimit = 100;
   static final _week = DateFormat("'Week of' MMMM d, yyyy", 'en_US');
   static final _songPath = RegExp(
     r'^/en/song/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$',
@@ -69,8 +70,12 @@ class AmazonMusicChartProvider implements RankedMusicChartProvider {
     final list = doc.querySelector('.chart-panel__list');
     final rows = list?.querySelectorAll('a.rank');
     if (rows == null || rows.isEmpty) throw invalid;
+    final count = limit.clamp(1, musicChartMaximumLimit);
+    final seen = <String>{};
     final entries = <MusicChartEntry>[];
-    for (final row in rows.take(limit.clamp(1, musicChartMaximumLimit))) {
+    // Soundcharts can publish the same song UUID at several positions. Use
+    // its first rank and look only within this edition's public Top 100.
+    for (final (index, row) in rows.take(_publishedLimit).indexed) {
       final rank =
           int.tryParse(row.querySelector('.rank__position')?.text.trim() ?? '');
       final title = row.querySelector('.rank__name')?.text.trim();
@@ -78,7 +83,9 @@ class AmazonMusicChartProvider implements RankedMusicChartProvider {
       final path = row.attributes['href'] ?? '';
       final id = _songPath.firstMatch(path)?.group(1);
       if (rank == null ||
-          rank != entries.length + 1 ||
+          rank != index + 1 ||
+          row.attributes.containsKey('hidden') ||
+          row.attributes['aria-hidden'] == 'true' ||
           title == null ||
           title.isEmpty ||
           _masked.hasMatch(title) ||
@@ -86,8 +93,12 @@ class AmazonMusicChartProvider implements RankedMusicChartProvider {
           artist.isEmpty ||
           _masked.hasMatch(artist) ||
           id == null) {
-        throw invalid;
+        // Keep strict validation for the requested positions. Missing or
+        // masked extras cannot invalidate the original disclosed songs.
+        if (index < count) throw invalid;
+        continue;
       }
+      if (!seen.add(id)) continue;
       entries.add(MusicChartEntry(
         rank: rank,
         title: title,
@@ -95,6 +106,7 @@ class AmazonMusicChartProvider implements RankedMusicChartProvider {
         id: id,
         sourceUrl: _global.resolve(path),
       ));
+      if (entries.length == count) break;
     }
     _publishedWeek = week;
     return List.unmodifiable(entries);
