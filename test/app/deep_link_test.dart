@@ -283,6 +283,24 @@ void main() {
     }
   });
 
+  test('incoming video links keep a fragment timestamp alongside other fields',
+      () async {
+    const id = 'urlfixture1';
+    for (final (suffix, expected) in [
+      ('?si=tag#t=1m15s&ref=share', const Duration(seconds: 75)),
+      ('#ref=share&t=0', Duration.zero),
+      ('?start=12#ref=share&t=75', const Duration(seconds: 12)),
+      ('#ref=share%26t%3D75', null),
+      ('#ref=share&t=bad', null),
+    ]) {
+      final address = 'https://youtu.be/$id$suffix';
+      await app.openAppLink(address, true);
+      final args = appRouter.current.argsAs<TvVideoRouteArgs>();
+      expect(args.videoId, id);
+      expect(args.startAt, expected, reason: suffix);
+    }
+  });
+
   test('attribution wrappers unwrap only bounded relative content paths', () {
     String wrap(String target) =>
         Uri.https('youtube.com', '/attribution_link', {'u': target}).toString();

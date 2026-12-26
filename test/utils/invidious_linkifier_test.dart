@@ -47,6 +47,10 @@ void main() {
         '$origin/watch?v=dQw4w9WgXcQ&t=12 $origin/watch?v=dQw4w9WgXcQ&t=30');
     expect(
         links.rewriteText(
+            'https://youtube.com/embed/urlfixture1?tracking=a#ref=share&t=1m15s&tag=b'),
+        '$origin/watch?v=urlfixture1&t=1m15s');
+    expect(
+        links.rewriteText(
             'https://music.youtube.com/browse/VLPLmusic https://youtube.com/results?search_query=quiet%20piano'),
         '$origin/playlist?list=PLmusic $origin/search?q=quiet+piano');
     expect(links.rewriteText('https://youtube.com/@example?si=private'),

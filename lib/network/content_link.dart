@@ -316,12 +316,12 @@ class ContentLink {
   }
 
   static String? _parseTimestamp(Uri uri) {
-    final fragment = uri.fragment;
     for (final value in [
       uri.queryParameters['t'],
       uri.queryParameters['start'],
       uri.queryParameters['time_continue'],
-      fragment.startsWith('t=') ? fragment.substring(2) : null
+      for (final field in uri.fragment.split('&'))
+        if (field.startsWith('t=')) field.substring(2),
     ]) {
       if (value != null && _timestamp.hasMatch(value)) return value;
     }
