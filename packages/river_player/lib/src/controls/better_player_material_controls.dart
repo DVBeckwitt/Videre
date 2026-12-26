@@ -1,14 +1,11 @@
-import 'dart:async';
-
 // Flutter imports:
 import 'package:flutter/material.dart';
 import 'package:river_player/src/configuration/better_player_controls_configuration.dart';
 import 'package:river_player/src/controls/better_player_clickable_widget.dart';
-import 'package:river_player/src/controls/better_player_controls_state.dart';
+import 'package:river_player/src/controls/stock_player_controls_state.dart';
 import 'package:river_player/src/controls/better_player_material_progress_bar.dart';
 import 'package:river_player/src/controls/better_player_multiple_gesture_detector.dart';
 import 'package:river_player/src/controls/better_player_progress_colors.dart';
-import 'package:river_player/src/core/better_player_controller.dart';
 import 'package:river_player/src/core/better_player_utils.dart';
 import 'package:river_player/src/video_player/video_player.dart';
 
@@ -32,40 +29,17 @@ class BetterPlayerMaterialControls extends StatefulWidget {
 }
 
 class _BetterPlayerMaterialControlsState
-    extends BetterPlayerControlsState<BetterPlayerMaterialControls> {
-  VideoPlayerValue? _latestValue;
-  double? _latestVolume;
-  Timer? _hideTimer;
-  Timer? _initTimer;
-  Timer? _showAfterExpandCollapseTimer;
-  bool _displayTapped = false;
-  bool _wasLoading = false;
-  VideoPlayerController? _controller;
-  BetterPlayerController? _betterPlayerController;
-  StreamSubscription? _controlsVisibilityStreamSubscription;
-
+    extends StockPlayerControlsState<BetterPlayerMaterialControls> {
   BetterPlayerControlsConfiguration get _controlsConfiguration =>
       widget.controlsConfiguration;
-
-  @override
-  VideoPlayerValue? get latestValue => _latestValue;
-
-  @override
-  BetterPlayerController? get betterPlayerController => _betterPlayerController;
 
   @override
   BetterPlayerControlsConfiguration get betterPlayerControlsConfiguration =>
       _controlsConfiguration;
 
   @override
-  Widget build(BuildContext context) {
-    return buildLTRDirectionality(_buildMainWidget());
-  }
-
-  ///Builds main widget of the controls.
-  Widget _buildMainWidget() {
-    _wasLoading = isLoading(_latestValue);
-    if (_latestValue?.hasError == true) {
+  Widget buildControls() {
+    if (latestValue.hasError) {
       return Container(
         color: Colors.black,
         child: _buildErrorWidget(),
@@ -96,7 +70,7 @@ class _BetterPlayerMaterialControlsState
         child: Stack(
           fit: StackFit.expand,
           children: [
-            if (_wasLoading)
+            if (wasLoading)
               Center(child: _buildLoadingWidget())
             else
               _buildHitArea(),
@@ -114,43 +88,12 @@ class _BetterPlayerMaterialControlsState
     );
   }
 
-  @override
-  void dispose() {
-    _dispose();
-    super.dispose();
-  }
-
-  void _dispose() {
-    _controller?.removeListener(_updateState);
-    _hideTimer?.cancel();
-    _initTimer?.cancel();
-    _showAfterExpandCollapseTimer?.cancel();
-    _controlsVisibilityStreamSubscription?.cancel();
-  }
-
-  @override
-  void didChangeDependencies() {
-    final _oldController = _betterPlayerController;
-    _betterPlayerController = BetterPlayerController.of(context);
-    _controller = _betterPlayerController!.videoPlayerController;
-    _latestValue = _controller!.value;
-
-    if (_oldController != _betterPlayerController) {
-      _dispose();
-      _initialize();
-    }
-
-    super.didChangeDependencies();
-  }
-
   Widget _buildErrorWidget() {
     final errorBuilder =
-        _betterPlayerController!.betterPlayerConfiguration.errorBuilder;
+        betterPlayerController.betterPlayerConfiguration.errorBuilder;
     if (errorBuilder != null) {
-      return errorBuilder(
-          context,
-          _betterPlayerController!
-              .videoPlayerController!.value.errorDescription);
+      return errorBuilder(context,
+          betterPlayerController.videoPlayerController!.value.errorDescription);
     } else {
       final textStyle = TextStyle(color: _controlsConfiguration.textColor);
       return Center(
@@ -163,16 +106,16 @@ class _BetterPlayerMaterialControlsState
               size: 42,
             ),
             Text(
-              _betterPlayerController!.translations.generalDefaultError,
+              betterPlayerController.translations.generalDefaultError,
               style: textStyle,
             ),
             if (_controlsConfiguration.enableRetry)
               TextButton(
                 onPressed: () {
-                  _betterPlayerController!.retryDataSource();
+                  betterPlayerController.retryDataSource();
                 },
                 child: Text(
-                  _betterPlayerController!.translations.generalRetry,
+                  betterPlayerController.translations.generalRetry,
                   style: textStyle.copyWith(fontWeight: FontWeight.bold),
                 ),
               )
@@ -183,7 +126,7 @@ class _BetterPlayerMaterialControlsState
   }
 
   Widget _buildTopBar() {
-    if (!betterPlayerController!.controlsEnabled) {
+    if (!betterPlayerController.controlsEnabled) {
       return const SizedBox();
     }
 
@@ -216,8 +159,8 @@ class _BetterPlayerMaterialControlsState
   Widget _buildPipButton() {
     return BetterPlayerMaterialClickableWidget(
       onTap: () {
-        betterPlayerController!.enablePictureInPicture(
-            betterPlayerController!.betterPlayerGlobalKey!);
+        betterPlayerController.enablePictureInPicture(
+            betterPlayerController.betterPlayerGlobalKey!);
       },
       child: Padding(
         padding: const EdgeInsets.all(8),
@@ -232,11 +175,11 @@ class _BetterPlayerMaterialControlsState
   Widget _buildPipButtonWrapperWidget(
       bool hideStuff, void Function() onPlayerHide) {
     return FutureBuilder<bool>(
-      future: betterPlayerController!.isPictureInPictureSupported(),
+      future: betterPlayerController.isPictureInPictureSupported(),
       builder: (context, snapshot) {
         final bool isPipSupported = snapshot.data ?? false;
         if (isPipSupported &&
-            _betterPlayerController!.betterPlayerGlobalKey != null) {
+            betterPlayerController.betterPlayerGlobalKey != null) {
           return AnimatedOpacity(
             opacity: hideStuff ? 0.0 : 1.0,
             duration: betterPlayerControlsConfiguration.controlsHideTime,
@@ -274,7 +217,7 @@ class _BetterPlayerMaterialControlsState
   }
 
   Widget _buildBottomBar() {
-    if (!betterPlayerController!.controlsEnabled) {
+    if (!betterPlayerController.controlsEnabled) {
       return const SizedBox();
     }
     return AnimatedOpacity(
@@ -291,10 +234,10 @@ class _BetterPlayerMaterialControlsState
               child: Row(
                 children: [
                   if (_controlsConfiguration.enablePlayPause)
-                    _buildPlayPause(_controller!)
+                    _buildPlayPause(videoController)
                   else
                     const SizedBox(),
-                  if (_betterPlayerController!.isLiveStream())
+                  if (betterPlayerController.isLiveStream())
                     _buildLiveWidget()
                   else
                     _controlsConfiguration.enableProgressText
@@ -302,7 +245,7 @@ class _BetterPlayerMaterialControlsState
                         : const SizedBox(),
                   const Spacer(),
                   if (_controlsConfiguration.enableMute)
-                    _buildMuteButton(_controller)
+                    _buildMuteButton(videoController)
                   else
                     const SizedBox(),
                   if (_controlsConfiguration.enableFullscreen)
@@ -312,7 +255,7 @@ class _BetterPlayerMaterialControlsState
                 ],
               ),
             ),
-            if (_betterPlayerController!.isLiveStream())
+            if (betterPlayerController.isLiveStream())
               const SizedBox()
             else
               _controlsConfiguration.enableProgressBar
@@ -326,7 +269,7 @@ class _BetterPlayerMaterialControlsState
 
   Widget _buildLiveWidget() {
     return Text(
-      _betterPlayerController!.translations.controlsLive,
+      betterPlayerController.translations.controlsLive,
       style: TextStyle(
           color: _controlsConfiguration.liveTextColor,
           fontWeight: FontWeight.bold),
@@ -337,7 +280,7 @@ class _BetterPlayerMaterialControlsState
     return Padding(
       padding: EdgeInsets.only(right: 12.0),
       child: BetterPlayerMaterialClickableWidget(
-        onTap: _onExpandCollapse,
+        onTap: toggleFullScreen,
         child: AnimatedOpacity(
           opacity: controlsNotVisible ? 0.0 : 1.0,
           duration: _controlsConfiguration.controlsHideTime,
@@ -346,7 +289,7 @@ class _BetterPlayerMaterialControlsState
             padding: const EdgeInsets.symmetric(horizontal: 8.0),
             child: Center(
               child: Icon(
-                _betterPlayerController!.isFullScreen
+                betterPlayerController.isFullScreen
                     ? _controlsConfiguration.fullscreenDisableIcon
                     : _controlsConfiguration.fullscreenEnableIcon,
                 color: _controlsConfiguration.iconsColor,
@@ -359,7 +302,7 @@ class _BetterPlayerMaterialControlsState
   }
 
   Widget _buildHitArea() {
-    if (!betterPlayerController!.controlsEnabled) {
+    if (!betterPlayerController.controlsEnabled) {
       return const SizedBox();
     }
     return Container(
@@ -378,7 +321,7 @@ class _BetterPlayerMaterialControlsState
       color: _controlsConfiguration.controlBarColor,
       width: double.infinity,
       height: double.infinity,
-      child: _betterPlayerController?.isLiveStream() == true
+      child: betterPlayerController.isLiveStream() == true
           ? const SizedBox()
           : Row(
               mainAxisAlignment: MainAxisAlignment.spaceEvenly,
@@ -387,7 +330,7 @@ class _BetterPlayerMaterialControlsState
                   Expanded(child: _buildSkipButton())
                 else
                   const SizedBox(),
-                Expanded(child: _buildReplayButton(_controller!)),
+                Expanded(child: _buildReplayButton(videoController)),
                 if (_controlsConfiguration.enableSkips)
                   Expanded(child: _buildForwardButton())
                 else
@@ -444,7 +387,7 @@ class _BetterPlayerMaterialControlsState
   }
 
   Widget _buildReplayButton(VideoPlayerController controller) {
-    final bool isFinished = isVideoFinished(_latestValue);
+    final bool isFinished = isVideoFinished(latestValue);
     return _buildHitAreaClickableButton(
       icon: isFinished
           ? Icon(
@@ -461,18 +404,18 @@ class _BetterPlayerMaterialControlsState
             ),
       onClicked: () {
         if (isFinished) {
-          if (_latestValue != null && _latestValue!.isPlaying) {
-            if (_displayTapped) {
+          if (latestValue.isPlaying) {
+            if (displayTapped) {
               changePlayerControlsNotVisible(true);
             } else {
               cancelAndRestartTimer();
             }
           } else {
-            _onPlayPause();
+            playPause();
             changePlayerControlsNotVisible(true);
           }
         } else {
-          _onPlayPause();
+          playPause();
         }
       },
     );
@@ -480,13 +423,13 @@ class _BetterPlayerMaterialControlsState
 
   Widget _buildNextVideoWidget() {
     return StreamBuilder<int?>(
-      stream: _betterPlayerController!.nextVideoTimeStream,
+      stream: betterPlayerController.nextVideoTimeStream,
       builder: (context, snapshot) {
         final time = snapshot.data;
         if (time != null && time > 0) {
           return BetterPlayerMaterialClickableWidget(
             onTap: () {
-              _betterPlayerController!.playNextVideo();
+              betterPlayerController.playNextVideo();
             },
             child: Align(
               alignment: Alignment.bottomRight,
@@ -501,7 +444,7 @@ class _BetterPlayerMaterialControlsState
                 child: Padding(
                   padding: const EdgeInsets.all(12),
                   child: Text(
-                    "${_betterPlayerController!.translations.controlsNextVideoIn} $time...",
+                    "${betterPlayerController.translations.controlsNextVideoIn} $time...",
                     style: const TextStyle(color: Colors.white),
                   ),
                 ),
@@ -521,11 +464,11 @@ class _BetterPlayerMaterialControlsState
     return BetterPlayerMaterialClickableWidget(
       onTap: () {
         cancelAndRestartTimer();
-        if (_latestValue!.volume == 0) {
-          _betterPlayerController!.setVolume(_latestVolume ?? 0.5);
+        if (latestValue.volume == 0) {
+          betterPlayerController.setVolume(previousVolume ?? 0.5);
         } else {
-          _latestVolume = controller!.value.volume;
-          _betterPlayerController!.setVolume(0.0);
+          previousVolume = controller!.value.volume;
+          betterPlayerController.setVolume(0.0);
         }
       },
       child: AnimatedOpacity(
@@ -536,7 +479,7 @@ class _BetterPlayerMaterialControlsState
             height: _controlsConfiguration.controlBarHeight,
             padding: const EdgeInsets.symmetric(horizontal: 8),
             child: Icon(
-              (_latestValue != null && _latestValue!.volume > 0)
+              (latestValue.volume > 0)
                   ? _controlsConfiguration.muteIcon
                   : _controlsConfiguration.unMuteIcon,
               color: _controlsConfiguration.iconsColor,
@@ -550,7 +493,7 @@ class _BetterPlayerMaterialControlsState
   Widget _buildPlayPause(VideoPlayerController controller) {
     return BetterPlayerMaterialClickableWidget(
       key: const Key("better_player_material_controls_play_pause_button"),
-      onTap: _onPlayPause,
+      onTap: playPause,
       child: Container(
         height: double.infinity,
         margin: const EdgeInsets.symmetric(horizontal: 4),
@@ -566,11 +509,8 @@ class _BetterPlayerMaterialControlsState
   }
 
   Widget _buildPosition() {
-    final position =
-        _latestValue != null ? _latestValue!.position : Duration.zero;
-    final duration = _latestValue != null && _latestValue!.duration != null
-        ? _latestValue!.duration!
-        : Duration.zero;
+    final position = latestValue.position;
+    final duration = latestValue.duration ?? Duration.zero;
 
     return Padding(
       padding: _controlsConfiguration.enablePlayPause
@@ -598,102 +538,6 @@ class _BetterPlayerMaterialControlsState
     );
   }
 
-  @override
-  void cancelAndRestartTimer() {
-    _hideTimer?.cancel();
-    _startHideTimer();
-
-    changePlayerControlsNotVisible(false);
-    _displayTapped = true;
-  }
-
-  Future<void> _initialize() async {
-    _controller!.addListener(_updateState);
-
-    _updateState();
-
-    if ((_controller!.value.isPlaying) ||
-        _betterPlayerController!.betterPlayerConfiguration.autoPlay) {
-      _startHideTimer();
-    }
-
-    if (_controlsConfiguration.showControlsOnInitialize) {
-      _initTimer = Timer(const Duration(milliseconds: 200), () {
-        changePlayerControlsNotVisible(false);
-      });
-    }
-
-    _controlsVisibilityStreamSubscription =
-        _betterPlayerController!.controlsVisibilityStream.listen((state) {
-      changePlayerControlsNotVisible(!state);
-      if (!controlsNotVisible) {
-        cancelAndRestartTimer();
-      }
-    });
-  }
-
-  void _onExpandCollapse() {
-    changePlayerControlsNotVisible(true);
-    _betterPlayerController!.toggleFullScreen();
-    _showAfterExpandCollapseTimer =
-        Timer(_controlsConfiguration.controlsHideTime, () {
-      setState(() {
-        cancelAndRestartTimer();
-      });
-    });
-  }
-
-  void _onPlayPause() {
-    bool isFinished = false;
-
-    if (_latestValue?.position != null && _latestValue?.duration != null) {
-      isFinished = _latestValue!.position >= _latestValue!.duration!;
-    }
-
-    if (_controller!.value.isPlaying) {
-      changePlayerControlsNotVisible(false);
-      _hideTimer?.cancel();
-      _betterPlayerController!.pause();
-    } else {
-      cancelAndRestartTimer();
-
-      if (!_controller!.value.initialized) {
-      } else {
-        if (isFinished) {
-          _betterPlayerController!.seekTo(const Duration());
-        }
-        _betterPlayerController!.play();
-        _betterPlayerController!.cancelNextVideoTimer();
-      }
-    }
-  }
-
-  void _startHideTimer() {
-    if (_betterPlayerController!.controlsAlwaysVisible) {
-      return;
-    }
-    _hideTimer = Timer(const Duration(milliseconds: 3000), () {
-      changePlayerControlsNotVisible(true);
-    });
-  }
-
-  void _updateState() {
-    if (mounted) {
-      if (!controlsNotVisible ||
-          isVideoFinished(_controller!.value) ||
-          _wasLoading ||
-          isLoading(_controller!.value)) {
-        setState(() {
-          _latestValue = _controller!.value;
-          if (isVideoFinished(_latestValue) &&
-              _betterPlayerController?.isLiveStream() == false) {
-            changePlayerControlsNotVisible(false);
-          }
-        });
-      }
-    }
-  }
-
   Widget _buildProgressBar() {
     return Expanded(
       flex: 40,
@@ -701,13 +545,13 @@ class _BetterPlayerMaterialControlsState
         alignment: Alignment.bottomCenter,
         padding: const EdgeInsets.symmetric(horizontal: 12),
         child: BetterPlayerMaterialVideoProgressBar(
-          _controller,
-          _betterPlayerController,
+          videoController,
+          betterPlayerController,
           onDragStart: () {
-            _hideTimer?.cancel();
+            cancelHideTimer();
           },
           onDragEnd: () {
-            _startHideTimer();
+            startHideTimer();
           },
           onTapDown: () {
             cancelAndRestartTimer();
@@ -724,7 +568,7 @@ class _BetterPlayerMaterialControlsState
   }
 
   void _onPlayerHide() {
-    _betterPlayerController!.toggleControlsVisibility(!controlsNotVisible);
+    betterPlayerController.toggleControlsVisibility(!controlsNotVisible);
     widget.onControlsVisibilityChanged(!controlsNotVisible);
   }
 

@@ -157,31 +157,10 @@ abstract class BetterPlayerControlsState<T extends StatefulWidget>
     final bool isSelected =
         betterPlayerController!.videoPlayerController!.value.speed == value;
 
-    return BetterPlayerMaterialClickableWidget(
-      onTap: () {
-        Navigator.of(context).pop();
-        betterPlayerController!.setSpeed(value);
-      },
-      child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 8),
-        child: Row(
-          children: [
-            SizedBox(width: isSelected ? 8 : 16),
-            Visibility(
-                visible: isSelected,
-                child: Icon(
-                  Icons.check_outlined,
-                  color:
-                      betterPlayerControlsConfiguration.overflowModalTextColor,
-                )),
-            const SizedBox(width: 16),
-            Text(
-              "$value x",
-              style: _getOverflowMenuElementTextStyle(isSelected),
-            )
-          ],
-        ),
-      ),
+    return _buildSelectionRow(
+      label: "$value x",
+      isSelected: isSelected,
+      onSelected: () => betterPlayerController!.setSpeed(value),
     );
   }
 
@@ -228,40 +207,20 @@ abstract class BetterPlayerControlsState<T extends StatefulWidget>
   }
 
   Widget _buildSubtitlesSourceRow(BetterPlayerSubtitlesSource subtitlesSource) {
-    final selectedSourceType =
-        betterPlayerController!.betterPlayerSubtitlesSource;
-    final bool isSelected = (subtitlesSource == selectedSourceType) ||
+    final selectedSource = betterPlayerController!.betterPlayerSubtitlesSource;
+    final bool isSelected = (subtitlesSource == selectedSource) ||
         (subtitlesSource.type == BetterPlayerSubtitlesSourceType.none &&
-            subtitlesSource.type == selectedSourceType!.type);
+            (selectedSource == null ||
+                selectedSource.type == BetterPlayerSubtitlesSourceType.none));
 
-    return BetterPlayerMaterialClickableWidget(
-      onTap: () {
-        Navigator.of(context).pop();
-        betterPlayerController!.setupSubtitleSource(subtitlesSource);
-      },
-      child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 8),
-        child: Row(
-          children: [
-            SizedBox(width: isSelected ? 8 : 16),
-            Visibility(
-                visible: isSelected,
-                child: Icon(
-                  Icons.check_outlined,
-                  color:
-                      betterPlayerControlsConfiguration.overflowModalTextColor,
-                )),
-            const SizedBox(width: 16),
-            Text(
-              subtitlesSource.type == BetterPlayerSubtitlesSourceType.none
-                  ? betterPlayerController!.translations.generalNone
-                  : subtitlesSource.name ??
-                      betterPlayerController!.translations.generalDefault,
-              style: _getOverflowMenuElementTextStyle(isSelected),
-            ),
-          ],
-        ),
-      ),
+    return _buildSelectionRow(
+      label: subtitlesSource.type == BetterPlayerSubtitlesSourceType.none
+          ? betterPlayerController!.translations.generalNone
+          : subtitlesSource.name ??
+              betterPlayerController!.translations.generalDefault,
+      isSelected: isSelected,
+      onSelected: () =>
+          betterPlayerController!.setupSubtitleSource(subtitlesSource),
     );
   }
 
@@ -317,62 +276,20 @@ abstract class BetterPlayerControlsState<T extends StatefulWidget>
         betterPlayerController!.betterPlayerAsmsTrack;
     final bool isSelected = selectedTrack != null && selectedTrack == track;
 
-    return BetterPlayerMaterialClickableWidget(
-      onTap: () {
-        Navigator.of(context).pop();
-        betterPlayerController!.setTrack(track);
-      },
-      child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 8),
-        child: Row(
-          children: [
-            SizedBox(width: isSelected ? 8 : 16),
-            Visibility(
-                visible: isSelected,
-                child: Icon(
-                  Icons.check_outlined,
-                  color:
-                      betterPlayerControlsConfiguration.overflowModalTextColor,
-                )),
-            const SizedBox(width: 16),
-            Text(
-              trackName,
-              style: _getOverflowMenuElementTextStyle(isSelected),
-            ),
-          ],
-        ),
-      ),
+    return _buildSelectionRow(
+      label: trackName,
+      isSelected: isSelected,
+      onSelected: () => betterPlayerController!.setTrack(track),
     );
   }
 
   Widget _buildResolutionSelectionRow(String name, String url) {
     final bool isSelected =
         url == betterPlayerController!.betterPlayerDataSource!.url;
-    return BetterPlayerMaterialClickableWidget(
-      onTap: () {
-        Navigator.of(context).pop();
-        betterPlayerController!.setResolution(url);
-      },
-      child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 8),
-        child: Row(
-          children: [
-            SizedBox(width: isSelected ? 8 : 16),
-            Visibility(
-                visible: isSelected,
-                child: Icon(
-                  Icons.check_outlined,
-                  color:
-                      betterPlayerControlsConfiguration.overflowModalTextColor,
-                )),
-            const SizedBox(width: 16),
-            Text(
-              name,
-              style: _getOverflowMenuElementTextStyle(isSelected),
-            ),
-          ],
-        ),
-      ),
+    return _buildSelectionRow(
+      label: name,
+      isSelected: isSelected,
+      onSelected: () => betterPlayerController!.setResolution(url),
     );
   }
 
@@ -407,27 +324,37 @@ abstract class BetterPlayerControlsState<T extends StatefulWidget>
 
   Widget _buildAudioTrackRow(
       BetterPlayerAsmsAudioTrack audioTrack, bool isSelected) {
+    return _buildSelectionRow(
+      label: audioTrack.label ??
+          betterPlayerController!.translations.generalDefault,
+      isSelected: isSelected,
+      onSelected: () => betterPlayerController!.setAudioTrack(audioTrack),
+    );
+  }
+
+  Widget _buildSelectionRow({
+    required String label,
+    required bool isSelected,
+    required VoidCallback onSelected,
+  }) {
     return BetterPlayerMaterialClickableWidget(
       onTap: () {
         Navigator.of(context).pop();
-        betterPlayerController!.setAudioTrack(audioTrack);
+        onSelected();
       },
       child: Padding(
         padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 8),
         child: Row(
           children: [
             SizedBox(width: isSelected ? 8 : 16),
-            Visibility(
-                visible: isSelected,
-                child: Icon(
-                  Icons.check_outlined,
+            if (isSelected)
+              Icon(Icons.check_outlined,
                   color:
-                      betterPlayerControlsConfiguration.overflowModalTextColor,
-                )),
+                      betterPlayerControlsConfiguration.overflowModalTextColor),
             const SizedBox(width: 16),
-            Text(
-              audioTrack.label!,
-              style: _getOverflowMenuElementTextStyle(isSelected),
+            Flexible(
+              child: Text(label,
+                  style: _getOverflowMenuElementTextStyle(isSelected)),
             ),
           ],
         ),

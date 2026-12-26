@@ -3,7 +3,9 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:river_player/river_player.dart';
+import 'package:river_player/src/controls/better_player_cupertino_controls.dart';
 import 'package:river_player/src/controls/better_player_cupertino_progress_bar.dart';
+import 'package:river_player/src/controls/better_player_material_controls.dart';
 import 'package:river_player/src/controls/better_player_material_progress_bar.dart';
 import 'package:river_player/src/core/better_player_with_controls.dart';
 import 'package:river_player/src/video_player/video_player.dart';
@@ -42,6 +44,9 @@ class _Controller extends BetterPlayerController {
         ));
 
   @override
+  bool isLiveStream() => false;
+
+  @override
   BetterPlayerDataSource get betterPlayerDataSource => BetterPlayerDataSource(
         BetterPlayerDataSourceType.file,
         'unused.mp4',
@@ -63,8 +68,156 @@ class _SeekController extends _Controller {
   Future<void> play() async => plays++;
 }
 
+class _MenuController extends Fake implements BetterPlayerController {
+  _MenuController(this.track);
+  final BetterPlayerAsmsAudioTrack track;
+  @override
+  final translations =
+      BetterPlayerTranslations(generalDefault: 'Localized default');
+  @override
+  final betterPlayerConfiguration = const BetterPlayerConfiguration();
+  @override
+  final List<BetterPlayerSubtitlesSource> betterPlayerSubtitlesSourceList = [];
+  @override
+  BetterPlayerSubtitlesSource? betterPlayerSubtitlesSource;
+  @override
+  List<BetterPlayerAsmsAudioTrack> get betterPlayerAsmsAudioTracks => [track];
+  @override
+  BetterPlayerAsmsAudioTrack? get betterPlayerAsmsAudioTrack => track;
+  BetterPlayerAsmsAudioTrack? tappedAudio;
+  @override
+  Future<bool> setAudioTrack(BetterPlayerAsmsAudioTrack track) async {
+    tappedAudio = track;
+    return true;
+  }
+
+  @override
+  Future<void> setupSubtitleSource(BetterPlayerSubtitlesSource source,
+      {bool sourceInitialize = false}) async {
+    betterPlayerSubtitlesSource = source;
+  }
+}
+
+class _Controls extends StatefulWidget {
+  const _Controls(this.controller);
+  final _MenuController controller;
+  @override
+  State<_Controls> createState() => _ControlsState();
+}
+
+class _ControlsState extends BetterPlayerControlsState<_Controls> {
+  @override
+  BetterPlayerController get betterPlayerController => widget.controller;
+  @override
+  BetterPlayerControlsConfiguration get betterPlayerControlsConfiguration =>
+      const BetterPlayerControlsConfiguration(
+          enablePlaybackSpeed: false, enableQualities: false);
+  @override
+  VideoPlayerValue? get latestValue => null;
+  @override
+  void cancelAndRestartTimer() {}
+  @override
+  Widget build(BuildContext context) =>
+      TextButton(onPressed: onShowMoreClicked, child: const Text('Options'));
+}
+
+Future<void> _openSelector(
+    WidgetTester tester, _MenuController controller, String menu) async {
+  tester.view.physicalSize = const Size(320, 680);
+  tester.view.devicePixelRatio = 1;
+  addTearDown(tester.view.resetPhysicalSize);
+  addTearDown(tester.view.resetDevicePixelRatio);
+  await tester.pumpWidget(MaterialApp(
+    builder: (context, child) => MediaQuery(
+      data: MediaQuery.of(context).copyWith(textScaler: TextScaler.linear(1.6)),
+      child: child!,
+    ),
+    home: Scaffold(body: _Controls(controller)),
+  ));
+  await tester.tap(find.text('Options'));
+  await tester.pumpAndSettle();
+  await tester.tap(find.text(menu));
+  await tester.pumpAndSettle();
+}
+
 void main() {
+  testWidgets('no active subtitle selects None', (tester) async {
+    final controller = _MenuController(BetterPlayerAsmsAudioTrack());
+    await _openSelector(tester, controller, 'Subtitles');
+    expect(tester.takeException(), isNull);
+    expect(find.byIcon(Icons.check_outlined), findsOneWidget);
+    await tester.tap(find.text('None'));
+    await tester.pumpAndSettle();
+    expect(controller.betterPlayerSubtitlesSource?.type,
+        BetterPlayerSubtitlesSourceType.none);
+    expect(find.text('None'), findsNothing);
+  });
+  testWidgets('unlabeled audio track keeps identity under localized fallback',
+      (tester) async {
+    final controller = _MenuController(BetterPlayerAsmsAudioTrack(id: 42));
+    await _openSelector(tester, controller, 'Audio');
+    expect(tester.takeException(), isNull);
+    await tester.tap(find.text('Localized default'));
+    await tester.pumpAndSettle();
+    expect(controller.tappedAudio, same(controller.track));
+    expect(find.text('Localized default'), findsNothing);
+  });
+  testWidgets('long selected audio label wraps on a narrow scaled display',
+      (tester) async {
+    const label =
+        'English commentary with descriptive narration and alternative sound mix';
+    final controller =
+        _MenuController(BetterPlayerAsmsAudioTrack(label: label));
+    await _openSelector(tester, controller, 'Audio');
+    expect(tester.takeException(), isNull);
+    expect(tester.getRect(find.text(label)).right, lessThanOrEqualTo(320));
+    await tester.tap(find.text(label));
+    await tester.pumpAndSettle();
+    expect(controller.tappedAudio, same(controller.track));
+  });
   for (final cupertino in [false, true]) {
+    testWidgets('controls release the previous player (Cupertino: $cupertino)',
+        (tester) async {
+      const config = BetterPlayerControlsConfiguration(
+          enablePip: false, enableFullscreen: false);
+      Future<void> show(_Controller player) => tester.pumpWidget(MaterialApp(
+            home: Scaffold(
+              body: BetterPlayerControllerProvider(
+                  controller: player,
+                  child: cupertino
+                      ? BetterPlayerCupertinoControls(
+                          controlsConfiguration: config,
+                          onControlsVisibilityChanged: (_) {})
+                      : BetterPlayerMaterialControls(
+                          controlsConfiguration: config,
+                          onControlsVisibilityChanged: (_) {})),
+            ),
+          ));
+      final old = _PausedVideo();
+      final next = _PausedVideo();
+      final replacement = _PausedVideo();
+      final player = _Controller()..videoPlayerController = next;
+      await show(_Controller()..videoPlayerController = old);
+      expect(old.subscribed, isTrue);
+      await show(player);
+      expect(old.subscribed, isFalse);
+      expect(next.subscribed, isTrue);
+      player.setControlsVisibility(false);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 250));
+      final state = tester.state<BetterPlayerControlsState>(find.byType(
+          cupertino
+              ? BetterPlayerCupertinoControls
+              : BetterPlayerMaterialControls));
+      expect(state.controlsNotVisible, isTrue);
+      player.videoPlayerController = replacement;
+      await show(player);
+      expect(next.subscribed, isFalse);
+      expect(replacement.subscribed, isTrue);
+      await tester.pumpWidget(const SizedBox());
+      expect(replacement.subscribed, isFalse);
+    });
+
     group('progress bar (Cupertino: $cupertino)', () {
       late _PausedVideo video;
       late _SeekController player;
