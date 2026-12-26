@@ -92,17 +92,20 @@ class TvPlaylistScreen extends PlaylistViewScreen {
               final videos = state.playlist.videos
                   .where((video) => !video.filterHide)
                   .toList();
+              final artworkVideos =
+                  videos.where((video) => !video.filtered).toList();
               final height = MediaQuery.sizeOf(context).height;
-              final imageHeight =
-                  height < 600 ? 0.0 : (height * .3).clamp(0.0, 240.0);
+              final imageHeight = artworkVideos.isEmpty || height < 600
+                  ? 0.0
+                  : (height * .3).clamp(0.0, 240.0);
               return scopeArtwork(
                   cubit.reference,
                   Stack(children: [
-                    if (videos.isNotEmpty)
+                    if (artworkVideos.isNotEmpty)
                       CarouselSlider.builder(
-                        itemCount: videos.length,
+                        itemCount: artworkVideos.length,
                         itemBuilder: (context, index, _) {
-                          final video = videos[index];
+                          final video = artworkVideos[index];
                           return playlistEntryBranding(
                               context,
                               video,
@@ -117,10 +120,10 @@ class TvPlaylistScreen extends PlaylistViewScreen {
                         options: CarouselOptions(
                           autoPlayCurve: Curves.easeInOutQuad,
                           viewportFraction: 1,
-                          enableInfiniteScroll: videos.length > 1,
+                          enableInfiniteScroll: artworkVideos.length > 1,
                           enlargeCenterPage: true,
                           autoPlayInterval: const Duration(seconds: 5),
-                          autoPlay: state.showImage && videos.length > 1,
+                          autoPlay: state.showImage && artworkVideos.length > 1,
                         ),
                       ),
                     AnimatedPositioned(

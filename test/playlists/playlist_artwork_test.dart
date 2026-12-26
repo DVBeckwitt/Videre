@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:cached_network_image/cached_network_image.dart';
+import 'package:carousel_slider/carousel_slider.dart';
 import 'package:clipious/app/states/app.dart';
 import 'package:clipious/globals.dart';
 import 'package:clipious/home/models/db/home_layout.dart';
@@ -18,8 +19,10 @@ import 'package:clipious/settings/states/settings.dart';
 import 'package:clipious/utils/models/image_object.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
 import 'package:clipious/videos/models/video.dart';
+import 'package:clipious/videos/views/tv/components/video_item.dart';
 import 'package:file/local.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_cache_manager/flutter_cache_manager.dart' as cache;
 import 'package:flutter_test/flutter_test.dart';
@@ -225,6 +228,62 @@ void main() {
       expect(tester.takeException(), isNull);
     });
   }
+
+  testWidgets('TV playlist requests filtered artwork only after row reveal',
+      (tester) async {
+    final restricted = preview.copyWith(filtered: true);
+    final visible = preview.copyWith(videoId: 'visible', videoThumbnails: [
+      ImageObject(null, '/vi/visible/mqdefault.jpg', 320, 180)
+    ]);
+    await show(tester,
+        tv: true,
+        size: const Size(1280, 900),
+        data: playlist.copyWith(videos: [restricted, visible]));
+    bool requested(String id) =>
+        images.requests.any((request) => request.url.contains('/vi/$id/'));
+    expect(requested('visible'), isTrue);
+    expect(requested('private-video'), isFalse);
+    expect(tester.widget<CarouselSlider>(find.byType(CarouselSlider)).itemCount,
+        1);
+
+    final row = find.byWidgetPredicate(
+        (w) => w is TvVideoItem && w.video.videoId == restricted.videoId);
+    final gesture =
+        find.descendant(of: row, matching: find.byType(GestureDetector)).first;
+    Focus.of(tester.element(gesture)).requestFocus();
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.select);
+    await tester.pump();
+    expect(requested('private-video'), isTrue);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'TV playlist removes carousel when refresh leaves only filtered artwork',
+      (tester) async {
+    await show(tester, tv: true, size: const Size(1280, 900));
+    expect(find.byType(CarouselSlider), findsOneWidget);
+    await tester.runAsync(() async {
+      playlists.response.complete(playlist.copyWith(videos: [
+        preview.copyWith(
+            videoId: 'restricted',
+            filtered: true,
+            videoThumbnails: [
+              ImageObject(null, '/vi/restricted/mqdefault.jpg', 320, 180)
+            ])
+      ]));
+      await Future<void>.delayed(Duration.zero);
+    });
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pump();
+    expect(
+        images.requests
+            .any((request) => request.url.contains('/vi/restricted/')),
+        isFalse);
+    expect(find.byType(CarouselSlider), findsNothing);
+    expect(find.byType(TvVideoItem), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
 
   for (final unavailable in ['removed', 'origin replaced', 'other profile']) {
     testWidgets(
