@@ -615,7 +615,8 @@ class _MusicHistoryScreenState extends State<MusicHistoryScreen> {
   Widget _row(_HistoryRow row, AppLocalizations locals,
       {List<_HistoryRow>? replayRows}) {
     return MusicRowActionMenu<_HistoryAction>(
-      key: ValueKey(('history-row-actions', row.event.id)),
+      // Every listen already keys its outer day-grouping column by event.
+      key: replayRows == null ? ValueKey(row.event.id) : null,
       child: Builder(
           builder: (rowContext) =>
               _buildTile(rowContext, row, locals, replayRows)),
@@ -803,7 +804,7 @@ class _MusicHistoryScreenState extends State<MusicHistoryScreen> {
           if (terms.every(row.searchText.contains)) row,
     ];
     final positions = {
-      for (final (index, row) in visible.indexed) ValueKey(_rowId(row)): index,
+      for (final (index, row) in visible.indexed) ValueKey(row.event.id): index,
     };
     final body = Column(children: [
       if (!_selection.active)

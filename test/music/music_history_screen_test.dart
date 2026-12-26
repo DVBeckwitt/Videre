@@ -678,6 +678,37 @@ void main() {
     expect(find.text('Other profile song'), findsNothing);
   });
 
+  for (final everyListen in [false, true]) {
+    testWidgets(
+        'history refresh keeps keyboard focus on the same event (every listen: $everyListen)',
+        (tester) async {
+      await tester.runAsync(() => seed(db, 'original', 'First song'));
+      await show(tester);
+      if (everyListen) {
+        await tester.tap(find.text('Every listen'));
+        await tester.pumpAndSettle();
+      }
+      final title = find.text('First song');
+      Focus.of(tester.element(title)).requestFocus();
+      await tester.pumpAndSettle();
+      expect(Focus.of(tester.element(title)).hasFocus, isTrue);
+
+      await tester.runAsync(() => seed(db, 'later', 'New song', order: 1));
+      await tester.pumpAndSettle();
+      expect(tester.getTopLeft(find.text('New song')).dy,
+          lessThan(tester.getTopLeft(title).dy));
+      expect(Focus.of(tester.element(title)).hasFocus, isTrue);
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pumpAndSettle();
+      if (everyListen) {
+        expect(player.chronologicalQueues.single.ids, ['later', 'original']);
+        expect(player.chronologicalQueues.single.startIndex, 1);
+      } else {
+        expect(player.queues.single, ['original']);
+      }
+    });
+  }
+
   testWidgets('TV Select opens Find and Back returns focus after selection',
       (tester) async {
     app_globals.isTv = true;
