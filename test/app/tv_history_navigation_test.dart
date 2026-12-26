@@ -20,12 +20,17 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import '../podcasts/fake_podcast_player.dart';
+import '../test_settings_cubit.dart';
+import '../home/regional_feeds.dart';
 
 class _Player extends Cubit<PlayerState> implements PlayerCubit {
   _Player() : super(PlayerState.init(null));
 
   @override
   final podcasts = FakePodcastPlayer();
+
+  @override
+  bool canPlayVideoOnInstance(Video video) => false;
 
   @override
   Future<void> close() async {
@@ -49,13 +54,6 @@ class _App extends Cubit<AppState> implements AppCubit {
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
-class _Settings extends Cubit<SettingsState> implements SettingsCubit {
-  _Settings() : super(SettingsState.init());
-
-  @override
-  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
-}
-
 class _Service extends Service {
   @override
   Future<bool> isLoggedIn() async => false;
@@ -74,7 +72,7 @@ void main() {
   late Service originalService;
   late bool originalIsTv;
   late _App appCubit;
-  late _Settings settings;
+  late TestSettingsCubit settings;
   late _Player player;
 
   setUp(() async {
@@ -87,7 +85,7 @@ void main() {
     app.isTv = true;
     db = await SembastSqfDb.createInMemory();
     appCubit = _App();
-    settings = _Settings();
+    settings = TestSettingsCubit(SettingsState.init(), appCubit);
     player = _Player();
   });
 
@@ -146,6 +144,37 @@ void main() {
       await tester.pumpAndSettle();
     }
   }
+
+  testWidgets(
+      'TV Home refreshes only Trending when the browsing country changes',
+      (tester) async {
+    final feeds = RegionalFeeds();
+    service = feeds;
+    await mount(tester, const Size(1280, 720));
+    expect(find.text('Trending in US'), findsOneWidget);
+
+    await tester.runAsync(() => settings.selectCountry('Canada'));
+    await tester.pump();
+    expect(feeds.countries, ['US', 'CA']);
+    expect(find.text('Trending in US'), findsNothing);
+
+    await tester.runAsync(() => settings.selectCountry('Germany'));
+    await tester.pumpAndSettle();
+    expect(find.text('Trending in DE'), findsOneWidget);
+    feeds.canada.complete(const [
+      Video(videoId: 'trending-CA', title: 'Trending in CA', author: 'Creator'),
+    ]);
+    await tester.pumpAndSettle();
+    expect(find.text('Trending in CA'), findsNothing);
+    expect(find.text('Trending in DE'), findsOneWidget);
+
+    await tester.runAsync(() => settings.setRememberVideoQuality(true));
+    await tester.pumpAndSettle();
+    expect(feeds.countries, ['US', 'CA', 'DE']);
+    expect(feeds.popularRequests, 1);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
 
   testWidgets('TV remote opens History and Back returns to its menu item',
       (tester) async {

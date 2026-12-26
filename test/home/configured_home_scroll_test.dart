@@ -24,6 +24,7 @@ import 'package:flutter_test/flutter_test.dart';
 import '../test_app_cubit.dart';
 import '../test_player_cubit.dart';
 import '../test_settings_cubit.dart';
+import 'regional_feeds.dart';
 
 class _Feeds extends Service {
   final historyPages = <int>[];
@@ -186,6 +187,22 @@ void main() {
         layout.smallSources, [HomeDataSource.popular, HomeDataSource.history]);
     layout.dbSmallSources = [];
     expect(layout.smallSources, isEmpty);
+  });
+
+  testWidgets('Your feeds updates Trending and keeps Popular on country change',
+      (tester) async {
+    final feeds = RegionalFeeds();
+    await _pumpConfiguredHome(tester, feeds, HomeLayout(),
+        viewport: const Size(390, 800));
+    expect(find.text('Trending in US'), findsOneWidget);
+    final settings =
+        tester.element(find.byType(HomeView)).read<SettingsCubit>();
+    await tester.runAsync(() => settings.selectCountry('Germany'));
+    await tester.pumpAndSettle();
+    expect(find.text('Trending in DE'), findsOneWidget);
+    expect(find.text('Trending in US'), findsNothing);
+    expect(feeds.popularRequests, 1);
+    await tester.pumpWidget(const SizedBox.shrink());
   });
 
   testWidgets('Popular recovers independently of Trending on Your feeds',

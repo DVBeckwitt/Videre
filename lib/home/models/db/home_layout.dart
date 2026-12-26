@@ -20,6 +20,7 @@ import '../../../videos/views/components/video_list.dart';
 import '../../views/components/active_tab_refresh.dart';
 import '../../views/components/home.dart';
 import '../../views/components/home_feed_warm_host.dart';
+import '../../views/components/public_video_shelf.dart';
 
 part 'home_layout.g.dart';
 
@@ -95,15 +96,14 @@ enum HomeDataSource {
     if (!isPermitted(context)) return const SizedBox.shrink();
     final compactHeight = small ? smallVideoListHeight(context) : null;
     return switch (this) {
-      (HomeDataSource.trending) => SizedBox(
+      HomeDataSource.trending || HomeDataSource.popular => SizedBox(
           height: compactHeight,
-          child: VideoList(
+          child: PublicVideoShelf(
+            this == HomeDataSource.trending
+                ? PublicVideoFeed.trending
+                : PublicVideoFeed.popular,
             nestedScroll: nestedScroll,
-            scrollDirection: small ? Axis.horizontal : Axis.vertical,
             small: small,
-            animateDownload: true,
-            communityBrowse: true,
-            paginatedVideoList: PublicVideoFeedList(PublicVideoFeed.trending),
           )),
       (HomeDataSource.subscription) when !small =>
         Subscriptions(nestedScroll: nestedScroll),
@@ -118,16 +118,6 @@ enum HomeDataSource {
                     communityBrowse: true,
                     paginatedVideoList: feed,
                   ))),
-      (HomeDataSource.popular) => SizedBox(
-          height: compactHeight,
-          child: VideoList(
-            nestedScroll: nestedScroll,
-            scrollDirection: small ? Axis.horizontal : Axis.vertical,
-            small: small,
-            animateDownload: true,
-            communityBrowse: true,
-            paginatedVideoList: PublicVideoFeedList(PublicVideoFeed.popular),
-          )),
       (HomeDataSource.playlist) => SizedBox(
           height: compactHeight,
           child: PlaylistList(

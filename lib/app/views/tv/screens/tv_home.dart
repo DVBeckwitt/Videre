@@ -9,6 +9,7 @@ import 'package:clipious/app/states/tv_home.dart';
 import 'package:clipious/globals.dart';
 import 'package:clipious/home/models/content_mode.dart';
 import 'package:clipious/home/views/components/flow_video_home.dart';
+import 'package:clipious/home/views/components/public_video_shelf.dart';
 import 'package:clipious/music/models/music_layout.dart';
 import 'package:clipious/music/views/components/music_screen_privacy.dart';
 import 'package:clipious/music/views/components/suspended_music_controls.dart';
@@ -24,13 +25,11 @@ import 'package:clipious/utils/models/paginated_list.dart';
 import 'package:clipious/utils/views/tv/components/tv_button.dart';
 import 'package:clipious/utils/views/tv/components/tv_overscan.dart';
 import 'package:clipious/videos/views/components/subscriptions.dart';
-import 'package:clipious/videos/views/components/trending.dart';
 
 import '../../../../home/models/db/home_layout.dart';
 import '../../../../player/views/tv/screens/tv_player_view.dart';
 import '../../../../router.dart';
 import '../../../../utils/views/components/app_icon.dart';
-import '../../../../videos/views/components/popular.dart';
 import '../../../../videos/views/tv/screens/history.dart';
 import '../../../states/app.dart';
 
@@ -727,7 +726,10 @@ class _TvHomeContentState extends State<_TvHomeContent> {
                                                               switch (e) {
                                                                 (HomeDataSource
                                                                       .popular) =>
-                                                                  Popular(
+                                                                  PublicVideoShelf
+                                                                      .tv(
+                                                                    PublicVideoFeed
+                                                                        .popular,
                                                                     onItemFocus:
                                                                         focusFunction,
                                                                   ),
@@ -739,7 +741,10 @@ class _TvHomeContentState extends State<_TvHomeContent> {
                                                                   ),
                                                                 (HomeDataSource
                                                                       .trending) =>
-                                                                  Trending(
+                                                                  PublicVideoShelf
+                                                                      .tv(
+                                                                    PublicVideoFeed
+                                                                        .trending,
                                                                     onItemFocus:
                                                                         focusFunction,
                                                                   ),
