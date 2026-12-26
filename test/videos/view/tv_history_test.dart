@@ -753,6 +753,33 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  testWidgets('deleting a server history row keeps other metadata requests',
+      (tester) async {
+    history.serverPages[1] = ['remove', 'pending', 'ready'];
+    final pending = Completer<Video>();
+    history.metadataResponse = (id) async => id == 'pending'
+        ? await pending.future
+        : Video(videoId: id, title: 'Video $id', author: 'A channel');
+    await mountPhoneServerHistory(tester);
+    expect(find.text('Video ready'), findsOneWidget);
+    expect(history.metadataRequests, ['remove', 'pending', 'ready']);
+
+    await tester.longPress(find.byKey(const ValueKey('remove')));
+    await settle(tester);
+    await tester.tap(find.widgetWithText(TextButton, 'Delete'));
+    await settle(tester);
+    expect(history.historyRequests, [1, 1]);
+    expect(history.metadataRequests, ['remove', 'pending', 'ready']);
+    expect(find.text('Video remove'), findsNothing);
+    expect(find.text('Video ready'), findsOneWidget);
+    pending.complete(const Video(
+        videoId: 'pending', title: 'Finished loading', author: 'A channel'));
+    await settle(tester);
+    expect(find.text('Finished loading'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('phone history keeps rows and retries the failed next page',
       (tester) async {
     history.serverPages[1] = List.generate(20, (index) => 'page-$index');
