@@ -74,19 +74,167 @@ const _live = MusicTrack(
     isListed: true);
 
 class _Catalog extends MusicCatalogService {
-  final List<MusicTrack> tracks;
+  final List<MusicTrack> Function(String) lookup;
+  final queries = <String>[];
 
-  _Catalog(this.tracks);
+  _Catalog(List<MusicTrack> tracks) : lookup = ((_) => tracks);
+
+  _Catalog.byQuery(this.lookup);
 
   @override
   Future<List<MusicTrack>> searchChartRecordingCandidates(
-          String query, bool Function() isCurrent,
-          {required bool Function(MusicTrack) isPlausible}) async =>
-      tracks.where(isPlausible).toList();
+      String query, bool Function() isCurrent,
+      {required bool Function(MusicTrack) isPlausible}) async {
+    queries.add(query);
+    return lookup(query).where(isPlausible).toList();
+  }
 }
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  group('import album selection', () {
+    final row = PlaylistExport.parse(_apple).single.tracks.first;
+    const generic = 'Title Artist';
+    const byAlbum = 'Title Artist Record';
+    const byTopic = 'Title Artist Topic';
+    const reissue = MusicTrack(
+        videoId: 'reissuecopy',
+        title: 'Title',
+        artists: ['Artist'],
+        albumTitle: 'Collected Singles',
+        durationSeconds: 195,
+        isArtTrack: true,
+        isListed: true);
+    final probes = <String>[];
+    late _Catalog catalog;
+
+    Future<PlaylistImportMatch> match(
+        List<MusicTrack> Function(String) lookup) async {
+      final db = globals.db = await SembastSqfDb.createInMemory();
+      addTearDown(db.close);
+      probes.clear();
+      MusicRecommendationPlayability.installForTesting(db,
+          preflight: (video, _, __) async {
+        probes.add(video.videoId);
+        return true;
+      });
+      catalog = _Catalog.byQuery(lookup);
+      return PlaylistImportMatcher(
+          catalog: catalog,
+          database: db,
+          profileId: db.profileId,
+          isCurrent: () => true).match(row);
+    }
+
+    test('a crowded generic search can resolve against the exact album',
+        () async {
+      final result = await match((query) {
+        if (query == generic) throw const MusicChartRecordingAmbiguous();
+        return query == byAlbum ? [_studio] : [];
+      });
+      expect(result.selected?.videoId, _studio.videoId);
+      expect(catalog.queries, [generic, byAlbum]);
+      expect(probes, [_studio.videoId]);
+    });
+
+    test('an exact album takes priority over a same-duration different release',
+        () async {
+      final result = await match((query) => switch (query) {
+            generic => [reissue],
+            byAlbum => [_studio],
+            _ => []
+          });
+      expect(result.selected?.videoId, _studio.videoId);
+      expect(catalog.queries, [generic, byAlbum]);
+      expect(probes, [_studio.videoId]);
+    });
+
+    test('one matching reissue can play when no exact album is found',
+        () async {
+      final result = await match((query) => query == generic ? [reissue] : []);
+      expect(result.selected?.videoId, reissue.videoId);
+      expect(catalog.queries, [generic, byAlbum, byTopic]);
+      expect(probes, [reissue.videoId]);
+    });
+
+    test('an album with a different performance remains a review choice',
+        () async {
+      const concert = MusicTrack(
+          videoId: 'unplugged01',
+          title: 'Title',
+          artists: ['Artist'],
+          albumTitle: 'Unplugged',
+          durationSeconds: 195,
+          isArtTrack: true,
+          isListed: true);
+      final result = await match((_) => [concert]);
+      expect(result.status, PlaylistMatchStatus.review);
+      expect(result.alternates, [concert]);
+      expect(probes, isEmpty);
+    });
+
+    test('a crowded search cannot be resolved by a different album', () async {
+      final result = await match((query) {
+        if (query == generic) throw const MusicChartRecordingAmbiguous();
+        return [reissue];
+      });
+      expect(result.status, PlaylistMatchStatus.review);
+      expect(result.alternates, [reissue]);
+      expect(probes, isEmpty);
+    });
+
+    test('conflicting releases with the exact album name still need review',
+        () async {
+      MusicTrack edition(String id) => MusicTrack(
+          videoId: id,
+          title: 'Title',
+          artists: const ['Artist'],
+          albumTitle: 'Record',
+          albumPlaylistId: 'OLAK5uy_$id',
+          durationSeconds: 195,
+          isArtTrack: true,
+          isListed: true);
+      final first = edition(_studio.videoId);
+      final second = edition(_failed.videoId);
+      final result =
+          await match((query) => query == generic ? [first, second] : [first]);
+      expect(result.status, PlaylistMatchStatus.review);
+      expect(result.selected, isNull);
+      expect(result.alternates, containsAll([first, second]));
+      expect(probes, isEmpty);
+    });
+
+    test('same album uploads that disagree on duration still need review',
+        () async {
+      MusicTrack copy(String id, int seconds) => MusicTrack(
+          videoId: id,
+          title: 'Title',
+          artists: const ['Artist'],
+          albumTitle: 'Record',
+          durationSeconds: seconds,
+          isArtTrack: true,
+          isListed: true);
+      final result = await match((_) => [
+            _studio,
+            copy('shorteredit', 192),
+            copy('longeredits', 198),
+          ]);
+      expect(result.status, PlaylistMatchStatus.review);
+      expect(probes, isEmpty);
+    });
+
+    test('exact and genuinely missing recordings keep their existing outcomes',
+        () async {
+      final exact = await match((_) => [_studio]);
+      expect(exact.selected?.videoId, _studio.videoId);
+      expect(catalog.queries, [generic]);
+      final missing = await match((_) => []);
+      expect(missing.status, PlaylistMatchStatus.unavailable);
+      expect(missing.alternates, isEmpty);
+      expect(probes, isEmpty);
+    });
+  });
 
   for (final (provider, fixture) in [
     ('Spotify', _spotify),

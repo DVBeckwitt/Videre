@@ -32,11 +32,20 @@ class PlaylistImportMatcher {
   Future<PlaylistImportMatch> match(PlaylistExportTrack row,
       {bool retry = false}) async {
     final alternatives = <String, MusicTrack>{};
+    final matches = <String, MusicTrack>{};
+    final sameAlbum = <String, MusicTrack>{};
     PlaylistImportMatch result(PlaylistMatchStatus status, [Video? selected]) =>
         (
           status: status,
           selected: selected,
-          alternates: alternatives.values.toList()
+          alternates: [
+            for (final id in {
+              ...sameAlbum.keys,
+              ...matches.keys,
+              ...alternatives.keys
+            }.take(8))
+              sameAlbum[id] ?? matches[id] ?? alternatives[id]!
+          ]
         );
 
     final title = row.title;
@@ -45,14 +54,16 @@ class PlaylistImportMatcher {
       return result(PlaylistMatchStatus.unavailable);
     }
     final query = '$title $artist';
+    final topicQuery = '$query Topic';
+    final album = row.album;
+    final albumLabel = album == null ? null : musicRecordingLabel(album);
     final attempted = <String>{};
-    MusicTrack? release;
-    var conflict = false;
-    for (final search in [
+    var crowded = false;
+    for (final search in {
       query,
-      if (row.album case final album?) '$query $album',
-      '$query Topic',
-    ]) {
+      if (album != null) '$query $album',
+      topicQuery,
+    }) {
       if (!isCurrent() || attempted.length >= 4) break;
       final List<MusicTrack> tracks;
       try {
@@ -60,46 +71,45 @@ class PlaylistImportMatcher {
             isPlausible: (track) =>
                 plausibleMusicRecordingAlternate(track, title));
       } on MusicChartRecordingAmbiguous {
-        conflict = true;
+        crowded = true;
         continue;
       }
       if (!isCurrent()) return result(PlaylistMatchStatus.unavailable);
-      final visible = tracks.where((track) =>
-          plausibleMusicRecordingAlternate(track, title) &&
-          musicVideoAllowed(track.toVideo()));
-      for (final track in visible) {
-        if (alternatives.length >= 8) break;
+      for (final track in tracks) {
+        if (!plausibleMusicRecordingAlternate(track, title) ||
+            !musicVideoAllowed(track.toVideo())) {
+          continue;
+        }
         alternatives[track.videoId] = track;
+        if (!matchesMusicRecording(track,
+            title: title,
+            artist: artist,
+            album: album,
+            durationSeconds: row.durationSeconds,
+            requireAlbumEditionProof: true)) {
+          continue;
+        }
+        matches[track.videoId] = track;
+        if (albumLabel != null &&
+            musicRecordingLabel(track.albumTitle ?? '') == albumLabel) {
+          sameAlbum[track.videoId] = track;
+        }
       }
-      final matches = visible
-          .where((track) => matchesMusicRecording(track,
-              title: title,
-              artist: artist,
-              album: row.album,
-              durationSeconds: row.durationSeconds,
-              requireAlbumEditionProof: true))
-          .toList();
-      final album = row.album;
-      final sameAlbum = album == null
-          ? const <MusicTrack>[]
-          : matches
-              .where((track) =>
-                  musicRecordingLabel(track.albumTitle ?? '') ==
-                  musicRecordingLabel(album))
-              .toList();
-      final preferred = sameAlbum.isEmpty ? matches : sameAlbum;
-      if (preferred.isEmpty) continue;
-
-      final previous = release;
-      final anchor = previous ??
-          preferred.firstWhere((track) => track.albumPlaylistId != null,
-              orElse: () => preferred.first);
-      if (conflict ||
-          preferred.any((track) => !sameMusicRecordingRelease(anchor, track))) {
-        conflict = true;
+      // A crowded search supplies no release evidence. A verified exact album
+      // can resolve it. Weaker matches need every search to finish unambiguously.
+      if (sameAlbum.isEmpty &&
+          (crowded || album != null && search != topicQuery)) {
         continue;
       }
-      release = anchor;
+      final preferred = sameAlbum.isEmpty ? matches.values : sameAlbum.values;
+      if (preferred.isEmpty) continue;
+
+      // Two cuts can each be within three seconds of the export while
+      // disagreeing with each other. Check the whole bounded release group.
+      if (preferred.any((track) =>
+          preferred.any((other) => !sameMusicRecordingRelease(track, other)))) {
+        continue;
+      }
       final copies = [
         for (final track in preferred)
           if (attempted.length < 4 && attempted.add(track.videoId)) track,
@@ -113,10 +123,9 @@ class PlaylistImportMatcher {
         return result(PlaylistMatchStatus.matched, playable.toVideo());
       }
     }
-    return result(
-        conflict || alternatives.keys.any((id) => !attempted.contains(id))
-            ? PlaylistMatchStatus.review
-            : PlaylistMatchStatus.unavailable);
+    return result(alternatives.keys.any((id) => !attempted.contains(id))
+        ? PlaylistMatchStatus.review
+        : PlaylistMatchStatus.unavailable);
   }
 
   Future<Video?> choose(MusicTrack candidate) async {
