@@ -1489,11 +1489,7 @@ class MusicLibraryPageState extends State<MusicLibraryPage> {
           _sourceSession?.isCurrent == false) {
         return false;
       }
-      final current = service
-          .getLocalPlaylists(database: db.forProfile(library.profileId))
-          .where(
-              (item) => item.isLocal && item.playlistId == playlist.playlistId)
-          .firstOrNull;
+      final current = _displayPlaylist(library.profileId, playlist.playlistId);
       return current != null &&
           listEquals(queueEntries(current.videos), queueEntries(songs)) &&
           listEquals(playableSongs, songs.where(available).toList());

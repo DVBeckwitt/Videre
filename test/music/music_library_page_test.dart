@@ -1830,6 +1830,8 @@ void main() {
   testWidgets(
       'whole local playlist actions keep duplicate songs in source order',
       (tester) async {
+    final counter = _PlaylistReadCounter();
+    service = counter;
     final playlist = Playlist(
         playlistId: 'local:queue-actions',
         title: 'Queue actions',
@@ -1856,6 +1858,7 @@ void main() {
       await tester.pumpAndSettle();
     }
 
+    counter.reads = 0;
     await choose('Play next');
     await choose('Add to queue');
     expect(
@@ -1865,6 +1868,7 @@ void main() {
           ['one', 'two', 'three']);
     }
     expect(player.online, isEmpty);
+    expect(counter.reads, 0);
 
     await choose('Shuffle');
     expect(player.shuffledPlaylist, isTrue);
@@ -1877,6 +1881,20 @@ void main() {
     final edited = playlist.copyWith(videos: playlist.videos.take(3).toList());
     await tester.runAsync(() => db.saveSetting(
         SettingsValue(localPlaylistsSetting, jsonEncode([edited.toJson()]))));
+    await tester.tap(find.text('Play next'));
+    await tester.pumpAndSettle();
+    expect(player.queuedPlaylists, hasLength(2));
+    expect(counter.reads, 1);
+
+    await tester.tap(actions);
+    await tester.pumpAndSettle();
+    final next = (await tester.runAsync(() => db.createProfile('Second')))!;
+    await tester.runAsync(() async {
+      await db.useProfile(next.id);
+      await db.saveSetting(SettingsValue(
+          localPlaylistsSetting, jsonEncode([playlist.toJson()])));
+    });
+    app.profileChanged(next.id);
     await tester.tap(find.text('Play next'));
     await tester.pumpAndSettle();
     expect(player.queuedPlaylists, hasLength(2));
