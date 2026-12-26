@@ -338,6 +338,8 @@ void main() {
   setUp(() async {
     db = await createPlayerTestDatabase();
     app = TestAppCubit(AppState(0, null, HomeLayout()));
+    app.intentDataStreamSubscription =
+        const Stream<void>.empty().listen((_) {});
     settings = TestSettingsCubit(SettingsState.init(), app);
     player = _ControlsTestPlayer(
         PlayerState.init(null).copyWith(isMini: false), settings);
@@ -346,6 +348,7 @@ void main() {
   tearDown(() async {
     await player.close();
     await settings.close();
+    await app.close();
     await db.close();
   });
 
