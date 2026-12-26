@@ -5416,17 +5416,13 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
               processingState != AudioProcessingState.completed);
       final carQueueId = mediaHandler.carQueueItemId(state.currentQueueId);
       final canSeek = canSeekCurrentMedia;
-      final hasPrevious = state.hasQueue || canSeek;
-      final transport = [
-        if (hasPrevious)
-          state.hasQueue ? MediaControl.skipToPrevious : MediaControl.rewind,
-        if (playing) MediaControl.pause else MediaControl.play,
-        MediaControl.stop,
-        if (state.hasQueue || hasMusicRequestSuccessor)
-          MediaControl.skipToNext
-        else if (canSeek)
-          MediaControl.fastForward,
-      ];
+      final transport = _transportControls(
+        state,
+        playing
+            ? const [MediaControl.pause, MediaControl.stop]
+            : const [MediaControl.play, MediaControl.stop],
+        canSeek: canSeek,
+      );
       final controls = processingState == AudioProcessingState.idle
           ? transport
           : _musicControlsWithTransport(state, transport, playing: playing);
@@ -5558,6 +5554,23 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
         target.request.isCurrent();
   }
 
+  List<MediaControl> _transportControls(
+    PlayerState snapshot,
+    List<MediaControl> primary, {
+    required bool canSeek,
+  }) =>
+      [
+        if (snapshot.hasQueue)
+          MediaControl.skipToPrevious
+        else if (canSeek)
+          MediaControl.rewind,
+        ...primary,
+        if (snapshot.hasQueue || hasMusicRequestSuccessor)
+          MediaControl.skipToNext
+        else if (canSeek)
+          MediaControl.fastForward,
+      ];
+
   List<MediaControl> _musicControlsWithTransport(
     PlayerState snapshot,
     List<MediaControl> transport, {
@@ -5638,19 +5651,18 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
     // Queue edits can happen while the decoder is paused and sends no events.
     // Keep the native transport state intact while refreshing its queue actions.
     final playback = handler.playbackState.value;
-    final transport = [
+    final primary = [
       for (final control in playback.controls)
-        if (control == MediaControl.rewind ||
-            control == MediaControl.skipToPrevious)
-          snapshot.hasQueue ? MediaControl.skipToPrevious : MediaControl.rewind
-        else if (control == MediaControl.fastForward ||
-            control == MediaControl.skipToNext)
-          snapshot.hasQueue || hasMusicRequestSuccessor
-              ? MediaControl.skipToNext
-              : MediaControl.fastForward
-        else if (!isMusicMediaAction(control.customAction?.name ?? ''))
+        if (control != MediaControl.rewind &&
+            control != MediaControl.skipToPrevious &&
+            control != MediaControl.fastForward &&
+            control != MediaControl.skipToNext &&
+            !isMusicMediaAction(control.customAction?.name ?? ''))
           control,
     ];
+    final transport = primary.isEmpty
+        ? primary
+        : _transportControls(snapshot, primary, canSeek: canSeekCurrentMedia);
     final controls = transport.isEmpty ||
             playback.processingState == AudioProcessingState.idle
         ? transport

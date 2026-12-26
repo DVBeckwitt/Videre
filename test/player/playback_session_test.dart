@@ -4,7 +4,12 @@ import 'dart:io';
 
 import 'package:audio_session/audio_session.dart';
 import 'package:audio_service/audio_service.dart'
-    show AudioProcessingState, MediaControl, MediaItem, PlaybackState;
+    show
+        AudioProcessingState,
+        MediaAction,
+        MediaControl,
+        MediaItem,
+        PlaybackState;
 import 'package:back_button_interceptor/back_button_interceptor.dart'
     show RouteInfo;
 import 'package:clipious/app/states/app.dart';
@@ -341,6 +346,7 @@ Future<void> flushPlaybackWrites() =>
 
 Future<List<LocalMusicTrack>> openDeviceFolder(
     {bool legacy = false,
+    bool provider = false,
     bool withExclusionFolder = false,
     bool withCueTracks = false,
     Map<String, Map<String, Object>>? catalog,
@@ -356,9 +362,10 @@ Future<List<LocalMusicTrack>> openDeviceFolder(
   String playbackId(String filename) =>
       LocalMusicTrack(uri: uri(filename), title: filename).playbackId;
   var selection = 0;
-  Map<String, String> folder() => {
+  Map<String, Object> folder() => {
         'uri': tree,
         'name': 'Music',
+        if (provider) 'isDocumentProvider': true,
         if (!legacy || selection > 1) 'selectionId': 'approval-$selection'
       };
   final messenger =
@@ -369,6 +376,7 @@ Future<List<LocalMusicTrack>> openDeviceFolder(
       case 'getFolder':
         return granted ? folder() : null;
       case 'pickFolder':
+      case 'pickProviderFolder':
         if (!granted) selection++;
         granted = true;
         return folder();
@@ -461,7 +469,7 @@ Future<List<LocalMusicTrack>> openDeviceFolder(
     messenger.setMockMethodCallHandler(channel, null);
   });
   await library.initialize();
-  await library.chooseFolder();
+  await (provider ? library.chooseProviderFolder() : library.chooseFolder());
   if (!library.loaded) await library.refresh();
   expect(library.tracks.map((track) => track.title),
       catalog?.keys ?? ['First', 'Second']);
@@ -2041,6 +2049,57 @@ void main() {
         MediaControl.fastForward,
       ]);
     });
+
+    for (final startWithQueue in [false, true]) {
+      test(
+          'paused unseekable track refreshes controls on queue '
+          '${startWithQueue ? "removal" : "addition"}', () async {
+        final songs = await openDeviceFolder(provider: true);
+        player.audioSession = await AudioSession.instance;
+        final handler = app_main.mediaHandler = MediaHandler(player);
+        await player.playLocalMusic(startWithQueue ? songs : [songs.first]);
+        await handler.mediaItem
+            .firstWhere((item) => item?.id == songs.first.playbackId);
+        expect(player.canSeekCurrentMedia, isFalse);
+
+        const position = Duration(seconds: 9);
+        handler.playbackState.add(PlaybackState(
+          controls: [
+            if (startWithQueue) MediaControl.skipToPrevious,
+            MediaControl.play,
+            MediaControl.stop,
+            if (startWithQueue) MediaControl.skipToNext,
+          ],
+          processingState: AudioProcessingState.ready,
+          systemActions: const {MediaAction.setSpeed},
+          updatePosition: position,
+          speed: 1.25,
+        ));
+        if (startWithQueue) {
+          player
+              .removeInactiveQueueOccurrences({player.state.playQueue.single});
+        } else {
+          await player.enqueueLocalMusic(songs.last, playNext: true);
+        }
+
+        final playback = handler.playbackState.value;
+        expect(playback.controls, [
+          if (!startWithQueue) MediaControl.skipToPrevious,
+          MediaControl.play,
+          MediaControl.stop,
+          if (!startWithQueue) MediaControl.skipToNext,
+        ]);
+        expect(playback.androidCompactActionIndices,
+            startWithQueue ? [0] : [0, 1, 3]);
+        expect(playback.systemActions, contains(MediaAction.setSpeed));
+        expect(playback.systemActions, isNot(contains(MediaAction.seek)));
+        expect(playback.position, position);
+        expect(playback.speed, 1.25);
+        expect(playback.playing, isFalse);
+        expect(playback.processingState, AudioProcessingState.ready);
+        expect(handler.mediaItem.value?.id, songs.first.playbackId);
+      });
+    }
 
     test('media playlist Save binds the tapped song and profile', () async {
       debugDefaultTargetPlatformOverride = TargetPlatform.android;
