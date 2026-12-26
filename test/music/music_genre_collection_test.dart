@@ -287,6 +287,67 @@ void main() {
     return collection.eligible(collection.tracks).map((track) => track.videoId);
   }
 
+  MusicTrack version(String id, String label,
+          {String? release = 'OLAK5uy_first', bool video = false}) =>
+      MusicTrack(
+          videoId: id,
+          title: 'The Band - Night $label',
+          artists: [video ? 'TheBandVEVO' : 'The Band'],
+          uploaderChannelId: 'UC0123456789012345678901',
+          verifiedRecordingPublisher: true,
+          albumPlaylistId: release,
+          durationSeconds: video ? 222 : 216,
+          isListed: true);
+
+  final audio = version('nightsong01', '(Official Audio)');
+  final video = version('nightsong02', '(Official Music Video)', video: true);
+  final release =
+      version('nightsong03', '(Official Audio)', release: 'OLAK5uy_other');
+  final live = version('nightsong04', '(Live) (Official Audio)');
+
+  testWidgets('search counts a verified audio and video pair as one genre slot',
+      (tester) async {
+    await show(tester, previews: [audio, video, release, live]);
+    expect(catalog.counted, 3);
+    expect(
+        displayedIds(tester), [audio.videoId, release.videoId, live.videoId]);
+  });
+
+  testWidgets('an unidentified video cannot merge two known releases',
+      (tester) async {
+    final first = version('nightsong05', '(Official Music Video)',
+        video: true, release: null);
+    await show(tester, previews: [first, audio, release]);
+    expect(displayedIds(tester), [first.videoId, release.videoId]);
+    expect(catalog.counted, 2);
+  });
+
+  testWidgets('a verified alternate video leaves room for the 50th recording',
+      (tester) async {
+    final spares = singles(49);
+    catalog.editorial = [
+      audio,
+      spares.first,
+      video,
+      release,
+      live,
+      ...spares.skip(1)
+    ];
+    await show(tester);
+    expect(find.text('50 songs'), findsOneWidget);
+    expect(displayedIds(tester), [
+      audio.videoId,
+      spares.first.videoId,
+      release.videoId,
+      live.videoId,
+      ...spares.skip(1).take(46).map((song) => song.videoId),
+    ]);
+    expect(catalog.inspected,
+        catalog.editorial.take(51).map((song) => song.videoId));
+    expect(catalog.attempts, isEmpty);
+    expect(catalog.visibleRows, lessThan(10 * musicGenreCollectionLimit));
+  });
+
   for (final chart in [true, false]) {
     testWidgets(
         'renewed metadata displaces a playable mix with a spare (chart: $chart)',

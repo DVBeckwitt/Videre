@@ -10,6 +10,7 @@ import '../../../player/models/music_startup_priority.dart';
 import '../../../settings/models/errors/invidious_service_error.dart';
 import '../../models/music_track.dart';
 import '../../services/music_catalog_service.dart';
+import '../../services/music_discovery_sources.dart';
 import '../../services/music_genre_recording.dart';
 import '../../services/music_recommendation_playability.dart';
 import '../../services/music_visibility.dart';
@@ -56,6 +57,34 @@ class MusicGenreCollection extends StatefulWidget {
 }
 
 enum _GenreLoad { pending, loading, finished, failed }
+
+// Retain the first playable copy, but remember any release evidence from a
+// matching copy. An unlabelled video cannot bridge two different albums.
+class _GenreSlot {
+  final MusicTrack first;
+  String? release;
+  String album;
+
+  _GenreSlot(this.first, this.album) : release = first.albumPlaylistId;
+
+  bool accepts(MusicTrack track, String name) {
+    final id = track.albumPlaylistId;
+    if (release != null && id != null && release != id ||
+        album.isNotEmpty && name.isNotEmpty && album != name) {
+      return false;
+    }
+    if (!sameDiscoveryRecording(first.toVideo(), track.toVideo(),
+        verifiedPublishers: {
+          if (first.verifiedRecordingPublisher) first.videoId,
+          if (track.verifiedRecordingPublisher) track.videoId,
+        })) {
+      return false;
+    }
+    release ??= id;
+    if (album.isEmpty) album = name;
+    return true;
+  }
+}
 
 class _MusicGenreCollectionState extends State<MusicGenreCollection>
     with WidgetsBindingObserver {
@@ -185,11 +214,38 @@ class _MusicGenreCollectionState extends State<MusicGenreCollection>
       TickerMode.of(context) &&
       ModalRoute.isCurrentOf(context) != false;
 
+  final _recordings = Expando<DiscoveryRecordingIdentity>();
+
+  // The playback policy compares audio copies. A verified video may also
+  // carry a short intro. Compare only matching credits and titles, after
+  // eligibility, so a rejected copy cannot displace a playable alternative.
+  List<MusicTrack> _distinct(Iterable<MusicTrack> playable) {
+    final slots = <MusicTrack>[];
+    final groups = <(String, String, String), List<_GenreSlot>>{};
+    for (final track in playable) {
+      if (track.isArtTrack || track.verifiedRecordingPublisher) {
+        final identity =
+            _recordings[track] ??= discoveryRecordingIdentity(track.toVideo());
+        if (identity != null) {
+          final key = (identity.channel, identity.artist, identity.title);
+          final versions = groups.putIfAbsent(key, () => []);
+          if (versions.any((slot) => slot.accepts(track, identity.album))) {
+            continue;
+          }
+          versions.add(_GenreSlot(track, identity.album));
+        }
+      }
+      slots.add(track);
+      if (slots.length == musicGenreCollectionLimit) break;
+    }
+    return slots;
+  }
+
   List<MusicTrack> _eligible(Iterable<MusicTrack> tracks) {
     final singles = widget.playability.individualGenreSongs;
     final approved = widget.eligible(singles(tracks));
     if (_confirmed.isEmpty) {
-      return approved.take(musicGenreCollectionLimit).toList();
+      return _distinct(approved);
     }
     Iterable<MusicTrack> checked(List<MusicTrack>? source) =>
         widget.visiblePlaylistTracks(singles((source ?? const <MusicTrack>[])
@@ -199,11 +255,8 @@ class _MusicGenreCollectionState extends State<MusicGenreCollection>
         .followedBy(approved)
         .followedBy(checked(_editorial ?? _partial))
         .where((song) => seen.add(song.videoId));
-    return widget.playability
-        .knownPlayable(ordered,
-            toVideo: (song) => song.toVideo(), preferEquivalentVersions: true)
-        .take(musicGenreCollectionLimit)
-        .toList();
+    return _distinct(widget.playability.knownPlayable(ordered,
+        toVideo: (song) => song.toVideo(), preferEquivalentVersions: true));
   }
 
   Future<List<MusicTrack>?> _optionalPlaylist(
