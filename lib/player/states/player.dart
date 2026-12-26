@@ -2828,7 +2828,11 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
       if (track != null) {
         final refreshedItem = _localMediaItem(updated, track);
         // MediaItem equality only compares IDs.
-        if (refreshedItem != item || refreshedItem.artUri != item.artUri) {
+        if (refreshedItem.title != item.title ||
+            refreshedItem.artist != item.artist ||
+            refreshedItem.album != item.album ||
+            refreshedItem.duration != item.duration ||
+            refreshedItem.artUri != item.artUri) {
           handler.mediaItem.add(refreshedItem);
         }
       }

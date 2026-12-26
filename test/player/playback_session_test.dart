@@ -1755,6 +1755,42 @@ void main() {
           isNot(contains(file.videoId)));
     });
 
+    test('device songs refresh session metadata only when it changes',
+        () async {
+      final tags = <String, Object>{'artist': 'Artist', 'album': 'Album'};
+      final songs = await openDeviceFolder(catalog: {'First': tags});
+      player.audioSession = await AudioSession.instance;
+      final handler = app_main.mediaHandler = MediaHandler(player);
+      await player.playLocalMusic(songs);
+      await handler.mediaItem
+          .firstWhere((item) => item?.id == songs.single.playbackId);
+      final generation = player.backendPlaybackGeneration;
+      var updates = 0;
+      final subscription = handler.mediaItem.skip(1).listen((_) => updates++);
+      addTearDown(subscription.cancel);
+
+      for (final edit in <String, Object>{
+        'title': 'New title',
+        'artist': 'New artist',
+        'album': 'New album',
+        'durationMs': 91000,
+      }.entries) {
+        tags[edit.key] = edit.value;
+        await LocalMusicLibrary.instance.refresh();
+        final item = handler.mediaItem.value!;
+        expect(item.id, songs.single.playbackId);
+        expect(item.title, tags['title']);
+        expect(item.artist, tags['artist']);
+        expect(item.album, tags['album']);
+        expect(item.duration?.inMilliseconds, tags['durationMs'] ?? 60000);
+        expect(item.artUri, isNull);
+      }
+      await LocalMusicLibrary.instance.refresh();
+      await Future<void>.delayed(Duration.zero);
+      expect(updates, 4);
+      expect(player.backendPlaybackGeneration, generation);
+    });
+
     test('device songs use the scanned source, local queue and media metadata',
         () async {
       final songs = await openDeviceFolder();
