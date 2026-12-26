@@ -1397,6 +1397,7 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
                 final (:page, :mix) = response;
                 await check();
                 final author = _nonBlank(page.authordId);
+                final title = normalized(page.title);
                 if (page.playlistId != id ||
                     page.isListed == false ||
                     !mix && page.isListed != true ||
@@ -1404,12 +1405,11 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
                     (author != null || !editorial.hasMatch(id)) &&
                         author != source.publisher ||
                     author == null &&
-                        source.title != null &&
-                        normalized(source.title!) != normalized(page.title) ||
-                    !label.hasMatch(normalized(page.title)) &&
+                        (source.title == null ||
+                            normalized(source.title!) != title) ||
+                    !label.hasMatch(title) &&
                         !(id == pinned?.id &&
-                            pinnedLabel?.hasMatch(normalized(page.title)) ==
-                                true)) {
+                            pinnedLabel?.hasMatch(title) == true)) {
                   throw const MusicPlaylistAccessChanged();
                 }
                 // A single response can contain over 200 rows. Allow up to

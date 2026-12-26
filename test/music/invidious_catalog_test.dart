@@ -840,6 +840,8 @@ void main() {
         }
         for (final entry in usMusicGenrePlaylists.entries) {
           if (!entry.value.id.startsWith('RDCLAK5uy_')) continue;
+          expect(usMusicGenreEditorialTitles[entry.key], isNotEmpty,
+              reason: entry.key);
           expect(usMusicGenreFullPlaylists[entry.key]?.id, startsWith('PL'),
               reason: entry.key);
         }
@@ -893,6 +895,96 @@ void main() {
         expect(tracks.map((item) => item.videoId).toSet().length,
             greaterThanOrEqualTo(50));
         expect(requests.single.url.host, Uri.parse(dvb.url).host);
+      });
+
+      for (final lookalike in [false, true]) {
+        test(
+            'US Pop checks a publisherless mix continuation (lookalike=$lookalike)',
+            () async {
+          await db.saveSetting(SettingsValue(browsingCountry, 'US'));
+          final pin = usMusicGenrePlaylists['pop']!;
+          final snapshots = <int>[];
+          respond = (request) async {
+            final first = request.url.path == '/api/v1/playlists/${pin.id}';
+            if (!first) {
+              expect(request.url.path, '/api/v1/mixes/${pin.id}');
+              expect(
+                  request.url.queryParameters['continuation'], _discoveryId(0));
+            }
+            return _json({
+              'mixId': pin.id,
+              if (first) 'authorId': pin.publisher,
+              'title': first
+                  ? 'Pop Essentials'
+                  : lookalike
+                      ? 'Pop Smoke Essentials'
+                      : "Today's Pop",
+              'videos': [
+                if (first)
+                  rankedSong(0)
+                else
+                  for (var i = 1; i < 50; i++) rankedSong(i),
+              ],
+            }, request);
+          };
+          final result = catalog.getEditorialGenreSongs('pop',
+              isCurrent: () => true,
+              onPartialResults: (songs) => snapshots.add(songs.length));
+          if (lookalike) {
+            await expectLater(
+                result, throwsA(isA<MusicPlaylistAccessChanged>()));
+          } else {
+            expect(await result, hasLength(50));
+          }
+          expect(snapshots, [1, if (!lookalike) 50]);
+          expect(requests, hasLength(2));
+        });
+      }
+
+      test('US Pop rejects a publisherless lookalike on the first page',
+          () async {
+        await db.saveSetting(SettingsValue(browsingCountry, 'US'));
+        final pin = usMusicGenrePlaylists['pop']!;
+        respond = (request) async => _json({
+              ...page(),
+              'playlistId': pin.id,
+              'title': 'Pop Smoke Essentials',
+            }, request);
+        await expectLater(
+            catalog.getEditorialGenreSongs('pop', isCurrent: () => true),
+            throwsA(isA<MusicPlaylistAccessChanged>()));
+        expect(requests, hasLength(1));
+      });
+
+      test(
+          'US Pop fills a short publisherless pin from the checked public list',
+          () async {
+        await db.saveSetting(SettingsValue(browsingCountry, 'US'));
+        final pin = usMusicGenrePlaylists['pop']!;
+        final full = usMusicGenreFullPlaylists['pop']!;
+        respond = (request) async {
+          if (request.url.path == '/api/v1/playlists/${pin.id}') {
+            return _json({
+              ...page(),
+              'playlistId': pin.id,
+              'title': "Today’s Pop",
+              'videoCount': 1,
+              'videos': [rankedSong(0)],
+            }, request);
+          }
+          expect(request.url.path, '/api/v1/playlists/${full.id}');
+          return _json({
+            ...page(author: full.publisher),
+            'playlistId': full.id,
+            'title': 'Pop Hits',
+            'videos': [for (var i = 1; i < 50; i++) rankedSong(i)],
+          }, request);
+        };
+        final tracks =
+            await catalog.getEditorialGenreSongs('pop', isCurrent: () => true);
+        expect(tracks.map((song) => song.videoId),
+            List.generate(50, _discoveryId));
+        expect(requests, hasLength(2));
       });
 
       test('short House mix uses the checked public list before search',

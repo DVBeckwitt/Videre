@@ -46,6 +46,7 @@ const musicGenreEditorialQueries = <String, List<String>>{
 // The audited mix detail can omit the publisher. Pin the observed title as
 // well as the ID in that case.
 const usMusicGenreEditorialTitles = {
+  'pop': "Today's Pop",
   'house': 'Huge House Anthems',
   'lo-fi': 'Lofi Loft',
   'salsa': 'Classic Salsa Hits',
