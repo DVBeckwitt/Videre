@@ -337,7 +337,7 @@ class FileDB extends IDbClient {
   }
 
   Future<void> _updateCursors(_NotificationContext context,
-          void Function(Map<String, dynamic>) update) =>
+          bool Function(Map<String, dynamic>) update) =>
       _updateFile(_profilePath(_notificationCursors, context.profileId),
           (file) async {
         final contents = await _readFileAsMap(file);
@@ -345,7 +345,7 @@ class FileDB extends IDbClient {
         final account = existing is Map
             ? Map<String, dynamic>.from(existing)
             : <String, dynamic>{};
-        update(account);
+        if (!update(account)) return;
         contents[context.accountKey] = account;
         await _writeMapToFile(file, contents);
       });
@@ -374,8 +374,9 @@ class FileDB extends IDbClient {
       {int? ifNotNewerThan}) async {
     final context = await _notificationContext();
     await _updateCursors(context, (account) {
-      if (_newerCursor(account['subscription'], ifNotNewerThan)) return;
+      if (_newerCursor(account['subscription'], ifNotNewerThan)) return false;
       account['subscription'] = sub.toJson();
+      return true;
     });
   }
 
@@ -458,6 +459,7 @@ class FileDB extends IDbClient {
         'timestamp': notif.timestamp
       };
       account['channels'] = channels;
+      return true;
     });
   }
 
@@ -471,17 +473,18 @@ class FileDB extends IDbClient {
     await _updateCursors(context, (account) {
       final channels = _cursorSection(account, 'channels');
       final previous = channels[channelId];
-      if (_newerCursor(previous, ifNotNewerThan)) return;
+      if (_newerCursor(previous, ifNotNewerThan)) return false;
       if (onlyIfUninitialized &&
           previous is Map &&
           previous['timestamp'] != 0) {
-        return;
+        return false;
       }
       channels[channelId] = {
         'lastSeenVideoId': videoId,
         'timestamp': DateTime.now().millisecondsSinceEpoch
       };
       account['channels'] = channels;
+      return true;
     });
   }
 
@@ -532,6 +535,7 @@ class FileDB extends IDbClient {
         'timestamp': notif.timestamp
       };
       account['playlists'] = playlists;
+      return true;
     });
   }
 
@@ -550,7 +554,7 @@ class FileDB extends IDbClient {
             _playlistNotification(value, playlists[playlistId], context);
         if (current.timestamp != ifUnchanged.timestamp ||
             current.lastVideoCount != ifUnchanged.lastVideoCount) {
-          return;
+          return false;
         }
       }
       playlists[playlistId] = {
@@ -558,6 +562,7 @@ class FileDB extends IDbClient {
         'timestamp': DateTime.now().millisecondsSinceEpoch
       };
       account['playlists'] = playlists;
+      return true;
     });
   }
 

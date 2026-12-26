@@ -657,6 +657,39 @@ void main() {
     expect(selected.authToken, 'new');
   });
 
+  test('stale or already initialized receipts do not rewrite the cursor file',
+      () async {
+    final storage = FileDB();
+    await storage.setLastSubscriptionNotification(
+        SubscriptionNotification('new subscription video', 100));
+    await storage.upsertChannelNotification(
+        ChannelNotification('channel', 'Title', 'new channel video', 100));
+    await storage.upsertPlaylistNotification(
+        PlaylistNotification('playlist', 3, 100, 'Title'));
+    final cursors = File(
+        p.join(documentsDirectory.path, 'fileDb', 'notification_cursors.json'));
+    final stamp = DateTime.utc(2001);
+    await cursors.setLastModified(stamp);
+    final contents = await cursors.readAsString();
+
+    await storage.setLastSubscriptionNotification(
+        SubscriptionNotification('old subscription video', 20),
+        ifNotNewerThan: 20);
+    await storage.setChannelNotificationLastViewedVideo('channel', 'old',
+        ifNotNewerThan: 20);
+    await storage.setChannelNotificationLastViewedVideo('channel', 'baseline',
+        onlyIfUninitialized: true);
+    await storage.setPlaylistNotificationLastViewedVideo('playlist', 1,
+        ifUnchanged: PlaylistNotification('playlist', 2, 100, 'Title'));
+    expect(await cursors.readAsString(), contents);
+    expect(await cursors.lastModified(), stamp.toLocal());
+
+    await storage.setPlaylistNotificationLastViewedVideo('playlist', 4,
+        ifUnchanged: PlaylistNotification('playlist', 3, 100, 'Title'));
+    expect(
+        (await storage.getPlaylistNotification('playlist'))?.lastVideoCount, 4);
+  });
+
   test('same-person accounts have independent notification cursors', () async {
     final storage = FileDB();
     const first = Server(url: 'https://inv.example', id: 'first');
