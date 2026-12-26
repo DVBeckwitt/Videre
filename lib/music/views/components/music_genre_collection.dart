@@ -102,7 +102,7 @@ class _MusicGenreCollectionState extends State<MusicGenreCollection>
   final _confirmed = <String>{};
   Set<String> _warm = const {};
   List<MusicTrack>? _partial;
-  int _completedCount = 0;
+  ({int count, int route})? _completed;
   late final _continuation = MusicGenreContinuation(
     onReset: () {
       if (mounted) setState(() => _tracks = const []);
@@ -138,14 +138,14 @@ class _MusicGenreCollectionState extends State<MusicGenreCollection>
   }
 
   void _refill() {
-    if (!mounted || _completedCount == 0 || _load != _GenreLoad.finished) {
+    final count = _completed?.count ?? 0;
+    if (!mounted || count == 0 || _load != _GenreLoad.finished) {
       return;
     }
     // A decoder failure, a hidden row or expiring evidence can free a slot.
     // Recheck on return from a covered route, never on a retired connection.
-    if (widget.isCurrent() && _eligible(_tracks).length < _completedCount) {
+    if (widget.isCurrent() && _eligible(_tracks).length < count) {
       setState(() {
-        _completedCount = 0;
         _resume?.cancel();
         if (_retry?.route == widget.playability.routeFailureRevision) {
           _retry = null;
@@ -315,7 +315,8 @@ class _MusicGenreCollectionState extends State<MusicGenreCollection>
     }
 
     final proof = widget.playability;
-    final route = _retry?.route ?? proof.routeFailureRevision;
+    final route =
+        _retry?.route ?? _completed?.route ?? proof.routeFailureRevision;
     bool sameRoute() => proof.routeFailureRevision == route;
     bool catalogCurrent() => current() && sameRoute();
     InvidiousServiceError routeFailure() => proof.routeFailureTransient
@@ -511,7 +512,7 @@ class _MusicGenreCollectionState extends State<MusicGenreCollection>
       }
       if (full()) {
         setState(() {
-          _completedCount = musicGenreCollectionLimit;
+          _completed = (count: musicGenreCollectionLimit, route: route);
           _load = _GenreLoad.finished;
         });
         return;
@@ -548,7 +549,7 @@ class _MusicGenreCollectionState extends State<MusicGenreCollection>
         _resumeAfter(retryDelay, ids: stalled);
       }
       setState(() {
-        _completedCount = visible.length;
+        _completed = (count: visible.length, route: route);
         _load = _GenreLoad.finished;
       });
     } catch (error) {
@@ -589,6 +590,7 @@ class _MusicGenreCollectionState extends State<MusicGenreCollection>
                 : () => setState(() {
                       _resume?.cancel();
                       _retry = null;
+                      _completed = null;
                       _load = _GenreLoad.pending;
                     }),
             child: Text(locals.retry)),

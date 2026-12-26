@@ -1739,6 +1739,47 @@ void main() {
     ]);
   });
 
+  for (final status in [403, 503]) {
+    testWidgets('a full genre respects a sibling HTTP $status on refill',
+        (tester) async {
+      final rows = singles(52);
+      final calls = serveEditorialPage(rows.take(51).toList());
+      final policy = timedProbes(tester);
+      final route = BackendPlayback(_server);
+      void confirm(MusicTrack song) => policy.recordPlayback(
+          song.toVideo(), route, MusicPlayabilityOutcome.played);
+      rows.take(50).forEach(confirm);
+      await show(tester, requirePlayable: true);
+      expect(displayedIds(tester), rows.take(50).map((song) => song.videoId));
+      expect(api.probes, 0);
+
+      api.onProbe = (_) async =>
+          throw InvidiousServiceError('Unavailable', statusCode: status);
+      await policy.filter([rows.last],
+          discovery: true, toVideo: (song) => song.toVideo());
+      api.onProbe = (_) async => confirm(rows[50]);
+      policy.recordPlayback(
+          rows.first.toVideo(), route, MusicPlayabilityOutcome.decoderFailure);
+      await tester.pumpAndSettle();
+      expect(api.probeIds, [rows.last.videoId]);
+      expect(displayedIds(tester),
+          rows.skip(1).take(49).map((song) => song.videoId));
+
+      await tester.pump(const Duration(minutes: 1));
+      await tester.pumpAndSettle();
+      if (status == 403) {
+        expect(api.probeIds, [rows.last.videoId]);
+        await tester.tap(retry);
+        await tester.pumpAndSettle();
+      }
+      expect(api.probeIds, [rows.last.videoId, rows[50].videoId]);
+      expect(displayedIds(tester),
+          rows.skip(1).take(50).map((song) => song.videoId));
+      expect(retry, findsNothing);
+      expect(calls, ['playlist', '/api/v1/playlists/$editorialId']);
+    });
+  }
+
   testWidgets('decoder failure uses a spare from the same editorial page',
       (tester) async {
     final rows = singles(51);
