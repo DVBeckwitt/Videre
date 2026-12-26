@@ -237,6 +237,38 @@ void main() {
     expect(await fileDb.getCurrentlySelectedServer(), notificationAccount);
   });
 
+  for (final channel in [true, false]) {
+    final kind = channel ? 'channel' : 'playlist';
+    test('one unreadable $kind does not disable other notification bells',
+        () async {
+      final folder = Directory(p.join(documentsDirectory.path, 'fileDb'));
+      await folder.create(recursive: true);
+      final file = File(p.join(folder.path, '${kind}_notifications.json'));
+      final original = jsonEncode({
+        'broken': {'${kind}Id': 'broken'},
+        'ok': channel
+            ? ChannelNotification('ok', 'Channel', 'last', 12).toJson()
+            : PlaylistNotification('ok', 3, 12, 'Playlist').toJson(),
+      });
+      await file.writeAsString(original);
+      final files = FileDB();
+      if (channel) {
+        expect(
+            (await files.getChannelNotification('ok'))?.channelName, 'Channel');
+        expect(await files.getChannelNotification('missing'), isNull);
+        expect(
+            (await files.getAllChannelNotifications()).single.channelId, 'ok');
+      } else {
+        expect((await files.getPlaylistNotification('ok'))?.playlistName,
+            'Playlist');
+        expect(await files.getPlaylistNotification('missing'), isNull);
+        expect((await files.getAllPlaylistNotifications()).single.playlistId,
+            'ok');
+      }
+      expect(await file.readAsString(), original);
+    });
+  }
+
   test('test playlist notifications file db', () async {
     FileDB db = FileDB();
 

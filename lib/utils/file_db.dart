@@ -3,7 +3,6 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:clipious/downloads/models/downloaded_video.dart';
-import 'package:clipious/extensions.dart';
 import 'package:clipious/globals.dart';
 import 'package:clipious/home/models/db/home_layout.dart';
 import 'package:clipious/offline_subscriptions/models/offline_subscription.dart';
@@ -386,30 +385,56 @@ class FileDB extends IDbClient {
       previous['timestamp'] is int &&
       (previous['timestamp'] as int) > readStartedAt;
 
-  Future<ChannelNotification?> getChannelNotification(String channelId) async {
-    return (await getAllChannelNotifications())
-        .firstWhereOrNull((element) => element.channelId == channelId);
-  }
-
-  Future<List<ChannelNotification>> getAllChannelNotifications() async {
+  Future<List<T>> _notifications<T>(
+      String fileName,
+      String section,
+      String idField,
+      String? id,
+      T Function(Map<String, dynamic>, dynamic, _NotificationContext)
+          decode) async {
     final context = await _notificationContext();
     final contents = await _readFileAsMap(
-        await _openAppFile(_profilePath(_channelNotifFile, context.profileId)));
-    final cursors = _cursorSection(await _accountCursors(context), 'channels');
-    return contents.values.map((value) {
-      final notification = ChannelNotification.fromJson(value);
-      final cursor = cursors[notification.channelId];
-      if (cursor is Map) {
-        notification.lastSeenVideoId = cursor['lastSeenVideoId'] as String;
-        notification.timestamp = cursor['timestamp'] as int;
-      } else if (!context.useLegacyCursors ||
-          (value as Map).containsKey('cursorAccountId')) {
-        notification.lastSeenVideoId = '';
-        notification.timestamp = 0;
+        await _openAppFile(_profilePath(fileName, context.profileId)));
+    if (contents.isEmpty || (id != null && !contents.containsKey(id))) {
+      return [];
+    }
+    final cursors = _cursorSection(await _accountCursors(context), section);
+    final result = <T>[];
+    for (final row in id == null ? contents.values : [contents[id]]) {
+      if (row is! Map<String, dynamic> || (id != null && row[idField] != id)) {
+        continue;
       }
-      return notification;
-    }).toList();
+      try {
+        result.add(decode(row, cursors[row[idField]], context));
+      } on TypeError {
+        // One incomplete row must not block unrelated bells or a background
+        // check. Leave the source untouched so it can still be repaired.
+        _log.warning('Unreadable notification in $section');
+      }
+    }
+    return result;
   }
+
+  Future<ChannelNotification?> getChannelNotification(String channelId) async =>
+      (await _channelNotifications(channelId)).firstOrNull;
+
+  Future<List<ChannelNotification>> getAllChannelNotifications() =>
+      _channelNotifications(null);
+
+  Future<List<ChannelNotification>> _channelNotifications(String? id) =>
+      _notifications(_channelNotifFile, 'channels', 'channelId', id,
+          (value, cursor, context) {
+        final notification = ChannelNotification.fromJson(value);
+        if (cursor is Map) {
+          notification.lastSeenVideoId = cursor['lastSeenVideoId'] as String;
+          notification.timestamp = cursor['timestamp'] as int;
+        } else if (!context.useLegacyCursors ||
+            value.containsKey('cursorAccountId')) {
+          notification.lastSeenVideoId = '';
+          notification.timestamp = 0;
+        }
+        return notification;
+      });
 
   Future<void> deleteChannelNotification(ChannelNotification notif) =>
       _updateFileMap(_channelNotifFile,
@@ -461,21 +486,15 @@ class FileDB extends IDbClient {
   }
 
   Future<PlaylistNotification?> getPlaylistNotification(
-      String playlistId) async {
-    return (await getAllPlaylistNotifications())
-        .firstWhereOrNull((element) => element.playlistId == playlistId);
-  }
+          String playlistId) async =>
+      (await _playlistNotifications(playlistId)).firstOrNull;
 
-  Future<List<PlaylistNotification>> getAllPlaylistNotifications() async {
-    final context = await _notificationContext();
-    final contents = await _readFileAsMap(await _openAppFile(
-        _profilePath(_playlistNotifsFile, context.profileId)));
-    final cursors = _cursorSection(await _accountCursors(context), 'playlists');
-    return contents.values
-        .map((value) =>
-            _playlistNotification(value, cursors[value['playlistId']], context))
-        .toList();
-  }
+  Future<List<PlaylistNotification>> getAllPlaylistNotifications() =>
+      _playlistNotifications(null);
+
+  Future<List<PlaylistNotification>> _playlistNotifications(String? id) =>
+      _notifications(_playlistNotifsFile, 'playlists', 'playlistId', id,
+          _playlistNotification);
 
   PlaylistNotification _playlistNotification(Map<String, dynamic> value,
       dynamic cursor, _NotificationContext context) {
@@ -530,7 +549,9 @@ class FileDB extends IDbClient {
         final current =
             _playlistNotification(value, playlists[playlistId], context);
         if (current.timestamp != ifUnchanged.timestamp ||
-            current.lastVideoCount != ifUnchanged.lastVideoCount) return;
+            current.lastVideoCount != ifUnchanged.lastVideoCount) {
+          return;
+        }
       }
       playlists[playlistId] = {
         'lastVideoCount': videoCount,
