@@ -2171,20 +2171,27 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
-  test('chapter markers retain every boundary exactly 10 dp apart', () {
-    const track = Rect.fromLTWH(0, 0, 411, 5);
-    const duration = Duration(seconds: 1233);
-    final chapters = [
-      for (var i = 1; i <= 40; i++)
-        VideoChapter(title: 'Part $i', start: Duration(seconds: 30 * i)),
-    ];
-    expect(
-        (Canvas canvas) => paintWatchChapterMarkers(canvas, track,
-            chapters: chapters,
-            duration: duration,
-            textDirection: TextDirection.ltr),
-        paintsExactlyCountTimes(#drawRect, 2 * chapters.length));
-  });
+  for (final (width, seconds, count) in const [
+    (411.0, 1233, 40),
+    (910 / 3, 910, 29),
+  ]) {
+    test('chapter markers respect the 10 dp threshold at width $width', () {
+      final track = Rect.fromLTWH(0, 0, width, 5);
+      final duration = Duration(seconds: seconds);
+      final chapters = [
+        for (var i = 1; i <= count; i++)
+          VideoChapter(title: 'Part $i', start: Duration(seconds: 30 * i)),
+      ];
+      for (final direction in TextDirection.values) {
+        void Function(Canvas) draw(Duration length) =>
+            (canvas) => paintWatchChapterMarkers(canvas, track,
+                chapters: chapters, duration: length, textDirection: direction);
+        expect(draw(duration), paintsExactlyCountTimes(#drawRect, 2 * count));
+        expect(draw(duration + const Duration(microseconds: 1)),
+            paintsExactlyCountTimes(#drawRect, 2 * ((count + 1) ~/ 2)));
+      }
+    });
+  }
 
   test('chapter markers keep contrasting, separated boundaries and mirror RTL',
       () {

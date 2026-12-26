@@ -1,5 +1,6 @@
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart' show precisionErrorTolerance;
 import 'package:flutter/material.dart';
 
 import '../../../utils/media_duration.dart';
@@ -23,7 +24,8 @@ void paintWatchChapterMarkers(
 }) {
   final total = duration.inMicroseconds;
   if (chapters.isEmpty || total <= 0 || track.isEmpty) return;
-  final spacing = math.max(1, (total * 10.0 / track.width).ceil());
+  const minimumGap = 10.0 - precisionErrorTolerance;
+  final spacing = math.max(1, (total * minimumGap / track.width).ceil());
   final edge = (spacing / 2).ceil();
 
   int firstAtOrAfter(int time) =>
