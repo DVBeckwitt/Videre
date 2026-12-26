@@ -2217,6 +2217,17 @@ void main() {
             ..something((method, args) =>
                 method == #drawRect && (args[1] as Paint).color == Colors.black)
             ..rect(color: Colors.white));
+      final initialBounds = tester.getRect(slider);
+      final pointer = await tester.startGesture(initialBounds.center);
+      await pointer.moveBy(const Offset(-40, 0));
+      await tester.pump();
+      expect(action, findsNothing);
+      expect(find.byKey(const ValueKey('flow-watch-time-pill')), findsNothing);
+      expect(tester.getRect(slider), initialBounds);
+      await pointer.cancel();
+      await tester.pumpAndSettle();
+      expect(player.state.position, const Duration(seconds: 35));
+      expect(action.hitTestable(), findsOneWidget);
       await tester.tap(action);
       await tester.pumpAndSettle();
       final setup = find.descendant(

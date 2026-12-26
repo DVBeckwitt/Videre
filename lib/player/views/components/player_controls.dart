@@ -644,8 +644,11 @@ class _PlayerControlsState extends State<PlayerControls> {
                     (!scopedMinimize || isDragging);
             final watchVideo =
                 videoPlayer is VideoPlayerCubit ? videoPlayer : null;
-            final showLegacyActions =
-                !flowWatch && !isMini && !isPip && playerState.displayControls;
+            final showLegacyActions = !flowWatch &&
+                !isMini &&
+                !isPip &&
+                playerState.displayControls &&
+                !playerState.draggingPositionSlider;
             final showLegacyTimeline = !flowWatch &&
                 (playerState.displayControls ||
                     playerState.justDoubleTappedSkip) &&
@@ -1185,8 +1188,9 @@ class _PlayerControlsState extends State<PlayerControls> {
                                       chapters: chapters,
                                       chapterAction: chapterAction,
                                       showActions: playerState.displayControls,
-                                      showTime: playerState
-                                              .justDoubleTappedSkip ||
+                                      showTime:
+                                          playerState.justDoubleTappedSkip,
+                                      scrubbing:
                                           playerState.draggingPositionSlider,
                                       isLive: currentlyPlaying.liveNow == true,
                                       muted: playerState.muted,

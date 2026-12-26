@@ -17,6 +17,7 @@ class FlowWatchTransport extends StatefulWidget {
   final Widget? chapterAction;
   final bool showActions;
   final bool showTime;
+  final bool scrubbing;
   final bool isLive;
   final bool muted;
   final VoidCallback onToggleMute;
@@ -37,6 +38,7 @@ class FlowWatchTransport extends StatefulWidget {
     this.chapterAction,
     required this.showActions,
     required this.showTime,
+    this.scrubbing = false,
     required this.isLive,
     required this.muted,
     required this.onToggleMute,
@@ -58,7 +60,7 @@ class _FlowWatchTransportState extends State<FlowWatchTransport> {
   @override
   Widget build(BuildContext context) {
     final duration = widget.duration.inMilliseconds.toDouble();
-    final visible = widget.showActions || widget.showTime;
+    final visible = widget.showActions || widget.showTime || widget.scrubbing;
     final portrait = MediaQuery.orientationOf(context) == Orientation.portrait;
     final hasTimePill = widget.isLive || duration > 0;
     final format = Theme.of(context).textTheme.labelMedium;
@@ -73,7 +75,7 @@ class _FlowWatchTransportState extends State<FlowWatchTransport> {
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        if (visible)
+        if (visible && !widget.scrubbing)
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 8),
             child: Row(

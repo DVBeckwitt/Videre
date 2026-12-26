@@ -38,7 +38,7 @@ class SeekPreview extends StatelessWidget {
         constraints: BoxConstraints(maxWidth: width),
         child: DecoratedBox(
           decoration: BoxDecoration(
-            color: const Color(0xF0212226),
+            color: const Color(0xFF212226),
             border: Border.all(color: Colors.white24),
             borderRadius: BorderRadius.circular(12),
           ),
@@ -158,7 +158,7 @@ class _StoryboardStripState extends State<_StoryboardStrip> {
       _indices = indices;
       _strip = _level(0);
     }
-    return _strip!;
+    return RepaintBoundary(child: _strip!);
   }
 
   Widget _level(int start) {
