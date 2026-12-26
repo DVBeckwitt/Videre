@@ -163,6 +163,12 @@ class _Downloads implements DownloadManagerCubit {
   @override
   Future<bool> verifyPlaybackFile(DownloadedVideo video) async => true;
 
+  @override
+  Future<bool> Function() captureVideoDeletion(DownloadedVideo video) {
+    expect(state.videos, contains(video));
+    return () => fail('Opening song actions must not delete the download.');
+  }
+
   final verified = <DownloadedVideo>[];
 
   @override
