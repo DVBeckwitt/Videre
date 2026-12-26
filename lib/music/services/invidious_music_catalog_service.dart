@@ -1444,14 +1444,21 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
                         playlistEntry: true, provisionalPlaylistOrigin: true));
                   }
                 }
-                if (filled) return songs;
-                if (songs.length > before && await enough()) return songs;
-                if (alternatives.isNotEmpty) {
-                  songs.addAll(alternatives.map((video) => _track(
-                      video, covers, server,
-                      playlistEntry: true, provisionalPlaylistOrigin: true)));
-                  if (await enough()) return songs;
+                if (!filled && songs.length > before) {
+                  filled = await enough();
+                  before = songs.length;
                 }
+                if (alternatives.isNotEmpty && (!filled || retainPageSpares)) {
+                  final remaining = filled
+                      ? musicGenreCollectionLimit - (songs.length - before)
+                      : alternatives.length;
+                  songs.addAll(alternatives.take(remaining).map((video) =>
+                      _track(video, covers, server,
+                          playlistEntry: true,
+                          provisionalPlaylistOrigin: true)));
+                  if (!filled) filled = await enough();
+                }
+                if (filled) return songs;
                 if (!mix) {
                   final count = page.videos.length + page.removedByFilter;
                   // Short RDCLAK windows can redirect to a mix. Prefer the
