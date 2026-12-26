@@ -1,7 +1,9 @@
 import 'dart:async';
+import 'dart:ui' show GestureSettings;
 
 import 'package:clipious/music/models/music_player_appearance.dart';
 import 'package:clipious/music/views/components/music_player_scrubber.dart';
+import 'package:flutter/gestures.dart' show kTouchSlop;
 import 'package:flutter/material.dart';
 import 'package:flutter/semantics.dart';
 import 'package:flutter/services.dart';
@@ -55,26 +57,41 @@ void main() {
     expect(commits, [112500]);
   });
 
-  for (final horizontal in [true, false]) {
-    testWidgets(
-        'small diagonal motion does not lock a later '
-        '${horizontal ? 'seek' : 'scroll'}', (tester) async {
-      final commits =
-          await mountScrubber(tester, style: MusicScrubberStyle.continuous);
-      final drag = await tester.startGesture(tester.getCenter(progress));
-      await tester.pump(const Duration(milliseconds: 150));
-      await drag
-          .moveBy(horizontal ? const Offset(12, -15) : const Offset(15, -12));
-      await drag
-          .moveBy(horizontal ? const Offset(140, 0) : const Offset(0, -180));
-      await drag.up();
-      await tester.pumpAndSettle();
-      if (horizontal) {
-        expect(commits.single, greaterThan(112500));
-      } else {
-        expect(commits, isEmpty);
-      }
-    });
+  for (final threshold in [null, 8.0, kTouchSlop]) {
+    for (final horizontal in [true, false]) {
+      testWidgets(
+          'small diagonal motion does not lock a later '
+          '${horizontal ? 'seek' : 'scroll'} (touch slop: ${threshold ?? 'device'})',
+          (tester) async {
+        if (threshold != null) {
+          tester.view.gestureSettings = GestureSettings(
+              physicalTouchSlop: threshold * tester.view.devicePixelRatio);
+          addTearDown(tester.view.resetGestureSettings);
+        }
+        final commits =
+            await mountScrubber(tester, style: MusicScrubberStyle.continuous);
+        final slop =
+            MediaQuery.gestureSettingsOf(tester.element(progress)).touchSlop ??
+                kTouchSlop;
+        if (threshold != null) expect(slop, threshold);
+        final drag = await tester.startGesture(tester.getCenter(progress));
+        await tester.pump(const Duration(milliseconds: 150));
+        final drift =
+            (horizontal ? const Offset(12, -15) : const Offset(15, -12)) *
+                (slop / kTouchSlop);
+        expect(drift.distance, greaterThan(slop));
+        await drag.moveBy(drift);
+        await drag
+            .moveBy(horizontal ? const Offset(140, 0) : const Offset(0, -180));
+        await drag.up();
+        await tester.pumpAndSettle();
+        if (horizontal) {
+          expect(commits.single, greaterThan(112500));
+        } else {
+          expect(commits, isEmpty);
+        }
+      });
+    }
   }
 
   testWidgets(
