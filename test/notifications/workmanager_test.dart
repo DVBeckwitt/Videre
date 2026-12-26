@@ -8,6 +8,7 @@ import 'package:clipious/channels/models/channel_videos.dart';
 import 'package:clipious/globals.dart';
 import 'package:clipious/notifications/models/db/channel_notifications.dart';
 import 'package:clipious/notifications/models/db/playlist_notifications.dart';
+import 'package:clipious/notifications/models/db/subscription_notifications.dart';
 import 'package:clipious/playlists/models/playlist.dart';
 import 'package:clipious/service.dart';
 import 'package:clipious/settings/models/db/server.dart';
@@ -28,7 +29,9 @@ class _NotificationService extends Service {
   List<Video> channelVideos = const [];
   int playlistCount = 7;
   Future<void> Function()? beforeFeed;
+  Future<void> Function()? beforeChannel;
   Future<void> Function()? beforePlaylist;
+  final enriched = <bool>[];
   final requestedServers = <Server?>[];
   final requestedPlaylists = <String>[];
   final unavailablePlaylists = <String>{};
@@ -43,6 +46,7 @@ class _NotificationService extends Service {
       Future<void> Function(Server)? beforeRequest}) async {
     expect(saveLastSeen, isFalse);
     requestedServers.add(serverOverride);
+    enriched.add(enrichResults);
     await beforeFeed?.call();
     return feed;
   }
@@ -57,6 +61,8 @@ class _NotificationService extends Service {
       ChannelSortBy sortBy = ChannelSortBy.newest}) async {
     expect(saveLastSeen, isFalse);
     requestedServers.add(serverOverride);
+    enriched.add(enrichResults);
+    await beforeChannel?.call();
     return VideosWithContinuation(channelVideos, null);
   }
 
@@ -65,10 +71,11 @@ class _NotificationService extends Service {
       {int? page,
       bool saveLastSeen = true,
       Server? serverOverride,
-      bool enrichResults = true}) async {
+      bool enrichResults = false}) async {
     expect(saveLastSeen, isFalse);
     requestedServers.add(serverOverride);
     requestedPlaylists.add(playlistId);
+    enriched.add(enrichResults);
     await beforePlaylist?.call();
     if (unavailablePlaylists.contains(playlistId)) {
       throw StateError('Playlist unavailable');
@@ -145,6 +152,69 @@ void main() {
       'profileId': 'default',
       'accountId': 'https://instance.example',
     });
+  });
+
+  test('bell checks skip display-only title and thumbnail requests', () async {
+    await fileDb.setSubscriptionNotifications(true);
+    await fileDb.upsertChannelNotification(
+        ChannelNotification('channel', 'Channel', 'old', 123));
+    await fileDb.upsertPlaylistNotification(
+        PlaylistNotification('playlist', 7, 123, 'A playlist'));
+    await checkForNewVideos();
+    expect(notificationService.enriched, [false, false, false]);
+  });
+
+  test('a playlist visit during refresh suppresses the stale alert', () async {
+    await fileDb.upsertPlaylistNotification(
+        PlaylistNotification('playlist', 5, 123, 'A playlist'));
+    notificationService.beforePlaylist =
+        () => fileDb.setPlaylistNotificationLastViewedVideo('playlist', 7);
+    await checkForNewVideos();
+    expect(sent, isEmpty);
+  });
+
+  test('removing a channel bell during refresh prevents publication', () async {
+    final bell = ChannelNotification('channel', 'A channel', 'old', 123);
+    await fileDb.upsertChannelNotification(bell);
+    notificationService.channelVideos = const [Video(videoId: 'new')];
+    notificationService.beforeChannel =
+        () => fileDb.deleteChannelNotification(bell);
+    await checkForNewVideos();
+    expect(sent, isEmpty);
+  });
+
+  test('a disabled subscription bell ignores an in-flight feed', () async {
+    await fileDb.setSubscriptionNotifications(true);
+    await fileDb
+        .setLastSubscriptionNotification(SubscriptionNotification('old', 123));
+    notificationService.feed = UserFeed([], const [Video(videoId: 'new')]);
+    notificationService.beforeFeed =
+        () => fileDb.setSubscriptionNotifications(false);
+    await checkForNewVideos();
+    expect(sent, isEmpty);
+  });
+
+  test('an initial background feed cannot replace a later foreground visit',
+      () async {
+    await fileDb.setSubscriptionNotifications(true);
+    notificationService.feed = UserFeed([], const [Video(videoId: 'earlier')]);
+    notificationService.beforeFeed = () =>
+        fileDb.setLastSubscriptionNotification(
+            SubscriptionNotification('latest', 123));
+    await checkForNewVideos();
+    expect((await fileDb.getLastSubscriptionNotification())!.lastSeenVideoId,
+        'latest');
+    expect(sent, isEmpty);
+  });
+
+  test('overlapping subscription rows count one upload once', () async {
+    await fileDb.setSubscriptionNotifications(true);
+    await fileDb
+        .setLastSubscriptionNotification(SubscriptionNotification('old', 123));
+    notificationService.feed = UserFeed(const [Video(videoId: 'new')],
+        const [Video(videoId: 'new'), Video(videoId: 'old')]);
+    await checkForNewVideos();
+    expect(sent.single['body'], contains('1 new video'));
   });
 
   test('a failed subscriptions request does not starve playlist notifications',
@@ -615,6 +685,22 @@ void main() {
     pendingNotification!.complete(true);
     await check;
     expect(completed, isTrue);
+  });
+
+  test('native publication after a playlist bell is removed is withdrawn',
+      () async {
+    final bell = PlaylistNotification('playlist', 5, 123, 'A playlist');
+    await fileDb.upsertPlaylistNotification(bell);
+    pendingNotification = Completer<bool>();
+    final checking = checkForNewVideos();
+    for (var attempt = 0; sent.isEmpty && attempt < 100; attempt++) {
+      await Future<void>.delayed(const Duration(milliseconds: 1));
+    }
+    expect(sent, hasLength(1));
+    await fileDb.deletePlaylistNotification(bell);
+    pendingNotification!.complete(true);
+    await checking;
+    expect(cancelled, [sent.single['id']]);
   });
 
   test('native publication finishing after a profile switch is withdrawn',

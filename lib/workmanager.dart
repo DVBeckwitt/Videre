@@ -166,9 +166,10 @@ class _NotificationCheck {
     }
   }
 
-  Future<bool> isCurrent() async {
+  Future<bool> isCurrent([Future<bool> Function()? stillUnread]) async {
     if (!identical(db, source)) return false;
     try {
+      if (stillUnread != null && !await stillUnread()) return false;
       final selected = subscriptions
           ? await _subscriptionNotificationAccount(source)
           : await source.getCurrentlySelectedServer();
@@ -207,15 +208,14 @@ class _NotificationCheck {
   Future<void> send(String title, String message,
       {required NotificationTypes type,
       required Map<String, String> content,
+      required Future<bool> Function() stillUnread,
       required String entity}) async {
-    if (!await isCurrent()) return;
+    if (!await isCurrent(stillUnread)) return;
     final id = notificationId(entity);
     await sendNotification(title, message,
         type: type, payload: payload(content), id: id);
-    // Native publication can be pending while the foreground changes people.
-    // Withdraw that late notification instead of leaving another person's
-    // private titles on the notification shade.
-    if (!await isCurrent()) {
+    // A visit, a removed bell or a profile switch can race native publication.
+    if (!await isCurrent(stillUnread)) {
       await AwesomeNotifications().cancel(type.idSpace + id);
     }
   }
@@ -250,10 +250,12 @@ Future<void> _handlePlaylistNotifications(_NotificationCheck check) async {
     if (videos.videos.isEmpty || videosToNotifyAbout <= 0) continue;
 
     var locals = await getLocalization(check.files);
-    if (!await check.isCurrent()) return;
     await check.send(locals.playlistNotificationTitle(n.playlistName),
         locals.playlistNotificationContent(n.playlistName, videosToNotifyAbout),
         type: NotificationTypes.playlist,
+        stillUnread: () async => mapEquals(
+            (await check.files.getPlaylistNotification(n.playlistId))?.toJson(),
+            n.toJson()),
         content: {playlistId: n.playlistId},
         entity: n.playlistId);
   }
@@ -265,7 +267,9 @@ Future<void> _handleChannelNotifications(_NotificationCheck check) async {
     if (!await check.isCurrent()) return;
     final videos = await check.fetch(() => check.client.getChannelVideos(
         n.channelId, null,
-        saveLastSeen: false, serverOverride: check.server));
+        saveLastSeen: false,
+        enrichResults: false,
+        serverOverride: check.server));
     if (videos == null) continue;
     if (!await check.isCurrent()) return;
     final latest = videos.videos.firstOrNull;
@@ -278,14 +282,16 @@ Future<void> _handleChannelNotifications(_NotificationCheck check) async {
       continue;
     }
     if (latest == null) continue;
-    final index =
-        videos.videos.indexWhere((video) => video.videoId == n.lastSeenVideoId);
-    final videosToNotifyAbout = index < 0 ? videos.videos.length : index;
+    final videosToNotifyAbout =
+        _unseenUploads(videos.videos, n.lastSeenVideoId);
     if (videosToNotifyAbout == 0) continue;
     final locals = await getLocalization(check.files);
     await check.send(locals.channelNotificationTitle(n.channelName),
         locals.channelNotificationContent(n.channelName, videosToNotifyAbout),
         type: NotificationTypes.channel,
+        stillUnread: () async => mapEquals(
+            (await check.files.getChannelNotification(n.channelId))?.toJson(),
+            n.toJson()),
         content: {channelId: n.channelId, lastSeenVideo: latest.videoId},
         entity: n.channelId);
   }
@@ -295,61 +301,54 @@ class _SubscriptionNotificationRouteChanged implements Exception {
   const _SubscriptionNotificationRouteChanged();
 }
 
+// A subscription upload can appear in both notifications and ordinary rows.
+int _unseenUploads(Iterable<Video> videos, String lastSeen) => videos
+    .map((video) => video.videoId)
+    .takeWhile((id) => id != lastSeen)
+    .toSet()
+    .length;
+
 Future<void> _handleSubscriptionsNotifications(_NotificationCheck check) async {
-  bool isEnabled = await check.files.getSubscriptionNotifications();
-  if (isEnabled && await check.isCurrent()) {
-    final lastNotification =
-        await check.files.getLastSubscriptionNotification();
-    if (!await check.isCurrent()) return;
-    final UserFeed feed;
-    try {
-      feed = await check.client.getUserFeed(
-          maxResults: 100,
-          saveLastSeen: false,
-          serverOverride: check.server,
-          beforeRequest: (_) async {
-            if (!await check.files.getSubscriptionNotifications() ||
-                !await check.isCurrent()) {
-              throw const _SubscriptionNotificationRouteChanged();
-            }
-          });
-    } on _SubscriptionNotificationRouteChanged {
-      return;
-    }
-    if (!await check.isCurrent()) return;
-
-    List<Video> videos = [];
-    videos.addAll(feed.notifications ?? []);
-    videos.addAll(feed.videos ?? []);
-
-    if (videos.isNotEmpty) {
-      // we don't send notification for the first run ever to avoid weird behavior
-      if (lastNotification == null) {
-        var toSave = SubscriptionNotification(
-            videos.first.videoId, DateTime.now().millisecondsSinceEpoch);
-        await check.files.setLastSubscriptionNotification(toSave);
-      } else {
-        late int videosToNotifyAbout;
-        int index = videos.indexWhere(
-            (element) => element.videoId == lastNotification.lastSeenVideoId);
-        //more than 100 videos
-        if (index == -1) {
-          videosToNotifyAbout = videos.length;
-        } else {
-          videosToNotifyAbout = index;
-        }
-
-        var locals = await getLocalization(check.files);
-
-        if (videosToNotifyAbout > 0) {
-          if (!await check.isCurrent()) return;
-          await check.send(locals.subscriptionNotificationTitle,
-              locals.subscriptionNotificationContent(videosToNotifyAbout),
-              type: NotificationTypes.subscription,
-              content: {lastSeenVideo: videos.first.videoId},
-              entity: 'subscriptions');
-        }
-      }
-    }
+  final files = check.files;
+  Future<bool> enabled() => check.isCurrent(files.getSubscriptionNotifications);
+  if (!await enabled()) return;
+  final previous = await files.getLastSubscriptionNotification();
+  if (!await check.isCurrent()) return;
+  final UserFeed feed;
+  try {
+    feed = await check.client.getUserFeed(
+        maxResults: 100,
+        saveLastSeen: false,
+        enrichResults: false,
+        serverOverride: check.server,
+        beforeRequest: (_) async {
+          if (!await enabled()) {
+            throw const _SubscriptionNotificationRouteChanged();
+          }
+        });
+  } on _SubscriptionNotificationRouteChanged {
+    return;
   }
+  final videos = [...?feed.notifications, ...?feed.videos];
+  if (videos.isEmpty || !await enabled()) return;
+  final newest = videos.first.videoId;
+  if (previous == null) {
+    // Seed once. A foreground visit may already have stored a newer upload.
+    await files.setLastSubscriptionNotification(
+        SubscriptionNotification(newest, DateTime.now().millisecondsSinceEpoch),
+        ifNotNewerThan: 0);
+    return;
+  }
+  final count = _unseenUploads(videos, previous.lastSeenVideoId);
+  if (count == 0) return;
+  final locals = await getLocalization(files);
+  await check.send(locals.subscriptionNotificationTitle,
+      locals.subscriptionNotificationContent(count),
+      type: NotificationTypes.subscription,
+      stillUnread: () async =>
+          await files.getSubscriptionNotifications() &&
+          mapEquals((await files.getLastSubscriptionNotification())?.toJson(),
+              previous.toJson()),
+      content: {lastSeenVideo: newest},
+      entity: 'subscriptions');
 }
