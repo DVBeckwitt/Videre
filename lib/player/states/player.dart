@@ -8069,6 +8069,24 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
   void removeAdjacentMusicListener(ValueChanged<List<IdedVideo>> listener) =>
       _adjacentMusic.remove(listener);
 
+  /// Reconcile only the displayed clock while the failed Music decoder is
+  /// replaced. A normal progress event also writes history and runs skips.
+  bool correctMusicRecoveryPosition(Duration position,
+      {required String occurrence, required int generation}) {
+    if (isClosed ||
+        _switchingProfile ||
+        state.isClosing ||
+        !state.isAudio ||
+        openingMusicEntry != null ||
+        state.currentQueueId != occurrence ||
+        playbackPositionGeneration != generation ||
+        _pendingModeSwitchSeek != null) {
+      return false;
+    }
+    if (position < state.position) emit(state.copyWith(position: position));
+    return true;
+  }
+
   Future<void> onProgress(Duration? position) async {
     if (isClosed || _switchingProfile) return;
     _latestDecoderPosition = null;

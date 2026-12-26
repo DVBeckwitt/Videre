@@ -3549,6 +3549,83 @@ void main() {
     });
   }
 
+  for (final scenario in [
+    'same occurrence',
+    'new seek',
+    'next occurrence',
+    'mode switch',
+    'native seek',
+    'healthy snapshot',
+    'Watch audio',
+    'no snapshot'
+  ]) {
+    test('a known Music error corrects only its displayed clock: $scenario',
+        () async {
+      const animated = Duration(milliseconds: 349267);
+      const measured = Duration(milliseconds: 343594);
+      const seek = Duration(seconds: 75);
+      final song = _video('song', preferred).copyWith(
+          queueEntryId: 'first',
+          musicMetadata: scenario == 'Watch audio'
+              ? null
+              : const MusicMetadata(title: 'Song', artist: 'Artist'));
+      final native = _NativeAudio()..loadDuration = const Duration(minutes: 10);
+      final audio = create(native, video: song);
+      await audio.playVideo(false);
+      // The test parent records events instead of applying ordinary progress.
+      audio.onPositionChanged(animated);
+      player.emit(player.state.copyWith(position: animated));
+      expect(audio.state.audioPosition, animated);
+      player.refreshGate = Completer<void>();
+      player.refreshStarted = Completer<void>();
+      player.refreshedVideo = song.copyWith(playbackSourceId: Object());
+      final reading = native.progressGate = Completer<void>();
+      if (scenario != 'no snapshot') {
+        native.progressSamples.add(NativePlaybackProgress(
+            position: measured,
+            bufferedPosition: const Duration(minutes: 6),
+            duration: const Duration(minutes: 10),
+            sampledAtMillis: 95059,
+            sourceRevision: 1,
+            playWhenReady: true,
+            isPlaying: false,
+            processingState: ProcessingState.idle,
+            suppressionReason: 0,
+            seekPending: scenario == 'native seek',
+            hasError: scenario != 'healthy snapshot'));
+      }
+      player.events.clear();
+      audio.onPlaybackError(_retryable());
+      if (scenario == 'new seek') {
+        audio.seek(seek);
+        player.emit(player.state.copyWith(position: seek));
+      } else if (scenario == 'mode switch') {
+        player.switchAudio(false);
+        player.switchAudio(true);
+      } else if (scenario == 'next occurrence') {
+        player.emit(player.state
+            .copyWith(currentlyPlaying: song.copyWith(queueEntryId: 'second')));
+      }
+      reading.complete();
+      try {
+        await player.refreshStarted!.future.timeout(const Duration(seconds: 3));
+        audio.onPositionChanged(animated + const Duration(seconds: 1));
+        final expected = scenario == 'same occurrence' ? measured : animated;
+        expect(audio.state.audioPosition, expected);
+        expect(player.state.position, scenario == 'new seek' ? seek : expected);
+        expect(
+            player.events.where((event) =>
+                event.type == MediaEventType.progress &&
+                event.value == measured),
+            isEmpty);
+        expect(native.seeks, isEmpty);
+      } finally {
+        player.refreshGate!.complete();
+        await _flush();
+      }
+    });
+  }
+
   test('stall recovery preserves audio played while refreshing the stream',
       () async {
     final native = _NativeAudio();

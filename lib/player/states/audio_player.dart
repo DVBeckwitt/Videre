@@ -2263,6 +2263,9 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
     final generation = _playbackGeneration;
     final parentGeneration = player.backendPlaybackGeneration;
     final sourceRevision = _sourceLoadRevision;
+    final positionGeneration = player.playbackPositionGeneration;
+    final occurrence =
+        state.video == null ? null : playbackQueueId(state.video!);
     _loadingGeneration = generation;
     _transition.suspend(interrupted: true, keepPausedDecoder: true);
     _stopStallWatch();
@@ -2285,6 +2288,22 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
               sample?.sample?.seekPending == false
           ? sample?.sample
           : null;
+      // A ready decoder's animated clock can run ahead before its error is
+      // delivered. The normal position stream is suspended during recovery.
+      if (_selectedSourceIsMusic &&
+          _sourceAdmitted &&
+          sourceRevision == _sourceLoadRevision &&
+          occurrence != null &&
+          _pendingSeek == null &&
+          !_playabilitySeekPending &&
+          measured != null &&
+          measured.hasError &&
+          !measured.position.isNegative &&
+          player.correctMusicRecoveryPosition(measured.position,
+              occurrence: occurrence, generation: positionGeneration) &&
+          measured.position < state.audioPosition) {
+        emit(state.copyWith(audioPosition: measured.position));
+      }
       await _loadAudioSource(current, generation,
           offline: false,
           startAt: measured?.position ?? initialPosition,
