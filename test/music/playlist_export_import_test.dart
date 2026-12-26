@@ -43,38 +43,47 @@ const _apple = '''
 </array></dict></array></dict></plist>
 ''';
 
-const _failed = MusicTrack(
-    videoId: 'firstupload',
-    title: 'Title',
-    artists: ['Artist'],
-    albumTitle: 'Record',
-    durationSeconds: 195,
-    isArtTrack: true,
-    isListed: true);
-const _studio = MusicTrack(
-    videoId: 'good_upload',
-    title: 'Title',
-    artists: ['Artist'],
-    albumTitle: 'Record',
-    durationSeconds: 195,
-    isArtTrack: true,
-    isListed: true);
-const _other = MusicTrack(
-    videoId: 'otherartist',
-    title: 'Title',
-    artists: ['Other'],
-    albumTitle: 'Other record',
-    durationSeconds: 195,
-    isArtTrack: true,
-    isListed: true);
-const _live = MusicTrack(
-    videoId: 'liveversion',
-    title: 'Title (Live)',
-    artists: ['Artist'],
-    albumTitle: 'Live record',
-    durationSeconds: 195,
-    isArtTrack: true,
-    isListed: true);
+MusicTrack _track(
+  String id, {
+  String title = 'Title',
+  List<String> artists = const ['Artist'],
+  List<MusicArtistCredit> artistCredits = const [],
+  String album = 'Record',
+  String? albumPlaylistId,
+  int seconds = 195,
+}) =>
+    MusicTrack(
+      videoId: id,
+      title: title,
+      artists: artistCredits.isEmpty ? artists : const [],
+      artistCredits: artistCredits,
+      albumTitle: album,
+      albumPlaylistId: albumPlaylistId,
+      durationSeconds: seconds,
+      isArtTrack: true,
+      isListed: true,
+    );
+
+final _failed = _track('firstupload');
+final _studio = _track('good_upload');
+final _other =
+    _track('otherartist', artists: const ['Other'], album: 'Other record');
+final _live =
+    _track('liveversion', title: 'Title (Live)', album: 'Live record');
+
+Future<SembastSqfDb> _openDatabase() async {
+  final db = await SembastSqfDb.createInMemory();
+  globals.db = db;
+  addTearDown(db.close);
+  return db;
+}
+
+PlaylistImportMatcher _matcher(SembastSqfDb db, _Catalog catalog) =>
+    PlaylistImportMatcher(
+        catalog: catalog,
+        database: db,
+        profileId: db.profileId,
+        isCurrent: () => true);
 
 class _Catalog extends MusicCatalogService {
   final List<MusicTrack> Function(String) lookup;
@@ -106,8 +115,7 @@ void main() {
         'playlist import avoids a confirmed set ${known ? "before" : "during"} opening '
         '${hasSingle ? "with a playable single" : "when only the set is available"}',
         () async {
-      final db = globals.db = await SembastSqfDb.createInMemory();
-      addTearDown(db.close);
+      final db = await _openDatabase();
       final server = Server(
           url: 'https://music.fixture.invalid',
           inUse: true,
@@ -127,11 +135,7 @@ void main() {
         confirmSet();
         expect(policy.isCollectionUpload(_failed.toVideo()), isTrue);
       }
-      final matcher = PlaylistImportMatcher(
-          catalog: _Catalog([_failed, if (hasSingle) _studio]),
-          database: db,
-          profileId: db.profileId,
-          isCurrent: () => true);
+      final matcher = _matcher(db, _Catalog([_failed, if (hasSingle) _studio]));
       final result =
           await matcher.match(PlaylistExport.parse(_apple).single.tracks.first);
       expect(policy.isCollectionUpload(_failed.toVideo()), isTrue);
@@ -150,21 +154,13 @@ void main() {
     const generic = 'Title Artist';
     const byAlbum = 'Title Artist Record';
     const byTopic = 'Title Artist Topic';
-    const reissue = MusicTrack(
-        videoId: 'reissuecopy',
-        title: 'Title',
-        artists: ['Artist'],
-        albumTitle: 'Collected Singles',
-        durationSeconds: 195,
-        isArtTrack: true,
-        isListed: true);
+    final reissue = _track('reissuecopy', album: 'Collected Singles');
     final probes = <String>[];
     late _Catalog catalog;
 
     Future<PlaylistImportMatch> match(List<MusicTrack> Function(String) lookup,
         {PlaylistExportTrack? requested}) async {
-      final db = globals.db = await SembastSqfDb.createInMemory();
-      addTearDown(db.close);
+      final db = await _openDatabase();
       probes.clear();
       MusicRecommendationPlayability.installForTesting(db,
           preflight: (video, _, __) async {
@@ -172,11 +168,7 @@ void main() {
         return true;
       });
       catalog = _Catalog.byQuery(lookup);
-      return PlaylistImportMatcher(
-          catalog: catalog,
-          database: db,
-          profileId: db.profileId,
-          isCurrent: () => true).match(requested ?? row);
+      return _matcher(db, catalog).match(requested ?? row);
     }
 
     test('a declared remaster keeps its year across import title separators',
@@ -188,14 +180,8 @@ void main() {
         durationSeconds: 195,
         sourceId: null
       );
-      MusicTrack edition(int year) => MusicTrack(
-          videoId: 'edition$year',
-          title: 'Title ($year Remaster)',
-          artists: const ['Artist'],
-          albumTitle: 'Record',
-          durationSeconds: 195,
-          isListed: true,
-          isArtTrack: true);
+      MusicTrack edition(int year) =>
+          _track('edition$year', title: 'Title ($year Remaster)');
       final found = await match((_) => [edition(2020), edition(2019)],
           requested: requested);
       expect(found.selected?.videoId, 'edition2019');
@@ -240,14 +226,8 @@ void main() {
 
     test('fresh contradictory credits replace a deferred import fallback',
         () async {
-      const corrected = MusicTrack(
-          videoId: 'reissuecopy',
-          title: 'Title',
-          artists: ['Another Artist'],
-          albumTitle: 'Collected Singles',
-          durationSeconds: 195,
-          isArtTrack: true,
-          isListed: true);
+      final corrected = _track('reissuecopy',
+          artists: const ['Another Artist'], album: 'Collected Singles');
       final result =
           await match((query) => [query == generic ? reissue : corrected]);
       expect(result.status, PlaylistMatchStatus.review);
@@ -262,19 +242,10 @@ void main() {
       const other = 'UC2222222222222222222222';
       MusicTrack copy(String id, String? performerId,
               {bool inferred = false}) =>
-          MusicTrack(
-              videoId: id,
-              title: 'Title',
-              albumTitle: 'Record',
-              artistCredits: [
-                MusicArtistCredit(
-                    name: 'Artist',
-                    id: performerId,
-                    inferredFromUploader: inferred)
-              ],
-              durationSeconds: 195,
-              isArtTrack: true,
-              isListed: true);
+          _track(id, artistCredits: [
+            MusicArtistCredit(
+                name: 'Artist', id: performerId, inferredFromUploader: inferred)
+          ]);
       final first = copy(_studio.videoId, primary);
       final conflicting = copy(_failed.videoId, other);
       final ambiguous = await match((_) => [first, conflicting]);
@@ -295,14 +266,9 @@ void main() {
     test(
         'one deferred upload cannot supply two different matching performer IDs',
         () async {
-      MusicTrack identified(String performer) => MusicTrack(
-          videoId: 'reissuecopy',
-          title: 'Title',
-          albumTitle: 'Collected Singles',
-          artistCredits: [MusicArtistCredit(name: 'Artist', id: performer)],
-          durationSeconds: 195,
-          isArtTrack: true,
-          isListed: true);
+      MusicTrack identified(String performer) => _track('reissuecopy',
+          album: 'Collected Singles',
+          artistCredits: [MusicArtistCredit(name: 'Artist', id: performer)]);
       final first = identified('UC1111111111111111111111');
       final revised = identified('UC2222222222222222222222');
       final result =
@@ -314,14 +280,7 @@ void main() {
 
     test('an album with a different performance remains a review choice',
         () async {
-      const concert = MusicTrack(
-          videoId: 'unplugged01',
-          title: 'Title',
-          artists: ['Artist'],
-          albumTitle: 'Unplugged',
-          durationSeconds: 195,
-          isArtTrack: true,
-          isListed: true);
+      final concert = _track('unplugged01', album: 'Unplugged');
       final result = await match((_) => [concert]);
       expect(result.status, PlaylistMatchStatus.review);
       expect(result.alternates, [concert]);
@@ -340,15 +299,8 @@ void main() {
 
     test('conflicting releases with the exact album name still need review',
         () async {
-      MusicTrack edition(String id) => MusicTrack(
-          videoId: id,
-          title: 'Title',
-          artists: const ['Artist'],
-          albumTitle: 'Record',
-          albumPlaylistId: 'OLAK5uy_$id',
-          durationSeconds: 195,
-          isArtTrack: true,
-          isListed: true);
+      MusicTrack edition(String id) =>
+          _track(id, albumPlaylistId: 'OLAK5uy_$id');
       final first = edition(_studio.videoId);
       final second = edition(_failed.videoId);
       final result =
@@ -361,18 +313,10 @@ void main() {
 
     test('same album uploads that disagree on duration still need review',
         () async {
-      MusicTrack copy(String id, int seconds) => MusicTrack(
-          videoId: id,
-          title: 'Title',
-          artists: const ['Artist'],
-          albumTitle: 'Record',
-          durationSeconds: seconds,
-          isArtTrack: true,
-          isListed: true);
       final result = await match((_) => [
             _studio,
-            copy('shorteredit', 192),
-            copy('longeredits', 198),
+            _track('shorteredit', seconds: 192),
+            _track('longeredits', seconds: 198),
           ]);
       expect(result.status, PlaylistMatchStatus.review);
       expect(probes, isEmpty);
@@ -402,19 +346,14 @@ void main() {
           ['Artist', 'Artist', 'Other', 'Artist', null]);
       expect(exported.tracks.map((row) => row.title),
           ['Title', 'Title', 'Title', 'Title (Live)', null]);
-      final db = globals.db = await SembastSqfDb.createInMemory();
-      addTearDown(db.close);
+      final db = await _openDatabase();
       final checked = <String>[];
       MusicRecommendationPlayability.installForTesting(db,
           preflight: (video, _, __) async {
         checked.add(video.videoId);
         return video.videoId != _failed.videoId;
       });
-      final matcher = PlaylistImportMatcher(
-          catalog: _Catalog([_failed, _other, _live, _studio]),
-          database: db,
-          profileId: db.profileId,
-          isCurrent: () => true);
+      final matcher = _matcher(db, _Catalog([_failed, _other, _live, _studio]));
       final matches = [
         for (final row in exported.tracks) await matcher.match(row),
       ];
@@ -444,15 +383,10 @@ void main() {
 
   test('conflicting recordings are offered for review and opt-in verification',
       () async {
-    final db = globals.db = await SembastSqfDb.createInMemory();
-    addTearDown(db.close);
+    final db = await _openDatabase();
     MusicRecommendationPlayability.installForTesting(db,
         preflight: (_, __, ___) async => true);
-    final matcher = PlaylistImportMatcher(
-        catalog: _Catalog([_live, _other]),
-        database: db,
-        profileId: db.profileId,
-        isCurrent: () => true);
+    final matcher = _matcher(db, _Catalog([_live, _other]));
     final result =
         await matcher.match(PlaylistExport.parse(_spotify).single.tracks[0]);
     expect(result.status, PlaylistMatchStatus.review);
@@ -463,15 +397,10 @@ void main() {
 
   test('only the explicitly chosen copy stays pinned after playlist import',
       () async {
-    final db = globals.db = await SembastSqfDb.createInMemory();
-    addTearDown(db.close);
+    final db = await _openDatabase();
     MusicRecommendationPlayability.installForTesting(db,
         preflight: (video, _, __) async => video.videoId == _studio.videoId);
-    final matcher = PlaylistImportMatcher(
-        catalog: _Catalog([_studio]),
-        database: db,
-        profileId: db.profileId,
-        isCurrent: () => true);
+    final matcher = _matcher(db, _Catalog([_studio]));
     final row = PlaylistExport.parse(_spotify).single.tracks.first;
     final automatic = (await matcher.match(row)).selected!;
     expect(await matcher.choose(_failed), isNull);
@@ -496,16 +425,11 @@ void main() {
   });
 
   test('retry verifies an upload that failed the first probe', () async {
-    final db = globals.db = await SembastSqfDb.createInMemory();
-    addTearDown(db.close);
+    final db = await _openDatabase();
     var available = false;
     MusicRecommendationPlayability.installForTesting(db,
         preflight: (_, __, ___) async => available);
-    final matcher = PlaylistImportMatcher(
-        catalog: _Catalog([_studio]),
-        database: db,
-        profileId: db.profileId,
-        isCurrent: () => true);
+    final matcher = _matcher(db, _Catalog([_studio]));
     final row = PlaylistExport.parse(_spotify).single.tracks.first;
     expect((await matcher.match(row)).status, PlaylistMatchStatus.unavailable);
     available = true;
@@ -515,8 +439,7 @@ void main() {
 
   test('a profile change during verification discards the pending match',
       () async {
-    final db = globals.db = await SembastSqfDb.createInMemory();
-    addTearDown(db.close);
+    final db = await _openDatabase();
     final originatingProfile = db.profileId;
     final other = await db.createProfile('Other listener');
     MusicRecommendationPlayability.installForTesting(db,
