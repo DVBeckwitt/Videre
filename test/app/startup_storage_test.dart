@@ -49,6 +49,29 @@ void main() {
     expect(deviceReads, 0);
   });
 
+  test('a headless engine can open without the device info plugin', () async {
+    TestWidgetsFlutterBinding.ensureInitialized();
+    final database = await SembastSqfDb.createInMemory();
+    globals.db = database;
+    addTearDown(database.close);
+    const channel = MethodChannel('dev.fluttercommunity.plus/device_info');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(
+        channel, (_) async => throw MissingPluginException());
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
+    expect(await isDeviceTv(), isFalse);
+    expect(
+        await prepareStartupSession(
+          prepareStorage: () async {},
+          selectServer: () async => _savedServer,
+          detectTelevision: isDeviceTv,
+          show: (_) => fail('A headless engine cannot display Retry'),
+        ),
+        (server: _savedServer, television: false));
+  });
+
   testWidgets('slow storage draws a frame without starting account work',
       (tester) async {
     final release = Completer<void>();

@@ -264,8 +264,14 @@ DeviceType getDeviceType() {
 
 Future<bool> isDeviceTv() async {
   if (db.getSettings(forceTvUiSettingName)?.value == 'true') return true;
-  final androidInfo = await DeviceInfoPlugin().androidInfo;
-  return androidInfo.systemFeatures.contains('android.software.leanback');
+  try {
+    final androidInfo = await DeviceInfoPlugin().androidInfo;
+    return androidInfo.systemFeatures.contains('android.software.leanback');
+  } on MissingPluginException {
+    // A headless engine cannot display the startup recovery screen.
+    log.info('Device info unavailable. Using the default mobile layout.');
+    return false;
+  }
 }
 
 int getGridCount(BuildContext context) {
