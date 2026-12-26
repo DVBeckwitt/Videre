@@ -782,7 +782,7 @@
       }
     }
   },
-  "returnYoutubeUrlValidation": "Url must start with http:// or https://",
+  "returnYoutubeUrlValidation": "Enter an HTTP or HTTPS server URL without a query or fragment.",
   "@returnYoutubeUrlValidation": {
     "description": "error message for invalid custom url for return to youtube"
   },

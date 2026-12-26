@@ -8,7 +8,7 @@ import 'package:clipious/globals.dart';
 import 'package:clipious/home/views/screens/home_tabs_editor.dart';
 import 'package:clipious/router.dart';
 import 'package:clipious/utils.dart';
-import 'package:clipious/utils/views/tv/components/tv_button.dart';
+import '../../components/dislike_server_dialog.dart';
 import 'package:clipious/utils/views/tv/components/tv_overscan.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -39,7 +39,7 @@ var log = Logger('TvSettings');
 class TVSettingsScreen extends StatelessWidget {
   const TVSettingsScreen({super.key});
 
-  openSelectCountry(BuildContext context) {
+  void openSelectCountry(BuildContext context) {
     AppLocalizations locals = AppLocalizations.of(context)!;
     var cubit = context.read<SettingsCubit>();
     var countryNames = countryCodes.map((e) => e.name).toList();
@@ -52,33 +52,23 @@ class TVSettingsScreen extends StatelessWidget {
     ));
   }
 
-  List<String> getCategories(BuildContext context) {
-    var locals = AppLocalizations.of(context)!;
-    return [
-      locals.popular,
-      locals.trending,
-      locals.subscriptions,
-      locals.playlists
-    ];
-  }
-
-  openSponsorBlockSettings(BuildContext context) {
+  void openSponsorBlockSettings(BuildContext context) {
     AutoRouter.of(context).push(const TvSponsorBlockSettingsRoute());
   }
 
-  openDearrowSettings(BuildContext context) {
+  void openDearrowSettings(BuildContext context) {
     AutoRouter.of(context).push(const TvDearrowSettingsRoute());
   }
 
-  openSearchHistorySettings(BuildContext context) {
+  void openSearchHistorySettings(BuildContext context) {
     AutoRouter.of(context).push(const TvSearchHistorySettingsRoute());
   }
 
-  openAppLayout(BuildContext context) {
+  void openAppLayout(BuildContext context) {
     AutoRouter.of(context).push(const TvAppLayoutSettingsRoute());
   }
 
-  selectTheme(BuildContext context) {
+  void selectTheme(BuildContext context) {
     var locals = AppLocalizations.of(context)!;
     var cubit = context.read<SettingsCubit>();
     AutoRouter.of(context).push(TvSelectFromListRoute(
@@ -120,80 +110,6 @@ class TVSettingsScreen extends StatelessWidget {
       onSelect: (selected) => cubit.setThemePalette(ThemePalette.values
           .firstWhere((value) => value.label(locals) == selected)),
     ));
-  }
-
-  showCustomRydUrl(BuildContext context) {
-    var locals = AppLocalizations.of(context)!;
-    var cubit = context.read<SettingsCubit>();
-    final controller =
-        TextEditingController(text: cubit.state.returnYoutubeDislikeUrl);
-
-    FocusNode focusNode = FocusNode();
-    showTvDialog(
-      title: 'URL',
-      context: context,
-      actions: [
-        TvButton(
-          onPressed: (context) {
-            Navigator.pop(context);
-          },
-          child: Padding(
-            padding: const EdgeInsets.symmetric(vertical: 8.0, horizontal: 16),
-            child: Text(locals.cancel),
-          ),
-        ),
-        TvButton(
-          onPressed: (context) async {
-            String newUrl = controller.text.trim();
-
-            if (newUrl.isNotEmpty &&
-                !newUrl.startsWith("http://") &&
-                !newUrl.startsWith("https://")) {
-              showTvAlertdialog(context, locals.error,
-                  [Text(locals.customizeAppLayoutExplanation)]);
-              return;
-            }
-
-            newUrl = newUrl.trim();
-            if (newUrl.isNotEmpty && !newUrl.endsWith("/")) {
-              newUrl += "/";
-            }
-
-            cubit.setReturnYoutubeDislikeUrl(newUrl);
-            Navigator.of(context).pop();
-          },
-          child: Padding(
-            padding: const EdgeInsets.symmetric(vertical: 8.0, horizontal: 16),
-            child: Text(locals.save),
-          ),
-        ),
-      ],
-      builder: (BuildContext context) => [
-        Padding(
-          padding: const EdgeInsets.all(8.0),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            mainAxisAlignment: MainAxisAlignment.start,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: <Widget>[
-              TextField(
-                autofocus: true,
-                focusNode: focusNode,
-                textInputAction: TextInputAction.next,
-                controller: controller,
-                autocorrect: false,
-                enableSuggestions: false,
-                enableIMEPersonalizedLearning: false,
-              ),
-              const Row(
-                mainAxisAlignment: MainAxisAlignment.end,
-                children: [],
-              ),
-            ],
-          ),
-        )
-      ],
-    );
   }
 
   @override
@@ -252,7 +168,7 @@ class TVSettingsScreen extends StatelessWidget {
                   title: locals.customizeAppLayout,
                   description:
                       state.appLayout.map((e) => e.getLabel(locals)).join(", "),
-                  onSelected: (context) => openAppLayout(context),
+                  onSelected: openAppLayout,
                 ),
                 SettingsTile(
                   title: locals.customizeMusicLayout,
@@ -271,7 +187,7 @@ class TVSettingsScreen extends StatelessWidget {
                 SettingsTile(
                   title: locals.country,
                   description: state.country.name,
-                  onSelected: (context) => openSelectCountry(context),
+                  onSelected: openSelectCountry,
                 ),
                 SettingsTile(
                   title: locals.appLanguage,
@@ -296,7 +212,8 @@ class TVSettingsScreen extends StatelessWidget {
                   description:
                       '${state.returnYoutubeDislikeUrl.isNotEmpty ? '${locals.currentServer(state.returnYoutubeDislikeUrl)}\n' : ''}${locals.rydCustomInstanceDescription}',
                   enabled: state.useReturnYoutubeDislike,
-                  onSelected: (context) => showCustomRydUrl(context),
+                  onSelected: (context) =>
+                      showDislikeServerDialog(context, television: true),
                 ),
                 SettingsTile(
                   title: locals.searchHistory,
@@ -482,7 +399,7 @@ class TVSettingsScreen extends StatelessWidget {
                 SettingsTile(
                   title: locals.themeBrightness,
                   description: cubit.getThemeLabel(locals, state.themeMode),
-                  onSelected: (context) => selectTheme(context),
+                  onSelected: selectTheme,
                 ),
                 SettingsTile(
                   title: locals.blackBackground,
@@ -596,7 +513,7 @@ class AdjustmentSettingTile extends StatelessWidget {
       : assert(step == null || possibleValues == null,
             'Can\' have both step and possible values');
 
-  onKeyEvent(FocusNode node, KeyEvent event, BuildContext ctx) {
+  KeyEventResult onKeyEvent(FocusNode node, KeyEvent event, BuildContext ctx) {
     if (event is KeyUpEvent) {
       log.fine('onTvSelect, ${event.logicalKey}, $event');
       if (event.logicalKey == LogicalKeyboardKey.arrowLeft) {

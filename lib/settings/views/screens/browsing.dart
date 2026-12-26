@@ -11,6 +11,7 @@ import 'package:clipious/router.dart';
 import 'package:clipious/settings/states/settings.dart';
 import 'package:clipious/settings/views/screens/settings.dart';
 import '../components/app_language_picker.dart';
+import '../components/dislike_server_dialog.dart';
 import 'package:settings_ui/settings_ui.dart';
 
 import '../../../utils/views/components/select_list_dialog.dart';
@@ -38,7 +39,7 @@ class BrowsingSettingsScreen extends StatelessWidget {
       : _refreshOnActiveTabTapFocus = null,
         _subscriptionGroupsFocus = focusNode;
 
-  customizeApp(BuildContext context) {
+  void customizeApp(BuildContext context) {
     if (getDeviceType() == DeviceType.phone) {
       showDialog(
           animationStyle: AppMotion.dialogStyle(context),
@@ -61,106 +62,14 @@ class BrowsingSettingsScreen extends StatelessWidget {
             content: SizedBox(width: 300, child: AppCustomizer())));
   }
 
-  customRydInstanceDialog(BuildContext context) async {
-    SettingsCubit cubit = context.read<SettingsCubit>();
-    final controller =
-        TextEditingController(text: cubit.state.returnYoutubeDislikeUrl);
-    final formKey = GlobalKey<FormState>();
-
-    var locals = AppLocalizations.of(context)!;
-    String? newUrl = await showDialog<String>(
-        animationStyle: AppMotion.dialogStyle(context),
-        context: context,
-        useRootNavigator: false,
-        builder: (BuildContext context) => Dialog(
-              child: Form(
-                key: formKey,
-                child: SizedBox(
-                  width: 400,
-                  child: Padding(
-                    padding: const EdgeInsets.all(8.0),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: <Widget>[
-                        const Text('URL'),
-                        const SizedBox(
-                          height: 10,
-                        ),
-                        Text(locals.rydCustomInstanceDescription),
-                        TextFormField(
-                          validator: (value) {
-                            if (value == null || value.trim().isEmpty) {
-                              return null;
-                            }
-                            final trimmed = value.trim();
-                            if (!trimmed.startsWith("http://") &&
-                                !trimmed.startsWith("https://")) {
-                              return locals.returnYoutubeUrlValidation;
-                            }
-
-                            return null;
-                          },
-                          controller: controller,
-                          autocorrect: false,
-                          enableSuggestions: false,
-                          enableIMEPersonalizedLearning: false,
-                        ),
-                        Row(
-                          mainAxisAlignment: MainAxisAlignment.end,
-                          children: [
-                            TextButton(
-                              onPressed: () {
-                                Navigator.of(context).pop();
-                              },
-                              child: Text(locals.cancel),
-                            ),
-                            TextButton(
-                              onPressed: () async {
-                                if (formKey.currentState!.validate()) {
-                                  Navigator.of(context).pop(controller.text);
-                                }
-                              },
-                              child: Text(locals.add),
-                            ),
-                          ],
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-            ));
-
-    if (newUrl != null) {
-      newUrl = newUrl.trim();
-      if (newUrl.isNotEmpty && !newUrl.endsWith("/")) {
-        newUrl += "/";
-      }
-
-      cubit.setReturnYoutubeDislikeUrl(newUrl);
-    }
-  }
-
-  List<String> getCategories(BuildContext context) {
-    var locals = AppLocalizations.of(context)!;
-    return [
-      locals.popular,
-      locals.trending,
-      locals.subscriptions,
-      locals.playlists,
-      locals.history
-    ];
-  }
-
-  searchCountry(BuildContext context, SettingsState controller) {
+  void searchCountry(BuildContext context) {
     var locals = AppLocalizations.of(context)!;
     var cubit = context.read<SettingsCubit>();
     var colors = Theme.of(context).colorScheme;
 
     SelectList.show(context,
         values: countryCodes.map((e) => e.name).toList(),
-        value: controller.country.name,
+        value: cubit.state.country.name,
         searchFilter: (filter, value) =>
             value.toLowerCase().contains(filter.toLowerCase()),
         itemBuilder: (value, selected) => Text(
@@ -171,15 +80,15 @@ class BrowsingSettingsScreen extends StatelessWidget {
         title: locals.selectBrowsingCountry);
   }
 
-  openVideoFilterSettings(BuildContext context) {
+  void openVideoFilterSettings(BuildContext context) {
     AutoRouter.of(context).push(const VideoFilterSettingsRoute());
   }
 
-  openSearchHistorySettings(BuildContext context) {
+  void openSearchHistorySettings(BuildContext context) {
     AutoRouter.of(context).push(const SearchHistorySettingsRoute());
   }
 
-  openDearrowSettings(BuildContext context) {
+  void openDearrowSettings(BuildContext context) {
     AutoRouter.of(context).push(const DeArrowSettingsRoute());
   }
 
@@ -228,7 +137,7 @@ class BrowsingSettingsScreen extends StatelessWidget {
                     leading: const Icon(Icons.public),
                     title: Text(locals.country),
                     value: Text(state.country.name),
-                    onPressed: (ctx) => searchCountry(ctx, state),
+                    onPressed: searchCountry,
                   ),
                   SettingsTile(
                     leading: const Icon(Icons.app_settings_alt),
@@ -240,7 +149,7 @@ class BrowsingSettingsScreen extends StatelessWidget {
                                 .where((e) => e.route != null)
                                 .map((e) => e.getLabel(locals)))
                         .join(', ')),
-                    onPressed: (ctx) => customizeApp(ctx),
+                    onPressed: customizeApp,
                   ),
                   SettingsTile.navigation(
                     leading: const Icon(Icons.library_music_outlined),
@@ -284,7 +193,7 @@ class BrowsingSettingsScreen extends StatelessWidget {
                     description: Text(state.useSearchHistory
                         ? locals.enabled
                         : locals.searchHistoryDescription),
-                    onPressed: (context) => openSearchHistorySettings(context),
+                    onPressed: openSearchHistorySettings,
                   ),
                   const CustomSettingsTile(child: _MusicOnlineRecentsTile()),
                   SettingsTile.navigation(
@@ -348,7 +257,7 @@ class BrowsingSettingsScreen extends StatelessWidget {
                       title: Text(locals.rydCustomInstance),
                       description: Text(
                           '${state.returnYoutubeDislikeUrl.isNotEmpty ? '${locals.currentServer(state.returnYoutubeDislikeUrl)}\n' : ''}${locals.rydCustomInstanceDescription}'),
-                      onPressed: (context) => customRydInstanceDialog(context),
+                      onPressed: (context) => showDislikeServerDialog(context),
                     )
                   ])
             ],

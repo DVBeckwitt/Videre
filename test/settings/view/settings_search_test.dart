@@ -15,6 +15,7 @@ import 'package:clipious/router.dart';
 import 'package:clipious/settings/models/db/settings.dart';
 import 'package:clipious/settings/models/instance_activity_preferences.dart';
 import 'package:clipious/settings/states/settings.dart';
+import 'package:clipious/settings/views/components/dislike_server_dialog.dart';
 import 'package:clipious/settings/views/screens/instances.dart';
 import 'package:clipious/utils/backup.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
@@ -177,6 +178,56 @@ void main() {
       await tester.runAsync(() => Future<void>.delayed(Duration.zero));
       await tester.pump(const Duration(milliseconds: 100));
     }
+  }
+
+  for (final tv in [false, true]) {
+    testWidgets(
+        'dislike server validates the URL and saves a base path (TV: $tv)',
+        (tester) async {
+      await mountSettings(tester, television: tv);
+      final context = tester.element(entry);
+      final locals = AppLocalizations.of(context)!;
+      void open() => showDislikeServerDialog(context, television: tv);
+      Future<void> save() async {
+        final button = find.text(tv ? locals.save : locals.add).last;
+        if (tv) {
+          Focus.of(tester.element(button)).requestFocus();
+          await tester.pumpAndSettle();
+          await tester.sendKeyEvent(LogicalKeyboardKey.select);
+        } else {
+          await tester.tap(button);
+        }
+        await tester.pumpAndSettle();
+      }
+
+      open();
+      await tester.pumpAndSettle();
+      final field = find.byType(TextField).last;
+      for (final value in [
+        'server',
+        'https://',
+        'https://bad host',
+        'https://server.example/?x=y'
+      ]) {
+        await tester.enterText(field, value);
+        await save();
+        expect(find.text(locals.returnYoutubeUrlValidation), findsOneWidget);
+        expect(settings.state.returnYoutubeDislikeUrl, isEmpty);
+      }
+      await tester.enterText(field, '  https://server.example/prefix  ');
+      await save();
+      await settleInstances(tester);
+      expect(settings.state.returnYoutubeDislikeUrl,
+          'https://server.example/prefix/');
+      open();
+      await tester.pumpAndSettle();
+      expect(tester.widget<TextField>(field).controller!.text,
+          'https://server.example/prefix/');
+      await tester.enterText(field, ' ');
+      await save();
+      await settleInstances(tester);
+      expect(settings.state.returnYoutubeDislikeUrl, isEmpty);
+    });
   }
 
   testWidgets(
