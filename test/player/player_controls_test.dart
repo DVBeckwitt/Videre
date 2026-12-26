@@ -96,6 +96,8 @@ class _ControlsTestPlayer extends TestPlayerCubit {
   void replaceOffline(DownloadedVideo download) =>
       emit(state.copyWith(offlineCurrentlyPlaying: download));
 
+  void showPip(bool active) => emit(state.copyWith(isPip: active));
+
   void reportPosition(Duration position) => emit(state.copyWith(
         position: position,
         mediaEvent: MediaEvent<Duration>(
@@ -1447,6 +1449,44 @@ void main() {
     await controls.close();
   });
 
+  for (final fullscreen in [false, true]) {
+    for (final fraction in [.15, .85]) {
+      testWidgets(
+          'holding the timeline at $fraction keeps seeking (fullscreen=$fullscreen)',
+          (tester) async {
+        final video = await createPlayingVideo(tester, lengthSeconds: 180);
+        if (fullscreen) player.setFullScreen(FullScreenState.fullScreen);
+        await tester.pumpWidget(hostControls(SizedBox(
+          width: 640,
+          height: 360,
+          child: PlayerControls(mediaPlayerCubit: video),
+        )));
+        await tester.pumpAndSettle();
+        final track = tester.getRect(find.byType(Slider));
+        final gesture = await tester
+            .startGesture(track.centerLeft + Offset(track.width * fraction, 0));
+        await tester.pump(const Duration(milliseconds: 120));
+        await tester.pump(const Duration(milliseconds: 150));
+        expect(video.speedChanges, isEmpty);
+        expect(video.rewindChanges, isEmpty);
+        expect(player.state.position, Duration.zero);
+        final preview = find.byType(SeekPreview);
+        final first = tester.widget<SeekPreview>(preview).position;
+        await gesture.moveBy(Offset(fraction < .5 ? 32 : -32, 0));
+        await gesture.moveTo(track.center);
+        await tester.pump();
+        final target = tester.widget<SeekPreview>(preview).position;
+        expect(target, isNot(first));
+        expect(player.state.position, Duration.zero);
+        await gesture.up();
+        await tester.pumpAndSettle();
+        expect(player.state.position, target);
+        expect(preview, findsNothing);
+        await tester.pumpWidget(const SizedBox.shrink());
+      });
+    }
+  }
+
   testWidgets('holding left rewinds and holding right boosts until release',
       (tester) async {
     final videoPlayer = await createPlayingVideo(tester);
@@ -2324,6 +2364,51 @@ void main() {
       await tester.tap(slider);
       await tester.pumpAndSettle();
       expect(player.state.position, greaterThan(Duration.zero));
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
+  for (final fullscreen in [true, false]) {
+    testWidgets(
+        'picture-in-picture retires the held seek (fullscreen=$fullscreen)',
+        (tester) async {
+      final controls = await mountSeekbar(tester, fullscreen: fullscreen);
+      final drag = await startScrub(tester, controls);
+      player.showPip(true);
+      await tester.pumpAndSettle();
+      expect(controls.state.draggingPositionSlider, isFalse);
+      expect(find.byType(Slider), findsNothing);
+      await drag.up();
+      player.showPip(false);
+      await tester.pumpAndSettle();
+      expect(player.state.position, Duration.zero);
+      expect(find.byType(SeekPreview), findsNothing);
+      player.reportPosition(const Duration(seconds: 7));
+      await tester.pumpAndSettle();
+      expect(controls.state.position, const Duration(seconds: 7));
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+
+    testWidgets(
+        'fullscreen change retires a picture drag (fullscreen=$fullscreen)',
+        (tester) async {
+      await mountSeekbar(tester, fullscreen: fullscreen);
+      final surface = tester.getRect(find.byType(FlowVideoGestures));
+      final drag =
+          await tester.startGesture(surface.topLeft + const Offset(120, 110));
+      await drag.moveBy(scrubStep);
+      await drag.moveBy(scrubStep);
+      await tester.pump();
+      expect(find.byType(SeekPreview), findsOneWidget);
+      player.setFullScreen(fullscreen
+          ? FullScreenState.notFullScreen
+          : FullScreenState.fullScreen);
+      await tester.pumpAndSettle();
+      await drag.moveBy(scrubStep);
+      await drag.up();
+      await tester.pumpAndSettle();
+      expect(player.state.position, Duration.zero);
+      expect(find.byType(SeekPreview), findsNothing);
       await tester.pumpWidget(const SizedBox.shrink());
     });
   }

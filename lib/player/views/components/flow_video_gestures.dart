@@ -224,6 +224,7 @@ class _FlowVideoGesturesState extends State<FlowVideoGestures> {
     if (!_canSwipeFullscreen) _fullscreenTouches.clear();
     if (!widget.canSeek ||
         widget.duration <= Duration.zero ||
+        (oldWidget.exitFullscreen == null) != (widget.exitFullscreen == null) ||
         widget.video?.videoId != oldWidget.video?.videoId) {
       _clearRepeat();
       _dragTarget = null;

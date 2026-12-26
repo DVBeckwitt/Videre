@@ -664,6 +664,7 @@ class _PlayerControlsState extends State<PlayerControls> {
                 playerState.displayControls &&
                 !playerState.draggingPositionSlider;
             final showLegacyTimeline = !flowWatch &&
+                !isPip &&
                 (playerState.displayControls ||
                     playerState.draggingPositionSlider ||
                     playerState.justDoubleTappedSkip) &&
@@ -688,6 +689,11 @@ class _PlayerControlsState extends State<PlayerControls> {
                   listenWhen: (previous, current) =>
                       previous.mediaEvent != current.mediaEvent,
                   listener: (_, state) => cubit.onStreamEvent(state.mediaEvent),
+                ),
+                BlocListener<PlayerCubit, PlayerState>(
+                  listenWhen: (previous, current) =>
+                      !previous.isPip && current.isPip,
+                  listener: (_, state) => cubit.cancelScrub(),
                 ),
                 BlocListener<PlayerCubit, PlayerState>(
                   listenWhen: (previous, current) =>
@@ -782,6 +788,7 @@ class _PlayerControlsState extends State<PlayerControls> {
                 holdPlayer: !touchLocked &&
                         !isMini &&
                         !isPip &&
+                        !playerState.draggingPositionSlider &&
                         isPlaying &&
                         !playerState.errored &&
                         videoPlayer is VideoPlayerCubit
