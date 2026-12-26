@@ -27,12 +27,10 @@ class VideoChapter {
   static final _clockLabel = MediaTimestamp.clockLabel;
   static final _linkLabel =
       RegExp(r'^(?:https?://|www\.)\S+$', caseSensitive: false);
-  static final _leading = RegExp('^($_wrapped|$_time' r'(?=\s|[-–—|｜]|:\s))');
   static final _trailing = RegExp('(?:($_wrapped)|([\\s|｜–—])($_time))\$');
   static final _bullet = RegExp(r'^[-*•▪▶]\ufe0f?\s+');
   static final _number =
       RegExp(r'^(?:#(\d{1,3})|\[(\d{1,3})\]|(\d{1,3})(?:[.)、:]| *[-–—|]))\s+');
-  static final _separator = RegExp(r'^[-–—|｜:：]\s*');
   static final _endSeparator = RegExp(r'[-–—|｜:：]$');
   static final _heading =
       RegExp(r'^(?:chapters|time ?stamps)\s*[:：]?$', caseSensitive: false);
@@ -167,7 +165,7 @@ class VideoChapter {
     final index = _number.firstMatch(normalized);
     final offset = index?.end ?? 0;
     final body = normalized.substring(offset);
-    final leading = _leading.firstMatch(body);
+    final leading = MediaTimestamp.leadingLabelClock.firstMatch(body);
     final marker = leading ?? _trailing.firstMatch(body);
     if (marker == null) return null;
     final stamp = marker[1] ?? marker[3]!;
@@ -177,9 +175,9 @@ class VideoChapter {
     final label = leading != null
         ? line.substring(offset + marker.end).trimLeft()
         : line.substring(offset, offset + marker.start).trimRight();
-    final title = label
-        .replaceFirst(leading != null ? _separator : _endSeparator, '')
-        .trim();
+    final title =
+        (leading != null ? label : label.replaceFirst(_endSeparator, ''))
+            .trim();
     // A second clock or a bare URL gives the chapter no name.
     if (!_named.hasMatch(title) ||
         _clockLabel.hasMatch(MediaTimestamp.normalize(title)) ||

@@ -82,8 +82,6 @@ final _tracklist = RegExp(
     caseSensitive: false);
 const _time = MediaTimestamp.pattern;
 const _wrappedTime = MediaTimestamp.wrappedPattern;
-final _timeFirst =
-    RegExp('^($_wrappedTime|$_time)' r'(?!:\d)(?:\s*[-–—|:]\s*|\s+)(\S.*)$');
 final _timeLast = RegExp(r'^(.+?)\s+' '($_wrappedTime)' r'$');
 final _listNumber = RegExp(r'^(?:\d{1,3}[.)]|[-*•])\s+');
 final _numbered = RegExp(r'^(\d{1,3})[.)]\s+(\S.*)$');
@@ -175,7 +173,7 @@ final _creditTimeLast = RegExp(r'^(.+?\s+[-–—]\s+.+?)\s+' '($_time)' r'$');
 VideoChapter? _timedEntry(String line, {required bool explicit}) {
   if (line.length > 512) return null;
   final entry = line.trim().replaceFirst(_listNumber, '');
-  final leading = _timeFirst.firstMatch(entry);
+  final leading = MediaTimestamp.leadingLabelClock.firstMatch(entry);
   final match = leading ??
       (explicit
           ? _timeLast.firstMatch(entry) ?? _creditTimeLast.firstMatch(entry)
@@ -187,7 +185,8 @@ VideoChapter? _timedEntry(String line, {required bool explicit}) {
       : stamp.substring(1, stamp.length - 1);
   final start = MediaTimestamp.fromClock(time);
   if (start == null) return null;
-  return VideoChapter(title: match[leading != null ? 2 : 1]!, start: start);
+  final title = leading == null ? match[1]! : entry.substring(leading.end);
+  return title.isEmpty ? null : VideoChapter(title: title, start: start);
 }
 
 bool _timedTracklist(String text, Video video, {required bool explicit}) {

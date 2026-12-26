@@ -127,6 +127,7 @@ void main() {
       '01. Opening [00:00]\n02. Details (00:15)\n03. Closing — 00:30',
       'Opening 0:00\nDetails 0:15\nClosing 0:30',
       'Opening | 00:00\nDetails: 00:15\nClosing – 00:30',
+      '００：００｜Opening\n００：１５：Details\n【００：３０】Closing',
       'Opening [00:00]\nDetails [0:15]\nOld [0:14]\nAgain [0:15]\n'
           'Closing [0:30]\nEnd [1:00]',
     ]) {
