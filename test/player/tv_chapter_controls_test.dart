@@ -75,6 +75,32 @@ void main() {
     app_main.isTv = priorIsTv;
   });
 
+  testWidgets('each TV overlay hides four seconds after its own last input',
+      (tester) async {
+    final first = TvPlayerControlsCubit(const TvPlayerControlsState(), player);
+    final second = TvPlayerControlsCubit(const TvPlayerControlsState(), player);
+    try {
+      first.showUi();
+      await tester.pump(const Duration(seconds: 1));
+      second.showUi();
+      await tester.pump(const Duration(seconds: 3));
+      expect(first.state.controlsOpacity, 0);
+      expect(second.state.controlsOpacity, 1);
+      second.showUi();
+      await tester.pump(const Duration(seconds: 1));
+      expect(second.state.controlsOpacity, 1);
+      await tester.pump(const Duration(seconds: 3));
+      expect(second.state.controlsOpacity, 0);
+
+      // Disposing the overlay before its final deadline must retire its timer.
+      second.showUi();
+    } finally {
+      await first.close();
+      await second.close();
+      await tester.runAsync(player.close);
+    }
+  });
+
   testWidgets('TV D-pad seeks by chapter with the video paused',
       (tester) async {
     tester.view.physicalSize = const Size(720, 400);

@@ -2,7 +2,6 @@ import 'dart:async';
 
 import 'package:bloc/bloc.dart';
 import 'package:clipious/videos/models/video.dart';
-import 'package:easy_debounce/easy_debounce.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:freezed_annotation/freezed_annotation.dart';
@@ -22,6 +21,7 @@ final log = Logger('TvPlayerController');
 
 class TvPlayerControlsCubit extends Cubit<TvPlayerControlsState> {
   final PlayerCubit player;
+  Timer? _hideTimer;
   Timer? _previewTimer;
   Timer? _seekRepeatTimer;
   bool _chapterListOpen = false;
@@ -110,18 +110,19 @@ class TvPlayerControlsCubit extends Cubit<TvPlayerControlsState> {
 
   @override
   Future<void> close() {
+    _hideTimer?.cancel();
     _previewTimer?.cancel();
     cancelSeekPress();
     return super.close();
   }
 
-  displaySettings() {
+  void displaySettings() {
     cancelSeekPress();
     emit(state.copyWith(
         showSettings: true, displayControls: false, seekPreviewPosition: null));
   }
 
-  showUi() {
+  void showUi() {
     emit(state.copyWith(controlsOpacity: 1));
     hideControls();
   }
@@ -198,7 +199,8 @@ class TvPlayerControlsCubit extends Cubit<TvPlayerControlsState> {
     return KeyEventResult.ignored;
   }
 
-  hideSettings() {
+  void hideSettings() {
+    _hideTimer?.cancel();
     cancelSeekPress();
     emit(state.copyWith(
         controlsOpacity: 0,
@@ -207,21 +209,17 @@ class TvPlayerControlsCubit extends Cubit<TvPlayerControlsState> {
         displayControls: false));
   }
 
-  hideControls() {
-    EasyDebounce.debounce('tv-controls', controlFadeOut, () {
+  void hideControls() {
+    _hideTimer?.cancel();
+    _hideTimer = Timer(controlFadeOut, () {
       // Settings remain open while sliders consume held remote key events.
       if (!isClosed && !state.showSettings && !_chapterListOpen) {
-        cancelSeekPress();
-        emit(state.copyWith(
-            controlsOpacity: 0,
-            showSettings: false,
-            showQueue: false,
-            displayControls: false));
+        hideSettings();
       }
     });
   }
 
-  displayQueue() {
+  void displayQueue() {
     cancelSeekPress();
     emit(state.copyWith(
         showQueue: true, displayControls: false, seekPreviewPosition: null));
@@ -239,7 +237,7 @@ class TvPlayerControlsCubit extends Cubit<TvPlayerControlsState> {
     }
   }
 
-  onStreamEvent(MediaEvent event) {
+  void onStreamEvent(MediaEvent event) {
     log.fine('Event: ${event.state}, ${event.type}');
     switch (event.state) {
       case MediaState.loading:
