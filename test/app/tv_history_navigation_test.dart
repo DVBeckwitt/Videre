@@ -200,8 +200,14 @@ void main() {
       (tester) async {
     await mount(tester, const Size(1280, 720));
     final forYouIcon = find.byIcon(Icons.auto_awesome_outlined);
-    Focus.of(tester.element(forYouIcon)).requestFocus();
+    final forYouFocus = Focus.of(tester.element(forYouIcon));
+    forYouFocus.requestFocus();
     await tester.pumpAndSettle();
+    final forYou =
+        tester.getRect(find.byKey(const ValueKey('tv-home-for-you')));
+    final profiles =
+        tester.getRect(find.byKey(const ValueKey('tv-home-profiles')));
+    expect(profiles.top - forYou.bottom, 8);
     await tester.sendKeyEvent(LogicalKeyboardKey.select);
     await tester.pumpAndSettle();
     expect(find.byType(FlowVideoHome), findsOneWidget);
@@ -213,7 +219,8 @@ void main() {
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
     expect(find.byType(FlowVideoHome), findsNothing);
-    expect(Focus.of(tester.element(forYouIcon)).hasFocus, isTrue);
+    expect(Focus.of(tester.element(forYouIcon)), same(forYouFocus));
+    expect(forYouFocus.hasFocus, isTrue);
     expect(tester.takeException(), isNull);
   });
 

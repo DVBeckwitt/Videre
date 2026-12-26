@@ -340,6 +340,26 @@ class _TvHomeContentState extends State<_TvHomeContent> {
               var allowedPages = appLayout
                   .where((element) => element.isPermitted(context))
                   .toList();
+
+              const iconPadding = EdgeInsets.only(right: 8);
+              TvButton menuAction(Key key, Widget leading, String label,
+                  ValueChanged<BuildContext> onPressed,
+                  {Color unfocusedColor = Colors.transparent}) {
+                return TvButton(
+                  key: key,
+                  onFocusChanged: homeCubit.menuItemFocusChanged,
+                  onPressed: onPressed,
+                  unfocusedColor: unfocusedColor,
+                  child: Padding(
+                    padding: const EdgeInsets.all(8),
+                    child: Row(children: [
+                      leading,
+                      if (homeState) Expanded(child: MenuItemText(label)),
+                    ]),
+                  ),
+                );
+              }
+
               return BlocBuilder<AppCubit, AppState>(
                   buildWhen: (previous, current) {
                 return previous.server != current.server;
@@ -447,79 +467,37 @@ class _TvHomeContentState extends State<_TvHomeContent> {
                                         Padding(
                                           padding:
                                               const EdgeInsets.only(bottom: 8),
-                                          child: TvButton(
-                                            key: const ValueKey(
-                                                'tv-home-for-you'),
-                                            onFocusChanged:
-                                                homeCubit.menuItemFocusChanged,
-                                            onPressed: openForYou,
-                                            unfocusedColor: Colors.transparent,
-                                            child: Padding(
-                                              padding: const EdgeInsets.all(8),
-                                              child: Row(children: [
-                                                const Padding(
-                                                  padding:
-                                                      EdgeInsets.only(right: 8),
-                                                  child: Icon(Icons
-                                                      .auto_awesome_outlined),
-                                                ),
-                                                if (homeState)
-                                                  Expanded(
-                                                      child: MenuItemText(
-                                                          locals.flowForYou)),
-                                              ]),
-                                            ),
+                                          child: menuAction(
+                                            const ValueKey('tv-home-for-you'),
+                                            const Padding(
+                                                padding: iconPadding,
+                                                child: Icon(Icons
+                                                    .auto_awesome_outlined)),
+                                            locals.flowForYou,
+                                            openForYou,
                                           ),
                                         ),
-                                      TvButton(
-                                        key: const ValueKey('tv-home-profiles'),
-                                        onFocusChanged:
-                                            homeCubit.menuItemFocusChanged,
-                                        onPressed: (context) =>
-                                            showProfilePicker(context),
-                                        unfocusedColor: Colors.transparent,
-                                        child: Padding(
-                                          padding: const EdgeInsets.all(8),
-                                          child: Row(children: [
-                                            const Padding(
-                                              padding:
-                                                  EdgeInsets.only(right: 8),
-                                              child: Icon(Icons
-                                                  .account_circle_outlined),
-                                            ),
-                                            if (homeState)
-                                              Expanded(
-                                                  child: MenuItemText(
-                                                      locals.profiles)),
-                                          ]),
-                                        ),
+                                      menuAction(
+                                        const ValueKey('tv-home-profiles'),
+                                        const Padding(
+                                            padding: iconPadding,
+                                            child: Icon(
+                                                Icons.account_circle_outlined)),
+                                        locals.profiles,
+                                        showProfilePicker,
                                       ),
-                                      TvButton(
-                                        key: const ValueKey('tv-home-remote'),
-                                        onFocusChanged:
-                                            homeCubit.menuItemFocusChanged,
-                                        onPressed: (context) =>
-                                            Navigator.of(context).push(
-                                                MaterialPageRoute<void>(
-                                                    builder: (_) =>
-                                                        const TvPlayerScreen(
-                                                            videos: [],
-                                                            receiveRemote:
-                                                                true))),
-                                        unfocusedColor: Colors.transparent,
-                                        child: Padding(
-                                          padding: const EdgeInsets.all(8),
-                                          child: Row(children: [
-                                            const Padding(
-                                                padding:
-                                                    EdgeInsets.only(right: 8),
-                                                child: Icon(Icons.phonelink)),
-                                            if (homeState)
-                                              Expanded(
-                                                  child: MenuItemText(
-                                                      locals.remoteReceive)),
-                                          ]),
-                                        ),
+                                      menuAction(
+                                        const ValueKey('tv-home-remote'),
+                                        const Padding(
+                                            padding: iconPadding,
+                                            child: Icon(Icons.phonelink)),
+                                        locals.remoteReceive,
+                                        (context) => Navigator.of(context).push(
+                                            MaterialPageRoute<void>(
+                                                builder: (_) =>
+                                                    const TvPlayerScreen(
+                                                        videos: [],
+                                                        receiveRemote: true))),
                                       ),
                                       if (music &&
                                           _musicPage == MusicDestination.home)
@@ -528,57 +506,27 @@ class _TvHomeContentState extends State<_TvHomeContent> {
                                               ? null
                                               : locals.musicHomeEdit,
                                           button: true,
-                                          child: TvButton(
-                                            key: const ValueKey(
+                                          child: menuAction(
+                                            const ValueKey(
                                                 'tv-home-music-edit'),
-                                            onFocusChanged:
-                                                homeCubit.menuItemFocusChanged,
-                                            onPressed:
-                                                MusicLayoutEditor.openHome,
-                                            unfocusedColor: Colors.transparent,
-                                            child: Padding(
-                                              padding: const EdgeInsets.all(8),
-                                              child: Row(children: [
-                                                const Padding(
-                                                  padding:
-                                                      EdgeInsets.only(right: 8),
-                                                  child:
-                                                      Icon(Icons.tune_rounded),
-                                                ),
-                                                if (homeState)
-                                                  Expanded(
-                                                    child: MenuItemText(
-                                                        locals.musicHomeEdit),
-                                                  ),
-                                              ]),
-                                            ),
+                                            const Padding(
+                                                padding: iconPadding,
+                                                child:
+                                                    Icon(Icons.tune_rounded)),
+                                            locals.musicHomeEdit,
+                                            MusicLayoutEditor.openHome,
                                           ),
                                         ),
-                                      TvButton(
-                                        key: const ValueKey('tv-home-settings'),
-                                        onFocusChanged:
-                                            homeCubit.menuItemFocusChanged,
-                                        onPressed: (context) =>
-                                            openSettings(context),
+                                      menuAction(
+                                        const ValueKey('tv-home-settings'),
+                                        const Padding(
+                                            padding: iconPadding,
+                                            child: SettingsUpdateIcon()),
+                                        locals.settings,
+                                        openSettings,
                                         unfocusedColor: colors
                                             .secondaryContainer
                                             .withValues(alpha: 0.0),
-                                        child: Padding(
-                                          padding: const EdgeInsets.all(8),
-                                          child: Row(
-                                            children: [
-                                              const Padding(
-                                                padding:
-                                                    EdgeInsets.only(right: 8.0),
-                                                child: SettingsUpdateIcon(),
-                                              ),
-                                              if (homeState)
-                                                Expanded(
-                                                    child: MenuItemText(
-                                                        locals.settings))
-                                            ],
-                                          ),
-                                        ),
                                       )
                                     ]))),
                               ),
