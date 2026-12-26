@@ -317,156 +317,8 @@ class _TvPlayerControlsState extends State<TvPlayerControls> {
                                               cubit.showUi();
                                             }
                                           : null,
-                                      transport: Row(
-                                        children: [
-                                          Padding(
-                                            padding: const EdgeInsets.only(
-                                                right: 16.0),
-                                            child: TvButton(
-                                              onPressed: (context) =>
-                                                  player.togglePlaying(),
-                                              unfocusedColor:
-                                                  Colors.transparent,
-                                              autofocus: true,
-                                              child: Padding(
-                                                padding:
-                                                    const EdgeInsets.all(8.0),
-                                                child: Icon(
-                                                  isPlaying
-                                                      ? Icons.pause
-                                                      : Icons.play_arrow,
-                                                  size: 50,
-                                                ),
-                                              ),
-                                            ),
-                                          ),
-                                          Visibility(
-                                            visible: videos.length > 1,
-                                            child: Padding(
-                                              padding: const EdgeInsets.only(
-                                                  right: 16.0),
-                                              child: TvButton(
-                                                onPressed: (context) =>
-                                                    player.playPrevious(),
-                                                unfocusedColor:
-                                                    Colors.transparent,
-                                                child: const Padding(
-                                                  padding: EdgeInsets.all(8.0),
-                                                  child: Icon(
-                                                    Icons.skip_previous,
-                                                    size: 50,
-                                                  ),
-                                                ),
-                                              ),
-                                            ),
-                                          ),
-                                          Padding(
-                                            padding: const EdgeInsets.only(
-                                                right: 16.0),
-                                            child: TvButton(
-                                              unfocusedColor:
-                                                  Colors.transparent,
-                                              onPressed: (context) =>
-                                                  cubit.fastRewind(),
-                                              child: const Padding(
-                                                padding: EdgeInsets.all(8.0),
-                                                child: Icon(
-                                                  Icons.fast_rewind,
-                                                  size: 50,
-                                                ),
-                                              ),
-                                            ),
-                                          ),
-                                          Padding(
-                                            padding: const EdgeInsets.only(
-                                                right: 16.0),
-                                            child: TvButton(
-                                              onPressed: (context) =>
-                                                  cubit.fastForward(),
-                                              unfocusedColor:
-                                                  Colors.transparent,
-                                              child: const Padding(
-                                                padding: EdgeInsets.all(8.0),
-                                                child: Icon(
-                                                  Icons.fast_forward,
-                                                  size: 50,
-                                                ),
-                                              ),
-                                            ),
-                                          ),
-                                          Visibility(
-                                            visible: videos.length > 1,
-                                            child: TvButton(
-                                              onPressed: (context) =>
-                                                  player.playNext(),
-                                              unfocusedColor:
-                                                  Colors.transparent,
-                                              child: const Padding(
-                                                padding: EdgeInsets.all(8.0),
-                                                child: Icon(
-                                                  Icons.skip_next,
-                                                  size: 50,
-                                                ),
-                                              ),
-                                            ),
-                                          ),
-                                          Expanded(child: Container()),
-                                          Padding(
-                                            padding: const EdgeInsets.only(
-                                                right: 16.0),
-                                            child: Tooltip(
-                                              message:
-                                                  locals.remoteControlTitle,
-                                              child: TvButton(
-                                                onPressed: (context) =>
-                                                    RemoteControlButton.show(
-                                                        context, player),
-                                                unfocusedColor:
-                                                    Colors.transparent,
-                                                child: const Padding(
-                                                  padding: EdgeInsets.all(8.0),
-                                                  child: Icon(Icons.cast,
-                                                      size: 30),
-                                                ),
-                                              ),
-                                            ),
-                                          ),
-                                          Padding(
-                                            padding: const EdgeInsets.only(
-                                                right: 16.0),
-                                            child: TvButton(
-                                              onPressed: (context) =>
-                                                  cubit.displayQueue(),
-                                              unfocusedColor:
-                                                  Colors.transparent,
-                                              child: const Padding(
-                                                padding: EdgeInsets.all(8.0),
-                                                child: Icon(
-                                                  Icons.video_library,
-                                                  size: 30,
-                                                ),
-                                              ),
-                                            ),
-                                          ),
-                                          Padding(
-                                            padding: const EdgeInsets.only(
-                                                right: 16.0),
-                                            child: TvButton(
-                                              onPressed: (context) =>
-                                                  cubit.displaySettings(),
-                                              unfocusedColor:
-                                                  Colors.transparent,
-                                              child: const Padding(
-                                                padding: EdgeInsets.all(8.0),
-                                                child: Icon(
-                                                  Icons.settings,
-                                                  size: 30,
-                                                ),
-                                              ),
-                                            ),
-                                          ),
-                                        ],
-                                      ),
+                                      isPlaying: isPlaying,
+                                      showSkip: videos.length > 1,
                                     ),
                                   )
                                 : const SizedBox.shrink(),
@@ -731,12 +583,14 @@ class _TvTransportControls extends StatelessWidget {
   const _TvTransportControls({
     required this.focusNode,
     required this.onFocusTitle,
-    required this.transport,
+    required this.isPlaying,
+    required this.showSkip,
   });
 
   final FocusScopeNode focusNode;
   final VoidCallback? onFocusTitle;
-  final Widget transport;
+  final bool isPlaying;
+  final bool showSkip;
 
   @override
   Widget build(BuildContext context) {
@@ -792,6 +646,76 @@ class _TvTransportControls extends StatelessWidget {
           },
           child: child,
         );
+
+    Widget button(Widget child, ValueChanged<BuildContext> onPressed,
+        {bool? autofocus, bool trailingSpace = true, String? tooltip}) {
+      Widget control = TvButton(
+        autofocus: autofocus,
+        onPressed: onPressed,
+        unfocusedColor: Colors.transparent,
+        child: child,
+      );
+      if (tooltip != null) control = Tooltip(message: tooltip, child: control);
+      return trailingSpace
+          ? Padding(padding: const EdgeInsets.only(right: 16), child: control)
+          : control;
+    }
+
+    const inset = EdgeInsets.all(8);
+    final transport = Row(
+      children: [
+        button(
+          Padding(
+            padding: inset,
+            child: Icon(isPlaying ? Icons.pause : Icons.play_arrow, size: 50),
+          ),
+          (_) => player.togglePlaying(),
+          autofocus: true,
+        ),
+        Visibility(
+          visible: showSkip,
+          child: button(
+            const Padding(
+                padding: inset, child: Icon(Icons.skip_previous, size: 50)),
+            (_) => player.playPrevious(),
+          ),
+        ),
+        button(
+          const Padding(
+              padding: inset, child: Icon(Icons.fast_rewind, size: 50)),
+          (_) => controls.fastRewind(),
+        ),
+        button(
+          const Padding(
+              padding: inset, child: Icon(Icons.fast_forward, size: 50)),
+          (_) => controls.fastForward(),
+        ),
+        Visibility(
+          visible: showSkip,
+          child: button(
+            const Padding(
+                padding: inset, child: Icon(Icons.skip_next, size: 50)),
+            (_) => player.playNext(),
+            trailingSpace: false,
+          ),
+        ),
+        Expanded(child: Container()),
+        button(
+          const Padding(padding: inset, child: Icon(Icons.cast, size: 30)),
+          (context) => RemoteControlButton.show(context, player),
+          tooltip: locals.remoteControlTitle,
+        ),
+        button(
+          const Padding(
+              padding: inset, child: Icon(Icons.video_library, size: 30)),
+          (_) => controls.displayQueue(),
+        ),
+        button(
+          const Padding(padding: inset, child: Icon(Icons.settings, size: 30)),
+          (_) => controls.displaySettings(),
+        ),
+      ],
+    );
 
     return FocusScope(
       node: focusNode,

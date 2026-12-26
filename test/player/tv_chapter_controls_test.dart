@@ -25,6 +25,8 @@ class _TvTestPlayer extends TestPlayerCubit {
 
   void setVideo(Video video) => emit(state.copyWith(currentlyPlaying: video));
 
+  void setQueue(List<Video> videos) => emit(state.copyWith(videos: videos));
+
   void tick(Duration position) => emit(state.copyWith(position: position));
 }
 
@@ -179,6 +181,23 @@ void main() {
     await press(LogicalKeyboardKey.arrowRight);
     expect(player.state.position, const Duration(seconds: 7));
     await press(LogicalKeyboardKey.select);
+    expect(focused(find.byIcon(Icons.play_arrow)), isTrue);
+    await press(LogicalKeyboardKey.arrowRight);
+    final rewind = find.byIcon(Icons.fast_rewind);
+    expect(focused(rewind), isTrue);
+    final rewindFocus = Focus.of(tester.element(rewind));
+    final current = player.state.currentlyPlaying!;
+    for (final queued in [true, false]) {
+      player.setQueue([current, if (queued) otherVideo]);
+      await tester.pumpAndSettle();
+      expect(
+          find.byIcon(Icons.skip_previous), queued ? findsOne : findsNothing);
+      expect(find.byIcon(Icons.skip_next), queued ? findsOne : findsNothing);
+      expect(Focus.of(tester.element(rewind)), same(rewindFocus));
+      expect(rewindFocus.hasPrimaryFocus, isTrue);
+    }
+    await press(LogicalKeyboardKey.arrowLeft);
+    expect(focused(find.byIcon(Icons.play_arrow)), isTrue);
     await press(LogicalKeyboardKey.arrowUp);
     expect(focused(previous), isTrue);
     await press(LogicalKeyboardKey.arrowRight);

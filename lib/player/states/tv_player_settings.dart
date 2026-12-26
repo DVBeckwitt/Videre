@@ -38,34 +38,8 @@ class TvPlayerSettingsCubit extends Cubit<TvPlayerSettingsState> {
 
   BetterPlayerController? get videoController => player.videoController;
 
-  videoButtonFocusChange(bool focus) {
-    if (focus) {
-      emit(state.copyWith(selected: Tabs.video));
-    }
-  }
-
-  audioButtonFocusChange(bool focus) {
-    if (focus) {
-      emit(state.copyWith(selected: Tabs.audio));
-    }
-  }
-
-  captionsButtonFocusChange(bool focus) {
-    if (focus) {
-      emit(state.copyWith(selected: Tabs.captions));
-    }
-  }
-
-  sleepTimerButtonFocusChange(bool focus) {
-    if (focus) {
-      emit(state.copyWith(selected: Tabs.sleepTimer));
-    }
-  }
-
-  playbackSpeedButtonFocusChange(bool focus) {
-    if (focus) {
-      emit(state.copyWith(selected: Tabs.playbackSpeed));
-    }
+  void focusTab(Tabs tab, bool focused) {
+    if (focused) emit(state.copyWith(selected: tab));
   }
 
   Future<void> changeVideoTrack(String selected) =>
@@ -77,7 +51,7 @@ class TvPlayerSettingsCubit extends Cubit<TvPlayerSettingsState> {
     await player.chooseWatchAudioTrack(index);
   }
 
-  changeSubtitles(String selected) {
+  void changeSubtitles(String selected) {
     final index = videoController?.betterPlayerSubtitlesSourceList
         .indexWhere((track) => '${track.name}' == selected);
     if (index != null && index >= 0) player.selectSubtitle(index);
