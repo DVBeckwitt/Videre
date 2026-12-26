@@ -2215,6 +2215,54 @@ void main() {
     expect(find.text('Published Pop row'), findsOneWidget);
   });
 
+  testWidgets('a published YouTube genre fills without the Apple overall feed',
+      (tester) async {
+    catalog.publishedGenres = true;
+    catalog.chartTracks = [
+      for (var i = 0; i < 48; i++)
+        MusicTrack(
+            videoId: 'poprow${i.toString().padLeft(5, '0')}',
+            title: 'Single $i',
+            artists: ['Artist $i'],
+            durationSeconds: 215,
+            playlistIndex: i,
+            isListed: true),
+    ];
+    final apple = _PublishedAppleChart(held: true)..store = true;
+    await show(tester, chartProviders: MusicChartProviders(providers: [apple]));
+    await selectFilter(tester, 'charts');
+    await chooseChartGenre(tester, 'pop', settle: false);
+    await waitForMusicState(tester, () => apple.genres.isNotEmpty,
+        settle: false, step: const Duration(milliseconds: 100));
+    await tester.pump();
+    final storeRequests = apple.storeRequests;
+    for (final reply in apple.replies) {
+      reply.complete(apple.entries);
+    }
+    await tester.pumpAndSettle();
+    expect(storeRequests, 1);
+    expect(apple.requests, isEmpty);
+    final open = find.byKey(const ValueKey('music-home-open-chart'));
+    await tester.ensureVisible(open);
+    await tester.tap(open);
+    await tester.pumpAndSettle();
+    final page =
+        tester.widget<MusicRankedChartPage>(find.byType(MusicRankedChartPage));
+    expect(page.rows.entries, hasLength(48));
+    expect(page.appleRows!.entries.single.title, 'Published Pop row');
+    expect(page.storeRows!.entries.single.title, 'Store single');
+
+    // This storefront has no Jazz ranking. Keep the published YouTube
+    // rows without starting an overall lookup or reusing the Pop sections.
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    await chooseChartGenre(tester, 'jazz');
+    expect(apple.genres, ['US/pop']);
+    expect(apple.requests, isEmpty);
+    expect(apple.storeRequests, 1);
+    expect(find.text('Single 0'), findsOneWidget);
+  });
+
   testWidgets('YouTube Jazz opens the published 50 without an Apple lookup',
       (tester) async {
     catalog.publishedGenres = true;

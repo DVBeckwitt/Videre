@@ -129,6 +129,7 @@ final class MusicChartProviders {
   Future<void> loadAppleGenres(
     String market, {
     String? genre,
+    bool includeOverall = true,
     required bool Function() isCurrent,
     required void Function(MusicChartGenreIndex) onResults,
     bool refresh = false,
@@ -151,13 +152,18 @@ final class MusicChartProviders {
       onResults(MusicChartGenreIndex(overall, published));
     }
 
-    await Future.wait([
-      load(null),
+    final requests = [
+      if (includeOverall) load(null),
       if (genre != null &&
           apple is RankedMusicChartGenreProvider &&
           apple.genresForMarket(market).contains(genre))
         load(genre),
-    ]);
+    ];
+    // Mark an unsupported supplement as settled even without a feed.
+    if (requests.isEmpty && isCurrent()) {
+      onResults(MusicChartGenreIndex(overall, published));
+    }
+    await Future.wait(requests);
   }
 }
 

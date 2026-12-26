@@ -3538,6 +3538,8 @@ class _FreshSelectionState extends State<_FreshSelection>
     try {
       await _chartProviders.loadAppleGenres(market,
           genre: genre,
+          // A published YouTube genre only needs additional ranked songs.
+          includeOverall: !published,
           refresh: refresh,
           isCurrent: current, onResults: (index) {
         if (!current()) return;
