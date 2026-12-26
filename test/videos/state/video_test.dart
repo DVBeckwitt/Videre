@@ -235,7 +235,7 @@ class TestVideoPlayerCubit extends VideoPlayerCubit {
   }
 
   @override
-  Future<void> seek(Duration position) async {
+  Future<void> seek(Duration position, {bool restorePlayIntent = true}) async {
     seekPositions.add(position);
     for (final waiter in List.of(seekWaiters)) {
       if (seekPositions.length >= waiter.count) {
@@ -2078,7 +2078,7 @@ void main() {
       expect(controller.sources.last.videoFormat, BetterPlayerVideoFormat.dash);
       expect(requests, hasLength(3));
       expect(requests.first.queryParameters['local'], 'true');
-      expect(cubit.seekPositions.last, const Duration(seconds: 20));
+      expect(cubit.seekPositions, [Duration.zero, const Duration(seconds: 20)]);
     });
 
     test(

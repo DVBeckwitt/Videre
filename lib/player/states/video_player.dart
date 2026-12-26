@@ -2524,7 +2524,7 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
       final pendingSeek = _pendingSeek;
       if (resumeRevision == _seekRevision &&
           ((nativeStart == null && seekAfterSetup) || pendingSeek != null)) {
-        await _seek(pendingSeek ?? _playbackStartAt, restorePlayIntent: false);
+        await seek(pendingSeek ?? _playbackStartAt, restorePlayIntent: false);
       }
       if (!_isCurrentAttempt(generation, sourceIndex) ||
           _backendRecoveryPending ||
@@ -3093,12 +3093,9 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
     }
   }
 
+  // Source setup applies play/pause itself immediately after this seek.
   @override
-  Future<void> seek(Duration position) =>
-      _seek(position, restorePlayIntent: true);
-
-  Future<void> _seek(Duration position,
-      {required bool restorePlayIntent}) async {
+  Future<void> seek(Duration position, {bool restorePlayIntent = true}) async {
     _cancelRewindHold?.call();
     final controller = videoController;
     final nativeDuration = controller?.videoPlayerController?.value.duration;
