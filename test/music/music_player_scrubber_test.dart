@@ -115,6 +115,35 @@ void main() {
     });
   }
 
+  testWidgets('a temporarily blocked release cannot replace the next seek',
+      (tester) async {
+    var current = true;
+    final commits = <double>[];
+    await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+            body: MusicPlayerScrubber(
+      style: MusicScrubberStyle.continuous,
+      semanticLabel: 'Playback position',
+      position: 10000,
+      maxPosition: 100000,
+      isCurrent: () => current,
+      onChangeEnd: commits.add,
+    ))));
+    final drag = await tester.startGesture(tester.getCenter(progress));
+    await tester.pump(const Duration(milliseconds: 150));
+    await drag.moveBy(const Offset(90, 0));
+    await tester.pump();
+    current = false;
+    await drag.up();
+    await tester.pump();
+    expect(commits, isEmpty);
+    current = true;
+    expect(tester.widget<Slider>(progress).value, 10000);
+    await tester.tap(progress);
+    await tester.pumpAndSettle();
+    expect(commits, [50000]);
+  });
+
   testWidgets('an arrow seek keeps the lyric hint readable after release',
       (tester) async {
     final commits = <double>[];
@@ -240,6 +269,11 @@ void main() {
       await gesture.up();
       await tester.pumpAndSettle();
       expect(commits.single, position);
+
+      final dragged = commits.removeLast();
+      await tester.tapAt(center + Offset(70 * forward, 0));
+      await tester.pumpAndSettle();
+      expect(commits.single, closeTo(dragged, 1));
 
       commits.clear();
       await tester.tapAt(center - Offset(60 * forward, 0));

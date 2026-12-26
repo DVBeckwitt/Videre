@@ -4,6 +4,7 @@ import 'dart:math' as math;
 import 'package:clipious/music/models/music_player_appearance.dart';
 import 'package:clipious/utils/media_duration.dart';
 import 'package:clipious/utils/motion.dart';
+import 'package:clipious/utils/views/components/seek_slider_track.dart';
 import 'package:flutter/material.dart';
 
 /// The position slider changes its track and thumb with the player's style.
@@ -47,8 +48,9 @@ class _MusicPlayerScrubberState extends State<MusicPlayerScrubber> {
   double? _preview;
   double? _keyHint;
   Timer? _hintTimer;
-  int? _pointer;
-  bool _pointerScrub = false;
+  final _pointers = <int>{};
+  Rect? _dragTrack;
+  double? _dragTarget;
   int _gesture = 0;
 
   bool get _current => mounted && widget.isCurrent?.call() != false;
@@ -59,9 +61,7 @@ class _MusicPlayerScrubberState extends State<MusicPlayerScrubber> {
   }
 
   void _update(double value) {
-    if (!_current) return;
     final starting = _preview == null && _keyHint == null;
-    if (_preview == null) _pointerScrub = _pointer != null;
     _hintTimer?.cancel();
     _keyHint = null;
     setState(() => _preview = value);
@@ -76,16 +76,19 @@ class _MusicPlayerScrubberState extends State<MusicPlayerScrubber> {
     if (!mounted) return;
     _hintTimer?.cancel();
     _keyHint = null;
+    _dragTrack = null;
+    _dragTarget = null;
     _gesture++;
     if (_overlay.isShowing) _overlay.hide();
     setState(() => _preview = null);
   }
 
   void _finish(double value) {
-    if (!_current || _preview == null) return;
+    if (_preview == null) return;
     // Slider also ends a held tap when a parent scroll takes the gesture.
-    if (_pointer != null) return _cancel();
-    if (!_pointerScrub && widget.lyricAt != null) {
+    if (!_current || _pointers.isNotEmpty) return _cancel();
+    value = _dragTarget ?? value;
+    if (_dragTrack == null && widget.lyricAt != null) {
       // A keyboard or accessibility step starts and finishes in one frame.
       // Keep its hint readable while the slider resumes following playback.
       _keyHint = value;
@@ -136,6 +139,35 @@ class _MusicPlayerScrubberState extends State<MusicPlayerScrubber> {
         ),
     };
 
+    final rtl = Directionality.of(context) == TextDirection.rtl;
+    void start(double value) {
+      if (!_current) return;
+      if (_pointers.isNotEmpty) {
+        _dragTrack = seekSliderTrack(context, scrubberTheme);
+      }
+      _update(value);
+    }
+
+    void change(double value) {
+      if (_preview == value || !_current) return;
+      if (_preview == null && _pointers.isNotEmpty) return;
+      _update(value);
+      widget.onChanged?.call(value);
+    }
+
+    // An initial hold opens the preview before Flutter's horizontal drag
+    // recognizer starts counting deltas. Keep the target under the finger.
+    void follow(PointerEvent event) {
+      if (!_pointers.contains(event.pointer) || _pointers.length != 1) return;
+      if (_preview == null) return;
+      final track = _dragTrack;
+      if (track == null || track.width <= 0) return;
+      final t =
+          ((event.localPosition.dx - track.left) / track.width).clamp(0.0, 1.0);
+      _dragTarget = (rtl ? 1 - t : t) * widget.maxPosition;
+      change(_dragTarget!);
+    }
+
     final position =
         (_preview ?? widget.position).clamp(0.0, widget.maxPosition);
     final enabled = widget.onChangeEnd != null || widget.onChanged != null;
@@ -157,14 +189,9 @@ class _MusicPlayerScrubberState extends State<MusicPlayerScrubber> {
                   ? prettyDurationCustom(time)
                   : '${prettyDurationCustom(time)} · $cue';
             },
-            onChangeStart: enabled ? _update : null,
-            onChanged: !enabled
-                ? null
-                : (value) {
-                    if (!_current) return;
-                    _update(value);
-                    widget.onChanged?.call(value);
-                  },
+            onChangeStart: enabled ? start : null,
+            onChanged:
+                !enabled ? null : (value) => change(_dragTarget ?? value),
             onChangeEnd: enabled ? _finish : null,
           ),
         ),
@@ -178,26 +205,28 @@ class _MusicPlayerScrubberState extends State<MusicPlayerScrubber> {
         final time = Duration(milliseconds: value.round());
         final bounds = MatrixUtils.transformRect(
             info.childPaintTransform, Offset.zero & info.childSize);
-        final rtl = Directionality.of(context) == TextDirection.rtl;
         final fraction = (value / widget.maxPosition).clamp(0.0, 1.0);
-        final x = bounds.left + bounds.width * (rtl ? 1 - fraction : fraction);
+        final track =
+            _dragTrack ?? seekSliderTrack(this.context, scrubberTheme);
+        final x = track.left + track.width * (rtl ? 1 - fraction : fraction);
+        final target = MatrixUtils.transformPoint(
+            info.childPaintTransform, Offset(x, info.childSize.height / 2));
         return IgnorePointer(
             child: ExcludeSemantics(
                 child: CustomSingleChildLayout(
-          delegate: _ScrubPreviewPosition(
-              Offset(x, bounds.center.dy), bounds.height / 2),
+          delegate: _ScrubPreviewPosition(target, bounds.height / 2),
           child: _ScrubPreview(time: time, lyric: widget.lyricAt?.call(time)),
         )));
       },
       child: Listener(
-          onPointerDown: (event) => _pointer ??= event.pointer,
+          onPointerDown: (event) => _pointers.add(event.pointer),
+          onPointerMove: follow,
           onPointerUp: (event) {
-            if (_pointer == event.pointer) _pointer = null;
+            follow(event);
+            _pointers.remove(event.pointer);
           },
           onPointerCancel: (event) {
-            if (_pointer != event.pointer) return;
-            _pointer = null;
-            _cancel();
+            if (_pointers.remove(event.pointer)) _cancel();
           },
           child: slider),
     );

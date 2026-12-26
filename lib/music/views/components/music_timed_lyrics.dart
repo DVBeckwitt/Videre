@@ -62,7 +62,7 @@ class _MusicTimedLyricsState extends State<MusicTimedLyrics> {
   int? _focusedRow;
   Timer? _followTimer;
   Timer? _stepHintTimer;
-  int? _sliderPointer;
+  final _sliderPointers = <int>{};
   bool _pointerScrub = false;
   Duration? _previewPosition;
   int _sliderRevision = 0;
@@ -194,7 +194,7 @@ class _MusicTimedLyricsState extends State<MusicTimedLyrics> {
 
   void _retireSlider() {
     _stepHintTimer?.cancel();
-    _sliderPointer = null;
+    _sliderPointers.clear();
     _clearPreview();
     _sliderRevision++;
   }
@@ -329,15 +329,10 @@ class _MusicTimedLyricsState extends State<MusicTimedLyrics> {
           ),
         Listener(
           key: ValueKey(revision),
-          onPointerDown: (event) {
-            _sliderPointer ??= event.pointer;
-            _pointerScrub = true;
-          },
-          onPointerUp: (event) {
-            if (_sliderPointer == event.pointer) _sliderPointer = null;
-          },
+          onPointerDown: (event) => _sliderPointers.add(event.pointer),
+          onPointerUp: (event) => _sliderPointers.remove(event.pointer),
           onPointerCancel: (event) {
-            if (_sliderPointer == event.pointer && canUseSlider()) {
+            if (_sliderPointers.remove(event.pointer) && canUseSlider()) {
               setState(_retireSlider);
             }
           },
@@ -350,7 +345,7 @@ class _MusicTimedLyricsState extends State<MusicTimedLyrics> {
               semanticFormatterCallback: (value) =>
                   prettyDurationCustom(Duration(milliseconds: value.round())),
               onChangeStart: (value) {
-                _pointerScrub = _sliderPointer != null;
+                _pointerScrub = _sliderPointers.isNotEmpty;
                 preview(value);
               },
               onChanged: preview,

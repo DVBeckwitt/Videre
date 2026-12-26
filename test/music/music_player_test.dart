@@ -4722,9 +4722,7 @@ void main() {
   });
 
   for (final reader in [false, true]) {
-    testWidgets(
-        'decoder duration retires a pending Music seek (reader=$reader)',
-        (tester) async {
+    Future<Finder> openSeekBar(WidgetTester tester) async {
       player.seekZone = await tester.runAsync(() async => Zone.current);
       await tester.runAsync(() => setLrclibEnabled(true));
       await player.seed(player.state
@@ -4739,10 +4737,63 @@ void main() {
         await tap(tester, 'music-player-lyrics');
         await tester.pumpAndSettle();
       }
-      final progress = find.byKey(
+      return find.byKey(
           ValueKey(reader ? 'music-lyrics-position' : 'music-player-progress'));
+    }
+
+    testWidgets('slow drags match the tapped timestamp (reader=$reader)',
+        (tester) async {
+      final progress = await openSeekBar(tester);
+      final center = tester.getCenter(progress);
+      final drag = await tester.startGesture(center - const Offset(48, 0));
+      await tester.pump(const Duration(milliseconds: 150));
+      for (var i = 0; i < 6; i++) {
+        await drag.moveBy(const Offset(8, 0));
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+      expect(player.sought, isNull);
+      expect(tester.widget<Slider>(progress).value, closeTo(60000, 1));
+      await drag.up();
+      await tester.pumpAndSettle();
+      final dragged = player.sought;
+      expect(dragged, const Duration(seconds: 60));
+      await tester.tap(progress);
+      await tester.pumpAndSettle();
+      expect(player.sought, dragged);
+    });
+
+    testWidgets('canceling either finger discards a seek (reader=$reader)',
+        (tester) async {
+      final progress = await openSeekBar(tester);
+      final center = tester.getCenter(progress);
+      for (final cancelFirst in [false, true]) {
+        final first = await tester.startGesture(center);
+        await first.moveBy(const Offset(32, 0));
+        await tester.pump();
+        final second = await tester.startGesture(center - const Offset(32, 0));
+        await second.moveBy(const Offset(24, 0));
+        await (cancelFirst ? first.cancel() : first.up());
+        await tester.pump();
+        expect(player.sought, isNull);
+        await second.moveBy(const Offset(24, 0));
+        await (cancelFirst ? second.up() : second.cancel());
+        await tester.pumpAndSettle();
+        expect(player.sought, isNull);
+      }
+      await tester.tap(progress);
+      await tester.pumpAndSettle();
+      expect(player.sought, isNotNull);
+    });
+
+    testWidgets(
+        'decoder duration retires a pending Music seek (reader=$reader)',
+        (tester) async {
+      final progress = await openSeekBar(tester);
       final old = tester.widget<Slider>(progress);
       expect(old.max, 120000);
+      final drag = await tester.startGesture(tester.getCenter(progress));
+      await drag.moveBy(const Offset(32, 0));
+      await tester.pump();
       old.onChangeStart!(30000);
       old.onChanged!(60000);
       await tester.pump();
@@ -4756,6 +4807,10 @@ void main() {
               value: measured)));
       await tester.pumpAndSettle();
       old.onChangeEnd!(45000);
+      await drag.moveBy(const Offset(12, 0));
+      await drag.up();
+      await tester.pump();
+      expect(tester.takeException(), isNull);
       expect(player.sought, isNull);
       expect(tester.widget<Slider>(progress).max, 90000);
     });

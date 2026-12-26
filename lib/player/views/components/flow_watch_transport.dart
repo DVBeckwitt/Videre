@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import '../../../l10n/generated/app_localizations.dart';
 import '../../../utils.dart';
 import '../../../utils/models/pair.dart';
+import '../../../utils/views/components/seek_slider_track.dart';
 import '../../../videos/models/video_chapter.dart';
 import 'flow_video_gestures.dart';
 import 'minimize_on_swipe_down.dart';
@@ -209,26 +210,12 @@ class _WatchTimelineState extends State<WatchTimeline> {
     if (widget.slider.max <= 0) _fine = false;
   }
 
-  Rect _track() {
-    final theme = SliderTheme.of(context);
-    final shape = theme.trackShape ?? const RoundedRectSliderTrackShape();
-    return shape.getPreferredRect(
-      parentBox: context.findRenderObject()! as RenderBox,
-      isEnabled: true,
-      sliderTheme: theme.copyWith(
-        trackHeight: theme.trackHeight ?? 4,
-        thumbShape: theme.thumbShape ?? const RoundSliderThumbShape(),
-        overlayShape: theme.overlayShape ?? const RoundSliderOverlayShape(),
-      ),
-    );
-  }
-
   void _handle(PointerEvent event) {
     final slider = widget.slider;
     final rtl = Directionality.of(context) == TextDirection.rtl;
     if (event is PointerDownEvent) {
       MinimizeOnSwipeDown.excludePointer(context, event.pointer);
-      final track = _track();
+      final track = seekSliderTrack(context, SliderTheme.of(context));
       _trackWidth = track.width;
       if (_trackWidth <= 0) return;
       _startY = event.position.dy;
