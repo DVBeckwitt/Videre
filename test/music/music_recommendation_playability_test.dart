@@ -616,6 +616,36 @@ void main() {
       expect(reads, 3);
     });
 
+    test('known shelves convert once and recheck admission on each projection',
+        () async {
+      preflight = (video, _, __) async => video.videoId == _song.videoId;
+      expect(await filter([_song, _other]), [_song]);
+      final rows = [
+        _song.copyWith(downloadPlaybackOnly: true),
+        _other,
+        _song,
+        _third
+      ];
+      for (final prefer in [false, true]) {
+        final converted = <Video>[];
+        expect(
+            policy.knownPlayable(rows, toVideo: (song) {
+              converted.add(song);
+              return song;
+            }, preferEquivalentVersions: prefer),
+            [_song]);
+        expect(converted, rows);
+      }
+      await database.saveSetting(SettingsValue(musicStreamingQualitySettingName,
+          MusicStreamingQuality.dataSaver.name));
+      for (final prefer in [false, true]) {
+        expect(
+            policy.knownPlayable(rows,
+                toVideo: (song) => song, preferEquivalentVersions: prefer),
+            isEmpty);
+      }
+    });
+
     test('prefers native progress within the same recording and visible order',
         () async {
       const artist = 'UC0123456789012345678901';

@@ -1,6 +1,5 @@
 import 'dart:async';
 
-import 'package:collection/collection.dart';
 import 'package:flutter/foundation.dart';
 import 'package:sembast/sembast.dart' show DatabaseException;
 
@@ -357,12 +356,23 @@ final class MusicRecommendationPlayability {
     Iterable<T> candidates, {
     required Video Function(T) toVideo,
     bool preferEquivalentVersions = false,
-  }) =>
-      (preferEquivalentVersions
-              ? preferKnownCopies(candidates, toVideo: toVideo)
-              : candidates)
-          .where((value) => isKnownPlayable(toVideo(value)))
-          .toList();
+  }) {
+    // One synchronous projection shares the same account, proxy and quality.
+    // Check again on the next update, including after every probe completion.
+    final primary = _primary;
+    if (primary == null || !_routeIsCurrent(primary)) return <T>[];
+    final scope = _scope(primary);
+    if (preferEquivalentVersions) {
+      return _preferredVersions(
+          candidates.toList(growable: false), toVideo, primary, scope,
+          onlyPlayable: true);
+    }
+    return candidates.where((value) {
+      final video = toVideo(value);
+      return _admitted(video, primary) &&
+          _recent((scope, video.videoId))?.playable == true;
+    }).toList();
+  }
 
   /// Retain the caller's order and unused candidates for a future check.
   /// A preferred copy occupies the first eligible slot of its recording.
@@ -825,7 +835,8 @@ final class MusicRecommendationPlayability {
   // A representative occupies the group's first slot. Every pair must match
   // so an unknown edition or a nearby duration cannot join distinct releases.
   List<T> _preferredVersions<T>(
-      List<T> values, Video Function(T) toVideo, Server server, _Scope scope) {
+      List<T> values, Video Function(T) toVideo, Server server, _Scope scope,
+      {bool onlyPlayable = false}) {
     final videos = values.map(toVideo).toList(growable: false);
     final evidence = [
       for (final video in videos)
@@ -833,10 +844,9 @@ final class MusicRecommendationPlayability {
             ? _preference((scope, video.videoId))
             : MusicPlayabilityPreference.rejected,
     ];
-    if (!evidence.any((value) =>
-        value.index >= MusicPlayabilityPreference.verifiedOpening.index)) {
-      return values;
-    }
+    bool verified(MusicPlayabilityPreference value) =>
+        value.index >= MusicPlayabilityPreference.verifiedOpening.index;
+    if (!evidence.any(verified)) return onlyPlayable ? <T>[] : values;
     final recordings = <int, MusicVideoRecording>{};
     final buckets = <(String, String), List<List<int>>>{};
     for (final (index, video) in videos.indexed) {
@@ -844,31 +854,34 @@ final class MusicRecommendationPlayability {
       if (recording == null) continue;
       recordings[index] = recording;
       final versions = buckets.putIfAbsent(_recordingKey(recording), () => []);
-      final group = versions.firstWhereOrNull((indices) => indices.every(
-          (other) => _sameRecording(
-              video, recording, videos[other], recordings[other]!)));
+      final group = versions
+          .where((indices) => indices.every((other) => _sameRecording(
+              video, recording, videos[other], recordings[other]!)))
+          .firstOrNull;
       if (group == null) {
         versions.add([index]);
       } else {
         group.add(index);
       }
     }
-    final chosen = <int, int>{};
-    final omitted = <int>{};
+    final chosen = List<int?>.generate(values.length, (index) => index);
     for (final group in buckets.values.expand((groups) => groups)) {
+      if (group.length == 1) continue;
       var best = group.first;
       for (final index in group.skip(1)) {
         if (evidence[index].index > evidence[best].index) best = index;
       }
-      if (evidence[best].index >=
-          MusicPlayabilityPreference.verifiedOpening.index) {
+      if (verified(evidence[best])) {
         chosen[group.first] = best;
-        omitted.addAll(group.skip(1));
+        for (final index in group.skip(1)) {
+          chosen[index] = null;
+        }
       }
     }
     return [
-      for (var index = 0; index < values.length; index++)
-        if (!omitted.contains(index)) values[chosen[index] ?? index],
+      for (final index in chosen)
+        if (index != null && (!onlyPlayable || verified(evidence[index])))
+          values[index],
     ];
   }
 
