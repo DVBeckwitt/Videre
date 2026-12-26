@@ -307,34 +307,25 @@ class _MainScreenState extends State<MainContentScreen> {
         _videoStorage = PageStorageBucket();
         _activeTabRefresh = ActiveTabRefreshController();
       }
-      final phoneNavigation = (settings.savedPhoneNavigation ??
-              PhoneNavigation.fromLegacy(
-                  settings.appLayout, appState.firstIndex))
+      late final layout = settings.appLayout;
+      late final phoneNavigation = (settings.savedPhoneNavigation ??
+              PhoneNavigation.fromLegacy(layout, appState.firstIndex))
           .available(searchHistory: settings.useSearchHistory);
-      final configuredPages = settings.appLayout
-          .where((element) =>
-              element.isPermitted(context) && element.route != null)
-          .toList();
       final initialPage = phone
           ? phoneNavigation.startup.source
-          : settings.appLayout.elementAtOrNull(appState.firstIndex);
-      final allowedPages = phone
-          ? phoneNavigation.bottom
-              .where((item) => item.isTab && item.source != null)
-              .map((item) => item.source!)
-              .toList()
-          : configuredPages;
-      final tabletItems = [
-        for (final page in allowedPages) _itemFor(page),
-        if (tablet) PhoneNavigationItem.music,
-      ];
+          : layout.elementAtOrNull(appState.firstIndex);
       final tabItems = phone
           ? phoneNavigation.bottom.where((item) => item.isTab).toList()
-          : allowedPages.map(_itemFor).toList();
+          : [
+              for (final page in layout)
+                if (page.isPermitted(context) && page.route != null)
+                  _itemFor(page)
+            ];
+      late final tabletItems = [...tabItems, PhoneNavigationItem.music];
 
       final hasMusicTab = phone
           ? phoneNavigation.bottom.contains(PhoneNavigationItem.music)
-          : tablet && tabletItems.length > 1;
+          : tablet && tabItems.isNotEmpty;
       if (!hasMusicTab) _musicSelected = false;
       _musicSelected ??=
           phone && phoneNavigation.startup == PhoneNavigationItem.music;
@@ -400,15 +391,14 @@ class _MainScreenState extends State<MainContentScreen> {
           }
           return;
         }
-        final source = item.source;
-        final index = source == null ? -1 : allowedPages.indexOf(source);
+        final index = tabItems.indexOf(item);
         if (index < 0) {
           _openItem(context, item);
           return;
         }
         if (musicTabSelected) {
           setState(() {
-            _activePage = allowedPages[index];
+            _activePage = item.source;
             _musicSelected = false;
           });
         }

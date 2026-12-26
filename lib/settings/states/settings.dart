@@ -1213,35 +1213,24 @@ sealed class SettingsState with _$SettingsState {
   bool get forceTvUi =>
       (_get(forceTvUiSettingName)?.value ?? 'false') == 'true';
 
+  static final _sources = HomeDataSource.values.asNameMap();
+
   List<HomeDataSource> get appLayout {
-    var savedLayout = _get(appLayoutSettingName)?.value;
-    var defaultLayout = HomeDataSource.defaultSettings();
-    if (isTv) {
-      final tvLayout = _get(tvAppLayoutSettingName)?.value;
-      final names = (tvLayout ??
-              savedLayout ??
-              defaultLayout.map((e) => e.name).join(','))
-          .split(',');
-      final layout = [
-        for (final name in names)
-          for (final source in HomeDataSource.values)
-            if (source.name == name &&
-                source.showOn != HomeDataSourceAppearance.phone)
-              source
-      ].toSet().toList();
-      // Older TV layouts predate History. A TV-specific save makes later
-      // opt-outs explicit without changing the phone/tablet layout.
-      if (tvLayout == null && !layout.contains(HomeDataSource.history)) {
-        layout.add(HomeDataSource.history);
-      }
-      return layout;
+    final tvLayout = isTv ? _get(tvAppLayoutSettingName)?.value : null;
+    final saved = tvLayout ?? _get(appLayoutSettingName)?.value;
+    if (saved == null) return HomeDataSource.defaultSettings();
+    final layout = <HomeDataSource>{
+      for (final name in saved.split(','))
+        if (_sources[name] case final source?
+            when !isTv || source.showOn != HomeDataSourceAppearance.phone)
+          source,
+      // Older TV layouts predate History. Respect explicit TV opt-outs.
+      if (isTv && tvLayout == null) HomeDataSource.history,
+    };
+    if (!isTv && saved.isNotEmpty && layout.isEmpty) {
+      return HomeDataSource.defaultSettings();
     }
-    return (savedLayout ?? defaultLayout.map((e) => e.name).join(","))
-        .split(',')
-        .where((element) => element.isNotEmpty)
-        .map((e) =>
-            HomeDataSource.values.firstWhere((element) => element.name == e))
-        .toList();
+    return layout.toList();
   }
 
   PhoneNavigation? get savedPhoneNavigation =>

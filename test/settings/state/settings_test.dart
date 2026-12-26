@@ -2051,6 +2051,37 @@ Future<void> main() async {
     expect(settingsCubit.state.appLayout, phoneLayout);
   });
 
+  test(
+      'legacy Home sections skip unknown and repeated pages without rewriting preferences',
+      () async {
+    const raw = 'history,old-section,home,history,,downloads';
+    await settingsCubit.saveSetting(SettingsValue(appLayoutSettingName, raw));
+    expect(settingsCubit.state.appLayout, [
+      HomeDataSource.history,
+      HomeDataSource.home,
+      HomeDataSource.downloads
+    ]);
+    expect(settingsCubit.state.phoneNavigation.startup.source,
+        HomeDataSource.history);
+    settingsCubit.state.appLayout.clear();
+    expect(settingsCubit.state.appLayout, hasLength(3));
+    app.isTv = true;
+    expect(settingsCubit.state.appLayout, [HomeDataSource.history]);
+    expect(db.getSettings(appLayoutSettingName)?.value, raw);
+  });
+
+  test(
+      'legacy Home sections recover a wholly unknown phone layout and respect an empty layout',
+      () async {
+    await settingsCubit
+        .saveSetting(SettingsValue(appLayoutSettingName, 'retired'));
+    expect(settingsCubit.state.appLayout, HomeDataSource.defaultSettings());
+    await settingsCubit.setAppLayout([]);
+    expect(settingsCubit.state.appLayout, isEmpty);
+    expect(settingsCubit.state.phoneNavigation.startup.source,
+        HomeDataSource.home);
+  });
+
   test('legacy TV sections gain History and preserve later opt-outs', () async {
     const legacy = 'search,playlist,trending';
     await settingsCubit

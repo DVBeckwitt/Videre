@@ -918,6 +918,26 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  for (final phone in [true, false]) {
+    testWidgets(
+        'Home opens with obsolete and duplicate sections (phone: $phone)',
+        (tester) async {
+      final settings = SettingsState.init();
+      await _pumpHomepage(
+          tester, phone ? const Size(390, 844) : const Size(1024, 768),
+          settingsState: settings.copyWith(settings: {
+            ...settings.settings,
+            appLayoutSettingName: SettingsValue(
+                appLayoutSettingName, 'history,retired,home,history'),
+          }));
+      final nav = find.byType(phone ? NavigationBar : NavigationRail);
+      expect(find.descendant(of: nav, matching: find.byIcon(Icons.history)),
+          findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
   testWidgets('tablet navigation keeps search in the app bar', (tester) async {
     await _pumpHomepage(tester, const Size(1024, 768));
     expect(find.byType(NavigationBar), findsNothing);
