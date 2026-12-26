@@ -8,12 +8,12 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import '../../../app/states/app.dart';
 import '../../../globals.dart';
 import '../../../l10n/generated/app_localizations.dart';
-import '../../../network/gateway_session_bridge.dart';
 import '../../../network/http_request_cancellation.dart';
 import '../../../network/nerdvpn_access.dart';
 import '../../../network/network_proxy.dart';
 import '../../../settings/models/errors/invidious_service_error.dart';
 import '../../../settings/models/instance_activity_preferences.dart';
+import '../../../settings/views/components/instance_connection_probe_message.dart';
 import '../../../utils/views/components/external_link.dart';
 import '../../models/music_track.dart';
 import '../../services/music_catalog_service.dart';
@@ -162,21 +162,9 @@ class _ImportScreenState extends State<_ImportScreen> {
     final message = switch (error) {
       _ when guidance != null && guidance > Duration.zero =>
         _locals.instanceRetryAfterHelp((guidance.inMilliseconds / 1000).ceil()),
-      InvidiousServiceError(isRateLimited: true) ||
-      InvidiousServiceError(retryAfterIsInvalid: true) ||
-      NerdVpnAccessRequired(state: 'rateLimited') =>
+      InvidiousServiceError(retryAfterIsInvalid: true) =>
         _locals.instanceRateLimitedHelp,
-      NerdVpnAccessRequired(state: 'waiting') ||
-      InvidiousServiceError(errorCode: 'not_yet_eligible') =>
-        _locals.nerdVpnAccessPendingShort,
-      NerdVpnAccessRequired(state: 'disabled') => _locals.nerdVpnAccessDisabled,
-      NerdVpnAccessRequired(state: 'denied') => _locals.nerdVpnAccessDenied,
-      InvidiousServiceError(statusCode: 403) => _locals.instanceForbiddenHelp,
-      InvidiousServiceError(statusCode: 401) ||
-      GatewayAuthenticationRequired() ||
-      NerdVpnAccessRequired(state: 'missing' || 'signInRequired') =>
-        _locals.instanceUnauthorizedHelp,
-      _ => _locals.instanceConnectionHelp,
+      _ => instanceConnectionAdvice(_locals, error),
     };
     _error = message;
     if (delay != null && delay > Duration.zero) {

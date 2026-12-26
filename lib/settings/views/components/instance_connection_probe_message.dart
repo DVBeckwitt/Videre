@@ -10,7 +10,19 @@ String instanceConnectionProbeMessage(
     AppLocalizations locals, InstanceConnectionProbeFailure failure) {
   final stats = failure.stage == InstanceConnectionProbeStage.stats;
   final status = failure.statusCode;
-  final detail = switch (failure.cause) {
+  return [
+    stats
+        ? locals.instanceProbeStatsFailed
+        : locals.instanceProbeMetadataFailed,
+    if (status != null) locals.playbackFailureHttpStatus(status),
+    instanceConnectionAdvice(locals, failure.cause, stats: stats),
+  ].join('\n');
+}
+
+/// Localized guidance without probe status or raw server response text.
+String instanceConnectionAdvice(AppLocalizations locals, Object? cause,
+    {bool stats = false}) {
+  return switch (cause) {
     InvidiousServiceError error => _responseAdvice(locals, error, stats: stats),
     NerdVpnAccessRequired(:final state) => switch (state) {
         'waiting' => locals.nerdVpnAccessPendingShort,
@@ -25,13 +37,6 @@ String instanceConnectionProbeMessage(
     TimeoutException() => locals.instanceTimeoutHelp,
     _ => locals.instanceConnectionHelp,
   };
-  return [
-    stats
-        ? locals.instanceProbeStatsFailed
-        : locals.instanceProbeMetadataFailed,
-    if (status != null) locals.playbackFailureHttpStatus(status),
-    detail,
-  ].join('\n');
 }
 
 String _responseAdvice(AppLocalizations locals, InvidiousServiceError error,

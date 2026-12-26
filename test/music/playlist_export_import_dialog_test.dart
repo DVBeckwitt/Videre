@@ -10,6 +10,7 @@ import 'package:clipious/music/services/music_catalog_service.dart';
 import 'package:clipious/music/services/music_recommendation_playability.dart';
 import 'package:clipious/music/views/components/playlist_export_import.dart';
 import 'package:clipious/network/http_request_cancellation.dart';
+import 'package:clipious/network/nerdvpn_access.dart';
 import 'package:clipious/network/network_proxy.dart';
 import 'package:clipious/player/models/playback_instance_fallback.dart';
 import 'package:clipious/service.dart';
@@ -201,6 +202,54 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.textContaining('3 matched'), findsOneWidget);
   });
+
+  final locals = lookupAppLocalizations(const Locale('en'));
+  for (final (failure, advice) in [
+    (
+      InvidiousServiceError('private detail',
+          statusCode: 401,
+          isGatewayResponse: true,
+          errorCode: 'credentials_required'),
+      locals.instanceProbeNerdVpnKeyRejected
+    ),
+    (
+      InvidiousServiceError('private detail',
+          statusCode: 403, isGatewayResponse: true, errorCode: 'access_denied'),
+      locals.nerdVpnAccessDenied
+    ),
+    (const NerdVpnAccessRequired('proxyRequired'), locals.nerdVpnProxyRequired),
+    (const NerdVpnAccessRequired('unknown'), locals.nerdVpnAccessUnavailable),
+    (
+      InvidiousServiceError('private detail',
+          statusCode: 403, errorCode: 'access_denied'),
+      locals.instanceForbiddenHelp
+    ),
+    (
+      InvidiousServiceError('private detail',
+          statusCode: 503, retryAfterIsInvalid: true),
+      locals.instanceRateLimitedHelp
+    ),
+    (
+      InvidiousServiceError('private detail',
+          statusCode: 403,
+          isGatewayResponse: true,
+          errorCode: 'access_denied',
+          retryAfter: const Duration(milliseconds: 2500)),
+      locals.instanceRetryAfterHelp(3)
+    ),
+  ]) {
+    testWidgets(
+        'import explains the access failure without probe text ($advice)',
+        (tester) async {
+      catalog.beforeSearch = (_) async => throw failure;
+      await start(tester);
+      expect(catalog.queries, ['Alpha Artist']);
+      expect(find.text(advice), findsOneWidget);
+      expect(find.textContaining('private detail'), findsNothing);
+      await tester.tap(find.byType(CloseButton));
+      await tester.pumpAndSettle();
+    });
+  }
 
   testWidgets('a route refusal during preflight stops the next catalog query',
       (tester) async {
