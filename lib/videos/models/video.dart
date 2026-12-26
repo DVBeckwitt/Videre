@@ -298,6 +298,26 @@ sealed class Video with _$Video implements ShareLinks, IdedVideo {
 
   static final _truncation = RegExp(r'(?:…|\.{3})\s*$');
 
+  String? expandedChapterDescription(bool Function(String) mayContainChapters,
+      {bool requireMatchingPrefix = true}) {
+    final markup = descriptionHtml;
+    if (markup == null || markup.isEmpty) return null;
+    var prefix = '';
+    if (requireMatchingPrefix) {
+      final plain = description?.trim() ?? '';
+      if (plain.isNotEmpty) {
+        final marker = _truncation.firstMatch(plain);
+        if (marker == null || marker.start == 0) return null;
+        prefix = plain.substring(0, marker.start).trimRight();
+      }
+    }
+    if (!mayContainChapters(markup)) return null;
+    final expanded = _descriptionFromHtml;
+    return expanded.length > prefix.length && expanded.startsWith(prefix)
+        ? expanded
+        : null;
+  }
+
   /// Select usable instance chapters, falling back to creator timestamps.
   List<VideoChapter> chaptersFor(Duration duration) {
     if (duration <= Duration.zero) return const [];
@@ -307,19 +327,10 @@ sealed class Video with _$Video implements ShareLinks, IdedVideo {
     ];
     if (playableChapters.isNotEmpty) return playableChapters;
     final plain = VideoChapter.fromDescription(description, duration);
-    // A backend can supply an abbreviated plain description but a complete
-    // HTML list. Avoid building a DOM for ordinary descriptions without clocks.
-    if (plain.isNotEmpty && !_truncation.hasMatch(description!) ||
-        descriptionHtml == null ||
-        !MediaTimestamp.possibleClock.hasMatch(descriptionHtml!)) {
-      return plain;
-    }
-    final expanded = _descriptionFromHtml;
-    if (plain.isNotEmpty &&
-        !expanded
-            .startsWith(description!.replaceFirst(_truncation, '').trim())) {
-      return plain;
-    }
+    final expanded = expandedChapterDescription(
+        MediaTimestamp.possibleClock.hasMatch,
+        requireMatchingPrefix: plain.isNotEmpty);
+    if (expanded == null) return plain;
     final full = VideoChapter.fromDescription(expanded, duration);
     return full.length > plain.length ? full : plain;
   }

@@ -357,6 +357,38 @@ void main() {
         isFalse);
   });
 
+  test('only matching HTML can complete a visibly truncated genre tracklist',
+      () {
+    const markup = '<p>Tracklist:</p><p>0:00 Blue Room<br>6:17 Sundown</p>';
+    const plain = 'Tracklist:\n0:00 Blue Ro…';
+    final recording = upload.copyWith(
+        title: 'Evening Air', lengthSeconds: 4808, descriptionHtml: markup);
+    bool admitted(String description, {String html = markup}) =>
+        isGenreRecording(
+            recording.copyWith(description: description, descriptionHtml: html),
+            trustedGenreList: true);
+    expect(
+        recording
+            .copyWith(description: plain)
+            .chaptersFor(const Duration(seconds: 4808))
+            .map((c) => c.title),
+        ['Blue Room', 'Sundown']);
+    expect(admitted(plain), isFalse);
+    expect(admitted('Tracklist:\n0:00 Blue Ro...'), isFalse);
+    for (final description in [
+      'Tracklist:\n0:00 Blue Room',
+      'Tracklist:\n0:00 Movement I…',
+      '…'
+    ]) {
+      expect(admitted(description), isTrue, reason: description);
+    }
+    expect(
+        admitted('Tracklist:\n0:00 I. All…',
+            html: '<p>Tracklist:</p>0:00 I. Allegro<br>6:17 II. Adagio'),
+        isTrue);
+    expect(admitted(plain, html: '$markup${' ' * 16384}'), isTrue);
+  });
+
   test('long uploads can supply consecutively numbered artist and song credits',
       () {
     const tracks =

@@ -262,14 +262,12 @@ bool _listsMultipleTracks(Video video) {
   final markup = video.descriptionHtml;
   final title = video.title ?? '';
   late final bundle = title.length <= 1024 && _bundleSuffix.hasMatch(title);
-  if (markup != null &&
-      markup.length <= 16384 &&
-      raw.length <= 8192 &&
-      raw.trim().isEmpty &&
-      (MediaTimestamp.possibleClock.hasMatch(markup) ||
-          _listHint.hasMatch(markup) ||
-          bundle)) {
-    raw = video.displayDescription;
+  if (markup != null && markup.length <= 16384 && raw.length <= 8192) {
+    raw = video.expandedChapterDescription((html) =>
+            MediaTimestamp.possibleClock.hasMatch(html) ||
+            _listHint.hasMatch(html) ||
+            bundle) ??
+        raw;
   }
   if (raw.isEmpty) return _creditedChapters(video.chapters, video);
   final description = MediaTimestamp.normalize(raw.length <= 8192
