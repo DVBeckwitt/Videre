@@ -28,30 +28,54 @@ final _editionEnd = RegExp('(?:\\s+[-–—]\\s+($_qualifier\\b[^()\\[\\]]*)|'
 // These labels describe a whole release. Require the complete label so that
 // words in ordinary album names never establish a different performance.
 const _albumOnly = r'(?:instrumentals|remixes|demos?|en vivo|ライブ盤)';
-final _albumEnd =
-    RegExp('(?:\\s+[-–—]\\s+($_albumOnly)|\\s*\\(($_albumOnly)\\)|'
-        '\\s*\\[($_albumOnly)\\]|\\s*（($_albumOnly)）)\$');
+const _remixerWord = r"[\p{L}\p{N}][\p{L}\p{M}\p{N}'.-]*";
+const _namedRemix = '$_remixerWord(?:(?: | ?& ?)$_remixerWord)* remix';
+RegExp _delimitedEdition(String edition) => RegExp(
+    '(?:\\s+[-–—]\\s+($edition)|\\s*\\(($edition)\\)|\\s*\\[($edition)\\])\$',
+    unicode: true);
+final _albumEnd = _delimitedEdition(_albumOnly);
+final _namedRemixEnd = _delimitedEdition(_namedRemix);
+final _namedRemixLabel = RegExp('^$_namedRemix\$', unicode: true);
+final _fullwidthAlbumEnd = RegExp(r'\s*(?:（([^（）]+)）|［([^［］]+)］)$');
 final _albumEdition = RegExp('^(?:mtv unplugged\\b|$_albumOnly\$|'
     r'(?:live|remaster(?:ed)?) \d{4}$|'
     '($_qualifier)(?:\$| (?:album|record|version|edition)\$| (?:at|from|in) .+))');
-final _deluxeEdition = RegExp(r'\s*(?:\(deluxe edition\)|\[deluxe edition\])$');
+final _deluxeEdition = RegExp(
+    r'\s*(?:\(deluxe edition\)|\[deluxe edition\]|（deluxe edition）|［deluxe edition］)$');
+
+RegExpMatch? _remixSuffix(String label) {
+  if (!label.endsWith(' remix)') &&
+      !label.endsWith(' remix]') &&
+      !label.endsWith(' remix')) {
+    return null;
+  }
+  final match = _namedRemixEnd.firstMatch(label);
+  return match?.start == 0 ? null : match;
+}
+
+bool _albumQualifier(String edition) =>
+    _albumEdition.hasMatch(edition) ||
+    edition.endsWith(' remix') && _namedRemixLabel.hasMatch(edition);
 
 ({String base, String edition})? _titledEdition(String label,
     {bool album = false}) {
-  final match = _editionEnd.firstMatch(label) ??
+  final suffix = _editionEnd.firstMatch(label) ??
+      _remixSuffix(label) ??
       (album ? _albumEnd.firstMatch(label) : null);
+  final match = suffix ??
+      (album && (label.endsWith('）') || label.endsWith('］'))
+          ? _fullwidthAlbumEnd.firstMatch(label)
+          : null);
   if (match == null || match.start == 0) return null;
-  return (
-    base: label.substring(0, match.start).trimRight(),
-    edition: (match[1] ?? match[2] ?? match[3] ?? match[4]!).trim()
-  );
+  final edition = (match[1] ?? match[2] ?? match[3]!).trim();
+  if (suffix == null && !_albumQualifier(edition)) return null;
+  return (base: label.substring(0, match.start).trimRight(), edition: edition);
 }
 
 String? _releaseEdition(String album) {
   final release = album.replaceFirst(_deluxeEdition, '');
   final edition = _titledEdition(release, album: true)?.edition;
-  if (edition != null &&
-      (release == album || _albumEdition.hasMatch(edition))) {
+  if (edition != null && (release == album || _albumQualifier(edition))) {
     return edition;
   }
   return _albumEdition.hasMatch(release) ? release : null;
@@ -158,8 +182,12 @@ bool likelyChartRelease(MusicTrack track, String artist, int? durationSeconds) {
 bool plausibleMusicRecordingAlternate(MusicTrack track, String expected) {
   final uploader = track.uploaderName ?? track.artists.singleOrNull ?? '';
   final (title, _) = musicRecordingIdentity(track.title, uploader);
-  String baseTitle(String value) =>
-      _label(value.replaceFirst(_editionSuffix, ''));
+  String baseTitle(String value) {
+    final base = _label(value.replaceFirst(_editionSuffix, ''));
+    final remix = _remixSuffix(base);
+    return remix == null ? base : base.substring(0, remix.start).trimRight();
+  }
+
   return baseTitle(title) == baseTitle(_title(expected));
 }
 

@@ -206,6 +206,39 @@ void main() {
       expect(probes, [_studio.videoId]);
     });
 
+    test(
+        'a named remix retains its remixer and credits across import separators',
+        () async {
+      const requested = (
+        title: 'Echo - Márble Remix',
+        artist: 'L’Orée',
+        album: 'Record',
+        durationSeconds: 195,
+        sourceId: null
+      );
+      MusicTrack cut(String id, String title,
+              {String artist = "L'Orée", String album = 'Record'}) =>
+          _track(id, title: title, artists: [artist], album: album);
+      final exact = cut('marbleremix', 'Echo (Ma\u0301rble Remix)');
+      final other = cut('cedar_remix', 'Echo [Cedar Remix]');
+      final wrongArtist = cut('otherartist', exact.title, artist: "L'Oree");
+      final concert = cut('concertlive', exact.title, album: 'Record (Live)');
+      final otherRelease =
+          cut('otherrecord', exact.title, album: 'Record (Cedar Remix)');
+      final alternatives = [other, wrongArtist, concert, otherRelease];
+      final found =
+          await match((_) => [...alternatives, exact], requested: requested);
+      expect(found.selected?.videoId, exact.videoId);
+      expect(probes, [exact.videoId]);
+
+      final unrelated = cut('other_title', 'Echo - Marble Remix Forever');
+      final review = await match((_) => [...alternatives, unrelated],
+          requested: requested);
+      expect(review.status, PlaylistMatchStatus.review);
+      expect(review.alternates, alternatives);
+      expect(probes, isEmpty);
+    });
+
     test('an exact album takes priority over a same-duration different release',
         () async {
       final result = await match((query) => switch (query) {
@@ -343,11 +376,13 @@ void main() {
 
     test('an album with a different performance remains a review choice',
         () async {
-      final concert = _track('unplugged01', album: 'Unplugged');
-      final result = await match((_) => [concert]);
-      expect(result.status, PlaylistMatchStatus.review);
-      expect(result.alternates, [concert]);
-      expect(probes, isEmpty);
+      for (final album in ['Unplugged', 'Record (M&A Remix)']) {
+        final alternate = _track('altsongcopy', album: album);
+        final result = await match((_) => [alternate]);
+        expect(result.status, PlaylistMatchStatus.review, reason: album);
+        expect(result.alternates, [alternate]);
+        expect(probes, isEmpty);
+      }
     });
 
     test('a live deluxe release stays a manual import choice', () async {
@@ -370,6 +405,20 @@ void main() {
       final deluxe = _track('deluxestud1', album: 'Record [Deluxe Edition]');
       final reissue = await match((_) => [deluxe]);
       expect(reissue.selected?.videoId, deluxe.videoId);
+    });
+
+    test('fullwidth instrumental album labels keep an import in review',
+        () async {
+      for (final album in [
+        'Record（Instrumental）',
+        'Record（Instrumental）［Deluxe Edition］'
+      ]) {
+        final instrumental = _track('instrelease', album: album);
+        final result = await match((_) => [instrumental]);
+        expect(result.status, PlaylistMatchStatus.review, reason: album);
+        expect(result.alternates, [instrumental]);
+        expect(probes, isEmpty);
+      }
     });
 
     test('a crowded search cannot be resolved by a different album', () async {

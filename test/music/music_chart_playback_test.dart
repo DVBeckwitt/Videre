@@ -537,7 +537,14 @@ void main() {
       'Night (Demo)',
       'Night (En vivo)',
       'Night（ライブ盤）',
+      'Night（Instrumental）',
+      'Night［Clean］',
       'Night (Live) [Deluxe Edition]',
+      'Night (Marble Remix) [Deluxe Edition]',
+      'Night (Marble Remix) （Deluxe Edition）',
+      'Night（Instrumental）［Deluxe Edition］',
+      'Night（Marble Remix）',
+      'Night (M&A Remix)',
       'Night [Remastered 2019] (Deluxe Edition)',
       'Night (Live 1998) [Deluxe Edition]',
       'Night (2019 Remaster) [Deluxe Edition]',
@@ -554,11 +561,18 @@ void main() {
     expect(matches('Night (Demos)', 'Night - Demos'), isTrue);
     expect(matches('Night (Demos)', 'Night (Remixes)'), isFalse);
     expect(matches('Night（ライブ盤）', 'Night (ライブ盤)'), isTrue);
+    expect(matches('Night（Instrumental）', 'Night (Instrumental)'), isTrue);
     for (final album in [
       'Collected Singles',
       'Night (Deluxe Edition)',
       'Live Forever [Deluxe Edition]',
       'Night (Live Forever) [Deluxe Edition]',
+      'Night（Live Forever）',
+      'Night（Live Forever）［Deluxe Edition］',
+      'Night［Deluxe Edition］',
+      'The Story of a Remix',
+      'Night (& Remix)',
+      'Night (Marble Remix Forever)',
       'Night (Live 1998 Ways) [Deluxe Edition]',
       'Demo Day',
       'En vivo para ti',
@@ -606,6 +620,18 @@ void main() {
         isFalse);
     expect(matches('Echo (Live at Dawn)', 'Echo - Live at Dawn'), isTrue);
     expect(matches('Echo (Live at Dawn)', 'Echo - Live at Dusk'), isFalse);
+    expect(matches('Echo - Marble Remix', 'Echo [Marble Remix]'), isTrue);
+    expect(matches('Echo - M&A Remix', 'Echo (M&A Remix)'), isTrue);
+    expect(matches('Echo - M&A Remix', 'Echo (M & A Remix)'), isFalse);
+    expect(
+        matches('Echo - Marble Remix', 'Echo (Marble Remix)', duration: null),
+        isFalse);
+    expect(matches('Echo', 'Echo (Marble Remix)'), isFalse);
+    expect(matches('Echo - Márble Remix', 'Echo (Marble Remix)'), isFalse);
+    expect(
+        matches('Echo - Marble Remix Forever', 'Echo (Marble Remix)'), isFalse);
+    expect(matches('Remix the Sky', 'Remix the Sky'), isTrue);
+    expect(matches('Echo - Marble Remix', 'Echo [Marble Remix)'), isFalse);
     expect(
         matches('Echo (Live at Dawn)', 'Echo - Live at Dawn', duration: null),
         isFalse);
