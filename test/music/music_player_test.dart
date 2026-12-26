@@ -5913,6 +5913,82 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  for (final (size, scale) in [
+    (const Size(360, 630), 1.0),
+    (const Size(320, 568), 2.5),
+    (const Size(568, 256), 1.0),
+    (const Size(640, 480), 1.0),
+  ]) {
+    testWidgets('Sound and Versions stay pinned at $size scale $scale',
+        (tester) async {
+      final previous = musicCatalogService;
+      final catalog = _PerformancesCatalog();
+      musicCatalogService = catalog;
+      addTearDown(() => musicCatalogService = previous);
+      await player.seed(player.state.copyWith(
+          videos: [originalPerformance, next],
+          currentlyPlaying: originalPerformance));
+      await pump(tester, size: size, scale: scale);
+      final sound = find.byKey(const ValueKey('music-player-sound'));
+      final versions = find.byKey(const ValueKey('music-player-versions'));
+      final actions = [sound, versions];
+      final bounds = actions.map(tester.getRect).toList();
+      if (size.height == 256) {
+        final play = find.byKey(const ValueKey('music-player-play'));
+        expect(
+            tester.getRect(play).bottom, lessThanOrEqualTo(bounds.first.top));
+        expect(play.hitTestable(), findsOneWidget);
+      }
+      void checkActions() {
+        for (final (index, button) in actions.indexed) {
+          expect(button.hitTestable(), findsOneWidget);
+          expect(tester.getRect(button), bounds[index]);
+          expect(bounds[index].shortestSide, greaterThanOrEqualTo(48));
+        }
+      }
+
+      checkActions();
+      final viewport = find.byKey(const ValueKey('music-now-playing-scroll'));
+      await tester.drag(viewport, const Offset(0, -320));
+      await tester.pumpAndSettle();
+      checkActions();
+      final rail = find.byKey(const ValueKey('music-player-actions'));
+      await tester.drag(rail, const Offset(-300, 0));
+      await tester.pumpAndSettle();
+      checkActions();
+      await tester.tap(sound);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('music-sound-scroll')), findsOneWidget);
+      await pressAndroidBack(tester);
+      checkActions();
+      await tester.tap(versions);
+      await tester.pumpAndSettle();
+      expect(catalog.searches, hasLength(1));
+      catalog.searches.single.complete([coverPerformance]);
+      await tester.pumpAndSettle();
+      await pressAndroidBack(tester);
+      checkActions();
+      expect(tester.takeException(), isNull);
+    });
+  }
+
+  testWidgets(
+      'large text keeps the tablet sleep count readable beside pinned actions',
+      (tester) async {
+    await player
+        .seed(player.state.copyWith(hasTimer: true, sleepTracksRemaining: 2));
+    await pump(tester, size: const Size(640, 480), scale: 2.5);
+    final count = find.text('2 tracks left');
+    await tester.ensureVisible(count);
+    await tester.pumpAndSettle();
+    expect(count.hitTestable(), findsOneWidget);
+    final label = find.descendant(of: count, matching: find.byType(RichText));
+    expect(
+        tester.renderObject<RenderParagraph>(label).didExceedMaxLines, isFalse);
+    expect(find.byKey(const ValueKey('music-player-sound')).hitTestable(),
+        findsOneWidget);
+  });
+
   testWidgets('narrow Now Playing wraps the complete title with reduced motion',
       (tester) async {
     const fullTitle = 'The Night Train Across the Water and Through the City '

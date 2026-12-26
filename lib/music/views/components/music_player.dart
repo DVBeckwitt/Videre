@@ -448,6 +448,7 @@ class _MusicPlayerState extends State<MusicPlayer>
   bool? _queueVisibility;
   bool _wideQueueVisible = true;
   late final AnimationController _queueMotion;
+  final _moreActions = ScrollController();
   bool _draggingQueue = false;
   // The cover and its active inline video move between columns as the queue
   // opens and the viewport rotates. Keep the same surface for the same song.
@@ -535,6 +536,7 @@ class _MusicPlayerState extends State<MusicPlayer>
     // An old pointer can still send its final event after this surface closes.
     _draggingQueue = false;
     _queueMotion.dispose();
+    _moreActions.dispose();
     _queueButtonFocus.dispose();
     _closeQueueFocus.dispose();
     _queueScope.dispose();
@@ -679,6 +681,70 @@ class _MusicPlayerState extends State<MusicPlayer>
       final compactArtwork = style == MusicNowPlayingStyle.compact;
       final largeArtwork = style == MusicNowPlayingStyle.largeArtwork;
       final horizontalPadding = largeArtwork ? 10.0 : 18.0;
+      final songShortcuts = [
+        if (showSongShortcuts && entry != null)
+          MusicPlaybackLikeButton(entry: entry, style: shortcutStyle),
+        if (showPassageShortcut && entry != null)
+          IconButton(
+            key: const ValueKey('music-player-passage-shortcut'),
+            tooltip: locals.musicPassageBookmarks,
+            style: shortcutStyle,
+            icon: const Icon(Icons.bookmark_add_outlined),
+            onPressed: () =>
+                MusicLibraryActions.showPlayingPassageBookmarks(context, entry),
+          ),
+      ];
+      final compactHeader = shortLandscape && !widget.television;
+      final tightLandscape = compactHeader && constraints.maxHeight < 280;
+      List<Widget> metadataActions(double width, double textScale) => [
+            PlaybackInstanceButton(
+              key: const ValueKey('music-instance-quick'),
+              compact: compactHeader || width < 350 || textScale > 24,
+            ),
+            if (!shortLandscape) ...songShortcuts,
+            if (!portraitPhone && !onDevice && pending == null)
+              MusicAudioQualityButton(
+                  showLabel: !compactHeader && width >= 380 && textScale <= 24),
+            if (video != null && !onDevice)
+              MusicBookmarkButton(
+                key: ValueKey(('music-player-bookmark', video.videoId)),
+                entry: MusicLibraryEntry.song(video),
+                iconStyle: metadataButtonStyle,
+              ),
+            _songActionsButton(pending == null ? entry : null,
+                maxWidth:
+                    compactHeader ? kMinInteractiveDimension : width * 0.45),
+          ];
+      final options = _options(context, player, state,
+          occurrence: metadataOccurrence,
+          seekStep: seekStep,
+          showQueue: showQueue,
+          onDevice: onDevice,
+          hideQueueButton: !widget.television && (wide || !shortLandscape),
+          portraitPhone: portraitPhone,
+          songShortcuts: [
+            if (compactHeader)
+              ...metadataActions(constraints.maxWidth,
+                  MediaQuery.textScalerOf(context).scale(20)),
+            if (shortLandscape) ...songShortcuts,
+          ]);
+      Widget withOptions(Widget content) {
+        if (widget.television) return content;
+        return LayoutBuilder(
+            builder: (context, pane) => Column(children: [
+                  Expanded(child: content),
+                  if (pane.maxHeight >= kMinInteractiveDimension)
+                    ConstrainedBox(
+                      constraints: BoxConstraints(
+                          maxWidth: shortLandscape ? double.infinity : 510),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 8),
+                        child: options,
+                      ),
+                    ),
+                ]));
+      }
+
       final nowPlaying = LayoutBuilder(
           builder: (context, viewport) => MinimizeOnSwipeDown(
                 key: const ValueKey('music-now-playing-scroll'),
@@ -687,7 +753,7 @@ class _MusicPlayerState extends State<MusicPlayer>
                 allowShortSwipe: true,
                 onSwipeDown: player.showMiniPlayer,
                 scrollPadding: shortLandscape
-                    ? const EdgeInsets.symmetric(horizontal: 12, vertical: 8)
+                    ? EdgeInsets.fromLTRB(12, tightLandscape ? 0 : 8, 12, 8)
                     : EdgeInsets.fromLTRB(horizontalPadding, 10,
                         horizontalPadding, portraitPhone ? 6 : 16),
                 child: Center(
@@ -775,7 +841,8 @@ class _MusicPlayerState extends State<MusicPlayer>
                               sideQueue || hasSourceAction
                                   ? kMinInteractiveDimension + 16
                                   : 0;
-                          final controlBudget = 318 +
+                          final controlBudget = 318 -
+                              (portraitPhone ? kMinInteractiveDimension : 0) +
                               metadataHeight * 2 +
                               metadataReserve +
                               metadataActionReserve +
@@ -784,12 +851,8 @@ class _MusicPlayerState extends State<MusicPlayer>
                           // The portrait viewport excludes the queue's persistent footer.
                           // Reserve space for scaled text and controls before sizing the cover.
                           const artworkSpacing = 12.0;
-                          final heightBudget = (portraitPhone
-                                  ? viewport.maxHeight
-                                  : constraints.maxHeight) -
-                              (portraitPhone || wide
-                                  ? controlBudget
-                                  : 356 + metadataHeight * 2 + sourceBudget) -
+                          final heightBudget = viewport.maxHeight -
+                              controlBudget -
                               artworkSpacing;
                           final artworkBudget = switch (style) {
                             MusicNowPlayingStyle.classic => heightBudget.clamp(
@@ -821,22 +884,6 @@ class _MusicPlayerState extends State<MusicPlayer>
                                       onSeekStep:
                                           widget.television ? null : seekStep))
                               : null;
-                          final songShortcuts = [
-                            if (showSongShortcuts && entry != null)
-                              MusicPlaybackLikeButton(
-                                  entry: entry, style: shortcutStyle),
-                            if (showPassageShortcut && entry != null)
-                              IconButton(
-                                key: const ValueKey(
-                                    'music-player-passage-shortcut'),
-                                tooltip: locals.musicPassageBookmarks,
-                                style: shortcutStyle,
-                                icon: const Icon(Icons.bookmark_add_outlined),
-                                onPressed: () => MusicLibraryActions
-                                    .showPlayingPassageBookmarks(
-                                        context, entry),
-                              ),
-                          ];
                           final controls = Column(
                               crossAxisAlignment: CrossAxisAlignment.stretch,
                               children: [
@@ -878,50 +925,15 @@ class _MusicPlayerState extends State<MusicPlayer>
                                                 ),
                                               ],
                                             ),
-                                            Wrap(
-                                              alignment: WrapAlignment.end,
-                                              crossAxisAlignment:
-                                                  WrapCrossAlignment.center,
-                                              spacing: 4,
-                                              children: [
-                                                PlaybackInstanceButton(
-                                                  key: const ValueKey(
-                                                      'music-instance-quick'),
-                                                  compact: (shortLandscape &&
-                                                          !widget.television) ||
-                                                      panel.maxWidth < 350 ||
-                                                      textScale > 24,
-                                                ),
-                                                if (!shortLandscape)
-                                                  ...songShortcuts,
-                                                if (!portraitPhone &&
-                                                    !onDevice &&
-                                                    pending == null)
-                                                  MusicAudioQualityButton(
-                                                    showLabel:
-                                                        panel.maxWidth >= 380 &&
-                                                            textScale <= 24,
-                                                  ),
-                                                if (video != null && !onDevice)
-                                                  MusicBookmarkButton(
-                                                    key: ValueKey((
-                                                      'music-player-bookmark',
-                                                      video.videoId
-                                                    )),
-                                                    entry:
-                                                        MusicLibraryEntry.song(
-                                                            video),
-                                                    iconStyle:
-                                                        metadataButtonStyle,
-                                                  ),
-                                                _songActionsButton(
-                                                    pending == null
-                                                        ? entry
-                                                        : null,
-                                                    maxWidth:
-                                                        panel.maxWidth * 0.45),
-                                              ],
-                                            ),
+                                            if (!compactHeader)
+                                              Wrap(
+                                                alignment: WrapAlignment.end,
+                                                crossAxisAlignment:
+                                                    WrapCrossAlignment.center,
+                                                spacing: 4,
+                                                children: metadataActions(
+                                                    panel.maxWidth, textScale),
+                                              ),
                                           ],
                                         ),
                                         MusicPlayingSource(
@@ -932,7 +944,7 @@ class _MusicPlayerState extends State<MusicPlayer>
                                 ),
                                 SizedBox(
                                     height: shortLandscape
-                                        ? 4
+                                        ? (tightLandscape ? 0 : 4)
                                         : portraitPhone
                                             ? 6
                                             : 16),
@@ -1011,7 +1023,7 @@ class _MusicPlayerState extends State<MusicPlayer>
                                     live: video?.liveNow == true),
                                 SizedBox(
                                     height: shortLandscape
-                                        ? 4
+                                        ? (tightLandscape ? 0 : 4)
                                         : portraitPhone
                                             ? 12
                                             : 16),
@@ -1108,23 +1120,10 @@ class _MusicPlayerState extends State<MusicPlayer>
                                                 'music-player-repeat')),
                                       ],
                                     )),
-                                SizedBox(
-                                    height: shortLandscape
-                                        ? 8
-                                        : portraitPhone
-                                            ? 12
-                                            : 20),
-                                _options(context, player, state,
-                                    occurrence: metadataOccurrence,
-                                    seekStep: seekStep,
-                                    showQueue: showQueue,
-                                    onDevice: onDevice,
-                                    hideQueueButton: !widget.television &&
-                                        (wide || !shortLandscape),
-                                    portraitPhone: portraitPhone,
-                                    songShortcuts: shortLandscape
-                                        ? songShortcuts
-                                        : const []),
+                                if (widget.television) ...[
+                                  const SizedBox(height: 20),
+                                  options,
+                                ],
                               ]);
                           if (!portraitPhone) {
                             return Column(
@@ -1170,7 +1169,7 @@ class _MusicPlayerState extends State<MusicPlayer>
               ));
       if (wideTouch) {
         return MusicWidePlayerLayout(
-          nowPlaying: nowPlaying,
+          nowPlaying: withOptions(nowPlaying),
           queue: showQueue ? _wideQueue : null,
           reopenQueue: IconButton.filledTonal(
             key: const ValueKey('music-player-queue'),
@@ -1253,7 +1252,7 @@ class _MusicPlayerState extends State<MusicPlayer>
           ),
         ]);
       }
-      final playerPanel = shortLandscape
+      final playerPanel = withOptions(shortLandscape
           ? Row(children: [
               Expanded(
                   flex: 3,
@@ -1268,7 +1267,13 @@ class _MusicPlayerState extends State<MusicPlayer>
                               MusicNowPlayingStyle.largeArtwork => 0.375,
                               MusicNowPlayingStyle.compact => 0.26,
                             }),
-                        math.max(1, constraints.maxHeight - 32),
+                        math.max(
+                            1,
+                            constraints.maxHeight -
+                                32 -
+                                (widget.television
+                                    ? 0
+                                    : kMinInteractiveDimension)),
                       ),
                       allowOnlineArtwork: allowOnlineArtwork,
                       allowLocalVideo: allowLocalVideo,
@@ -1277,7 +1282,7 @@ class _MusicPlayerState extends State<MusicPlayer>
                       onSeekStep: widget.television ? null : seekStep)),
               Expanded(flex: 5, child: nowPlaying),
             ])
-          : nowPlaying;
+          : nowPlaying);
       if (swipeQueue) {
         const footerActionWidth = 52.0;
         final sleepWidth = state.hasTimer
@@ -2007,19 +2012,36 @@ class _MusicPlayerState extends State<MusicPlayer>
       iconSize: 18,
     );
     return LayoutBuilder(builder: (context, constraints) {
-      final fitMainActions = constraints.maxWidth >= 280 &&
+      final television = widget.television;
+      final showLabels = constraints.maxWidth >= (television ? 280 : 300) &&
           MediaQuery.textScalerOf(context).scale(12) <= 14;
-      final mainActionWidth = fitMainActions ? constraints.maxWidth / 3 : null;
+      final mainActionWidth = television
+          ? (showLabels ? constraints.maxWidth / 3 : null)
+          : showLabels
+              ? math.min(
+                  120.0, constraints.maxWidth / 2 - kMinInteractiveDimension)
+              : kMinInteractiveDimension;
       Widget action(
           String name, String label, IconData icon, VoidCallback? onPressed,
-          {bool active = false, FocusNode? focusNode}) {
+          {String? shortLabel, bool active = false, FocusNode? focusNode}) {
+        final key = ValueKey('music-player-$name');
+        if (!television && !showLabels) {
+          return IconButton(
+            key: key,
+            focusNode: focusNode,
+            tooltip: label,
+            isSelected: active,
+            onPressed: onPressed,
+            icon: Icon(icon),
+          );
+        }
         return SizedBox(
           width: mainActionWidth,
           child: Tooltip(
             message: label,
             excludeFromSemantics: true,
             child: TextButton.icon(
-              key: ValueKey('music-player-$name'),
+              key: key,
               focusNode: focusNode,
               style: active
                   ? actionStyle.copyWith(
@@ -2028,13 +2050,37 @@ class _MusicPlayerState extends State<MusicPlayer>
                   : actionStyle,
               onPressed: onPressed,
               icon: Icon(icon),
-              label: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis),
+              label: Text(shortLabel ?? label,
+                  semanticsLabel: label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis),
             ),
           ),
         );
       }
 
-      return SingleChildScrollView(
+      final primary = [
+        action('sound', locals.musicSound, Icons.tune,
+            () => showMusicSoundSheet(context, player)),
+        if (!opening && !onDevice)
+          ListenableBuilder(
+              listenable: player.playlistLoadingRevision,
+              builder: (context, _) {
+                final active = player.state.currentlyPlaying;
+                if (active == null ||
+                    !player.canBrowseMusicPerformances(active)) {
+                  return const SizedBox.shrink();
+                }
+                return action(
+                    'versions',
+                    locals.musicOtherPerformances,
+                    Icons.library_music_outlined,
+                    () => showMusicPerformances(context, player, active),
+                    shortLabel: television ? null : locals.musicChartVersions);
+              }),
+      ];
+      final more = SingleChildScrollView(
+        controller: _moreActions,
         key: const ValueKey('music-player-actions'),
         scrollDirection: Axis.horizontal,
         child: Row(children: [
@@ -2045,26 +2091,12 @@ class _MusicPlayerState extends State<MusicPlayer>
           ...songShortcuts,
           if (!portraitPhone)
             SizedBox(
-              width: mainActionWidth,
-              child: _sleepButton(context, player, state, style: actionStyle),
+              width: !television && state.hasTimer ? null : mainActionWidth,
+              child: _sleepButton(context, player, state,
+                  style: actionStyle,
+                  compact: !television && !showLabels && !state.hasTimer),
             ),
-          action('sound', locals.musicSound, Icons.tune,
-              () => showMusicSoundSheet(context, player)),
-          if (!opening && !onDevice)
-            ListenableBuilder(
-                listenable: player.playlistLoadingRevision,
-                builder: (context, _) {
-                  final active = player.state.currentlyPlaying;
-                  if (active == null ||
-                      !player.canBrowseMusicPerformances(active)) {
-                    return const SizedBox.shrink();
-                  }
-                  return action(
-                      'versions',
-                      locals.musicOtherPerformances,
-                      Icons.library_music_outlined,
-                      () => showMusicPerformances(context, player, active));
-                }),
+          if (television) ...primary,
           if (portraitPhone && !onDevice && !opening)
             const MusicAudioQualityButton(),
           if (canUseRecoveryActions && player.canReloadCurrentVideo)
@@ -2097,6 +2129,17 @@ class _MusicPlayerState extends State<MusicPlayer>
                 icon: const Icon(Icons.dns_outlined)),
         ]),
       );
+      if (television) return more;
+      return Row(children: [
+        ...primary,
+        Expanded(
+            child: Scrollbar(
+          controller: _moreActions,
+          thumbVisibility: true,
+          thickness: 2,
+          child: more,
+        )),
+      ]);
     });
   }
 }
