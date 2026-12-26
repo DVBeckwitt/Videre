@@ -482,6 +482,34 @@ void main() {
     expect(list.getHasMore(), isFalse);
   });
 
+  test('named group rotates untried members before remaining continuations',
+      () async {
+    await signIntoPlayback();
+    final members = [
+      for (var i = 0; i < 9; i++) 'UC${i.toString().padLeft(22, '0')}'
+    ];
+    fakeService.follows = members;
+    fakeService.suppliedFeeds[1] = UserFeed([], []);
+    for (final member in members) {
+      fakeService.suppliedUploads[(member, null)] = VideosWithContinuation(
+          [upload(member, member, 10)],
+          member == members.first ? 'older' : null);
+    }
+    fakeService.suppliedUploads[(members.first, 'older')] =
+        VideosWithContinuation([upload('older', members.first, 1)], null);
+
+    final list = SubscriptionVideoList(namedGroupChannelIds: members.toSet());
+    expect(await list.getItems(), isEmpty);
+    expect(await list.getMoreItems(), hasLength(4));
+    expect(await list.getMoreItems(), hasLength(4));
+    expect(await list.getMoreItems(), hasLength(2));
+    expect(fakeService.channelRequests, [
+      for (final member in members) (member, null),
+      (members.first, 'older')
+    ]);
+    expect(list.getHasMore(), isFalse);
+  });
+
   test('named group checks only followed channels and preserves hidden rows',
       () async {
     await setUpNamedAccount();

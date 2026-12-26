@@ -484,6 +484,75 @@ void main() {
     });
   }
 
+  for (final separateAccount in [false, true]) {
+    test(
+        'local channel cooldown pauses dispatch until retry (separate account: $separateAccount)',
+        () async {
+      if (separateAccount) {
+        const subscriptions = Server(
+            url: 'https://subscriptions.example',
+            id: 'subscriptions',
+            authToken: 'follow-token');
+        await db.upsertServer(subscriptions);
+        await SubscriptionAccount.save(db, subscriptions.accountId);
+      }
+      final ids = [
+        for (var i = 0; i < 8; i++) 'UC${i.toString().padLeft(22, '0')}'
+      ];
+      for (final id in ids) {
+        await db.addOfflineSubscription(
+            OfflineSubscription(channelId: id, channelName: id));
+      }
+      var retry = false;
+      final localReads = <String>[];
+      service = apiWith((request) {
+        if (request.url.path == '/api/v1/auth/feed') {
+          if (separateAccount && !retry) return http.Response('{}', 503);
+          return http.Response('{"videos":[]}', 200);
+        }
+        if (request.url.host == 'subscriptions.example') {
+          if (request.url.path == '/api/v1/auth/subscriptions') {
+            return http.Response(
+                '[{"authorId":"$channel","author":"Remote"}]', 200);
+          }
+          expect(request.url.path, '/api/v1/channels/$channel/videos');
+          return http.Response(
+              '{"videos":[{"videoId":"$fallbackVideo","title":"Remote"}]}',
+              200);
+        }
+        expect(request.url.pathSegments.last, 'videos');
+        final id = request.url.pathSegments[3];
+        localReads.add(id);
+        if (!retry) {
+          return http.Response('{}', 503, headers: {'retry-after': '20'});
+        }
+        final video = id.substring(id.length - 11);
+        return http.Response(
+            '{"videos":[{"videoId":"$video","title":"Local"}]}', 200);
+      });
+      final list = SubscriptionVideoList();
+      if (separateAccount) {
+        expect((await list.getItems()).single.videoId, fallbackVideo);
+        expect(list.getHasMore(), isTrue);
+      } else {
+        await expectLater(
+            list.getItems(),
+            throwsA(isA<InvidiousServiceError>().having(
+                (e) => e.retryAfter, 'cooldown', const Duration(seconds: 20))));
+      }
+      expect(localReads, hasLength(4));
+      final deferred = ids.toSet().difference(localReads.toSet());
+      localReads.clear();
+      retry = true;
+      final rows =
+          separateAccount ? await list.getMoreItems() : await list.getItems();
+      expect(rows, hasLength(ids.length));
+      expect(localReads.take(4), unorderedEquals(deferred));
+      expect(localReads, unorderedEquals(ids));
+      expect(list.getHasMore(), isFalse);
+    });
+  }
+
   test('a channel response with a cooldown stops new follow requests',
       () async {
     final ids = [

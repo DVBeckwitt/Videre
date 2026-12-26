@@ -687,7 +687,9 @@ class SubscriptionVideoList extends PaginatedList<Video> {
       StackTrace? remoteStack;
       Object? channelError;
       StackTrace? channelStack;
-      var suspendFallbackReads = false;
+      // A page can read local follows and account follows on different
+      // instances. Stop new channel requests only on the blocked connection.
+      final blockedChannelAccounts = <String>{};
       var nextChannel = 0;
 
       Future<bool> loadChannel(String id, Server source,
@@ -778,16 +780,15 @@ class SubscriptionVideoList extends PaginatedList<Video> {
           rethrow;
         } catch (error, stack) {
           if (isNamedGroup) (followed ? failedFollowed : failedLocal).add(id);
-          if (followed &&
-              (error is NerdVpnAccessRequired ||
-                  error is InvidiousServiceError &&
-                      error.blocksFurtherFeedRequests)) {
+          if (error is NerdVpnAccessRequired ||
+              error is InvidiousServiceError &&
+                  error.blocksFurtherFeedRequests) {
             // Surface a route-wide block even if another channel failed first.
-            if (!suspendFallbackReads) {
+            if (blockedChannelAccounts.isEmpty) {
               channelError = error;
               channelStack = stack;
             }
-            suspendFallbackReads = true;
+            blockedChannelAccounts.add(source.accountId);
           } else {
             channelError ??= error;
             channelStack ??= stack;
@@ -799,7 +800,9 @@ class SubscriptionVideoList extends PaginatedList<Video> {
       }
 
       Future<void> loadLocalChannels() async {
-        while (nextChannel < queued.length && !operation.workExpired) {
+        while (nextChannel < queued.length &&
+            !operation.workExpired &&
+            !blockedChannelAccounts.contains(playback?.accountId)) {
           if (!pageCurrent() || operation.retired) {
             throw _SubscriptionFeedChanged();
           }
@@ -857,7 +860,7 @@ class SubscriptionVideoList extends PaginatedList<Video> {
         Future<void> loadNextFollow() async {
           while (dispatched < order.length &&
               !foundUploads &&
-              !suspendFallbackReads &&
+              !blockedChannelAccounts.contains(source.accountId) &&
               unavailable < 2 * _maximumConcurrentChannels &&
               !operation.workExpired) {
             final id = order[dispatched++];
@@ -1040,7 +1043,7 @@ class SubscriptionVideoList extends PaginatedList<Video> {
           Future<void> loadNextGroupMember() async {
             if (dispatched >= order.length ||
                 operation.workExpired ||
-                suspendFallbackReads) {
+                blockedChannelAccounts.contains(account.accountId)) {
               return;
             }
             final id = order[dispatched++];
@@ -1053,11 +1056,12 @@ class SubscriptionVideoList extends PaginatedList<Video> {
                 i++)
               loadNextGroupMember(),
           ]);
-          _fallbackOrder = [
+          // Preserve rotation and append inactive members once, in roster order.
+          _fallbackOrder = {
             ...order.skip(dispatched),
             ...order.take(dispatched),
-            ...members.where((id) => !order.contains(id)),
-          ];
+            ...members,
+          }.toList();
         } on _SubscriptionFeedChanged {
           rethrow;
         } catch (error, stack) {
