@@ -15547,6 +15547,10 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
     }
   }
 
+  // Description parsing is independent of the playhead. Scope it to the
+  // immutable response so new metadata for the same video takes effect.
+  final _onlineChapters = Expando<List<VideoChapter>>();
+
   List<VideoChapter> get watchChapters {
     if (state.isAudio) return const [];
     final offline = state.offlineCurrentlyPlaying;
@@ -15561,7 +15565,8 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
       final saved = admittedMusicDownload(video);
       return saved == null ? const [] : saved.chapters ?? video.chapters;
     }
-    return video.chaptersFor(Duration(seconds: video.lengthSeconds ?? 0));
+    return _onlineChapters[video] ??= List.unmodifiable(
+        video.chaptersFor(Duration(seconds: video.lengthSeconds ?? 0)));
   }
 
   bool get _canSeekWatchChapters =>

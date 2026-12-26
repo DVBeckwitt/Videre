@@ -24,6 +24,8 @@ class _TvTestPlayer extends TestPlayerCubit {
   _TvTestPlayer(super.initialState, super.settings);
 
   void setVideo(Video video) => emit(state.copyWith(currentlyPlaying: video));
+
+  void tick(Duration position) => emit(state.copyWith(position: position));
 }
 
 void main() {
@@ -73,6 +75,43 @@ void main() {
     await app.close();
     await db.close();
     app_main.isTv = priorIsTv;
+  });
+
+  test('chapter updates reuse a read-only timeline until metadata changes',
+      () async {
+    addTearDown(player.close);
+    final video = otherVideo.copyWith(
+        description: '0:00 Opening\n0:15 Topic\n0:35 Ending');
+    player.setVideo(video);
+    final chapters = player.watchChapters;
+    expect(chapters.map((chapter) => chapter.title),
+        ['Opening', 'Topic', 'Ending']);
+    for (final (micros, previous, next) in [
+      (14999999, 'Opening', 'Topic'),
+      (15000000, 'Opening', 'Ending'),
+      (18000000, 'Opening', 'Ending'),
+      (18000001, 'Topic', 'Ending'),
+      (35000000, 'Topic', null),
+      (0, 'Opening', 'Topic'),
+    ]) {
+      player.tick(Duration(microseconds: micros));
+      final targets = player.fullscreenChapterTargets;
+      expect((targets.previous?.title, targets.next?.title), (previous, next));
+    }
+    expect(player.watchChapters, same(chapters));
+    expect(chapters.clear, throwsUnsupportedError);
+    player.setVideo(video.copyWith(lengthSeconds: 30));
+    expect(player.watchChapters.map((c) => c.title), ['Opening', 'Topic']);
+    player.setVideo(video.copyWith(description: 'No times'));
+    expect(player.watchChapters, isEmpty);
+    player.setVideo(video.copyWith(chapters: const [
+      VideoChapter(title: 'Replacement', start: Duration.zero),
+    ]));
+    expect(player.watchChapters.single.title, 'Replacement');
+    player.setVideo(video.copyWith(lengthSeconds: 0));
+    expect(player.watchChapters, isEmpty);
+    player.setVideo(video.copyWith(liveNow: true));
+    expect(player.watchChapters, isEmpty);
   });
 
   testWidgets('each TV overlay hides four seconds after its own last input',
