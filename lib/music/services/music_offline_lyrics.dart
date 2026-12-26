@@ -14,7 +14,6 @@ import 'music_lyrics_corrections.dart';
 const _settingPrefix = 'music-offline-lyrics-v1:';
 const _maximumRecordingId = 1024;
 const _maximumLabel = 1024;
-const _maximumCues = 3000;
 const _maximumRecordLength = 1024 * 1024;
 final _labelWhitespace = RegExp(r'\s+');
 final _catalogVideoId = RegExp(r'^[a-zA-Z0-9_-]{11}$');
@@ -203,7 +202,7 @@ Map<String, Object?> _encodeContent(MusicLyrics lyrics) {
     return {'text': text};
   }
   final cues = lyrics.cues;
-  if (cues.isEmpty || cues.length + lyrics.breakStarts.length > _maximumCues) {
+  if (cues.isEmpty || cues.length + lyrics.breakStarts.length > maxLrcCues) {
     throw ArgumentError('Invalid lyrics cues');
   }
 
@@ -246,10 +245,9 @@ MusicLyrics? _decodeLyrics(Map<String, dynamic> record) {
   final attribution = source as String?;
   final kind = record['kind'];
   final text = record['text'];
-  final lines = record['lines'];
-  final entries = record['cues'];
+  final hasCues = record['lines'] != null || record['cues'] != null;
   if (kind == MusicLyricsKind.instrumental.name) {
-    return text == null && lines == null && entries == null
+    return text == null && !hasCues
         ? MusicLyrics.instrumental(source: attribution)
         : null;
   }
@@ -258,57 +256,9 @@ MusicLyrics? _decodeLyrics(Map<String, dynamic> record) {
             text is String &&
             text.length <= maxLyricsCharacters &&
             text.trim().isNotEmpty &&
-            lines == null &&
-            entries == null
+            !hasCues
         ? MusicLyrics.plain(text, source: attribution)
         : null;
   }
-  if (kind != MusicLyricsKind.plain.name &&
-      kind != MusicLyricsKind.synced.name) {
-    return null;
-  }
-  final cues = _decodeCues(lines, entries);
-  if (cues == null) return null;
-  return kind == MusicLyricsKind.synced.name
-      ? MusicLyrics.synced(cues,
-          source: attribution,
-          wordsByCue: decodeStoredLyricWords(record['words'], cues),
-          displayTextByCue:
-              decodeStoredLyricDisplayText(record['displayText'], cues),
-          breakStarts: decodeStoredLyricBreaks(record['breaks'], cues.length))
-      : MusicLyrics.plainCues(cues, source: attribution);
-}
-
-List<MusicLyricCue>? _decodeCues(Object? lines, Object? entries) {
-  if (lines is! List ||
-      entries is! List ||
-      lines.isEmpty ||
-      entries.isEmpty ||
-      lines.length > entries.length ||
-      entries.length > _maximumCues) {
-    return null;
-  }
-  final dictionary = <String>[];
-  var characters = 0;
-  for (final line in lines) {
-    if (line is! String || line.isEmpty) return null;
-    characters += line.length;
-    if (characters > maxLyricsCharacters) return null;
-    dictionary.add(line);
-  }
-
-  final cues = <MusicLyricCue>[];
-  int? previous;
-  for (final entry in entries) {
-    if (entry case [final int start, final int line]
-        when (previous == null || start >= previous) &&
-            line >= 0 &&
-            line < dictionary.length) {
-      cues.add((start: Duration(microseconds: start), text: dictionary[line]));
-      previous = start;
-    } else {
-      return null;
-    }
-  }
-  return List.unmodifiable(cues);
+  return decodeStoredLyricCues(record, source: attribution, cleanLines: false);
 }

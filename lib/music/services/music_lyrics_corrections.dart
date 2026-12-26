@@ -29,8 +29,7 @@ class MusicLyricsCorrections {
       if (record is! Map<String, dynamic>) return null;
       final source = record['source'] == _lrclib ? _lrclib : null;
       final edited = record['edited'] == true;
-      final kind = record['kind'];
-      switch (kind) {
+      switch (record['kind']) {
         case 'unavailable':
           return const MusicLyricsCorrection(MusicLyrics.unavailable());
         case 'instrumental':
@@ -42,25 +41,15 @@ class MusicLyricsCorrections {
               ? null
               : MusicLyricsCorrection(MusicLyrics.plain(clean, source: source),
                   edited: edited);
-        case 'plain':
-        case 'synced':
-          final cues = _readCues(record);
-          if (cues == null) return null;
-          final lyrics = kind == 'synced'
-              ? MusicLyrics.synced(cues,
-                  source: source,
-                  wordsByCue: decodeStoredLyricWords(record['words'], cues),
-                  displayTextByCue:
-                      decodeStoredLyricDisplayText(record['displayText'], cues),
-                  breakStarts:
-                      decodeStoredLyricBreaks(record['breaks'], cues.length))
-              : MusicLyrics.plainCues(cues, source: source);
-          return MusicLyricsCorrection(lyrics, edited: edited);
       }
+      final lyrics =
+          decodeStoredLyricCues(record, source: source, cleanLines: true);
+      return lyrics == null
+          ? null
+          : MusicLyricsCorrection(lyrics, edited: edited);
     } on FormatException {
       return null;
     }
-    return null;
   }
 
   Future<void> save(String videoId, MusicLyricsCorrection correction) async {
@@ -117,41 +106,5 @@ class MusicLyricsCorrections {
       throw ArgumentError('A YouTube video ID is required');
     }
     return '$settingPrefix$videoId';
-  }
-
-  static List<MusicLyricCue>? _readCues(Map<String, dynamic> record) {
-    final lines = record['lines'];
-    final entries = record['cues'];
-    if (lines is! List ||
-        entries is! List ||
-        lines.isEmpty ||
-        lines.length > entries.length ||
-        entries.length > maxLrcCues) {
-      return null;
-    }
-    final texts = <String>[];
-    var textLength = 0;
-    for (final line in lines) {
-      if (line is! String) return null;
-      textLength += line.length;
-      if (textLength > maxLyricsCharacters) return null;
-      final clean = cleanLyricsText(line);
-      if (clean.isEmpty) return null;
-      texts.add(clean);
-    }
-    final cues = <MusicLyricCue>[];
-    int? previous;
-    for (final entry in entries) {
-      if (entry case [final int start, final int index]
-          when (previous == null || start >= previous) &&
-              index >= 0 &&
-              index < texts.length) {
-        cues.add((start: Duration(microseconds: start), text: texts[index]));
-        previous = start;
-      } else {
-        return null;
-      }
-    }
-    return List.unmodifiable(cues);
   }
 }

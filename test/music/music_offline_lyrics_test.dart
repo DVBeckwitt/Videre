@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:clipious/music/models/music_lyrics.dart';
 import 'package:clipious/music/models/music_lyrics_match.dart';
+import 'package:clipious/music/services/lrc_lyrics.dart';
 import 'package:clipious/music/services/music_lyrics_corrections.dart';
 import 'package:clipious/music/services/music_offline_lyrics.dart';
 import 'package:clipious/settings/models/db/settings.dart';
@@ -267,6 +268,51 @@ void main() {
           throwsArgumentError);
       expect(read()?.cues, _synced.cues);
     }
+  });
+
+  test('only corrections clean cue text, after checking raw dictionary size',
+      () async {
+    final corrections = MusicLyricsCorrections(database);
+    const cleaned = 'A B\nC';
+    Future<void> writeLines(String line) async {
+      final row = jsonEncode({
+        'labels': ['the song', 'artist', 'lp'],
+        'kind': 'synced',
+        'lines': ['  A\tB\r\nC  ', line],
+        'cues': [
+          [-5, 0],
+          [-5, 1]
+        ],
+      });
+      await database.saveSettings([
+        SettingsValue('music-offline-lyrics-v1:$_recording', row),
+        SettingsValue('music-lyrics-correction-$_recording', row),
+      ]);
+    }
+
+    await writeLines('D');
+    expect(read()!.cues.first,
+        (start: const Duration(microseconds: -5), text: '  A\tB\r\nC  '));
+    expect(corrections.read(_recording)!.lyrics.cues.first.text, cleaned);
+    await writeLines('   ');
+    expect(read()!.cues.last.text, '   ');
+    expect(corrections.read(_recording), isNull);
+    await writeLines('x' * (maxLyricsCharacters - cleaned.length));
+    expect(read(), isNull);
+    expect(corrections.read(_recording), isNull);
+  });
+
+  test('the two cue stores keep distinct write errors beyond 3000 cues',
+      () async {
+    final lyrics = MusicLyrics.synced(
+        List.filled(3001, (start: Duration.zero, text: 'A')));
+    await expectLater(
+        offline.save(_recording, lyrics, track: _track, durationSeconds: 180),
+        throwsArgumentError);
+    await expectLater(
+        MusicLyricsCorrections(database)
+            .save(_recording, MusicLyricsCorrection(lyrics)),
+        throwsFormatException);
   });
 
   test('corrupt persisted data does not render partial lyrics', () async {

@@ -4,6 +4,56 @@ import 'lrc_lyrics.dart';
 // Each display span takes at least a six-character LRC tag and one text unit.
 const _maxWords = maxLyricsCharacters ~/ 7;
 
+/// Corrections clean each stored line. Offline copies keep exact text and offsets.
+MusicLyrics? decodeStoredLyricCues(Map<String, dynamic> record,
+    {required String? source, required bool cleanLines}) {
+  final kind = record['kind'];
+  final lines = record['lines'];
+  final entries = record['cues'];
+  if ((kind != MusicLyricsKind.plain.name &&
+          kind != MusicLyricsKind.synced.name) ||
+      lines is! List ||
+      entries is! List ||
+      lines.isEmpty ||
+      lines.length > entries.length ||
+      entries.length > maxLrcCues) {
+    return null;
+  }
+  final dictionary = <String>[];
+  var characters = 0;
+  for (final line in lines) {
+    if (line is! String) return null;
+    characters += line.length;
+    if (characters > maxLyricsCharacters) return null;
+    final text = cleanLines ? cleanLyricsText(line) : line;
+    if (text.isEmpty) return null;
+    dictionary.add(text);
+  }
+
+  final cues = <MusicLyricCue>[];
+  int? previous;
+  for (final entry in entries) {
+    if (entry case [final int start, final int line]
+        when (previous == null || start >= previous) &&
+            line >= 0 &&
+            line < dictionary.length) {
+      cues.add((start: Duration(microseconds: start), text: dictionary[line]));
+      previous = start;
+    } else {
+      return null;
+    }
+  }
+  final frozen = List<MusicLyricCue>.unmodifiable(cues);
+  return kind == MusicLyricsKind.synced.name
+      ? MusicLyrics.synced(frozen,
+          source: source,
+          wordsByCue: decodeStoredLyricWords(record['words'], frozen),
+          displayTextByCue:
+              decodeStoredLyricDisplayText(record['displayText'], frozen),
+          breakStarts: decodeStoredLyricBreaks(record['breaks'], frozen.length))
+      : MusicLyrics.plainCues(frozen, source: source);
+}
+
 List<List<int>> encodeStoredLyricWords(
     Map<int, List<MusicLyricWord>> wordsByCue) {
   final words = <List<int>>[];
