@@ -328,12 +328,14 @@ class _WatchChapterRowsState extends State<WatchChapterRows> {
         ? MediaQuery.viewInsetsOf(context).bottom
         : 0.0;
     final locals = AppLocalizations.of(context)!;
-    final results = matches?.isEmpty == true
-        ? Center(
+    final results = Stack(children: [
+      rows,
+      if (matches?.isEmpty == true)
+        Center(
             child: Padding(
                 padding: const EdgeInsets.all(16),
-                child: Text(locals.musicNoResults)))
-        : rows;
+                child: Text(locals.musicNoResults))),
+    ]);
     final field = Padding(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
       child: TextField(

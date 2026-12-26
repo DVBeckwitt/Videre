@@ -398,6 +398,25 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  testWidgets('clearing an empty chapter search reveals the first chapter',
+      (tester) async {
+    await pumpWatch(tester, longVideo);
+    player.seek(const Duration(seconds: 575));
+    await tester.pumpAndSettle();
+    await openChapters(tester);
+    expect(selected(tester, 'Part 19'), isTrue);
+    await tester.enterText(search, 'missing');
+    await tester.pumpAndSettle();
+    expect(
+        find.text(AppLocalizations.of(tester.element(search))!.musicNoResults),
+        findsOneWidget);
+    await tester.tap(find.byTooltip('Clear text'));
+    await tester.pumpAndSettle();
+    expect(chapter('Part 0').hitTestable(), findsOneWidget);
+    expect(player.state.position, const Duration(seconds: 575));
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('a title refresh leaves the current chapter sheet usable',
       (tester) async {
     await pumpWatch(tester, video);
