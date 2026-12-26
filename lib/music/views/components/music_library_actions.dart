@@ -146,7 +146,9 @@ class MusicLibrarySession {
     try {
       return await navigator.push(route);
     } finally {
-      await changes.cancel();
+      // Cancellation stops delivery immediately. The caller can show the
+      // dialog result while the stream finishes cleaning up.
+      unawaited(changes.cancel());
     }
   }
 
