@@ -474,6 +474,53 @@ void main() {
     expect(catalog.queries, 1);
   });
 
+  test(
+      'release groups require compatible durations, album IDs and Art Track album labels',
+      () {
+    const release = 'OLAK5uy_original';
+    MusicTrack copy(String upload,
+            {String? id = release,
+            String? album = 'Échos',
+            int? seconds = 120,
+            bool art = true}) =>
+        MusicTrack(
+            videoId: upload,
+            title: 'Echo',
+            albumPlaylistId: id,
+            albumTitle: album,
+            durationSeconds: seconds,
+            isArtTrack: art);
+    final first = copy('first');
+    final unlinked =
+        copy('unlinked', id: null, album: ' E\u0301CHOS ', seconds: 123);
+    final ordinary = copy('ordinary', art: false, album: null);
+    final unknown = copy('unknown', seconds: null);
+    expect(shareMusicRecordingRelease([unknown]), isTrue);
+    expect(shareMusicRecordingRelease([first, unknown]), isFalse);
+    expect(shareMusicRecordingRelease([first, ordinary]), isTrue);
+    expect(
+        shareMusicRecordingRelease([first, unlinked, copy('third')]), isTrue);
+    expect(shareMusicRecordingRelease([first, unlinked, ordinary]), isFalse);
+    expect(
+        shareMusicRecordingRelease(
+            [first, unlinked, copy('third', id: 'OLAK5uy_other')]),
+        isFalse);
+    expect(
+        shareMusicRecordingRelease(
+            [first, unlinked, copy('third', album: 'Another album')]),
+        isFalse);
+    expect(
+        shareMusicRecordingRelease(
+            [first, unlinked, copy('third', seconds: 119)]),
+        isFalse);
+    expect(
+        shareMusicRecordingRelease(
+            [copy('one', id: null, album: ''), copy('two', album: '')]),
+        isFalse);
+    expect(
+        sameMusicRecordingRelease(unknown, copy('unknown', id: null)), isTrue);
+  });
+
   test('studio recordings reject explicit album versions in either direction',
       () {
     bool matches(String? album, String? uploadAlbum) => matchesMusicRecording(

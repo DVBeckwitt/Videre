@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:unorm_dart/unorm_dart.dart' as unicode;
 
 import '../models/music_track.dart';
@@ -266,28 +268,42 @@ bool matchesUnspecifiedChartStudioRemaster(
       (_topic.hasMatch(uploader) || _officialAudio.hasMatch(track.title));
 }
 
-bool sameMusicRecordingRelease(MusicTrack first, MusicTrack second) {
-  if (first.videoId == second.videoId) return true;
-  final firstDuration = first.durationSeconds;
-  final secondDuration = second.durationSeconds;
-  if (firstDuration == null ||
-      secondDuration == null ||
-      (firstDuration - secondDuration).abs() > 3) {
-    return false;
-  }
-  final firstRelease = first.albumPlaylistId;
-  final secondRelease = second.albumPlaylistId;
-  if (firstRelease != null && secondRelease != null) {
-    return firstRelease == secondRelease;
-  }
+bool sameMusicRecordingRelease(MusicTrack first, MusicTrack second) =>
+    first.videoId == second.videoId ||
+    shareMusicRecordingRelease([first, second]);
 
-  // A distributor's Art Track tags can identify one release even when the
-  // instance has no album ID. An ordinary uploader/title cannot supply that
-  // proof on its own.
-  final firstAlbum = _label(first.albumTitle ?? '');
-  final secondAlbum = _label(second.albumTitle ?? '');
-  return first.isArtTrack &&
-      second.isArtTrack &&
-      firstAlbum.isNotEmpty &&
-      firstAlbum == secondAlbum;
+/// Tests release compatibility across uploads with distinct video IDs.
+bool shareMusicRecordingRelease(List<MusicTrack> uploads) {
+  if (uploads.length < 2) return true;
+  assert(
+      uploads.map((track) => track.videoId).toSet().length == uploads.length);
+  final duration = uploads.first.durationSeconds;
+  if (duration == null) return false;
+  var shortest = duration, longest = duration;
+  String? releaseId;
+  var needsAlbumTitle = false;
+  for (final track in uploads) {
+    final seconds = track.durationSeconds;
+    if (seconds == null) return false;
+    shortest = math.min(shortest, seconds);
+    longest = math.max(longest, seconds);
+    if (longest - shortest > 3) return false;
+    final id = track.albumPlaylistId;
+    if (id == null) {
+      needsAlbumTitle = true;
+    } else if (releaseId != null && releaseId != id) {
+      return false;
+    } else {
+      releaseId = id;
+    }
+  }
+  if (!needsAlbumTitle) return true;
+  String? album;
+  for (final track in uploads) {
+    if (!track.isArtTrack) return false;
+    final label = _label(track.albumTitle ?? '');
+    if (label.isEmpty || album != null && label != album) return false;
+    album = label;
+  }
+  return true;
 }

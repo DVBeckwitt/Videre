@@ -416,6 +416,16 @@ void main() {
       expect(probes, isEmpty);
     });
 
+    test('an unlinked release cannot reconcile two conflicting album IDs',
+        () async {
+      final first = _track('linkedfirst', albumPlaylistId: 'OLAK5uy_first');
+      final other = _track('linkedother', albumPlaylistId: 'OLAK5uy_other');
+      final result = await match((_) => [_studio, first, other]);
+      expect(result.status, PlaylistMatchStatus.review);
+      expect(result.alternates, containsAll([_studio, first, other]));
+      expect(probes, isEmpty);
+    });
+
     test('exact and genuinely missing recordings keep their existing outcomes',
         () async {
       final exact = await match((_) => [_studio]);

@@ -141,8 +141,7 @@ class PlaylistImportMatcher {
               confirmedIds.any((credit) =>
                   performers.putIfAbsent(credit.key, () => credit.value) !=
                   credit.value) ||
-          preferred.any((track) => preferred
-              .any((other) => !sameMusicRecordingRelease(track, other)))) {
+          !shareMusicRecordingRelease(preferred)) {
         continue;
       }
       final copies = [
