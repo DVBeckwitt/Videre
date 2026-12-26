@@ -294,10 +294,6 @@ class SettingsCubit extends Cubit<SettingsState> {
   Future<void> setRepeatMode(PlayerRepeat repeat) =>
       _saveSettingInOrder(playerRepeat, () => repeat.index.toString());
 
-  toggleShuffle() {
-    setShuffle(!state.playerShuffleMode);
-  }
-
   Future<void> setNextRepeatMode() => _saveSettingInOrder(playerRepeat, () {
         final next =
             (state.playerRepeatMode.index + 1) % PlayerRepeat.values.length;

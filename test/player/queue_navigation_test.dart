@@ -541,6 +541,23 @@ void main() {
     expect(player.state.playQueue.toList(), ['b', 'c']);
   });
 
+  test('shuffle taps and Android commands share the current queue order',
+      () async {
+    await Future.wait([
+      handler.setShuffleMode(AudioServiceShuffleMode.all),
+      player.toggleQueueShuffle(),
+    ]);
+    expect(settings.state.playerShuffleMode, isFalse);
+    expect(player.state.playQueue.toList(), ['b', 'c']);
+    await Future.wait([
+      player.toggleQueueShuffle(),
+      handler.setShuffleMode(AudioServiceShuffleMode.none),
+    ]);
+    expect(settings.state.playerShuffleMode, isFalse);
+    expect(player.state.currentQueueId, 'a');
+    expect(player.state.playQueue.toList(), ['b', 'c']);
+  });
+
   test('Android session reflects queue modes while paused and after Play',
       () async {
     final playing = _SessionPlayer(PlayerState.init(null), settings);

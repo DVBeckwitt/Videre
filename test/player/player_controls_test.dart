@@ -10,6 +10,7 @@ import 'package:clipious/l10n/generated/app_localizations.dart';
 import 'package:clipious/main.dart' as app_main;
 import 'package:clipious/player/models/backend_playback.dart';
 import 'package:clipious/player/models/media_event.dart';
+import 'package:clipious/player/models/playback_session_persistence.dart';
 import 'package:clipious/player/models/media_command.dart';
 import 'package:clipious/player/models/video_display_mode.dart';
 import 'package:clipious/player/models/watch_audio_track.dart';
@@ -59,6 +60,13 @@ class _ControlsTestPlayer extends TestPlayerCubit {
   int choiceRevision = 0;
   int reloads = 0;
   final chosenInstances = <(Server, int)>[];
+  final queueModes = <bool>[];
+
+  @override
+  void generatePlayQueue() {
+    queueModes.add(musicQueueShuffled);
+    super.generatePlayQueue();
+  }
 
   @override
   int get playbackInstanceChoiceGeneration =>
@@ -315,6 +323,9 @@ void main() {
   late TestAppCubit app;
   late TestSettingsCubit settings;
   late _ControlsTestPlayer player;
+
+  // Widget player teardown uses the real-time checkpoint queue.
+  setUpAll(() => PlaybackSessionPersistence.pendingWrites);
 
   setUp(() async {
     db = await createPlayerTestDatabase();
@@ -2196,6 +2207,64 @@ void main() {
       VideoChapter(title: 'Saved results', start: Duration(seconds: 60)),
     ],
   );
+
+  Future<void> mountSavedQueue(WidgetTester tester) async {
+    await tester.runAsync(() => settings.setShuffle(true));
+    await tester.runAsync(player.close);
+    player = _ControlsTestPlayer(
+        PlayerState.init(null).copyWith(
+          isMini: false,
+          isHidden: false,
+          offlineCurrentlyPlaying: offlineChapters,
+          offlineVideos: [
+            for (final id in ['past', 'saved-chapters', 'next', 'last'])
+              offlineChapters.copyWith(videoId: id),
+          ],
+          playedVideos: const ['past'],
+          playQueue: ListQueue.of(['last', 'next']),
+        ),
+        settings);
+    await tester.pumpWidget(hostControls(const MiniPlayerControls()));
+    await tester.pumpAndSettle();
+  }
+
+  testWidgets('saved video shuffle restores original order after turning off',
+      (tester) async {
+    await mountSavedQueue(tester);
+    final shuffle = find.byIcon(Icons.shuffle);
+    await tester.tap(shuffle);
+    await tester.pumpAndSettle();
+    expect(settings.state.playerShuffleMode, isFalse);
+    expect(player.queueModes, [false]);
+    expect(player.state.playQueue.toList(), ['next', 'last']);
+    expect(player.state.currentQueueId, 'saved-chapters');
+    expect(player.state.playedVideos, ['past']);
+    await tester.tap(shuffle);
+    await tester.tap(shuffle);
+    await tester.pumpAndSettle();
+    expect(settings.state.playerShuffleMode, isFalse);
+    expect(player.queueModes, [false, true, false]);
+    expect(player.state.playQueue.toList(), ['next', 'last']);
+  });
+
+  testWidgets('a stale saved shuffle button cannot reorder the replacement',
+      (tester) async {
+    await mountSavedQueue(tester);
+    final press = tester
+        .widget<IconButton>(find.widgetWithIcon(IconButton, Icons.shuffle))
+        .onPressed!;
+    // The replacement owns a real database checkpoint. Let it commit before
+    // the fake widget clock is disposed.
+    await tester.runAsync(() async {
+      player.replaceOffline(offlineChapters.copyWith(videoId: 'next'));
+      press();
+      await PlaybackSessionPersistence.pendingWrites;
+    });
+    await tester.pumpAndSettle();
+    expect(settings.state.playerShuffleMode, isTrue);
+    expect(player.queueModes, isEmpty);
+    expect(player.state.playQueue.toList(), ['last', 'next']);
+  });
 
   testWidgets('saved chapter touch actions seek and reject a stale list',
       (tester) async {

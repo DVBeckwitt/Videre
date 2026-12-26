@@ -109,8 +109,11 @@ class MiniPlayerControls extends StatelessWidget {
             Builder(builder: (context) {
               var playerRepeatMode =
                   context.select((SettingsCubit s) => s.state.playerRepeatMode);
-              var shuffleMode = context
+              final (queueId, queueShuffle) = context.select((PlayerCubit p) =>
+                  (p.state.currentQueueId, p.state.musicQueueShuffled));
+              final savedShuffle = context
                   .select((SettingsCubit s) => s.state.playerShuffleMode);
+              final shuffleMode = queueShuffle ?? savedShuffle;
               var cubit = context.read<SettingsCubit>();
               var isAudio =
                   context.select((PlayerCubit value) => value.state.isAudio);
@@ -190,9 +193,12 @@ class MiniPlayerControls extends StatelessWidget {
                   if (hasQueue)
                     IconButton(
                       onPressed: () {
-                        cubit.toggleShuffle();
-                        player.generatePlayQueue();
+                        if (queueId == player.state.currentQueueId) {
+                          player.toggleQueueShuffle();
+                        }
                       },
+                      isSelected: shuffleMode,
+                      tooltip: AppLocalizations.of(context)!.musicShuffle,
                       style: buttonStyle,
                       icon: const Icon(Icons.shuffle),
                       color: shuffleMode ? colors.primary : null,

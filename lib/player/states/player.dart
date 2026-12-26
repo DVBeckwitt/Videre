@@ -2084,20 +2084,43 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
     if (!_controlsMediaQueue(state) ||
         !_offersMediaShuffle(state) ||
         mode == AudioServiceShuffleMode.group) return Future.value();
-    final generation = _playlistGeneration;
     final handler = _mediaSessionHandler;
-    final enabled = mode == AudioServiceShuffleMode.all;
+    return _changeQueueShuffle(
+        () => _controlsMediaQueue(state) && handler == _mediaSessionHandler,
+        enabled: mode == AudioServiceShuffleMode.all);
+  }
+
+  Future<void> toggleQueueShuffle() {
+    final session = settings.appCubit.state.sessionRevision;
+    final occurrence = playbackOccurrenceRevision;
+    return _changeQueueShuffle(() =>
+        !_sessionTransitionPending &&
+        !state.isHidden &&
+        _profileDatabase.profileId == db.profileId &&
+        occurrence == playbackOccurrenceRevision &&
+        session == settings.appCubit.state.sessionRevision);
+  }
+
+  // Resolve taps in order with explicit Android commands. A saved video
+  // queue reads its shuffle mode from Settings only after the write commits.
+  Future<void> _changeQueueShuffle(bool Function() ownsQueue, {bool? enabled}) {
+    final generation = _playlistGeneration;
     bool current() =>
-        _controlsMediaQueue(state) &&
-        _offersMediaShuffle(state) &&
+        !isClosed &&
+        !_isDisposing &&
+        !_switchingProfile &&
+        !settings.isClosed &&
+        !state.isClosing &&
         generation == _playlistGeneration &&
-        handler == _mediaSessionHandler;
+        _offersMediaShuffle(state) &&
+        ownsQueue();
     final write = _mediaShuffleWrite.then((_) async {
       if (!current() || musicQueueShuffled == enabled) return;
+      final next = enabled ?? !musicQueueShuffled;
       if (_inMusicQueue) {
-        await toggleMusicQueueShuffle(expectedShuffled: !enabled);
+        await toggleMusicQueueShuffle(expectedShuffled: !next);
       } else {
-        await settings.setShuffle(enabled);
+        await settings.setShuffle(next);
         if (current()) generatePlayQueue();
       }
     });
