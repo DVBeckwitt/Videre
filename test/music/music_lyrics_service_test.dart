@@ -1068,6 +1068,49 @@ void main() {
     expect(calls, 4);
   });
 
+  for (final lateDelay in [5, 60]) {
+    test('late retired response preserves the longer cooldown ($lateDelay s)',
+        () async {
+      var now = DateTime.utc(2026, 11, 18);
+      final started = Completer<void>();
+      final retired = Completer<void>();
+      final late = Completer<http.Response>();
+      var calls = 0;
+      final service = LrclibMusicLyricsService(
+        now: () => now,
+        createClient: () => MockClient((_) async {
+          if (++calls == 1) {
+            started.complete();
+            return late.future;
+          }
+          if (calls == 2) {
+            return http.Response('', 429, headers: {'retry-after': '30'});
+          }
+          return _record();
+        }),
+      );
+      final previous = service.load(_song, 180,
+          isCurrent: () => true, retired: retired.future);
+      await started.future;
+      retired.complete();
+      expect((await previous).kind, MusicLyricsKind.unavailable);
+      Future<MusicLyrics> lookup() =>
+          service.load(_song, 180, isCurrent: () => true);
+      final failed = throwsA(isA<MusicLyricsRequestException>());
+      await expectLater(lookup(), failed);
+      late.complete(
+          http.Response('', 503, headers: {'retry-after': '$lateDelay'}));
+      await Future<void>.delayed(Duration.zero);
+
+      now = now.add(Duration(seconds: lateDelay < 30 ? lateDelay : 30));
+      await expectLater(lookup(), failed);
+      expect(calls, 2);
+      now = now.add(Duration(seconds: (lateDelay - 30).abs()));
+      expect((await lookup()).kind, MusicLyricsKind.synced);
+      expect(calls, 3);
+    });
+  }
+
   test('closing the reader during its first search prevents the fallback',
       () async {
     final started = Completer<void>();

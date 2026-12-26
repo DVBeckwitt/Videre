@@ -359,7 +359,13 @@ class LrclibMusicLyricsService {
         }
       }
     }
-    _retryAfter = now.add(Duration(seconds: (seconds ?? 5).clamp(1, 31536000)));
+    // A retired reader may respond after a newer rate limit.
+    final deadline =
+        now.add(Duration(seconds: (seconds ?? 5).clamp(1, 31536000)));
+    final existing = _retryAfter;
+    if (existing == null || deadline.isAfter(existing)) {
+      _retryAfter = deadline;
+    }
   }
 }
 
