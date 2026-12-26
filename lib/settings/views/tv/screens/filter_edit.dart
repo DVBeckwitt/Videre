@@ -17,7 +17,8 @@ import 'package:clipious/utils/views/tv/components/tv_time_picker.dart';
 import '../../../../channels/models/channel.dart';
 import '../../../../utils.dart';
 import '../../../models/db/video_filter.dart';
-import '../../screens/video_filter_setup.dart' show saveVideoFilter;
+import '../../screens/video_filter_setup.dart'
+    show filterValueError, saveVideoFilter;
 
 @RoutePage()
 class TvFilterEditSettingsScreen extends StatelessWidget {
@@ -89,11 +90,13 @@ class TvFilterEditSettingsScreen extends StatelessWidget {
                   controller: cubit.valueController,
                   autocorrect: false,
                   keyboardType:
-                      cubit.isNumberValue() ? TextInputType.number : null,
+                      cubit.isNumberValue ? TextInputType.number : null,
                   decoration:
                       InputDecoration(label: Text(locals.videoFilterValue)),
-                  onSubmitted: cubit.valueChanged,
                 )),
+            if (filterValueError(state.filter, locals) case final error?)
+              Text(error,
+                  style: TextStyle(color: Theme.of(context).colorScheme.error)),
           ];
   }
 

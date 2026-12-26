@@ -998,6 +998,8 @@
   "@videoFilterValue": {
     "description": "Label for filter value"
   },
+  "videoFilterInvalidPattern": "Enter a valid regular expression.",
+  "videoFilterInvalidLength": "Enter a whole number of seconds.",
   "save": "Save",
   "@save": {
     "description": "Text for save action"

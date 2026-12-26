@@ -5,23 +5,20 @@ import 'package:flutter/cupertino.dart';
 import 'package:freezed_annotation/freezed_annotation.dart';
 import 'package:clipious/globals.dart';
 import 'package:clipious/search/models/search_type.dart';
-import 'package:logging/logging.dart';
 
 import '../../channels/models/channel.dart';
 import '../models/db/video_filter.dart';
-
 import 'video_filter.dart' show lookupFilterChannel;
 
 part 'video_filter_edit.freezed.dart';
-
-final log = Logger('Video Filter Edit Controller');
 
 class VideoFilterEditCubit extends Cubit<VideoFilterEditState> {
   late final TextEditingController valueController;
 
   VideoFilterEditCubit(super.initialState) {
-    valueController = TextEditingController(text: state.filter?.value ?? '');
     _ensureFilter();
+    valueController = TextEditingController(text: state.filter?.value ?? '')
+      ..addListener(_readValue);
     final id = state.filter?.channelId;
     if (id != null) unawaited(_loadChannel(id));
   }
@@ -46,30 +43,26 @@ class VideoFilterEditCubit extends Cubit<VideoFilterEditState> {
   }
 
   void _ensureFilter() {
-    var filter = state.filter?.copyWith();
-    filter ??= VideoFilter(value: "");
+    final filter = state.filter?.copyWith() ?? VideoFilter(value: '');
     if (filter.daysOfWeek.isEmpty) {
       filter.daysOfWeek = wholeWeek;
     }
 
-    if (filter.startTime.isEmpty) {
+    if (!VideoFilter.isClockTime(filter.startTime)) {
       filter.startTime = defaultStartTime;
     }
-    if (filter.endTime.isEmpty) {
+    if (!VideoFilter.isClockTime(filter.endTime)) {
       filter.endTime = defaultEndTime;
     }
     emit(state.copyWith(filter: filter));
   }
 
   void setType(FilterType? value) {
-    var filter = state.filter?.copyWith();
-    if (value != null) {
-      filter?.type = value;
-      filter?.operation = null;
-      filter?.value = '';
-    }
-
-    emit(state.copyWith(filter: filter));
+    if (value == null || state.filter?.type == value) return;
+    emit(state.copyWith(
+        filter:
+            state.filter?.copyWith(type: value, operation: null, value: '')));
+    valueController.clear();
   }
 
   List<FilterOperation> getAvailableOperations() {
@@ -93,28 +86,30 @@ class VideoFilterEditCubit extends Cubit<VideoFilterEditState> {
     emit(state.copyWith(filter: filter));
   }
 
-  void valueChanged(String value) {
-    var filter = state.filter?.copyWith();
-    filter?.value = value;
-    log.fine('Filter value changed: $value');
-    emit(state.copyWith(filter: filter));
+  // TV editing shares this controller with a separate keyboard route.
+  // The visible draft must also be current when Back closes that route.
+  void _readValue() {
+    final value = valueController.text;
+    if (value != state.filter?.value) {
+      emit(state.copyWith(filter: state.filter?.copyWith(value: value)));
+    }
   }
 
   bool isFilterValid() {
-    return (state.filter != null &&
-            state.filter?.channelId != null &&
-            (state.filter?.filterAll ?? false)) ||
-        (state.filter != null &&
-            state.filter?.type != null &&
-            state.filter?.operation != null &&
-            (state.filter?.value ?? '').isNotEmpty);
+    final filter = state.filter;
+    if (filter == null) return false;
+    if (filter.filterAll) return filter.channelId != null;
+    return filter.type != null &&
+        filter.operation != null &&
+        (filter.value?.isNotEmpty ?? false) &&
+        filter.hasValidValue;
   }
 
   bool _saving = false;
 
   Future<bool> onSave() async {
     final filter = state.filter;
-    if (_saving || isClosed || filter == null) return false;
+    if (_saving || isClosed || filter == null || !isFilterValid()) return false;
     _saving = true;
     try {
       await db.saveFilter(filter);
@@ -131,15 +126,7 @@ class VideoFilterEditCubit extends Cubit<VideoFilterEditState> {
     return searchResults.channels;
   }
 
-  bool isNumberValue() {
-    switch (state.filter?.operation) {
-      case FilterOperation.higherThan:
-      case FilterOperation.lowerThan:
-        return true;
-      default:
-        return false;
-    }
-  }
+  bool get isNumberValue => state.filter?.type == FilterType.length;
 
   void selectChannel(Channel? value) {
     var filter = state.filter?.copyWith();
@@ -172,7 +159,7 @@ class VideoFilterEditCubit extends Cubit<VideoFilterEditState> {
     emit(state.copyWith(filter: filter));
   }
 
-  toggleDay(int e) {
+  void toggleDay(int e) {
     var days = List.of(state.filter?.daysOfWeek ?? wholeWeek);
     if (days.contains(e)) {
       if (days.length >= 2) days.remove(e);
@@ -191,7 +178,7 @@ class VideoFilterEditCubit extends Cubit<VideoFilterEditState> {
       (state.filter?.startTime ?? defaultStartTime) != defaultStartTime ||
       (state.filter?.endTime ?? defaultEndTime) != defaultEndTime;
 
-  setStartTime(String newTime) {
+  void setStartTime(String newTime) {
     var comparison = newTime.compareTo(state.filter?.endTime ?? defaultEndTime);
     if (comparison < 0) {
       var filter = state.filter?.copyWith();
@@ -200,7 +187,7 @@ class VideoFilterEditCubit extends Cubit<VideoFilterEditState> {
     }
   }
 
-  setEndTime(String newTime) {
+  void setEndTime(String newTime) {
     var comparison =
         newTime.compareTo(state.filter?.startTime ?? defaultStartTime);
     if (comparison > 0) {

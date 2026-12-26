@@ -15,6 +15,7 @@ import 'package:clipious/settings/views/tv/screens/filter_edit.dart';
 import 'package:clipious/settings/views/tv/screens/filter_list.dart';
 import 'package:clipious/utils/interfaces/db.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
+import 'package:clipious/utils/views/tv/components/tv_text_field.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
@@ -78,9 +79,61 @@ void main() {
       return cubit;
     }
 
+    test('filter drafts reject invalid input and reset the old type', () async {
+      final cubit = edit();
+      cubit.valueController.text = '[';
+      expect(cubit.isFilterValid(), isFalse);
+      expect(await cubit.onSave(), isFalse);
+      expect(db.getAllFilters().single.value, 'title');
+      cubit.valueController.text = '^title';
+      expect(cubit.isFilterValid(), isTrue);
+      cubit.setType(FilterType.length);
+      expect(cubit.valueController.text, isEmpty);
+      cubit.setOperation(FilterOperation.lowerThan);
+      cubit.valueController.text = '3m';
+      expect(cubit.isFilterValid(), isFalse);
+      expect(await cubit.onSave(), isFalse);
+      cubit.valueController.text = '180';
+      expect(await cubit.onSave(), isTrue);
+      expect(db.getAllFilters().single.value, '180');
+    });
+
+    test('old broken clock values open as editable defaults', () {
+      filter.startTime = 'no time';
+      filter.endTime = '25:00:00';
+      final draft = edit().state.filter!;
+      expect(draft.startTime, defaultStartTime);
+      expect(draft.endTime, defaultEndTime);
+      expect(filter.startTime, 'no time');
+    });
+
+    testWidgets('TV filter keyboard Back keeps the visible draft in sync',
+        (tester) async {
+      await tester.pumpWidget(const MaterialApp(
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: TvFilterEditSettingsScreen(),
+      ));
+      await tester.pumpAndSettle();
+      final field = find.byType(TvTextField);
+      final context = tester.element(field);
+      final cubit = context.read<VideoFilterEditCubit>();
+      final input = tester.widget<TvTextField>(field);
+      unawaited(Navigator.of(context).push<void>(MaterialPageRoute(
+          builder: (_) => TvTextFieldScreen(
+              controller: input.controller, onSubmitted: input.onSubmitted))));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField), 'new draft');
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(input.controller.text, 'new draft');
+      expect(cubit.state.filter?.value, 'new draft');
+      expect(db.getAllFilters(), hasLength(1));
+    });
+
     test('saving before channel lookup keeps the existing scope', () async {
       final cubit = edit();
-      cubit.valueChanged('updated');
+      cubit.valueController.text = 'updated';
       await cubit.onSave();
       final saved = db.getAllFilters().single;
       expect(saved.uuid, filter.uuid);
@@ -143,6 +196,36 @@ void main() {
 
     for (final tv in [true, false]) {
       final platform = tv ? 'TV' : 'phone';
+      testWidgets('$platform filter explains invalid patterns and durations',
+          (tester) async {
+        tester.view.physicalSize = const Size(1024, 1200);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+        final draft = VideoFilter(value: '[');
+        await tester.pumpWidget(MaterialApp(
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: tv
+              ? TvFilterEditSettingsScreen(filter: draft)
+              : VideoFilterSetupScreen(filter: draft),
+        ));
+        await tester.pumpAndSettle();
+        final invalid = find.text('Enter a valid regular expression.');
+        expect(invalid, findsOneWidget);
+        final cubit = tester.element(invalid).read<VideoFilterEditCubit>();
+        cubit.setType(FilterType.length);
+        cubit.setOperation(FilterOperation.higherThan);
+        cubit.valueController.text = '12s';
+        await tester.pumpAndSettle();
+        const message = 'Enter a whole number of seconds.';
+        expect(find.text(message), findsOneWidget);
+        cubit.valueController.text = '12';
+        await tester.pumpAndSettle();
+        expect(find.text(message), findsNothing);
+        expect(cubit.isFilterValid(), isTrue);
+      });
+
       Future<void> showGroups(WidgetTester tester) async {
         await tester.pumpWidget(MaterialApp(
             localizationsDelegates: AppLocalizations.localizationsDelegates,

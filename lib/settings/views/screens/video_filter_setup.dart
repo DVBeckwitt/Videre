@@ -12,6 +12,18 @@ import 'package:clipious/utils/views/route_visibility.dart';
 import '../../../channels/models/channel.dart';
 import '../../models/db/video_filter.dart';
 
+String? filterValueError(VideoFilter? filter, AppLocalizations locals) {
+  if (filter == null ||
+      filter.filterAll ||
+      filter.value?.isNotEmpty != true ||
+      filter.hasValidValue) {
+    return null;
+  }
+  return filter.type == FilterType.length
+      ? locals.videoFilterInvalidLength
+      : locals.videoFilterInvalidPattern;
+}
+
 Future<void> saveVideoFilter(BuildContext context) async {
   final route = ModalRoute.of(context);
   try {
@@ -86,9 +98,11 @@ class VideoFilterSetupScreen extends StatelessWidget {
                       autocorrect: false,
                       maxLines: 1,
                       keyboardType:
-                          cubit.isNumberValue() ? TextInputType.number : null,
+                          cubit.isNumberValue ? TextInputType.number : null,
                       controller: cubit.valueController,
-                      onChanged: cubit.valueChanged,
+                      decoration: InputDecoration(
+                          errorText: filterValueError(state.filter, locals),
+                          errorMaxLines: 3),
                     ),
                   )
                 ],
@@ -97,7 +111,7 @@ class VideoFilterSetupScreen extends StatelessWidget {
           ];
   }
 
-  searchChannel(BuildContext context) {
+  void searchChannel(BuildContext context) {
     var cubit = context.read<VideoFilterEditCubit>();
     var locals = AppLocalizations.of(context)!;
     SelectList.show<Channel>(context,
@@ -107,7 +121,7 @@ class VideoFilterSetupScreen extends StatelessWidget {
         title: locals.channel);
   }
 
-  selectTime(BuildContext context, String initialTime,
+  Future<void> selectTime(BuildContext context, String initialTime,
       Function(String newTime) onNewTime) async {
     var split = initialTime.split(":");
     if (split.length == 3) {
