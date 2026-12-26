@@ -19,6 +19,8 @@ class _PausedController extends ValueNotifier<VideoPlayerValue>
   @override
   Future<void> dispose() async => super.dispose();
 
+  bool get observed => hasListeners;
+
   void release() => super.dispose();
 
   @override
@@ -26,6 +28,88 @@ class _PausedController extends ValueNotifier<VideoPlayerValue>
 }
 
 void main() {
+  testWidgets('caption drawer follows its replacement visibility stream',
+      (tester) async {
+    final controller =
+        BetterPlayerController(const BetterPlayerConfiguration());
+    final native = _PausedController();
+    controller.videoPlayerController = native;
+    final first = StreamController<bool>.broadcast(sync: true);
+    final second = StreamController<bool>.broadcast(sync: true);
+    Future<void> draw(Stream<bool> stream) => tester.pumpWidget(MaterialApp(
+          home: BetterPlayerSubtitlesDrawer(
+            subtitles: controller.subtitlesLines,
+            betterPlayerController: controller,
+            playerVisibilityStream: stream,
+          ),
+        ));
+    try {
+      await controller.setupSubtitleSource(BetterPlayerSubtitlesSource(
+        type: BetterPlayerSubtitlesSourceType.memory,
+        content: 'WEBVTT\n\n00:00:00.000 --> 00:00:05.000\nVisible cue\n\n',
+      ));
+      await draw(first.stream);
+      final cue = find.byType(HtmlWidget).last;
+      final resting = tester.getRect(cue);
+      first.add(true);
+      await tester.pump();
+      expect(tester.getRect(cue).bottom, closeTo(resting.bottom - 30, 0.01));
+      await draw(second.stream);
+      expect(first.hasListener, isFalse);
+      expect(second.hasListener, isTrue);
+      expect(tester.getRect(cue), resting);
+      second.add(true);
+      await tester.pump();
+      expect(tester.getRect(cue).bottom, closeTo(resting.bottom - 30, 0.01));
+      await tester.pumpWidget(const SizedBox());
+      expect(second.hasListener, isFalse);
+    } finally {
+      await tester.pumpWidget(const SizedBox());
+      controller.videoPlayerController = null;
+      controller.dispose();
+      unawaited(first.close());
+      unawaited(second.close());
+      native.release();
+    }
+  });
+
+  testWidgets('caption drawer releases the native player it subscribed to',
+      (tester) async {
+    final controller =
+        BetterPlayerController(const BetterPlayerConfiguration());
+    final first = _PausedController();
+    final second = _PausedController();
+    final visible = StreamController<bool>();
+    Future<void> draw() => tester.pumpWidget(MaterialApp(
+          home: BetterPlayerSubtitlesDrawer(
+            subtitles: controller.subtitlesLines,
+            betterPlayerController: controller,
+            playerVisibilityStream: visible.stream,
+          ),
+        ));
+    try {
+      controller.videoPlayerController = first;
+      await draw();
+      expect(first.observed, isTrue);
+      controller.videoPlayerController = second;
+      await draw();
+      expect(first.observed, isFalse);
+      expect(second.observed, isTrue);
+      controller.videoPlayerController = null;
+      await tester.pumpWidget(const SizedBox());
+      expect(second.observed, isFalse);
+      expect(tester.takeException(), isNull);
+    } finally {
+      controller.videoPlayerController = second;
+      await tester.pumpWidget(const SizedBox());
+      controller.videoPlayerController = null;
+      controller.dispose();
+      unawaited(visible.close());
+      first.release();
+      second.release();
+    }
+  });
+
   testWidgets('a visible caption lets a touch reach the control behind it',
       (tester) async {
     final controller =

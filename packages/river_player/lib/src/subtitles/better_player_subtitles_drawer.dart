@@ -37,29 +37,45 @@ class _BetterPlayerSubtitlesDrawerState
       widget.betterPlayerSubtitlesConfiguration ?? setupDefaultConfiguration();
   bool _playerVisible = false;
 
-  ///Stream used to detect if play controls are visible or not
-  late StreamSubscription _visibilityStreamSubscription;
+  late StreamSubscription<bool> _visibilityStreamSubscription;
+  Listenable? _nativePlayer;
 
   @override
   void initState() {
-    _visibilityStreamSubscription =
-        widget.playerVisibilityStream.listen((state) {
-      setState(() {
-        _playerVisible = state;
-      });
-    });
-
-    widget.betterPlayerController.videoPlayerController!
-        .addListener(_updateState);
-    widget.betterPlayerController.addEventsListener(_onPlayerEvent);
-    widget.betterPlayerController.subtitleFontSize
-        .addListener(_onFontSizeChanged);
-    widget.betterPlayerController.subtitleControlInsets
-        .addListener(_updateState);
-    widget.betterPlayerController.subtitleOffset.addListener(_updateState);
-
-    _updateTextStyles();
     super.initState();
+    _listenToVisibility();
+    _attachController(widget.betterPlayerController);
+    _updateNativePlayer();
+    _updateTextStyles();
+  }
+
+  void _listenToVisibility() {
+    _playerVisible = false;
+    _visibilityStreamSubscription = widget.playerVisibilityStream.listen(
+      (visible) => setState(() => _playerVisible = visible),
+    );
+  }
+
+  void _updateNativePlayer() {
+    final player = widget.betterPlayerController.videoPlayerController;
+    if (identical(player, _nativePlayer)) return;
+    _nativePlayer?.removeListener(_updateState);
+    _nativePlayer = player;
+    _nativePlayer?.addListener(_updateState);
+  }
+
+  void _attachController(BetterPlayerController controller) {
+    controller.addEventsListener(_onPlayerEvent);
+    controller.subtitleFontSize.addListener(_onFontSizeChanged);
+    controller.subtitleControlInsets.addListener(_updateState);
+    controller.subtitleOffset.addListener(_updateState);
+  }
+
+  void _detachController(BetterPlayerController controller) {
+    controller.removeEventsListener(_onPlayerEvent);
+    controller.subtitleFontSize.removeListener(_onFontSizeChanged);
+    controller.subtitleControlInsets.removeListener(_updateState);
+    controller.subtitleOffset.removeListener(_updateState);
   }
 
   void _onFontSizeChanged() {
@@ -86,26 +102,18 @@ class _BetterPlayerSubtitlesDrawerState
   @override
   void didUpdateWidget(BetterPlayerSubtitlesDrawer oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.betterPlayerController != widget.betterPlayerController) {
-      oldWidget.betterPlayerController.videoPlayerController
-          ?.removeListener(_updateState);
-      oldWidget.betterPlayerController.removeEventsListener(_onPlayerEvent);
-      oldWidget.betterPlayerController.subtitleFontSize
-          .removeListener(_onFontSizeChanged);
-      oldWidget.betterPlayerController.subtitleControlInsets
-          .removeListener(_updateState);
-      oldWidget.betterPlayerController.subtitleOffset
-          .removeListener(_updateState);
-      widget.betterPlayerController.videoPlayerController
-          ?.addListener(_updateState);
-      widget.betterPlayerController.addEventsListener(_onPlayerEvent);
-      widget.betterPlayerController.subtitleFontSize
-          .addListener(_onFontSizeChanged);
-      widget.betterPlayerController.subtitleControlInsets
-          .addListener(_updateState);
-      widget.betterPlayerController.subtitleOffset.addListener(_updateState);
+    if (oldWidget.playerVisibilityStream != widget.playerVisibilityStream) {
+      _visibilityStreamSubscription.cancel();
+      _listenToVisibility();
     }
-    if (oldWidget.betterPlayerController != widget.betterPlayerController ||
+    final changedController =
+        oldWidget.betterPlayerController != widget.betterPlayerController;
+    if (changedController) {
+      _detachController(oldWidget.betterPlayerController);
+      _attachController(widget.betterPlayerController);
+    }
+    _updateNativePlayer();
+    if (changedController ||
         oldWidget.betterPlayerSubtitlesConfiguration !=
             widget.betterPlayerSubtitlesConfiguration) {
       _updateTextStyles();
@@ -114,14 +122,8 @@ class _BetterPlayerSubtitlesDrawerState
 
   @override
   void dispose() {
-    widget.betterPlayerController.videoPlayerController!
-        .removeListener(_updateState);
-    widget.betterPlayerController.removeEventsListener(_onPlayerEvent);
-    widget.betterPlayerController.subtitleFontSize
-        .removeListener(_onFontSizeChanged);
-    widget.betterPlayerController.subtitleControlInsets
-        .removeListener(_updateState);
-    widget.betterPlayerController.subtitleOffset.removeListener(_updateState);
+    _nativePlayer?.removeListener(_updateState);
+    _detachController(widget.betterPlayerController);
     _visibilityStreamSubscription.cancel();
     super.dispose();
   }
