@@ -24,6 +24,7 @@ class _AlbumSuccessor {
   bool committing = false;
   bool restoring = false;
   bool seekable = false;
+  _MusicDecoderSeek? lastSeek;
 }
 
 class _GaplessAlbumPlayback {
@@ -301,10 +302,23 @@ class _GaplessAlbumPlayback {
       identical(_armed?.decoder, decoder) &&
       (_armed?.restoring == true || decoder.playbackEvent.currentIndex == 1);
 
+  int? indexForSeek(AudioPlayer decoder, _MusicDecoderSeek seek) {
+    final slot = _armed;
+    if (slot == null ||
+        !identical(slot.decoder, decoder) ||
+        slot.key.occurrence != owner.player.playbackOccurrenceRevision ||
+        slot.key.source != owner._sourceLoadRevision) {
+      return null;
+    }
+    slot.lastSeek = seek;
+    return 0;
+  }
+
   void observe(AudioPlayer decoder, PlaybackEvent event) {
     final slot = _armed;
     if (slot == null ||
         slot.committing ||
+        slot.lastSeek?.inFlight == true ||
         !identical(slot.decoder, decoder) ||
         event.currentIndex != 1) {
       return;
@@ -314,10 +328,20 @@ class _GaplessAlbumPlayback {
   }
 
   Future<void> _commit(_AlbumSuccessor slot) async {
+    final seek = slot.lastSeek;
+    bool sameSeek() => identical(slot.lastSeek, seek);
     try {
       final item = await slot.decoder.getAndroidPlaylistItem();
+      if (seek != null &&
+          sameSeek() &&
+          item?['nativeRevision'] == slot.nativeRevision &&
+          item?['index'] == 0) {
+        slot.committing = false;
+        return;
+      }
       slot.seekable = item?['seekable'] == true;
-      if (item?['nativeRevision'] == slot.nativeRevision &&
+      if (sameSeek() &&
+          item?['nativeRevision'] == slot.nativeRevision &&
           item?['automaticIndex'] == 1 &&
           item?['index'] == 1 &&
           identical(slot, _armed) &&
@@ -335,6 +359,11 @@ class _GaplessAlbumPlayback {
           'Could not confirm native album boundary (${error.runtimeType})');
     }
     if (!identical(slot, _armed) || _closed) return;
+    if (!sameSeek()) {
+      slot.committing = false;
+      refresh();
+      return;
+    }
     slot.restoring = true;
     owner._stopStallWatch();
     bool outgoingStillOwnsDecoder() =>
@@ -346,7 +375,7 @@ class _GaplessAlbumPlayback {
         slot.key.occurrence == owner.player.playbackOccurrenceRevision;
     try {
       await slot.decoder.pause();
-      if (outgoingStillOwnsDecoder()) {
+      if (outgoingStillOwnsDecoder() && sameSeek()) {
         // A repeat change during the boundary can replay the outgoing track.
         // Restore its native index before the ordinary EOF handler seeks it.
         final end = owner.state.audioLength;
@@ -354,7 +383,7 @@ class _GaplessAlbumPlayback {
             ? end - const Duration(milliseconds: 100)
             : Duration.zero;
         await slot.decoder.seek(tail, index: 0);
-        if (outgoingStillOwnsDecoder()) {
+        if (outgoingStillOwnsDecoder() && sameSeek()) {
           await slot.decoder.trimAndroidLocalSuccessor(slot.source,
               nativeRevision: slot.nativeRevision, removePrevious: false);
         }
@@ -362,9 +391,24 @@ class _GaplessAlbumPlayback {
     } catch (error) {
       log.fine('Could not restore album source (${error.runtimeType})');
     }
-    final reportCompletion = outgoingStillOwnsDecoder();
+    final ownsDecoder = outgoingStillOwnsDecoder();
+    if (ownsDecoder && !sameSeek()) {
+      slot.committing = false;
+      slot.restoring = false;
+      if (slot.decoder.sequence.length == 1) {
+        _armed = null;
+        _attempted = null;
+      }
+      if (owner._wantsToPlay &&
+          !owner._focusInterrupted &&
+          owner.player.shouldStartPlayback) {
+        owner.play();
+      }
+      refresh();
+      return;
+    }
     if (identical(slot, _armed)) _armed = null;
-    if (reportCompletion) {
+    if (ownsDecoder) {
       owner._completedSourceRevision = slot.key.source;
       owner.player.setEvent(const MediaEvent(state: MediaState.completed));
     }

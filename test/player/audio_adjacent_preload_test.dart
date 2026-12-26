@@ -99,6 +99,7 @@ class _Queue extends TestPlayerCubit {
           ? super.isManualMusicSelectionCommand(command)
           : isCommittingMusicSelection && identical(command, committedCommand);
   String? automaticTarget;
+  bool useParentHandoff = false;
   VoidCallback? onNaturalCompletion;
   VoidCallback? onPublishedReady;
   Video? refreshedCurrent;
@@ -118,7 +119,9 @@ class _Queue extends TestPlayerCubit {
   }
 
   @override
-  bool isAutomaticMusicHandoffTo(String queueId) => queueId == automaticTarget;
+  bool isAutomaticMusicHandoffTo(String queueId) => useParentHandoff
+      ? super.isAutomaticMusicHandoffTo(queueId)
+      : queueId == automaticTarget;
 
   @override
   void addAdjacentMusicListener(ValueChanged<List<IdedVideo>> listener) =>
@@ -184,6 +187,8 @@ class _Decoder {
   Duration position = Duration.zero;
   final volumes = <double>[];
   final seeks = <Duration>[];
+  int currentIndex = 0;
+  bool holdSeekEvent = false;
   final loadPositions = <Duration>[];
   double get volume => volumes.lastOrNull ?? 1;
   double speed = 1;
@@ -230,7 +235,7 @@ class _Decoder {
               'updatePosition': position.inMicroseconds,
               'bufferedPosition': nativeDuration.inMicroseconds,
               'duration': nativeDuration.inMicroseconds,
-              'currentIndex': 0,
+              'currentIndex': currentIndex,
             }),
             (_) {});
   }
@@ -265,6 +270,7 @@ void main() {
   String? decoderRejectedTrack;
   late Set<String> retryableTracks;
   late Set<String> blockedTracks;
+  Future<Object?> Function(_Decoder, MethodCall)? albumMethod;
 
   Iterable<_Decoder> loaded(String id) =>
       decoders.where((d) => d.loads.contains(id));
@@ -280,6 +286,7 @@ void main() {
     decoderRejectedTrack = null;
     retryableTracks = {};
     blockedTracks = {};
+    albumMethod = null;
     messenger.setMockMethodCallHandler(mainChannel, (call) async {
       if (call.method == 'init') {
         final configuration = call.arguments['audioLoadConfiguration'] as Map?;
@@ -297,6 +304,14 @@ void main() {
         messenger.setMockMethodCallHandler(decoder.events, (_) async => null);
         messenger.setMockMethodCallHandler(decoder.data, (_) async => null);
         messenger.setMockMethodCallHandler(decoder.channel, (method) async {
+          if (albumMethod != null &&
+              const {
+                'getPlaylistItem',
+                'appendLocalSuccessor',
+                'trimLocalSuccessor'
+              }.contains(method.method)) {
+            return albumMethod!(decoder, method);
+          }
           if (method.method == 'load') {
             decoder.loadRevision =
                 method.arguments['videreLoadRevision'] as int?;
@@ -381,10 +396,16 @@ void main() {
             decoder.pitch = method.arguments['pitch'] as double;
           }
           if (method.method == 'seek') {
+            decoder.currentIndex =
+                method.arguments['index'] as int? ?? decoder.currentIndex;
             final position =
                 Duration(microseconds: method.arguments['position'] as int);
             decoder.seeks.add(position);
-            await decoder.report(ProcessingStateMessage.ready, position);
+            if (decoder.holdSeekEvent) {
+              decoder.position = position;
+            } else {
+              await decoder.report(ProcessingStateMessage.ready, position);
+            }
           }
           if (method.method == 'getNetworkOpeningProgress') {
             expect(method.arguments['audioSourceId'], decoder.sourceId);
@@ -1855,6 +1876,7 @@ void main() {
       {bool Function()? canRead,
       bool tagged = false,
       bool Function(String)? canSeekProviderTrack,
+      Map<String, int> durationsMs = const {},
       Map<String, Map<String, Object>?>? tagsByTitle,
       Map<String, String?>? albumKeys}) async {
     const channel = MethodChannel('com.github.dvbeckwitt.videre/local_music');
@@ -1891,7 +1913,7 @@ void main() {
                   'album': 'Same displayed album',
                   'albumKey': albumKeys[title],
                 },
-                'durationMs': 120000,
+                'durationMs': durationsMs[title] ?? 120000,
                 if (tagsByTitle?[title] case final tags?)
                   'replayGain': tags
                 else if (tagged)
@@ -2192,6 +2214,122 @@ void main() {
     audio.seek(start);
     expect(prepared.seeks, [destination]);
   });
+
+  for (final (reverting, pauseAfterSeek) in [
+    (false, false),
+    (true, false),
+    (true, true)
+  ]) {
+    test(
+        'manual seek keeps the outgoing album song during ${reverting ? 'boundary reversion' : 'native confirmation'}, pause=$pauseAfterSeek',
+        () async {
+      const outgoingDuration = Duration(minutes: 2);
+      const incomingDuration = Duration(seconds: 10);
+      final tracks = await scanDeviceMusic(
+          albumKeys: {'Intro': 'a' * 64, 'Finale': 'a' * 64},
+          durationsMs: {'Finale': incomingDuration.inMilliseconds});
+      final boundaryRead = Completer<void>();
+      final release = Completer<void>();
+      bool acceptBoundary = !reverting;
+      bool trimmedOutgoing = false;
+      _Decoder? appended;
+      albumMethod = (decoder, call) async {
+        switch (call.method) {
+          case 'getPlaylistItem':
+            final index = decoder.currentIndex;
+            if (index == 1 && !boundaryRead.isCompleted) {
+              boundaryRead.complete();
+              await release.future;
+            }
+            return {
+              'nativeRevision': 1,
+              'index': index,
+              'automaticIndex': index == 1 && acceptBoundary ? 1 : -1,
+              'mime': 'audio/mpeg',
+              'encoderDelay': 576,
+              'sampleRate': 44100,
+              'channels': 2,
+              'seekable': true,
+            };
+          case 'appendLocalSuccessor':
+            appended = decoder;
+            return true;
+          case 'trimLocalSuccessor':
+            trimmedOutgoing = call.arguments['index'] == 0;
+            return true;
+        }
+        throw UnsupportedError(call.method);
+      };
+      player.audioSession = await AudioSession.instance;
+      app_main.mediaHandler = MediaHandler(player);
+      player.manualMusicPreparer = null;
+      await player.playLocalMusic(tracks);
+      player.manualMusicPreparer = audio;
+      player.useParentHandoff = true;
+      final songs = player.state.offlineVideos;
+      player.automaticMusicSuccessor = songs.last;
+      audio.switchToOfflineVideo(songs.first);
+      await _until(
+          () => appended != null, 'Android appended the second album song');
+      final decoder = appended!;
+      final waveform = audio.mountedMusicWaveform;
+      expect(waveform?.duration, outgoingDuration);
+      decoder.nativeDuration = incomingDuration;
+      decoder.currentIndex = 1;
+      await decoder.report(ProcessingStateMessage.ready, Duration.zero);
+      await boundaryRead.future.timeout(const Duration(seconds: 4));
+      if (reverting) {
+        decoder.pauseGate = Completer<void>();
+        release.complete();
+        await _until(() => audio.audioPlayer!.playing == false,
+            'Gapless reversion is pausing the decoder');
+      }
+      const target = Duration(seconds: 24);
+      decoder.holdSeekEvent = true;
+      try {
+        expect(player.state.currentQueueId, playbackQueueId(songs.first));
+        player.seek(target);
+        expect(player.state.mediaCommand?.value, target);
+        expect(audio.mountedMusicWaveform, waveform);
+        audio.handleCommand(player.state.mediaCommand!);
+        await _until(() => decoder.seeks.contains(target),
+            'Android received the user seek');
+        expect(decoder.currentIndex, 0);
+        if (pauseAfterSeek) {
+          player.pause();
+          audio.handleCommand(player.state.mediaCommand!);
+        }
+      } finally {
+        if (!release.isCompleted) release.complete();
+        decoder.pauseGate?.complete();
+      }
+      await pumpEventQueue();
+      expect(player.state.currentQueueId, playbackQueueId(songs.first));
+      expect(decoder.position, target);
+      expect(decoder.playing, !pauseAfterSeek);
+      expect(
+          player.events.where((e) => e.state == MediaState.completed), isEmpty);
+      decoder.holdSeekEvent = false;
+      decoder.nativeDuration = outgoingDuration;
+      await decoder.report(ProcessingStateMessage.ready, target);
+      if (pauseAfterSeek) return;
+      acceptBoundary = true;
+      decoder.nativeDuration = incomingDuration;
+      decoder.currentIndex = 1;
+      await decoder.report(ProcessingStateMessage.ready, Duration.zero);
+      await _until(
+          () => player.state.currentQueueId == playbackQueueId(songs.last),
+          'The next natural album boundary still advances the queue');
+      audio.handleCommand(player.state.mediaCommand!);
+      await _until(
+          () =>
+              audio.mountedMusicWaveform?.source.uri.toString() ==
+              tracks.last.uri,
+          'The successor waveform is mounted');
+      expect(audio.mountedMusicWaveform?.duration, incomingDuration);
+      expect(trimmedOutgoing, isTrue);
+    });
+  }
 
   for (final mode in [SongTransitionMode.fade, SongTransitionMode.crossfade]) {
     test('device album preservation bypasses ${mode.name} at automatic EOF',

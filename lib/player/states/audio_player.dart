@@ -565,7 +565,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
             source.uri.toString()) {
       return null;
     }
-    final duration = audioPlayer?.duration;
+    final duration = (clip ?? source).duration;
     return (
       source: (
         uri: source.uri,
@@ -4863,8 +4863,9 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
   Future<void> _seekMusicDecoder(AudioPlayer current, Duration position) async {
     final seek =
         _musicDecoderSeek = _MusicDecoderSeek(_sourceLoadRevision, position);
+    final index = _gapless.indexForSeek(current, seek);
     try {
-      await current.seek(position);
+      await current.seek(position, index: index);
       if (!identical(_currentMusicSeek, seek)) return;
       _musicDecoderSeek = null;
     } on PlayerException {
@@ -4877,6 +4878,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
       return;
     } finally {
       seek.inFlight = false;
+      if (index != null) _gapless.refresh();
     }
     if (seek.deferredEof &&
         !isClosed &&
