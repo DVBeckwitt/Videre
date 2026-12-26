@@ -5632,6 +5632,34 @@ void main() {
     });
   }
 
+  testWidgets(
+      'short landscape keeps repeat and the whole Play button above Sound',
+      (tester) async {
+    const family = 'LandscapeControlsRoboto';
+    await loadRoboto(tester, family);
+    final track = originalPerformance.copyWith(
+        lengthSeconds: 750,
+        musicMetadata: const MusicMetadata(
+            title: 'Fixture Audio Loop', artist: 'Fixture Ensemble'));
+    await player.seed(
+        player.state.copyWith(currentlyPlaying: track, videos: [track, next]));
+    player.reportMusicAbRepeatControls(MusicAbRepeatControls(
+        generation: player.backendPlaybackGeneration,
+        sourceRevision: 0,
+        mark: () => true,
+        clear: () {}));
+    await pump(tester, size: const Size(720, 264), fontFamily: family);
+    final play = find.byKey(const ValueKey('music-player-play'));
+    final sound = find.byKey(const ValueKey('music-player-sound'));
+    expect(tester.getRect(play).bottom,
+        lessThanOrEqualTo(tester.getRect(sound).top));
+    expect(play.hitTestable(), findsOneWidget);
+    expect(find.text('Fixture Audio Loop').hitTestable(), findsOneWidget);
+    expect(find.text('Fixture Ensemble').hitTestable(), findsOneWidget);
+    expect(find.text('A–B repeat').hitTestable(), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('short landscape keeps artwork beside reachable transport',
       (tester) async {
     await pump(tester, size: const Size(568, 256));

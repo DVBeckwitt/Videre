@@ -768,6 +768,20 @@ class _MusicPlayerState extends State<MusicPlayer>
                                   PlaybackFailureReason
                                       .temporaryStreamFailure &&
                               PlayerCubit.supportsPlaybackBackup(video);
+                          final byline = [
+                            Semantics(
+                              header: true,
+                              child: Text(displayTitle,
+                                  key: const ValueKey('music-player-title'),
+                                  style: titleStyle),
+                            ),
+                            _artistAndAdvisory(
+                              player,
+                              advisoryQueueId,
+                              _artistByline(context, displayMusic, onDevice,
+                                  metadataOccurrence, displayEntry, labels),
+                            ),
+                          ];
                           final controls = Column(
                               crossAxisAlignment: CrossAxisAlignment.stretch,
                               children: [
@@ -783,32 +797,22 @@ class _MusicPlayerState extends State<MusicPlayer>
                                           spacing: 8,
                                           overflowSpacing: 4,
                                           children: [
-                                            Column(
-                                              mainAxisSize: MainAxisSize.min,
-                                              crossAxisAlignment:
-                                                  CrossAxisAlignment.start,
-                                              children: [
-                                                Semantics(
-                                                  header: true,
-                                                  child: Text(displayTitle,
-                                                      key: const ValueKey(
-                                                          'music-player-title'),
-                                                      style: titleStyle),
-                                                ),
-                                                const SizedBox(height: 2),
-                                                _artistAndAdvisory(
-                                                  player,
-                                                  advisoryQueueId,
-                                                  _artistByline(
-                                                      context,
-                                                      displayMusic,
-                                                      onDevice,
-                                                      metadataOccurrence,
-                                                      displayEntry,
-                                                      labels),
-                                                ),
-                                              ],
-                                            ),
+                                            if (tightLandscape)
+                                              Wrap(
+                                                spacing: 16,
+                                                runSpacing: 2,
+                                                crossAxisAlignment:
+                                                    WrapCrossAlignment.center,
+                                                children: byline,
+                                              )
+                                            else
+                                              Column(
+                                                mainAxisSize: MainAxisSize.min,
+                                                spacing: 2,
+                                                crossAxisAlignment:
+                                                    CrossAxisAlignment.start,
+                                                children: byline,
+                                              ),
                                             if (!compactHeader)
                                               Wrap(
                                                 alignment: WrapAlignment.end,
