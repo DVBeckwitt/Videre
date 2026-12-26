@@ -86,11 +86,9 @@ class VideoModalSheet extends StatelessWidget {
     ));
   }
 
-  void addToQueue(BuildContext context) {
-    var player = context.read<PlayerCubit>();
+  void _queueAdded(BuildContext context) {
     var locals = AppLocalizations.of(context)!;
     Navigator.of(context).pop();
-    player.queueVideos([video]);
 
     final ScaffoldMessengerState? scaffold = scaffoldKey.currentState;
     scaffold?.showSnackBar(SnackBar(
@@ -136,12 +134,9 @@ class VideoModalSheet extends StatelessWidget {
                 Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    IconButton.filledTonal(
-                        onPressed:
-                            AddToQueueButton.canAddToQueue(context, [video])
-                                ? () => addToQueue(context)
-                                : null,
-                        icon: const Icon(Icons.playlist_play)),
+                    AddToQueueButton(
+                        videos: [video],
+                        onMenuAdded: () => _queueAdded(context)),
                     Text(locals.addToQueueList)
                   ],
                 ),

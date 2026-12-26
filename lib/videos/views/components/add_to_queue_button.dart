@@ -7,23 +7,9 @@ import '../../../player/states/player.dart';
 
 class AddToQueueButton extends StatelessWidget {
   final List<Video> videos;
+  final VoidCallback? onMenuAdded;
 
-  const AddToQueueButton({super.key, required this.videos});
-
-  static bool canAddToQueue(BuildContext context, List<Video> videos) {
-    var state = context.read<PlayerCubit>().state;
-    return (state.videos.isNotEmpty) &&
-        (videos.length > 1 ||
-            (videos.length == 1 &&
-                state.videos.indexWhere(
-                        (element) => element.videoId == videos[0].videoId) <
-                    0));
-  }
-
-  addToQueue(BuildContext context) {
-    var cubit = context.read<PlayerCubit>();
-    cubit.queueVideos(videos);
-  }
+  const AddToQueueButton({super.key, required this.videos, this.onMenuAdded});
 
   @override
   Widget build(BuildContext context) {
@@ -32,11 +18,22 @@ class AddToQueueButton extends StatelessWidget {
     return BlocBuilder<PlayerCubit, PlayerState>(
         buildWhen: (previous, current) => previous.videos != current.videos,
         builder: (context, state) {
+          final player = context.read<PlayerCubit>();
+          void add() {
+            if (state.videos == player.state.videos &&
+                player.queueVideos(videos)) {
+              onMenuAdded?.call();
+            }
+          }
+
+          final press = player.canAppendWatchVideos(videos) ? add : null;
+          if (onMenuAdded != null) {
+            return IconButton.filledTonal(
+                onPressed: press, icon: const Icon(Icons.playlist_play));
+          }
           return FilledButton.tonal(
               style: const ButtonStyle(visualDensity: VisualDensity.compact),
-              onPressed: canAddToQueue(context, videos)
-                  ? () => addToQueue(context)
-                  : null,
+              onPressed: press,
               child: Row(
                 children: [
                   const Padding(

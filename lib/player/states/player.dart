@@ -6969,15 +6969,43 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
 
   // A Video action may reuse a Video occurrence, but a Music occurrence of
   // the same upload keeps its own history when played, replayed, or restored.
-  Iterable<Video> get _videoSectionQueue => state.videos
-      .where((entry) => !_musicHistoryEntries.contains(playbackQueueId(entry)));
+  bool _watchOccurrence(Video entry) =>
+      !_musicHistoryEntries.contains(playbackQueueId(entry));
 
-  void queueVideos(List<Video> videos) {
-    final ids = _videoSectionQueue.map((video) => video.videoId).toSet();
-    final additions = videos
-        .where((video) => !video.filtered && ids.add(video.videoId))
-        .toList();
-    if (additions.isEmpty) return;
+  Iterable<Video> get _videoSectionQueue => _musicHistoryEntries.isEmpty
+      ? state.videos
+      : state.videos.where(_watchOccurrence);
+
+  List<Video> _watchQueueAdditions(List<Video> videos,
+      {bool firstOnly = false}) {
+    if (videos.isEmpty) return const [];
+    // For a single item check the origin only on matching IDs.
+    if (videos.length == 1) {
+      final video = videos.first;
+      if (video.filtered || video.filterHide) return const [];
+      final id = video.videoId;
+      final index = state.videos.indexWhere(
+          (entry) => entry.videoId == id && _watchOccurrence(entry));
+      return index < 0 ? videos : const [];
+    }
+    final queued = _videoSectionQueue.map((video) => video.videoId).toSet();
+    final additions = <Video>[];
+    for (final video in videos) {
+      if (!video.filtered && !video.filterHide && queued.add(video.videoId)) {
+        additions.add(video);
+        if (firstOnly) break;
+      }
+    }
+    return additions;
+  }
+
+  bool canAppendWatchVideos(List<Video> videos) =>
+      state.videos.isNotEmpty &&
+      _watchQueueAdditions(videos, firstOnly: true).isNotEmpty;
+
+  bool queueVideos(List<Video> videos) {
+    final additions = _watchQueueAdditions(videos);
+    if (additions.isEmpty) return false;
     final onlineQueue = state.videos.isNotEmpty;
     final queue = assignPlaybackQueueIds([...state.videos, ...additions]);
     final upcoming =
@@ -6992,6 +7020,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
           if (onlineQueue) ...state.playQueue,
           ...upcoming,
         ])));
+    return true;
   }
 
   void showBigPlayer() {

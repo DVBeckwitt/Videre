@@ -44,6 +44,7 @@ import 'package:clipious/player/models/backend_playback.dart';
 import 'package:clipious/player/models/music_queue_shuffle.dart';
 import 'package:clipious/player/models/music_playback_trace.dart';
 import 'package:clipious/player/models/playback_queue.dart';
+import 'package:clipious/player/models/playback_session_persistence.dart';
 import 'package:clipious/player/states/tv_player_controls.dart';
 import 'package:clipious/player/models/playback_session.dart';
 import 'package:clipious/player/models/playback_instance_fallback.dart';
@@ -74,14 +75,18 @@ import 'package:clipious/videos/models/music_metadata.dart';
 import 'package:clipious/videos/models/sponsor_segment_types.dart';
 import 'package:clipious/videos/models/video.dart';
 import 'package:clipious/videos/models/watch_video_selection.dart';
+import 'package:clipious/videos/views/components/add_to_queue_button.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart'
     show
         AppLifecycleState,
+        FilledButton,
         GestureDetector,
         HitTestBehavior,
+        IconButton,
         MaterialApp,
+        Scaffold,
         Stack;
 import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart' show BlocProvider;
@@ -508,6 +513,78 @@ void main() {
     await settings.close();
     await app.close();
     await db.close();
+  });
+
+  Future<void> mountQueueButton(WidgetTester tester, List<Video> choices,
+      {VoidCallback? onMenuAdded}) async {
+    await tester.pumpWidget(BlocProvider<PlayerCubit>.value(
+        value: player,
+        child: MaterialApp(
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Scaffold(
+                body: AddToQueueButton(
+                    videos: choices, onMenuAdded: onMenuAdded)))));
+  }
+
+  Future<void> tapQueueButton(WidgetTester tester, Finder button) async {
+    await tester.runAsync(() async {
+      await tester.tap(button);
+      await PlaybackSessionPersistence.pendingWrites;
+    });
+    await tester.pump();
+  }
+
+  bool canAdd(WidgetTester tester) =>
+      tester.widget<FilledButton>(find.byType(FilledButton)).onPressed != null;
+
+  testWidgets(
+      'Watch queue button allows a separate occurrence of the playing Music upload',
+      (tester) async {
+    const watch = Video(videoId: 'shared-song');
+    await tester.runAsync(() => player.playVideo(const [
+          Video(
+              videoId: 'shared-song',
+              musicMetadata: MusicMetadata(title: 'Song', artist: 'Artist'))
+        ], audio: true, fromMusic: true));
+    await mountQueueButton(tester, const [watch]);
+    expect(canAdd(tester), isTrue);
+    await tapQueueButton(tester, find.byType(FilledButton));
+    expect(canAdd(tester), isFalse);
+    expect(player.state.videos.map(playbackQueueId).toSet(), hasLength(2));
+    expect(player.state.playQueue, [playbackQueueId(player.state.videos.last)]);
+  });
+
+  testWidgets('Watch queue button disables duplicate and filtered batches',
+      (tester) async {
+    const filtered = Video(videoId: 'hidden', filtered: true);
+    await mountQueueButton(tester, videos);
+    expect(canAdd(tester), isFalse);
+    await mountQueueButton(tester, const [filtered]);
+    expect(canAdd(tester), isFalse);
+    const hidden = Video(videoId: 'excluded', filterHide: true);
+    await mountQueueButton(tester, const [hidden]);
+    expect(canAdd(tester), isFalse);
+    const fresh = Video(videoId: 'new');
+    await mountQueueButton(tester, [...videos, filtered, hidden, fresh, fresh]);
+    expect(canAdd(tester), isTrue);
+    await tapQueueButton(tester, find.byType(FilledButton));
+    expect(canAdd(tester), isFalse);
+    expect(player.state.videos.map((v) => v.videoId), ['a', 'b', 'c', 'new']);
+  });
+
+  testWidgets('Watch queue button only confirms a real menu addition',
+      (tester) async {
+    var additions = 0;
+    await mountQueueButton(tester, const [Video(videoId: 'new')],
+        onMenuAdded: () => additions++);
+    final button = find.byType(IconButton);
+    final press = tester.widget<IconButton>(button).onPressed!;
+    await tapQueueButton(tester, button);
+    expect(tester.widget<IconButton>(button).onPressed, isNull);
+    press();
+    expect(additions, 1);
+    expect(player.state.playQueue, ['b', 'c', 'new']);
   });
 
   test('Android repeat and shuffle commands update the active queue', () async {
