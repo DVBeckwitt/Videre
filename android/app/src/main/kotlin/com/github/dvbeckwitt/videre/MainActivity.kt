@@ -23,6 +23,7 @@ import com.ryanheise.audioservice.AudioServiceActivity
 import com.kasem.receive_sharing_intent.ReceiveSharingIntentPlugin
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.embedding.engine.plugins.FlutterPlugin
+import io.flutter.embedding.engine.plugins.PluginRegistry
 import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
@@ -480,49 +481,26 @@ class MainActivity : AudioServiceActivity() {
 internal fun prepareMediaFlutterEngine(engine: FlutterEngine) {
     // Remove the legacy parser before Activity attachment so only Videre's
     // retained inbox interprets incoming links.
-    engine.plugins.remove(ReceiveSharingIntentPlugin::class.java)
-    if (!engine.plugins.has(VidereNetworkPlugin::class.java)) {
-        engine.plugins.add(VidereNetworkPlugin())
-    }
-    if (!engine.plugins.has(OfflineDiscoveryPlugin::class.java)) {
-        engine.plugins.add(OfflineDiscoveryPlugin())
-    }
-    if (!engine.plugins.has(DownloadStoragePlugin::class.java)) {
-        engine.plugins.add(DownloadStoragePlugin())
-    }
-    if (!engine.plugins.has(LocalMusicPlugin::class.java)) {
-        engine.plugins.add(LocalMusicPlugin())
-    }
-    if (!engine.plugins.has(IncomingLinksPlugin::class.java)) {
-        engine.plugins.add(IncomingLinksPlugin())
-    }
-    if (!engine.plugins.has(MusicVoiceSearchPlugin::class.java)) {
-        engine.plugins.add(MusicVoiceSearchPlugin())
-    }
-    if (!engine.plugins.has(MusicHomeWidgetPlugin::class.java)) {
-        engine.plugins.add(MusicHomeWidgetPlugin())
-    }
-    if (!engine.plugins.has(MusicLyricsScreenPlugin::class.java)) {
-        engine.plugins.add(MusicLyricsScreenPlugin())
-    }
-    if (!engine.plugins.has(MusicScreenPrivacyPlugin::class.java)) {
-        engine.plugins.add(MusicScreenPrivacyPlugin())
-    }
-    if (!engine.plugins.has(LocalMusicVideoPairingPlugin::class.java)) {
-        engine.plugins.add(LocalMusicVideoPairingPlugin())
-    }
-    if (!engine.plugins.has(WatchCastPlugin::class.java)) {
-        engine.plugins.add(WatchCastPlugin())
-    }
-    if (!engine.plugins.has(MusicOutputPlugin::class.java)) {
-        engine.plugins.add(MusicOutputPlugin())
-    }
-    if (!engine.plugins.has(MusicWaveformPlugin::class.java)) {
-        engine.plugins.add(MusicWaveformPlugin())
-    }
-    if (!engine.plugins.has(AndroidAutoMediaPlugin::class.java)) {
-        engine.plugins.add(AndroidAutoMediaPlugin())
-    }
+    val plugins = engine.plugins
+    plugins.remove(ReceiveSharingIntentPlugin::class.java)
+    plugins.addIfMissing(::VidereNetworkPlugin)
+    plugins.addIfMissing(::OfflineDiscoveryPlugin)
+    plugins.addIfMissing(::DownloadStoragePlugin)
+    plugins.addIfMissing(::LocalMusicPlugin)
+    plugins.addIfMissing(::IncomingLinksPlugin)
+    plugins.addIfMissing(::MusicVoiceSearchPlugin)
+    plugins.addIfMissing(::MusicHomeWidgetPlugin)
+    plugins.addIfMissing(::MusicLyricsScreenPlugin)
+    plugins.addIfMissing(::MusicScreenPrivacyPlugin)
+    plugins.addIfMissing(::LocalMusicVideoPairingPlugin)
+    plugins.addIfMissing(::WatchCastPlugin)
+    plugins.addIfMissing(::MusicOutputPlugin)
+    plugins.addIfMissing(::MusicWaveformPlugin)
+    plugins.addIfMissing(::AndroidAutoMediaPlugin)
+}
+
+private inline fun <reified T : FlutterPlugin> PluginRegistry.addIfMissing(create: () -> T) {
+    if (!has(T::class.java)) add(create())
 }
 
 // The Dart subscription belongs to the engine, not to any individual Activity.
