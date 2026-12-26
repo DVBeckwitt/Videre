@@ -60,6 +60,8 @@ void main() {
   Map<String, Object?>? choice;
   late Future<Object?> Function() scan;
   Map<String, Object?>? repairs;
+  List<Object?> indexedPlaylists = const [];
+  Future<void> Function()? waitForRepairs;
   Map<String, Object?>? confirmed;
   Object? confirmationArguments;
   late Future<bool?> Function() checkAccess;
@@ -111,6 +113,8 @@ void main() {
     pickerInitialUri = null;
     providerCanSeek = null;
     repairs = null;
+    indexedPlaylists = const [];
+    waitForRepairs = null;
     confirmed = null;
     confirmationArguments = null;
     scan = () async => [doc];
@@ -146,7 +150,10 @@ void main() {
         case 'watchLibrary':
           watchId = call.arguments['watchId'] as int?;
           return null;
+        case 'listIndexedPlaylists':
+          return indexedPlaylists;
         case 'listMovedFileRepairs':
+          await waitForRepairs?.call();
           return repairs ?? {};
         case 'confirmMovedFileRepair':
           confirmationArguments = call.arguments;
@@ -205,6 +212,86 @@ void main() {
     await library.refresh();
     expect(forceScan, isFalse);
     expect(library.error, isNull);
+  });
+
+  test('cancel during repairs keeps the previous Android playlists and tracks',
+      () async {
+    const system = 'content://media/external/audio/media';
+    saved = {'uri': system, 'name': 'Android', 'selectionId': 'a'};
+    var id = 1;
+    scan = () async => [
+          {...doc, 'uri': '$system/$id'}
+        ];
+    void setPlaylist() {
+      indexedPlaylists = [
+        {
+          'name': 'Mix $id',
+          'id': id,
+          'memberUris': ['$system/$id']
+        }
+      ];
+    }
+
+    void checkPlaylist(int expected) {
+      final playlist = library.indexedPlaylists.single;
+      expect(playlist.id, expected);
+      expect(library.indexedPlaylistTracks(playlist).single.uri,
+          '$system/$expected');
+    }
+
+    setPlaylist();
+    await library.refresh();
+    checkPlaylist(1);
+    id = 2;
+    setPlaylist();
+    final entered = Completer<void>();
+    final release = Completer<void>();
+    waitForRepairs = () {
+      entered.complete();
+      return release.future;
+    };
+    final refresh = library.refresh();
+    await entered.future;
+    await library.cancelScan();
+    release.complete();
+    await refresh;
+    checkPlaylist(1);
+    waitForRepairs = null;
+    await library.refresh();
+    checkPlaylist(2);
+  });
+
+  testWidgets(
+      'burst scan batches retain a prompt first row and the latest tags',
+      (tester) async {
+    saved = folder;
+    final pending = Completer<List<Object?>>();
+    final started = Completer<void>();
+    scan = () {
+      started.complete();
+      return pending.future;
+    };
+    final refresh = library.refresh();
+    await started.future;
+    var updates = 0;
+    library.addListener(() => updates++);
+    await emitBatch([doc]);
+    expect(library.tracks.single.title, 'Title');
+    for (var i = 0; i < 32; i++) {
+      await emitBatch([
+        {...doc, 'title': 'Tag $i'}
+      ]);
+    }
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(library.tracks.single.title, 'Tag 31');
+    expect(updates, lessThanOrEqualTo(2));
+    await emitBatch([doc]);
+    pending.complete([
+      {...doc, 'title': 'Final'}
+    ]);
+    await refresh;
+    await tester.pump(const Duration(milliseconds: 150));
+    expect(library.tracks.single.title, 'Final');
   });
 
   test('cancel restores the previous catalog and ignores late batches',
