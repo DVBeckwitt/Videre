@@ -681,6 +681,30 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('returning to a pending caption reuses its request',
+      (tester) async {
+    final api = service as _TranscriptService;
+    final english = Completer<VideoTranscript>();
+    api.transcriptsByLanguage
+      ..['English'] = english.future
+      ..['Spanish'] = _timedTranscript('Spanish');
+    await pumpWatch(tester, additionalCaptions: [
+      Caption('Spanish', 'es', '/captions/spanish'),
+    ]);
+    await tester.tap(shortcut);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+    await chooseLanguage(tester, 'Spanish');
+    expectActiveCue('Spanish', 42);
+    await chooseLanguage(tester, 'English');
+    english.complete(_timedTranscript('English'));
+    await tester.pumpAndSettle();
+    expectActiveCue('English', 42);
+    await chooseLanguage(tester, 'Spanish');
+    expectActiveCue('Spanish', 42);
+    expect(api.transcriptServers, hasLength(2));
+  });
+
   testWidgets(
       'watch exports the selected language and can retry a canceled save',
       (tester) async {
@@ -723,7 +747,7 @@ void main() {
     });
 
     await pumpWatch(tester, additionalCaptions: [
-      Caption('Espa\u00f1ol', 'es', '/api/v1/captions/watch-video?lang=es'),
+      Caption('Espa\u00f1ol', 'es', '/api/v1/captions/watch-video'),
     ]);
     await tester.tap(shortcut);
     await tester.pumpAndSettle();

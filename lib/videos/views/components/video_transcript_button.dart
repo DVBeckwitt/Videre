@@ -130,7 +130,8 @@ class _VideoTranscriptSheetState extends State<_VideoTranscriptSheet> {
   static const _center = ValueKey('video-transcript-center');
   static const _files = MethodChannel('videre/files');
 
-  final _cache = <String, VideoTranscript>{};
+  final _cache = <(String, String, String?), VideoTranscript>{};
+  final _pending = <(String, String, String?), Future<VideoTranscript>>{};
   final _lineKeys = <int, GlobalKey>{};
   final _searchController = TextEditingController();
   final _searchFocus = FocusNode();
@@ -176,10 +177,6 @@ class _VideoTranscriptSheetState extends State<_VideoTranscriptSheet> {
     super.dispose();
   }
 
-  String _cacheKey(Caption caption) => caption.url.isNotEmpty
-      ? caption.url
-      : '${caption.languageCode ?? ''}\u0000${caption.label}';
-
   void _showTranscript(VideoTranscript? transcript) {
     _transcript = transcript;
     _lineIndex =
@@ -197,22 +194,26 @@ class _VideoTranscriptSheetState extends State<_VideoTranscriptSheet> {
     if (!_isCurrent) return;
     final generation = ++_requestGeneration;
     final caption = _selectedCaption;
-    final cached = _cache[_cacheKey(caption)];
+    final key = (caption.url, caption.label, caption.languageCode);
+    final cached = _cache[key];
     _lineKeys.clear();
     setState(() => _showTranscript(cached));
     if (cached != null) return;
 
     try {
-      final transcript = await service.getTranscript(
+      final transcript = await (_pending[key] ??= service
+          .getTranscript(
         widget.video.videoId,
         caption,
         serverOverride: widget.video.playbackConnection?.server ??
             widget.video.backendPlayback?.server,
-      );
-      if (!mounted || generation != _requestGeneration || !_isCurrent) {
-        return;
-      }
-      _cache[_cacheKey(caption)] = transcript;
+      )
+          .whenComplete(() {
+        _pending.remove(key);
+      }));
+      if (!mounted || !_isCurrent) return;
+      _cache[key] = transcript;
+      if (generation != _requestGeneration) return;
       setState(() => _showTranscript(transcript));
     } catch (_) {
       if (!mounted || generation != _requestGeneration || !_isCurrent) {
