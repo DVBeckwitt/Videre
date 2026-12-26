@@ -3576,6 +3576,32 @@ class _FreshSelectionState extends State<_FreshSelection>
     return _request = _fetchReleases(refresh: refresh);
   }
 
+  // Null means unavailable, while a confirmed empty shelf retires cached albums.
+  Future<List<MusicCollection>?> _releasePreview(
+      String id, bool Function() current) async {
+    final cursors = <String>{};
+    String? cursor;
+    var complete = true;
+    // Match the artist view's three-page automatic search limit.
+    while (current()) {
+      final page = await musicCatalogService.getArtistReleases(id,
+          continuation: cursor, isCurrent: current);
+      if (page.releases.isNotEmpty) {
+        return page.releases.take(_shelfSize).toList();
+      }
+      complete = complete && page.sourceSignature != null;
+      cursor = page.continuation;
+      if (cursor == null) {
+        if (complete) return const [];
+        if (cursors.isEmpty) return null;
+        break;
+      }
+      if (cursors.length >= 2 || !cursors.add(cursor)) break;
+    }
+    if (!current()) return null;
+    throw const MusicCatalogException('Incomplete artist releases.');
+  }
+
   Future<void> _fetchReleases({required bool refresh}) async {
     final session = widget.session;
     final generation = _generation;
@@ -3586,60 +3612,40 @@ class _FreshSelectionState extends State<_FreshSelection>
       _failure = null;
     });
 
-    Future<bool> tryLoad(Future<void> Function() load) async {
-      try {
-        await load();
-      } on MusicCatalogUnsupported {
-        return current();
-      } catch (error) {
-        if (!current()) return false;
-        if (_failure == null || isMusicBrowseConnectionFailure(error)) {
-          _failure = error;
-        }
-        if (error is InvidiousServiceError && musicDiscoveryMustStop(error)) {
-          final delay = error.localRetryAfterFor(session.musicServer?.url);
-          if (delay != null && delay > Duration.zero) {
-            _cooldown?.cancel();
-            _cooldown = Timer(delay, () {
-              if (mounted) setState(() => _cooldown = null);
-            });
-          }
-          return false;
-        }
-      }
-      return current();
-    }
-
     try {
       for (final id in artists) {
+        if (!current()) return;
         if (!refresh && _loadedReleases.contains(id)) continue;
-        final proceed = await tryLoad(() async {
-          final page = await musicCatalogService.getArtistReleases(id,
-              isCurrent: current);
-          if (current()) {
-            final releases = page.releases.take(_shelfSize).toList();
-            final confirmedEmpty =
-                releases.isEmpty && page.sourceSignature != null;
-            setState(() {
-              if (confirmedEmpty ||
-                  releases.isNotEmpty ||
-                  _releases[id]?.isNotEmpty != true) {
-                _releases[id] = releases;
-              }
-              _loadedReleases.add(id);
-            });
-            final cache = session.cache;
-            if (cache != null) {
-              if (confirmedEmpty) {
-                unawaited(cache.clearReleases(id, isCurrent: current));
-              } else if (releases.isNotEmpty) {
-                unawaited(
-                    cache.writeReleases(id, releases, isCurrent: current));
-              }
-            }
+        try {
+          final releases = await _releasePreview(id, current);
+          if (!current()) return;
+          _loadedReleases.add(id);
+          if (releases == null) continue;
+          setState(() => _releases[id] = releases);
+          final cache = session.cache;
+          if (cache != null) {
+            unawaited(releases.isEmpty
+                ? cache.clearReleases(id, isCurrent: current)
+                : cache.writeReleases(id, releases, isCurrent: current));
           }
-        });
-        if (!proceed) return;
+        } on MusicCatalogUnsupported {
+          continue;
+        } catch (error) {
+          if (!current()) return;
+          if (_failure == null || isMusicBrowseConnectionFailure(error)) {
+            _failure = error;
+          }
+          if (error is InvidiousServiceError && musicDiscoveryMustStop(error)) {
+            final delay = error.localRetryAfterFor(session.musicServer?.url);
+            if (delay != null && delay > Duration.zero) {
+              _cooldown?.cancel();
+              _cooldown = Timer(delay, () {
+                if (mounted) setState(() => _cooldown = null);
+              });
+            }
+            return;
+          }
+        }
       }
     } finally {
       if (mounted && generation == _generation) {

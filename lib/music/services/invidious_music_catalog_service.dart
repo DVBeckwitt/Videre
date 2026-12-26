@@ -3380,6 +3380,10 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
     if (!_channelId.hasMatch(id)) {
       throw const MusicCatalogException('Invalid music artist.');
     }
+    if (continuation != null && !_validArtistCursor(continuation)) {
+      throw const MusicCatalogException(
+          'Invalid artist releases continuation.');
+    }
     _requireCurrentDiscovery(isCurrent);
     return _inSession((api, server, checkSession) async {
       Future<void> check() => _checkDiscovery(checkSession, isCurrent);
@@ -3406,50 +3410,63 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
       final releases = <MusicCollection>[];
       final seen = <String>{};
       final source = data['playlists'] as List;
+      final sourceIds = <String>[];
+      var malformed = false;
       for (final entry in source) {
-        if (entry
-            case {'playlistId': final String id, 'title': final String title}) {
-          final playlistId = id.startsWith('VL') ? id.substring(2) : id;
-          if (!_playlistId.hasMatch(playlistId) ||
-              playlistId.startsWith('RD') ||
-              entry['isListed'] == false ||
-              entry['type'] == invidiousPlaylist ||
-              title.trim().isEmpty ||
-              !seen.add(playlistId)) {
-            continue;
-          }
-          final author = entry['author'];
-          final image = entry['playlistThumbnail'];
-          final count = entry['videoCount'];
-          final authorName = author is String ? _nonBlank(author) : null;
-          releases.add(MusicCollection(
-            id: playlistId,
-            title: title,
-            isListed: entry['isListed'] == true ? true : null,
-            artists: [if (authorName != null) authorName],
-            thumbnails: [
-              if (image is String &&
-                  image.isNotEmpty &&
-                  invidiousImageUrl(image, server) != null)
-                ImageObject(null, image, 0, 0),
-            ],
-            videoCount: count is int && count >= 0 ? count : null,
-          ));
+        final raw = entry is Map<String, dynamic> ? entry['playlistId'] : null;
+        if (raw is String) sourceIds.add(raw);
+        if (entry case {'isListed': false} || {'type': invidiousPlaylist}) {
+          continue;
         }
+        if (raw is! String) {
+          malformed = true;
+          continue;
+        }
+        final playlistId = raw.startsWith('VL') ? raw.substring(2) : raw;
+        if (playlistId.startsWith('RD')) continue;
+        final title = entry['title'];
+        if (!_playlistId.hasMatch(playlistId) ||
+            title is! String ||
+            title.trim().isEmpty) {
+          malformed = true;
+          continue;
+        }
+        if (!seen.add(playlistId)) continue;
+        final author = entry['author'];
+        final image = entry['playlistThumbnail'];
+        final count = entry['videoCount'];
+        final authorName = author is String ? _nonBlank(author) : null;
+        releases.add(MusicCollection(
+          id: playlistId,
+          title: title,
+          isListed: entry['isListed'] == true ? true : null,
+          artists: [if (authorName != null) authorName],
+          thumbnails: [
+            if (image is String &&
+                image.isNotEmpty &&
+                invidiousImageUrl(image, server) != null)
+              ImageObject(null, image, 0, 0),
+          ],
+          videoCount: count is int && count >= 0 ? count : null,
+        ));
       }
       final next = data['continuation'];
+      final cursor =
+          next is String && _validArtistCursor(next) && next != continuation
+              ? next
+              : null;
+      // A damaged response is not proof that an artist lost every release.
+      if (releases.isEmpty &&
+          cursor == null &&
+          (malformed || (next != null && next != ''))) {
+        throw const MusicCatalogException('Invalid artist releases.');
+      }
       return MusicArtistReleases(
         releases: releases,
-        sourceSignature: _artistPageSignature([
-          for (final entry in source)
-            if (entry case {'playlistId': final String id}) id,
-        ]),
-        continuation: source.isNotEmpty &&
-                next is String &&
-                _validArtistCursor(next) &&
-                next != continuation
-            ? next
-            : null,
+        sourceSignature: malformed && releases.isEmpty
+            ? null
+            : _artistPageSignature(sourceIds),
+        continuation: cursor,
       );
     }, expectedServer: expectedServer);
   }

@@ -336,6 +336,7 @@ class _Catalog extends MusicCatalogService {
   final chartRecordingQueries = <String>[];
   Object? chartFailure;
   final artistReleaseRequests = <String>[];
+  final releasePages = <String, MusicArtistReleases>{};
   final artistReleases = <String, MusicArtistReleases>{};
   final artistQueries = <String>[];
   final artistResults = <String, List<MusicArtist>>{};
@@ -372,6 +373,7 @@ class _Catalog extends MusicCatalogService {
       Server? expectedServer,
       bool Function()? isCurrent}) async {
     artistReleaseRequests.add(id);
+    if (continuation != null) return releasePages[continuation]!;
     return artistReleases[id] ?? const MusicArtistReleases();
   }
 
@@ -3704,6 +3706,47 @@ void main() {
     expect(args.publicPlaylist, isTrue);
   });
 
+  testWidgets(
+      'saved artist releases skip a filtered page and stop at the first album',
+      (tester) async {
+    const id = 'UC1234567890123456789012';
+    await tester.runAsync(() => library.save(const MusicLibraryEntry(
+        kind: MusicLibraryKind.artist, id: id, title: 'Saved channel')));
+    catalog.artistReleases[id] = const MusicArtistReleases(
+        sourceSignature: 'filtered', continuation: 'more');
+    catalog.releasePages['more'] = const MusicArtistReleases(
+        releases: [MusicCollection(id: 'OLAK5uy_album', title: 'Later album')],
+        continuation: 'unused');
+    await show(tester);
+    expect(catalog.artistReleaseRequests, [id, id]);
+    expect(find.text('Later album'), findsOneWidget);
+  });
+
+  testWidgets('saved artist releases bound empty continuations and retry',
+      (tester) async {
+    const id = 'UC1234567890123456789012';
+    await tester.runAsync(() => library.save(const MusicLibraryEntry(
+        kind: MusicLibraryKind.artist, id: id, title: 'Saved channel')));
+    catalog.artistReleases[id] = const MusicArtistReleases(
+        sourceSignature: 'filtered', continuation: 'two');
+    catalog.releasePages['two'] = const MusicArtistReleases(
+        sourceSignature: 'filtered2', continuation: 'three');
+    catalog.releasePages['three'] = const MusicArtistReleases(
+        sourceSignature: 'filtered3', continuation: 'four');
+    await show(tester);
+    expect(catalog.artistReleaseRequests, List.filled(3, id));
+    final retry = find.byKey(const ValueKey('music-home-fresh-retry'));
+    await tester.ensureVisible(retry);
+    catalog.artistReleases[id] = const MusicArtistReleases(releases: [
+      MusicCollection(id: 'OLAK5uy_new', title: 'Recovered album'),
+    ]);
+    await tester.tap(retry);
+    await tester.pumpAndSettle();
+    expect(catalog.artistReleaseRequests, List.filled(4, id));
+    expect(find.text('Recovered album'), findsOneWidget);
+    expect(retry, findsNothing);
+  });
+
   testWidgets('a confirmed empty release page clears the warmed shelf',
       (tester) async {
     const artistId = 'UC1234567890123456789012';
@@ -3734,16 +3777,27 @@ void main() {
     expect(catalog.artistReleaseRequests, [artistId]);
     expect(find.text(release.title), findsOneWidget);
 
+    final refresh = find.byKey(const ValueKey('music-home-fresh-refresh'));
+    Future<void> reload() async {
+      await tester.runAsync(() async {
+        await tester.ensureVisible(refresh);
+        await tester.tap(refresh);
+        await tester.pumpAndSettle();
+      });
+      await tester.pumpAndSettle();
+    }
+
+    catalog.artistReleases[artistId] = catalog.releasePages['loop'] =
+        const MusicArtistReleases(
+            sourceSignature: 'partial', continuation: 'loop');
+    await reload();
+    expect(find.text(release.title), findsOneWidget);
+    expect(exact.readReleases(artistId)?.single.id, release.id);
+    expect(catalog.artistReleaseRequests, List.filled(3, artistId));
     catalog.artistReleases[artistId] =
         const MusicArtistReleases(sourceSignature: 'empty');
-    final refresh = find.byKey(const ValueKey('music-home-fresh-refresh'));
-    await tester.runAsync(() async {
-      await tester.ensureVisible(refresh);
-      await tester.tap(refresh);
-      await tester.pumpAndSettle();
-    });
-    await tester.pumpAndSettle();
-    expect(catalog.artistReleaseRequests, [artistId, artistId]);
+    await reload();
+    expect(catalog.artistReleaseRequests, List.filled(4, artistId));
     expect(find.text(release.title), findsNothing);
     expect(exact.readReleases(artistId), isEmpty);
     expect(other.readReleases(artistId), isNull);

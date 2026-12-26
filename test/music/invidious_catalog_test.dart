@@ -3892,6 +3892,53 @@ void main() {
     expect(result.releases.map((release) => release.id), ['PLvisible']);
   });
 
+  test('artist releases distinguish malformed pages from no public releases',
+      () async {
+    Future<MusicArtistReleases> page(List<Object?> items, [Object? token]) {
+      respond = (request) async => _json({
+            'playlists': items,
+            'continuation': token,
+          }, request);
+      return catalog.getArtistReleases(_channelId);
+    }
+
+    for (final rows in [
+      [null],
+      [
+        {'title': 'Missing playlist identity'}
+      ],
+      [
+        {'playlistId': 'PLalbum', 'title': ' '}
+      ],
+      [
+        {'playlistId': 'nope', 'title': 'Invalid identity'}
+      ],
+    ]) {
+      await expectLater(page(rows), throwsA(isA<MusicCatalogException>()));
+    }
+    await expectLater(
+        page([], 'bad token'), throwsA(isA<MusicCatalogException>()));
+    expect((await page([], 'next')).continuation, 'next');
+    final incomplete = await page([null], 'more');
+    expect(incomplete.continuation, 'more');
+    expect(incomplete.sourceSignature, isNull);
+    expect(
+        () => catalog.getArtistReleases(_channelId, continuation: 'bad token'),
+        throwsA(isA<MusicCatalogException>()));
+    expect((await page([])).sourceSignature, isNotNull);
+    final hidden = await page([
+      {'playlistId': 'PLhidden', 'isListed': false},
+      {'playlistId': 'RDmix', 'title': 'Radio'},
+    ]);
+    expect(hidden.releases, isEmpty);
+    expect(hidden.sourceSignature, isNotNull);
+    final partial = await page([
+      null,
+      {'playlistId': 'PLvalid', 'title': 'One'},
+    ]);
+    expect(partial.releases.single.id, 'PLvalid');
+  });
+
   group('artist song search', () {
     test('pages the same artist and excludes same-titled tracks by another ID',
         () async {
