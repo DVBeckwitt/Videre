@@ -17,72 +17,55 @@ class BetterPlayerHlsUtils {
   static Future<BetterPlayerAsmsDataHolder> parse(
       String data, String masterPlaylistUrl,
       {bool loadSubtitles = true}) async {
-    List<BetterPlayerAsmsTrack> tracks = [];
-    List<BetterPlayerAsmsSubtitle> subtitles = [];
-    List<BetterPlayerAsmsAudioTrack> audios = [];
-    try {
-      final List<List<dynamic>> list = await Future.wait([
-        parseTracks(data, masterPlaylistUrl),
-        if (loadSubtitles)
-          parseSubtitles(data, masterPlaylistUrl)
-        else
-          Future.value(<BetterPlayerAsmsSubtitle>[]),
-        parseLanguages(data, masterPlaylistUrl)
-      ]);
-      tracks = list[0] as List<BetterPlayerAsmsTrack>;
-      subtitles = list[1] as List<BetterPlayerAsmsSubtitle>;
-      audios = list[2] as List<BetterPlayerAsmsAudioTrack>;
-    } catch (exception) {
-      BetterPlayerUtils.log("Exception on hls parse: $exception");
-    }
+    final master = await _tryMaster(data, masterPlaylistUrl);
     return BetterPlayerAsmsDataHolder(
-        tracks: tracks, audios: audios, subtitles: subtitles);
+      tracks: _tracks(master),
+      subtitles: loadSubtitles ? await _subtitles(master) : [],
+      audios: _audios(master),
+    );
+  }
+
+  static Future<HlsMasterPlaylist?> _readMaster(String data, String url) async {
+    final playlist =
+        await HlsPlaylistParser.create().parseString(Uri.parse(url), data);
+    return playlist is HlsMasterPlaylist ? playlist : null;
+  }
+
+  static Future<HlsMasterPlaylist?> _tryMaster(String data, String url) async {
+    try {
+      return await _readMaster(data, url);
+    } catch (error) {
+      BetterPlayerUtils.log('Exception on hls parse: $error');
+      return null;
+    }
   }
 
   static Future<List<BetterPlayerAsmsTrack>> parseTracks(
-      String data, String masterPlaylistUrl) async {
-    final List<BetterPlayerAsmsTrack> tracks = [];
-    try {
-      final parsedPlaylist = await HlsPlaylistParser.create()
-          .parseString(Uri.parse(masterPlaylistUrl), data);
-      if (parsedPlaylist is HlsMasterPlaylist) {
-        parsedPlaylist.variants.forEach(
-          (variant) {
-            tracks.add(BetterPlayerAsmsTrack('', variant.format.width,
-                variant.format.height, variant.format.bitrate, 0, '', ''));
-          },
-        );
-      }
+          String data, String masterPlaylistUrl) async =>
+      _tracks(await _tryMaster(data, masterPlaylistUrl));
 
-      if (tracks.isNotEmpty) {
-        tracks.insert(0, BetterPlayerAsmsTrack.defaultTrack());
-      }
-    } catch (exception) {
-      BetterPlayerUtils.log("Exception on parseSubtitles: $exception");
-    }
-    return tracks;
-  }
+  static List<BetterPlayerAsmsTrack> _tracks(HlsMasterPlaylist? master) => [
+        if (master != null && master.variants.isNotEmpty)
+          BetterPlayerAsmsTrack.defaultTrack(),
+        if (master != null)
+          for (final variant in master.variants)
+            BetterPlayerAsmsTrack('', variant.format.width,
+                variant.format.height, variant.format.bitrate, 0, '', ''),
+      ];
 
-  ///Parse subtitles from provided m3u8 url
   static Future<List<BetterPlayerAsmsSubtitle>> parseSubtitles(
-      String data, String masterPlaylistUrl) async {
-    final List<BetterPlayerAsmsSubtitle> subtitles = [];
-    try {
-      final parsedPlaylist = await HlsPlaylistParser.create()
-          .parseString(Uri.parse(masterPlaylistUrl), data);
+          String data, String masterPlaylistUrl) async =>
+      _subtitles(await _tryMaster(data, masterPlaylistUrl));
 
-      if (parsedPlaylist is HlsMasterPlaylist) {
-        for (final Rendition element in parsedPlaylist.subtitles) {
-          final hlsSubtitle = await _parseSubtitlesPlaylist(element);
-          if (hlsSubtitle != null) {
-            subtitles.add(hlsSubtitle);
-          }
-        }
+  static Future<List<BetterPlayerAsmsSubtitle>> _subtitles(
+      HlsMasterPlaylist? master) async {
+    final subtitles = <BetterPlayerAsmsSubtitle>[];
+    if (master != null) {
+      for (final rendition in master.subtitles) {
+        final subtitle = await _parseSubtitlesPlaylist(rendition);
+        if (subtitle != null) subtitles.add(subtitle);
       }
-    } catch (exception) {
-      BetterPlayerUtils.log("Exception on parseSubtitles: $exception");
     }
-
     return subtitles;
   }
 
@@ -153,21 +136,21 @@ class BetterPlayerHlsUtils {
 
   static Future<List<BetterPlayerAsmsAudioTrack>> parseLanguages(
       String data, String masterPlaylistUrl) async {
-    final List<BetterPlayerAsmsAudioTrack> audios = [];
-    final parsedPlaylist = await HlsPlaylistParser.create()
-        .parseString(Uri.parse(masterPlaylistUrl), data);
-    if (parsedPlaylist is HlsMasterPlaylist) {
-      for (int index = 0; index < parsedPlaylist.audios.length; index++) {
-        final Rendition audio = parsedPlaylist.audios[index];
+    return _audios(await _readMaster(data, masterPlaylistUrl));
+  }
+
+  static List<BetterPlayerAsmsAudioTrack> _audios(HlsMasterPlaylist? master) {
+    final audios = <BetterPlayerAsmsAudioTrack>[];
+    if (master != null) {
+      for (final audio in master.audios) {
         audios.add(BetterPlayerAsmsAudioTrack(
-          id: index,
+          id: audios.length,
           label: audio.name,
           language: audio.format.language,
           url: audio.url.toString(),
         ));
       }
     }
-
     return audios;
   }
 }
