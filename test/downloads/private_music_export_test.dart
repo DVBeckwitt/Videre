@@ -120,10 +120,16 @@ class _Downloads extends Cubit<DownloadManagerState>
   Object job = Object();
 
   @override
-  Future<bool> Function() captureVideoDeletion(DownloadedVideo video) {
+  bool Function() captureDownloadControl(DownloadedVideo video) {
     final original = job;
+    return () => original == job;
+  }
+
+  @override
+  Future<bool> Function() captureVideoDeletion(DownloadedVideo video) {
+    final current = captureDownloadControl(video);
     return () async {
-      if (original != job) return false;
+      if (!current()) return false;
       actions.add('delete');
       return true;
     };
@@ -264,6 +270,18 @@ void main() {
         mountRow ? find.byTooltip(locals.downloads) : find.text('Options'));
     await tester.pumpAndSettle();
     return locals;
+  }
+
+  for (final retry in [false, true]) {
+    testWidgets('download options ignore a replaced job (retry=$retry)',
+        (tester) async {
+      final locals = await openSheet(tester,
+          _song.copyWith(downloadComplete: false, downloadFailed: retry));
+      downloads.job = Object();
+      await tester.tap(find.text(retry ? locals.retry : locals.pauseDownload));
+      await tester.pumpAndSettle();
+      expect(downloads.actions, isEmpty);
+    });
   }
 
   testWidgets('download options bind Delete to the job present when opened',

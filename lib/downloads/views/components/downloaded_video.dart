@@ -120,9 +120,12 @@ class DownloadedVideoView extends StatelessWidget {
   void openVideoSheet(BuildContext context) {
     final cubit = context.read<DownloadManagerCubit>();
     final locals = AppLocalizations.of(context)!;
-    Future<void> changeDownload(Future<void> operation) async {
+    final current =
+        video.downloadComplete ? null : cubit.captureDownloadControl(video);
+    Future<void> changeDownload(
+        Future<void> Function(DownloadedVideo) operation) async {
       try {
-        await operation;
+        if (current?.call() == true) await operation(video);
       } catch (error) {
         if (context.mounted) {
           ScaffoldMessenger.of(context).showSnackBar(SnackBar(
@@ -172,8 +175,8 @@ class DownloadedVideoView extends StatelessWidget {
                             ? () {
                                 Navigator.of(ctx).pop();
                                 changeDownload(paused
-                                    ? cubit.retryDownload(video)
-                                    : cubit.pauseDownload(video));
+                                    ? cubit.retryDownload
+                                    : cubit.pauseDownload);
                               }
                             : null,
                       ),
@@ -194,7 +197,7 @@ class DownloadedVideoView extends StatelessWidget {
                             onTap: waitUntil == null
                                 ? () {
                                     Navigator.of(ctx).pop();
-                                    changeDownload(cubit.retryDownload(video));
+                                    changeDownload(cubit.retryDownload);
                                   }
                                 : null,
                           ),
@@ -210,7 +213,7 @@ class DownloadedVideoView extends StatelessWidget {
                 subtitle: Text(downloadFailureLabel(video, locals)),
                 onTap: () {
                   Navigator.of(ctx).pop();
-                  changeDownload(cubit.retryDownload(video));
+                  changeDownload(cubit.retryDownload);
                 },
               ),
             if (formatSource != null)
@@ -237,7 +240,7 @@ class DownloadedVideoView extends StatelessWidget {
                   onTap: waitUntil == null
                       ? () {
                           Navigator.of(ctx).pop();
-                          changeDownload(cubit.retryWithoutSponsorBlock(video));
+                          changeDownload(cubit.retryWithoutSponsorBlock);
                         }
                       : null,
                 ),

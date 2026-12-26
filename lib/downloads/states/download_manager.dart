@@ -3110,21 +3110,24 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
   }
 
   Future<void> pauseDownload(DownloadedVideo video) async {
-    await _markDownloadPaused(video);
+    final current = captureDownloadControl(video);
+    await _markDownloadPaused(video, isCurrent: current);
     final job = _activeJob;
     if (job != null &&
         video.folderUri != null &&
         _activeId == video.videoId &&
-        _library.profileId == video.profileId) {
+        current()) {
       await DownloadStopPending.wait(job);
     }
   }
 
-  Future<void> _markDownloadPaused(DownloadedVideo video) => _mutate(() async {
+  Future<void> _markDownloadPaused(DownloadedVideo video,
+          {bool Function()? isCurrent}) =>
+      _mutate(() async {
         await _ready;
-        if (!_current ||
-            _switchingProfile ||
-            video.profileId != _library.profileId) {
+        if (!_canUpdateOfflineMusic ||
+            video.profileId != _library.profileId ||
+            isCurrent?.call() == false) {
           return;
         }
         final paused = {...state.pausedVideoIds, video.videoId};
@@ -3134,9 +3137,19 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
             SettingsValue(_pausedSetting, jsonEncode(paused.toList())));
       });
 
-  Future<void> retryDownload(DownloadedVideo video) => _queueOfflineMusicWork(
-      () => _retryDownload(video.profileId, video.videoId, userInitiated: true),
-      boundAdmission: true);
+  Future<void> retryDownload(DownloadedVideo video) => _queueRetry(video);
+
+  Future<void> _queueRetry(DownloadedVideo video, {bool asFull = false}) {
+    final current = _captureJob(video);
+    return _queueOfflineMusicWork(
+        () => _retryDownload(video.profileId, video.videoId,
+            retryAsFull: asFull ? video : null,
+            matchesJob: (saved) =>
+                current() &&
+                saved.notificationTicket == video.notificationTicket,
+            userInitiated: true),
+        boundAdmission: true);
+  }
 
   Future<bool> changeDownloadFormat(DownloadedVideo requested,
           {required DownloadSourcePlan sourcePlan,
@@ -3197,9 +3210,7 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
 
   /// Preserve the transferred parts and change only a failed audio job's edit choice.
   Future<void> retryWithoutSponsorBlock(DownloadedVideo failed) =>
-      _queueOfflineMusicWork(() => _retryDownload(
-          failed.profileId, failed.videoId,
-          retryAsFull: failed, userInitiated: true));
+      _queueRetry(failed, asFull: true);
 
   Future<void> retryDownloadFromNotification(
           String profileId, String videoId, String ticket) =>
@@ -3208,6 +3219,7 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
 
   Future<void> _retryDownload(String profileId, String videoId,
       {String? notificationTicket,
+      bool Function(DownloadedVideo)? matchesJob,
       DownloadedVideo? retryAsFull,
       bool userInitiated = false}) async {
     await _ready;
@@ -3219,17 +3231,19 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
         profileId == library.profileId &&
         !_deleting.contains(videoId);
     bool matchesRequest(DownloadedVideo? video) {
-      if (video == null) return false;
+      if (video == null ||
+          video.downloadComplete ||
+          matchesJob?.call(video) == false) {
+        return false;
+      }
       if (retryAsFull != null &&
           (!retryAsFull.canRetryWithoutSponsorBlock ||
               !video.canRetryWithoutSponsorBlock ||
-              !IDbClient.isSameAudioDownloadJob(retryAsFull, video) ||
-              video.notificationTicket != retryAsFull.notificationTicket)) {
+              !IDbClient.isSameAudioDownloadJob(retryAsFull, video))) {
         return false;
       }
       return notificationTicket == null ||
           (video.notificationTicket == notificationTicket &&
-              !video.downloadComplete &&
               (video.downloadFailed ||
                   video.authenticationRequired ||
                   video.storageFailed ||
@@ -3257,9 +3271,7 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
     if (!canRetry()) return;
     // A captured job can finish or be replaced while its control is open.
     final current = library.getDownloadByVideoId(videoId);
-    if (current == null ||
-        current.downloadComplete ||
-        !matchesRequest(current)) {
+    if (current == null || !matchesRequest(current)) {
       return;
     }
     if (current.downloadFailed ||
@@ -3449,6 +3461,33 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
   Future<bool> deleteVideo(DownloadedVideo video) =>
       captureVideoDeletion(video)();
 
+  bool Function() _captureJob(DownloadedVideo video) {
+    // A timed-out profile switch can finish releasing its writer while a
+    // retry is queued. Check the switch at execution, retaining this owner.
+    if (!_current || video.profileId != _library.profileId) {
+      return () => false;
+    }
+    final generation = _generation;
+    final incarnation =
+        _deletionIncarnations.putIfAbsent(video.videoId, Object.new);
+    return () =>
+        _canUpdateOfflineMusic &&
+        generation == _generation &&
+        identical(_deletionIncarnations[video.videoId], incarnation);
+  }
+
+  /// Bind controls to the job visible when the options sheet opened.
+  bool Function() captureDownloadControl(DownloadedVideo video) {
+    final current = _captureJob(video);
+    return () {
+      if (!current() || _deleting.contains(video.videoId)) return false;
+      final saved = _library.getDownloadByVideoId(video.videoId);
+      return saved != null &&
+          !saved.downloadComplete &&
+          _sameDownloadJob(video, saved);
+    };
+  }
+
   /// Bind the options sheet to this job before the user taps Delete. Unlike
   /// Clear downloads, a single explicit deletion can remove discovery copies.
   Future<bool> Function() captureVideoDeletion(DownloadedVideo video) {
@@ -3466,9 +3505,7 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
     if (saved == null || !_sameDownloadJob(video, saved)) {
       return () async => false;
     }
-    final generation = _generation;
-    final incarnation =
-        _deletionIncarnations.putIfAbsent(video.videoId, Object.new);
+    final current = _captureJob(saved);
     return () {
       final token = CancelToken();
       return DownloadStopPending.wait(
@@ -3476,11 +3513,7 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
               () => _deleteVideo(saved,
                   cancelToken: token,
                   sourceMatches: (latest) => _sameDownloadJob(saved, latest),
-                  selectionIsCurrent: () =>
-                      _canUpdateOfflineMusic &&
-                      generation == _generation &&
-                      identical(
-                          _deletionIncarnations[video.videoId], incarnation)),
+                  selectionIsCurrent: current),
               boundAdmission: true),
           onTimeout: token.cancel);
     };

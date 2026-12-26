@@ -285,7 +285,9 @@ void main() {
   });
 
   Future<void> openManager() async {
-    manager = DownloadManagerCubit(const DownloadManagerState(), _Player());
+    // Keep Wi-Fi-only jobs queued even on a connected Android test device.
+    manager = DownloadManagerCubit(const DownloadManagerState(), _Player(),
+        wifiConnected: () async => false);
     await manager.addDownloads([]); // Wait for saved preferences to load.
   }
 
@@ -4286,6 +4288,43 @@ void main() {
     expect(manager.state.videos, isEmpty);
   });
 
+  test('stale pause cannot stall a removed download on re-add', () async {
+    await reopenWifiManager(const Stream.empty());
+    expect(await manager.deleteVideo(video), isTrue);
+    await manager.pauseDownload(video);
+    await reopenWifiManager(const Stream.empty());
+    expect(await manager.addDownload(video.videoId), isTrue);
+    expect(manager.state.pausedVideoIds, isEmpty);
+  });
+
+  test('download controls expire on profile reload', () async {
+    await reopenWifiManager(const Stream.empty());
+    final beforeReload = manager.captureDownloadControl(video);
+    expect(beforeReload(), isTrue);
+    await manager.reloadForProfile();
+    expect(beforeReload(), isFalse);
+    expect(manager.captureDownloadControl(video)(), isTrue);
+  });
+
+  for (final action in ['pause', 'retry']) {
+    test('stale $action cannot change a replacement Music job', () async {
+      await reopenWifiManager(const Stream.empty());
+      final old = video.copyWith(audioOnly: true, notificationTicket: 'old');
+      await db.upsertDownload(old);
+      final replacement = old.copyWith(
+          notificationTicket: 'new', downloadFailed: action == 'retry');
+      await db.upsertDownload(replacement);
+      manager.setVideos();
+      if (action == 'pause') {
+        await manager.pauseDownload(old);
+      } else {
+        await manager.retryDownload(old);
+      }
+      expect(manager.state.pausedVideoIds, isEmpty);
+      expect(db.getDownloadByVideoId(video.videoId), replacement);
+    });
+  }
+
   group('single download deletion', () {
     test('account binding preserves new labels and never revives deleted jobs',
         () async {
@@ -4334,11 +4373,15 @@ void main() {
       expect(await enqueue(), isTrue);
       final original = db.getDownloadByVideoId(catalog.videoId)!;
       final remove = manager.captureVideoDeletion(original);
+      final current = manager.captureDownloadControl(original);
+      expect(current(), isTrue);
       expect(await manager.deleteVideo(original), isTrue);
       expect(await enqueue(), isTrue);
       final replacement = db.getDownloadByVideoId(catalog.videoId)!;
       expect(replacement.toJson(), original.toJson());
 
+      expect(current(), isFalse);
+      expect(manager.captureDownloadControl(replacement)(), isTrue);
       expect(await remove(), isFalse);
       expect(db.getDownloadByVideoId(catalog.videoId), replacement);
       expect(await manager.captureVideoDeletion(replacement)(), isTrue);
