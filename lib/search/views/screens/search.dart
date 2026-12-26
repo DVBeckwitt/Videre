@@ -8,7 +8,10 @@ import 'package:clipious/router.dart';
 
 import '../../../settings/states/settings.dart';
 import '../../../home/views/components/flow_video_home.dart';
+import '../../../utils/models/paginated_list.dart';
 import '../../models/search_date.dart';
+import '../../models/search_results.dart';
+import '../../models/search_type.dart';
 import '../components/search_filters.dart';
 import '../components/pasted_link_dialog.dart';
 import '../components/search_suggestions_panel.dart';
@@ -16,6 +19,31 @@ import '../../states/search.dart';
 
 //Do not change, invidious doesn't allow any specific value, it's to make the paginated lists work as expected
 const searchPageSize = 20;
+
+({Key key, PageBasedPaginatedList<T> pages}) watchSearchTab<T>(
+    BuildContext context,
+    SearchType type,
+    List<T> Function(SearchResults) rows) {
+  final (query, filters) = context.select(
+      (SearchCubit search) => (search.submittedQuery, search.state.filters));
+  final country = context.select((SettingsCubit s) => s.state.country.code);
+  return (
+    key: ValueKey((query, filters, country)),
+    pages: PageBasedPaginatedList<T>.onDemand(
+      maxResults: searchPageSize,
+      getPage: (page) async {
+        final result = await service.search(query,
+            type: type,
+            page: page,
+            sortBy: filters.sortBy,
+            date: filters.date,
+            duration: filters.duration,
+            enrichResults: false);
+        return result.pageOf(rows(result));
+      },
+    ),
+  );
+}
 
 @RoutePage()
 class SearchScreen extends StatefulWidget {
