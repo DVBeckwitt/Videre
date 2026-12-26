@@ -140,7 +140,7 @@ class _RankedChartFixture implements RankedMusicChartProvider {
 }
 
 class _PublishedAppleChart extends _RankedChartFixture
-    implements RankedMusicChartGenreProvider {
+    implements RankedMusicChartGenreProvider, AppleStoreSongChart {
   _PublishedAppleChart({bool held = false})
       : super(
             MusicChartProvider.appleMusic,
@@ -152,6 +152,36 @@ class _PublishedAppleChart extends _RankedChartFixture
 
   final genres = <String>[];
   bool matchAdditional = false;
+  bool includeCollection = false;
+  bool store = false;
+  int storeRequests = 0;
+
+  @override
+  Uri? storeFeed(String countryCode, String genre) =>
+      store ? Uri.https('chart.example', '/store/$countryCode/$genre') : null;
+
+  @override
+  Future<List<MusicChartEntry>> fetchStoreSongs(
+      String countryCode, String genre,
+      {required bool Function() isCurrent}) async {
+    expect(isCurrent(), isTrue);
+    expect((countryCode, genre), ('US', 'pop'));
+    storeRequests++;
+    return const [
+      MusicChartEntry(
+          title: 'Published Pop row',
+          artist: 'Artist',
+          rank: 1,
+          id: '111',
+          genres: {'pop'}),
+      MusicChartEntry(
+          title: 'Store single',
+          artist: 'Singer',
+          rank: 9,
+          id: '112',
+          genres: {'pop'}),
+    ];
+  }
 
   @override
   Set<String> genresForMarket(String countryCode) =>
@@ -172,6 +202,15 @@ class _PublishedAppleChart extends _RankedChartFixture
           artist: 'Artist',
           rank: 1,
           genres: {'pop'}),
+      if (includeCollection) ...const [
+        MusicChartEntry(
+            title: 'Nonstop House Mix', artist: 'DJ', rank: 2, genres: {'pop'}),
+        MusicChartEntry(
+            title: 'Evening (Club Mix)',
+            artist: 'Artist',
+            rank: 3,
+            genres: {'pop'}),
+      ],
       if (matchAdditional)
         const MusicChartEntry(
             title: 'Matched', artist: 'Artist', rank: 2, genres: {'pop'}),
@@ -1999,6 +2038,53 @@ void main() {
     spotify.replies.first.complete(const []);
   });
 
+  testWidgets('a YouTube genre set is replaced in a separate Apple section',
+      (tester) async {
+    catalog.publishedGenres = true;
+    catalog.chartTracks = [
+      for (var i = 0; i < 50; i++)
+        MusicTrack(
+            videoId: 'ytsong${i.toString().padLeft(5, '0')}',
+            title: i == 0 ? 'Evening (Nonstop House Mix)' : 'Single $i',
+            artists: ['Artist $i'],
+            durationSeconds: 215,
+            playlistIndex: i,
+            isListed: true),
+    ];
+    final apple = _PublishedAppleChart();
+    await show(tester, chartProviders: MusicChartProviders(providers: [apple]));
+    await selectFilter(tester, 'charts');
+    await chooseChartGenre(tester, 'pop');
+    expect(apple.genres, ['US/pop']);
+    expect(find.text('Single 1'), findsOneWidget);
+    expect(find.text('Published genre chart'), findsOneWidget);
+    expect(find.textContaining('Genre matches from Apple Music'), findsNothing);
+    expect(find.text('Evening (Nonstop House Mix)'), findsNothing);
+    expect(
+        find.byKey(const ValueKey('music-chart-genre-counts')), findsOneWidget);
+    final open = find.byKey(const ValueKey('music-home-open-chart'));
+    await tester.ensureVisible(open);
+    await tester.tap(open);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('49 songs'), findsOneWidget);
+    expect(find.text('Published genre chart'), findsOneWidget);
+    expect(find.textContaining('Genre matches from Apple Music'), findsNothing);
+    await tester.scrollUntilVisible(find.text('Published Pop row'), 480,
+        scrollable: find
+            .descendant(
+                of: find.byType(CustomScrollView),
+                matching: find.byType(Scrollable))
+            .first);
+    expect(find.byKey(const ValueKey('music-chart-apple-section')),
+        findsOneWidget);
+    expect(
+        find.descendant(
+            of: find.byKey(const ValueKey('music-chart-apple-section')),
+            matching: find.textContaining('United States of America')),
+        findsOneWidget);
+    expect(find.text('Published Pop row'), findsOneWidget);
+  });
+
   testWidgets('YouTube Jazz opens the published 50 without an Apple lookup',
       (tester) async {
     catalog.publishedGenres = true;
@@ -2098,6 +2184,73 @@ void main() {
       expect(apple.genres, ['US/pop']);
       await tester.pageBack();
       await tester.pumpAndSettle();
+    });
+  }
+
+  testWidgets('genre charts skip sets without renumbering the next single',
+      (tester) async {
+    final apple = _PublishedAppleChart()..includeCollection = true;
+    await show(tester, chartProviders: MusicChartProviders(providers: [apple]));
+    await selectFilter(tester, 'charts');
+    await chooseChartSource(tester, MusicChartProvider.appleMusic);
+    await chooseChartGenre(tester, 'pop');
+    expect(find.text('Nonstop House Mix'), findsNothing);
+    expect(find.byKey(const ValueKey('music-ranked-chart-2')), findsNothing);
+    expect(find.text('Evening (Club Mix)'), findsOneWidget);
+    expect(find.byKey(const ValueKey('music-ranked-chart-3')), findsOneWidget);
+  });
+
+  for (final source in [
+    MusicChartProvider.appleMusic,
+    MusicChartProvider.spotify,
+    MusicChartProvider.amazonMusic,
+    MusicChartProvider.youtubeMusic
+  ]) {
+    testWidgets(
+        'separate iTunes section keeps original ranks for ${source.name}',
+        (tester) async {
+      catalog.chartTracks = const [
+        MusicTrack(
+            videoId: 'chartmusic1',
+            title: 'Unrelated',
+            artists: ['Artist'],
+            playlistIndex: 0,
+            isListed: true)
+      ];
+      final apple = _PublishedAppleChart()
+        ..store = true
+        ..includeCollection = true;
+      await show(tester,
+          chartProviders: MusicChartProviders(providers: [
+            apple,
+            if (source != MusicChartProvider.appleMusic &&
+                source != MusicChartProvider.youtubeMusic)
+              _RankedChartFixture(source, {
+                'US',
+                'GLOBAL'
+              }, const [
+                MusicChartEntry(title: 'Unrelated', artist: 'Artist', rank: 17)
+              ]),
+          ]));
+      await selectFilter(tester, 'charts');
+      if (source != MusicChartProvider.youtubeMusic) {
+        await chooseChartSource(tester, source);
+      }
+      expect(apple.storeRequests, 0);
+      await chooseChartGenre(tester, 'pop');
+      expect(apple.storeRequests, 1);
+      final open = find.byKey(const ValueKey('music-home-open-chart'));
+      await tester.ensureVisible(open);
+      await tester.tap(open);
+      await tester.pumpAndSettle();
+      expect(find.text('Published Pop row'), findsOneWidget);
+      expect(find.text('Nonstop House Mix'), findsNothing);
+      expect(find.byKey(const ValueKey('music-chart-store-section')),
+          findsOneWidget);
+      expect(find.textContaining('iTunes Store'), findsOneWidget);
+      expect(find.text('Store single'), findsOneWidget);
+      expect(
+          find.byKey(const ValueKey('music-ranked-chart-9')), findsOneWidget);
     });
   }
 
@@ -2386,6 +2539,51 @@ void main() {
     expect(catalog.chartRecordingQueries, isEmpty);
     await tester.tap(find.text('Close'));
     await tester.pumpAndSettle();
+  });
+
+  testWidgets('Pausing a chart row retires a different pending song tap',
+      (tester) async {
+    const pending =
+        MusicChartEntry(title: 'Slow song', artist: 'Artist', rank: 1);
+    const playing =
+        MusicChartEntry(title: 'Playing song', artist: 'Artist', rank: 2);
+    final query = musicChartCatalogQuery(pending);
+    final held =
+        catalog.chartRecordingHolds[query] = Completer<List<MusicTrack>>();
+    player.setCardPlaying((
+      surface: MusicCardSurface.chart,
+      collectionId: 'spotify:US',
+      entryId: '2:${musicChartCatalogQuery(playing)}',
+    ));
+    await show(tester,
+        settle: false,
+        screen: MusicRankedChartRows(
+          entries: const [pending, playing],
+          database: db,
+          profileId: db.profileId,
+          chartId: 'spotify:US',
+          title: 'Spotify',
+          scrollable: true,
+          isCurrent: () => true,
+        ));
+    final first = find.byKey(const ValueKey('music-ranked-chart-1'));
+    await tester.tap(first);
+    await waitForMusicState(
+        tester, () => catalog.chartRecordingQueries.contains(query),
+        settle: false);
+    await tester.tap(find.byKey(const ValueKey('music-ranked-chart-2')));
+    expect(player.cardToggles, 1);
+    held.complete(const [
+      MusicTrack(
+          videoId: 'chartmusic1',
+          title: 'Slow song',
+          artists: ['Artist'],
+          isArtTrack: true,
+          isListed: true),
+    ]);
+    await tester.pumpAndSettle();
+    expect(router.pushed, isNull);
+    expect(player.plays, isEmpty);
   });
 
   testWidgets('A chart tap bypasses the background lookup interval',

@@ -27,7 +27,7 @@ const _decoderChannel =
     MethodChannel('com.github.dvbeckwitt.videre/music_opening');
 const _renditionDeadline = Duration(milliseconds: 1600);
 const _renditionBudget = Duration(milliseconds: 4800);
-final _range = RegExp(r'^bytes 0-([0-9]+)/([0-9]+)$');
+final _range = RegExp(r'^bytes 0-([0-9]+)/([0-9]+|\*)$', caseSensitive: false);
 
 enum _Container { mp4, webm }
 
@@ -177,6 +177,12 @@ Future<bool?> probeMusicRenditions(
     if (!isCurrent() || routeFailed) return null;
     // A stalled higher-quality opening must leave time to try the fallback.
     final milliseconds = switch (clients) {
+      // With a single format there is no fallback to reserve time for.
+      // A cold Android codec can need more than three seconds to initialize.
+      _ when requireDecodedAudio && available.length == 1 =>
+        (_renditionBudget - elapsed.elapsed)
+            .inMilliseconds
+            .clamp(0, _renditionBudget.inMilliseconds),
       _ when requireDecodedAudio =>
         ((_renditionBudget - elapsed.elapsed).inMilliseconds ~/
                 (available.length - index))
@@ -409,7 +415,9 @@ Future<bool?> _probe(
           );
           final end = int.tryParse(range?.group(1) ?? '');
           final total = int.tryParse(range?.group(2) ?? '');
-          if (end == null || total == null || end >= total || end >= count) {
+          if (end == null ||
+              end >= count ||
+              (range?.group(2) != '*' && (total == null || end >= total))) {
             return false;
           }
           count = end + 1;
@@ -419,6 +427,15 @@ Future<bool?> _probe(
           }
         }
         final prefix = BytesBuilder(copy: false);
+        var nextInspection = 1024;
+        var attemptedBytes = 0;
+        Future<bool> decode(Uint8List body) async {
+          // Android receives only the prefix from the admitted route.
+          attemptedBytes = body.length;
+          return await _decoderChannel.invokeMethod<bool>('decode', body) ==
+              true;
+        }
+
         while (
             prefix.length < count && isCurrent() && await chunks.moveNext()) {
           final chunk = chunks.current;
@@ -429,6 +446,21 @@ Future<bool?> _probe(
           prefix.add(
             chunk.length <= remaining ? chunk : chunk.sublist(0, remaining),
           );
+          // Some servers ignore Range. Check for a usable opening without
+          // waiting for the full prefix. Bound rescans on fragmented streams
+          // and allow one early native decode before the final attempt.
+          if (status == 200 &&
+              attemptedBytes == 0 &&
+              prefix.length >= nextInspection &&
+              prefix.length < count) {
+            if (!isCurrent()) return null;
+            final sample = prefix.toBytes();
+            if (_recognizeOpening(format, sample) == true &&
+                (!requireDecodedAudio || await decode(sample))) {
+              return isCurrent() ? true : null;
+            }
+            nextInspection = prefix.length * 2;
+          }
         }
         if (!isCurrent() || (status == 206 && prefix.length != count)) {
           return null;
@@ -441,12 +473,8 @@ Future<bool?> _probe(
         }
         final body = prefix.takeBytes();
         if (requireDecodedAudio) {
-          if (body.isEmpty || !isCurrent()) return null;
-          // Android receives bytes only. All network access stays on the
-          // admitted playback route above, including redirects and headers.
-          final decoded =
-              await _decoderChannel.invokeMethod<bool>('decode', body);
-          return isCurrent() && decoded == true ? true : null;
+          if (body.length <= attemptedBytes || !isCurrent()) return null;
+          return await decode(body) && isCurrent() ? true : null;
         }
         return _recognizeOpening(format, body);
       } finally {

@@ -3,10 +3,12 @@ import '../../network/network_proxy.dart';
 import '../models/ranked_music_chart.dart';
 import 'amazon_music_chart_provider.dart';
 import 'apple_music_chart_provider.dart';
+import 'music_genre_recording.dart';
 import 'music_recording_matcher.dart';
 import 'spotify_music_chart_provider.dart';
 
 export '../models/ranked_music_chart.dart';
+export 'apple_music_chart_provider.dart' show AppleStoreSongChart;
 
 /// Instantiating the registry performs no requests. The selected screen owns
 /// provider/current-market admission and the selected catalog owns playback.
@@ -143,6 +145,10 @@ final class MusicChartProviders {
   }
 }
 
+/// Preserve the publisher's original rank when skipping sets in a genre view.
+bool isGenreChartRecording(MusicChartEntry row) =>
+    !hasGenreCollectionLabel(row.title, row.artist, row.durationSeconds);
+
 /// Keep the evidence separate from the ranked rows. A later YouTube page
 /// can add both new matches and new ambiguities without another Apple request.
 final class MusicChartGenreIndex {
@@ -155,6 +161,36 @@ final class MusicChartGenreIndex {
   final Map<(String, String), MusicChartEntry?> _overall;
   final List<MusicChartEntry> _genreRows;
   final Map<(String, String), MusicChartEntry?> _published;
+
+  bool get hasPublishedGenre => _genreRows.isNotEmpty;
+  Iterable<String> get publishedIds => _genreRows.map((row) => row.id).nonNulls;
+
+  /// Apple Music and iTunes can credit the same artists in different orders.
+  /// Conservatively skip repeated titles as well as catalog IDs in the
+  /// optional sales section. Other publishers have independent ID spaces.
+  List<MusicChartEntry> storeAdditions(List<MusicChartEntry> matches,
+      List<MusicChartEntry> appleRows, String genre,
+      {Iterable<String> publishedIds = const [],
+      Iterable<MusicChartEntry> hidden = const [],
+      (String, String) Function(MusicChartEntry)? matchingIdentity}) {
+    final remaining =
+        musicChartMaximumLimit - matches.length - appleRows.length;
+    if (remaining <= 0) return const [];
+    final titles = {
+      for (final row in matches.followedBy(hidden))
+        musicRecordingLabel(matchingIdentity?.call(row).$1 ?? row.title),
+      for (final row in appleRows) musicRecordingLabel(row.title),
+    };
+    final ids = {...publishedIds, ...appleRows.map((row) => row.id).nonNulls};
+    return List.unmodifiable(_genreRows
+        .where((row) =>
+            row.genres.contains(genre) &&
+            isGenreChartRecording(row) &&
+            row.id != null &&
+            ids.add(row.id!) &&
+            titles.add(musicRecordingLabel(row.title)))
+        .take(remaining));
+  }
 
   /// The published genre feed is already available for classification. Keep
   /// extra songs in their own Apple section, with the original Apple ranks.
@@ -172,7 +208,9 @@ final class MusicChartGenreIndex {
     };
     final appleIds = <String>{};
     return List.unmodifiable(_genreRows.where((row) {
-      if (!row.genres.contains(genre)) return false;
+      if (!row.genres.contains(genre) || !isGenreChartRecording(row)) {
+        return false;
+      }
       if (row.id case final id? when !appleIds.add(id)) return false;
       return seen.add(_identity(row));
     }).take(remaining));

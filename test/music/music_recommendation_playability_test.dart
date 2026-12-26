@@ -50,12 +50,15 @@ Future<bool?> _probe(List<AdaptiveFormat> audio,
         openClient: () => MockClient(respond));
 
 final class _Trickle extends http.BaseClient {
+  _Trickle([this.opening = const [0, 0, 0]]);
+
+  final List<int> opening;
   final _body = StreamController<List<int>>();
   bool closed = false;
 
   @override
   Future<http.StreamedResponse> send(http.BaseRequest request) async {
-    _body.add(const [0, 0, 0]);
+    _body.add(opening);
     return http.StreamedResponse(_body.stream, 200,
         headers: {'content-type': 'audio/mp4'});
   }
@@ -89,6 +92,47 @@ void main() {
       });
       expect(result, isTrue, reason: mime);
     }
+  });
+
+  test('accepts a bounded opening when the server omits the full track size',
+      () async {
+    for (final range in [
+      'bytes 0-${aac.length - 1}/*',
+      'Bytes 0-${aac.length - 1}/${aac.length}',
+    ]) {
+      expect(
+          await _probe(
+              [_audio('song', 'audio/mp4')],
+              (_) async => http.Response.bytes(aac, 206, headers: {
+                    'content-range': range,
+                    'content-type': 'audio/mp4',
+                  })),
+          isTrue,
+          reason: range);
+    }
+  });
+
+  test('a cold single AAC decode can use the remaining probe budget', () async {
+    const channel = MethodChannel('com.github.dvbeckwitt.videre/music_opening');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      expect(call.method, 'decode');
+      await Future<void>.delayed(const Duration(milliseconds: 3200));
+      return true;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    String? decoded;
+    final result = await probeMusicRenditions(
+      _song.copyWith(adaptiveFormats: [_audio('cold', 'audio/mp4')]),
+      _primary,
+      quality: MusicStreamingQuality.auto,
+      isCurrent: () => true,
+      onDecodedRendition: (url) => decoded = url,
+      openClient: () => MockClient((_) async => opened(aac, 'audio/mp4')),
+    );
+    expect(result, isTrue);
+    expect(decoded, endsWith('/cold'));
   });
 
   test('a native decode failure falls through to the exact working rendition',
@@ -347,6 +391,101 @@ void main() {
         }, server: selected),
         isNull);
     expect(requests, 1);
+  });
+
+  test('a slow full-track response can confirm its opening before EOF',
+      () async {
+    final client = _Trickle(aac);
+    final result = await probeMusicRenditions(
+      _song.copyWith(adaptiveFormats: [_audio('slow', 'audio/mp4')]),
+      _primary,
+      quality: MusicStreamingQuality.auto,
+      isCurrent: () => true,
+      openClient: () => client,
+    );
+    expect(result, isTrue);
+    expect(client.closed, isTrue);
+  });
+
+  test('a chart can confirm decoded audio while a 200 response stays open',
+      () async {
+    const channel = MethodChannel('com.github.dvbeckwitt.videre/music_opening');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final samples = <int>[];
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      final bytes = call.arguments as Uint8List;
+      samples.add(bytes.length);
+      return listEquals(bytes, aac);
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    final client = _Trickle(aac);
+    String? decoded;
+    final result = await probeMusicRenditions(
+      _song.copyWith(adaptiveFormats: [_audio('slow', 'audio/mp4')]),
+      _primary,
+      quality: MusicStreamingQuality.auto,
+      isCurrent: () => true,
+      openClient: () => client,
+      onDecodedRendition: (url) => decoded = url,
+    );
+    expect(result, isTrue);
+    expect(samples, [aac.length]);
+    expect(decoded, endsWith('/slow'));
+    expect(client.closed, isTrue);
+  });
+
+  test('a recognized 200 opening still requires successful chart decoding',
+      () async {
+    const channel = MethodChannel('com.github.dvbeckwitt.videre/music_opening');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    var attempts = 0;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      attempts++;
+      return false;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    final result = await probeMusicRenditions(
+      _song.copyWith(adaptiveFormats: [_audio('bad', 'audio/mp4')]),
+      _primary,
+      quality: MusicStreamingQuality.auto,
+      isCurrent: () => true,
+      openClient: () => MockClient((_) async => http.Response.bytes(aac, 200,
+          headers: {'content-type': 'audio/mp4'})),
+      onDecodedRendition: (_) => fail('No decoded audio'),
+    );
+    expect(result, isNull);
+    expect(attempts, 1);
+  });
+
+  test('a partial 200 frame can finish after an inconclusive early decode',
+      () async {
+    const channel = MethodChannel('com.github.dvbeckwitt.videre/music_opening');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final client = _Trickle(aac.sublist(0, aac.length - 32));
+    final attempts = <int>[];
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      final bytes = call.arguments as Uint8List;
+      attempts.add(bytes.length);
+      if (attempts.length == 1) {
+        client._body.add(aac.sublist(bytes.length));
+        unawaited(client._body.close());
+      }
+      return listEquals(bytes, aac);
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    final result = await probeMusicRenditions(
+      _song.copyWith(adaptiveFormats: [_audio('partial', 'audio/mp4')]),
+      _primary,
+      quality: MusicStreamingQuality.auto,
+      isCurrent: () => true,
+      openClient: () => client,
+      onDecodedRendition: (_) {},
+    );
+    expect(result, isTrue);
+    expect(attempts, [aac.length - 32, aac.length]);
   });
 
   test('a stalling response closes before the next rendition', () async {

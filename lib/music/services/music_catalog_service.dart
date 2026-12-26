@@ -70,6 +70,15 @@ bool musicDiscoveryMustStop(Object error) =>
         error.isAuthenticationFailure ||
         error.isGatewayAccessFailure);
 
+/// Only a missing public playlist or unsupported endpoint is optional.
+/// Refusals and server cooldowns must stop the entire discovery request.
+bool isMissingMusicPlaylist(InvidiousServiceError error) =>
+    const {404, 405, 410, 501}.contains(error.statusCode) &&
+    !error.blocksFurtherFeedRequests &&
+    !error.isGatewayResponse &&
+    !error.responseWasHtml &&
+    error.retryAfter == null;
+
 bool isMusicGatewayAccessFailure(Object error) =>
     error is NerdVpnAccessRequired ||
     error is GatewayAuthenticationRequired ||

@@ -228,10 +228,15 @@ genre opens Apple's published ranking for that genre. [Apple Music Top Pop Songs
 
 When there is no dedicated genre chart, a genre filter shows matching songs
 at their original ranks in the overall chart. For sources without genre tags,
-Videre checks Apple's overall and genre charts where available. If fewer than
-50 songs match, **Open chart** can also show more songs from the Apple Music
-genre chart in a separate section. Each section shows its own source, count
-and ranks. **Retry** checks failed genre lookups without reloading the ranking.
+Videre checks Apple's overall and genre charts where available. In a genre
+view, it skips recognizable sets and collections and keeps each song's rank.
+
+If fewer than 50 songs remain, **Open chart** can show more songs in a separate
+Apple Music section. This also works when the published YouTube Music genre
+chart falls short. If there are still gaps, Videre can check the iTunes Store
+sales chart for the same Apple storefront and genre. These additions appear
+under **iTunes Store** with their own ranks. Each section shows its source and
+count. **Retry** checks failed genre lookups without reloading the ranking.
 To search your Music instance directly, use **Explore** below the genre picker.
 
 Videre keeps up to eight recently opened external charts in memory for ten
@@ -243,7 +248,8 @@ As you browse a Spotify, Apple Music or Amazon Music chart, Videre starts
 looking for matching recordings through your Music instance. It compares the
 title, artist, edition, album and duration when available, then checks the
 closest matches for playable audio. Tap a song to play the prepared match or
-finish checking it. Open **Versions** to choose a different recording.
+finish checking it. If a studio match is ready, Videre gives slower alternatives
+only a short time to respond. Open **Versions** to look for a different recording.
 
 If Videre can’t find a playable match, **Search Music catalog** opens results
 for that title and artist. If a temporary connection problem interrupts a
@@ -310,16 +316,27 @@ Explore warms small previews for up to four visible genres, skipping those
 with a dedicated YouTube Music chart. If there is no chart or it has fewer
 than 50 eligible songs, Videre looks for a public genre playlist through your
 Music instance. US sources include YouTube Music lists for House, Lo-Fi,
-Salsa and Bluegrass, The Ambient Zone for Ambient, Vevo for Afrobeats,
-Deutsche Grammophon for Classical and Redlist for Blues. These are unranked
+Opera, Trap, Salsa and Bluegrass, The Ambient Zone for Ambient, Vevo for Afrobeats,
+Deutsche Grammophon for Classical and Redlist for Blues. On NerdVPN, Videre
+tries a regular public playlist first for genres where YouTube Music tends
+to return short, overlapping lists. These are unranked
 Discover selections. Videre checks the publisher, playlist ID, genre and
-visibility. It can try additional lists if the first one falls short.
+visibility. Videre can check later pages when the first page contains too
+many unavailable songs, sets or duplicates. If a public list has disappeared,
+Videre can try another list. If a later page is missing, songs already checked
+still count toward the 50.
+An access denial or a server cooldown stops the lookup.
 
 Repeated pages stop a playlist lookup. If more songs are needed, Videre
 searches the same instance for individual recordings. It favors official
-audio and credited tracks. If a page yields few new songs, Videre can try
-another search phrase sooner. It tries up to
-three searches and reads at most 60 pages in total. Availability, filters and
+audio and credited tracks. For Techno, Trance, Dubstep, Ska and Drum and Bass,
+it searches for official music videos first because general searches often
+return DJ sets. World searches keep the words “world music” together. Videre
+checks titles and tracklists for collections and allows long individual works.
+When a song or artist shares a genre's name, Videre looks for other evidence
+that the search result belongs to the genre.
+If a page yields few new songs, Videre can try another phrase sooner. It tries
+up to three phrases and reads at most 60 pages in total. Availability, filters and
 instance limits can still leave a genre with fewer than 50 songs.
 Same-route metadata retries can add requests when the instance fails. On onion
 or SOCKS connections, candidate checks run one at a time. On other connections,
@@ -327,7 +344,11 @@ the Discover grid starts with two detail requests at a time and can adjust
 between one and three. A slow request can finish while another song is
 checked. After repeated timeouts, Discover pauses for ten seconds. If you
 are still viewing that selection, it can make one automatic recovery attempt.
-An instance cooldown stops further checks and keeps tracks already verified.
+If another screen covers the selected genre, its scheduled retry waits until
+you return.
+On NerdVPN, Videre spaces out background catalog requests and observes the
+account's cooldown after a rate limit. An instance cooldown stops further
+checks and keeps tracks already verified.
 Press **Refresh** for another selection or **Retry** after a connection failure.
 Session changes discard old results. An unavailable instance never causes a
 direct catalog fallback.

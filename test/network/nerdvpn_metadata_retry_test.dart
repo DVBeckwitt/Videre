@@ -8,6 +8,8 @@ import 'package:clipious/music/services/invidious_music_catalog_service.dart';
 import 'package:clipious/network/network_proxy.dart';
 import 'package:clipious/network/nerdvpn_origin.dart';
 import 'package:clipious/player/models/backend_playback.dart';
+import 'package:clipious/player/models/music_startup_budget.dart';
+import 'package:clipious/search/models/search_type.dart';
 import 'package:clipious/service.dart';
 import 'package:clipious/settings/models/backend_selector.dart';
 import 'package:clipious/settings/models/db/server.dart';
@@ -75,6 +77,105 @@ void main() {
     api.httpClient.close();
     await NetworkProxy.instance.initialize(saved: '{}', configureNative: false);
     await database.close();
+  });
+
+  group('NerdVPN catalog', () {
+    Future<void> discover(
+        {Service? client,
+        Server server = _account,
+        Future<void> Function()? check}) async {
+      await MusicStartupBudget.speculate(() => (client ?? api).searchMusicPage(
+          'discover', SearchType.video, 1,
+          server: server, beforeRequest: check ?? () async {}));
+    }
+
+    test(
+        'foreground 429 defers background across clients but allows manual retry',
+        () async {
+      respond = (request) async => requests.length == 1
+          ? _response(request, 429, {'error': 'rate_limited'},
+              headers: {'retry-after': '7'})
+          : _response(request, 200, []);
+      final next = Service(httpClient: api.httpClient, now: () => now);
+      Future<void> search() async {
+        await api.searchMusic(
+            'manual', SearchType.video, _account, () async {});
+      }
+
+      await expectLater(
+          search(),
+          throwsA(isA<InvidiousServiceError>().having(
+              (e) => e.retryAfter, 'guidance', const Duration(seconds: 7))));
+      await search();
+      expect(delays, isEmpty);
+      now = now.add(const Duration(seconds: 2));
+      await expectLater(
+          discover(client: next),
+          throwsA(isA<RecordingRetryCooldown>().having(
+              (e) => e.retryAfter, 'remaining', const Duration(seconds: 5))));
+      expect(requests, hasLength(2));
+      now = now.add(const Duration(seconds: 5));
+      await discover(client: next);
+      expect(requests, hasLength(3));
+    });
+
+    test('Discover 429 stays within the account and origin', () async {
+      respond = (request) async => requests.length == 1
+          ? _response(request, 429, {'error': 'rate_limited'},
+              headers: {'retry-after': '2'})
+          : _response(request, 200, []);
+      await expectLater(discover(), throwsA(isA<InvidiousServiceError>()));
+      await discover(server: _account.copyWith(id: 'other'));
+      await discover(
+          server: _account.copyWith(url: 'https://$nerdVpnOnionHost'));
+      expect(
+          api.musicSpeculationCooldown(_account), const Duration(seconds: 2));
+      expect(api.recordingRetryCooldown(_account), isNull);
+      expect(delays, isEmpty);
+      expect(requests, hasLength(3));
+    });
+
+    test('an intervening 429 stops a queued Discover read', () async {
+      respond = (request) async => requests.length == 1
+          ? _response(request, 200, [])
+          : _response(request, 429, {'error': 'rate_limited'},
+              headers: {'retry-after': '7'});
+      await discover();
+      final waiting = Completer<void>();
+      final resume = Completer<void>();
+      wait = (delay) async {
+        now = now.add(delay);
+        waiting.complete();
+        await resume.future;
+      };
+      final queued = discover();
+      await waiting.future;
+      await expectLater(
+          api.searchMusic('manual', SearchType.video, _account, () async {}),
+          throwsA(isA<InvidiousServiceError>()));
+      resume.complete();
+      await expectLater(
+          queued,
+          throwsA(isA<RecordingRetryCooldown>().having(
+              (e) => e.retryAfter, 'remaining', const Duration(seconds: 7))));
+      expect(requests, hasLength(2));
+      expect(delays, [const Duration(seconds: 2)]);
+    });
+
+    test('background spacing rechecks cancellation before transport', () async {
+      respond = (request) async => _response(request, 200, []);
+      await discover();
+      var current = true;
+      wait = (delay) async {
+        current = false;
+        now = now.add(delay);
+      };
+      await expectLater(discover(check: () async {
+        if (!current) throw StateError('retired');
+      }), throwsStateError);
+      expect(requests, hasLength(1));
+      expect(delays.single, greaterThan(Duration.zero));
+    });
   });
 
   for (final origin in [

@@ -580,6 +580,35 @@ class LocalPlaylistRemovalUndo {
   LocalPlaylistRemovalUndo._(this._source, this._originalOrder, this._removed);
 }
 
+// The account owns this brief history across catalog and Service instances.
+// Never retain credentials, queries, or a database after its owner goes away.
+final class _NerdCatalogPacing {
+  DateTime? retryAt;
+  DateTime? nextRead;
+
+  Duration reserve(DateTime now) {
+    // Space concurrent Discover workers even when the server answers quickly.
+    // This is a local pacing interval, not an assumed server quota.
+    const interval = Duration(seconds: 2);
+    final next = nextRead;
+    final start = next != null && next.isAfter(now) ? next : now;
+    final delay = start.difference(now);
+    // Do not leave a backlog beyond the catalog GET's 15-second deadline.
+    if (delay >= const Duration(seconds: 15)) {
+      throw InvidiousServiceError('Music discovery is busy. Try again later.',
+          retryAfter: delay);
+    }
+    nextRead = start.add(interval);
+    return delay;
+  }
+
+  void defer(DateTime now, Duration? delay) {
+    // A missing or malformed delay gets the existing speculative backoff.
+    final until = now.add(delay ?? const Duration(seconds: 30));
+    if (retryAt == null || until.isAfter(retryAt!)) retryAt = until;
+  }
+}
+
 class Service {
   final log = Logger('Service');
   final Client httpClient;
@@ -878,8 +907,26 @@ class Service {
             statusCode: 429, retryAfter: delay));
   }
 
+  static final _nerdCatalog =
+      Expando<Map<(Object, String, String, String), _NerdCatalogPacing>>();
+
+  _NerdCatalogPacing? _nerdPacing(Server server, {bool create = false}) {
+    if (!isNerdVpnUrl(server.url)) return null;
+    final key = _speculativeMusicScope(server);
+    if (key == null) return null;
+    if (!create) return _nerdCatalog[db]?[key];
+    final accounts = _nerdCatalog[db] ??= {};
+    final now = _now();
+    accounts.removeWhere((_, value) =>
+        value.nextRead?.isAfter(now) != true &&
+        value.retryAt?.isAfter(now) != true);
+    return accounts.putIfAbsent(key, _NerdCatalogPacing.new);
+  }
+
   Duration? musicSpeculationCooldown(Server server) {
-    final retry = recordingRetryCooldown(server);
+    var retry = recordingRetryCooldown(server);
+    final advice = _nerdPacing(server)?.retryAt?.difference(_now());
+    if (advice != null && advice > (retry ?? Duration.zero)) retry = advice;
     final failure = _speculativeFailures[_speculativeMusicScope(server)];
     if (failure == null || failure.count < 2) return retry;
     final remaining = failure.until.difference(_now());
@@ -913,6 +960,7 @@ class Service {
       {void Function()? onDispatch,
       bool playbackMetadata = false,
       void Function(http.BaseResponse, bool provisional)? beforeBody,
+      VoidCallback? onSuccessBodyChunk,
       void Function(Response)? beforeResponse}) async {
     final budget = MusicStartupBudget.current;
     final speculative = MusicStartupBudget.speculative;
@@ -942,7 +990,25 @@ class Service {
           cache: MusicPlaybackCache.network);
       final client = reader(beforeRedirect);
       onDispatch?.call();
+      // An explicit retry remains a fresh request. Only background work
+      // inherits NerdVPN's guidance, including from a foreground search.
+      final watch = server != null && isNerdVpnUrl(server.url);
+      final owner = watch ? db : null;
+      final revision = _sessionRevision;
+      final key = watch ? _speculativeMusicScope(server) : null;
+      final account =
+          owner?.forProfile(server!.profileId).getAccount(server.accountId);
       final response = await client.get(request.uri, headers: headers);
+      if (response.statusCode == 429 &&
+          watch &&
+          identical(owner, db) &&
+          revision == _sessionRevision &&
+          !NetworkProxy.instance.isChanging &&
+          key == _speculativeMusicScope(server) &&
+          owner!.forProfile(server.profileId).getAccount(server.accountId) ==
+              account) {
+        _nerdPacing(server, create: true)?.defer(_now(), _retryAfter(response));
+      }
       musicPages.observe(
           server, response, () => _responseCachePolicy(response));
       beforeResponse?.call(response);
@@ -979,6 +1045,19 @@ class Service {
           cache: MusicPlaybackCache.network);
     }
 
+    if (speculative &&
+        !playbackMetadata &&
+        MusicPlaybackTrace.role == MusicRequestRole.browse &&
+        isNerdVpnUrl(server.url)) {
+      final cooldown = musicSpeculationCooldown(server);
+      if (cooldown != null) throw RecordingRetryCooldown(cooldown);
+      final delay = _nerdPacing(server, create: true)?.reserve(_now());
+      if (delay != null && delay > Duration.zero) {
+        await _wait(delay);
+        HttpRequestCancellation.current?.throwIfCancelled();
+        await beforeRedirect?.call();
+      }
+    }
     reserve();
     final client = reader(() async {
       await beforeRedirect?.call();
@@ -1013,6 +1092,9 @@ class Service {
         final status = head.statusCode;
         if (status == 429 || status == 503) {
           final delay = _retryAfter(head);
+          if (status == 429 && nerdVpn) {
+            _nerdPacing(server, create: true)?.defer(_now(), delay);
+          }
           if (delay != null) retryUntil = _now().add(delay);
           if (status == 429 || !nerdVpn) {
             _rememberRecordingCooldown(
@@ -1026,6 +1108,20 @@ class Service {
       } catch (_) {
         await head.stream.listen(null).cancel();
         rethrow;
+      }
+      if (onSuccessBodyChunk != null &&
+          head.statusCode >= 200 &&
+          head.statusCode < 300) {
+        final bytes = await http.ByteStream(head.stream.map((chunk) {
+          if (chunk.isNotEmpty) onSuccessBodyChunk();
+          return chunk;
+        })).toBytes();
+        return Response.bytes(bytes, head.statusCode,
+            request: head.request,
+            headers: head.headers,
+            isRedirect: head.isRedirect,
+            persistentConnection: head.persistentConnection,
+            reasonPhrase: head.reasonPhrase);
       }
       return Response.fromStream(head);
     }
@@ -3308,6 +3404,10 @@ class Service {
         ? metadataFailover!.coldHeaderDeadline()
         : null;
     final softDeadline = adaptiveDeadline ?? coldHeaderDeadline;
+    final musicBodyIdle = softDeadline != null &&
+            metadataFailover?.monitorWithoutSoftTimeout == true
+        ? Stopwatch()
+        : null;
     final monitorReply = handoff != null ||
         softDeadline != null ||
         metadataFailover?.monitorWithoutSoftTimeout == true;
@@ -3351,16 +3451,20 @@ class Service {
     }
 
     void beforeBody(http.BaseResponse head, bool provisional) {
-      if (coldHeaderDeadline != null) {
+      final status = head.statusCode;
+      final success = !provisional && status >= 200 && status < 300;
+      if (success) {
+        musicBodyIdle?.reset();
+        musicBodyIdle?.start();
+      } else if (coldHeaderDeadline != null) {
         softTimer?.cancel();
         softTimer = null;
       }
-      final status = head.statusCode;
       verifyingErrorReply = status >= 400;
       // An access response may arrive after the hedge begins. Preserve the
       // primary's refusal until its status, headers and body are classified.
       watchHedge?.monitorPrimaryError(verifyingErrorReply);
-      receivingSuccessBody = !provisional && status >= 200 && status < 300;
+      receivingSuccessBody = success;
       provisionalGatewayReply = provisional && verifyingErrorReply;
       if (!provisional &&
           (status >= 400 && status < 500 ||
@@ -3482,7 +3586,15 @@ class Service {
             }
             return;
           }
-          if (receivingSuccessBody && !usedBodyGrace) {
+          if (receivingSuccessBody && musicBodyIdle != null) {
+            // A Music body may take several windows to finish. Bound silence
+            // between nonempty chunks under the original hard request limit.
+            final idleRemaining = deadline - musicBodyIdle.elapsed;
+            if (idleRemaining > Duration.zero) {
+              armSoftTimeout(idleRemaining, usedBodyGrace: false);
+              return;
+            }
+          } else if (receivingSuccessBody && !usedBodyGrace) {
             if (remaining() > bodyGrace) {
               armSoftTimeout(bodyGrace, usedBodyGrace: true);
             }
@@ -3522,6 +3634,7 @@ class Service {
         return await pending.read(() => _readInstance(candidate, checkCurrent,
             playbackMetadata: true,
             beforeBody: monitorReply ? beforeBody : null,
+            onSuccessBodyChunk: first ? musicBodyIdle?.reset : null,
             beforeResponse: (first
                     ? handoff != null ||
                         browseLookup != null ||

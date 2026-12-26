@@ -100,8 +100,9 @@ class _MusicGenreCollectionState extends State<MusicGenreCollection>
   }
 
   void _refill() {
-    if (!mounted || _completedCount == 0 || _load != _GenreLoad.finished)
+    if (!mounted || _completedCount == 0 || _load != _GenreLoad.finished) {
       return;
+    }
     // A decoder failure, a hidden row or expiring evidence can free a slot.
     // Recheck on return from a covered route, never on a retired connection.
     if (widget.isCurrent() && _eligible(_tracks).length < _completedCount) {
@@ -141,7 +142,9 @@ class _MusicGenreCollectionState extends State<MusicGenreCollection>
     // A connection loss still permits an immediate manual Retry. A server
     // delay also locks that button until the instance allows another request.
     _resume = Timer(timed ? delay : const Duration(seconds: 10), () {
-      if (!_visible || _load != _GenreLoad.failed) return;
+      // A covered route can become eligible for retry, but only build()
+      // may start the request once the genre is visible again.
+      if (!mounted || _load != _GenreLoad.failed) return;
       setState(() {
         _resumed = true;
         _load = _GenreLoad.pending;
@@ -161,7 +164,6 @@ class _MusicGenreCollectionState extends State<MusicGenreCollection>
   }
 
   void _suspend() {
-    _resume?.cancel();
     if (_load != _GenreLoad.loading) return;
     _request++;
     _load = _GenreLoad.pending;
@@ -204,23 +206,15 @@ class _MusicGenreCollectionState extends State<MusicGenreCollection>
         .toList();
   }
 
-  Future<List<MusicTrack>> _optionalPlaylist(
+  Future<List<MusicTrack>?> _optionalPlaylist(
       Future<List<MusicTrack>> Function() read) async {
     try {
       return await read();
     } on InvidiousServiceError catch (error) {
-      // A missing public playlist need not disable the catalog's search.
-      // Never continue past an access refusal or a server cooldown.
-      if (!const {404, 405, 410, 501}.contains(error.statusCode) ||
-          error.blocksFurtherFeedRequests ||
-          error.isGatewayResponse ||
-          error.responseWasHtml ||
-          error.retryAfter != null) {
-        rethrow;
-      }
-      return const [];
+      if (!isMissingMusicPlaylist(error)) rethrow;
+      return null;
     } on MusicCatalogUnsupported {
-      return const [];
+      return null;
     }
   }
 
@@ -309,9 +303,12 @@ class _MusicGenreCollectionState extends State<MusicGenreCollection>
 
       if (widget.chart case final chart? when _ranked == null) {
         try {
-          _ranked = await _optionalPlaylist(() =>
+          final rows = await _optionalPlaylist(() =>
               musicCatalogService.getChartSongs(chart.id, isCurrent: current));
+          if (!current()) return;
+          _ranked = rows ?? const [];
         } on MusicChartIncomplete catch (error) {
+          if (!current()) return;
           _ranked = error.tracks;
         } on MusicPlaylistAccessChanged {
           await chart.invalidate();
@@ -323,18 +320,21 @@ class _MusicGenreCollectionState extends State<MusicGenreCollection>
       if (!current()) return;
       if (_eligible(_tracks).length < musicGenreCollectionLimit) {
         if (_editorial == null) {
+          // Only reuse pages from this request if a later search endpoint
+          // is missing. Never promote stale rows left by a cancelled load.
+          List<MusicTrack> received = const [];
           try {
             final rows = await _optionalPlaylist(() => musicCatalogService
                     .getEditorialGenreSongs(widget.genre, isCurrent: current,
                         hasEnoughRecordings: (snapshot) async {
                   if (!current()) throw const HttpRequestCancelled();
-                  _partial = snapshot;
+                  _partial = received = snapshot;
                   await admit(snapshot);
                   if (!current()) throw const HttpRequestCancelled();
                   return _eligible(_tracks).length >= musicGenreCollectionLimit;
                 }));
             if (!current()) return;
-            _editorial = rows;
+            _editorial = rows ?? received;
             _partial = null;
           } on MusicPlaylistAccessChanged {
             if (current()) setState(() => _partial = null);

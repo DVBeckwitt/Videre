@@ -219,13 +219,37 @@ Future<MusicChartPreparationResult?> _matchRankedMusicChartEntry(
         final firstPlayable =
             !includeAlternatives && identical(destination, equivalents);
         while (destination.length < 2 && matchingCopies.isNotEmpty) {
-          final playable = await playability.pickPreferred(matchingCopies,
-              toVideo: (track) => track.toVideo(),
-              isCurrent: current,
-              stopAfterFirstPlayable: firstPlayable,
-              maximumUnknownProbes:
-                  firstPlayable && destination.isNotEmpty ? 0 : probesRemaining,
-              onProbeConsidered: (_) => probesRemaining--);
+          Future<MusicTrack?> pick([HttpRequestCancellation? optional]) =>
+              playability.pickPreferred(matchingCopies,
+                  toVideo: (track) => track.toVideo(),
+                  isCurrent: () => optional?.isCancelled != true && current(),
+                  stopAfterFirstPlayable: firstPlayable,
+                  maximumUnknownProbes: firstPlayable && destination.isNotEmpty
+                      ? 0
+                      : probesRemaining,
+                  onProbeConsidered: (_) => probesRemaining--);
+          final MusicTrack? playable;
+          if (!includeAlternatives &&
+              equivalents.isNotEmpty &&
+              identical(destination, alternatives)) {
+            // A live or cover version can accompany a studio match if it is
+            // ready promptly. Leave slower checks to explicit Versions.
+            final optional = HttpRequestCancellation();
+            final detach =
+                HttpRequestCancellation.current?.onCancel(optional.cancel);
+            try {
+              playable = await optional
+                  .run(() => pick(optional))
+                  .timeout(const Duration(milliseconds: 100), onTimeout: () {
+                optional.cancel();
+                return null;
+              });
+            } finally {
+              detach?.call();
+            }
+          } else {
+            playable = await pick();
+          }
           if (!current()) {
             return isCurrent() && database.profileId == profileId
                 ? result(routeUnavailable: true)
@@ -657,19 +681,24 @@ class MusicChartPreparation extends ChangeNotifier {
             result = MusicChartPreparationResult(routeUnavailable: true);
           } else if (current()) {
             _nextWarmAt = _now().add(_warmSpacing);
-            // Bound the entire chain of searches, detail requests and probes.
-            // Cancel the transport without retiring the row's retry action.
-            result = await cancellation
-                .run(() => _matchRankedMusicChartEntry(request.entry,
-                    database: _database,
-                    profileId: _profileId,
-                    catalog: _catalog,
-                    isCurrent: () => !cancellation.isCancelled && current(),
-                    includeAlternatives: request.includeAlternatives))
-                .timeout(_lookupLimit, onTimeout: () {
+            // Revocation completes the request with null. Give cancellation
+            // one event turn to unwind before starting another search, without
+            // waiting out the lookup limit for an unresponsive transport.
+            result = await Future.any<MusicChartPreparationResult?>([
+              request.completion.future,
+              cancellation.run(() => _matchRankedMusicChartEntry(request.entry,
+                  database: _database,
+                  profileId: _profileId,
+                  catalog: _catalog,
+                  isCurrent: () => !cancellation.isCancelled && current(),
+                  includeAlternatives: request.includeAlternatives)),
+            ]).timeout(_lookupLimit, onTimeout: () {
               cancellation.cancel();
               return MusicChartPreparationResult.recordingFailure();
             });
+            if (cancellation.isCancelled) {
+              await Future<void>.delayed(Duration.zero);
+            }
           }
         } on InvidiousServiceError catch (error) {
           if (current()) {

@@ -8,14 +8,27 @@ import '../../network/http_request_cancellation.dart';
 import '../models/ranked_music_chart.dart';
 import 'music_chart_http.dart';
 
+/// The iTunes Store publishes a separate sales ranking for each genre.
+abstract interface class AppleStoreSongChart {
+  Uri? storeFeed(String countryCode, String genre);
+  Future<List<MusicChartEntry>> fetchStoreSongs(
+      String countryCode, String genre,
+      {required bool Function() isCurrent});
+}
+
 /// Apple's public RSS generator supplies its ordered Top Songs by storefront.
 /// https://performance-partners.apple.com/tools
-final class AppleMusicChartProvider implements RankedMusicChartGenreProvider {
+final class AppleMusicChartProvider
+    implements RankedMusicChartGenreProvider, AppleStoreSongChart {
   AppleMusicChartProvider({http.Client Function()? createClient})
       : _http = MusicChartHttp(
             allowedOrigins: const {'https://rss.marketingtools.apple.com'},
             createClient: createClient,
             maxBytes: 128 * 1024),
+        _storeHttp = MusicChartHttp(
+            allowedOrigins: const {'https://itunes.apple.com'},
+            createClient: createClient,
+            maxBytes: 512 * 1024),
         _genreHttp = MusicChartHttp(
             allowedOrigins: const {'https://music.apple.com'},
             createClient: createClient,
@@ -23,6 +36,67 @@ final class AppleMusicChartProvider implements RankedMusicChartGenreProvider {
 
   final MusicChartHttp _http;
   final MusicChartHttp _genreHttp;
+  final MusicChartHttp _storeHttp;
+
+  @override
+  Uri? storeFeed(String countryCode, String genre) {
+    if (!genresForMarket(countryCode).contains(genre)) return null;
+    final country = countryCode.trim().toLowerCase();
+    return Uri.https('itunes.apple.com',
+        '/$country/rss/topsongs/limit=100/genre=${_genreIdByName[genre]}/json');
+  }
+
+  @override
+  Future<List<MusicChartEntry>> fetchStoreSongs(
+      String countryCode, String genre,
+      {required bool Function() isCurrent}) async {
+    final source = storeFeed(countryCode, genre);
+    if (source == null) {
+      throw const MusicChartUnavailable(MusicChartFailure.unsupportedGenre);
+    }
+    final body = await _storeHttp.read(source,
+        accept: 'application/json',
+        contentTypes: const {'application/json', 'text/javascript'},
+        isCurrent: isCurrent);
+    // This RSS endpoint serves JSON with a JavaScript media type. Decode
+    // only strict JSON and never read the preview links or artwork.
+    const invalid = MusicChartUnavailable(MusicChartFailure.invalidResponse);
+    final Object? data;
+    try {
+      data = jsonDecode(body);
+    } on FormatException {
+      throw invalid;
+    }
+    if (data case {'feed': {'id': {'label': String uri}, 'entry': List rows}}
+        when uri == source.toString() && rows.length <= 100) {
+      final entries = <MusicChartEntry>[];
+      for (final (index, row) in rows.indexed) {
+        if (row
+            case {
+              'im:contentType': {
+                'attributes': {'term': 'Music'},
+                'im:contentType': {'attributes': {'term': 'Track'}},
+              },
+              'id': {'attributes': {'im:id': String id}},
+              'category': {'attributes': {'im:id': String tag}},
+              'im:name': {'label': String name},
+              'im:artist': {'label': String credit},
+            } when genreNames[tag] == genre && _catalogId.hasMatch(id)) {
+          final title = _label(name);
+          final artist = _label(credit);
+          if (title == null || artist == null) continue;
+          entries.add(MusicChartEntry(
+              title: title,
+              artist: artist,
+              rank: index + 1,
+              id: id,
+              genres: {genre}));
+        }
+      }
+      return List.unmodifiable(entries);
+    }
+    throw invalid;
+  }
 
   // Names are localized in the feed. Apple supplies stable catalog genre IDs.
   // The generic Music ID (34) carries no track-category information.

@@ -204,7 +204,8 @@ class MusicTopChartHeader extends StatelessWidget {
                         ? locals.musicChartPublishedGenre
                         : locals.musicChartGenreFilter,
                     style: theme.textTheme.bodySmall),
-                if (appleGenreMarket case final storefront?)
+                if (appleGenreMarket case final storefront?
+                    when !publishedGenre)
                   Text(locals.musicChartAppleGenres(storefront),
                       style: theme.textTheme.bodySmall),
                 if (genreLoading) const LinearProgressIndicator(),

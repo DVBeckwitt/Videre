@@ -634,7 +634,7 @@ void main() {
       expect(deadline != null, hasAlternate);
       if (sendsHeaders) {
         await readingBody.future;
-        expect(deadline!.isActive, isFalse);
+        expect(deadline!.isActive, isTrue);
         body.add(primaryReply.bodyBytes);
         await body.close();
       } else if (hasAlternate) {
@@ -647,6 +647,90 @@ void main() {
           routes, hasAlternate ? (sendsHeaders ? ['a'] : ['a', 'b']) : [null]);
       expect(aborted, hasAlternate && !sendsHeaders);
       if (!sendsHeaders) unawaited(body.close());
+    });
+  }
+
+  for (final (scenario, progressing, hardCap) in [
+    ('stalls after headers', false, false),
+    ('keeps progressing', true, false),
+    ('reaches the hard deadline while progressing', true, true),
+  ]) {
+    test('selected Music 200 body $scenario', () async {
+      final db = globals.db = await SembastSqfDb.createInMemory();
+      addTearDown(db.close);
+      await db.upsertServer(preferred);
+      final routes = <String?>[];
+      final body = StreamController<List<int>>();
+      var aborted = false;
+      late List<int> bytes;
+      final reading = Completer<void>();
+      body.onListen = reading.complete;
+      final client = MockClient.streaming((incoming, _) async {
+        final request = incoming as http.Request;
+        final reply = recording(request);
+        routes.add(requestCookieValue(request.headers, 'ROUTE'));
+        if (routes.length == 1) {
+          bytes = reply.bodyBytes;
+          HttpRequestCancellation.current!.onCancel(() {
+            aborted = true;
+            if (!body.isClosed) unawaited(body.close());
+          });
+          return http.StreamedResponse(body.stream, 200, request: request);
+        }
+        expect(aborted, isTrue);
+        return http.StreamedResponse(Stream.value(reply.bodyBytes), 200,
+            request: request);
+      });
+      addTearDown(client.close);
+      final api = Service(httpClient: client);
+      if (progressing) {
+        for (var i = 0; i < 3; i++) {
+          BackendPlayback(await db.getCurrentlySelectedServer(),
+                  reliabilityOwner: db,
+                  health: api.backendHealth,
+                  metadataActivity: InstanceActivity.music)
+              .recordSuccess(
+                  metadataLatency: const Duration(milliseconds: 350));
+        }
+      }
+      void Function()? expireHardDeadline;
+      final load = runZoned(
+          () => selected(
+              () => api.getMusicVideo('ABCDEFGHIJK', loadObserver: observer)),
+          zoneSpecification: ZoneSpecification(
+              createTimer: (self, parent, zone, duration, callback) {
+        final timer = parent.createTimer(zone, duration, callback);
+        if (hardCap && duration == const Duration(seconds: 15)) {
+          expireHardDeadline ??= () {
+            timer.cancel();
+            zone.run(callback);
+          };
+        }
+        return timer;
+      }));
+      await reading.future;
+      if (hardCap) {
+        body.add([bytes.first]);
+        await Future<void>.delayed(Duration.zero);
+        expireHardDeadline!();
+      } else if (progressing) {
+        for (var index = 0; index < 7; index++) {
+          await Future<void>.delayed(const Duration(milliseconds: 250));
+          if (body.isClosed) break;
+          body.add([bytes[index]]);
+        }
+        if (!body.isClosed) {
+          body.add(bytes.sublist(7));
+          await body.close();
+        }
+      }
+      try {
+        await load.timeout(const Duration(seconds: 9));
+      } finally {
+        if (!body.isClosed) await body.close();
+      }
+      expect(routes, progressing && !hardCap ? ['a'] : ['a', 'b']);
+      expect(aborted, !progressing || hardCap);
     });
   }
 

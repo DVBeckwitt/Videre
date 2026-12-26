@@ -4,7 +4,8 @@ import '../models/music_track.dart';
 
 final _spaces = RegExp(r'\s+');
 final _uploadSuffix = RegExp(
-    r'\s*[\[(]\s*(?:official (?:music )?(?:video|audio)|(?:official )?lyric video|official visuali[sz]er|music video)\s*[\])]\s*$',
+    r'(?:\s*[\[(]\s*(?:official (?:music )?(?:video|audio)|(?:official )?lyric video|official visuali[sz]er|music video)\s*[\])]|'
+    r'\s+[-–—|]\s+official (?:audio|(?:music )?video))\s*$',
     caseSensitive: false);
 final _artistSeparator = RegExp(r'\s+[-–—]\s+');
 final _topic = RegExp(r'\s+[-–—]\s+Topic$', caseSensitive: false);

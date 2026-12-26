@@ -446,6 +446,12 @@ void main() {
             genres: const {'pop'}),
     ];
     final index = MusicChartGenreIndex(const [], [
+      const MusicChartEntry(
+          rank: 1,
+          title: 'White Noise 90 Minutes',
+          artist: 'White Noise',
+          genres: {'pop'},
+          durationSeconds: 5416),
       published.first,
       ...published,
     ]);
@@ -466,6 +472,87 @@ void main() {
     expect(
         index.additionalGenreRows(const [], 'pop', hidden: [published.first]),
         published.skip(1).toList());
+  });
+
+  test('iTunes fills only remaining slots from matching storefront and genre',
+      () async {
+    var wrongMarket = false;
+    Map<String, Object> song(String id, String name,
+            {String tag = '19', String kind = 'Track'}) =>
+        {
+          'im:name': {'label': name},
+          'im:artist': {'label': 'Artist'},
+          'id': {
+            'attributes': {'im:id': id}
+          },
+          'category': {
+            'attributes': {'im:id': tag}
+          },
+          'im:contentType': {
+            'attributes': {'term': 'Music'},
+            'im:contentType': {
+              'attributes': {'term': kind}
+            }
+          }
+        };
+    final apple = AppleMusicChartProvider(
+        createClient: () => MockClient((request) async {
+              expect(request.url.toString(),
+                  'https://itunes.apple.com/us/rss/topsongs/limit=100/genre=19/json');
+              return http.Response(
+                  jsonEncode({
+                    'feed': {
+                      'id': {
+                        'label': wrongMarket
+                            ? request.url
+                                .toString()
+                                .replaceFirst('/us/', '/gb/')
+                            : request.url.toString()
+                      },
+                      'entry': [
+                        song('1', 'Same ID'),
+                        song('2', 'Same title'),
+                        song('3', 'Nonstop House Mix'),
+                        song('4', 'Other genre', tag: '7'),
+                        song('5', 'Collection', kind: 'Album'),
+                        song('6', 'Hidden'),
+                        song('7', 'Single'),
+                        song('7', 'Duplicate'),
+                        song('8', 'Another song'),
+                        song('9', 'Over cap'),
+                      ]
+                    }
+                  }),
+                  200,
+                  headers: {'content-type': 'text/javascript; charset=UTF-8'});
+            }));
+    final rows =
+        await apple.fetchStoreSongs('US', 'world', isCurrent: () => true);
+    final index = MusicChartGenreIndex(const [], rows);
+    final extra = index.storeAdditions(
+        [
+          for (var i = 0; i < 47; i++)
+            MusicChartEntry(
+                title: 'Song $i', artist: 'Artist', rank: i + 1, id: '7')
+        ],
+        const [
+          MusicChartEntry(
+              title: 'Same title', artist: 'Other credit', rank: 4, id: '1')
+        ],
+        'world',
+        hidden: const [
+          MusicChartEntry(title: 'Hidden', artist: 'Artist', rank: 26)
+        ]);
+    expect(extra.map((row) => row.rank), [7, 9]);
+    expect(extra.map((row) => row.title), ['Single', 'Another song']);
+    expect(apple.storeFeed('ZZ', 'world'), isNull);
+    wrongMarket = true;
+    await expectLater(
+        apple.fetchStoreSongs('US', 'world', isCurrent: () => true),
+        _failure(MusicChartFailure.invalidResponse));
+    await expectLater(
+        apple.fetchStoreSongs('US', 'world', isCurrent: () => false),
+        throwsA(isA<HttpRequestCancelled>()));
   });
 
   test('Published genre evidence reaches rank 100 and respects editions', () {

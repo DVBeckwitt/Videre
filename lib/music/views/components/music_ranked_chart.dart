@@ -9,6 +9,7 @@ import 'package:visibility_detector/visibility_detector.dart';
 import '../../../app/states/app.dart';
 import '../../../l10n/generated/app_localizations.dart';
 import '../../../network/network_proxy.dart';
+import '../../../player/states/player.dart';
 import '../../../router.dart';
 import '../../../utils/interfaces/db.dart';
 import '../../../utils/views/components/external_link.dart';
@@ -68,7 +69,9 @@ class _MusicRankedChartRowsState extends State<MusicRankedChartRows> {
       widget.database, widget.profileId, musicCatalogService);
 
   Future<void> _play(MusicChartEntry entry, MusicCardOrigin origin,
-      {bool versions = false, bool retry = false}) async {
+      {bool toggleIfPlaying = false,
+      bool versions = false,
+      bool retry = false}) async {
     if (!widget.isCurrent()) return;
     final catalog = musicCatalogService;
     final preparation = _preparation;
@@ -76,6 +79,13 @@ class _MusicRankedChartRowsState extends State<MusicRankedChartRows> {
     final revision = ++_revision;
     final selection = widget.selection;
     final choice = selection == null ? null : ++selection._revision;
+    if (toggleIfPlaying &&
+        context.read<PlayerCubit?>()?.toggleMusicCard(origin) == true) {
+      // Pausing or resuming this row supersedes an earlier tap still resolving.
+      if (_opening != null) setState(() => _opening = null);
+      preparation.discardObsoleteRequests();
+      return;
+    }
     bool current() =>
         mounted &&
         revision == _revision &&
@@ -346,12 +356,10 @@ class _MusicRankedChartRowsState extends State<MusicRankedChartRows> {
         ),
         onTap: opening
             ? null
-            : () => activateMusicCard(
-                context,
-                origin,
-                () => _play(entry, origin,
-                    retry: result?.routeUnavailable == true ||
-                        result == null && preparation.warmRetryDelay != null)),
+            : () => _play(entry, origin,
+                toggleIfPlaying: true,
+                retry: result?.routeUnavailable == true ||
+                    result == null && preparation.warmRetryDelay != null),
       );
     }
 
@@ -589,6 +597,8 @@ class MusicRankedChartPage extends StatelessWidget {
   final MusicRankedChartRows rows;
   final MusicRankedChartRows? appleRows;
   final Uri? appleSourcePage;
+  final MusicRankedChartRows? storeRows;
+  final Uri? storeSourcePage;
 
   const MusicRankedChartPage({
     super.key,
@@ -601,6 +611,8 @@ class MusicRankedChartPage extends StatelessWidget {
     required this.rows,
     this.appleRows,
     this.appleSourcePage,
+    this.storeRows,
+    this.storeSourcePage,
   });
 
   @override
@@ -650,23 +662,28 @@ class MusicRankedChartPage extends StatelessWidget {
                               Text(publishedGenre
                                   ? locals.musicChartPublishedGenre
                                   : locals.musicChartGenreFilter),
-                              if (appleGenreMarket case final storefront?)
+                              if (appleGenreMarket case final storefront?
+                                  when !publishedGenre)
                                 Text(locals.musicChartAppleGenres(storefront)),
                             ],
                           ),
                         )),
                       rows,
-                      if (appleRows case final additional?) ...[
+                      for (final (additional, page, key) in [
+                        if (appleRows case final rows?)
+                          (rows, appleSourcePage, 'music-chart-apple-section'),
+                        if (storeRows case final rows?)
+                          (rows, storeSourcePage, 'music-chart-store-section'),
+                      ]) ...[
                         SliverToBoxAdapter(
                             child: ListTile(
-                          key: const ValueKey('music-chart-apple-section'),
+                          key: ValueKey(key),
                           title: Text(additional.title),
                           subtitle: Text([
-                            if (appleGenreMarket case final storefront?)
-                              storefront,
+                            appleGenreMarket ?? market,
                             locals.musicTrackCount(additional.entries.length),
                           ].join(' · ')),
-                          trailing: switch (appleSourcePage) {
+                          trailing: switch (page) {
                             final source?
                                 when source.scheme == 'https' &&
                                     source.host.isNotEmpty =>

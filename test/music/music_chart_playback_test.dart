@@ -6,6 +6,7 @@ import 'package:clipious/globals.dart' as globals;
 import 'package:clipious/music/models/ranked_music_chart.dart';
 import 'package:clipious/music/models/music_track.dart';
 import 'package:clipious/music/services/music_catalog_service.dart';
+import 'package:clipious/music/services/music_genre_recording.dart';
 import 'package:clipious/music/services/music_recommendation_playability.dart';
 import 'package:clipious/music/services/music_recording_matcher.dart';
 import 'package:clipious/music/services/invidious_music_catalog_service.dart';
@@ -17,6 +18,7 @@ import 'package:clipious/service.dart';
 import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/settings/models/errors/invidious_service_error.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
+import 'package:clipious/videos/models/video.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 const _removed = 'leftthelist';
@@ -39,6 +41,7 @@ Map<String, Object?> _row(String id) => {
 
 enum _ChartCase {
   playableCopy,
+  disguisedSet,
   missingFormat,
   oversized,
   unauthorized,
@@ -183,6 +186,28 @@ MusicTrack _remaster(
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
+  test('chart detail distinguishes a two-song tracklist from song sections',
+      () {
+    final upload = Video.fromJson(_row(_playable));
+    expect(
+        isGenreRecordingCollection(upload.copyWith(
+            description: 'Tracklist:\n00:00 Opening Song\n01:53 Another Song')),
+        isTrue);
+    expect(
+        isGenreRecordingCollection(upload.copyWith(
+            description: 'Timestamps:\n00:00 Intro\n01:53 Guitar Solo')),
+        isFalse);
+  });
+
+  test('chart rows distinguish a complete EP upload from a song on an EP', () {
+    expect(
+        hasGenreCollectionLabel('After Dawn [Full EP]', _artist, 980), isTrue);
+    expect(
+        hasGenreCollectionLabel(
+            'After Dawn (from the After Dawn EP)', _artist, 212),
+        isFalse);
+  });
+
   test('chart artist punctuation preserves complete, ordered credits', () {
     const song = MusicTrack(
         videoId: _playable,
@@ -204,6 +229,33 @@ void main() {
     expect(matches('A & B, C, D & E'), isFalse);
     expect(matches('A & B, C & D', duration: 220), isFalse);
     expect(matches('A & B, C & D', title: '$_title (Live)'), isFalse);
+  });
+
+  test('chart preparation recognizes a verified pipe-labeled official audio',
+      () async {
+    final database = await SembastSqfDb.createInMemory();
+    globals.db = database;
+    addTearDown(database.close);
+    await NetworkProxy.instance.initialize(saved: '{}', configureNative: false);
+    MusicRecommendationPlayability.installForTesting(database,
+        preflight: (_, __, ___) async => true);
+    MusicTrack audio(String id, String title) => MusicTrack(
+        videoId: id,
+        title: '$_artist - $title | Official Audio',
+        artists: const [_artist],
+        uploaderName: _artist,
+        verifiedRecordingPublisher: true,
+        isListed: true);
+    final catalog = _StudioRemasterCatalog([
+      audio(_live, '$_title (Live)'),
+      audio(_playable, _title),
+    ]);
+    final prepared = await MusicChartPreparation.forProfile(
+            database, database.profileId, catalog)
+        .prepare(const MusicChartEntry(title: _title, artist: _artist, rank: 1),
+            isCurrent: () => true);
+    expect(prepared?.equivalents.map((video) => video.videoId), [_playable]);
+    expect(catalog.queries, 1);
   });
 
   test(
@@ -472,6 +524,44 @@ void main() {
     expect(await warm, isNull);
     expect(await old, isNull);
     expect(catalog.maximumActive, 1);
+  });
+
+  test('a selected chart song opens before cancelled metadata returns',
+      () async {
+    final database = await SembastSqfDb.createInMemory();
+    globals.db = database;
+    addTearDown(database.close);
+    await NetworkProxy.instance.initialize(saved: '{}', configureNative: false);
+    final probes = <String>[];
+    MusicRecommendationPlayability.installForTesting(database,
+        preflight: (video, _, __) async {
+      probes.add(video.videoId);
+      return true;
+    });
+    final catalog = _ControlledChartCatalog();
+    final preparation =
+        MusicChartPreparation.forProfile(database, database.profileId, catalog);
+    const warm = MusicChartEntry(title: 'Warm', artist: 'by Artist', rank: 1);
+    const selected =
+        MusicChartEntry(title: 'Selected', artist: 'by Artist', rank: 2);
+    final warming = preparation.warm(warm, isCurrent: () => true);
+    await catalog.started.future;
+    try {
+      final candidates = await preparation
+          .playbackCandidates(selected, isCurrent: () => true)
+          .timeout(const Duration(seconds: 2));
+      expect(candidates.single.videoId, 'song0000001');
+      expect(catalog.cancelled, isTrue);
+      expect(await warming, isNull);
+    } finally {
+      catalog.release.complete();
+    }
+    await Future<void>.delayed(Duration.zero);
+    expect(catalog.active, 0);
+    expect(catalog.searches, ['Warm by Artist', 'Selected by Artist']);
+    expect(probes, ['song0000001']);
+    expect(preparation.resultFor(warm), isNull);
+    expect(preparation.resultFor(selected)?.preferred?.videoId, 'song0000001');
   });
 
   test('a stalled recording times out and releases the next chart request',
@@ -757,6 +847,47 @@ void main() {
     expect(exactResult?.preferred?.videoId, exact.videoId);
   });
 
+  test('a matched chart remaster does not wait for a stalled live edition',
+      () async {
+    final database = await SembastSqfDb.createInMemory();
+    globals.db = database;
+    addTearDown(database.close);
+    await NetworkProxy.instance.initialize(saved: '{}', configureNative: false);
+    final release = Completer<void>();
+    var cancelled = false;
+    MusicRecommendationPlayability.installForTesting(database,
+        preflight: (video, _, current) async {
+      if (video.videoId == _live && !release.isCompleted) {
+        HttpRequestCancellation.current!.onCancel(() => cancelled = true);
+        await release.future;
+      }
+      return current();
+    });
+    const entry = MusicChartEntry(title: _title, artist: _artist, rank: 1);
+    MusicTrack track(String id, String edition) => MusicTrack(
+        videoId: id,
+        title: '$_title ($edition)',
+        artists: const [_artist],
+        isArtTrack: true,
+        isListed: true);
+    final catalog = _StudioRemasterCatalog(
+        [track(_live, 'Live'), track(_playable, 'Remastered')]);
+    final preparation =
+        MusicChartPreparation.forProfile(database, database.profileId, catalog);
+    try {
+      final candidates = await preparation
+          .playbackCandidates(entry, isCurrent: () => true)
+          .timeout(const Duration(seconds: 2));
+      expect(candidates.single.videoId, _playable);
+      expect(cancelled, isTrue);
+    } finally {
+      release.complete();
+      await Future<void>.delayed(Duration.zero);
+    }
+    final versions = await preparation.versions(entry, isCurrent: () => true);
+    expect(versions?.alternatives.single.videoId, _live);
+  });
+
   test('chart playback recovery belongs to each issued queue occurrence',
       () async {
     final database = await SembastSqfDb.createInMemory();
@@ -832,6 +963,10 @@ void main() {
     (
       _ChartCase.oversized,
       'chart ranks a large set of same-title uploads before verifying eight'
+    ),
+    (
+      _ChartCase.disguisedSet,
+      'chart skips a same-title set before probing the correct single'
     ),
     (_ChartCase.unauthorized, 'chart stops after authorization fails on media'),
     (_ChartCase.rateLimited, 'chart stops after a media cooldown'),
@@ -937,6 +1072,7 @@ void main() {
               'author': 'Cover singer - Topic'
             }
           ],
+        _ChartCase.disguisedSet ||
         _ChartCase.stalledSibling ||
         _ChartCase.metadataEarly ||
         _ChartCase.metadataSibling =>
@@ -965,10 +1101,13 @@ void main() {
               scenario == _ChartCase.mediaTemporary &&
               !recoveredRoute) {
             response.statusCode = HttpStatus.serviceUnavailable;
-          } else if (id == _badMedia && scenario != _ChartCase.mediaTemporary) {
+          } else if (id == _badMedia &&
+              scenario != _ChartCase.mediaTemporary &&
+              scenario != _ChartCase.disguisedSet) {
             response.headers.contentType = ContentType.html;
             response.write('<html>Expected a playable audio response</html>');
           } else if (id == _playable ||
+              scenario == _ChartCase.disguisedSet && id == _badMedia ||
               id == _live ||
               recoveredRoute && id == _badMedia) {
             response
@@ -1045,6 +1184,11 @@ void main() {
             response.write(jsonEncode({
               ...row,
               'genre': 'Music',
+              if (scenario == _ChartCase.disguisedSet && id == _badMedia)
+                'chapters': [
+                  for (var n = 0; n < 3; n++)
+                    {'title': 'Artist $n - Song $n', 'startTimeSeconds': n * 60}
+                ],
               'description': 'Provided to YouTube by Reference Distributor\n\n'
                   '$title · $artist\n\n'
                   '$_album\n\n'
@@ -1135,6 +1279,10 @@ void main() {
       final details =
           requests.where((path) => path.startsWith('/api/v1/videos/')).toSet();
       switch (scenario) {
+        case _ChartCase.disguisedSet:
+          expect(chosen?.videoId, _playable);
+          expect(details, contains('/api/v1/videos/$_badMedia'));
+          expect(byteRanges.keys, [_playable]);
         case _ChartCase.playableCopy:
           expect(chosen?.videoId, _playable);
           expect(details, contains('/api/v1/videos/$_removed'));

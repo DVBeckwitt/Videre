@@ -227,6 +227,7 @@ final class PausedBrowseMusicAudio {
 
 /// Owns the main Android player's decoder for the life of the Flutter engine.
 class RuntimeAudioPlayer {
+  static const _preparationTimeout = Duration(milliseconds: 2500);
   final PlayerCubit _player;
   final _retiring = <Future<void>>{};
   late final StreamSubscription<PlayerState> _changes;
@@ -268,9 +269,9 @@ class RuntimeAudioPlayer {
         consent);
     unawaited(() async {
       try {
-        final ready = await audio._load(visible).timeout(
-            const Duration(milliseconds: 2500),
-            onTimeout: () => false);
+        final ready = await audio
+            ._load(visible)
+            .timeout(_preparationTimeout, onTimeout: () => false);
         if (ready && identical(_browseAudio, audio)) {
           // The native ready acknowledgement starts its own bounded lifetime.
           audio._expiry = Timer(const Duration(seconds: 7),
@@ -418,7 +419,11 @@ class RuntimeAudioPlayer {
     bool owned() =>
         preparation.claimed || identical(_musicPreparation, preparation);
     try {
-      final ready = await decoder.initializeAndroidPlayer();
+      // A selection can claim this decoder before Android replies. If setup
+      // stalls, let the admitted song open on its ordinary decoder.
+      final ready = await decoder
+          .initializeAndroidPlayer()
+          .timeout(_preparationTimeout, onTimeout: () => false);
       if (!owned()) return null;
       if (ready) {
         preparation.ready = true;

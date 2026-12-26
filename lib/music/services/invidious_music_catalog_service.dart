@@ -27,6 +27,7 @@ import 'package:clipious/music/services/music_discover_cache.dart';
 import 'package:clipious/music/services/music_discovery_pacing.dart';
 import 'package:clipious/music/services/music_discovery_sources.dart';
 import 'package:clipious/music/services/music_genre_recording.dart';
+import 'package:clipious/music/services/music_genre_search.dart';
 import 'package:clipious/music/services/music_library_service.dart';
 import 'package:clipious/music/services/music_video_match.dart';
 import 'package:clipious/music/services/music_recording_matcher.dart';
@@ -755,7 +756,10 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
                       });
                 if (!automaticMusicCandidate(snippet)) break;
                 if (chartCandidate != null) {
-                  if (snippet.title?.trim().isNotEmpty != true) break;
+                  if (snippet.title?.trim().isNotEmpty != true ||
+                      isGenreRecordingCollection(snippet)) {
+                    break;
+                  }
                   final track = _track(snippet, covers, server,
                       knownPublic: true,
                       verifiedRecordingPublisher:
@@ -1063,6 +1067,9 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
               (video.genre?.trim().isNotEmpty == true || !verifiedRecording)) ||
           title == null ||
           title.isEmpty ||
+          // A matching search title can hide a set. Inspect chapters before
+          // converting to MusicTrack, which no longer has the track list.
+          (chartRecording && isGenreRecordingCollection(video)) ||
           !automaticMusicCandidate(video) ||
           db.getAllFilters().any((filter) => filter.filterVideo(video))) {
         return null;
@@ -1249,15 +1256,29 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
       }
 
       final pinned = region == 'US' ? usMusicGenrePlaylists[genre] : null;
+      // These alternate labels are specific to the checked playlist ID
+      // and channel. They never broaden general playlist search.
+      final pinnedLabel = switch (genre) {
+        'children’s music' => RegExp(r'\bkids songs\b'),
+        'soundtrack' => RegExp(r'\bmovie score\b'),
+        'drum and bass' => RegExp(r'\bdrum & bass\b'),
+        _ => null,
+      };
       Stream<({String id, String publisher, String? title})>
           playlists() async* {
         final tried = <String>{};
-        if (pinned != null) {
-          tried.add(pinned.id);
+        // NerdVPN can return short, overlapping mix windows for RDCLAK
+        // playlists. Prefer one regular list there and keep both sources
+        // available before falling back to a playlist search.
+        final full = region == 'US' ? usMusicGenreFullPlaylists[genre] : null;
+        final sources =
+            NerdVpnAccess.supports(server) ? [full, pinned] : [pinned, full];
+        for (final source in sources.nonNulls) {
+          if (!tried.add(source.id)) continue;
           yield (
-            id: pinned.id,
-            publisher: pinned.publisher,
-            title: usMusicGenreEditorialTitles[genre]
+            id: source.id,
+            publisher: source.publisher,
+            title: source == pinned ? usMusicGenreEditorialTitles[genre] : null
           );
         }
         final queries = {
@@ -1314,17 +1335,50 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
             final seen = <String>{};
             final recordings = <Video>[];
             final songs = <MusicTrack>[];
+            Future<bool> enough() async {
+              final snapshot = List<MusicTrack>.unmodifiable(songs);
+              onPartialResults?.call(snapshot);
+              final full = hasEnoughRecordings == null
+                  ? songs.length >= musicGenreCollectionLimit
+                  : await hasEnoughRecordings(snapshot);
+              await check();
+              return full;
+            }
+
             await for (final source in playlists()) {
               final id = source.id;
               final tails = <String>{};
               String? continuation;
+              var rowsRead = 0;
               // A native mix often returns eleven rows including the prior
               // tail. Bound requests and stop if the server repeats a window.
               for (var batch = 0; batch < 7; batch++) {
                 await check();
-                final (:page, :mix) = await api.getMusicEditorialPage(
-                    id, server, region, check,
-                    continuation: continuation);
+                final ({Playlist page, bool mix}) response;
+                try {
+                  if (batch > 0 && continuation == null) {
+                    response = (
+                      page: await api.getMusicChartPlaylistPage(
+                          id, batch + 1, server, region, check),
+                      mix: false
+                    );
+                  } else {
+                    response = await api.getMusicEditorialPage(
+                        id, server, region, check,
+                        continuation: continuation);
+                  }
+                } on InvidiousServiceError catch (error) {
+                  if (!isMissingMusicPlaylist(error)) rethrow;
+                  await check();
+                  // Keep accepted rows from earlier pages. A retired ID or
+                  // missing mix tail need not rule out the next playlist.
+                  if (continuation == null &&
+                      const {405, 501}.contains(error.statusCode)) {
+                    return songs;
+                  }
+                  break;
+                }
+                final (:page, :mix) = response;
                 await check();
                 final author = _nonBlank(page.authordId);
                 if (page.playlistId != id ||
@@ -1336,11 +1390,21 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
                     author == null &&
                         source.title != null &&
                         normalized(source.title!) != normalized(page.title) ||
-                    !label.hasMatch(normalized(page.title))) {
+                    !label.hasMatch(normalized(page.title)) &&
+                        !(id == pinned?.id &&
+                            pinnedLabel?.hasMatch(normalized(page.title)) ==
+                                true)) {
                   throw const MusicPlaylistAccessChanged();
                 }
-                final before = songs.length;
-                for (final video in page.videos.take(_maximumChartTracks)) {
+                // A single response can contain over 200 rows. Allow up to
+                // three standard pages, checking each window as soon as it
+                // fills so a useful first page does not wait for spares.
+                var before = songs.length;
+                for (final video in page.videos.take(3 * _maximumChartTracks)) {
+                  if (songs.length - before == musicGenreCollectionLimit) {
+                    if (await enough()) return songs;
+                    before = songs.length;
+                  }
                   if (_videoId.hasMatch(video.videoId) &&
                       video.title?.trim().isNotEmpty == true &&
                       (video.lengthSeconds ?? 0) > 0 &&
@@ -1350,25 +1414,30 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
                       seen.add(video.videoId)) {
                     if (recordings.any((other) => sameDiscoveryRecording(
                         other, video,
-                        verifiedPublishers: const {}))) continue;
+                        verifiedPublishers: const {}))) {
+                      continue;
+                    }
                     recordings.add(video);
                     songs.add(_track(video, covers, server,
                         playlistEntry: true, provisionalPlaylistOrigin: true));
                   }
                 }
-                if (songs.length > before) {
-                  final snapshot = List<MusicTrack>.unmodifiable(songs);
-                  onPartialResults?.call(snapshot);
-                  final full = hasEnoughRecordings == null
-                      ? songs.length >= musicGenreCollectionLimit
-                      : await hasEnoughRecordings(snapshot);
-                  await check();
-                  if (full) return songs;
+                if (songs.length > before && await enough()) return songs;
+                final rowCount = page.videos.length + page.removedByFilter;
+                rowsRead += rowCount;
+                if (!mix &&
+                    (rowsRead >= page.videoCount ||
+                        rowCount < _maximumChartTracks ||
+                        batch >= 2)) {
+                  break;
                 }
-                if (!mix || page.videos.isEmpty) break;
+                if (page.videos.isEmpty) {
+                  if (mix) break;
+                  continue;
+                }
                 final tail = page.videos.last.videoId;
                 if (!_videoId.hasMatch(tail) || !tails.add(tail)) break;
-                continuation = tail;
+                if (mix) continuation = tail;
               }
             }
             return songs;
@@ -1417,13 +1486,9 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
         key.onReset?.call();
       }
       final songs = progress.songs;
-      final query = musicExploreGenreQuery(genre);
-      final style = query.replaceFirst(RegExp(r' music$'), '');
-      // Some instances return only a short shelf of mixes for "<style> music".
-      // Keep alternatives specific to the selected genre and instance.
-      final queries = [query, '$style songs', '$style official music video'];
       final sources = progress.sources ??= [
-        for (final phrase in queries) _GenreSearch(phrase),
+        for (final phrase in musicExploreGenreQueries(genre))
+          _GenreSearch(phrase),
       ];
       final isAdmissionCurrent = key.isAdmissionCurrent;
       if (isAdmissionCurrent != null && filterBatch != null) {
@@ -1642,23 +1707,57 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
         ...rankAutomaticMusicVideos(lane,
             artist: artist, recentlyPlayed: history.recentlyPlayed),
     ];
-    final ordered = genre != null
-        ? rankDiscoverySources(ranked,
-            verifiedPublishers: verifiedUploads.keys.toSet())
-        : discoveryPublishers == null
-            ? ranked
-            : rankDiscoverySources(ranked,
-                artist: artist,
-                verifiedPublishers: discoveryPublishers.keys.toSet());
+    final publishers = genre == null ? discoveryPublishers : verifiedUploads;
+    var ordered = publishers == null
+        ? ranked
+        : rankDiscoverySources(ranked,
+            artist: artist, verifiedPublishers: publishers.keys.toSet());
+    final listingEvidence = <(String, String), GenreSearchEvidence>{};
+    if (genre != null) {
+      // Prefer tagged listings within the existing preview budget. Keep
+      // ambiguous titles for details, which may supply missing style tags.
+      final preferred = <Video>[];
+      final fallback = <Video>[];
+      final ambiguous = <Video>[];
+      for (final row in ordered) {
+        final evidence = genreSearchEvidence(row, genre);
+        final author = row.authorId;
+        if (author != null && _channelId.hasMatch(author)) {
+          listingEvidence[(row.videoId, author)] = evidence;
+        }
+        switch (evidence) {
+          case GenreSearchEvidence.match:
+            preferred.add(row);
+          case GenreSearchEvidence.unknown:
+            fallback.add(row);
+          default:
+            ambiguous.add(row);
+        }
+      }
+      ordered = [...preferred, ...fallback, ...ambiguous];
+    }
     final ids = ordered.take(maximumCandidates).map((v) => v.videoId).toList();
     return (
       ids: ids,
       listings: ordered.take(maximumCandidates).toList(),
       musicEvidence: genre != null
-          ? (video, authorVerified) => isGenreRecording(video,
-              verifiedPublisher: authorVerified ||
+          ? (video, authorVerified) {
+              final verified = authorVerified ||
                   (video.authorId != null &&
-                      verifiedUploads[video.videoId] == video.authorId))
+                      verifiedUploads[video.videoId] == video.authorId);
+              if (!isGenreRecording(video, verifiedPublisher: verified)) {
+                return false;
+              }
+              final detail = genreSearchEvidence(video, genre);
+              if (detail == GenreSearchEvidence.conflict) return false;
+              if (detail == GenreSearchEvidence.match) return true;
+              final listing =
+                  listingEvidence[(video.videoId, video.authorId ?? '')] ??
+                      GenreSearchEvidence.unknown;
+              return listing == GenreSearchEvidence.match ||
+                  (listing == GenreSearchEvidence.unknown &&
+                      detail == GenreSearchEvidence.unknown);
+            }
           : choco
               ? (video, authorVerified) {
                   // Search can credit an artist while the recording names

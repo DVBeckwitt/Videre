@@ -207,6 +207,31 @@ void main() {
     expect(catalog.invalidations, 0);
   });
 
+  testWidgets('a missing later page retains approved rows for search fallback',
+      (tester) async {
+    catalog.editorial = const [_song];
+    catalog.nextPageError = InvidiousServiceError('Missing', statusCode: 404);
+    await show(tester);
+    expect(catalog.completed, 1);
+    expect(catalog.counted, 1);
+    expect(find.text('Song'), findsOneWidget);
+    expect(retry, findsNothing);
+  });
+
+  testWidgets('the single scheduled retry waits for a covered genre to return',
+      (tester) async {
+    catalog.failure = const MusicCatalogConnectionFailure('Offline');
+    await show(tester);
+    await show(tester, visible: false);
+    await tester.pump(const Duration(seconds: 20));
+    expect(catalog.attempts, hasLength(1));
+    catalog.failure = null;
+    await show(tester);
+    expect(catalog.attempts, hasLength(2));
+    expect(catalog.completed, 1);
+    expect(retry, findsNothing);
+  });
+
   testWidgets('verified previews stay ahead of editorial spares',
       (tester) async {
     catalog.editorial = [

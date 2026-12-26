@@ -72,9 +72,32 @@ String musicExploreGenreLabel(String genre, AppLocalizations locals) =>
       _ => '${genre[0].toUpperCase()}${genre.substring(1)}',
     };
 
-String musicExploreGenreQuery(String genre) => switch (genre) {
-      'hip-hop/rap' => 'hip hop music',
-      'r&b/soul' => 'r&b soul music',
-      'children’s music' => 'children\'s music',
-      _ => '$genre music',
-    };
+/// The preview and collection start on the same shelf. Preserve the other
+/// searches for pagination when the first one does not supply enough songs.
+List<String> musicExploreGenreQueries(String genre) {
+  final style = switch (genre) {
+    'hip-hop/rap' => 'hip hop',
+    'r&b/soul' => 'r&b soul',
+    'children’s music' => "children's",
+    _ => genre,
+  };
+  // Removing "music" here returns songs with "World" in their title.
+  if (style == 'world') {
+    return const [
+      'world music',
+      '"world music" songs',
+      '"world music" official audio'
+    ];
+  }
+  final general = '$style music';
+  final singles = '$style official music video';
+  // General searches for these styles often start with full-length DJ sets.
+  if (const {'techno', 'trance', 'dubstep', 'ska', 'drum and bass'}
+      .contains(style)) {
+    return [singles, '$style songs', general];
+  }
+  return [general, '$style songs', singles];
+}
+
+String musicExploreGenreQuery(String genre) =>
+    musicExploreGenreQueries(genre).first;

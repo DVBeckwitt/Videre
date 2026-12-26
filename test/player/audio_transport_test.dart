@@ -503,9 +503,10 @@ Future<void> _withRadioPlayer(
   });
 }
 
-Future<void> _waitForRadio(bool Function() ready, String reason) async {
+Future<void> _waitForRadio(bool Function() ready, String reason,
+    {Duration timeout = const Duration(seconds: 3)}) async {
   final deadline = Stopwatch()..start();
-  while (!ready() && deadline.elapsed < const Duration(seconds: 3)) {
+  while (!ready() && deadline.elapsed < timeout) {
     await Future<void>.delayed(const Duration(milliseconds: 5));
   }
   expect(ready(), isTrue, reason: reason);
@@ -525,6 +526,7 @@ void main() {
     'long browse race',
     'initialization races details',
     'failed initialization races details',
+    'stalled initialization races details',
     'visible Discover',
     'deferred artwork',
     'tuning during Discover',
@@ -660,6 +662,24 @@ void main() {
                   'the selected song has claimed the in-flight decoder');
               expect(admittedAtInitialization, [false]);
               expect(platform.players, isEmpty);
+              if (scenario.startsWith('stalled')) {
+                await _waitForRadio(() => platform.player?.plays == 1,
+                    'the admitted song starts while optional setup is stalled',
+                    timeout: const Duration(seconds: 6));
+                final playing = platform.player!;
+                initialization.complete();
+                await _waitForRadio(
+                    () =>
+                        platform.players.length == 2 &&
+                        platform.player!.events.isClosed,
+                    'the late empty decoder is released');
+                expect(platform.player!.loads, isEmpty);
+                expect(platform.player!.plays, 0);
+                expect(playing.loads, hasLength(1));
+                expect(playing.events.isClosed, isFalse);
+                await selecting;
+                return;
+              }
               if (fails) {
                 initialization.completeError(StateError('test initialization'));
               } else {

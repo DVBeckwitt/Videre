@@ -499,6 +499,164 @@ void main() {
         expect(requests, hasLength(3));
       });
 
+      test(
+          'a missing mix continuation keeps songs and fills from the next playlist',
+          () async {
+        final nextId = id.replaceRange(id.length - 1, id.length, 'b');
+        respond = (request) async {
+          final path = request.url.path;
+          if (path == '/api/v1/search') {
+            return _json([
+              row,
+              {...row, 'playlistId': nextId}
+            ], request);
+          }
+          if (path == '/api/v1/playlists/$id') {
+            return _json({
+              'mixId': id,
+              'title': 'Classical Essentials',
+              'videos': [for (var i = 0; i < 11; i++) rankedSong(i)],
+            }, request);
+          }
+          if (path == '/api/v1/mixes/$id') {
+            return http.Response('Missing', 404, request: request);
+          }
+          expect(path, '/api/v1/playlists/$nextId');
+          return _json({
+            ...page(),
+            'playlistId': nextId,
+            'videos': [for (var i = 10; i < 50; i++) rankedSong(i)],
+          }, request);
+        };
+        expect((await load()).map((song) => song.videoId),
+            List.generate(50, _discoveryId));
+        expect(requests, hasLength(4));
+      });
+
+      test('a retired pinned playlist does not prevent editorial discovery',
+          () async {
+        await db.saveSetting(SettingsValue(browsingCountry, 'US'));
+        final pin = usMusicGenrePlaylists['classical']!;
+        respond = (request) async {
+          if (request.url.path == '/api/v1/playlists/${pin.id}') {
+            return http.Response('Gone', 410, request: request);
+          }
+          if (request.url.path == '/api/v1/search') {
+            return _json([row], request);
+          }
+          expect(request.url.path, '/api/v1/playlists/$id');
+          return _json(page(), request);
+        };
+        expect((await load()).length, greaterThanOrEqualTo(50));
+        expect(requests, hasLength(3));
+      });
+
+      for (final code in [403, 429, 404]) {
+        test('editorial refusal or cooldown stops before other sources ($code)',
+            () async {
+          await db.saveSetting(SettingsValue(browsingCountry, 'US'));
+          respond = (request) async => http.Response('Stop', code,
+              request: request,
+              headers: {if (code == 404) 'retry-after': '30'});
+          await expectLater(load(), throwsA(isA<InvidiousServiceError>()));
+          expect(requests, hasLength(1));
+        });
+      }
+
+      test('a large genre page can supply the last song beyond row 200',
+          () async {
+        await db.saveSetting(SettingsValue(browsingCountry, 'US'));
+        final source = usMusicGenrePlaylists['blues']!;
+        respond = (request) async {
+          expect(request.url.path, '/api/v1/playlists/${source.id}');
+          return _json({
+            ...page(author: source.publisher),
+            'playlistId': source.id,
+            'title': 'Blues Music Playlist',
+            'videoCount': 201,
+            'videos': [
+              for (var i = 0; i < 49; i++) rankedSong(i),
+              for (var i = 49; i < 200; i++)
+                {...rankedSong(i), 'title': 'Full Album $i'},
+              rankedSong(200),
+            ],
+          }, request);
+        };
+        final songs = await catalog.getEditorialGenreSongs('blues',
+            isCurrent: () => true);
+        expect(songs, hasLength(50));
+        expect(songs.last.videoId, _discoveryId(200));
+        expect(requests, hasLength(1));
+      });
+
+      for (final changed in [false, true]) {
+        test(
+            'a filtered hundred-row genre playlist checks the next page '
+            '(publisher changed=$changed)', () async {
+          await db.saveSetting(SettingsValue(browsingCountry, 'US'));
+          final source = usMusicGenrePlaylists['blues']!;
+          final pages = <String>[];
+          respond = (request) async {
+            if (request.url.path == '/api/v1/search') {
+              return _json([], request);
+            }
+            expect(request.url.path, '/api/v1/playlists/${source.id}');
+            final number = request.url.queryParameters['page']!;
+            pages.add(number);
+            final second = number == '2';
+            return _json({
+              ...page(
+                  author: second && changed ? _channelId : source.publisher),
+              'playlistId': source.id,
+              'title': 'Blues Music Playlist',
+              'videoCount': 110,
+              'videos': [
+                if (!second) ...[
+                  for (var i = 0; i < 40; i++) rankedSong(i),
+                  for (var i = 40; i < 100; i++)
+                    {...rankedSong(i), 'title': 'Full Album $i'},
+                ] else
+                  for (var i = 100; i < 110; i++) rankedSong(i),
+              ],
+            }, request);
+          };
+          final snapshots = <int>[];
+          final load = catalog.getEditorialGenreSongs('blues',
+              isCurrent: () => true,
+              onPartialResults: (songs) => snapshots.add(songs.length));
+          if (changed) {
+            await expectLater(load, throwsA(isA<MusicPlaylistAccessChanged>()));
+            expect(snapshots, [40]);
+          } else {
+            final result = await load;
+            expect(snapshots, [40, 50]);
+            expect(result.map((song) => song.videoId).toSet(), hasLength(50));
+          }
+          expect(pages, ['1', '2']);
+          expect(requests, hasLength(2));
+        });
+      }
+
+      test('each US genre has a direct list before broad search', () {
+        final supported = {
+          ...usMusicGenreCharts.keys,
+          ...usMusicGenrePlaylists.keys,
+        };
+        expect(supported, containsAll(musicExploreGenres));
+        for (final source in [
+          ...usMusicGenrePlaylists.values,
+          ...usMusicGenreFullPlaylists.values,
+        ]) {
+          expect(source.id, matches(RegExp(r'^(?:PL|RDCLAK5uy_)[\w-]+$')));
+          expect(source.publisher, matches(RegExp(r'^UC[\w-]{22}$')));
+        }
+        for (final entry in usMusicGenrePlaylists.entries) {
+          if (!entry.value.id.startsWith('RDCLAK5uy_')) continue;
+          expect(usMusicGenreFullPlaylists[entry.key]?.id, startsWith('PL'),
+              reason: entry.key);
+        }
+      });
+
       for (final entry in usMusicGenreEditorialTitles.entries) {
         test('US ${entry.key} reads the audited editorial ID directly',
             () async {
@@ -519,6 +677,36 @@ void main() {
           expect(requests, hasLength(1));
         });
       }
+
+      test('short House mix uses the checked public list before search',
+          () async {
+        await db.saveSetting(SettingsValue(browsingCountry, 'US'));
+        final mix = usMusicGenrePlaylists['house']!;
+        final full = usMusicGenreFullPlaylists['house']!;
+        respond = (request) async {
+          if (request.url.path == '/api/v1/playlists/${mix.id}') {
+            return _json({
+              ...page(),
+              'playlistId': mix.id,
+              'title': usMusicGenreEditorialTitles['house'],
+              'videos': [for (var i = 0; i < 49; i++) rankedSong(i)],
+              'videoCount': 49,
+            }, request);
+          }
+          expect(request.url.path, '/api/v1/playlists/${full.id}');
+          return _json({
+            ...page(author: full.publisher),
+            'playlistId': full.id,
+            'title': 'Classic House Bangers',
+            'videos': [rankedSong(3), rankedSong(49)],
+            'videoCount': 2,
+          }, request);
+        };
+        final tracks = await catalog.getEditorialGenreSongs('house',
+            isCurrent: () => true);
+        expect(tracks.map((item) => item.videoId).toSet(), hasLength(50));
+        expect(requests, hasLength(2));
+      });
 
       for (final genre in ['ambient', 'afrobeats']) {
         test('US $genre requires the curated channel for its recordings',
@@ -5161,6 +5349,117 @@ void main() {
     expect(tracks.single.verifiedRecordingPublisher, isTrue);
   });
 
+  for (final genre in ['techno', 'trance', 'dubstep', 'ska', 'drum and bass']) {
+    test('$genre preview and full genre try singles before mix-heavy pages',
+        () async {
+      final queries = <String>[];
+      respond = (request) async {
+        expect(request.url.path, '/api/v1/search');
+        queries.add(request.url.queryParameters['q']!);
+        return _json([], request);
+      };
+      await catalog.getGenreSongs(genre);
+      expect(queries, ['$genre official music video']);
+      queries.clear();
+      await catalog.getGenreCollection(genre, isCurrent: () => true);
+      expect(queries,
+          ['$genre official music video', '$genre songs', '$genre music']);
+    });
+  }
+
+  for (final (genre, title) in [
+    ('world', 'Daft Punk - Around The World (Official Music Video)'),
+    (
+      'trance',
+      'Metro Boomin, Travis Scott, Young Thug - Trance (Official Music Video)'
+    ),
+    ('house', 'Test artist - House (Official Audio)'),
+  ]) {
+    test('$genre search needs independent evidence for title collisions',
+        () async {
+      final rows = [
+        for (var i = 0; i < 4; i++)
+          {
+            ..._discoveryVideo(i),
+            'title':
+                i < 2 ? title : 'Test artist - Recording $i (Official Audio)',
+            'authorVerified': true,
+            if (i == 0) 'keywords': [genre],
+            if (i == 3) 'keywords': ['$genre music'],
+          },
+      ];
+      respond = (request) async {
+        if (request.url.path.endsWith('/search')) {
+          return _json(
+              request.url.queryParameters['page'] == '1' ? rows : [], request);
+        }
+        final id = request.url.pathSegments.last;
+        return _json({
+          ...rows.singleWhere((row) => row['videoId'] == id),
+          if (id == _discoveryId(1)) 'description': 'Genre: $genre',
+          if (id == _discoveryId(2)) 'description': 'Genre: Jazz',
+        }, request);
+      };
+      final songs = await catalog.getGenreSongs(genre);
+      expect(
+          songs.map((song) => song.videoId),
+          unorderedEquals([
+            _discoveryId(1),
+            _discoveryId(3),
+          ]));
+      expect(songs.first.videoId, _discoveryId(3));
+      final collection =
+          await catalog.getGenreCollection(genre, isCurrent: () => true);
+      expect(
+          collection.map((song) => song.videoId),
+          unorderedEquals([
+            _discoveryId(1),
+            _discoveryId(3),
+          ]));
+    });
+  }
+
+  test('World search keeps listing tags specific to the same publisher',
+      () async {
+    final rows = [
+      for (var i = 0; i < 4; i++)
+        {
+          ..._discoveryVideo(i),
+          'title': i == 3
+              ? 'New Song (Official Audio)'
+              : 'Ordinary World (Official Audio)',
+          'authorVerified': true,
+          if (i != 3) 'keywords': ['World Music'],
+        },
+    ];
+    respond = (request) async {
+      if (request.url.path.endsWith('/search')) return _json(rows, request);
+      final id = request.url.pathSegments.last;
+      return _json({
+        ...rows.singleWhere((row) => row['videoId'] == id),
+        'keywords': [],
+        if (id == _discoveryId(1)) 'authorId': 'UCbbbbbbbbbbbbbbbbbbbbbb',
+        if (id == _discoveryId(2)) 'description': 'Genre: Jazz',
+      }, request);
+    };
+    final songs = await catalog.getGenreSongs('world');
+    expect(songs.map((song) => song.videoId),
+        unorderedEquals([_discoveryId(0), _discoveryId(3)]));
+  });
+
+  test(
+      'World search keeps the genre phrase instead of searching for World alone',
+      () async {
+    final queries = <String>[];
+    respond = (request) async {
+      queries.add(request.url.queryParameters['q']!);
+      return _json([], request);
+    };
+    await catalog.getGenreCollection('world', isCurrent: () => true);
+    expect(queries,
+        ['world music', '"world music" songs', '"world music" official audio']);
+  });
+
   test('selected genre rotates a low-yield phrase and resumes its next page',
       () async {
     final searches = <(String, int)>[];
@@ -5435,6 +5734,72 @@ void main() {
       work.copyWith(title: 'Classical Essentials Playlist'),
     ]) {
       expect(isGenreRecording(collection, trustedGenreList: true), isFalse);
+    }
+  });
+
+  test(
+      'genre filters distinguish noise loops and continuous channels from named songs',
+      () {
+    final row = Video.fromJson(_genreVideo(0));
+    for (final (title, seconds, collection) in [
+      ('White Noise 90 Minutes', 5416, true),
+      ('Pink Noise For Sleeping (Loopable)', 300, true),
+      ('White Noise 11:11 (Continuous Loop)', 672, true),
+      ('Relaxing Christmas Piano Music 24/7 - Sleep, Study & Relax', 433, true),
+      ('White Noise', 203, false),
+      ('24/7 (Official Music Video)', 235, false),
+      ('Sleep', 240, false),
+      ('A Smaller Moon (Sleep)', 209, false),
+      ('24/7 (Club Mix)', 427, false),
+    ]) {
+      expect(
+          isGenreRecordingCollection(
+              row.copyWith(title: title, lengthSeconds: seconds)),
+          collection,
+          reason: title);
+    }
+  });
+
+  test('genre collection labels distinguish sets, editions and song sections',
+      () {
+    final work = Video.fromJson({..._genreVideo(0), 'lengthSeconds': 4500});
+    for (final title in [
+      'Evening Selection (Nonstop House Mix)',
+      'Evening Selection (Continuous Deep House Mix)',
+      'Evening Selection (Multi-Track Mix)',
+      'Evening Selection (2-Hour House Mix)',
+      'Festival Recording: Full DJ-set',
+      'Drum & Bass Yearmix 2026',
+      'Best Drum & Bass Set 2023 | Artist One, Artist Two',
+      'Uplifting Trance Set',
+      '1 Hour of World Music - Music From Different Cultures',
+      'Evening Selection [Full‑Album]',
+    ]) {
+      expect(isGenreRecordingCollection(work.copyWith(title: title)), isTrue,
+          reason: title);
+    }
+    for (final title in [
+      'Best of Me (Live)',
+      'Long Passage (Extended Mix)',
+      'Long Passage (Elena Ferris Mix)',
+      'Summer Sunset',
+      'Set Me Free (Extended Mix)',
+    ]) {
+      expect(
+          isGenreRecording(work.copyWith(title: title), trustedGenreList: true),
+          isTrue,
+          reason: title);
+    }
+    for (final (description, collection) in [
+      ('Tracklist:\n[0:00] Opening\n[5:00] Crossing\n[10:00] Night', true),
+      ('0:00 Iris - Opening\n5:00 Birch - Crossing\n10:00 Fern - Night', true),
+      ('Timestamps:\n0:00 Intro\n5:00 Verse\n10:00 Outro', false),
+      ('0:00 I - Lento\n5:00 II - Andante\n10:00 III - Allegro', false),
+    ]) {
+      expect(
+          isGenreRecordingCollection(work.copyWith(description: description)),
+          collection,
+          reason: description);
     }
   });
 
