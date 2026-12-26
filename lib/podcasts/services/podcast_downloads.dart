@@ -70,6 +70,13 @@ class PodcastDownloadProgress {
   double? get fraction => total > 0 ? (received / total).clamp(0, 1) : null;
 }
 
+class _DownloadIndex {
+  final Map<String, PodcastDownload> byId;
+  late final List<PodcastDownload> entries = List.unmodifiable(byId.values);
+
+  _DownloadIndex(this.byId);
+}
+
 /// Private podcast files and completion metadata, fixed to one local profile.
 /// These transfers never use Invidious accounts or the video download pipeline.
 class PodcastDownloads extends ChangeNotifier {
@@ -115,7 +122,7 @@ class PodcastDownloads extends ChangeNotifier {
   CancelToken? _token;
   String? _activeId;
   String? _cachedValue;
-  List<PodcastDownload> _entries = const [];
+  var _cachedIndex = _DownloadIndex(const {});
   bool _closed = false;
 
   String get profileId => _database.profileId;
@@ -154,29 +161,31 @@ class PodcastDownloads extends ChangeNotifier {
     }
   }
 
-  List<PodcastDownload> get entries {
+  List<PodcastDownload> get entries => _index.entries;
+
+  _DownloadIndex get _index {
     final stored = _database.getSettings(podcastDownloadsSetting)?.value;
-    if (_cachedValue == stored) return _entries;
+    if (_cachedValue == stored) return _cachedIndex;
     _cachedValue = stored;
-    _entries = const [];
+    _cachedIndex = _DownloadIndex(const {});
     if (stored == null || stored.length > _maximumMetadataBytes) {
-      return _entries;
+      return _cachedIndex;
     }
     try {
       final value = jsonDecode(stored);
       if (value is! Map || value['version'] != 1 || value['entries'] is! List) {
-        return _entries;
+        return _cachedIndex;
       }
       final unique = <String, PodcastDownload>{};
       for (final item in (value['entries'] as List).take(_maximumEntries)) {
         final download = PodcastDownload.tryParse(item);
         if (download != null) unique[download.episode.id] = download;
       }
-      _entries = List.unmodifiable(unique.values);
+      _cachedIndex = _DownloadIndex(unique);
     } on FormatException {
       // Damaged metadata never turns a staging file into an offline episode.
     }
-    return _entries;
+    return _cachedIndex;
   }
 
   Future<File> _file(String episodeId,
@@ -189,9 +198,10 @@ class PodcastDownloads extends ChangeNotifier {
         folder.path, '${digest(episodeId)}.${isVideo ? 'video' : 'audio'}'));
   }
 
-  bool hasEpisode(PodcastEpisode episode) => entries.any((entry) =>
-      entry.episode.id == episode.id &&
-      entry.episode.isVideo == episode.isVideo);
+  bool hasEpisode(PodcastEpisode episode) {
+    final saved = _index.byId[episode.id];
+    return saved != null && saved.episode.isVideo == episode.isVideo;
+  }
 
   Future<String?> localEpisodePath(PodcastEpisode episode) =>
       _localPath(episode.id, isVideo: episode.isVideo);
@@ -199,8 +209,7 @@ class PodcastDownloads extends ChangeNotifier {
   Future<String?> localPath(String episodeId) => _localPath(episodeId);
 
   Future<String?> _localPath(String episodeId, {bool? isVideo}) async {
-    final download =
-        entries.where((entry) => entry.episode.id == episodeId).firstOrNull;
+    final download = _index.byId[episodeId];
     if (download == null ||
         (isVideo != null && download.episode.isVideo != isVideo)) {
       return null;
@@ -250,7 +259,8 @@ class PodcastDownloads extends ChangeNotifier {
       await _database
           .saveSetting(SettingsValue(podcastDownloadsSetting, value));
       _cachedValue = value;
-      _entries = List.unmodifiable(next);
+      _cachedIndex =
+          _DownloadIndex({for (final item in next) item.episode.id: item});
     });
   }
 
@@ -305,15 +315,14 @@ class PodcastDownloads extends ChangeNotifier {
       if ((clean.lengthBytes ?? 0) > maximumDownloadBytes) {
         throw const FormatException('The download exceeds the allowed size');
       }
-      if (entries.length >= _maximumEntries &&
-          !entries.any((entry) => entry.episode.id == episode.id)) {
+      final saved = _index.byId;
+      final previous = saved[episode.id];
+      if (saved.length >= _maximumEntries && previous == null) {
         throw StateError('The podcast download library is full.');
       }
       // Stage the new rendition separately so its predecessor remains playable
       // until both the replacement file and its metadata are saved.
-      if (entries.any((entry) =>
-          entry.episode.id == episode.id &&
-          entry.episode.isVideo != clean.isVideo)) {
+      if (previous != null && previous.episode.isVideo != clean.isVideo) {
         previousFormat = await _file(episode.id, isVideo: !clean.isVideo);
       }
       finalFile = await _file(episode.id,
