@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -6,11 +8,16 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import '../../../app/states/app.dart';
 import '../../../globals.dart';
 import '../../../l10n/generated/app_localizations.dart';
+import '../../../network/gateway_session_bridge.dart';
+import '../../../network/http_request_cancellation.dart';
+import '../../../network/nerdvpn_access.dart';
 import '../../../network/network_proxy.dart';
+import '../../../settings/models/errors/invidious_service_error.dart';
 import '../../../settings/models/instance_activity_preferences.dart';
 import '../../../utils/views/components/external_link.dart';
 import '../../models/music_track.dart';
 import '../../services/music_catalog_service.dart';
+import '../../services/music_recommendation_playability.dart';
 import '../../services/playlist_export.dart';
 import '../../services/playlist_import_matcher.dart';
 import 'music_library_actions.dart';
@@ -35,11 +42,17 @@ class _ImportScreenState extends State<_ImportScreen> {
   final _catalog = musicCatalogService;
   final _proxyRevision = NetworkProxy.instance.revision;
   final _musicRouteRevision = InstanceActivityPreferences.revision.value;
+  final _requests = HttpRequestCancellation();
+  final _repeated = <PlaylistExportTrack, PlaylistImportMatch>{};
+  late final _proof =
+      MusicRecommendationPlayability.forProfile(_database, _database.profileId);
+  late int _probeRevision;
+  Timer? _cooldown;
   late final _matcher = PlaylistImportMatcher(
     catalog: _catalog,
     database: _database,
     profileId: _database.profileId,
-    isCurrent: () => _current,
+    isCurrent: () => _searchCurrent,
   );
   List<PlaylistExport> _playlists = const [];
   int _selected = 0;
@@ -51,6 +64,9 @@ class _ImportScreenState extends State<_ImportScreen> {
   String? _error;
 
   AppLocalizations get _locals => AppLocalizations.of(context)!;
+  bool get _searchCurrent =>
+      _current && _probeRevision == _proof.routeFailureRevision;
+  bool get _canSearch => !_busy && _current && _cooldown == null;
   bool get _current =>
       mounted &&
       !_closed &&
@@ -72,6 +88,7 @@ class _ImportScreenState extends State<_ImportScreen> {
 
   @override
   void dispose() {
+    _cancel();
     NetworkProxy.instance.changes.removeListener(_routeChanged);
     InstanceActivityPreferences.revision.removeListener(_routeChanged);
     super.dispose();
@@ -79,13 +96,20 @@ class _ImportScreenState extends State<_ImportScreen> {
 
   void _routeChanged() {
     if (_current || !mounted || _closed) return;
+    _cancel();
     setState(() => _error = _locals.playlistExportRouteChanged);
+  }
+
+  void _cancel() {
+    _cooldown?.cancel();
+    _requests.cancel();
   }
 
   void _close([String? id]) {
     final route = ModalRoute.of<String>(context);
     if (route == null || !route.isActive) return;
     _closed = true;
+    _cancel();
     final navigator = Navigator.of(context);
     if (route.isCurrent) {
       navigator.pop(id);
@@ -117,11 +141,83 @@ class _ImportScreenState extends State<_ImportScreen> {
     }
   }
 
+  bool _stopsSearch(Object error) =>
+      error is InvidiousServiceError && error.blocksFurtherFeedRequests ||
+      isMusicGatewayAccessFailure(error);
+
+  void _pause(Object? error) {
+    // A preflight can report a route failure without throwing to the caller.
+    final guidance = switch (error) {
+      InvidiousServiceError() => error.retryAfter,
+      NerdVpnAccessRequired() => error.retryAt?.difference(DateTime.now()),
+      _ => _searchCurrent ? null : _proof.routeFailureRetryAfter,
+    };
+    final delay = error is InvidiousServiceError
+        ? error.localRetryAfterFor(InstanceActivityPreferences.resolvePrimary(
+                _database,
+                InstanceActivity.music,
+                widget.session.app.state.server)
+            ?.url)
+        : guidance;
+    final message = switch (error) {
+      _ when guidance != null && guidance > Duration.zero =>
+        _locals.instanceRetryAfterHelp((guidance.inMilliseconds / 1000).ceil()),
+      InvidiousServiceError(isRateLimited: true) ||
+      InvidiousServiceError(retryAfterIsInvalid: true) ||
+      NerdVpnAccessRequired(state: 'rateLimited') =>
+        _locals.instanceRateLimitedHelp,
+      NerdVpnAccessRequired(state: 'waiting') ||
+      InvidiousServiceError(errorCode: 'not_yet_eligible') =>
+        _locals.nerdVpnAccessPendingShort,
+      NerdVpnAccessRequired(state: 'disabled') => _locals.nerdVpnAccessDisabled,
+      NerdVpnAccessRequired(state: 'denied') => _locals.nerdVpnAccessDenied,
+      InvidiousServiceError(statusCode: 403) => _locals.instanceForbiddenHelp,
+      InvidiousServiceError(statusCode: 401) ||
+      GatewayAuthenticationRequired() ||
+      NerdVpnAccessRequired(state: 'missing' || 'signInRequired') =>
+        _locals.instanceUnauthorizedHelp,
+      _ => _locals.instanceConnectionHelp,
+    };
+    _error = message;
+    if (delay != null && delay > Duration.zero) {
+      _cooldown = Timer(delay, () {
+        if (!_current) return;
+        setState(() {
+          _cooldown = null;
+          if (_error == message) _error = null;
+        });
+      });
+    }
+  }
+
+  Future<void> _search(Future<void> Function() operation) async {
+    if (!_canSearch) return;
+    _probeRevision = _proof.routeFailureRevision;
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      await _requests.run(operation);
+      if (_current && !_searchCurrent) _pause(null);
+    } catch (error) {
+      if (!_current) return;
+      if (_stopsSearch(error) || !_searchCurrent) {
+        _pause(error);
+      } else {
+        _error = _locals.playlistExportAlternateFailed;
+      }
+    } finally {
+      if (_current) setState(() => _busy = false);
+    }
+  }
+
   Future<PlaylistImportMatch> _matchRow(PlaylistExportTrack track,
       {bool retry = false}) async {
     try {
       return await _matcher.match(track, retry: retry);
-    } catch (_) {
+    } catch (error) {
+      if (_stopsSearch(error)) rethrow;
       return (
         status: PlaylistMatchStatus.unavailable,
         selected: null,
@@ -130,45 +226,32 @@ class _ImportScreenState extends State<_ImportScreen> {
     }
   }
 
-  Future<void> _match() async {
-    if (_busy || !_current || _playlist.tracks.isEmpty) return;
-    final tracks = _playlist.tracks;
-    final rows = List<PlaylistImportMatch?>.filled(tracks.length, null);
-    setState(() {
-      _busy = true;
-      _rows = rows;
-      _progress = 0;
-      _error = null;
-    });
-    final repeated = <PlaylistExportTrack, PlaylistImportMatch>{};
-    for (var index = 0; index < tracks.length; index++) {
-      final track = tracks[index];
-      final match = repeated[track] ??= await _matchRow(track);
-      if (!_current) return;
-      setState(() {
-        rows[index] = match;
-        _progress = index + 1;
+  Future<void> _match() => _search(() async {
+        final tracks = _playlist.tracks;
+        final retryAt = _rows == null ? null : _progress;
+        final rows =
+            _rows ??= List<PlaylistImportMatch?>.filled(tracks.length, null);
+        for (var index = _progress; index < tracks.length; index++) {
+          final track = tracks[index];
+          final match = _repeated[track] ??
+              await _matchRow(track, retry: index == retryAt);
+          if (!_searchCurrent) return;
+          _repeated[track] = match;
+          setState(() {
+            rows[index] = match;
+            _progress = index + 1;
+          });
+        }
+        _repeated.clear();
       });
-    }
-    setState(() => _busy = false);
-  }
 
-  Future<void> _retry(int index) async {
-    if (_busy || !_current) return;
-    setState(() {
-      _busy = true;
-      _error = null;
-    });
-    final result = await _matchRow(_playlist.tracks[index], retry: true);
-    if (!_current) return;
-    setState(() {
-      _rows![index] = result;
-      _busy = false;
-    });
-  }
+  Future<void> _retry(int index) => _search(() async {
+        final result = await _matchRow(_playlist.tracks[index], retry: true);
+        if (_searchCurrent) _rows![index] = result;
+      });
 
   Future<void> _alternate(int index, List<MusicTrack> tracks) async {
-    if (_busy || !_current) return;
+    if (!_canSearch) return;
     final selected = await widget.session.showDialog<MusicTrack>(
         context,
         (context) => SimpleDialog(
@@ -195,32 +278,20 @@ class _ImportScreenState extends State<_ImportScreen> {
                   ),
               ],
             ));
-    if (_busy || !_current || selected == null) return;
-    setState(() {
-      _busy = true;
-      _error = null;
-    });
-    try {
+    if (selected == null) return;
+    await _search(() async {
       final video = await _matcher.choose(selected);
-      if (!_current) return;
-      setState(() {
-        if (video == null) {
-          _error = _locals.playlistExportAlternateFailed;
-        } else {
-          _rows![index] = (
-            status: PlaylistMatchStatus.matched,
-            selected: video,
-            alternates: tracks
-          );
-        }
-      });
-    } catch (_) {
-      if (_current) {
-        setState(() => _error = _locals.playlistExportAlternateFailed);
+      if (!_searchCurrent) return;
+      if (video == null) {
+        _error = _locals.playlistExportAlternateFailed;
+      } else {
+        _rows![index] = (
+          status: PlaylistMatchStatus.matched,
+          selected: video,
+          alternates: tracks
+        );
       }
-    } finally {
-      if (_current) setState(() => _busy = false);
-    }
+    });
   }
 
   Future<void> _save() async {
@@ -296,11 +367,14 @@ class _ImportScreenState extends State<_ImportScreen> {
       trailing: match == null
           ? null
           : PopupMenuButton<VoidCallback>(
-              enabled: !_busy && _current,
-              onSelected: (action) => action(),
+              enabled: !_busy && _current && _progress == _rows!.length,
+              onSelected: (action) {
+                if (!_busy && _current) action();
+              },
               itemBuilder: (_) => [
                 if (match.alternates.isNotEmpty)
                   PopupMenuItem(
+                    enabled: _canSearch,
                     value: () {
                       _alternate(index, match.alternates);
                     },
@@ -308,6 +382,7 @@ class _ImportScreenState extends State<_ImportScreen> {
                   ),
                 if (selected == null)
                   PopupMenuItem(
+                    enabled: _canSearch,
                     value: () {
                       _retry(index);
                     },
@@ -340,7 +415,10 @@ class _ImportScreenState extends State<_ImportScreen> {
     return PopScope<String>(
       canPop: !_saving,
       onPopInvokedWithResult: (didPop, _) {
-        if (didPop) _closed = true;
+        if (didPop) {
+          _closed = true;
+          _cancel();
+        }
       },
       child: Scaffold(
         appBar: AppBar(
@@ -461,14 +539,19 @@ class _ImportScreenState extends State<_ImportScreen> {
                 ),
                 Padding(
                   padding: const EdgeInsets.all(16),
-                  child: FilledButton(
-                    onPressed: canAct &&
-                            matched > 0 &&
-                            matched + skipped == rows.length
-                        ? _save
-                        : null,
-                    child: Text(_locals.playlistExportSave),
-                  ),
+                  child: _progress < rows.length && !_busy && _current
+                      ? FilledButton(
+                          onPressed: _canSearch ? _match : null,
+                          child: Text(_locals.playlistExportRetry),
+                        )
+                      : FilledButton(
+                          onPressed: canAct &&
+                                  matched > 0 &&
+                                  matched + skipped == rows.length
+                              ? _save
+                              : null,
+                          child: Text(_locals.playlistExportSave),
+                        ),
                 ),
               ],
             ],
