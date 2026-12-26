@@ -572,7 +572,7 @@ function New-SourceArchives {
     $TarPath = Join-Path $Directory "source-code.tar"
     $TarGzPath = Join-Path $Directory "source-code.tar.gz"
 
-    Invoke-External "git" @("archive", "--format=zip", "--output=$ZipPath", "HEAD") $RepoRoot
+    Invoke-External "git" @("archive", "-9", "--format=zip", "--output=$ZipPath", "HEAD") $RepoRoot
     Invoke-External "git" @("archive", "--format=tar", "--output=$TarPath", "HEAD") $RepoRoot
     Write-GzipFile $TarPath $TarGzPath
     Remove-Item -LiteralPath $TarPath -Force

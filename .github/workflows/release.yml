@@ -117,8 +117,8 @@ jobs:
             build/app/outputs/bundle/release/app-release.apks \
             build/app/outputs/dart-symbols-*.zip \
             build/release-assets/
-          git archive --format=zip --output=build/release-assets/source-code.zip HEAD
-          git archive --format=tar.gz --output=build/release-assets/source-code.tar.gz HEAD
+          git archive -9 --format=zip --output=build/release-assets/source-code.zip HEAD
+          git archive -9 --format=tar.gz --output=build/release-assets/source-code.tar.gz HEAD
           cd build/release-assets
           sha256sum *.apk *.aab *.apks dart-symbols-*.zip source-code.zip source-code.tar.gz > SHA256SUMS
       - name: Verify release APKs
