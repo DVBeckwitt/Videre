@@ -53,6 +53,18 @@ import '../test_app_cubit.dart';
 import '../test_player_cubit.dart';
 import '../test_settings_cubit.dart';
 
+class _ChapterReads extends UnmodifiableListView<VideoChapter> {
+  _ChapterReads(super.source);
+
+  int reads = 0;
+
+  @override
+  VideoChapter operator [](int index) {
+    reads++;
+    return super[index];
+  }
+}
+
 class _ControlsTestPlayer extends TestPlayerCubit {
   _ControlsTestPlayer(super.initialState, super.settings);
 
@@ -2886,6 +2898,32 @@ void main() {
     expect(settings.state.playerShuffleMode, isTrue);
     expect(player.queueModes, isEmpty);
     expect(player.state.playQueue.toList(), ['last', 'next']);
+  });
+
+  testWidgets('an open saved chapter picker avoids full scans on progress',
+      (tester) async {
+    final chapters = _ChapterReads(List.generate(
+        512,
+        (i) =>
+            VideoChapter(title: 'Part $i', start: Duration(seconds: i * 10))));
+    await createPlayingVideo(tester,
+        download:
+            offlineChapters.copyWith(chapters: chapters, lengthSeconds: 5120),
+        playing: false);
+    await tester.pumpWidget(hostControls(const MiniPlayerControls()));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('watch-open-chapters')));
+    await tester.pumpAndSettle();
+    const current = ValueKey('watch-current-chapter');
+    expect(tester.widget<Text>(find.byKey(current)).data, 'Part 0');
+    chapters.reads = 0;
+    player.reportPosition(const Duration(seconds: 2));
+    await tester.pump();
+    expect(chapters.reads, lessThan(chapters.length));
+    player.reportPosition(const Duration(seconds: 12));
+    await tester.pumpAndSettle();
+    expect(tester.widget<Text>(find.byKey(current)).data, 'Part 1');
+    await tester.pumpWidget(const SizedBox.shrink());
   });
 
   testWidgets('saved chapter touch actions seek and reject a stale list',

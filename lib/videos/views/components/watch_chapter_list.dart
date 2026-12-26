@@ -6,7 +6,6 @@ import 'package:clipious/player/views/components/player_modal_back_handler.dart'
 import 'package:clipious/utils.dart';
 import 'package:clipious/utils/models/media_timestamp.dart';
 import 'package:clipious/utils/motion.dart';
-import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
@@ -80,8 +79,7 @@ class WatchChapterList extends StatelessWidget {
             player.playbackOccurrenceRevision == occurrence &&
             player.state.currentQueueId == queueId &&
             player.state.offlineCurrentlyPlaying == download &&
-            player.canOpenWatchChapters &&
-            listEquals(chapters, player.watchChapters),
+            player.canUseWatchChapters(chapters),
         tv: tv,
         closeOnJump: closeOnJump,
       ),

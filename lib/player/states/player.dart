@@ -15745,6 +15745,12 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
   bool get canOpenWatchChapters =>
       _canSeekWatchChapters && watchChapters.isNotEmpty;
 
+  bool canUseWatchChapters(List<VideoChapter> displayed) {
+    if (!_canSeekWatchChapters || displayed.isEmpty) return false;
+    final current = watchChapters;
+    return current == displayed || listEquals(current, displayed);
+  }
+
   bool get canOpenOfflineChapters =>
       state.offlineCurrentlyPlaying != null && canOpenWatchChapters;
 

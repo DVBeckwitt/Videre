@@ -128,8 +128,7 @@ class WatchChaptersSection extends StatelessWidget {
             player.playbackOccurrenceRevision == selection.occurrence &&
             player.state.currentQueueId == selection.queueId &&
             _activeWatch(player.state) &&
-            player.canOpenWatchChapters &&
-            listEquals(chapters, player.watchChapters);
+            player.canUseWatchChapters(chapters);
 
         return _ChapterRail(
           key: ValueKey((session, selection.occurrence, selection.queueId)),
