@@ -294,6 +294,49 @@ void main() {
     return collection.eligible(collection.tracks).map((track) => track.videoId);
   }
 
+  // Cover transport timeouts both before and after the opening deadline.
+  for (final seconds in [1, 15]) {
+    testWidgets(
+        'a ${seconds}s editorial timeout leaves room for a verified spare',
+        (tester) async {
+      final rows = singles(50);
+      catalog.probe = true;
+      catalog.editorial = [
+        ...rows.take(21),
+        const MusicTrack(
+            videoId: 'slowopening',
+            title: 'Extended Performance',
+            durationSeconds: 686,
+            isListed: true),
+        ...rows.skip(21),
+      ];
+      final policy =
+          MusicRecommendationPlayability.forProfile(db, db.profileId);
+      final revision = policy.routeFailureRevision;
+      final route = BackendPlayback(_server);
+      for (final track in rows) {
+        policy.recordPlayback(
+            track.toVideo(), route, MusicPlayabilityOutcome.played);
+      }
+      api.onProbe = (_) async {
+        await Future<void>.delayed(Duration(seconds: seconds));
+        throw TimeoutException('Slow metadata');
+      };
+
+      await show(tester);
+      expect(displayedIds(tester), rows.take(49).map((song) => song.videoId));
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pumpAndSettle();
+      expect(displayedIds(tester), rows.map((song) => song.videoId));
+      await tester.pump(const Duration(seconds: 15));
+      await tester.pumpAndSettle();
+      expect(policy.routeFailureRevision, revision);
+      expect(api.probes, 1);
+      expect(catalog.attempts, isEmpty);
+      expect(find.text('50 songs'), findsOneWidget);
+    });
+  }
+
   testWidgets('empty genre sources skip profile filters', (tester) async {
     catalog.editorial = singles(50);
     await show(tester);
