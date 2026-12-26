@@ -119,7 +119,6 @@ class VideoFilter {
 
   static Video _innerFilterVideo(Video v, List<VideoFilter> filters) {
     var matches = filters.where((element) => element.filterVideo(v)).toList();
-    // log.fine('Video ${v.title} filtered ? ${v.filtered}');
     final filterHide = matches.any((element) => element.hideFromFeed);
 
     return v.copyWith(
@@ -128,128 +127,96 @@ class VideoFilter {
         filterHide: filterHide);
   }
 
-  /// Returns the number of videos removed
+  /// Keep every row for pagination. A masked or hidden row still occupies
+  /// its original position in the server's result page.
   static Future<List<Video>> filterVideos(List<Video>? videos) async {
-    List<VideoFilter> filters = db.getAllFilters();
-
-    log.fine('filtering videos, we have ${filters.length} filters');
-
-    videos = videos?.map((v) => _innerFilterVideo(v, filters)).toList() ?? [];
-
-    // leaving this for future self. CANNOT remove videos from list, otherwise it will break pagination
-    // TODO: write test cases about this.
-    // videos.removeWhere((element) => element.filtered && element.filterHide);
-
-    return videos;
+    if (videos == null || videos.isEmpty) return [];
+    final filters = db.getAllFilters();
+    return videos.map((video) => _innerFilterVideo(video, filters)).toList();
   }
+
+  static String _channelId(String id) =>
+      id.startsWith('/channel/') ? id.substring(9) : id;
 
   bool filterVideo(Video video) {
-    String videoChannel = video.authorId?.replaceAll("/channel/", '') ?? '';
-
-    if (channelId != null && channelId != videoChannel) {
-      // log.fine('Showing videos, no same channel $channelId (filter) -  ${videoChannel} / ${video.author} (video)');
-      return false;
+    final channel = channelId;
+    if (channel != null) {
+      if (_channelId(channel) != _channelId(video.authorId ?? '')) return false;
+      if (filterAll) return !isTimeAllowed();
     }
-    // Channel hide all
-    if (channelId != null && filterAll == true && videoChannel == channelId) {
-      log.fine(
-          'Video filtered because hide all == $filterAll, video channel id: $videoChannel, channel id $channelId');
-      return !isTimeAllowed();
-    }
-
-    bool filter = false;
-
-    switch (type) {
-      // string base operation
-      case FilterType.title:
-        filter = filterVideoStringOperation(video.title ?? '');
-        break;
-      case FilterType.channelName:
-        filter = video.author != null
-            ? filterVideoStringOperation(video.author!)
-            : true;
-        break;
-      // int base operation
-      case FilterType.length:
-        if (video.lengthSeconds != null) {
-          filter = filterVideoNumberOperation(video.lengthSeconds!);
-        }
-        break;
-      default:
-        filter = false;
-    }
-
-    if (!filter) {
-      return false;
-    }
-    //if we need to filter, we need to check the time
-    return filter && !isTimeAllowed();
+    final matches = switch (type) {
+      FilterType.title => _matchesText(video.title ?? ''),
+      FilterType.channelName => _matchesText(video.author),
+      FilterType.length => _matchesLength(video.lengthSeconds),
+      null => false,
+    };
+    return matches && !isTimeAllowed();
   }
 
-  bool isTimeAllowed() {
-    var now = DateTime.now();
+  // A filter can be edited in place. Reuse its expression only while the
+  // source text matches, including a failed parse of an older saved rule.
+  String? _source;
+  RegExp? _compiled;
 
-    var daysToTest = daysOfWeek.isEmpty ? wholeWeek : daysOfWeek;
-    bool isDayAllowed = !daysToTest.contains(now.weekday);
-
-    if (isDayAllowed) {
-      log.fine(
-          "Filter daysOfWeek $daysOfWeek, now day of week: ${now.weekday}");
-      return true;
+  RegExp? get _pattern {
+    final source = value ?? '';
+    if (_source != source) {
+      _source = source;
+      try {
+        _compiled = RegExp(source, caseSensitive: false);
+      } on FormatException {
+        _compiled = null;
+      }
     }
-
-    List<String> safeStartTime =
-        (startTime.isEmpty ? defaultStartTime : startTime).split(":");
-    List<String> safeEndTime =
-        (endTime.isEmpty ? defaultEndTime : endTime).split(":");
-
-    DateTime startDateTime = DateTime.now().copyWith(
-        hour: int.parse(safeStartTime[0]),
-        minute: int.parse(safeStartTime[1]),
-        second: int.parse(safeStartTime[2]));
-    DateTime endDateTime = DateTime.now().copyWith(
-        hour: int.parse(safeEndTime[0]),
-        minute: int.parse(safeEndTime[1]),
-        second: int.parse(safeEndTime[2]));
-
-    // we only allow the video if current time is outside current time range
-    bool isTimeAllowed =
-        now.isBefore(startDateTime) || now.isAfter(endDateTime);
-
-    log.fine(
-        "Filter daysOfWeek $daysOfWeek, now day of week: ${now.weekday}, Filter from $startDateTime to $endDateTime current time $now ");
-
-    return isTimeAllowed;
+    return _compiled;
   }
 
-  bool filterVideoNumberOperation(int numberToCompare) {
-    int intValue = int.parse(value ?? "0");
+  bool get hasValidValue => type == FilterType.length
+      ? int.tryParse(value ?? '0') != null
+      : _pattern != null;
 
-    log.fine('Number compare: $numberToCompare ${operation?.name} $intValue');
-
-    switch (operation) {
-      case FilterOperation.higherThan:
-        return numberToCompare > intValue;
-      case FilterOperation.lowerThan:
-        return numberToCompare < intValue;
-      default:
-        return false;
-    }
+  bool _matchesText(String? text) {
+    final pattern = _pattern;
+    if (pattern == null) return false;
+    if (text == null) return true;
+    return switch (operation) {
+      FilterOperation.contain => pattern.hasMatch(text),
+      FilterOperation.notContain => !pattern.hasMatch(text),
+      _ => false,
+    };
   }
 
-  bool filterVideoStringOperation(String stringToCompare) {
-    var contains =
-        stringToCompare.contains(RegExp(value ?? '', caseSensitive: false));
-    log.fine(
-        'String compare: "$stringToCompare" ${operation?.name} "$value", contains ? $contains');
-    switch (operation) {
-      case FilterOperation.contain:
-        return contains;
-      case FilterOperation.notContain:
-        return !contains;
-      default:
-        return false;
-    }
+  bool _matchesLength(int? seconds) {
+    if (seconds == null) return false;
+    final limit = int.tryParse(value ?? '0');
+    if (limit == null) return false;
+    return switch (operation) {
+      FilterOperation.higherThan => seconds > limit,
+      FilterOperation.lowerThan => seconds < limit,
+      _ => false,
+    };
+  }
+
+  static final _clock = RegExp(r'^(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d$');
+  static bool isClockTime(String time) => _clock.hasMatch(time);
+
+  static int? _seconds(String time, String fallback, int seconds) {
+    if (time.isEmpty || time == fallback) return seconds;
+    if (!isClockTime(time)) return null;
+    return int.parse(time.substring(0, 2)) * 3600 +
+        int.parse(time.substring(3, 5)) * 60 +
+        int.parse(time.substring(6));
+  }
+
+  /// Outside the filter's scheduled days or inclusive local time range.
+  bool isTimeAllowed([DateTime? at]) {
+    final start = _seconds(startTime, defaultStartTime, 0);
+    final end = _seconds(endTime, defaultEndTime, 86399);
+    if (start == null || end == null) return true;
+    final now = at ?? DateTime.now();
+    if (daysOfWeek.isNotEmpty && !daysOfWeek.contains(now.weekday)) return true;
+    final second = now.hour * 3600 + now.minute * 60 + now.second;
+    return second < start || second > end;
   }
 
   String localizedLabel(AppLocalizations locals, BuildContext context) {
@@ -292,9 +259,9 @@ class VideoFilter {
 
   String localizedDaysOfWeek(AppLocalizations locals) {
     if (daysOfWeek.isNotEmpty && daysOfWeek.length != 7) {
-      daysOfWeek.sort();
+      final ordered = daysOfWeek.toList()..sort();
       return locals.videoFilterAppliedOn(
-          daysOfWeek.map((e) => getWeekdayName(e)).join(", "));
+          ordered.map((e) => getWeekdayName(e)).join(", "));
     } else {
       return '';
     }
@@ -303,8 +270,11 @@ class VideoFilter {
   String localizedTimes(AppLocalizations locals, BuildContext context) {
     String str = '';
     if (startTime != defaultStartTime || endTime != defaultEndTime) {
-      var start = timeStringToTimeOfDay(startTime);
-      var end = timeStringToTimeOfDay(endTime);
+      final from = startTime.isEmpty ? defaultStartTime : startTime;
+      final to = endTime.isEmpty ? defaultEndTime : endTime;
+      if (!isClockTime(from) || !isClockTime(to)) return locals.error;
+      final start = timeStringToTimeOfDay(from);
+      final end = timeStringToTimeOfDay(to);
       str = locals.videoFilterTimeOfDayFromTo(
           start.format(context), end.format(context));
     }

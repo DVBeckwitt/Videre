@@ -237,18 +237,14 @@ class UserBackup {
                   id.length > 100 ||
                   (filter.value?.length ?? 0) > 1000 ||
                   filter.daysOfWeek.any((day) => day < 1 || day > 7) ||
-                  !RegExp(r'^(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d$')
-                      .hasMatch(filter.startTime) ||
-                  !RegExp(r'^(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d$')
-                      .hasMatch(filter.endTime)) {
+                  !VideoFilter.isClockTime(filter.startTime) ||
+                  !VideoFilter.isClockTime(filter.endTime)) {
                 throw const FormatException('Invalid filter.');
               }
-              if (filter.type == FilterType.length) {
-                if (int.tryParse(filter.value ?? '0') == null) {
-                  throw const FormatException('Invalid numeric filter.');
-                }
-              } else {
-                RegExp(filter.value ?? '', caseSensitive: false);
+              if (!filter.hasValidValue) {
+                throw FormatException(filter.type == FilterType.length
+                    ? 'Invalid numeric filter.'
+                    : 'Invalid filter pattern.');
               }
               return {...filter.toJson(), 'uuid': id};
             case 'playlists':
