@@ -1,6 +1,10 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:river_player/river_player.dart';
+import 'package:river_player/src/controls/better_player_cupertino_progress_bar.dart';
+import 'package:river_player/src/controls/better_player_material_progress_bar.dart';
 import 'package:river_player/src/core/better_player_with_controls.dart';
 import 'package:river_player/src/video_player/video_player.dart';
 import 'package:visibility_detector/visibility_detector.dart';
@@ -16,6 +20,11 @@ class _PausedVideo extends ValueNotifier<VideoPlayerValue>
 
   @override
   int? get textureId => null;
+
+  bool get subscribed => hasListeners;
+
+  @override
+  Future<void> pause() async => value = value.copyWith(isPlaying: false);
 
   @override
   Future<void> dispose() async => super.dispose();
@@ -39,7 +48,121 @@ class _Controller extends BetterPlayerController {
       );
 }
 
+class _SeekController extends _Controller {
+  final seeks = <Duration>[];
+  int plays = 0;
+  Future<void>? pending;
+
+  @override
+  Future<void> seekTo(Duration moment) async {
+    seeks.add(moment);
+    await pending;
+  }
+
+  @override
+  Future<void> play() async => plays++;
+}
+
 void main() {
+  for (final cupertino in [false, true]) {
+    group('progress bar (Cupertino: $cupertino)', () {
+      late _PausedVideo video;
+      late _SeekController player;
+      setUp(() {
+        video = _PausedVideo();
+        player = _SeekController();
+      });
+      tearDown(() async {
+        player.dispose();
+        await video.dispose();
+      });
+
+      Future<void> show(WidgetTester tester, _PausedVideo native) =>
+          tester.pumpWidget(MaterialApp(
+            home: Center(
+              child: SizedBox(
+                width: 200,
+                height: 40,
+                child: cupertino
+                    ? BetterPlayerCupertinoVideoProgressBar(native, player)
+                    : BetterPlayerMaterialVideoProgressBar(native, player),
+              ),
+            ),
+          ));
+
+      testWidgets('one bounded seek per drag update including both edges',
+          (tester) async {
+        await show(tester, video);
+        final bar = find.byType(GestureDetector);
+        final center = tester.getCenter(bar);
+        final gesture = await tester.startGesture(center);
+        await gesture.moveBy(const Offset(25, 0));
+        await tester.pump();
+        player.seeks.clear();
+        await gesture.moveTo(center + const Offset(150, 0));
+        await tester.pump();
+        await gesture.moveTo(center - const Offset(150, 0));
+        await gesture.up();
+        await tester.pump();
+        expect(player.seeks, [const Duration(seconds: 20), Duration.zero]);
+        expect(player.plays, 0);
+      });
+
+      testWidgets('a late seek never resumes a cancelled drag twice',
+          (tester) async {
+        final pending = Completer<void>();
+        player.pending = pending.future;
+        video.value = video.value.copyWith(isPlaying: true);
+        await show(tester, video);
+        final center = tester.getCenter(find.byType(GestureDetector));
+        final gesture = await tester.startGesture(center);
+        await gesture.moveBy(const Offset(25, 0));
+        await gesture.moveBy(const Offset(20, 0));
+        await tester.pump();
+        expect(video.value.isPlaying, isFalse);
+        expect(player.seeks, isNotEmpty);
+        await gesture.cancel();
+        expect(player.plays, 1);
+        pending.complete();
+        await tester.pump();
+        expect(player.plays, 1);
+      });
+
+      testWidgets('no seeks while the duration is zero', (tester) async {
+        video.value = video.value.copyWith(duration: Duration.zero);
+        await show(tester, video);
+        await tester.tapAt(tester.getCenter(find.byType(GestureDetector)));
+        await tester.pump();
+        expect(player.seeks, isEmpty);
+      });
+
+      testWidgets('replacing the video transfers the progress listener',
+          (tester) async {
+        final next = _PausedVideo();
+        addTearDown(next.dispose);
+        await show(tester, video);
+        expect(video.subscribed, isTrue);
+        await show(tester, next);
+        expect(video.subscribed, isFalse);
+        expect(next.subscribed, isTrue);
+        await tester.pumpWidget(const SizedBox());
+        expect(next.subscribed, isFalse);
+      });
+
+      testWidgets('quick taps do not leave delayed updates after disposal',
+          (tester) async {
+        await show(tester, video);
+        final bar = find.byType(GestureDetector);
+        await tester.tap(bar);
+        await tester.pump(const Duration(milliseconds: 200));
+        await tester.tapAt(tester.getCenter(bar) + const Offset(50, 0));
+        await tester.pumpWidget(const SizedBox());
+        expect(player.seeks,
+            [const Duration(seconds: 10), const Duration(seconds: 15)]);
+      });
+    });
+  }
+
   testWidgets('display changes reshape a paused texture inside the same player',
       (tester) async {
     final controller = _Controller();
