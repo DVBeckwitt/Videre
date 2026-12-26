@@ -5754,6 +5754,7 @@ class Service {
           Server? serverOverride,
           Future<void> Function(Server)? beforeRequest}) =>
       _boundedFeedRead((checkDeadline) async {
+        final readStartedAt = DateTime.now().millisecondsSinceEpoch;
         final owner = db.forProfile(db.profileId);
         if (beforeRequest != null && serverOverride != null) {
           await beforeRequest(serverOverride);
@@ -5794,17 +5795,16 @@ class Service {
 
         // A later page cannot advance the notification cursor.
         if (saveLastSeen && (page ?? 1) == 1) {
-          var videos = List.from(feed.notifications ?? [], growable: true);
-          videos.addAll(feed.videos ?? []);
-          if (videos.isNotEmpty) {
-            var toSave = SubscriptionNotification(
-                videos.first.videoId, DateTime.now().millisecondsSinceEpoch);
-            if (req.server != null) {
-              await _saveFeedCursor(() => fileDb
-                  .forAccount(req.server!)
-                  .setLastSubscriptionNotification(toSave));
-              await check();
-            }
+          final latest =
+              feed.notifications?.firstOrNull ?? feed.videos?.firstOrNull;
+          if (latest != null && req.server != null) {
+            final toSave = SubscriptionNotification(
+                latest.videoId, DateTime.now().millisecondsSinceEpoch);
+            await _saveFeedCursor(() => fileDb
+                .forAccount(req.server!)
+                .setLastSubscriptionNotification(toSave,
+                    ifNotNewerThan: readStartedAt));
+            await check();
           }
         }
 
@@ -7101,6 +7101,7 @@ class Service {
       required Server? serverOverride,
       Future<void> Function()? beforeRequest}) async {
     // sometimes the api gives the channel with /channel/<channelid> format
+    final readStartedAt = DateTime.now().millisecondsSinceEpoch;
     channelId = channelId.replaceAll("/channel/", '');
     var req = await buildRequest(urlGetChannel,
         pathParams: {':id': channelId}, serverOverride: serverOverride);
@@ -7115,11 +7116,14 @@ class Service {
             enrichResults: false))
         .cast();
 
-    if (saveLastSeen && channel.latestVideos!.isNotEmpty) {
+    if (saveLastSeen &&
+        channel.authorId == channelId &&
+        channel.latestVideos!.isNotEmpty) {
       await _saveFeedCursor(() => fileDb
           .forAccount(req.server!)
           .setChannelNotificationLastViewedVideo(
-              channel.authorUrl, channel.latestVideos![0].videoId));
+              channelId, channel.latestVideos!.first.videoId,
+              ifNotNewerThan: readStartedAt));
     }
     return channel;
   }
@@ -7158,6 +7162,7 @@ class Service {
       {required Server serverOverride,
       required Future<void> Function() beforeRequest,
       required bool saveLastSeen}) async {
+    final readStartedAt = DateTime.now().millisecondsSinceEpoch;
     try {
       return await getChannelVideos(channelId, continuation,
           serverOverride: serverOverride,
@@ -7199,7 +7204,8 @@ class Service {
         await _saveFeedCursor(() => fileDb
             .forAccount(request.server!)
             .setChannelNotificationLastViewedVideo(
-                channelId, videos.first.videoId));
+                channelId, videos.first.videoId,
+                ifNotNewerThan: readStartedAt));
         await beforeRequest();
       }
       return VideosWithContinuation(videos, null);
@@ -7216,6 +7222,7 @@ class Service {
       void Function()? feedDeadline,
       void Function(List<Video>)? onSourceVideos}) async {
     final owner = feedDeadline == null ? null : db.forProfile(db.profileId);
+    final readStartedAt = DateTime.now().millisecondsSinceEpoch;
     Future<void> check() async {
       feedDeadline?.call();
       if (beforeRequest != null) await beforeRequest();
@@ -7263,7 +7270,8 @@ class Service {
       await _saveFeedCursor(() => fileDb
           .forAccount(req.server!)
           .setChannelNotificationLastViewedVideo(
-              channelId, videosWithContinuation.videos.first.videoId));
+              channelId, videosWithContinuation.videos.first.videoId,
+              ifNotNewerThan: readStartedAt));
       if (feedDeadline != null) await check();
     }
     return videosWithContinuation;
@@ -8798,6 +8806,7 @@ class Service {
     if (playlistId.startsWith('local:')) {
       return getUserPlaylist(playlistId, serverOverride: serverOverride);
     }
+    final readStartedAt = DateTime.now().millisecondsSinceEpoch;
     final req = await buildRequest(
         mixContinuation == null ? urlGetPublicPlaylist : urlGetMix,
         pathParams: {':id': playlistId},
@@ -8912,7 +8921,8 @@ class Service {
       await _saveFeedCursor(() => fileDb
           .forAccount(req.server!)
           .setPlaylistNotificationLastViewedVideo(
-              playlistId, playlist.videoCount));
+              playlistId, playlist.videoCount,
+              ifNotNewerThan: readStartedAt));
     }
 
     return playlist;

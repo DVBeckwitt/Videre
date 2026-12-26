@@ -541,7 +541,7 @@ class FileDB extends IDbClient {
 
   Future<void> setPlaylistNotificationLastViewedVideo(
       String playlistId, int videoCount,
-      {PlaylistNotification? ifUnchanged}) async {
+      {PlaylistNotification? ifUnchanged, int? ifNotNewerThan}) async {
     final context = await _notificationContext();
     final contents = await _readFileAsMap(await _openAppFile(
         _profilePath(_playlistNotifsFile, context.profileId)));
@@ -549,6 +549,7 @@ class FileDB extends IDbClient {
     if (value == null) return;
     await _updateCursors(context, (account) {
       final playlists = _cursorSection(account, 'playlists');
+      if (_newerCursor(playlists[playlistId], ifNotNewerThan)) return false;
       if (ifUnchanged != null) {
         final current =
             _playlistNotification(value, playlists[playlistId], context);
