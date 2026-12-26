@@ -24,9 +24,14 @@ final _collectionHint = RegExp(
     r'\b(?:mix|yearmix|mixtape|playlist|greatest hits|study music|sleep music|'
     r'(?:all|top) songs|music videos|(?:instrumental|music) collection|'
     r'(?:songs|concert) .*jukebox|songs\s*\|[^|]*& more|'
-    r'\d+\s*(?:hours?|hrs?) of)\b',
+    r'\d+\s*(?:hours?|hrs?) of|(?:one|two|three|four|\d+)\s*hours?\b'
+    r'.{0,64}\b(?:songs|music|hits|tracks)|(?:sacred|vocal|choral) works|'
+    r'(?:[2-9]|[1-9]\d)\s+(?:sonatas|concertos|symphonies))\b',
     caseSensitive: false);
-final _countdown = RegExp(r'\btop \d+ countdown\b', caseSensitive: false);
+final _countdown = RegExp(
+    r'\btop \d+ (?:countdown|favou?rites?)\b|^(?:the )?best of \S+\s+[\p{L}\d]',
+    unicode: true,
+    caseSensitive: false);
 final _series =
     RegExp(r'\b(?:vol(?:ume)?\.?|episode)\s*\d+\b', caseSensitive: false);
 // A long dance listing may identify a series or venue instead of saying
@@ -161,11 +166,16 @@ bool _creditedChapters(List<VideoChapter> chapters, Video video,
   return false;
 }
 
+final _creditTimeLast = RegExp(r'^(.+?\s+[-–—]\s+.+?)\s+' '($_time)' r'$');
+
 VideoChapter? _timedEntry(String line, {required bool explicit}) {
   if (line.length > 512) return null;
   final entry = line.trim().replaceFirst(_listNumber, '');
   final leading = _timeFirst.firstMatch(entry);
-  final match = leading ?? (explicit ? _timeLast.firstMatch(entry) : null);
+  final match = leading ??
+      (explicit
+          ? _timeLast.firstMatch(entry) ?? _creditTimeLast.firstMatch(entry)
+          : null);
   if (match == null) return null;
   final stamp = match[leading != null ? 1 : 2]!;
   final time = stamp.startsWith('[') || stamp.startsWith('(')
@@ -226,6 +236,26 @@ bool _numberedTracklist(String entries) {
   return false;
 }
 
+// Unnumbered titles carry less evidence than timestamps or artist credits.
+// Only consider a whole, uninterrupted block directly after a list heading.
+final _plainTrackTitle =
+    RegExp(r"^[\p{L}\p{M}’'-]+(?:[ \t]+[\p{L}\p{M}’'-]+){0,5}$", unicode: true);
+
+bool _plainTracklist(String entries) {
+  final titles = <String>{};
+  for (final line in LineSplitter.split(entries).take(128)) {
+    final title = line.trim().toLowerCase();
+    if (title.isEmpty) break;
+    if (line.length > 100 ||
+        !_plainTrackTitle.hasMatch(title) ||
+        !_isTrackName(title) ||
+        !titles.add(title)) {
+      return false;
+    }
+  }
+  return titles.length >= 12;
+}
+
 bool _listsMultipleTracks(Video video) {
   var raw = video.description ?? '';
   final markup = video.descriptionHtml;
@@ -253,6 +283,7 @@ bool _listsMultipleTracks(Video video) {
   }
   if (entries != null &&
       (_timedTracklist(entries, video, explicit: true) ||
+          duration >= 20 * 60 && _plainTracklist(entries) ||
           (duration >= 20 * 60 || bundle) && _numberedTracklist(entries))) {
     return true;
   }

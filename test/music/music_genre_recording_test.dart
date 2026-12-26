@@ -6,6 +6,32 @@ import 'package:flutter_test/flutter_test.dart';
 void main() {
   const upload = Video(videoId: 'testTrack01', lengthSeconds: 4500);
 
+  test('long countdowns and collections of works are not individual songs', () {
+    for (final (title, seconds) in [
+      ('One hour of Roots songs', 4808),
+      ('3 hour relaxing, peaceful, instrumental music by Luma', 11076),
+      ('Best of Lovers Rock', 8787),
+      ('My top 10 favorite waltz part 2', 2988),
+      ('Composer - 12 Sonatas for Two Violins', 6460),
+      ('Composer: Sacred vocal works', 3466),
+    ]) {
+      expect(hasGenreCollectionLabel(title, null, seconds), isTrue,
+          reason: title);
+    }
+    for (final (title, seconds) in [
+      ('Best of Me', 215),
+      ('Sonata No. 12 for piano', 1902),
+      ('Variations on an Original Theme, Op. 12', 3000),
+      ('My Favorite Waltz', 2400),
+      ('One Hour Later (Live)', 3701),
+      ('Three Hours (Extended Mix)', 1371),
+      ('The Great Work', 3466),
+    ]) {
+      expect(hasGenreCollectionLabel(title, null, seconds), isFalse,
+          reason: title);
+    }
+  });
+
   test('short three-in-one bundles need three separately credited tracks', () {
     const list = '1. Luma - Sal\n2. Miro - Río\n3. Nara - Luz';
     bool admitted(String title, String description) => isGenreRecording(
@@ -420,5 +446,66 @@ void main() {
           isTrue,
           reason: title);
     }
+  });
+
+  test('explicit track list accepts credited titles with bare trailing times',
+      () {
+    final set = upload.copyWith(title: 'Lantern Radio', lengthSeconds: 4808);
+    const credits =
+        'Orchid Duo - Silver Water 00:00\nHorizon Band - Side Street 03:00\n'
+        'Amber Sun - Late Crossing 1:01:24';
+    expect(
+        isGenreRecordingCollection(
+            set.copyWith(description: 'Track List : \n\n$credits')),
+        isTrue);
+    expect(isGenreRecordingCollection(set.copyWith(description: credits)),
+        isFalse);
+    expect(
+        isGenreRecordingCollection(set.copyWith(
+            description:
+                'Tracklist:\nOrchid Duo - Silver Water 03:00\nHorizon Band - Side Street 02:00')),
+        isFalse);
+    expect(
+        isGenreRecordingCollection(set.copyWith(
+            description:
+                'Tracklist:\nFirst movement - Allegro 00:00\nSecond movement - Adagio 05:00')),
+        isFalse);
+  });
+
+  test('long releases can have a contiguous track list of plain titles', () {
+    final set = upload.copyWith(title: 'Lantern Radio', lengthSeconds: 2470);
+    const titles = [
+      'Amber Crossing',
+      'Orchid Harbor',
+      'Silver Water',
+      'Heron’s Return',
+      'Night Orchard',
+      'Autumn Wind',
+      'Quiet Cove',
+      'After Rain',
+      'Copper Sun',
+      'Late Arrival',
+      'Hidden Coast',
+      'Into the Pines',
+      'Under Sail',
+      'Another Day'
+    ];
+    bool matches(String description) =>
+        isGenreRecordingCollection(set.copyWith(description: description));
+    expect(
+        matches('Tracklist:\n${titles.join('\n')}\n\nProducer: Luma'), isTrue);
+    expect(matches(titles.join('\n')), isFalse);
+    expect(matches('Tracklist:\n${titles.take(6).join('\n')}'), isFalse);
+    expect(
+        matches('Tracklist:\n${titles.map((t) => 'Movement: $t').join('\n')}'),
+        isFalse);
+    expect(
+        matches(
+            'Tracklist:\n${titles.map((t) => 'We recorded this at $t.').join('\n')}'),
+        isFalse);
+    expect(
+        matches(
+            'Tracklist:\n${titles.map((_) => 'Amber Crossing').join('\n')}'),
+        isFalse);
   });
 }
