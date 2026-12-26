@@ -987,6 +987,54 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
         .listen((size) => videoController?.setSubtitleFontSize(size));
     PlaybackInstanceFallback.revision.addListener(_revalidateBackupConsent);
     onInit();
+    player.registerWatchPositionReader(_watchPositionReader);
+  }
+
+  late final _watchPositionReader = _readWatchPosition;
+
+  Future<Duration?> _readWatchPosition() async {
+    final native = videoController?.videoPlayerController;
+    if (native == null || _playbackOffline || state.video?.liveNow == true) {
+      return null;
+    }
+    final generation = _playbackGeneration;
+    final sourceIndex = _playbackSourceIndex;
+    final revision = _seekRevision;
+    final playing = _requestedPlaying;
+    bool current() {
+      final value = native.value;
+      return _isCurrentAttempt(generation, sourceIndex) &&
+          identical(videoController?.videoPlayerController, native) &&
+          _playbackOwner?.queueId == player.state.currentQueueId &&
+          revision == _seekRevision &&
+          _playbackInitialized &&
+          !_terminalErrorSent &&
+          !_backendRecoveryPending &&
+          !_waitingForInitialSeek &&
+          _pendingSeek == null &&
+          _cancelRewindHold == null &&
+          !_audioSourceTrialActive &&
+          !player.playbackInterrupted &&
+          _requestedPlaying == playing &&
+          player.requestedPlaying == playing &&
+          player.state.isPlaying == playing &&
+          (!playing || player.shouldStartPlayback) &&
+          value.isPlaying == playing &&
+          !value.hasError &&
+          !value.isBuffering &&
+          !value.isLiveStream &&
+          (value.duration ?? Duration.zero) > Duration.zero;
+    }
+
+    if (!current()) return null;
+    try {
+      final position = await native.position;
+      return current() ? position : null;
+    } on PlatformException {
+      return null;
+    } on MissingPluginException {
+      return null;
+    }
   }
 
   Widget _watchOverlay() => isTv
@@ -1003,6 +1051,7 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
 
   @override
   Future<void> close() async {
+    player.unregisterWatchPositionReader(_watchPositionReader);
     // Retire native callbacks before awaiting teardown. A new Watch decoder
     // can mount for the same queue occurrence after a quick mode round trip.
     _playbackGeneration++;

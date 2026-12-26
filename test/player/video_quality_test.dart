@@ -53,6 +53,24 @@ import '../test_app_cubit.dart';
 import '../test_player_cubit.dart';
 import '../test_settings_cubit.dart';
 
+class _ReaderHost extends TestPlayerCubit {
+  _ReaderHost(super.initialState, super.settings);
+
+  Future<Duration?> Function()? reader;
+
+  @override
+  void registerWatchPositionReader(Future<Duration?> Function() reader) {
+    super.registerWatchPositionReader(reader);
+    this.reader = reader;
+  }
+
+  @override
+  void unregisterWatchPositionReader(Future<Duration?> Function() reader) {
+    super.unregisterWatchPositionReader(reader);
+    if (identical(this.reader, reader)) this.reader = null;
+  }
+}
+
 class _VideoPlayer extends VideoPlayerCubit {
   _VideoPlayer(super.initialState, super.player, super.settings);
 
@@ -115,6 +133,8 @@ void main() {
   late TestPlayerCubit player;
   late List<String> sources;
   late int nativeDurationMs;
+  Completer<int>? pendingPosition;
+  Completer<void>? pendingSeek;
   late List<Map<dynamic, dynamic>> nativeSources;
   late List<int?> initialDashHeights;
   late List<int> trackHeights;
@@ -147,6 +167,8 @@ void main() {
     player = TestPlayerCubit(PlayerState.init(null), settings);
     sources = [];
     nativeDurationMs = 60000;
+    pendingPosition = null;
+    pendingSeek = null;
     nativeSources = [];
     initialDashHeights = [];
     trackHeights = [];
@@ -167,7 +189,14 @@ void main() {
     messenger.setMockMethodCallHandler(events, (_) async => null);
     messenger.setMockMethodCallHandler(channel, (call) async {
       if (call.method == 'create') return {'textureId': 1};
-      if (call.method == 'position') return 12000;
+      if (call.method == 'position') {
+        final position = pendingPosition;
+        pendingPosition = null;
+        return position?.future ?? 12000;
+      }
+      if (call.method == 'seekTo' && pendingSeek != null) {
+        await pendingSeek!.future;
+      }
       if (call.method == 'setTrackParameters') {
         trackHeights.add(call.arguments['height'] as int);
       }
@@ -516,6 +545,139 @@ void main() {
       await accountSettings.close();
       messenger.setMockMethodCallHandler(pathProvider, null);
       await directory.delete(recursive: true);
+    }
+  });
+
+  group('Watch handoff reader', () {
+    late _ReaderHost host;
+    late _VideoPlayer video;
+
+    setUp(() async {
+      await player.close();
+      final entry = _video('handoff', heights: [360]);
+      host = _ReaderHost(
+          PlayerState.init([entry])
+              .copyWith(currentlyPlaying: entry, isHidden: false),
+          settings);
+      player = host;
+      video = create(entry);
+      addTearDown(() async {
+        if (!video.isClosed) await video.close();
+      });
+    });
+
+    test('samples once on demand and skips inactive clocks', () async {
+      expect(host.reader, isNotNull);
+      final read = host.reader!;
+      expect(await read(), isNull);
+      await video.playVideo(false);
+      final native = video.videoController!.videoPlayerController!;
+      var reads = 0;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        if (call.method != 'position') return null;
+        reads++;
+        return 12345;
+      });
+      expect(await read(), const Duration(milliseconds: 12345));
+      native.value = native.value.copyWith(isBuffering: true);
+      expect(await read(), isNull);
+      native.value =
+          native.value.copyWith(isBuffering: false, isLiveStream: true);
+      expect(await read(), isNull);
+      native.value = native.value.copyWith(isLiveStream: false);
+      video.pause();
+      expect(await read(), isNull);
+      expect(reads, 1);
+    });
+
+    test('reads the settled pause position after polling stops', () async {
+      await video.playVideo(false);
+      final native = video.videoController!.videoPlayerController!;
+      native.value =
+          native.value.copyWith(position: const Duration(seconds: 12));
+      player.pause();
+      video.handleCommand(player.state.mediaCommand!);
+      await _flush();
+      expect(player.state.isPlaying, isFalse);
+      expect(native.value.isPlaying, isFalse);
+      expect(native.value.position, const Duration(seconds: 12));
+
+      pendingPosition = Completer<int>()..complete(12250);
+      expect(await host.reader!(), const Duration(milliseconds: 12250));
+      expect(player.state.isPlaying, isFalse);
+      expect(native.value.isPlaying, isFalse);
+      native.value = native.value.copyWith(isPlaying: true);
+      expect(await host.reader!(), isNull);
+    });
+
+    test('ignores a missing native position and an active rewind', () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      await video.playVideo(false);
+      final native = video.videoController!.videoPlayerController!;
+      native.value =
+          native.value.copyWith(position: const Duration(seconds: 7));
+      var reads = 0;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        if (call.method == 'startReversePlayback') return true;
+        if (call.method == 'position') {
+          reads++;
+          throw PlatformException(code: 'Unavailable');
+        }
+        return null;
+      });
+      expect(host.reader, isNotNull);
+      expect(await host.reader!(), isNull);
+      final hold = video.startRewindHold(rate: 2)!;
+      expect(await host.reader!(), isNull);
+      hold.cancel();
+      expect(reads, 1);
+    });
+
+    for (final change in [
+      'seek',
+      'pause',
+      'resume',
+      'replace',
+      'mode switch',
+      'close'
+    ]) {
+      test('rejects a position returned after $change', () async {
+        await video.playVideo(false);
+        if (change == 'resume') {
+          player.pause();
+          video.handleCommand(player.state.mediaCommand!);
+          await _flush();
+        }
+        expect(host.reader, isNotNull);
+        final read = host.reader!;
+        final position = pendingPosition = Completer<int>();
+        final pending = read();
+        expect(pendingPosition, isNull);
+        switch (change) {
+          case 'seek':
+            final seek = pendingSeek = Completer<void>();
+            final seeking = video.seek(const Duration(seconds: 3));
+            expect(await read(), isNull);
+            seek.complete();
+            await seeking;
+          case 'pause':
+            video.pause();
+          case 'resume':
+            player.play();
+            video.handleCommand(player.state.mediaCommand!);
+          case 'replace':
+            await video.playVideo(false);
+          case 'mode switch':
+            player.setAudio(true);
+          case 'close':
+            final closing = video.close();
+            expect(host.reader, isNull);
+            await closing;
+        }
+        position.complete(12345);
+        expect(await pending, isNull);
+      });
     }
   });
 

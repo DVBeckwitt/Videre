@@ -203,6 +203,12 @@ class _SessionPlayer extends TestPlayerCubit {
 
   final Future<void>? startupGate;
 
+  _SwitchAudioDecoder? switchDecoder;
+
+  @override
+  AudioPlayerCubit? get runtimeAudioDecoder =>
+      switchDecoder ?? super.runtimeAudioDecoder;
+
   @override
   Future<void> onReady() => startupGate ?? super.onReady();
 
@@ -220,6 +226,12 @@ class _SessionPlayer extends TestPlayerCubit {
 
   void reportDecoderPlay() => setEvent(
       const MediaEvent(state: MediaState.playing, type: MediaEventType.play));
+}
+
+class _SwitchAudioDecoder extends Fake implements AudioPlayerCubit {
+  @override
+  Future<Duration?> sampleMusicVideoPosition() async =>
+      const Duration(milliseconds: 24750);
 }
 
 class _AudioStartRecorder extends AudioPlayerCubit {
@@ -5486,6 +5498,130 @@ void main() {
       player.switchAudio(false);
       expect(player.state.startAt, const Duration(seconds: 1400));
       expect(player.state.currentlyPlaying?.videoId, 'a');
+    });
+
+    group('audio mode request', () {
+      const published = Duration(seconds: 13);
+      const measured = Duration(milliseconds: 13750);
+
+      setUp(() async {
+        player.audioSession = await AudioSession.instance;
+        app_main.mediaHandler = MediaHandler(player);
+        const video = Video(videoId: 'a', lengthSeconds: 100);
+        await player.playVideo([video]);
+        player.reportVideoDecoderDuration(player.state.currentQueueId!,
+            player.playbackPositionGeneration, const Duration(seconds: 100));
+        player.reportDecoderPlay();
+        await player.onProgress(published);
+      });
+
+      test('samples the active decoder once at the tap, including paused audio',
+          () async {
+        var reads = 0;
+        Future<Duration?> oldReader() async => Duration.zero;
+        player.registerWatchPositionReader(oldReader);
+        player.registerWatchPositionReader(() async {
+          reads++;
+          return measured;
+        });
+        player.unregisterWatchPositionReader(oldReader);
+        await player.requestAudioMode(true);
+        expect(player.state.startAt, measured);
+        player.switchDecoder = _SwitchAudioDecoder();
+        player.pause();
+        await player.onProgress(const Duration(seconds: 24));
+        expect(player.state.currentlyPlaying?.lengthSeconds, isNull);
+        await player.requestAudioMode(false);
+        expect(player.state.startAt, const Duration(milliseconds: 24750));
+        expect(player.requestedPlaying, isFalse);
+        expect(reads, 1);
+        player.switchDecoder = null;
+      });
+
+      test('keeps progress published while the platform is replying', () async {
+        final reply = Completer<Duration?>();
+        player.registerWatchPositionReader(() => reply.future);
+        final request = player.requestAudioMode(true);
+        const newer = Duration(seconds: 14);
+        await player.onProgress(newer);
+        reply.complete(measured);
+        await request;
+        expect(player.state.startAt, newer);
+      });
+
+      test('a newer seek cancels the tap and wins the next switch immediately',
+          () async {
+        final reply = Completer<Duration?>();
+        var reads = 0;
+        player.registerWatchPositionReader(() {
+          reads++;
+          return reply.future;
+        });
+        final request = player.requestAudioMode(true);
+        const target = Duration(seconds: 4);
+        player.seek(target);
+        reply.complete(measured);
+        await request;
+        expect(player.state.isAudio, isFalse);
+        final second = player.requestAudioMode(true);
+        expect(player.state.startAt, target);
+        await second;
+        expect(reads, 1);
+      });
+
+      for (final change in [
+        'pause',
+        'new item',
+        'cancel tap',
+        'complete',
+        'failure',
+        'retry',
+        'replaced decoder',
+      ]) {
+        test('ignores a late reply after $change', () async {
+          final reply = Completer<Duration?>();
+          player.registerWatchPositionReader(() => reply.future);
+          final request = player.requestAudioMode(true);
+          switch (change) {
+            case 'pause':
+              player.pause();
+            case 'new item':
+              await player
+                  .playVideo([const Video(videoId: 'b', lengthSeconds: 100)]);
+            case 'cancel tap':
+              await player.requestAudioMode(false);
+            case 'complete':
+              player.setEvent(const MediaEvent(state: MediaState.completed));
+            case 'failure':
+              player.setEvent(const MediaEvent(state: MediaState.error));
+            case 'retry':
+              player.setEvent(const MediaEvent(
+                  state: MediaState.loading,
+                  type: MediaEventType.backendRetry));
+            case 'replaced decoder':
+              player.registerWatchPositionReader(() async => published);
+          }
+          reply.complete(measured);
+          await request;
+          expect(player.state.isAudio, isFalse);
+          expect(player.state.position, isNot(measured));
+        });
+      }
+
+      for (final failure in ['invalid', 'unavailable', 'timeout']) {
+        test('uses published progress when a reading is $failure', () async {
+          player.registerWatchPositionReader(() async => switch (failure) {
+                'invalid' => const Duration(seconds: 101),
+                'unavailable' => throw PlatformException(code: 'disposed'),
+                _ => await Completer<Duration?>().future,
+              });
+          await player
+              .requestAudioMode(true)
+              .timeout(const Duration(seconds: 2));
+          expect(player.state.isAudio, isTrue);
+          expect(player.state.startAt, published);
+        });
+      }
     });
 
     test('switching audio uses the fresh native playhead in both directions',

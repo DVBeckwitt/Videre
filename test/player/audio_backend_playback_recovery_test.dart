@@ -656,6 +656,7 @@ AdaptiveFormat _adaptive(String url, {String bitrate = '128000'}) =>
 
 NativePlaybackProgress _progress(int seconds, int position,
         {int revision = 1,
+        bool playing = true,
         ProcessingState processing = ProcessingState.ready}) =>
     NativePlaybackProgress(
         position: Duration(seconds: position),
@@ -663,8 +664,8 @@ NativePlaybackProgress _progress(int seconds, int position,
         duration: const Duration(seconds: 120),
         sampledAtMillis: seconds * 1000,
         sourceRevision: revision,
-        playWhenReady: true,
-        isPlaying: processing == ProcessingState.ready,
+        playWhenReady: playing,
+        isPlaying: playing && processing == ProcessingState.ready,
         processingState: processing,
         suppressionReason: 0,
         seekPending: false,
@@ -3990,6 +3991,67 @@ void main() {
     expect(native.sourcePositions.last, const Duration(seconds: 71));
   });
 
+  test('native position drops a response captured before a backwards seek',
+      () async {
+    final native = _NativeAudio();
+    final audio = create(native);
+    await audio.playVideo(false);
+    native.progressGate = Completer<void>();
+    native.progressSamples.add(_progress(0, 80));
+    final beforeSeek = audio.sampleMusicVideoPosition();
+    audio.seek(const Duration(seconds: 10));
+    native.progressGate!.complete();
+    expect(await beforeSeek, isNull);
+    native.progressSamples.add(_progress(1, 10));
+    expect(await audio.sampleMusicVideoPosition(), const Duration(seconds: 10));
+  });
+
+  test('native position drops a ready sample during a pending Music seek',
+      () async {
+    final native = _NativeAudio();
+    final song = _video('song', preferred).copyWith(
+        musicMetadata: const MusicMetadata(title: 'Song', artist: 'Artist'));
+    final audio = create(native, video: song);
+    await audio.playVideo(false);
+    final seek = native.nextSeek = Completer<void>();
+    audio.seek(const Duration(seconds: 10));
+    native.progressSamples.add(_progress(0, 80));
+    try {
+      expect(await audio.sampleMusicVideoPosition(), isNull);
+    } finally {
+      seek.complete();
+    }
+  });
+
+  test('native position drops a response across Pause and reads paused time',
+      () async {
+    final native = _NativeAudio();
+    final audio = create(native);
+    await audio.playVideo(false);
+    native.progressGate = Completer<void>();
+    native.progressSamples.add(_progress(0, 80));
+    final beforePause = audio.sampleMusicVideoPosition();
+    audio.pause();
+    native.progressGate!.complete();
+    expect(await beforePause, isNull);
+    native.progressSamples.add(_progress(1, 81, playing: false));
+    expect(await audio.sampleMusicVideoPosition(), const Duration(seconds: 81));
+  });
+
+  test('native position drops a response across a switch to Watch and back',
+      () async {
+    final native = _NativeAudio();
+    final audio = create(native);
+    await audio.playVideo(false);
+    native.progressGate = Completer<void>();
+    native.progressSamples.add(_progress(0, 80));
+    final beforeSwitch = audio.sampleMusicVideoPosition();
+    player.switchAudio(false);
+    player.switchAudio(true);
+    native.progressGate!.complete();
+    expect(await beforeSwitch, isNull);
+  });
+
   test('a picture clock request does not suppress the audio stall watchdog',
       () async {
     final native = _NativeAudio();
@@ -5071,10 +5133,17 @@ void main() {
     expect((native.sources.last as UriAudioSource).uri.path, '/dub');
     expect(native.sourcePositions.last, const Duration(seconds: 24));
     expect(await audio.selectWatchAudioTrack('en.1'), isFalse);
+    final reads = native.progressCalls;
+    native.progressSamples.add(_progress(1, 24));
+    final positionDuringLoad = await audio.sampleMusicVideoPosition();
+    final readsDuringLoad = native.progressCalls - reads;
+    native.progressSamples.clear();
     audio.pause();
     audio.seek(const Duration(seconds: 27));
     gate.complete();
     expect(await switching, isTrue);
+    expect(positionDuringLoad, isNull);
+    expect(readsDuringLoad, 0);
     expect(native.nativePosition, const Duration(seconds: 27));
     expect(native.nativePlaying, isFalse);
     expect(audio.selectedWatchAudioTrackId, 'es.1');

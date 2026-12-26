@@ -1757,24 +1757,33 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
     if (forgetProgress) _lastMusicProgress = null;
   }
 
-  /// Native song time for the separate, silent Music video renderer.
+  /// Native playhead for the silent Music video and audio-to-Watch handoff.
   Future<Duration?> sampleMusicVideoPosition() async {
     final current = audioPlayer;
-    if (current == null || !_sourceAdmitted || !_ownsParentPlayback) {
-      return null;
-    }
-    // The stall watchdog keeps its own in-flight request. A picture sample
-    // has to be fresh relative to the concurrent read of the video decoder.
+    if (current == null) return null;
+    bool canSample() =>
+        !isClosed &&
+        _sourceAdmitted &&
+        _ownsParentPlayback &&
+        !_terminalErrorSent &&
+        _loadingGeneration == null &&
+        !_awaitingBackendMetadata &&
+        _pendingSeek == null &&
+        _currentMusicSeek?.inFlight != true &&
+        !_gapless.awaitingBoundary(current);
+    if (!canSample()) return null;
     final revision = _sourceLoadRevision;
+    final progressRevision = _stallRevision;
+    final modeGeneration = player.playbackPositionGeneration;
     final sample = await current
         .getNativePlaybackProgress()
         .timeout(const Duration(milliseconds: 200), onTimeout: () => null)
         .catchError((Object _) => null);
-    if (isClosed ||
-        !_ownsParentPlayback ||
-        !_sourceAdmitted ||
+    if (!canSample() ||
         !identical(current, audioPlayer) ||
         revision != _sourceLoadRevision ||
+        progressRevision != _stallRevision ||
+        modeGeneration != player.playbackPositionGeneration ||
         sample == null ||
         sample.seekPending ||
         sample.hasError ||

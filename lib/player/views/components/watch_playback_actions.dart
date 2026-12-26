@@ -67,7 +67,7 @@ class WatchPlaybackActions extends StatelessWidget {
     final modeIcon = audio ? Icons.audiotrack : Icons.ondemand_video;
     final switchMode = enabled && video.liveNow != true
         ? () {
-            if (current()) player.switchAudio(!audio);
+            if (current()) player.requestAudioMode(!audio);
           }
         : null;
     final actions = [

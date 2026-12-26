@@ -120,7 +120,7 @@ class MiniPlayerControls extends StatelessWidget {
                     child: MultiValueSwitch(
                       left: Icons.ondemand_video,
                       right: Icons.audiotrack,
-                      onChange: (selected) => player.switchAudio(
+                      onChange: (selected) => player.requestAudioMode(
                           selected == MultiValueSwitchPosition.right),
                       position: isAudio
                           ? MultiValueSwitchPosition.right

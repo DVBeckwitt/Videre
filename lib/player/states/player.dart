@@ -870,6 +870,21 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
   bool get ownsAudioDecoder => _runtimeAudio != null;
   AudioPlayerCubit? get runtimeAudioDecoder => _runtimeAudio?.decoder;
 
+  Future<Duration?> Function()? _watchPositionReader;
+  int _modeRequestRevision = 0;
+
+  void registerWatchPositionReader(Future<Duration?> Function() reader) {
+    if (!state.isAudio && _watchPositionReader != null)
+      _retireDecoderPosition();
+    _watchPositionReader = reader;
+  }
+
+  void unregisterWatchPositionReader(Future<Duration?> Function() reader) {
+    if (_watchPositionReader != reader) return;
+    if (!state.isAudio) _retireDecoderPosition();
+    _watchPositionReader = null;
+  }
+
   VoidCallback? prepareBrowseMusicAudio(BrowseMusicDecoderOffer offer,
       {required bool Function() visible, required bool Function() consent}) {
     if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return null;
@@ -5245,11 +5260,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
           measured is Duration &&
           !measured.isNegative &&
           _pendingModeSwitchSeek == null) {
-        _latestDecoderPosition = (
-          generation: _progressGeneration,
-          position: measured,
-          sampledAt: _decoderPositionClock.elapsed,
-        );
+        _rememberDecoderPosition(measured);
         if (measured > (state.startAt ?? Duration.zero)) {
           _loadWatchDetailsAfterProgress();
         }
@@ -5268,13 +5279,13 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
     }
     if (event.state == MediaState.error ||
         event.state == MediaState.completed) {
-      _latestDecoderPosition = null;
+      _retireDecoderPosition();
       invalidateSponsorReplay();
       _clearPlaybackRecovery();
       _mediaVolumePause = null;
     }
     if (event.type == MediaEventType.backendRetry) {
-      _latestDecoderPosition = null;
+      _retireDecoderPosition();
     }
     if (event.state == MediaState.error || event.state == MediaState.idle) {
       _alternateReady.value = false;
@@ -5321,7 +5332,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
       _recoveryProgressPosition = null;
     }
     if (event.type == MediaEventType.seek) {
-      _latestDecoderPosition = null;
+      _retireDecoderPosition();
       final pending = _pendingDecoderSeek;
       if (event is! DecoderSeekEvent &&
           pending?.generation == _progressGeneration &&
@@ -15511,7 +15522,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
   /// Retire samples from the previous decoder. An opening SponsorBlock skip
   /// survives the first mount, but a quality change or retry retires it.
   void beginDecoderPlaybackSource() {
-    _latestDecoderPosition = null;
+    _retireDecoderPosition();
     if (_sponsorDecoderGeneration == _videoSwitchGeneration) {
       invalidateSponsorReplay();
     }
@@ -15847,7 +15858,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
   }
 
   void _prepareSeek(Duration position, {required bool sponsorTransport}) {
-    _latestDecoderPosition = null;
+    _retireDecoderPosition();
     _pendingDecoderSeek = null;
     if (!sponsorTransport) {
       _learningPlayback?.musicSkipEligible = false;
@@ -16317,6 +16328,19 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
     return null;
   }
 
+  void _retireDecoderPosition() {
+    _modeRequestRevision++;
+    _latestDecoderPosition = null;
+  }
+
+  void _rememberDecoderPosition(Duration position) {
+    _latestDecoderPosition = (
+      generation: _progressGeneration,
+      position: position,
+      sampledAt: _decoderPositionClock.elapsed,
+    );
+  }
+
   Duration get _modeSwitchPosition {
     final seek = _pendingModeSwitchSeek;
     if (seek != null) return seek;
@@ -16331,6 +16355,48 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
       return sample.position;
     }
     return state.position;
+  }
+
+  Future<void> requestAudioMode(bool value) async {
+    final request = ++_modeRequestRevision;
+    bool active() =>
+        !isClosed && !_isDisposing && !_switchingProfile && !state.isClosing;
+    if (!active() || value == state.isAudio || state.currentlyPlaying == null) {
+      return;
+    }
+    final reader = value
+        ? _watchPositionReader
+        : runtimeAudioDecoder?.sampleMusicVideoPosition;
+    if (reader != null && _pendingModeSwitchSeek == null) {
+      final owner = _statusOwner(state);
+      final generation = _progressGeneration;
+      final intent = _transportIntentRevision;
+      final selection = _musicSelectionRequestRevision;
+      Duration? position;
+      try {
+        position = await reader().timeout(const Duration(milliseconds: 200));
+      } on TimeoutException catch (error) {
+        log.fine('Decoder position timed out during mode switch', error);
+      } on PlatformException catch (error) {
+        log.fine('Decoder unavailable during mode switch', error);
+      }
+      if (!active() ||
+          request != _modeRequestRevision ||
+          generation != _progressGeneration ||
+          intent != _transportIntentRevision ||
+          selection != _musicSelectionRequestRevision ||
+          owner != _statusOwner(state)) {
+        return;
+      }
+      final limit = _observedDecoderDuration ??
+          Duration(seconds: state.currentlyPlaying?.lengthSeconds ?? 0);
+      if (position != null &&
+          position > _modeSwitchPosition &&
+          (limit <= Duration.zero || position <= limit)) {
+        _rememberDecoderPosition(position);
+      }
+    }
+    switchAudio(value);
   }
 
   void switchAudio(bool value) {
