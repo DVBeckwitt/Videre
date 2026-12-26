@@ -80,24 +80,34 @@ void main() {
     expect(find.byType(AlertDialog), findsNothing);
   });
 
-  testWidgets('TV remote starts on Cancel and can reach both approval actions',
-      (tester) async {
-    final context = await _host(tester);
-    final locals = AppLocalizations.of(context)!;
-    final result = showDownloadHostApproval(context, target);
-    await tester.pumpAndSettle();
+  for (final (size, forward) in [
+    (const Size(800, 600), LogicalKeyboardKey.arrowRight),
+    (const Size(320, 640), LogicalKeyboardKey.arrowDown),
+  ]) {
+    testWidgets(
+        'TV remote starts on Cancel and can reach both approval actions at $size',
+        (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = size;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final context = await _host(tester);
+      final locals = AppLocalizations.of(context)!;
+      final result = showDownloadHostApproval(context, target);
+      await tester.pumpAndSettle();
 
-    bool focused(String label) =>
-        Focus.of(tester.element(find.text(label))).hasFocus;
-    expect(focused(locals.cancel), isTrue);
-    await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
-    await tester.pumpAndSettle();
-    expect(focused(locals.downloadHostAllowOnce), isTrue);
-    await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
-    await tester.pumpAndSettle();
-    expect(focused(locals.downloadHostAlwaysAllow), isTrue);
-    await tester.sendKeyEvent(LogicalKeyboardKey.select);
-    await tester.pumpAndSettle();
-    expect(await result, DownloadHostApproval.always);
-  });
+      bool focused(String label) =>
+          Focus.of(tester.element(find.text(label))).hasFocus;
+      expect(focused(locals.cancel), isTrue);
+      await tester.sendKeyEvent(forward);
+      await tester.pumpAndSettle();
+      expect(focused(locals.downloadHostAllowOnce), isTrue);
+      await tester.sendKeyEvent(forward);
+      await tester.pumpAndSettle();
+      expect(focused(locals.downloadHostAlwaysAllow), isTrue);
+      await tester.sendKeyEvent(LogicalKeyboardKey.select);
+      await tester.pumpAndSettle();
+      expect(await result, DownloadHostApproval.always);
+    });
+  }
 }
