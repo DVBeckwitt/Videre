@@ -74,6 +74,7 @@ import 'package:clipious/settings/models/instance_activity_preferences.dart';
 import 'package:clipious/player/models/local_music_playback.dart';
 import 'package:clipious/player/models/media_command.dart';
 import 'package:clipious/player/models/media_event.dart';
+import 'package:clipious/player/models/music_ab_repeat.dart';
 import 'package:clipious/player/models/music_selection_feedback.dart';
 import 'package:clipious/player/models/music_startup_priority.dart';
 import 'package:clipious/player/models/music_audio_quality.dart';
@@ -2503,19 +2504,23 @@ void main() {
     await tester.pumpAndSettle();
   }
 
-  testWidgets('Song actions label fits compact phones and scales accessibly',
-      (tester) async {
-    const family = 'SongActionsTestRoboto';
+  Future<void> loadRoboto(WidgetTester tester, String family) {
     // The widget runner's Ahem font has uniform glyph widths. Use the pinned
     // SDK's Android Material font to check whether the user can read the label.
-    await tester.runAsync(() async {
+    return tester.runAsync(() async {
       final font = FontLoader(family)
-        ..addFont(File('submodules/flutter/bin/cache/artifacts/material_fonts/'
-                'Roboto-Regular.ttf')
+        ..addFont(File('submodules/flutter/engine/src/flutter/txt/third_party/'
+                'fonts/Roboto-Regular.ttf')
             .readAsBytes()
             .then(ByteData.sublistView));
       await font.load();
     });
+  }
+
+  testWidgets('Song actions label fits compact phones and scales accessibly',
+      (tester) async {
+    const family = 'SongActionsTestRoboto';
+    await loadRoboto(tester, family);
     final label = find.descendant(
         of: songActionsButton, matching: find.text('Song actions'));
     for (final width in [320.0, 360.0]) {
@@ -5987,6 +5992,50 @@ void main() {
         tester.renderObject<RenderParagraph>(label).didExceedMaxLines, isFalse);
     expect(find.byKey(const ValueKey('music-player-sound')).hitTestable(),
         findsOneWidget);
+  });
+
+  testWidgets(
+      'wrapped repeat controls keep Play above pinned Sound at large text',
+      (tester) async {
+    const family = 'PlaybackControlsRoboto';
+    await loadRoboto(tester, family);
+    final track = originalPerformance.copyWith(
+        lengthSeconds: 750,
+        musicMetadata: const MusicMetadata(
+            title: 'Fixture Audio Loop', artist: 'Fixture Ensemble'));
+    await player.seed(
+        player.state.copyWith(currentlyPlaying: track, videos: [track, next]));
+    await pump(tester,
+        size: const Size(360, 672), scale: 2, fontFamily: family);
+    final play = find.byKey(const ValueKey('music-player-play'));
+    final sound = find.byKey(const ValueKey('music-player-sound'));
+    final art = find.byKey(const ValueKey('music-player-artwork'));
+    final before = tester.getRect(art);
+    const start = Duration(seconds: 62);
+    for (final (a, b) in const [
+      (null, null),
+      (start, null),
+      (start, Duration(seconds: 145)),
+    ]) {
+      player.reportMusicAbRepeatControls(MusicAbRepeatControls(
+          generation: player.backendPlaybackGeneration,
+          sourceRevision: 0,
+          start: a,
+          end: b,
+          mark: () => true,
+          clear: () {}));
+      await tester.pumpAndSettle();
+      expect(tester.getRect(play).bottom,
+          lessThanOrEqualTo(tester.getRect(sound).top),
+          reason: '$a to $b');
+      expect(play.hitTestable(), findsOneWidget);
+      expect(sound.hitTestable(), findsOneWidget);
+      expect(tester.getRect(art).height, lessThan(before.height));
+    }
+    player.reportMusicAbRepeatControls(null);
+    await tester.pumpAndSettle();
+    expect(tester.getRect(art), before);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('narrow Now Playing wraps the complete title with reduced motion',

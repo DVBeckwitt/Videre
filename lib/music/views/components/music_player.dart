@@ -10,7 +10,6 @@ import 'package:clipious/l10n/generated/app_localizations.dart';
 import 'package:clipious/main.dart' show isTv;
 import 'package:clipious/music/models/device_playlist_track.dart';
 import 'package:clipious/music/models/on_device_music_entry.dart';
-import 'package:clipious/music/models/local_music_artist.dart';
 import 'package:clipious/music/models/local_music_track.dart';
 import 'package:clipious/music/models/music_alternate_upload.dart';
 import 'package:clipious/music/models/music_artist.dart';
@@ -69,6 +68,7 @@ import 'music_player_artwork.dart';
 import 'music_row_action_menu.dart';
 import 'music_song_hold.dart';
 import 'music_player_background.dart';
+import 'music_player_body.dart';
 import 'music_player_colors.dart';
 import 'music_player_scrubber.dart';
 import 'music_playback_artwork.dart';
@@ -453,7 +453,6 @@ class _MusicPlayerState extends State<MusicPlayer>
   // The cover and its active inline video move between columns as the queue
   // opens and the viewport rotates. Keep the same surface for the same song.
   final _artwork = GlobalKey();
-  (Object, double)? _portraitReserve;
   final _queueButtonFocus = FocusNode(debugLabel: 'Music queue');
   final _closeQueueFocus = FocusNode(debugLabel: 'Close music queue');
   final _queueScope = FocusScopeNode(debugLabel: 'Music queue overlay');
@@ -678,7 +677,6 @@ class _MusicPlayerState extends State<MusicPlayer>
           _queueMotion.value = _queueVisibility == true ? 1 : 0;
         }
       }
-      final compactArtwork = style == MusicNowPlayingStyle.compact;
       final largeArtwork = style == MusicNowPlayingStyle.largeArtwork;
       final horizontalPadding = largeArtwork ? 10.0 : 18.0;
       final songShortcuts = [
@@ -745,6 +743,10 @@ class _MusicPlayerState extends State<MusicPlayer>
                 ]));
       }
 
+      final scrollPadding = shortLandscape
+          ? EdgeInsets.fromLTRB(12, tightLandscape ? 0 : 8, 12, 8)
+          : EdgeInsets.fromLTRB(
+              horizontalPadding, 10, horizontalPadding, portraitPhone ? 6 : 16);
       final nowPlaying = LayoutBuilder(
           builder: (context, viewport) => MinimizeOnSwipeDown(
                 key: const ValueKey('music-now-playing-scroll'),
@@ -752,18 +754,13 @@ class _MusicPlayerState extends State<MusicPlayer>
                 scrollable: true,
                 allowShortSwipe: true,
                 onSwipeDown: player.showMiniPlayer,
-                scrollPadding: shortLandscape
-                    ? EdgeInsets.fromLTRB(12, tightLandscape ? 0 : 8, 12, 8)
-                    : EdgeInsets.fromLTRB(horizontalPadding, 10,
-                        horizontalPadding, portraitPhone ? 6 : 16),
+                scrollPadding: scrollPadding,
                 child: Center(
                     child: ConstrainedBox(
                         constraints: const BoxConstraints(maxWidth: 510),
                         child: LayoutBuilder(builder: (context, panel) {
                           final textScale =
                               MediaQuery.textScalerOf(context).scale(20);
-                          final metadataHeight =
-                              (textScale - 20).clamp(0.0, 45.0);
                           final failed = pending == null &&
                               player.playbackStatus == MediaState.error;
                           final loading = player.isMusicPlaybackLoading;
@@ -771,119 +768,6 @@ class _MusicPlayerState extends State<MusicPlayer>
                                   PlaybackFailureReason
                                       .temporaryStreamFailure &&
                               PlayerCubit.supportsPlaybackBackup(video);
-                          final noticeBudget = failed || recovery != null
-                              ? 112 + metadataHeight
-                              : 0.0;
-                          final mountedVideo = state.currentlyPlaying;
-                          final mountedOffline = state.offlineCurrentlyPlaying;
-                          final IdedVideo? mountedEntry =
-                              mountedVideo?.soundingMusicVersion ??
-                                  mountedOffline;
-                          final mountedMusic = mountedVideo?.musicMetadata ??
-                              mountedOffline?.musicMetadata;
-                          // Keep the artwork in place while the header previews
-                          // an incoming song whose source is still opening.
-                          final source = player.playlistReference;
-                          final mountedDeviceTrack =
-                              localMusicTrackForPlayback(state.currentQueueId);
-                          final hasSourceAction = source != null ||
-                              mountedMusic?.albumPlaylistId != null ||
-                              mountedDeviceTrack?.albumKey != null;
-                          final albumTitle = mountedMusic?.album?.trim();
-                          final hasSeparateAlbumLabel =
-                              musicQueueAlbumId(source) != null &&
-                                  mountedMusic?.albumPlaylistId == null &&
-                                  albumTitle?.isNotEmpty == true &&
-                                  albumTitle !=
-                                      (player.musicQueueTitle ??
-                                          source?.displayTitle ??
-                                          locals.musicOpenAlbum);
-                          final sourceBudget =
-                              (hasSourceAction ? 48 + metadataHeight : 0.0) +
-                                  (hasSeparateAlbumLabel
-                                      ? 22 + metadataHeight
-                                      : 0.0);
-                          final deviceCredit =
-                              portraitPhone && mountedDeviceTrack != null
-                                  ? localMusicArtistCredits(mountedDeviceTrack)
-                                      .firstOrNull
-                                  : null;
-                          final mountedDisplay = mountedEntry is Video
-                              ? mountedEntry.musicMetadata
-                              : mountedMusic;
-                          final metadataReserve = portraitPhone &&
-                                  mountedDisplay != null
-                              ? _portraitMetadataReserve(
-                                  context,
-                                  mountedDisplay,
-                                  labels.savedTitle(mountedEntry) ??
-                                      mountedDisplay.title,
-                                  titleStyle,
-                                  width: panel.maxWidth,
-                                  hasBookmark: mountedVideo != null,
-                                  additionalActions:
-                                      (showSongShortcuts ? 1 : 0) +
-                                          (showPassageShortcut ? 1 : 0),
-                                  displayArtist: labels.artistByline(
-                                      mountedEntry, mountedDisplay.artist),
-                                  deviceArtist: deviceCredit == null
-                                      ? null
-                                      : labels.artistName(
-                                          mountedEntry,
-                                          MusicArtistIdentity.device(deviceCredit.key),
-                                          deviceCredit.name),
-                                  onDevice: isLocalMusicPlaybackId(mountedEntry?.videoId))
-                              : 0.0;
-                          // The added instance action may wrap in a split pane
-                          // or alongside source details. Keep that space above
-                          // transport available by sizing the cover to fit.
-                          final metadataActionReserve =
-                              sideQueue || hasSourceAction
-                                  ? kMinInteractiveDimension + 16
-                                  : 0;
-                          final controlBudget = 318 -
-                              (portraitPhone ? kMinInteractiveDimension : 0) +
-                              metadataHeight * 2 +
-                              metadataReserve +
-                              metadataActionReserve +
-                              noticeBudget +
-                              sourceBudget;
-                          // The portrait viewport excludes the queue's persistent footer.
-                          // Reserve space for scaled text and controls before sizing the cover.
-                          const artworkSpacing = 12.0;
-                          final heightBudget = viewport.maxHeight -
-                              controlBudget -
-                              artworkSpacing;
-                          final artworkBudget = switch (style) {
-                            MusicNowPlayingStyle.classic => heightBudget.clamp(
-                                116.0,
-                                480.0,
-                              ),
-                            MusicNowPlayingStyle.largeArtwork =>
-                              (heightBudget + (textScale <= 24 ? 64 : 24))
-                                  .clamp(
-                                116.0,
-                                510.0,
-                              ),
-                            MusicNowPlayingStyle.compact =>
-                              heightBudget.clamp(116.0, 480.0) * 0.68,
-                          };
-                          final artworkWidth =
-                              panel.maxWidth * (compactArtwork ? 0.68 : 1);
-                          final artworkSize =
-                              math.min(artworkWidth, artworkBudget);
-                          final artwork = !shortLandscape
-                              ? SizedBox(
-                                  height: artworkSize + artworkSpacing,
-                                  child: _artworkFrame(
-                                      music, video, offline, artworkSize,
-                                      allowOnlineArtwork: allowOnlineArtwork,
-                                      allowLocalVideo: allowLocalVideo,
-                                      interactive: interactiveArtwork,
-                                      showLyricsButton: !portraitPhone,
-                                      onSeekStep:
-                                          widget.television ? null : seekStep))
-                              : null;
                           final controls = Column(
                               crossAxisAlignment: CrossAxisAlignment.stretch,
                               children: [
@@ -1125,46 +1009,22 @@ class _MusicPlayerState extends State<MusicPlayer>
                                   options,
                                 ],
                               ]);
-                          if (!portraitPhone) {
-                            return Column(
-                                crossAxisAlignment: CrossAxisAlignment.stretch,
-                                children: [
-                                  if (artwork != null) artwork,
-                                  controls
-                                ]);
-                          }
-                          // Muzza centers the cover in the space above a bottom-aligned
-                          // control group. Keep that composition scrollable on short
-                          // screens and when large text or a retry notice needs room.
-                          final artworkTop = compactArtwork
-                              ? 0.0
-                              : math.max(
-                                  0.0,
-                                  (viewport.maxHeight -
-                                          16 -
-                                          controlBudget -
-                                          artworkSize -
-                                          artworkSpacing) /
-                                      2,
-                                );
-                          return ConstrainedBox(
-                              constraints: BoxConstraints(
-                                minHeight: compactArtwork
-                                    ? 0
-                                    : math.max(0.0, viewport.maxHeight - 16),
-                              ),
-                              child: Column(
-                                  mainAxisAlignment:
-                                      MainAxisAlignment.spaceBetween,
-                                  crossAxisAlignment:
-                                      CrossAxisAlignment.stretch,
-                                  children: [
-                                    Padding(
-                                      padding: EdgeInsets.only(top: artworkTop),
-                                      child: artwork!,
-                                    ),
-                                    controls
-                                  ]));
+                          if (shortLandscape) return controls;
+                          return MusicPlayerBody(
+                            height: viewport.maxHeight - scrollPadding.vertical,
+                            style: style,
+                            center: portraitPhone,
+                            preview: pending != null,
+                            artwork: (size) => _artworkFrame(
+                                music, video, offline, size,
+                                allowOnlineArtwork: allowOnlineArtwork,
+                                allowLocalVideo: allowLocalVideo,
+                                interactive: interactiveArtwork,
+                                showLyricsButton: !portraitPhone,
+                                onSeekStep:
+                                    widget.television ? null : seekStep),
+                            controls: controls,
+                          );
                         }))),
               ));
       if (wideTouch) {
@@ -1484,93 +1344,6 @@ class _MusicPlayerState extends State<MusicPlayer>
           textDirection: Directionality.of(context),
           textScaler: MediaQuery.textScalerOf(context));
 
-  double _portraitMetadataReserve(BuildContext context, MusicMetadata music,
-      String displayTitle, TextStyle? titleStyle,
-      {required double width,
-      required bool hasBookmark,
-      required int additionalActions,
-      required String displayArtist,
-      required String? deviceArtist,
-      required bool onDevice}) {
-    final titleDirection = Directionality.of(context);
-    final textScaler = MediaQuery.textScalerOf(context);
-    final artistStyle = Theme.of(context).textTheme.titleMedium;
-    final hasArtistButton = deviceArtist != null ||
-        !onDevice && music.artistNavigationCredits.isNotEmpty;
-    final priorArtistButton = deviceArtist != null ||
-        !onDevice && music.artistCredits.any((credit) => credit.id != null);
-    final artist = deviceArtist ??
-        (onDevice && displayArtist.isEmpty
-            ? AppLocalizations.of(context)!.onDevice
-            : displayArtist);
-    final measurement = (
-      width,
-      displayTitle,
-      artist,
-      deviceArtist != null,
-      hasArtistButton,
-      priorArtistButton,
-      hasBookmark,
-      additionalActions,
-      onDevice,
-      titleStyle,
-      artistStyle,
-      AppLocalizations.of(context)!.musicSongActions,
-      Theme.of(context).textTheme.labelMedium,
-      titleDirection,
-      textScaler,
-    );
-    if (_portraitReserve case (final previous, final height)
-        when previous == measurement) {
-      return height;
-    }
-
-    Size measure(String text, TextStyle? style, double maxWidth,
-        {int? maxLines}) {
-      final painter = TextPainter(
-          text: TextSpan(text: text, style: style),
-          textDirection: titleDirection,
-          textScaler: textScaler,
-          maxLines: maxLines)
-        ..layout(maxWidth: maxWidth);
-      final size = painter.size;
-      painter.dispose();
-      return size;
-    }
-
-    final actionLabelWidth = _songActionsLabelWidth(context) + 50;
-    final actionWidth =
-        (actionLabelWidth <= width * 0.45 ? actionLabelWidth : 48.0) +
-            (hasBookmark && !onDevice ? 52.0 : 0.0);
-    final inlineWidth = math.max(1.0, width - actionWidth - 8);
-    final availableTextWidth =
-        math.max(1.0, inlineWidth - 52.0 * additionalActions);
-    final title = measure(displayTitle, titleStyle, width);
-    final byline = measure(artist, artistStyle, width);
-    final textHeight = title.height +
-        2 +
-        math.max(byline.height, hasArtistButton ? 48.0 : 0.0);
-    final wrapsActions =
-        math.max(title.width, byline.width + (deviceArtist == null ? 0 : 26)) >
-            availableTextWidth;
-    final fit = wrapsActions ? textHeight + 52 : math.max(48.0, textHeight);
-
-    // Reserve only the height beyond the original two-line inline layout.
-    // The caller measures the mounted track so the cover cannot jump as a
-    // swipe selects the next title before its decoder opens.
-    final priorTitle =
-        measure(displayTitle, titleStyle, inlineWidth, maxLines: 2);
-    final priorByline = measure(artist, artistStyle, inlineWidth, maxLines: 1);
-    final prior = math.max(
-        48.0,
-        priorTitle.height +
-            2 +
-            math.max(priorByline.height, priorArtistButton ? 48.0 : 0.0));
-    final extra = math.max(0.0, fit - prior);
-    _portraitReserve = (measurement, extra);
-    return extra;
-  }
-
   Widget _songActionsButton(IdedVideo? entry, {required double maxWidth}) {
     return Builder(builder: (context) {
       final label = AppLocalizations.of(context)!.musicSongActions;
@@ -1823,30 +1596,37 @@ class _MusicPlayerState extends State<MusicPlayer>
           width: double.infinity,
           child: ValueListenableBuilder(
               valueListenable: player.musicAbRepeat,
-              builder: (context, repeat, _) => Wrap(
-                      alignment: WrapAlignment.spaceBetween,
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      spacing: 16,
-                      children: [
-                        Text(prettyDurationCustom(Duration(
-                            milliseconds: duration > 0
-                                ? position.round()
-                                : math.max(0, elapsed)))),
-                        if (!opening &&
-                            seekAllowed() &&
-                            !live &&
-                            repeat != null &&
-                            repeat.generation ==
-                                player.backendPlaybackGeneration)
-                          MusicAbRepeatControl(
-                              key: ValueKey(
-                                  (repeat.generation, repeat.sourceRevision)),
-                              controls: repeat),
-                        Text(duration > 0
-                            ? prettyDurationCustom(
-                                Duration(milliseconds: duration))
-                            : '--:--'),
-                      ])));
+              builder: (context, repeat, _) {
+                final marker = !opening &&
+                        seekAllowed() &&
+                        !live &&
+                        repeat != null &&
+                        repeat.generation == player.backendPlaybackGeneration
+                    ? MusicAbRepeatControl(
+                        key: ValueKey(
+                            (repeat.generation, repeat.sourceRevision)),
+                        controls: repeat)
+                    : null;
+                final separateMarker =
+                    MediaQuery.textScalerOf(context).scale(14) > 14;
+                return Wrap(
+                    alignment: WrapAlignment.spaceBetween,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    spacing: 16,
+                    children: [
+                      Text(prettyDurationCustom(Duration(
+                          milliseconds: duration > 0
+                              ? position.round()
+                              : math.max(0, elapsed)))),
+                      if (marker != null && !separateMarker) marker,
+                      Text(duration > 0
+                          ? prettyDurationCustom(
+                              Duration(milliseconds: duration))
+                          : '--:--'),
+                      if (marker != null && separateMarker)
+                        SizedBox(width: double.infinity, child: marker),
+                    ]);
+              }));
       Widget slider(List<double>? peaks) => MusicPlayerScrubber(
             key: ValueKey(owner),
             style: style,
