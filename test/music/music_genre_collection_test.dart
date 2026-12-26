@@ -8,12 +8,15 @@ import 'package:clipious/music/models/music_track.dart';
 import 'package:clipious/music/services/music_catalog_service.dart';
 import 'package:clipious/music/services/music_recommendation_playability.dart';
 import 'package:clipious/music/views/components/music_genre_collection.dart';
+import 'package:clipious/music/views/components/music_recommendation_collection.dart';
 import 'package:clipious/network/http_request_cancellation.dart';
 import 'package:clipious/network/network_proxy.dart';
+import 'package:clipious/player/models/backend_playback.dart';
 import 'package:clipious/service.dart';
 import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/settings/models/errors/invidious_service_error.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
+import 'package:clipious/videos/models/db/progress.dart';
 import 'package:clipious/videos/models/video.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
@@ -88,6 +91,7 @@ class _Catalog extends MusicCatalogService {
 class _UnavailableService extends Service {
   int probes = 0;
   int status = 503;
+  Video? metadata;
   Future<void> Function(int)? onProbe;
 
   @override
@@ -96,6 +100,7 @@ class _UnavailableService extends Service {
       required bool Function() isCurrent}) async {
     probes++;
     await onProbe?.call(probes);
+    if (metadata case final detail?) return detail;
     throw InvidiousServiceError('Unavailable', statusCode: status);
   }
 }
@@ -275,6 +280,55 @@ void main() {
     expect(api.probes, 2);
     expect(catalog.attempts, isEmpty);
   });
+
+  Iterable<String> displayedIds(WidgetTester tester) {
+    final collection = tester.widget<MusicRecommendationCollection>(
+        find.byType(MusicRecommendationCollection));
+    return collection.eligible(collection.tracks).map((track) => track.videoId);
+  }
+
+  for (final chart in [true, false]) {
+    testWidgets(
+        'renewed metadata displaces a playable mix with a spare (chart: $chart)',
+        (tester) async {
+      final rows = singles(51);
+      if (chart) {
+        catalog.chartFailure = MusicChartIncomplete(rows);
+      } else {
+        catalog.editorial = rows;
+      }
+      catalog.probe = true;
+      final policy =
+          MusicRecommendationPlayability.forProfile(db, db.profileId);
+      void recordPlayable() {
+        final route = BackendPlayback(_server);
+        for (final track in rows) {
+          policy.recordPlayback(
+              track.toVideo(), route, MusicPlayabilityOutcome.played);
+        }
+      }
+
+      recordPlayable();
+      await show(tester);
+      expect(displayedIds(tester), rows.take(50).map((song) => song.videoId));
+      expect(api.probes, 0);
+      // Refresh the opening evidence while the cached publisher list is
+      // still mounted. A later successful decode does not make a mix a song.
+      musicHistoryPrivacyRevision.value++;
+      final cached = rows.first.toVideo();
+      api.metadata = cached.copyWith(
+          title: 'House Mix 2026 - DJ Set', lengthSeconds: 7200);
+      await policy.filter([cached], toVideo: (song) => song, discovery: true);
+      expect(api.probes, 1);
+      recordPlayable();
+      expect(policy.isCollectionUpload(cached), isTrue);
+      expect(policy.isKnownPlayable(cached), isTrue);
+      await tester.pumpAndSettle();
+      expect(find.text('50 songs'), findsOneWidget);
+      expect(displayedIds(tester), rows.skip(1).map((song) => song.videoId));
+      expect(catalog.attempts, isEmpty);
+    });
+  }
 
   testWidgets('only verified individual recordings count toward 50 genre slots',
       (tester) async {

@@ -22,6 +22,7 @@ import '../../utils/interfaces/db.dart';
 import '../../videos/models/db/progress.dart';
 import '../../videos/models/video.dart';
 import '../models/music_similar_radio_preferences.dart';
+import '../models/music_track.dart';
 import 'browse_music_opening.dart';
 import 'music_catalog_service.dart'
     show
@@ -363,16 +364,31 @@ final class MusicRecommendationPlayability {
         _recent((_scope(server), song.videoId))?.excludedFromDiscovery == true;
   }
 
-  // A playlist snippet may lack a track list that its full details supply.
-  // A playable set remains usable elsewhere, but cannot fill a genre slot.
-  bool isCollectionUpload(Video candidate) {
-    if (isGenreRecordingCollection(candidate)) return true;
+  _Scope? get _collectionScope {
     final primary = _primary;
-    if (primary == null || !_routeIsCurrent(primary)) return false;
-    final response = _evidence[(_scope(primary), candidate.videoId)];
+    return primary != null && _routeIsCurrent(primary) ? _scope(primary) : null;
+  }
+
+  // Decoder success can supersede an opening check for playback, but its
+  // full metadata may still disqualify a playlist snippet from a genre.
+  bool _isCollectionUpload(Video candidate, _Scope? scope) {
+    if (isGenreRecordingCollection(candidate)) return true;
+    if (scope == null) return false;
+    final response = _evidence[(scope, candidate.videoId)];
     return response != null &&
         response.collection &&
         _clock().isBefore(response.until);
+  }
+
+  bool isCollectionUpload(Video candidate) =>
+      _isCollectionUpload(candidate, _collectionScope);
+
+  List<MusicTrack> individualGenreSongs(Iterable<MusicTrack> tracks) {
+    late final scope = _collectionScope;
+    return [
+      for (final song in tracks)
+        if (!_isCollectionUpload(song.toVideo(), scope)) song,
+    ];
   }
 
   bool isKnownPlayable(Video candidate) => _known(candidate) == true;

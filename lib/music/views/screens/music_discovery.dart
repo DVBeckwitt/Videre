@@ -2616,15 +2616,16 @@ class _MusicExploreState extends State<_MusicExplore>
         }
         final songs = await musicCatalogService.getGenreSongs(genre,
             isCurrent: current, onInstanceFailure: stopBatch);
-        final playable = await session.playability.filter(songs,
+        final verified = await session.playability.filter(songs,
             toVideo: (track) => track.toVideo(), isCurrent: current);
-        if (current() &&
-            songs.isNotEmpty &&
+        if (!current()) return;
+        final playable = session.playability.individualGenreSongs(verified);
+        if (songs.isNotEmpty &&
             playable.isEmpty &&
             session.playability.waitingForSelectedPlayback) {
           _deferredProof.add(genre);
         }
-        if (current() && (!stopped || playable.isNotEmpty)) {
+        if (!stopped || playable.isNotEmpty) {
           _failedGenres.remove(genre);
           final wasPortable = _portableGenres.remove(genre);
           if (wasPortable ||
@@ -2711,10 +2712,7 @@ class _MusicExploreState extends State<_MusicExplore>
         final songs = own ?? cache?.readGenre(genre);
         if (songs == null) continue;
         if (own == null && songs.isNotEmpty) _portableGenres.add(genre);
-        _recordings[genre] = songs
-            .where((song) =>
-                !session.playability.isCollectionUpload(song.toVideo()))
-            .toList();
+        _recordings[genre] = session.playability.individualGenreSongs(songs);
         _refreshGenres.add(genre);
       }
     }

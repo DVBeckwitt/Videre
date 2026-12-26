@@ -6689,6 +6689,31 @@ void main() {
     await tester.pumpAndSettle();
   });
 
+  testWidgets('Genres saves only individual songs from a playable preview',
+      (tester) async {
+    catalog.holdGenres = true;
+    await show(tester);
+    await selectFilter(tester, 'genres');
+    final songs = _genreTracks('pop');
+    catalog.genreResponses.single.complete([
+      const MusicTrack(
+          videoId: 'genreMix000',
+          title: 'Pop Mix 2026 - DJ Set',
+          artists: ['DJ'],
+          durationSeconds: 7200,
+          isListed: true),
+      ...songs,
+    ]);
+    await tester.pumpAndSettle();
+    final cache = MusicDiscoverCache.forProfile(db, db.profileId,
+        source: app.state.server!,
+        country: 'US',
+        filters: MusicDiscoverCache.filterFingerprint(db),
+        proxy: NetworkProxy.instance.config);
+    expect(cache.readOwnGenre('pop')?.map((track) => track.videoId),
+        songs.map((track) => track.videoId));
+  });
+
   testWidgets('an empty Genres refresh clears only the shared preview',
       (tester) async {
     MusicDiscoverCache cacheFor(Server source) =>

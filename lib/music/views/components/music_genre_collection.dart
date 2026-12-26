@@ -186,14 +186,14 @@ class _MusicGenreCollectionState extends State<MusicGenreCollection>
       ModalRoute.isCurrentOf(context) != false;
 
   List<MusicTrack> _eligible(Iterable<MusicTrack> tracks) {
-    final approved = widget.eligible(tracks.where(
-        (song) => !widget.playability.isCollectionUpload(song.toVideo())));
+    final singles = widget.playability.individualGenreSongs;
+    final approved = widget.eligible(singles(tracks));
     if (_confirmed.isEmpty) {
       return approved.take(musicGenreCollectionLimit).toList();
     }
     Iterable<MusicTrack> checked(List<MusicTrack>? source) =>
-        widget.visiblePlaylistTracks((source ?? const <MusicTrack>[])
-            .where((track) => _confirmed.contains(track.videoId)));
+        widget.visiblePlaylistTracks(singles((source ?? const <MusicTrack>[])
+            .where((track) => _confirmed.contains(track.videoId))));
     final seen = <String>{};
     final ordered = checked(_ranked)
         .followedBy(approved)
@@ -304,8 +304,11 @@ class _MusicGenreCollectionState extends State<MusicGenreCollection>
             final playable = await verify([song]);
             inFlight--;
             if (!checking()) return;
-            if (playable.isNotEmpty &&
-                !proof.isCollectionUpload(song.toVideo())) {
+            if (proof.isCollectionUpload(song.toVideo())) {
+              if (_confirmed.contains(song.videoId)) {
+                setState(() => _confirmed.remove(song.videoId));
+              }
+            } else if (playable.isNotEmpty) {
               setState(() => _confirmed.add(song.videoId));
             }
           }
