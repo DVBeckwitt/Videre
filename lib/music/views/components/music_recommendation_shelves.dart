@@ -104,12 +104,39 @@ MusicHomeTracks musicHomeTracks({
     for (final pick in ranked)
       if (!known.containsKey(pick.item.videoId) && used.add(pick.item.videoId))
         (track: pick.item, reason: pick.reason),
-  ].take(_maxQuickPicks).toList();
-  return (listenNow: listenNow, discover: discover);
+  ];
+  return (listenNow: listenNow, discover: _quickPicks(discover));
 }
 
 final _recordingId = RegExp(r'^[A-Za-z0-9_-]{11}$');
 const _maxQuickPicks = 12;
+
+List<MusicHomeSong> _quickPicks(List<MusicHomeSong> ranked) {
+  if (ranked.length <= _maxQuickPicks) return ranked;
+  // Flow MusicQuickPicks.MAX_PER_ARTIST, softened to fill a sparse shelf.
+  final counts = <String, int>{};
+  final selected = <int>[];
+  final deferred = <int>[];
+  for (final (index, pick) in ranked.indexed) {
+    final candidate = RecommendationCandidate.music(pick.track).data;
+    final key = candidate['artistKey'];
+    if (candidate['creditedArtist'] == true && key is String) {
+      final count = counts[key] ?? 0;
+      if (count >= 3) {
+        if (deferred.length < _maxQuickPicks) deferred.add(index);
+        continue;
+      }
+      counts[key] = count + 1;
+    }
+    selected.add(index);
+    if (selected.length == _maxQuickPicks) break;
+  }
+  if (selected.length < _maxQuickPicks) {
+    selected.addAll(deferred.take(_maxQuickPicks - selected.length));
+    selected.sort();
+  }
+  return [for (final index in selected) ranked[index]];
+}
 
 bool musicHasArtistCooldown(RecommendationResult<MusicTrack> ranking) {
   final hidden = ranking.summary['hiddenArtists'];
