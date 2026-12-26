@@ -48,17 +48,30 @@ String _migrateEntryId(String playlistId, String oldQueueKey, [int salt = 0]) =>
               salt
             ]))}';
 
+String? _usableEntryId(Object? id, Object? videoId) =>
+    id is String && id != videoId && _storedEntryId.hasMatch(id) ? id : null;
+
+/// Check already-migrated entries without constructing and copying each Video.
+/// Unrecognized rows go through the normal playlist decoder and migration.
+bool storedPlaylistEntriesHaveIds(Map<String, dynamic> playlist) {
+  final videos = playlist['videos'];
+  if (videos == null) return true;
+  if (videos is! List) return false;
+  final seen = <String>{};
+  for (final video in videos) {
+    if (video is! Map || video['videoId'] is! String) return false;
+    final id = _usableEntryId(video['indexId'], video['videoId']);
+    if (id == null || !seen.add(id)) return false;
+  }
+  return true;
+}
+
 /// Persist one unique indexId per local occurrence. Deriving legacy IDs from
 /// the full original order lets older saved queue keys identify the same copy.
 Playlist normalizeLocalPlaylistEntries(Playlist playlist) {
   if (!playlist.isLocal) return playlist;
-  String? usableId(Video video) {
-    final id = video.indexId;
-    // Older portable backups assigned the recording ID to every copy.
-    return id != null && id != video.videoId && _storedEntryId.hasMatch(id)
-        ? id
-        : null;
-  }
+  // Old portable backups assigned the recording ID to every copy.
+  String? usableId(Video video) => _usableEntryId(video.indexId, video.videoId);
 
   final reserved = playlist.videos.map(usableId).nonNulls.toSet();
   final seen = <String>{};

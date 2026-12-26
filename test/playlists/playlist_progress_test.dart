@@ -184,6 +184,59 @@ void main() {
     });
   }
 
+  test('profile checks migrate replaced and merged local playlist values',
+      () async {
+    final person = await database.createProfile('Second');
+    final owner = database.forProfile(person.id);
+    final record = owner.settingsStore.record(localPlaylistsSetting);
+    String stored(String title, List<String> ids) => jsonEncode([
+          {
+            'playlistId': 'local:repeated',
+            'title': title,
+            'author': '',
+            'videoCount': ids.length,
+            'videos': [
+              for (final id in ids) {'videoId': 'repeat', 'indexId': id},
+            ],
+          }
+        ]);
+    final original = stored('First', ['first1', 'first2']);
+    await owner.saveSetting(SettingsValue(localPlaylistsSetting, original));
+    await database.getProfiles();
+    expect(owner.getSettings(localPlaylistsSetting)?.value, original);
+    final originalRow = await record.get(owner.db);
+    await database.getProfiles();
+    expect(await record.get(owner.db), originalRow);
+
+    // Same length, same profile, same number of occurrences, new IDs.
+    final changed = stored('First', ['repeat', 'repeat']);
+    expect(changed.length, original.length);
+    await record.put(owner.db, {'value': changed}, merge: true);
+    await database.getProfiles();
+    final migrated = Service().getLocalPlaylists(database: owner).last.videos;
+    final saved =
+        (jsonDecode(owner.getSettings(localPlaylistsSetting)!.value) as List)
+            .single['videos'] as List;
+    final ids = migrated.map((video) => video.indexId).toList();
+    expect(ids.toSet(), hasLength(2));
+    expect(ids, everyElement(startsWith('legacy-')));
+    expect(saved.map((video) => video['indexId']), ids);
+
+    // An invalid replacement remains untouched until the next valid write.
+    await owner.saveSetting(SettingsValue(localPlaylistsSetting, '{'));
+    await database.getProfiles();
+    expect(owner.getSettings(localPlaylistsSetting)?.value, '{');
+    await owner.saveSetting(SettingsValue(
+        localPlaylistsSetting, stored('Next', ['unique', 'unique'])));
+    await database.getProfiles();
+    final replacement =
+        (jsonDecode(owner.getSettings(localPlaylistsSetting)!.value) as List)
+            .single['videos'] as List;
+    expect(replacement.map((video) => video['indexId']),
+        ['unique', startsWith('legacy-')]);
+    expect(database.getSettings(localPlaylistsSetting), isNull);
+  });
+
   test('completion advances cursor while filtered entries are never resumed',
       () async {
     await progress.save(reference, entries[1],

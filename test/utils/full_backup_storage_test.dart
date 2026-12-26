@@ -223,6 +223,38 @@ void main() {
     expect(target.getSettings(restoredLibrarySettingName), isNull);
   });
 
+  test('restored legacy local playlists acquire distinct stored occurrence IDs',
+      () async {
+    const key = 'local-playlists';
+    final legacy = jsonEncode([
+      {
+        'playlistId': 'local:restored',
+        'title': 'Legacy',
+        'author': '',
+        'videoCount': 2,
+        'videos': [
+          {'videoId': 'repeated', 'indexId': 'repeated'},
+          {'videoId': 'repeated', 'indexId': 'repeated'}
+        ]
+      }
+    ]);
+    final payload = (await source.exportFullBackup()).payload;
+    final profile = (payload['profiles'] as List).single;
+    final rows = profile['stores']['settings'] as List;
+    rows.add({'key': key, 'value': SettingsValue(key, legacy).toJson()});
+    final restored =
+        await target.restoreFullBackup(FullBackup.fromPayload(payload));
+    final imported = target.forProfile(restored.activeProfileId);
+    expect(imported.getSettings(key)?.value, legacy);
+    await target.getProfiles();
+    final saved = jsonDecode(imported.getSettings(key)!.value) as List;
+    final videos = saved.single['videos'] as List;
+    final ids = videos.map((video) => video['indexId']).toSet();
+    expect(ids, hasLength(2));
+    expect(ids, everyElement(startsWith('legacy-')));
+    expect(target.getSettings(key), isNull);
+  });
+
   test('a captured profile cannot read or import every person’s data',
       () async {
     final backup = await source.exportFullBackup();

@@ -211,7 +211,10 @@ class SembastSqfDb extends IDbClient {
           if (stored is! String) continue;
           final List<Playlist> raw;
           try {
-            raw = _decodeLocalPlaylists(stored);
+            final rows =
+                (jsonDecode(stored) as List).cast<Map<String, dynamic>>();
+            if (rows.every(storedPlaylistEntriesHaveIds)) continue;
+            raw = rows.map(decodeStoredLocalPlaylist).toList();
           } on FormatException {
             continue;
           } on TypeError {
