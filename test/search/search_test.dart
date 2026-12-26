@@ -6,6 +6,7 @@ import 'package:clipious/globals.dart';
 import 'package:clipious/home/models/db/home_layout.dart';
 import 'package:clipious/l10n/generated/app_localizations.dart';
 import 'package:clipious/network/content_link.dart';
+import 'package:clipious/recommendations/recommendation_service.dart';
 import 'package:clipious/router.dart';
 import 'package:clipious/search/models/db/search_history_item.dart';
 import 'package:clipious/search/models/search_date.dart';
@@ -94,6 +95,7 @@ void main() {
     if (!search.isClosed) await search.close();
     await settings.close();
     await app.close();
+    RecommendationService.forgetProfile(db, db.profileId);
     await db.close();
   });
 
