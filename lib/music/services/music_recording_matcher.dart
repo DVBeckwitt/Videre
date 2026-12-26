@@ -24,20 +24,28 @@ const _qualifier =
     r'(?:live|remix|(?:\d{4} )?remaster(?:ed)?|instrumental|karaoke|acoustic|unplugged|re-?recorded|sped up|slowed|radio edit|single version|clean|explicit|cover)';
 final _editionEnd = RegExp('(?:\\s+[-–—]\\s+($_qualifier\\b[^()\\[\\]]*)|'
     '\\s*\\(($_qualifier\\b[^()]*)\\)|\\s*\\[($_qualifier\\b[^\\[\\]]*)\\])\$');
+// These labels describe a whole release. Require the complete label so that
+// words in ordinary album names never establish a different performance.
+const _albumOnly = r'(?:instrumentals|remixes|demos?|en vivo|ライブ盤)';
+final _albumEnd =
+    RegExp('(?:\\s+[-–—]\\s+($_albumOnly)|\\s*\\(($_albumOnly)\\)|'
+        '\\s*\\[($_albumOnly)\\]|\\s*（($_albumOnly)）)\$');
 final _albumEdition = RegExp(
-    '^(?:mtv unplugged\\b|($_qualifier)(?:\$| (?:album|record|version|edition)\$| (?:at|from|in) .+))');
+    '^(?:mtv unplugged\\b|$_albumOnly\$|($_qualifier)(?:\$| (?:album|record|version|edition)\$| (?:at|from|in) .+))');
 
-({String base, String edition})? _titledEdition(String label) {
-  final match = _editionEnd.firstMatch(label);
+({String base, String edition})? _titledEdition(String label,
+    {bool album = false}) {
+  final match = _editionEnd.firstMatch(label) ??
+      (album ? _albumEnd.firstMatch(label) : null);
   if (match == null || match.start == 0) return null;
   return (
     base: label.substring(0, match.start).trimRight(),
-    edition: (match[1] ?? match[2] ?? match[3]!).trim()
+    edition: (match[1] ?? match[2] ?? match[3] ?? match[4]!).trim()
   );
 }
 
 String? _releaseEdition(String album) =>
-    _titledEdition(album)?.edition ??
+    _titledEdition(album, album: true)?.edition ??
     (_albumEdition.hasMatch(album) ? album : null);
 
 String _label(String text) => unicode.nfc(
@@ -90,8 +98,9 @@ bool _sameCredits(List<String> artists, String expected) {
   if (artists.length >= 2) {
     final guests = artists.skip(1).join(', ');
     if ([' feat. ', ' featuring ']
-        .any((marker) => _label('${artists.first}$marker$guests') == credit))
+        .any((marker) => _label('${artists.first}$marker$guests') == credit)) {
       return true;
+    }
   }
   // Chart labels often use a conjunction only before the final artist.
   // Render the ordered credits, never split punctuation within a band name.
@@ -165,12 +174,12 @@ bool matchesMusicRecording(
   final edition = _titledEdition(expectedTitle);
   final expectedAlbum = _label(album ?? '');
   final uploadAlbum = _label(track.albumTitle ?? '');
-  final requestedRelease = _titledEdition(expectedAlbum);
+  final requestedRelease = _titledEdition(expectedAlbum, album: true);
   final albumMatches = expectedAlbum.isNotEmpty &&
       (uploadAlbum == expectedAlbum ||
           (durationMatches &&
               requestedRelease != null &&
-              _titledEdition(uploadAlbum) == requestedRelease));
+              _titledEdition(uploadAlbum, album: true) == requestedRelease));
   if (duration != null && expectedDuration != null && !durationMatches) {
     return false;
   }

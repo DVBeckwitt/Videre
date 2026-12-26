@@ -471,6 +471,45 @@ void main() {
     expect(catalog.queries, 1);
   });
 
+  test('studio recordings reject explicit album versions in either direction',
+      () {
+    bool matches(String? album, String? uploadAlbum) => matchesMusicRecording(
+        _remaster(title: 'Echo', album: uploadAlbum, duration: 180),
+        title: 'Echo',
+        artist: 'Wham!',
+        album: album,
+        durationSeconds: 180,
+        requireAlbumEditionProof: true);
+    for (final release in [
+      'Night (Instrumentals)',
+      'Night [Remixes]',
+      'Night - Demos',
+      'Night (Demo)',
+      'Night (En vivo)',
+      'Night（ライブ盤）',
+      'Instrumentals',
+      'En vivo',
+    ]) {
+      expect(matches('Night', release), isFalse, reason: release);
+      expect(matches(release, 'Night'), isFalse, reason: release);
+      expect(matches(null, release), isFalse, reason: release);
+      expect(matches(release, null), isFalse, reason: release);
+      expect(matches(release, release), isTrue, reason: release);
+    }
+    expect(matches('Night (Demos)', 'Night - Demos'), isTrue);
+    expect(matches('Night (Demos)', 'Night (Remixes)'), isFalse);
+    expect(matches('Night（ライブ盤）', 'Night (ライブ盤)'), isTrue);
+    for (final album in [
+      'Collected Singles',
+      'Night (Deluxe Edition)',
+      'Demo Day',
+      'En vivo para ti',
+      'The Night of Demos',
+    ]) {
+      expect(matches('Night', album), isTrue, reason: album);
+    }
+  });
+
   test('recording identity requires compatible declared editions', () {
     bool matches(String title, String upload,
             {String? album, String? uploadAlbum, int? duration = 180}) =>
@@ -1130,6 +1169,8 @@ void main() {
     expect(matches(_remaster(title: 'Last Christmas (Cover) (Remastered)')),
         isFalse);
     expect(matches(_remaster(album: 'Live album')), isFalse);
+    expect(
+        matches(_remaster(album: 'Night (Demos) (2019 Remastered)')), isFalse);
     expect(
         matches(_remaster(album: 'Unrelated album'), album: 'Last Christmas'),
         isFalse);
