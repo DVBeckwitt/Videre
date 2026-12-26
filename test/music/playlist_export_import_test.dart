@@ -382,6 +382,15 @@ void main() {
       expect(probes, isEmpty);
     });
 
+    test('a dated live performance on a deluxe release needs review', () async {
+      final concert =
+          _track('concert1998', album: 'Record (Live 1998) [Deluxe Edition]');
+      final result = await match((_) => [concert]);
+      expect(result.status, PlaylistMatchStatus.review);
+      expect(result.alternates, [concert]);
+      expect(probes, isEmpty);
+    });
+
     test('conflicting releases with the exact album name still need review',
         () async {
       MusicTrack edition(String id) =>

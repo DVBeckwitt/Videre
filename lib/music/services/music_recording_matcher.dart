@@ -29,8 +29,9 @@ const _albumOnly = r'(?:instrumentals|remixes|demos?|en vivo|ライブ盤)';
 final _albumEnd =
     RegExp('(?:\\s+[-–—]\\s+($_albumOnly)|\\s*\\(($_albumOnly)\\)|'
         '\\s*\\[($_albumOnly)\\]|\\s*（($_albumOnly)）)\$');
-final _albumEdition = RegExp(
-    '^(?:mtv unplugged\\b|$_albumOnly\$|($_qualifier)(?:\$| (?:album|record|version|edition)\$| (?:at|from|in) .+))');
+final _albumEdition = RegExp('^(?:mtv unplugged\\b|$_albumOnly\$|'
+    r'(?:live|remaster(?:ed)?) \d{4}$|'
+    '($_qualifier)(?:\$| (?:album|record|version|edition)\$| (?:at|from|in) .+))');
 final _deluxeEdition = RegExp(r'\s*(?:\(deluxe edition\)|\[deluxe edition\])$');
 
 ({String base, String edition})? _titledEdition(String label,
