@@ -26,28 +26,31 @@ class MusicTrackSwipe extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final player = context.watch<PlayerCubit>();
-    final enabled = context
-        .select((SettingsCubit? settings) => (
-              enabled: compact || settings?.state.musicArtworkSwipe != false,
-              repeat: settings?.state.playerRepeatMode,
-              previousPolicy: settings?.state.musicPreviousTrackPolicy,
-            ))
-        .enabled;
+    final policies = context.select((SettingsCubit? settings) =>
+        !compact && settings?.state.musicArtworkSwipe == false
+            ? null
+            : (
+                settings?.state.playerRepeatMode,
+                settings?.state.musicPreviousTrackPolicy
+              ));
+    final enabled = policies != null;
     final session = context.watch<AppCubit>().state;
-    final current =
-        _occurrence(player.openingMusicEntry) ?? player.state.currentQueueId;
-    final previous =
-        player.adjacentMusicEntry(previous: true, applyPreviousPolicy: true);
-    final next = player.adjacentMusicEntry(previous: false);
+    final player = context.read<PlayerCubit>();
+    // A disabled cover only needs the occurrence to retire pending taps.
+    final (current, _) = context.select((PlayerCubit player) => (
+          _occurrence(player.openingMusicEntry) ?? player.state.currentQueueId,
+          enabled ? ObjectKey(player.state) : null,
+        ));
+    final previous = enabled
+        ? player.adjacentMusicEntry(previous: true, applyPreviousPolicy: true)
+        : null;
+    final next = enabled ? player.adjacentMusicEntry(previous: false) : null;
     return LayoutBuilder(
       builder: (context, constraints) => _TrackSwipeGesture(
         key: ValueKey((
           session.profileId,
           session.sessionRevision,
           current,
-          _occurrence(previous),
-          _occurrence(next),
           constraints.maxWidth,
         )),
         profileId: session.profileId,
@@ -97,6 +100,7 @@ class _TrackSwipeGesture extends StatefulWidget {
 class _TrackSwipeGestureState extends State<_TrackSwipeGesture> {
   double _distance = 0;
   bool _dragging = false;
+  Key? _gestureKey;
   ({IdedVideo entry, Widget child})? _preview;
 
   @override
@@ -104,7 +108,13 @@ class _TrackSwipeGestureState extends State<_TrackSwipeGesture> {
     super.didUpdateWidget(oldWidget);
     // The parent can change the cover or its styling for the same occurrence.
     _preview = null;
-    if (oldWidget.enabled && !widget.enabled) {
+    // A changed target must retire even a pointer below the drag threshold.
+    // Toggling swipes alone should leave the current artwork mounted.
+    if (oldWidget.enabled &&
+        (!widget.enabled ||
+            _occurrence(oldWidget.previous) != _occurrence(widget.previous) ||
+            _occurrence(oldWidget.next) != _occurrence(widget.next))) {
+      if (widget.enabled) _gestureKey = UniqueKey();
       _distance = 0;
       _dragging = false;
     }
@@ -188,6 +198,7 @@ class _TrackSwipeGestureState extends State<_TrackSwipeGesture> {
             widget.previous != null ||
             widget.buildPreview != null);
     final gesture = GestureDetector(
+      key: _gestureKey,
       behavior: HitTestBehavior.opaque,
       // Buttons and focus navigation remain the accessible alternatives.
       excludeFromSemantics: true,
