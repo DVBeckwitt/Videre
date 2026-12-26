@@ -30,11 +30,6 @@ import 'interfaces/db.dart';
 
 part 'file_db.g.dart';
 
-/// this is probably far from the best way to do this but issues with DBs not working on multiple isolates
-/// this will just read and write plain json to files
-/// methods will follow whatever used to be in the DB
-/// this has very low read/write, it should be fine
-
 const _subNotifsFile = 'subscription_notifications.json',
     _channelNotifFile = 'channel_notifications.json',
     _playlistNotifsFile = "playlist_notifications.json",
@@ -54,6 +49,7 @@ const _profileDeleted = 'profile_deleted.marker';
 
 final _log = Logger('FileDb');
 
+/// File mirror shared by the app and its background notification worker.
 class FileDB extends IDbClient {
   // Keep foreground ordering in addition to the OS locks shared by engines.
   static final _pendingUpdates = <String, Future<void>>{};
@@ -102,14 +98,15 @@ class FileDB extends IDbClient {
     return settings.profileId;
   }
 
-  Future<bool> _profileRetired(String id) async {
-    final marker = await _openAppFile(_profilePath(_profileDeleted, id));
+  Future<bool> _profileRetired(String id, [Directory? folder]) async {
+    final marker =
+        await _openAppFile(_profilePath(_profileDeleted, id), folder);
     return await FileSystemEntity.type(marker.path, followLinks: false) !=
         FileSystemEntityType.notFound;
   }
 
-  Future<void> _ensureProfileAvailable(String id) async {
-    if (await _profileRetired(id)) {
+  Future<void> _ensureProfileAvailable(String id, [Directory? folder]) async {
+    if (await _profileRetired(id, folder)) {
       throw StateError('This profile has been deleted');
     }
   }
@@ -133,7 +130,7 @@ class FileDB extends IDbClient {
       {bool allowDeleted = false}) async {
     final lock = await _openAppFile(_profilePath('profile.lock', id));
     return _withStorageLock(lock, () async {
-      if (!allowDeleted) await _ensureProfileAvailable(id);
+      if (!allowDeleted) await _ensureProfileAvailable(id, lock.parent);
       return action();
     });
   }
@@ -210,8 +207,9 @@ class FileDB extends IDbClient {
     });
   }
 
-  Future<FileDbGenericSettings> _readProfileSettings(String id) async {
-    final file = await _openAppFile(_profilePath(_profileSettings, id));
+  Future<FileDbGenericSettings> _readProfileSettings(String id,
+      [Directory? folder]) async {
+    final file = await _openAppFile(_profilePath(_profileSettings, id), folder);
     final settings = _decodeOwnedSettings(await _readFileAsMap(file));
     if (settings == null || settings.profileId != id) {
       return FileDbGenericSettings()..profileId = id;
@@ -276,17 +274,19 @@ class FileDB extends IDbClient {
         await afterWrite?.call();
       });
 
-  Future<FileDbGenericSettings> getGenericSettings() async {
-    final active =
-        await _readGenericSettings(await _openAppFile(_genericSettings));
+  Future<FileDbGenericSettings> getGenericSettings() async =>
+      _settingsFrom(await _openAppFile(_genericSettings));
+
+  Future<FileDbGenericSettings> _settingsFrom(File file) async {
+    final active = await _readGenericSettings(file);
     _lastProfileId = active.profileId;
     if (_fixedProfileId != null && _fixedProfileId != active.profileId) {
-      final settings = await _readProfileSettings(_fixedProfileId);
-      await _ensureProfileAvailable(_fixedProfileId);
+      final settings = await _readProfileSettings(_fixedProfileId, file.parent);
+      await _ensureProfileAvailable(_fixedProfileId, file.parent);
       if (_fixedAccount != null) settings.server = _fixedAccount;
       return settings;
     }
-    await _ensureProfileAvailable(active.profileId);
+    await _ensureProfileAvailable(active.profileId, file.parent);
     if (_fixedAccount != null) active.server = _fixedAccount;
     return active;
   }
@@ -323,15 +323,20 @@ class FileDB extends IDbClient {
   }
 
   Future<_NotificationContext> _notificationContext() async {
-    final settings = await getGenericSettings();
-    return _NotificationContext(settings.profileId, settings.server?.accountId,
-        settings.legacyNotificationAccountId);
+    final file = await _openAppFile(_genericSettings);
+    final settings = await _settingsFrom(file);
+    return _NotificationContext(file.parent, settings.profileId,
+        settings.server?.accountId, settings.legacyNotificationAccountId);
   }
+
+  Future<Map<String, dynamic>> _readNotificationFile(
+          _NotificationContext context, String name) =>
+      _readFileAsMap(File(
+          p.join(context.folder.path, _profilePath(name, context.profileId))));
 
   Future<Map<String, dynamic>> _accountCursors(
       _NotificationContext context) async {
-    final contents = await _readFileAsMap(await _openAppFile(
-        _profilePath(_notificationCursors, context.profileId)));
+    final contents = await _readNotificationFile(context, _notificationCursors);
     final account = contents[context.accountKey];
     return account is Map ? Map<String, dynamic>.from(account) : {};
   }
@@ -365,8 +370,7 @@ class FileDB extends IDbClient {
           Map<String, dynamic>.from(cursor));
     }
     if (!context.useLegacyCursors) return null;
-    final content = await _readFileAsMap(
-        await _openAppFile(_profilePath(_subNotifsFile, context.profileId)));
+    final content = await _readNotificationFile(context, _subNotifsFile);
     return content.isEmpty ? null : SubscriptionNotification.fromJson(content);
   }
 
@@ -394,8 +398,7 @@ class FileDB extends IDbClient {
       T Function(Map<String, dynamic>, dynamic, _NotificationContext)
           decode) async {
     final context = await _notificationContext();
-    final contents = await _readFileAsMap(
-        await _openAppFile(_profilePath(fileName, context.profileId)));
+    final contents = await _readNotificationFile(context, fileName);
     if (contents.isEmpty || (id != null && !contents.containsKey(id))) {
       return [];
     }
@@ -467,8 +470,7 @@ class FileDB extends IDbClient {
       String channelId, String videoId,
       {bool onlyIfUninitialized = false, int? ifNotNewerThan}) async {
     final context = await _notificationContext();
-    final contents = await _readFileAsMap(
-        await _openAppFile(_profilePath(_channelNotifFile, context.profileId)));
+    final contents = await _readNotificationFile(context, _channelNotifFile);
     if (!contents.containsKey(channelId)) return;
     await _updateCursors(context, (account) {
       final channels = _cursorSection(account, 'channels');
@@ -543,8 +545,7 @@ class FileDB extends IDbClient {
       String playlistId, int videoCount,
       {PlaylistNotification? ifUnchanged, int? ifNotNewerThan}) async {
     final context = await _notificationContext();
-    final contents = await _readFileAsMap(await _openAppFile(
-        _profilePath(_playlistNotifsFile, context.profileId)));
+    final contents = await _readNotificationFile(context, _playlistNotifsFile);
     final value = contents[playlistId];
     if (value == null) return;
     await _updateCursors(context, (account) {
@@ -591,17 +592,15 @@ class FileDB extends IDbClient {
     return result;
   }
 
-  Future<File> _openAppFile(String path) async {
-    var docsDir = await getApplicationDocumentsDirectory();
-    docsDir = Directory(p.join(docsDir.path, _fileDbFolder));
-
-    if (!(await docsDir.exists())) {
-      await docsDir.create(recursive: true);
+  // Resolve once per operation. Only the directory is shared, so retirement
+  // markers still get checked on disk both before and after each profile read.
+  Future<File> _openAppFile(String path, [Directory? folder]) async {
+    if (folder == null) {
+      final docs = await getApplicationDocumentsDirectory();
+      folder = Directory(p.join(docs.path, _fileDbFolder));
+      if (!await folder.exists()) await folder.create(recursive: true);
     }
-
-    var dbPath = p.join(docsDir.path, path);
-
-    return File(dbPath);
+    return File(p.join(folder.path, path));
   }
 
   Future<void> _writeMapToFile(File f, Map<String, dynamic> map,
@@ -636,7 +635,7 @@ class FileDB extends IDbClient {
 
   Future<Map<String, dynamic>> _readFileAsMap(File f) async {
     final id = _fileProfile(f);
-    if (id != null) await _ensureProfileAvailable(id);
+    if (id != null) await _ensureProfileAvailable(id, f.parent);
     Map<String, dynamic> content;
     try {
       final contents = await f.readAsString();
@@ -644,7 +643,7 @@ class FileDB extends IDbClient {
     } catch (e) {
       content = {};
     }
-    if (id != null) await _ensureProfileAvailable(id);
+    if (id != null) await _ensureProfileAvailable(id, f.parent);
     return content;
   }
 
@@ -975,12 +974,13 @@ Map<String, dynamic>? _notificationServerToJson(Server? value) =>
     value?.toJson()?..remove('mediaCompanionOrigins');
 
 class _NotificationContext {
+  final Directory folder;
   final String profileId;
   final String? accountId;
   final String? legacyAccountId;
 
   const _NotificationContext(
-      this.profileId, this.accountId, this.legacyAccountId);
+      this.folder, this.profileId, this.accountId, this.legacyAccountId);
 
   String get accountKey => accountId ?? '';
 

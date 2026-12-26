@@ -96,6 +96,27 @@ void main() {
     expect(n.timestamp, 123);
   });
 
+  test('a bell read resolves its directory once and rechecks retirement',
+      () async {
+    final files = FileDB();
+    await files.upsertChannelNotification(
+        ChannelNotification('channel', 'A channel', 'newest', 123));
+    var lookups = 0;
+    messenger.setMockMethodCallHandler(pathProvider, (call) {
+      lookups++;
+      return documentsPath(call);
+    });
+    final bell = await files.getChannelNotification('channel');
+    expect(bell?.lastSeenVideoId, 'newest');
+    expect(lookups, 1);
+    await File(
+            p.join(documentsDirectory.path, 'fileDb', 'profile_deleted.marker'))
+        .create();
+    await expectLater(
+        files.getChannelNotification('channel'), throwsStateError);
+    expect(lookups, 2);
+  });
+
   test('background metadata never enables legacy direct playback', () {
     expect(FileDB().getSettings(useProxySettingName)?.value, 'true');
   });
