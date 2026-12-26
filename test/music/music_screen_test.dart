@@ -3474,11 +3474,14 @@ void main() {
     await tester.pump();
     final next = catalog.pageRequests.last;
     expect(next.page, 5);
+    final lastRow = find.byKey(ValueKey(songs.last.key));
+    final retainedRow = tester.element(lastRow);
     next.response
         .complete(_page([songs.last, const MusicCatalogSongHit(second)]));
     await tester.pumpAndSettle();
     expect(find.text('Second song'), findsOneWidget);
     expect(find.text('Recording 17'), findsOneWidget);
+    expect(tester.element(lastRow), same(retainedRow));
     expect(tester.state<ScrollableState>(scrollable).position, same(position));
     expect(position.pixels, closeTo(offset, 1));
     expect(player.calls.single.videos.map((video) => video.videoId), queued);

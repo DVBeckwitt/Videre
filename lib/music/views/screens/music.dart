@@ -4338,16 +4338,23 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
               textAlign: TextAlign.center),
         ),
     ];
+    // A rebuild asks for the mounted rows. Index only as far as they reach.
+    late final childIndices = <Key, int>{};
+    var indexedRows = 0;
+    int? childIndex(Key key) {
+      while (indexedRows < visible.length && !childIndices.containsKey(key)) {
+        final row = indexedRows++;
+        childIndices.putIfAbsent(
+            ValueKey(visible[row].$2.key), () => headers.length + row);
+      }
+      return childIndices[key];
+    }
+
     final view = ListView.builder(
       key: scrollKey,
       itemCount: headers.length + visible.length + (canContinue ? 1 : 0),
-      findChildIndexCallback: artistsOnly || listing.paginated
-          ? (key) {
-              final row =
-                  visible.indexWhere((item) => ValueKey(item.$2.key) == key);
-              return row < 0 ? null : headers.length + row;
-            }
-          : null,
+      findChildIndexCallback:
+          artistsOnly || listing.paginated ? childIndex : null,
       itemBuilder: (_, index) {
         if (index < headers.length) return headers[index];
         final row = index - headers.length;
