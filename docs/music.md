@@ -504,6 +504,9 @@ upload itself or find an official video for the same recording on your
 selected instance. Local songs and audio-only downloads keep their artwork.
 
 On a phone, tap the mini player or swipe up on it to open **Now Playing**.
+**Sound** and **Versions** (when available) stay within reach as you scroll.
+Drag along the timeline to see the lyric at that point if the song has synced
+lyrics. Release to seek.
 In Music settings, choose **Mini-player layout** and **Mini-player shortcut**.
 **Automatic** keeps the usual layout. **Compact** puts Save beside Play for
 catalog songs when there is room. **Transport** puts playback controls next to
@@ -780,7 +783,8 @@ or expanded. TV uses focusable audio controls with the same playback engine.
 
 Turn on **Settings → Video player → Remember playback speed and pitch** to keep
 separate values for Music and video in your profile. In Music, open **Sound**
-to adjust either value or use the Android equalizer.
+to adjust either value or use the Android equalizer. On phones and tablets,
+the shortcuts at the top of **Sound** take you straight to each control.
 **Bass boost** and **Treble boost** adjust the appropriate
 device bands; individual frequency sliders use the device's actual gain range.
 **Reset equalizer** returns the bands to flat and disables the effect. The
