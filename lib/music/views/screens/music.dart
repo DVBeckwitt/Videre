@@ -4585,11 +4585,6 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
         if (visibility.isHiddenInPlaylist(reference, video.videoId))
           video.videoId: video,
     };
-    final onlineIndices = [
-      for (final (index, video) in videos.indexed)
-        if (!hidden.containsKey(video.videoId)) index
-    ];
-    final onlineQueue = [for (final index in onlineIndices) videos[index]];
     MusicMixContinuation? mixContinuation() => collection.continueMix != null &&
             MusicLibraryService.forProfile(db, session.profileId)
                 .contains(MusicLibraryKind.playlist, collection.id)
@@ -4601,25 +4596,39 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
     final pendingPlaylist =
         !fixedQueue && loader?.reference == reference ? loader : null;
     final onlineReady = fixedQueue || pendingPlaylist != null;
-    final firstPlayable =
-        onlineQueue.indexWhere(MusicScreen._playableCollectionEntry);
     final displayIndices = order.orderIndices(videos, sortValue: sortValue);
     final entries = offline.entries;
-    final visible = offline.enabled
-        ? [
-            if (entries != null)
-              for (final index in displayIndices)
-                if (!hidden.containsKey(videos[index].videoId) &&
-                    entries[index] != null)
-                  index,
-          ]
-        : displayIndices
-            .where((index) => !hidden.containsKey(videos[index].videoId))
-            .toList();
-    final queue = [
-      if (offline.enabled && entries != null)
-        for (final index in visible) entries[index]!,
-    ];
+    final direct = !offline.enabled && hidden.isEmpty;
+    final visible = direct
+        ? displayIndices
+        : [
+            for (final index in displayIndices)
+              if (!hidden.containsKey(videos[index].videoId) &&
+                  (!offline.enabled || entries?[index] != null))
+                index,
+          ];
+
+    // Map source occurrences, not song IDs. Only offline playback follows
+    // display order, and finding songs never changes the queue.
+    final queue = direct ? videos : <Video>[];
+    final queuePositions = direct ? null : List<int>.filled(videos.length, -1);
+    if (queuePositions != null) {
+      if (offline.enabled) {
+        for (final index in visible) {
+          queuePositions[index] = queue.length;
+          queue.add(entries![index]!);
+        }
+      } else {
+        for (final (index, video) in videos.indexed) {
+          if (hidden.containsKey(video.videoId)) continue;
+          queuePositions[index] = queue.length;
+          queue.add(video);
+        }
+      }
+    }
+    final firstPlayable = offline.enabled
+        ? -1
+        : queue.indexWhere(MusicScreen._playableCollectionEntry);
     final canPlayAll = offline.enabled
         ? collection.loadingComplete && queue.isNotEmpty
         : onlineReady && firstPlayable >= 0;
@@ -4657,11 +4666,12 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
           '${track.title} ${track.artists.join(' ')} ${track.albumTitle ?? ''}');
     }
 
-    // Sort and filter a projection, keeping the playback queue in source order.
-    final matching = [
-      for (final index in visible)
-        if (terms.isEmpty || terms.every(matchText(index).contains)) index,
-    ];
+    final matching = terms.isEmpty
+        ? visible
+        : [
+            for (final index in visible)
+              if (terms.every(matchText(index).contains)) index,
+          ];
     _SelectableSong selectionRow(int index) => (
           id: videos[index].queueEntryId!,
           video: offline.enabled && entries != null
@@ -4735,10 +4745,10 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
       if (!offline.enabled)
         MusicPlaylistResume(
             reference: reference,
-            videos: onlineQueue,
+            videos: queue,
             complete: collection.loadingComplete,
             enabled: onlineReady && !_starting,
-            onPlay: (index, position) => _playVideos(onlineQueue,
+            onPlay: (index, position) => _playVideos(queue,
                 reference: reference,
                 playlistLoader: pendingPlaylist,
                 continueMix: mixContinuation(),
@@ -4759,9 +4769,7 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
             entry: MusicLibraryEntry.collection(collection, album: false)),
       if (collection.loadingComplete)
         MusicLibraryActions(
-            videos: offline.enabled ? queue : onlineQueue,
-            compact: false,
-            recommendationSource: reference),
+            videos: queue, compact: false, recommendationSource: reference),
       if (!offline.enabled &&
           collection.loadingComplete &&
           collection.isListed == true &&
@@ -4814,7 +4822,7 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
                     ? null
                     : offline.enabled
                         ? () => playOffline(0)
-                        : () => _playVideos(onlineQueue,
+                        : () => _playVideos(queue,
                             reference: reference,
                             playlistLoader: pendingPlaylist,
                             startIndex: firstPlayable,
@@ -4833,7 +4841,7 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
               ),
             if (collection.loadingComplete && visible.isNotEmpty)
               MusicPlaylistSelectionActions.wholePlaylist(
-                videos: offline.enabled ? queue : onlineQueue,
+                videos: queue,
                 recommendationSource: reference,
                 isCurrent: () =>
                     !_starting &&
@@ -4841,7 +4849,7 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
                     _active(generation, session),
                 onPlay: (shuffle) => offline.enabled
                     ? playOffline(0, shuffle: shuffle)
-                    : _playVideos(onlineQueue,
+                    : _playVideos(queue,
                         reference: reference,
                         continueMix: mixContinuation(),
                         shuffleOnce: shuffle),
@@ -4917,7 +4925,7 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
             if (position < header.length) return header[position];
             final index = matching[position - header.length];
             final video = videos[index];
-            final queueIndex = onlineIndices.indexOf(index);
+            final queueIndex = queuePositions?[index] ?? index;
             return _song(collection.tracks, index, layout,
                 selectionId: videos[index].queueEntryId!,
                 preloadIndex: !offline.enabled && collection.isListed == true
@@ -4935,7 +4943,7 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
                     ? null
                     : (verified, choice, expectedGeneration, current) =>
                         MusicScreen.playPlaylistEntryOnInstance(
-                            context, onlineQueue, verified, choice,
+                            context, queue, verified, choice,
                             reference: reference,
                             playlistLoader: pendingPlaylist,
                             continueMix: mixContinuation(),
@@ -4945,8 +4953,8 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
                 offlineSong:
                     offline.enabled && entries != null ? entries[index] : null,
                 onPlay: ({bool songTap = false}) => offline.enabled
-                    ? playOffline(visible.indexOf(index), songTap: songTap)
-                    : _playVideos(onlineQueue,
+                    ? playOffline(queueIndex, songTap: songTap)
+                    : _playVideos(queue,
                         reference: reference,
                         playlistLoader: pendingPlaylist,
                         continueMix: mixContinuation(),

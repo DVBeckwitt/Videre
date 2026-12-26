@@ -7357,12 +7357,12 @@ void main() {
     final locals =
         AppLocalizations.of(tester.element(find.byType(MusicScreen)))!;
     final sort = find.byTooltip(locals.searchSortBy);
-    final settingName =
-        MusicCollectionSortMenu.playlistSettingName(PlaylistReference(
+    final reference = PlaylistReference(
       kind: PlaylistSourceKind.public,
       playlistId: 'PLpublic',
       profileId: db.profileId,
-    ));
+    );
+    final settingName = MusicCollectionSortMenu.playlistSettingName(reference);
     Future<void> choose(String label, String expected) async {
       await tester.tap(sort);
       await tester.pumpAndSettle();
@@ -7418,6 +7418,19 @@ void main() {
     expect(player.calls.single.videos.map((video) => video.videoId),
         [first.videoId, second.videoId, first.videoId, unrelated.videoId]);
     expect(player.calls.single.startIndex, 2);
+
+    final occurrence = player.calls.single.videos[2].queueEntryId;
+    await tester.runAsync(() => MusicVisibility.forProfile(db, db.profileId)
+        .setHiddenInPlaylist(reference, second.videoId, true));
+    await tester.pumpAndSettle();
+    expect(secondRow, findsNothing);
+    await tester.tap(duplicateRow);
+    await tester.pumpAndSettle();
+    final filtered = player.calls.last;
+    expect(filtered.videos.map((video) => video.videoId),
+        [first.videoId, first.videoId, unrelated.videoId]);
+    expect(filtered.startIndex, 1);
+    expect(filtered.videos[1].queueEntryId, occurrence);
   });
 
   testWidgets('late artist detail cannot replace a newer search',
