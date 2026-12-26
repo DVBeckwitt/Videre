@@ -67,6 +67,15 @@ part 'gapless_album_playback.dart';
 
 Logger log = Logger('AudioPlayerController');
 
+class _MusicDecoderSeek {
+  _MusicDecoderSeek(this.sourceRevision, this.position);
+
+  final int sourceRevision;
+  final Duration position;
+  bool inFlight = true;
+  bool deferredEof = false;
+}
+
 class _AudioPlaybackStall implements Exception {
   const _AudioPlaybackStall();
 }
@@ -479,6 +488,11 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
   int _sourceLoadRevision = 0;
   int? _completedSourceRevision;
   int? _seekAwayFromEofRevision;
+  _MusicDecoderSeek? _musicDecoderSeek;
+  _MusicDecoderSeek? get _currentMusicSeek =>
+      _musicDecoderSeek?.sourceRevision == _sourceLoadRevision
+          ? _musicDecoderSeek
+          : null;
   int _stallRevision = 0;
   final _stallDetector = AudioStallDetector();
   NativePlaybackProgress? _lastMusicProgress;
@@ -1899,6 +1913,9 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
         _stallDetector.confirmsPlayback(sample);
     if (advanced) {
       _playabilitySeekPending = false;
+      // A failed seek can supply a recovery target until the original source
+      // demonstrates that it resumed playback on its own.
+      if (_currentMusicSeek?.inFlight == false) _musicDecoderSeek = null;
       _lastMusicProgress = sample;
     }
     if (advanced && _reportedProgressRevision != _sourceLoadRevision) {
@@ -2062,10 +2079,16 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
         if (!_sourceAdmitted ||
             _loadingGeneration != null ||
             audioPlayer?.processingState != ProcessingState.completed ||
-            _seekAwayFromEofRevision == _sourceLoadRevision ||
             _completedSourceRevision == _sourceLoadRevision) {
           return;
         }
+        final seek = _currentMusicSeek;
+        if (seek != null && seek.inFlight) {
+          seek.deferredEof = true;
+          return;
+        }
+        if (_seekAwayFromEofRevision == _sourceLoadRevision) return;
+        _musicDecoderSeek = null;
         if (_abRepeat.handleCompletion()) return;
         _completedSourceRevision = _sourceLoadRevision;
         _transition.completed();
@@ -2137,7 +2160,9 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
     if (_terminalErrorSent ||
         !_ownsParentPlayback ||
         _awaitingBackendMetadata ||
-        _loadingGeneration != null) {
+        _loadingGeneration != null ||
+        (_currentMusicSeek?.inFlight == true &&
+            audioPlayer?.processingState == ProcessingState.completed)) {
       return;
     }
     if (_abRepeat.handlePosition(position)) return;
@@ -2294,6 +2319,9 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
               sample?.sample?.seekPending == false
           ? sample?.sample
           : null;
+      // A seek dispatched before the error is not in the loading queue. If it
+      // failed or is still outstanding, reapply it on the replacement source.
+      _pendingSeek ??= _currentMusicSeek?.position;
       // A ready decoder's animated clock can run ahead before its error is
       // delivered. The normal position stream is suspended during recovery.
       if (_selectedSourceIsMusic &&
@@ -4400,6 +4428,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
     _loadingGeneration = generation;
     _backendMetadataGeneration = null;
     _pendingSeek = null;
+    _musicDecoderSeek = null;
     _sourceAdmitted = false;
     _remainingFormats = {};
     _remainingFormatRoute = null;
@@ -4751,6 +4780,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
     }
     if (current != null &&
         current.processingState == ProcessingState.completed &&
+        _currentMusicSeek?.inFlight != true &&
         _seekAwayFromEofRevision != _sourceLoadRevision) {
       if (!_abRepeat.rewindIfActive(current) &&
           current.position != Duration.zero) {
@@ -4815,7 +4845,11 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
             position < duration ? _sourceLoadRevision : null;
       }
       // The active decoder reports source failures through its error stream.
-      unawaited(current?.seek(position).onError<PlayerException>((_, __) {}));
+      if (current != null && _selectedSourceIsMusic) {
+        unawaited(_seekMusicDecoder(current, position));
+      } else {
+        unawaited(current?.seek(position).onError<PlayerException>((_, __) {}));
+      }
     }
     player.setEvent(
         const MediaEvent(state: MediaState.playing, type: MediaEventType.seek));
@@ -4824,6 +4858,35 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
         type: MediaEventType.progress,
         value: position));
     _startStallWatch();
+  }
+
+  Future<void> _seekMusicDecoder(AudioPlayer current, Duration position) async {
+    final seek =
+        _musicDecoderSeek = _MusicDecoderSeek(_sourceLoadRevision, position);
+    try {
+      await current.seek(position);
+      if (!identical(_currentMusicSeek, seek)) return;
+      _musicDecoderSeek = null;
+    } on PlayerException {
+      // Android reports the error and releases the native seek separately.
+      // Keep the target for recovery. A failed seek cannot confirm that a
+      // queued completion belongs to the requested position.
+      if (identical(_currentMusicSeek, seek) && seek.deferredEof) {
+        _seekAwayFromEofRevision = _sourceLoadRevision;
+      }
+      return;
+    } finally {
+      seek.inFlight = false;
+    }
+    if (seek.deferredEof &&
+        !isClosed &&
+        identical(audioPlayer, current) &&
+        current.processingState == ProcessingState.completed) {
+      // A seek can itself settle at the end after a native duration clamp.
+      _seekAwayFromEofRevision = null;
+      onStateStreamChange(
+          PlayerState(current.playing, ProcessingState.completed));
+    }
   }
 
   @override

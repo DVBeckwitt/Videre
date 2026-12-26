@@ -330,6 +330,8 @@ class _NativeAudio implements AudioPlayer {
   @override
   AudioSource? get audioSource => sources.lastOrNull;
   final seeks = <Duration>[];
+  Completer<void>? nextSeek;
+  bool clampNextSeekToEnd = false;
   double nativeSpeed = 1;
   double nativePitch = 1;
   bool nativePlaying = false;
@@ -440,9 +442,15 @@ class _NativeAudio implements AudioPlayer {
 
   @override
   Future<void> seek(Duration? position, {int? index}) async {
-    nativePosition = position ?? Duration.zero;
-    nativeProcessingState = ProcessingState.ready;
-    seeks.add(nativePosition);
+    final held = nextSeek;
+    nextSeek = null;
+    final atEnd = clampNextSeekToEnd;
+    clampNextSeekToEnd = false;
+    seeks.add(position ?? Duration.zero);
+    if (held != null) await held.future;
+    nativePosition = atEnd ? loadDuration : position ?? Duration.zero;
+    nativeProcessingState =
+        atEnd ? ProcessingState.completed : ProcessingState.ready;
   }
 
   @override
@@ -3853,6 +3861,110 @@ void main() {
       await _flush();
     }
     expect(player.recoveryProgress, [const Duration(seconds: 10)]);
+  });
+
+  for (final errorFirst in [false, true]) {
+    test(
+        'Music recovery retries a user seek that failed before settling (error first: $errorFirst)',
+        () async {
+      final native = _NativeAudio();
+      final song = _video('song', preferred).copyWith(
+          musicMetadata: const MusicMetadata(title: 'Song', artist: 'Artist'));
+      final audio = create(native, video: song);
+      await audio.playVideo(false);
+      player.refreshedVideo = song.copyWith(playbackSourceId: Object());
+      const requested = Duration(seconds: 70);
+      native.nativePosition = const Duration(seconds: 12);
+      final held = native.nextSeek = Completer<void>();
+      audio.seek(requested);
+      expect(native.seeks, [requested]);
+      // The old endpoint can still be queued when the seek fails.
+      final eof = native_audio.PlayerState(true, ProcessingState.completed);
+      native.nativeProcessingState = ProcessingState.completed;
+      audio.onStateStreamChange(eof);
+      native.onLoad =
+          () => native.nativeProcessingState = ProcessingState.ready;
+      native.progressSamples
+          .add(_progress(4, 12, processing: ProcessingState.idle));
+      if (errorFirst) {
+        native.nativeProcessingState = ProcessingState.idle;
+        audio.onPlaybackError(_retryable());
+      }
+      held.completeError(_retryable());
+      await _flush();
+      if (!errorFirst) {
+        audio.onStateStreamChange(eof);
+        native.nativeProcessingState = ProcessingState.idle;
+        audio.onPlaybackError(_retryable());
+        await _flush();
+      }
+      expect(
+          player.events.where((event) => event.state == MediaState.completed),
+          isEmpty);
+      expect(native.sources, hasLength(2));
+      expect(native.sourcePositions.last, requested);
+      expect(native.seeks, [requested]);
+    });
+  }
+
+  for (final failed in [false, true]) {
+    test(
+        'Music recovery uses measured progress after playback resumes from a seek (failed: $failed)',
+        () async {
+      final native = _NativeAudio();
+      final song = _video('song', preferred).copyWith(
+          musicMetadata: const MusicMetadata(title: 'Song', artist: 'Artist'));
+      final audio = create(native, video: song);
+      await audio.playVideo(false);
+      player.refreshedVideo = song.copyWith(playbackSourceId: Object());
+      final held = native.nextSeek = Completer<void>();
+      audio.seek(const Duration(seconds: 70));
+      if (failed) {
+        held.completeError(_retryable());
+      } else {
+        held.complete();
+      }
+      await _flush();
+      final position = failed ? 12 : 70;
+      if (failed) {
+        // The original decoder resumed on its own before a later error.
+        for (final sample in [
+          _progress(0, position),
+          _progress(2, position + 2)
+        ]) {
+          native.progressSamples.add(sample);
+          await audio.checkForStalledPlayback();
+        }
+      }
+      native.progressSamples.add(_progress(4, position + 4));
+      audio.onPlaybackError(_retryable());
+      await _flush();
+      expect(native.sources, hasLength(2));
+      expect(native.sourcePositions.last, Duration(seconds: position + 4));
+    });
+  }
+
+  test('Music honors a seek that the decoder settles at EOF exactly once',
+      () async {
+    final native = _NativeAudio();
+    final song = _video('song', preferred).copyWith(
+        musicMetadata: const MusicMetadata(title: 'Song', artist: 'Artist'));
+    final audio = create(native, video: song);
+    await audio.playVideo(false);
+    final held = native.nextSeek = Completer<void>();
+    native.clampNextSeekToEnd = true;
+    audio.seek(const Duration(seconds: 119));
+    native.nativeProcessingState = ProcessingState.completed;
+    final eof = native_audio.PlayerState(true, ProcessingState.completed);
+    audio.onStateStreamChange(eof);
+    Iterable<MediaEvent> completions() =>
+        player.events.where((event) => event.state == MediaState.completed);
+    expect(completions(), isEmpty);
+    held.complete();
+    await _flush();
+    expect(completions(), hasLength(1));
+    audio.onStateStreamChange(eof);
+    expect(completions(), hasLength(1));
   });
 
   test('recovery after a seek cannot reuse a pre-seek watchdog sample',

@@ -1642,6 +1642,66 @@ void main() {
     });
   }
 
+  for (final repeat in [PlayerRepeat.noRepeat, PlayerRepeat.repeatOne]) {
+    testWidgets('Music retains a backward seek across an old EOF ($repeat)',
+        (tester) async {
+      await _withRadioPlayer(tester, (player, platform, _, server) async {
+        await player.settings.setRepeatMode(repeat);
+        await player.settings.setAutoplayQueue(true);
+        final first = _playableVideo('seekRace001', server, music: true);
+        final second = first.copyWith(queueEntryId: 'seekRace001#2');
+        await player.playVideo([first, second], audio: true, fromMusic: true);
+        await _waitForRadio(() => player.state.isPlaying,
+            'The foreground decoder must be playing.');
+        final native =
+            platform.loaded(first.videoId).singleWhere((p) => p.plays > 0);
+        final audio = player.manualMusicPreparer as AudioPlayerCubit;
+        final decoder = audio.audioPlayer!;
+        const duration = Duration(seconds: 30);
+        const target = Duration(seconds: 5);
+        native.report(
+            ProcessingStateMessage.ready, const Duration(milliseconds: 29800));
+        final held = native.nextSeek = Completer<void>();
+        final completions = <String?>[];
+        final subscription = player.stream.listen((state) {
+          if (state.mediaEvent.state == MediaState.completed) {
+            completions.add(state.currentQueueId);
+          }
+        });
+        try {
+          player.seek(target);
+          await _waitForRadio(() => native.seeks.contains(target),
+              'The user seek must be in flight.');
+          final eof = decoder.processingStateStream
+              .firstWhere((state) => state == ProcessingState.completed);
+          native.report(ProcessingStateMessage.completed, duration);
+          await eof.timeout(const Duration(seconds: 3));
+          await Future<void>.delayed(Duration.zero);
+          expect(completions, isEmpty);
+          expect(player.state.currentQueueId, first.videoId);
+          expect(native.seeks, [target]);
+          held.complete();
+          await _waitForRadio(
+              () => decoder.processingState == ProcessingState.ready,
+              'The seek must settle before playback reaches the end again.');
+          native.report(ProcessingStateMessage.completed, duration);
+          await _waitForRadio(
+              () => repeat == PlayerRepeat.repeatOne
+                  ? native.seeks.lastOrNull == Duration.zero
+                  : player.state.currentQueueId == second.queueEntryId,
+              'The next genuine completion must follow the selected repeat mode.');
+          if (repeat == PlayerRepeat.repeatOne) {
+            expect(native.seeks, [target, Duration.zero]);
+            expect(player.state.currentQueueId, first.videoId);
+          }
+        } finally {
+          if (!held.isCompleted) held.complete();
+          await subscription.cancel();
+        }
+      });
+    }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+  }
+
   test('Music repeats a bounded passage before normal queue completion',
       () async {
     final originalTarget = debugDefaultTargetPlatformOverride;
