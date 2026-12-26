@@ -142,6 +142,20 @@ class _Downloads extends Cubit<DownloadManagerState>
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
+class _CountingDownloads extends OnDeviceMusicDownloads {
+  int mappedEntries = 0;
+  bool unavailable = false;
+
+  @override
+  List<OnDeviceMusicEntry> entries(
+      LocalMusicLibrary library, String profileId) {
+    if (unavailable) return const [];
+    final entries = super.entries(library, profileId);
+    mappedEntries += entries.length;
+    return entries;
+  }
+}
+
 class _Settings extends Cubit<SettingsState> implements SettingsCubit {
   _Settings(this.database) : super(SettingsState.init());
 
@@ -1970,6 +1984,59 @@ void main() {
     await tapSheet('Remove');
     await closeSheet();
     expect(find.text('Voice memo song'), findsOneWidget);
+  });
+
+  testWidgets('filtered search reuses device entries between catalog updates',
+      (tester) async {
+    consent = {...picked, 'selectionId': 'filter-count'};
+    indexedFiles = List.generate(
+        10000,
+        (index) => {
+              'title': 'Song $index',
+              'uri': '$tree/document/$index',
+              'artist': index == 0 ? 'Solo' : 'Group',
+              'album': 'Studio',
+            });
+    const key = 'music-collection-device-filter-v1:selection:filter-count';
+    await tester.runAsync(() => database
+        .saveSetting(SettingsValue(key, '{"artist":"Solo","album":"Studio"}')));
+    await preferences.reloadForProfile();
+    final downloads = _CountingDownloads();
+    final manager = _Downloads(DownloadManagerState(videos: const []));
+    addTearDown(downloads.dispose);
+    addTearDown(manager.close);
+    await show(tester, settings: false, manager: manager, downloads: downloads);
+    expect(library.visibleTracks, hasLength(10000));
+    expect(find.text('Artist · Solo'), findsOneWidget);
+    expect(find.text('Album · Studio'), findsOneWidget);
+    final query = find.byType(TextField);
+    await tester.enterText(query, 'so');
+    await tester.pumpAndSettle();
+    downloads.mappedEntries = 0;
+    await tester.enterText(query, 'song');
+    await tester.pumpAndSettle();
+    expect(find.text('Song 0'), findsOneWidget);
+    expect(find.text('Song 1'), findsNothing);
+    expect(downloads.mappedEntries, 0);
+  });
+
+  testWidgets('a filter choice that disappears before dismissal is rejected',
+      (tester) async {
+    consent = {...picked, 'selectionId': 'filter-race'};
+    final downloads = _CountingDownloads();
+    final manager = _Downloads(DownloadManagerState(videos: const []));
+    addTearDown(downloads.dispose);
+    addTearDown(manager.close);
+    await show(tester, settings: false, manager: manager, downloads: downloads);
+    await tester.tap(find.widgetWithText(InputChip, 'Album'));
+    await tester.pumpAndSettle();
+    downloads.unavailable = true;
+    await tester.tap(find.widgetWithText(ListTile, 'Album').last);
+    await tester.pumpAndSettle();
+    expect(
+        database.getSettings(
+            'music-collection-device-filter-v1:selection:filter-race'),
+        isNull);
   });
 
   testWidgets('artist and album filters scope the playable list as tags arrive',

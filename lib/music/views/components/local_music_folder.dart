@@ -1351,7 +1351,7 @@ class _LocalTrackBrowserState extends State<_LocalTrackBrowser> {
     ]);
   }
 
-  _LocalMusicFilters get _activeFilters {
+  _LocalMusicFilters _activeFilters(List<OnDeviceMusicEntry> tracks) {
     final saved = widget.filters;
     final library = widget.library;
     // A partial or failed scan cannot establish that a tag has disappeared.
@@ -1361,11 +1361,11 @@ class _LocalTrackBrowserState extends State<_LocalTrackBrowser> {
       return saved;
     }
     final (artist: artist, album: album) = saved;
-    if (artist != null && !_hasArtist(artist)) {
+    if (artist != null && !_hasArtist(tracks, artist)) {
       return (artist: null, album: null);
     }
     if (album == null) return saved;
-    final title = _findAlbum(album, artist)?.album?.trim();
+    final title = _findAlbum(tracks, album, artist)?.album?.trim();
     return (
       artist: artist,
       album: title == null
@@ -1374,12 +1374,12 @@ class _LocalTrackBrowserState extends State<_LocalTrackBrowser> {
     );
   }
 
-  bool _hasArtist(String credit) =>
-      widget.currentEntries().any((track) => track.artist?.trim() == credit);
+  bool _hasArtist(List<OnDeviceMusicEntry> tracks, String credit) =>
+      tracks.any((track) => track.artist?.trim() == credit);
 
-  OnDeviceMusicEntry? _findAlbum(_LocalAlbumFilter album, String? withArtist) =>
-      widget
-          .currentEntries()
+  OnDeviceMusicEntry? _findAlbum(List<OnDeviceMusicEntry> tracks,
+          _LocalAlbumFilter album, String? withArtist) =>
+      tracks
           .where((track) =>
               (withArtist == null || track.artist?.trim() == withArtist) &&
               _matchesAlbum(track, album))
@@ -1417,7 +1417,7 @@ class _LocalTrackBrowserState extends State<_LocalTrackBrowser> {
 
   Future<void> _chooseTag({required bool artist}) async {
     final isCurrent = widget.preferenceScopeIsCurrent;
-    final filters = _activeFilters;
+    final filters = _activeFilters(widget.tracks);
     final locals = AppLocalizations.of(context)!;
     final label =
         artist ? locals.localMusicSortArtist : locals.localMusicSortAlbum;
@@ -1498,10 +1498,12 @@ class _LocalTrackBrowserState extends State<_LocalTrackBrowser> {
       )),
     );
     if (!mounted || value == null || !isCurrent()) return;
-    final current = _activeFilters;
+    // The catalog may have changed while the picker was open.
+    final tracks = widget.currentEntries();
+    final current = _activeFilters(tracks);
     if (artist
-        ? !_hasArtist(value.label)
-        : _findAlbum(value, current.artist) == null) {
+        ? !_hasArtist(tracks, value.label)
+        : _findAlbum(tracks, value, current.artist) == null) {
       return;
     }
     if (artist && current.artist != value.label) {
@@ -1525,7 +1527,7 @@ class _LocalTrackBrowserState extends State<_LocalTrackBrowser> {
     final locals = AppLocalizations.of(context)!;
     final material = MaterialLocalizations.of(context);
     final terms = musicSearchTerms(_search.text);
-    final (artist: artist, album: album) = _activeFilters;
+    final (artist: artist, album: album) = _activeFilters(widget.tracks);
     final selected = _selected;
     final canFilter =
         selected == null && widget.saveFilters != null && !_savingFilters;
