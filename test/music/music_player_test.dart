@@ -2151,6 +2151,62 @@ void main() {
     return tracks;
   }
 
+  testWidgets('device seek buttons follow the slider across file changes',
+      (tester) async {
+    final tracks = await seedDeviceQueue(tester);
+    player.seekZone = await tester.runAsync(() async => Zone.current);
+    await pump(tester, size: const Size(390, 844));
+    await tester.pumpAndSettle();
+    void expectSeeking(bool enabled) {
+      expect(
+          tester
+                  .widget<Slider>(
+                      find.byKey(const ValueKey('music-player-progress')))
+                  .onChanged !=
+              null,
+          enabled);
+      for (final icon in [Icons.fast_rewind, Icons.fast_forward]) {
+        expect(
+            tester
+                    .widget<IconButton>(find.widgetWithIcon(IconButton, icon))
+                    .onPressed !=
+                null,
+            enabled);
+      }
+    }
+
+    expectSeeking(true);
+    final initial = player.state;
+    final file = localMusicPlaybackEntry(tracks.first, db.profileId,
+        occurrenceId: 'device:open:42');
+    await player.seed(
+        initial.copyWith(offlineCurrentlyPlaying: file, offlineVideos: [file]));
+    await tester.pumpAndSettle();
+    expectSeeking(false);
+    await player.seed(initial);
+    await tester.pumpAndSettle();
+    expectSeeking(true);
+    final forward = find.widgetWithIcon(IconButton, Icons.fast_forward);
+    await tester.ensureVisible(forward);
+    await tester.pumpAndSettle();
+    expect(forward.hitTestable(), findsOneWidget);
+    final oldCallback = tester.widget<IconButton>(forward).onPressed!;
+    final held = await tester.startGesture(tester.getCenter(forward));
+    await tester.pump();
+    await player.seed(
+        initial.copyWith(offlineCurrentlyPlaying: initial.offlineVideos.last));
+    await tester.pump();
+    await held.up();
+    await tester.pump();
+    expect(player.sought, isNull);
+    oldCallback();
+    expect(player.sought, isNull);
+    await tester.tap(forward);
+    await tester.pump();
+    expect(player.sought, isNotNull);
+    await tester.pump(const Duration(seconds: 1));
+  });
+
   for (final wide in [false, true]) {
     testWidgets(
         'Wave defers hidden tracks until Now Playing returns, wide=$wide',

@@ -1115,6 +1115,8 @@ class _MusicPlayerState extends State<MusicPlayer>
                                             ? 12
                                             : 20),
                                 _options(context, player, state,
+                                    occurrence: metadataOccurrence,
+                                    seekStep: seekStep,
                                     showQueue: showQueue,
                                     onDevice: onDevice,
                                     hideQueueButton: !widget.television &&
@@ -1885,7 +1887,7 @@ class _MusicPlayerState extends State<MusicPlayer>
     );
   }
 
-  ValueChanged<bool>? _seekStep(
+  _MusicSeekStep? _seekStep(
       BuildContext context, PlayerCubit player, PlayerState state) {
     final app = context.read<AppCubit>();
     final session = app.state;
@@ -1901,13 +1903,14 @@ class _MusicPlayerState extends State<MusicPlayer>
     bool seekAllowed() =>
         !isLocalMusicPlaybackId(occurrence) || player.canSeekCurrentMedia;
     if (!seekAllowed() ||
+        state.isClosing ||
         player.openingMusicEntry != null ||
         !hasDuration ||
         length <= 0 ||
         state.currentlyPlaying?.liveNow == true) {
       return null;
     }
-    return (previous) {
+    return (previous, {accelerate = false}) {
       if (player.isClosed ||
           app.isClosed ||
           app.state.globalLoading ||
@@ -1920,6 +1923,9 @@ class _MusicPlayerState extends State<MusicPlayer>
           player.state.currentQueueId != occurrence ||
           player.state.isClosing) {
         return;
+      }
+      if (accelerate) {
+        return previous ? player.rewind() : player.fastForward();
       }
       HapticFeedback.lightImpact();
       final offset = Duration(seconds: previous ? -seconds : seconds);
@@ -1983,7 +1989,9 @@ class _MusicPlayerState extends State<MusicPlayer>
   }
 
   Widget _options(BuildContext context, PlayerCubit player, PlayerState state,
-      {required bool showQueue,
+      {required (String, int, int, String?) occurrence,
+      required _MusicSeekStep? seekStep,
+      required bool showQueue,
       required bool onDevice,
       required bool hideQueueButton,
       required bool portraitPhone,
@@ -2067,12 +2075,18 @@ class _MusicPlayerState extends State<MusicPlayer>
               icon: const Icon(Icons.refresh),
             ),
           IconButton(
+              key: ValueKey((occurrence, Icons.fast_rewind)),
               tooltip: locals.musicRewind,
-              onPressed: opening ? null : player.rewind,
+              onPressed: seekStep == null
+                  ? null
+                  : () => seekStep(true, accelerate: true),
               icon: const Icon(Icons.fast_rewind)),
           IconButton(
+              key: ValueKey((occurrence, Icons.fast_forward)),
               tooltip: locals.musicForward,
-              onPressed: opening ? null : player.fastForward,
+              onPressed: seekStep == null
+                  ? null
+                  : () => seekStep(false, accelerate: true),
               icon: const Icon(Icons.fast_forward)),
           if (!onDevice && canChoosePlayerBackend(state))
             IconButton(
@@ -2148,6 +2162,8 @@ Widget _sleepButton(BuildContext context, PlayerCubit player, PlayerState state,
           ),
   );
 }
+
+typedef _MusicSeekStep = void Function(bool previous, {bool accelerate});
 
 enum _MusicSleepMode { timed, endOfSong, trackCount }
 
