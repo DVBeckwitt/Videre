@@ -184,6 +184,26 @@ void main() {
     }
   });
 
+  test('clock-only labels do not make a named chapter', () {
+    for (final row in ['0:10 （０：２０）', '0:10 – ٠:٢٠', '[0:10] [0:20]']) {
+      final video = Video(videoId: 'chaptered', description: '0:00 開始\n$row');
+      expect(video.chaptersFor(duration), isEmpty, reason: row);
+    }
+  });
+
+  test('link-only labels do not mask the full HTML chapter list', () {
+    const video = Video(
+      videoId: 'chaptered',
+      description: '0:00 開始\n0:10 https://example.invalid/one\n'
+          'www.example.invalid/two [0:20]',
+      descriptionHtml: '<a>0:00</a> 開始<br>'
+          '<a>0:15</a> 実演 https://example.invalid/demo<br>'
+          '<a>0:30</a> 0:15 の解説',
+    );
+    expect(video.chaptersFor(duration).map((c) => (c.title, c.start.inSeconds)),
+        [('開始', 0), ('実演 https://example.invalid/demo', 15), ('0:15 の解説', 30)]);
+  });
+
   test(
     'reads timestamp lists in HTML when the plain response is abbreviated',
     () {

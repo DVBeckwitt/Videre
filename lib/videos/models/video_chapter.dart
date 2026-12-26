@@ -20,6 +20,9 @@ class VideoChapter {
   static const _wrapped =
       '(?:\\[$_time\\]|\\($_time\\)|【$_time】|［$_time］|（$_time）)';
   static final _clock = RegExp('^$_time\$');
+  static final _clockLabel = RegExp('^(?:$_time|$_wrapped)\$');
+  static final _linkLabel =
+      RegExp(r'^(?:https?://|www\.)\S+$', caseSensitive: false);
   static final _leading = RegExp('^($_wrapped|$_time' r'(?=\s|[-–—|｜]|:\s))');
   static final _trailing = RegExp('(?:($_wrapped)|([\\s|｜–—])($_time))\$');
   static final _bullet = RegExp(r'^[-*•▪▶]\ufe0f?\s+');
@@ -181,7 +184,12 @@ class VideoChapter {
     final title = label
         .replaceFirst(leading != null ? _separator : _endSeparator, '')
         .trim();
-    if (!_named.hasMatch(title) || _clock.hasMatch(title)) return null;
+    // A second clock or a bare URL gives the chapter no name.
+    if (!_named.hasMatch(title) ||
+        _clockLabel.hasMatch(_asciiClock(title)) ||
+        _linkLabel.hasMatch(title)) {
+      return null;
+    }
     // A plain time at the end of prose isn't a chapter in a time-first
     // list. Accept bare trailing times only in a title-first index.
     if (leading == null &&
