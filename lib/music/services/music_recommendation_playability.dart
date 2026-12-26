@@ -764,6 +764,14 @@ final class MusicRecommendationPlayability {
         route.server.profileId != _profile) {
       return;
     }
+    if (outcome == MusicPlayabilityOutcome.played &&
+        _primary != route.server &&
+        !route.isInstanceFallback &&
+        !route.manualSelection &&
+        route.activityRoute?.isPlaybackChoice != true &&
+        _routeIsCurrent(route.server)) {
+      _primary = route.server;
+    }
     final key = (_scope(route.server), video.videoId);
     // The earlier response cannot undo newer decoder evidence.
     _inFlight.remove(key)?.cancel.cancel();

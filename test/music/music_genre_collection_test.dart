@@ -1,26 +1,34 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:clipious/app/states/app.dart';
 import 'package:clipious/globals.dart';
 import 'package:clipious/home/models/db/home_layout.dart';
 import 'package:clipious/l10n/generated/app_localizations.dart';
+import 'package:clipious/music/models/music_charts.dart';
 import 'package:clipious/music/models/music_track.dart';
+import 'package:clipious/music/services/invidious_music_catalog_service.dart';
 import 'package:clipious/music/services/music_catalog_service.dart';
 import 'package:clipious/music/services/music_recommendation_playability.dart';
 import 'package:clipious/music/views/components/music_genre_collection.dart';
 import 'package:clipious/music/views/components/music_recommendation_collection.dart';
+import 'package:clipious/network/activity_instance_route.dart';
 import 'package:clipious/network/http_request_cancellation.dart';
 import 'package:clipious/network/network_proxy.dart';
 import 'package:clipious/player/models/backend_playback.dart';
+import 'package:clipious/player/models/music_startup_priority.dart';
 import 'package:clipious/service.dart';
 import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/settings/models/errors/invidious_service_error.dart';
+import 'package:clipious/settings/models/instance_activity_preferences.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
 import 'package:clipious/videos/models/db/progress.dart';
 import 'package:clipious/videos/models/video.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 
 const _server = Server(url: 'https://music.example', inUse: true);
 const _song = MusicTrack(
@@ -294,13 +302,41 @@ void main() {
     return collection.eligible(collection.tracks).map((track) => track.videoId);
   }
 
+  test('warm playback belongs to the configured Music primary', () async {
+    const music = Server(url: 'https://primary.example');
+    await db.upsertServer(music);
+    await InstanceActivityPreferences.save(
+        db,
+        InstanceActivity.music,
+        InstanceActivityPreference(
+            primaryChoice: InstanceActivityPreferences.choiceId(music)));
+    final policy = MusicRecommendationPlayability.forProfile(db, db.profileId);
+    final song = _song.toVideo();
+    policy.recordPlayback(
+        song, BackendPlayback(_server), MusicPlayabilityOutcome.played);
+    expect(policy.exactEvidenceForTesting(song.videoId, _server), isTrue);
+    expect(policy.isKnownPlayable(song), isFalse);
+
+    final route = await ActivityInstanceRoute.resolve(
+        db, InstanceActivity.music,
+        publicContent: true);
+    policy.recordPlayback(
+        song,
+        BackendPlayback(route.primary, activityRoute: route),
+        MusicPlayabilityOutcome.played);
+    expect(policy.isKnownPlayable(song), isTrue);
+  });
+
   for (final chart in [true, false]) {
     testWidgets(
         'warm ${chart ? 'chart' : 'editorial'} songs appear behind two held probes',
         (tester) async {
-      final rows = singles(52);
+      final rows = singles(musicGenreCollectionLimit + 2);
+      final ranked = rows.take(musicGenreCollectionLimit);
+      final previews =
+          chart ? rows.skip(ranked.length).toList() : <MusicTrack>[];
       if (chart) {
-        catalog.chartFailure = MusicChartIncomplete(rows.take(50).toList());
+        catalog.chartFailure = MusicChartIncomplete(ranked.toList());
       } else {
         catalog.editorial = rows;
       }
@@ -313,16 +349,11 @@ void main() {
         return current();
       });
       final route = BackendPlayback(_server);
-      for (final song in rows.skip(2)) {
+      for (final song in ranked.skip(2).followedBy(previews)) {
         policy.recordPlayback(
             song.toVideo(), route, MusicPlayabilityOutcome.played);
       }
-      // Two previews can fill the display but must not stop earlier checks.
-      final previews = chart ? rows.skip(50).toList() : <MusicTrack>[];
-      if (!chart) {
-        await policy.filter([rows.last], toVideo: (song) => song.toVideo());
-      }
-      final first = rows.take(50).map((song) => song.videoId);
+      final first = ranked.map((song) => song.videoId);
       try {
         await show(tester, previews: previews);
         expect(catalog.inspected, first.take(2));
@@ -866,4 +897,72 @@ void main() {
       expect(catalog.completed, 1);
     });
   }
+
+  testWidgets('editorial replay retries both openings interrupted by startup',
+      (tester) async {
+    final rows = singles(50);
+    const id = 'RDCLAK5uy_mv1P2oVguxLCIDXavV-jcDG1lQyukfSpo';
+    const listing = {
+      'type': 'playlist',
+      'playlistId': id,
+      'title': 'Jazz Essentials',
+      'author': 'YouTube Music',
+      'authorId': youtubeMusicPublisher,
+      'videoCount': 50,
+      'isListed': true,
+    };
+    final calls = <String>[];
+    final client = MockClient((request) async {
+      final path = request.url.path;
+      calls.add(request.url.queryParameters['type'] ?? path);
+      final body = switch (path) {
+        '/api/v1/playlists/$id' => {
+            ...listing,
+            'videos': [
+              for (final (index, song) in rows.indexed)
+                {
+                  'type': 'video',
+                  'index': index,
+                  'videoId': song.videoId,
+                  'title': song.title,
+                  'author': song.artists.single,
+                  'lengthSeconds': song.durationSeconds,
+                },
+            ],
+          },
+        '/api/v1/search'
+            when request.url.queryParameters['type'] == 'playlist' =>
+          [listing],
+        _ => [],
+      };
+      return http.Response(jsonEncode(body), 200,
+          request: request, headers: {'content-type': 'application/json'});
+    });
+    addTearDown(client.close);
+    musicCatalogService =
+        InvidiousMusicCatalogService(api: Service(httpClient: client));
+    final pending = Completer<void>();
+    catalog.onProbe = (_) => pending.future;
+    await show(tester);
+    final ids = rows.map((song) => song.videoId);
+    expect(catalog.inspected, ids.take(2), reason: '$calls');
+    final owner = Object();
+    final request = Object();
+    MusicStartupPriority.begin(owner, request);
+    try {
+      pending.complete();
+      await tester.pump();
+    } finally {
+      MusicStartupPriority.end(owner, request);
+    }
+    await tester.pumpAndSettle();
+    expect(displayedIds(tester), ids);
+    expect(catalog.inspected, [...ids.take(2), ...ids]);
+    expect(calls, [
+      'playlist',
+      '/api/v1/playlists/$id',
+      'playlist',
+      '/api/v1/playlists/$id',
+    ]);
+  });
 }

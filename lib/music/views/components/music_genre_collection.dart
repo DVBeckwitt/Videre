@@ -367,18 +367,19 @@ class _MusicGenreCollectionState extends State<MusicGenreCollection>
                     song.videoId,
               });
         }
+        final inFlight = <String>{};
         final candidates = visible.where((song) =>
-            inspected.add(song.videoId) &&
+            !inspected.contains(song.videoId) &&
+            !inFlight.contains(song.videoId) &&
             isGenreRecording(song.toVideo(), trustedGenreList: true));
         final pending = candidates.iterator;
         // Reserve one slot per check, and refill each lane independently.
         // _eligible reads confirmed IDs in publisher order.
-        var inFlight = 0;
         bool checking() => current() && _load == _GenreLoad.loading;
         Future<void> worker() async {
           while (checking() && metadataFailures < failureLimit) {
             checkRoute();
-            if (full(inFlight) || !pending.moveNext()) {
+            if (full(inFlight.length) || !pending.moveNext()) {
               return;
             }
             final song = pending.current;
@@ -386,13 +387,14 @@ class _MusicGenreCollectionState extends State<MusicGenreCollection>
             var failed = false;
             var playable = proof.isKnownPlayable(video);
             if (!playable) {
-              inFlight++;
+              inFlight.add(song.videoId);
               playable = (await verify([song],
                       onMetadataServerError: () => failed = true))
                   .isNotEmpty;
-              inFlight--;
+              inFlight.remove(song.videoId);
             }
             if (!checking()) return;
+            inspected.add(song.videoId);
             if (metadataFailures < failureLimit) {
               metadataFailures = failed ? metadataFailures + 1 : 0;
             }
