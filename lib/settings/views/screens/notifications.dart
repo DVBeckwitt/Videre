@@ -13,13 +13,18 @@ class NotificationSettingsScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     var locals = AppLocalizations.of(context)!;
+    final tabs = TabBar(tabs: [
+      Tab(icon: const Icon(Icons.people), text: locals.channels),
+      Tab(icon: const Icon(Icons.playlist_play), text: locals.playlists),
+    ]);
     return buildSettingsPage(context,
         title: locals.notifications,
         body: (context, cubit, state, theme) => DefaultTabController(
               length: 2,
-              child: Column(
-                children: [
-                  SettingsList(
+              child: NestedScrollView(
+                headerSliverBuilder: (context, _) => [
+                  SliverToBoxAdapter(
+                      child: SettingsList(
                     lightTheme: theme,
                     darkTheme: theme,
                     shrinkWrap: true,
@@ -59,49 +64,13 @@ class NotificationSettingsScreen extends StatelessWidget {
                                       style: TextStyle(
                                           color:
                                               theme.tileDescriptionTextColor)),
-                                  Row(
-                                    mainAxisSize: MainAxisSize.max,
-                                    mainAxisAlignment:
-                                        MainAxisAlignment.spaceBetween,
-                                    children: [
-                                      Expanded(
-                                        child: Slider(
-                                          value: state
-                                              .backgroundNotificationFrequency
-                                              .toDouble(),
-                                          min: 1,
-                                          max: 24,
-                                          divisions: 23,
-                                          label: locals
-                                              .notificationFrequencySliderLabel(
-                                                  state
-                                                      .backgroundNotificationFrequency
-                                                      .toString()),
-                                          onChanged: state
-                                                  .backgroundNotifications
-                                              ? (value) => cubit
-                                                  .setBackgroundCheckFrequency(
-                                                      value.toInt())
-                                              : null,
-                                          onChangeEnd: state
-                                                  .backgroundNotifications
-                                              ? (value) => cubit
-                                                  .setBackgroundCheckFrequency(
-                                                      value.toInt())
-                                              : null,
-                                        ),
-                                      ),
-                                      SizedBox(
-                                        width: 30,
-                                        child: Text(
-                                          locals.notificationFrequencySliderLabel(
-                                              state
-                                                  .backgroundNotificationFrequency
-                                                  .toString()),
-                                        ),
-                                      )
-                                    ],
-                                  )
+                                  _frequencySlider(
+                                    locals,
+                                    state.backgroundNotificationFrequency,
+                                    state.backgroundNotifications
+                                        ? cubit.setBackgroundCheckFrequency
+                                        : null,
+                                  ),
                                 ],
                               ),
                             ),
@@ -117,32 +86,76 @@ class NotificationSettingsScreen extends StatelessWidget {
                         ],
                       ),
                     ],
+                  )),
+                  SliverToBoxAdapter(
+                      child: Padding(
+                    padding: const EdgeInsets.only(top: 8),
+                    child: Text(locals.otherNotifications,
+                        textAlign: TextAlign.center),
+                  )),
+                  SliverOverlapAbsorber(
+                    handle: NestedScrollView.sliverOverlapAbsorberHandleFor(
+                        context),
+                    sliver: PinnedHeaderSliver(
+                        child: Material(
+                      color: Theme.of(context).colorScheme.surface,
+                      child: tabs,
+                    )),
                   ),
-                  Expanded(
-                    child: Column(children: [
-                      const SizedBox(
-                        height: 8,
-                      ),
-                      Text(locals.otherNotifications),
-                      TabBar(tabs: [
-                        Tab(
-                            icon: const Icon(Icons.people),
-                            text: locals.channels),
-                        Tab(
-                            icon: const Icon(Icons.playlist_play),
-                            text: locals.playlists)
-                      ]),
-                      const Expanded(
-                          child: TabBarView(
-                        children: [
-                          ChannelNotificationList(),
-                          PlaylistNotificationList()
-                        ],
-                      ))
-                    ]),
-                  )
                 ],
+                body: Padding(
+                  padding: EdgeInsets.only(top: tabs.preferredSize.height),
+                  child: const TabBarView(children: [
+                    _NotificationTab(child: ChannelNotificationList()),
+                    _NotificationTab(child: PlaylistNotificationList()),
+                  ]),
+                ),
               ),
             ));
+  }
+
+  Widget _frequencySlider(
+      AppLocalizations locals, int hours, ValueChanged<int>? save) {
+    // Older schedules can exceed the slider range. Keep the actual interval
+    // visible and persist only a new choice, once the gesture finishes.
+    return StatefulBuilder(builder: (context, setState) {
+      final label = locals.notificationFrequencySliderLabel(hours.toString());
+      return Row(children: [
+        Expanded(
+          child: Slider(
+            value: hours.clamp(1, 24).toDouble(),
+            min: 1,
+            max: 24,
+            divisions: 23,
+            label: label,
+            onChanged: save == null
+                ? null
+                : (value) => setState(() => hours = value.round()),
+            onChangeEnd: save == null ? null : (value) => save(value.round()),
+          ),
+        ),
+        Text(label),
+      ]);
+    });
+  }
+}
+
+class _NotificationTab extends StatefulWidget {
+  const _NotificationTab({required this.child});
+  final Widget child;
+
+  @override
+  State<_NotificationTab> createState() => _NotificationTabState();
+}
+
+class _NotificationTabState extends State<_NotificationTab>
+    with AutomaticKeepAliveClientMixin {
+  @override
+  bool get wantKeepAlive => true;
+
+  @override
+  Widget build(BuildContext context) {
+    super.build(context);
+    return widget.child;
   }
 }

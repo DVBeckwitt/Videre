@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:auto_route/auto_route.dart';
 import 'package:clipious/app/states/app.dart';
 import 'package:clipious/globals.dart';
@@ -17,6 +19,9 @@ import 'package:clipious/settings/models/instance_activity_preferences.dart';
 import 'package:clipious/settings/states/settings.dart';
 import 'package:clipious/settings/views/components/dislike_server_dialog.dart';
 import 'package:clipious/settings/views/screens/appearance.dart';
+import 'package:clipious/notifications/models/db/channel_notifications.dart';
+import 'package:clipious/notifications/models/db/playlist_notifications.dart';
+import 'package:clipious/settings/views/screens/notifications.dart';
 import 'package:clipious/settings/views/screens/dearrow.dart';
 import 'package:clipious/settings/views/screens/instances.dart';
 import 'package:clipious/utils/backup.dart';
@@ -29,6 +34,16 @@ import 'package:flutter_test/flutter_test.dart';
 import '../../test_app_cubit.dart';
 import '../../test_player_cubit.dart';
 import '../../test_settings_cubit.dart';
+
+class _NotificationSettings extends TestSettingsCubit {
+  _NotificationSettings(super.initialState, super.appCubit);
+  final writes = <int>[];
+
+  @override
+  Future<void> setBackgroundCheckFrequency(int hours) async {
+    writes.add(hours);
+  }
+}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -182,6 +197,135 @@ void main() {
     }
   }
 
+  for (final (size, scale) in [
+    (const Size(360, 640), 1.0),
+    (const Size(640, 320), 1.6)
+  ]) {
+    testWidgets(
+        'notification settings reach both saved tabs by touch ($size, $scale)',
+        (tester) async {
+      final temp = (await tester
+          .runAsync(() => Directory.systemTemp.createTemp('videre-notif24-')))!;
+      const paths = MethodChannel('plugins.flutter.io/path_provider');
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(paths, (_) async => temp.path);
+      addTearDown(() async {
+        messenger.setMockMethodCallHandler(paths, null);
+        await temp.delete(recursive: true);
+      });
+      await tester.runAsync(() async {
+        for (var i = 0; i < 12; i++) {
+          await fileDb.upsertChannelNotification(
+              ChannelNotification('id$i', 'Channel $i', '', 0));
+        }
+        await fileDb.upsertPlaylistNotification(
+            PlaylistNotification('favorite', 1, 0, 'Saved playlist'));
+      });
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = size;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final interval = size.width > size.height ? '48' : '1';
+      final notifications = _NotificationSettings(
+          settings.state.copyWith(settings: {
+            backgroundNotificationsSettingName:
+                SettingsValue(backgroundNotificationsSettingName, 'true'),
+            backgroundCheckFrequency:
+                SettingsValue(backgroundCheckFrequency, interval),
+          }),
+          app);
+      addTearDown(notifications.close);
+      await tester.pumpWidget(BlocProvider<SettingsCubit>.value(
+        value: notifications,
+        child: MaterialApp(
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          builder: (context, child) => MediaQuery(
+              data: MediaQuery.of(context)
+                  .copyWith(textScaler: TextScaler.linear(scale)),
+              child: child!),
+          home: const NotificationSettingsScreen(),
+        ),
+      ));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      final locals = AppLocalizations.of(
+          tester.element(find.byType(NotificationSettingsScreen)))!;
+      final playlistTab = find.text(locals.playlists);
+      final channelsTab = find.text(locals.channels);
+      final slider = find.byType(Slider);
+      await tester.ensureVisible(slider);
+      await tester.pumpAndSettle();
+      expect(find.text(locals.notificationFrequencySliderLabel(interval)),
+          findsOneWidget);
+      final bounds = tester.getRect(slider);
+      final touch =
+          await tester.startGesture(bounds.centerLeft + const Offset(40, 0));
+      for (final fraction in [.35, .5, .65, .8]) {
+        await touch
+            .moveTo(bounds.centerLeft + Offset(bounds.width * fraction, 0));
+        await tester.pump();
+      }
+      await touch.up();
+      await tester.pumpAndSettle();
+      expect(notifications.writes, hasLength(1));
+      expect(notifications.writes.single, inInclusiveRange(15, 24));
+      expect(tester.widget<Slider>(slider).value, notifications.writes.single);
+      // Pull the settings header above the viewport to reveal the tab lists.
+      for (var i = 0; i < 4; i++) {
+        await tester.dragFrom(
+            Offset(36, size.height - 20), const Offset(0, -180));
+        await tester.pumpAndSettle();
+      }
+      expect(playlistTab.hitTestable(), findsOneWidget);
+      await tester.tap(playlistTab);
+      await tester.pumpAndSettle();
+      Future<void> waitForRow(String text) async {
+        for (var i = 0;
+            i < 60 && find.text(text).hitTestable().evaluate().isEmpty;
+            i++) {
+          await tester.runAsync(
+              () => Future<void>.delayed(const Duration(milliseconds: 10)));
+          await tester.pump();
+        }
+        expect(find.text(text).hitTestable(), findsOneWidget);
+      }
+
+      await waitForRow('Saved playlist');
+      await tester.tap(channelsTab);
+      await tester.pumpAndSettle();
+      await waitForRow('Channel 0');
+      for (var i = 0;
+          i < 6 && find.text('Channel 11').hitTestable().evaluate().isEmpty;
+          i++) {
+        await tester.dragFrom(
+            Offset(60, size.height - 45), const Offset(0, -180));
+        await tester.pumpAndSettle();
+      }
+      expect(find.text('Channel 11').hitTestable(), findsOneWidget);
+      await tester.drag(find.byType(TabBarView), Offset(-size.width, 0));
+      await tester.pumpAndSettle();
+      await waitForRow('Saved playlist');
+      await tester.tap(channelsTab);
+      await tester.pumpAndSettle();
+      expect(find.text('Channel 11').hitTestable(), findsOneWidget);
+      await tester.runAsync(() => notifications.saveSetting(
+          SettingsValue(backgroundNotificationsSettingName, 'false')));
+      await tester.pumpAndSettle();
+      for (var i = 0; i < 14 && slider.hitTestable().evaluate().isEmpty; i++) {
+        await tester.dragFrom(
+            Offset(36, size.height - 72), const Offset(0, 140));
+        await tester.pumpAndSettle();
+      }
+      expect(slider.hitTestable(), findsOneWidget);
+      expect(tester.widget<Slider>(slider).onChanged, isNull);
+      expect(tester.widget<Slider>(slider).onChangeEnd, isNull);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
   testWidgets(
       'phone theme brightness groups the saved mode and accepts arrow keys',
       (tester) async {
@@ -212,7 +356,7 @@ void main() {
   testWidgets(
       'phone browsing settings confirm DeArrow before enabling thumbnails',
       (tester) async {
-    await settings.setDearrow(false);
+    await tester.runAsync(() async => await settings.setDearrow(false));
     await tester.pumpWidget(BlocProvider<SettingsCubit>.value(
       value: settings,
       child: const MaterialApp(
@@ -234,6 +378,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text(locals.ok));
     await tester.pumpAndSettle();
+    await settleInstances(tester);
     expect(settings.state.dearrow, isTrue);
   });
 
