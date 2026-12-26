@@ -471,20 +471,30 @@ class FileDB extends IDbClient {
       {bool onlyIfUninitialized = false, int? ifNotNewerThan}) async {
     final context = await _notificationContext();
     final contents = await _readNotificationFile(context, _channelNotifFile);
-    if (!contents.containsKey(channelId)) return;
+    // Existing bells can use the bare ID or its channel path. Derive the
+    // latter locally, never from a different author URL in a response.
+    final keys = [
+      if (contents.containsKey(channelId)) channelId,
+      if (!onlyIfUninitialized && contents.containsKey('/channel/$channelId'))
+        '/channel/$channelId',
+    ];
+    if (keys.isEmpty) return;
     await _updateCursors(context, (account) {
       final channels = _cursorSection(account, 'channels');
-      final previous = channels[channelId];
-      if (_newerCursor(previous, ifNotNewerThan)) return false;
-      if (onlyIfUninitialized &&
-          previous is Map &&
-          previous['timestamp'] != 0) {
-        return false;
+      final now = DateTime.now().millisecondsSinceEpoch;
+      var changed = false;
+      for (final key in keys) {
+        final previous = channels[key];
+        if (_newerCursor(previous, ifNotNewerThan)) continue;
+        if (onlyIfUninitialized &&
+            previous is Map &&
+            previous['timestamp'] != 0) {
+          continue;
+        }
+        channels[key] = {'lastSeenVideoId': videoId, 'timestamp': now};
+        changed = true;
       }
-      channels[channelId] = {
-        'lastSeenVideoId': videoId,
-        'timestamp': DateTime.now().millisecondsSinceEpoch
-      };
+      if (!changed) return false;
       account['channels'] = channels;
       return true;
     });
