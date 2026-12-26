@@ -712,10 +712,6 @@ else {
     Initialize-GradleWrapper
     Invoke-External $Flutter @("pub", "get") $RepoRoot
     Invoke-External $Flutter @("pub", "run", "flutter_native_splash:create") $RepoRoot
-    # Earlier source archives predate splash deduplication.
-    if (Test-Path -LiteralPath (Join-Path $RepoRoot "tools/prune_splash.dart")) {
-        Invoke-External (Join-Path $script:FlutterSdkRoot "bin\dart.bat") @("tools/prune_splash.dart") $RepoRoot
-    }
     $PreviousCompressionSetting = $env:VIDERE_COMPRESS_UNIVERSAL_APK
     try {
         $env:VIDERE_COMPRESS_UNIVERSAL_APK = "0"

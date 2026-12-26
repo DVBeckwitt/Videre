@@ -78,7 +78,6 @@ jobs:
           bash tools/build_ffmpeg_android.sh fetch
           bash tools/build_ffmpeg_android.sh build
       - run: ./submodules/flutter/bin/flutter pub run flutter_native_splash:create
-      - run: ./submodules/flutter/bin/dart tools/prune_splash.dart
       - run: ./submodules/flutter/bin/flutter build apk --profile --split-per-abi
       - name: Test native playback, transport and local file imports
         working-directory: android

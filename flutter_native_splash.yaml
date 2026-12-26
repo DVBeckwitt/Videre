@@ -1,9 +1,7 @@
 flutter_native_splash:
+  # Android uses the native vector resources in android/app/src/main/res.
+  android: false
   color: "#FFFFFF"
   image: assets/icon.png
   color_dark: "#1D1B1E"
-  android_12:
-    image: assets/icon-splash.png
-    color: "#FFFFFF"
-    color_dark: "#1D1B1E"
   fullscreen: false
