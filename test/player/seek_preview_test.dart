@@ -339,6 +339,45 @@ void main() {
   });
 
   testWidgets(
+      'a held preview joins a pending overview and crops it at the new position',
+      (tester) async {
+    final overview = cacheManager.pendingSheets[_secondSheetUrl] = Completer();
+    final detail = cacheManager.pendingSheets[detailUrl] = Completer();
+    await showPreview(tester, partialDetailVideo, 50, duration: 60);
+    await showPreview(tester, partialDetailVideo, 40, duration: 60);
+    expect(find.byType(RawImage), findsNothing);
+    expect(find.text('00:40'), findsOneWidget);
+    overview.complete();
+    await settleImage(tester);
+    await expectTiles(tester, [null, red, green]);
+    detail.complete();
+    await settleImage(tester);
+    await expectTiles(tester, [green, blue, null]);
+    expect(cacheManager.requests.map((r) => r.key), [
+      invidiousImageCacheKey(_secondSheetUrl, server),
+      invidiousImageCacheKey(detailUrl, server),
+    ]);
+  });
+
+  testWidgets(
+      'a failed joined overview is not retried when the detail sheet fails',
+      (tester) async {
+    final overview = cacheManager.pendingSheets[_secondSheetUrl] = Completer();
+    final detail = cacheManager.pendingSheets[detailUrl] = Completer();
+    cacheManager.failedSheets.addAll([_secondSheetUrl, detailUrl]);
+    await showPreview(tester, partialDetailVideo, 50, duration: 60);
+    await showPreview(tester, partialDetailVideo, 40, duration: 60);
+    overview.complete();
+    await settleImage(tester);
+    detail.complete();
+    await settleImage(tester);
+    expect(find.text('00:40'), findsOneWidget);
+    expect(find.byType(RawImage), findsNothing);
+    expect(
+        cacheManager.requests.map((r) => r.url), [_secondSheetUrl, detailUrl]);
+  });
+
+  testWidgets(
       'a pending preview never borrows an overview from another account on the same server',
       (tester) async {
     final other = server.copyWith(id: 'second');

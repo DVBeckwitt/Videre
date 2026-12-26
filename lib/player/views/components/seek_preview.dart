@@ -329,8 +329,7 @@ class _StoryboardImage extends ResizeImage {
   @override
   void resolveStreamForKey(ImageConfiguration configuration, ImageStream stream,
       ResizeImageKey key, ImageErrorListener handleError) {
-    if (cachedOnly &&
-        !PaintingBinding.instance.imageCache.statusForKey(key).keepAlive) {
+    if (cachedOnly && !PaintingBinding.instance.imageCache.containsKey(key)) {
       return;
     }
     super.resolveStreamForKey(configuration, stream, key, handleError);
