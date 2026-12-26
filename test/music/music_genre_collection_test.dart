@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:clipious/app/states/app.dart';
 import 'package:clipious/globals.dart';
 import 'package:clipious/home/models/db/home_layout.dart';
@@ -33,6 +35,7 @@ class _App extends Cubit<AppState> implements AppCubit {
 
 class _Catalog extends MusicCatalogService {
   final inspected = <String>[];
+  Future<void> Function(String)? onProbe;
   final unavailable = <String>{};
   final attempts = <MusicGenreContinuation?>[];
   Object? failure;
@@ -84,12 +87,14 @@ class _Catalog extends MusicCatalogService {
 class _UnavailableService extends Service {
   int probes = 0;
   int status = 503;
+  Future<void> Function(int)? onProbe;
 
   @override
   Future<Video> getMusicRecommendationMetadata(String videoId,
       {required Server serverOverride,
       required bool Function() isCurrent}) async {
     probes++;
+    await onProbe?.call(probes);
     throw InvidiousServiceError('Unavailable', statusCode: status);
   }
 }
@@ -125,6 +130,7 @@ void main() {
         : MusicRecommendationPlayability.installForTesting(db, primary: _server,
             preflight: (video, _, current) async {
             catalog.inspected.add(video.videoId);
+            await catalog.onProbe?.call(video.videoId);
             return current() && !catalog.unavailable.contains(video.videoId);
           });
     if (previews.isNotEmpty) {
@@ -161,6 +167,109 @@ void main() {
     ));
     await tester.pumpAndSettle();
   }
+
+  List<MusicTrack> singles(int count) => [
+        for (var i = 0; i < count; i++)
+          MusicTrack(
+              videoId: 'recording${i.toString().padLeft(2, '0')}',
+              title: 'Single $i',
+              artists: ['Artist $i'],
+              durationSeconds: 190,
+              isListed: true),
+      ];
+
+  for (final ranked in [true, false]) {
+    testWidgets(
+        '${ranked ? 'Chart' : 'Editorial'} rows publish songs as probes finish',
+        (tester) async {
+      final rows = singles(3);
+      if (ranked) {
+        catalog.chartFailure = MusicChartIncomplete(rows);
+      } else {
+        catalog.editorial = rows;
+      }
+      final first = Completer<void>();
+      final second = Completer<void>();
+      catalog.onProbe = (id) async {
+        if (id == rows.first.videoId) await first.future;
+        if (id == rows[1].videoId) await second.future;
+      };
+      try {
+        await show(tester);
+        expect(catalog.inspected, rows.take(2).map((song) => song.videoId));
+        first.complete();
+        await tester.pumpAndSettle();
+        expect(find.text('Single 0'), findsOneWidget);
+        expect(find.text('Single 1'), findsNothing);
+        expect(find.text('Single 2'), findsOneWidget);
+        expect(catalog.attempts, isEmpty);
+      } finally {
+        if (!first.isCompleted) first.complete();
+        second.complete();
+        await tester.pumpAndSettle();
+      }
+      expect(catalog.inspected, rows.map((song) => song.videoId));
+      expect(catalog.counted, 3);
+      double top(int i) => tester.getTopLeft(find.text('Single $i')).dy;
+      expect(top(0), lessThan(top(1)));
+      expect(top(1), lessThan(top(2)));
+    });
+  }
+
+  testWidgets('a pending opening reserves the last genre slot', (tester) async {
+    final rows = catalog.editorial = singles(51);
+    final first = Completer<void>();
+    catalog.onProbe = (id) async {
+      if (id == rows.first.videoId) await first.future;
+    };
+    try {
+      await show(tester);
+      expect(find.text('49 songs'), findsOneWidget);
+      expect(catalog.inspected, rows.take(50).map((song) => song.videoId));
+      catalog.unavailable.add(rows.first.videoId);
+    } finally {
+      first.complete();
+      await tester.pumpAndSettle();
+    }
+    expect(find.text('50 songs'), findsOneWidget);
+    expect(catalog.inspected, rows.map((song) => song.videoId));
+    expect(catalog.attempts, isEmpty);
+  });
+
+  testWidgets('closing a genre retires both playlist checks', (tester) async {
+    final rows = catalog.editorial = singles(4);
+    final release = Completer<void>();
+    catalog.onProbe = (_) => release.future;
+    await show(tester);
+    await tester.pumpWidget(const SizedBox());
+    release.complete();
+    await tester.pumpAndSettle();
+    expect(catalog.inspected, rows.take(2).map((song) => song.videoId));
+    expect(catalog.attempts, isEmpty);
+  });
+
+  testWidgets('a denied opening stops both genre workers', (tester) async {
+    catalog.probe = true;
+    catalog.editorial = singles(5);
+    api.status = 403;
+    final first = Completer<void>();
+    final second = Completer<void>();
+    api.onProbe = (index) => index == 1 ? first.future : second.future;
+    try {
+      await show(tester);
+      expect(api.probes, 2);
+      first.complete();
+      await tester.pumpAndSettle();
+      expect(retry, findsOneWidget);
+    } finally {
+      if (!first.isCompleted) first.complete();
+      second.complete();
+      await tester.pumpAndSettle();
+    }
+    await tester.pump(const Duration(minutes: 1));
+    expect(api.probes, 2);
+    expect(catalog.attempts, isEmpty);
+  });
 
   testWidgets('only verified individual recordings count toward 50 genre slots',
       (tester) async {

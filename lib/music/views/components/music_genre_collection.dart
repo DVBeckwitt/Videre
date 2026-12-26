@@ -276,29 +276,38 @@ class _MusicGenreCollectionState extends State<MusicGenreCollection>
 
       final inspected = <String>{};
       Future<void> admit(List<MusicTrack>? source) async {
-        if (source == null || !current()) return;
+        if (source == null || source.isEmpty || !current()) return;
         final candidates = widget.visiblePlaylistTracks(source).where((song) =>
             inspected.add(song.videoId) &&
             isGenreRecording(song.toVideo(), trustedGenreList: true));
         final pending = candidates.iterator;
-        while (current()) {
-          final needed = musicGenreCollectionLimit - _eligible(_tracks).length;
-          if (needed <= 0) break;
-          final batch = <MusicTrack>[];
-          while (batch.length < needed &&
-              batch.length < MusicRecommendationPlayability.maximumConcurrent &&
-              pending.moveNext()) {
-            batch.add(pending.current);
-          }
-          if (batch.isEmpty) break;
-          final playable = await verify(batch);
-          if (!current()) return;
-          if (playable.isNotEmpty) {
-            setState(() => _confirmed.addAll(playable
-                .where((track) => !proof.isCollectionUpload(track.toVideo()))
-                .map((t) => t.videoId)));
+        // Reserve one slot per check, and refill each lane independently.
+        // _eligible reads confirmed IDs in publisher order.
+        var inFlight = 0;
+        bool checking() => current() && _load == _GenreLoad.loading;
+        Future<void> worker() async {
+          while (checking()) {
+            checkRoute();
+            if (_eligible(_tracks).length + inFlight >=
+                    musicGenreCollectionLimit ||
+                !pending.moveNext()) {
+              return;
+            }
+            final song = pending.current;
+            inFlight++;
+            final playable = await verify([song]);
+            inFlight--;
+            if (!checking()) return;
+            if (playable.isNotEmpty &&
+                !proof.isCollectionUpload(song.toVideo())) {
+              setState(() => _confirmed.add(song.videoId));
+            }
           }
         }
+
+        const width = MusicRecommendationPlayability.maximumConcurrent;
+        await Future.wait([for (var i = 0; i < width; i++) worker()],
+            eagerError: true);
       }
 
       if (widget.chart case final chart? when _ranked == null) {
