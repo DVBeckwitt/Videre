@@ -208,6 +208,14 @@ MusicTrack _remaster(
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
+  Future<SembastSqfDb> openChartDatabase() async {
+    final database = await SembastSqfDb.createInMemory();
+    globals.db = database;
+    addTearDown(database.close);
+    await NetworkProxy.instance.initialize(saved: '{}', configureNative: false);
+    return database;
+  }
+
   group('chart collection evidence', () {
     const server = Server(url: 'https://charts.invalid', inUse: true);
     const namedMix = 'Harbor (Riva Mix)';
@@ -342,9 +350,7 @@ void main() {
 
   test('chart rechecks missing uploads on a new connection or preparation',
       () async {
-    final database = globals.db = await SembastSqfDb.createInMemory();
-    addTearDown(database.close);
-    await NetworkProxy.instance.initialize(saved: '{}', configureNative: false);
+    final database = await openChartDatabase();
     const first = Server(url: 'https://first.invalid');
     const second = Server(url: 'https://second.invalid');
     await database.upsertServer(first);
@@ -446,10 +452,7 @@ void main() {
 
   test('chart preparation recognizes a verified pipe-labeled official audio',
       () async {
-    final database = await SembastSqfDb.createInMemory();
-    globals.db = database;
-    addTearDown(database.close);
-    await NetworkProxy.instance.initialize(saved: '{}', configureNative: false);
+    final database = await openChartDatabase();
     MusicRecommendationPlayability.installForTesting(database,
         preflight: (_, __, ___) async => true);
     MusicTrack audio(String id, String title) => MusicTrack(
@@ -591,10 +594,7 @@ void main() {
   test(
       'A Topic search can precede unrelated details without losing fallback rows',
       () async {
-    final database = await SembastSqfDb.createInMemory();
-    globals.db = database;
-    addTearDown(database.close);
-    await NetworkProxy.instance.initialize(saved: '{}', configureNative: false);
+    final database = await openChartDatabase();
     MusicRecommendationPlayability.installForTesting(database,
         preflight: (_, __, ___) async => true);
     const upload = MusicTrack(
@@ -639,11 +639,7 @@ void main() {
     test(
         'a playable chart copy does not wait for a stalled '
         '${shared ? 'shared' : 'chart'} probe', () async {
-      final database = await SembastSqfDb.createInMemory();
-      globals.db = database;
-      addTearDown(database.close);
-      await NetworkProxy.instance
-          .initialize(saved: '{}', configureNative: false);
+      final database = await openChartDatabase();
       final started = Completer<void>();
       final release = Completer<void>();
       var cancelled = false;
@@ -693,10 +689,7 @@ void main() {
 
   test('a later caller can finish a chart probe after the chart has opened',
       () async {
-    final database = await SembastSqfDb.createInMemory();
-    globals.db = database;
-    addTearDown(database.close);
-    await NetworkProxy.instance.initialize(saved: '{}', configureNative: false);
+    final database = await openChartDatabase();
     final started = Completer<void>();
     final joined = Completer<void>();
     final ready = Completer<void>();
@@ -742,10 +735,7 @@ void main() {
 
   test('a verified chart copy only probes its backup on explicit Versions',
       () async {
-    final database = await SembastSqfDb.createInMemory();
-    globals.db = database;
-    addTearDown(database.close);
-    await NetworkProxy.instance.initialize(saved: '{}', configureNative: false);
+    final database = await openChartDatabase();
     final probes = <String>[];
     final policy = MusicRecommendationPlayability.installForTesting(database,
         preflight: (video, _, __) async {
@@ -775,10 +765,7 @@ void main() {
   });
 
   test('alternative-only chart results check both choices', () async {
-    final database = await SembastSqfDb.createInMemory();
-    globals.db = database;
-    addTearDown(database.close);
-    await NetworkProxy.instance.initialize(saved: '{}', configureNative: false);
+    final database = await openChartDatabase();
     final policy = MusicRecommendationPlayability.installForTesting(database,
         preflight: (_, __, ___) async => true);
     MusicTrack live(String id) => MusicTrack(
@@ -800,10 +787,7 @@ void main() {
   });
 
   test('one incomplete recording does not block the next chart row', () async {
-    final database = await SembastSqfDb.createInMemory();
-    globals.db = database;
-    addTearDown(database.close);
-    await NetworkProxy.instance.initialize(saved: '{}', configureNative: false);
+    final database = await openChartDatabase();
     MusicRecommendationPlayability.installForTesting(database,
         preflight: (_, __, ___) async => true);
     const first = MusicChartEntry(title: 'First', artist: _artist, rank: 1);
@@ -829,10 +813,7 @@ void main() {
 
   test('a new tap preempts the previous tap even when both rows remain visible',
       () async {
-    final database = await SembastSqfDb.createInMemory();
-    globals.db = database;
-    addTearDown(database.close);
-    await NetworkProxy.instance.initialize(saved: '{}', configureNative: false);
+    final database = await openChartDatabase();
     MusicRecommendationPlayability.installForTesting(database,
         preflight: (_, __, ___) async => true);
     final catalog = _ControlledChartCatalog();
@@ -903,10 +884,7 @@ void main() {
 
   test('a selected chart song opens before cancelled metadata returns',
       () async {
-    final database = await SembastSqfDb.createInMemory();
-    globals.db = database;
-    addTearDown(database.close);
-    await NetworkProxy.instance.initialize(saved: '{}', configureNative: false);
+    final database = await openChartDatabase();
     final probes = <String>[];
     MusicRecommendationPlayability.installForTesting(database,
         preflight: (video, _, __) async {
@@ -941,10 +919,7 @@ void main() {
 
   test('a stalled recording times out and releases the next chart request',
       () async {
-    final database = await SembastSqfDb.createInMemory();
-    globals.db = database;
-    addTearDown(database.close);
-    await NetworkProxy.instance.initialize(saved: '{}', configureNative: false);
+    final database = await openChartDatabase();
     MusicRecommendationPlayability.installForTesting(database,
         preflight: (_, __, ___) async => true);
     final catalog = _ControlledChartCatalog();
@@ -973,10 +948,7 @@ void main() {
 
   test('explicit chart retry can recover a transient catalog failure',
       () async {
-    final database = await SembastSqfDb.createInMemory();
-    globals.db = database;
-    addTearDown(database.close);
-    await NetworkProxy.instance.initialize(saved: '{}', configureNative: false);
+    final database = await openChartDatabase();
     MusicRecommendationPlayability.installForTesting(database,
         preflight: (_, __, ___) async => true);
     const entry = MusicChartEntry(title: _title, artist: _artist, rank: 1);
@@ -1014,10 +986,7 @@ void main() {
 
   test('visible rows get one prompt route probe before sustained backoff',
       () async {
-    final database = await SembastSqfDb.createInMemory();
-    globals.db = database;
-    addTearDown(database.close);
-    await NetworkProxy.instance.initialize(saved: '{}', configureNative: false);
+    final database = await openChartDatabase();
     var now = DateTime.utc(2026, 12, 21);
     MusicChartPreparation.installClockForTesting(database, () => now);
     final catalog = _StudioRemasterCatalog([])
@@ -1043,10 +1012,7 @@ void main() {
   });
 
   test('explicit chart retry honors a catalog Retry-After', () async {
-    final database = await SembastSqfDb.createInMemory();
-    globals.db = database;
-    addTearDown(database.close);
-    await NetworkProxy.instance.initialize(saved: '{}', configureNative: false);
+    final database = await openChartDatabase();
     var now = DateTime.utc(2026, 12, 21);
     MusicChartPreparation.installClockForTesting(database, () => now);
     final catalog = _StudioRemasterCatalog([])
@@ -1077,10 +1043,7 @@ void main() {
   test(
       'selected chart preparation preempts stale warm work and stays single-flight',
       () async {
-    final database = await SembastSqfDb.createInMemory();
-    globals.db = database;
-    addTearDown(database.close);
-    await NetworkProxy.instance.initialize(saved: '{}', configureNative: false);
+    final database = await openChartDatabase();
     MusicRecommendationPlayability.installForTesting(database,
         preflight: (_, __, ___) async => true);
     final catalog = _ControlledChartCatalog();
@@ -1115,10 +1078,7 @@ void main() {
 
   test('chart preparation shares two new opening probes across all passes',
       () async {
-    final database = await SembastSqfDb.createInMemory();
-    globals.db = database;
-    addTearDown(database.close);
-    await NetworkProxy.instance.initialize(saved: '{}', configureNative: false);
+    final database = await openChartDatabase();
     final probes = <String>[];
     MusicRecommendationPlayability.installForTesting(database,
         preflight: (video, _, __) async {
@@ -1184,10 +1144,7 @@ void main() {
   test(
       'Amazon missing album and duration prepares the studio remaster only after exact editions',
       () async {
-    final database = await SembastSqfDb.createInMemory();
-    globals.db = database;
-    addTearDown(database.close);
-    await NetworkProxy.instance.initialize(saved: '{}', configureNative: false);
+    final database = await openChartDatabase();
     MusicRecommendationPlayability.installForTesting(database,
         preflight: (_, __, ___) async => true);
     const entry =
@@ -1226,10 +1183,7 @@ void main() {
 
   test('a matched chart remaster does not wait for a stalled live edition',
       () async {
-    final database = await SembastSqfDb.createInMemory();
-    globals.db = database;
-    addTearDown(database.close);
-    await NetworkProxy.instance.initialize(saved: '{}', configureNative: false);
+    final database = await openChartDatabase();
     final release = Completer<void>();
     var cancelled = false;
     MusicRecommendationPlayability.installForTesting(database,
