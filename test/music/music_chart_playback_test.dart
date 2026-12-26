@@ -526,6 +526,51 @@ void main() {
     expect(catalog.maximumActive, 1);
   });
 
+  for (final staggered in [false, true]) {
+    testWidgets(
+        'retiring chart rows cancels the active and queued lookups '
+        '(staggered disposal: $staggered)', (tester) async {
+      final database = (await tester.runAsync(SembastSqfDb.createInMemory))!;
+      globals.db = database;
+      addTearDown(database.close);
+      await NetworkProxy.instance
+          .initialize(saved: '{}', configureNative: false);
+      MusicRecommendationPlayability.installForTesting(database,
+          preflight: (_, __, ___) async => true);
+      final catalog = _ControlledChartCatalog();
+      final preparation = MusicChartPreparation.forProfile(
+          database, database.profileId, catalog);
+      const first =
+          MusicChartEntry(title: 'Warm', artist: 'by Artist', rank: 1);
+      const next =
+          MusicChartEntry(title: 'Queued', artist: 'by Artist', rank: 2);
+      var firstVisible = true;
+      var nextVisible = true;
+      final running = preparation.warm(first, isCurrent: () => firstVisible);
+      await catalog.started.future;
+      final queued = preparation.warm(next, isCurrent: () => nextVisible);
+      expect(queued, isNotNull);
+
+      firstVisible = false;
+      nextVisible = staggered;
+      preparation.discardObsoleteRequests();
+      expect(catalog.cancelled, isTrue);
+      expect(await running, isNull);
+      if (staggered) {
+        // Flush microtasks so the worker schedules the handoff. Dispose the
+        // second row before the next timer event can start its lookup.
+        await tester.pump();
+        expect(preparation.isPending(next), isTrue);
+        nextVisible = false;
+        preparation.discardObsoleteRequests();
+      }
+      expect(await queued, isNull);
+      catalog.release.complete();
+      expect(catalog.searches, ['Warm by Artist']);
+      // Widget teardown verifies that cancellation left no scheduled timer.
+    });
+  }
+
   test('a selected chart song opens before cancelled metadata returns',
       () async {
     final database = await SembastSqfDb.createInMemory();

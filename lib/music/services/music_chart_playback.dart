@@ -398,6 +398,7 @@ class MusicChartPreparation extends ChangeNotifier {
   bool _routeCanResume = false;
   DateTime? _nextWarmAt;
   Timer? _warmTimer;
+  Timer? _handoffTimer;
   final _playbackRecoveries =
       <String, ({String videoId, List<Video> equivalents, DateTime until})>{};
   _ChartRequest? _running;
@@ -434,7 +435,7 @@ class MusicChartPreparation extends ChangeNotifier {
 
   void _clear() {
     _cancellation?.cancel();
-    _cancelWarmTimer();
+    _cancelDrainTimers();
     _nextWarmAt = null;
     _results.clear();
     _selected.clear();
@@ -599,7 +600,13 @@ class MusicChartPreparation extends ChangeNotifier {
       }
       if (identical(item.value, _running)) _cancellation?.cancel();
     }
-    if (_requests.isEmpty) _cancelWarmTimer();
+    if (_requests.isEmpty) _cancelDrainTimers();
+  }
+
+  void _cancelDrainTimers() {
+    _cancelWarmTimer();
+    _handoffTimer?.cancel();
+    _handoffTimer = null;
   }
 
   void _cancelWarmTimer() {
@@ -608,7 +615,7 @@ class MusicChartPreparation extends ChangeNotifier {
   }
 
   void _scheduleDrain() {
-    if (_draining || _warmTimer != null) return;
+    if (_draining || _warmTimer != null || _handoffTimer != null) return;
     _draining = true;
     scheduleMicrotask(_drain);
   }
@@ -646,6 +653,7 @@ class MusicChartPreparation extends ChangeNotifier {
   }
 
   Future<void> _drain() async {
+    var yieldAfterCancellation = false;
     try {
       while (_refreshScope() && _requests.isNotEmpty) {
         discardObsoleteRequests();
@@ -654,6 +662,15 @@ class MusicChartPreparation extends ChangeNotifier {
             (request) => request.selected && request.current,
             orElse: () => _requests.values.first);
         final delay = _nextWarmAt?.difference(_now()) ?? Duration.zero;
+        // Allow a cancelled lookup to unwind before its successor starts.
+        // This timer can be retired if that successor also loses its owner.
+        if (yieldAfterCancellation) {
+          _handoffTimer = Timer(Duration.zero, () {
+            _handoffTimer = null;
+            _scheduleDrain();
+          });
+          return;
+        }
         if (!request.selected && !_routeCoolingDown && delay > Duration.zero) {
           _warmTimer = Timer(delay, () {
             _warmTimer = null;
@@ -681,9 +698,7 @@ class MusicChartPreparation extends ChangeNotifier {
             result = MusicChartPreparationResult(routeUnavailable: true);
           } else if (current()) {
             _nextWarmAt = _now().add(_warmSpacing);
-            // Revocation completes the request with null. Give cancellation
-            // one event turn to unwind before starting another search, without
-            // waiting out the lookup limit for an unresponsive transport.
+            // Revocation releases the worker even if the lookup never returns.
             result = await Future.any<MusicChartPreparationResult?>([
               request.completion.future,
               cancellation.run(() => _matchRankedMusicChartEntry(request.entry,
@@ -696,9 +711,7 @@ class MusicChartPreparation extends ChangeNotifier {
               cancellation.cancel();
               return MusicChartPreparationResult.recordingFailure();
             });
-            if (cancellation.isCancelled) {
-              await Future<void>.delayed(Duration.zero);
-            }
+            yieldAfterCancellation = cancellation.isCancelled;
           }
         } on InvidiousServiceError catch (error) {
           if (current()) {
