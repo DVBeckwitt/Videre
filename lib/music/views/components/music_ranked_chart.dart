@@ -79,17 +79,26 @@ class _MusicRankedChartRowsState extends State<MusicRankedChartRows> {
     final revision = ++_revision;
     final selection = widget.selection;
     final choice = selection == null ? null : ++selection._revision;
-    if (toggleIfPlaying &&
-        context.read<PlayerCubit?>()?.toggleMusicCard(origin) == true) {
-      // Pausing or resuming this row supersedes an earlier tap still resolving.
+    final player = context.read<PlayerCubit?>();
+    if (toggleIfPlaying && player != null && player.toggleMusicCard(origin)) {
+      if (player.musicCardPlaying(origin) != null) {
+        player.cancelPendingMusicSelection();
+      }
       if (_opening != null) setState(() => _opening = null);
       preparation.discardObsoleteRequests();
       return;
     }
+    var playbackRevision = player?.musicSelectionRequestRevision;
+    void retirePendingSelection() {
+      player?.cancelPendingMusicSelection();
+      playbackRevision = player?.musicSelectionRequestRevision;
+    }
+
     bool current() =>
         mounted &&
         revision == _revision &&
         selection?._revision == choice &&
+        player?.musicSelectionRequestRevision == playbackRevision &&
         route?.isCurrent != false &&
         widget.isCurrent() &&
         widget.entries.contains(entry) &&
@@ -101,6 +110,7 @@ class _MusicRankedChartRowsState extends State<MusicRankedChartRows> {
       if (direct != null) {
         if (musicVideoAllowed(direct)) song = direct;
       } else {
+        retirePendingSelection();
         final result = versions
             ? await preparation.versions(entry, isCurrent: current)
             : await preparation.prepare(entry,
@@ -135,6 +145,7 @@ class _MusicRankedChartRowsState extends State<MusicRankedChartRows> {
       }
       if (!current()) return;
       if (song == null || !preparation.allowsRecording(song)) {
+        if (direct != null) retirePendingSelection();
         await _recover(entry, origin, unavailable: false, isCurrent: current);
         return;
       }

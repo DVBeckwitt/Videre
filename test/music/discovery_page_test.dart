@@ -604,6 +604,9 @@ class _Player extends Cubit<PlayerState>
   int get playlistGeneration => 0;
 
   @override
+  int get musicSelectionRequestRevision => plays.length;
+
+  @override
   PlaybackSession? get savedSession => null;
 
   @override

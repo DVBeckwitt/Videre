@@ -64,6 +64,7 @@ import 'package:clipious/music/views/components/music_alternate_upload_button.da
 import 'package:clipious/music/views/components/music_collection_sort_menu.dart';
 import 'package:clipious/player/models/named_music_queue.dart';
 import 'package:clipious/player/models/music_selection_feedback.dart';
+import 'package:clipious/player/models/media_command.dart';
 import 'package:clipious/player/models/playback_recovery.dart';
 import 'package:clipious/player/models/recording_playback_failure.dart';
 import 'package:clipious/player/states/player.dart';
@@ -625,6 +626,13 @@ class _Player extends TestPlayerCubit {
   bool get ownsAudioDecoder => retainedOwner || super.ownsAudioDecoder;
 
   MusicCardOrigin? cardOrigin;
+  MusicCardOrigin? playingChartRow;
+
+  @override
+  bool? musicCardPlaying(MusicCardOrigin origin) => origin == playingChartRow
+      ? state.isPlaying
+      : super.musicCardPlaying(origin);
+
   final resultSongs = <String>[];
   final backupActions = <MusicSelectionStatus>[];
   List<Server> instanceChoices = const [];
@@ -721,7 +729,8 @@ class _Player extends TestPlayerCubit {
   final _databaseZone = Zone.current;
 
   @override
-  int get musicSelectionRequestRevision => _selectionRevision;
+  int get musicSelectionRequestRevision =>
+      super.musicSelectionRequestRevision + _selectionRevision;
 
   void commitSelection(List<Video> videos, int index,
       {bool mini = false, Duration? position}) {
@@ -5638,6 +5647,166 @@ void main() {
     expect(tester.takeException(), isNull);
     expect(player.state.currentQueueId, second.videoId);
     expect(catalog.searches, ['songs']);
+  });
+
+  for (final filtered in [false, true]) {
+    testWidgets(
+        'a ${filtered ? 'filtered' : 'pending'} Top row retires the previous playback selection',
+        (tester) async {
+      player.retainedOwner = true;
+      player.holdSelections = true;
+      await show(tester,
+          screen: Scaffold(
+              body: Stack(children: [
+            MusicRankedChartRows(
+              entries: const [
+                MusicChartEntry(
+                    id: 'first',
+                    title: 'First song',
+                    artist: 'Artist',
+                    rank: 1),
+                MusicChartEntry(
+                    id: 'next',
+                    title: 'Unmatched song',
+                    artist: 'Artist',
+                    rank: 2),
+              ],
+              catalogRecordings: {
+                'first': first.toVideo(),
+                if (filtered) 'next': second.toVideo().copyWith(filtered: true)
+              },
+              database: db,
+              profileId: db.profileId,
+              chartId: 'chart',
+              title: 'Top',
+              isCurrent: () => true,
+              scrollable: true,
+            ),
+            const Player(600),
+          ])));
+      await tester.tap(find.text('First song'));
+      await tester.pump();
+      final firstCurrent = player.playbackGuards.single!;
+      await tester.tap(find.descendant(
+          of: find.byType(MusicPlayerOpening),
+          matching: find.byTooltip('Back')));
+      await tester.pump();
+      expect(firstCurrent(), isTrue);
+
+      await tester.tap(find.text('Unmatched song'));
+      await tester.pump();
+      if (!filtered) {
+        expect(
+            catalog.verifiedPageRequests.single.response.isCompleted, isFalse);
+        expect(firstCurrent(), isFalse);
+        catalog.verifiedPageRequests.single.response
+            .completeError(InvidiousServiceError('Denied', statusCode: 403));
+      }
+      await tester.pumpAndSettle();
+      expect(
+          find.descendant(
+              of: find.byType(AlertDialog),
+              matching: find.text('Unmatched song')),
+          findsOneWidget);
+      expect(player.musicSelectionFeedback.value, isNull);
+      expect(player.state.currentQueueId, isNull);
+      await tester.tap(find.text('Close'));
+      await tester.pumpAndSettle();
+      expect(firstCurrent(), isFalse);
+      player.pendingSelections.single
+          .completeError(StateError('Retired selection'));
+      await tester.pumpAndSettle();
+    });
+  }
+
+  testWidgets('pausing a Top row retires a different held playback selection',
+      (tester) async {
+    player.retainedOwner = true;
+    player.holdSelections = true;
+    player.playingChartRow = (
+      surface: MusicCardSurface.chart,
+      collectionId: 'chart',
+      entryId: '1:current'
+    );
+    player.commitSelection([first.toVideo()], 0, mini: true);
+    await show(tester,
+        screen: Scaffold(
+            body: MusicRankedChartRows(
+          entries: const [
+            MusicChartEntry(
+                id: 'current',
+                title: 'Playing song',
+                artist: 'Artist',
+                rank: 1),
+            MusicChartEntry(
+                id: 'held', title: 'Held song', artist: 'Artist', rank: 2),
+          ],
+          catalogRecordings: {
+            'current': first.toVideo(),
+            'held': second.toVideo()
+          },
+          database: db,
+          profileId: db.profileId,
+          chartId: 'chart',
+          title: 'Top',
+          isCurrent: () => true,
+          scrollable: true,
+        )));
+    await tester.tap(find.text('Held song'));
+    await tester.pump();
+    final current = player.playbackGuards.single!;
+    player.dismissMusicOpeningPlayer();
+    expect(current(), isTrue);
+
+    await tester.tap(find.text('Playing song'));
+    await tester.pump();
+    expect(player.state.mediaCommand?.type, MediaCommandType.pause);
+    expect(current(), isFalse);
+    player.pendingSelections.single
+        .completeError(StateError('Retired selection'));
+    await tester.pumpAndSettle();
+    expect(player.resultSongs, [second.videoId]);
+    expect(player.musicSelectionFeedback.value, isNull);
+    expect(player.state.currentQueueId, first.videoId);
+  });
+
+  testWidgets('a pending Top lookup cannot show an error over a later song',
+      (tester) async {
+    player.retainedOwner = true;
+    player.holdSelections = true;
+    await show(tester,
+        screen: Scaffold(
+            body: MusicRankedChartRows(
+          entries: const [
+            MusicChartEntry(
+                title: 'Held chart song', artist: 'Artist', rank: 1),
+          ],
+          database: db,
+          profileId: db.profileId,
+          chartId: 'chart',
+          title: 'Top',
+          isCurrent: () => true,
+          scrollable: true,
+        )));
+    await tester.tap(find.text('Held chart song'));
+    await tester.pump();
+    final lookup = catalog.verifiedPageRequests.single.response;
+    unawaited(player.selectMusicOccurrence(
+        MusicSelectionOccurrence(
+            source: 'queue', id: second.videoId, title: second.title),
+        (current) =>
+            player.playMusicResultSong(second.toVideo(), isCurrent: current)));
+    await tester.pump();
+    expect(player.resultSongs, [second.videoId]);
+    expect(find.text('Held chart song').hitTestable(), findsOneWidget);
+
+    player.commitSelection([second.toVideo()], 0);
+    lookup.completeError(InvidiousServiceError('Denied', statusCode: 403));
+    player.pendingSelections.single.complete();
+    await tester.pumpAndSettle();
+    expect(find.byType(AlertDialog), findsNothing);
+    expect(player.resultSongs, [second.videoId]);
+    expect(player.state.currentQueueId, second.videoId);
   });
 
   testWidgets(
