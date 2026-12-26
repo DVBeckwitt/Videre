@@ -8,6 +8,8 @@ class _ManualSongCrossfade {
   final AudioPlayer outgoing;
   final BackendPlayback? outgoingRoute;
   final Duration duration;
+  final MusicStartupBudget budget;
+  final int loadRevision;
   _ManualSongCrossfade? previous;
   final clock = Stopwatch();
   final advancing = Completer<bool>();
@@ -27,7 +29,7 @@ class _ManualSongCrossfade {
   bool get immediate => duration == Duration.zero;
   bool silentRetry = false;
   bool adjustingCut = false;
-  Duration? cutoff;
+  NativePlaybackProgress? cutoff;
   double get incomingGain {
     if (immediate) return silentRetry ? 0 : 1;
     final attack =
@@ -36,8 +38,9 @@ class _ManualSongCrossfade {
   }
 
   _ManualSongCrossfade(this.selection, this.outgoing, this.outgoingRoute,
-      this.duration, this.previous)
-      : previousGain = previous?.gain ?? 1;
+      this.duration, this.previous, this.budget)
+      : loadRevision = selection.slot.decoder.sourceLoadRevision,
+        previousGain = previous?.gain ?? 1;
 
   AudioPlayer get incoming => selection.slot.decoder;
 }
@@ -102,7 +105,8 @@ extension _ManualCrossfadePlayback on _SongTransitionPlayback {
         outgoing,
         owner._remainingFormatRoute ?? owner._crossProfileSource?.route,
         Duration(seconds: seconds),
-        previous);
+        previous,
+        budget);
     if (previous == null) {
       if (seconds > 0) _takeAutomaticMix(fade);
       stop();
@@ -402,11 +406,31 @@ extension _ManualCrossfadePlayback on _SongTransitionPlayback {
     try {
       await fade.incoming.pause();
       if (!_ownsPendingCut(fade)) return;
-      final sample = await _readProgress(fade.selection.slot);
+      final previous = fade.lastSample;
+      var sample = await _readProgress(fade.selection.slot);
       if (!_ownsPendingCut(fade)) return;
+      if (sample == null &&
+          !fade.budget.finished &&
+          fade.budget.remaining > Duration.zero &&
+          fade.selection.providerCanSeek != false &&
+          fade.incoming.sourceLoadRevision == fade.loadRevision) {
+        // A lost channel reply need not discard a paused, still-owned song.
+        sample = await _readProgress(fade.selection.slot);
+        if (!_ownsPendingCut(fade)) return;
+      }
+      if (fade.budget.finished || fade.budget.remaining == Duration.zero) {
+        _failManual(fade, const MusicStartupBudgetExceeded());
+        return;
+      }
       if (sample == null ||
           sample.hasError ||
           sample.seekPending ||
+          (sample.processingState != ProcessingState.ready &&
+              sample.processingState != ProcessingState.buffering) ||
+          sample.isPlaying ||
+          sample.playWhenReady ||
+          fade.incoming.sourceLoadRevision != fade.loadRevision ||
+          (previous != null && !_followsProgress(sample, previous)) ||
           fade.selection.providerCanSeek == false) {
         // Missing observations cannot establish a safe position to rewind.
         fade.selection.terminalSourceFailure = ManualMusicSourceFailure(
@@ -414,7 +438,7 @@ extension _ManualCrossfadePlayback on _SongTransitionPlayback {
         _endManual(fade);
         return;
       }
-      fade.cutoff = sample.position;
+      fade.cutoff = sample;
       fade.lastSample = null;
       fade.detector.reset(forgetProgress: true);
       unawaited(fade.incoming
@@ -432,11 +456,15 @@ extension _ManualCrossfadePlayback on _SongTransitionPlayback {
     try {
       await fade.incoming.pause();
       if (!_ownsPendingCut(fade)) return;
-      await fade.incoming.seek(fade.cutoff!);
+      if (fade.incoming.sourceLoadRevision != fade.loadRevision) {
+        _failManual(fade, StateError('Selected audio source changed'));
+        return;
+      }
+      await fade.incoming.seek(fade.cutoff!.position);
       if (!_ownsPendingCut(fade)) return;
       // The decoder proved advancement while the old song was audible.
       // The ordinary paused READY handoff can now resume at the exact cutoff.
-      fade.selection.audibleCutoff = fade.cutoff;
+      fade.selection.audibleCutoff = fade.cutoff!.position;
       manualFade = fade.previous;
       unawaited(fade.errors?.cancel());
       if (manualFade == null) _unwatch();
@@ -456,6 +484,11 @@ extension _ManualCrossfadePlayback on _SongTransitionPlayback {
     fade.lastSample = sample;
     if (sample == null) {
       fade.detector.reset();
+      return;
+    }
+    if (fade.cutoff case final cutoff?
+        when sample.sourceRevision != cutoff.sourceRevision) {
+      _failManual(fade, StateError('Selected audio source changed'));
       return;
     }
     if (!fade.promoted &&

@@ -196,7 +196,7 @@ class _Decoder {
   bool playing = false;
   bool advanceNativePosition = true;
   int nativeProgressReads = 0;
-  Map<String, Object?> Function()? progressOverride;
+  FutureOr<Map<String, Object?>?> Function()? progressOverride;
   String? sourceId;
   int? loadRevision;
   int idleReads = 0;
@@ -407,6 +407,9 @@ void main() {
                 (decoder.position.inMilliseconds + elapsed)
                     .clamp(0, duration.inMilliseconds)
                     .toInt();
+            final override = decoder.progressOverride;
+            final fields = await override?.call();
+            if (override != null && fields == null) return null;
             return {
               'positionMillis': decoder.lastNativePositionMs,
               'bufferedPositionMillis': duration.inMilliseconds,
@@ -419,7 +422,7 @@ void main() {
               'suppressionReason': 0,
               'seekPending': false,
               'hasError': false,
-              ...?decoder.progressOverride?.call(),
+              ...?fields,
             };
           }
           return <String, Object?>{};
@@ -886,6 +889,108 @@ void main() {
       } finally {
         audio.cancelMusicSelection();
         await pending;
+      }
+    });
+  }
+
+  for (final scenario in [
+    'one missing',
+    'one timeout',
+    'both missing',
+    'error',
+    'still playing',
+    'revision changed during silent retry',
+    'seek pending',
+    'revision changed',
+    'cancelled',
+    'superseded'
+  ]) {
+    test('manual Off paused cutoff: $scenario', () async {
+      final outgoing = loaded('current').single;
+      player.publish([next]);
+      await _until(() => player.isMusicStandbyBuffered!(next), 'Standby ready');
+      final incoming = loaded('next').single..fixedNativePositionMs = 37;
+      var pausedReads = 0;
+      final lateReply = Completer<Map<String, Object?>?>();
+      incoming.progressOverride = () {
+        if (incoming.playing) {
+          return scenario == 'revision changed during silent retry' &&
+                  pausedReads > 0
+              ? {'sourceRevision': incoming.loads.length + 1}
+              : {};
+        }
+        pausedReads++;
+        if (pausedReads == 1) {
+          if (scenario == 'one timeout') return lateReply.future;
+          if (scenario == 'revision changed during silent retry') {
+            return {'positionMillis': 37};
+          }
+          if (scenario == 'still playing') return {'isPlaying': true};
+          if (scenario == 'error') return {'hasError': true};
+          if (scenario == 'seek pending') return {'seekPending': true};
+          return null;
+        }
+        if (scenario == 'cancelled' || scenario == 'superseded') {
+          return lateReply.future;
+        }
+        if (scenario == 'both missing') return null;
+        if (scenario == 'revision changed') {
+          return {'sourceRevision': incoming.loads.length + 1};
+        }
+        incoming.fixedNativePositionMs = null;
+        return {'positionMillis': 37};
+      };
+      player.captureManualMusicReadiness!();
+      final budget = MusicStartupBudget(deadline: const Duration(seconds: 6));
+      bool? admitted;
+      final result = budget
+          .run(() =>
+              audio.prepareMusicSelection(next, Duration.zero, () => true))
+          .then((value) => admitted = value, onError: (Object error) {
+        if (error is! ManualMusicSourceFailure) throw error;
+        return admitted = false;
+      });
+      try {
+        if (scenario == 'cancelled' || scenario == 'superseded') {
+          await _until(
+              () => pausedReads == 2 || admitted != null, 'Paused re-read');
+          expect(pausedReads, 2);
+          expect(outgoing.volume, 1);
+          if (scenario == 'cancelled') {
+            audio.cancelMusicSelection();
+          } else {
+            player.captureManualMusicReadiness!();
+            final replacement = audio.prepareMusicSelection(
+                previous, Duration.zero, () => true);
+            expect(await replacement, isTrue);
+          }
+          lateReply.complete({'positionMillis': 0});
+        }
+        final accepts = scenario == 'one missing' || scenario == 'one timeout';
+        expect(await result, accepts);
+        expect(
+            pausedReads,
+            const {
+              'error',
+              'seek pending',
+              'still playing',
+              'revision changed during silent retry'
+            }.contains(scenario)
+                ? 1
+                : 2);
+        if (accepts) {
+          commitManual(next);
+          await _until(
+              () => outgoing.disposed && incoming.playing, 'Incoming promoted');
+          expect(incoming.playPositions.last, const Duration(milliseconds: 37));
+        } else {
+          expect(incoming.seeks, isEmpty);
+          if (scenario != 'superseded') expectOriginalPlaying(outgoing);
+        }
+      } finally {
+        if (!lateReply.isCompleted) lateReply.complete({'positionMillis': 0});
+        audio.cancelMusicSelection();
+        await result;
       }
     });
   }
