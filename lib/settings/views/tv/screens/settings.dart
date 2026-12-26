@@ -15,7 +15,6 @@ import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:clipious/l10n/generated/app_localizations.dart';
 import '../../components/app_language_picker.dart';
-import 'package:logging/logging.dart';
 
 import '../../../../feedback/views/open_feedback.dart';
 import '../../../../downloads/views/components/download_folder.dart';
@@ -32,8 +31,6 @@ import '../../screens/settings_search.dart';
 import '../../../../utils/motion.dart';
 import '../../../../recommendations/views/recommendation_settings.dart';
 import '../../components/playback_cache_settings.dart';
-
-var log = Logger('TvSettings');
 
 @RoutePage()
 class TVSettingsScreen extends StatelessWidget {
@@ -302,10 +299,9 @@ class TVSettingsScreen extends StatelessWidget {
                 ),
                 AdjustmentSettingTile(
                   title: locals.skipStep,
-                  value: state.skipStep.floor(),
+                  value: state.skipStep,
                   description: locals.skipStepDescription,
-                  possibleValues: skipSteps,
-                  onNewValue: cubit.setSkipStep,
+                  onAdjust: cubit.changeSkipStep,
                 ),
                 SettingsTile(
                   title: locals.exponentialSkip,
@@ -318,9 +314,8 @@ class TVSettingsScreen extends StatelessWidget {
                 AdjustmentSettingTile(
                   title: locals.subtitleFontSize,
                   value: state.subtitleSize.floor(),
-                  step: 1,
                   description: locals.subtitleFontSizeDescription,
-                  onNewValue: cubit.setSubtitleSize,
+                  onAdjust: cubit.changeSubtitleSize,
                 ),
                 SettingsTile(
                   title: locals.subtitlesBackground,
@@ -497,50 +492,27 @@ class SettingsTitle extends StatelessWidget {
 class AdjustmentSettingTile extends StatelessWidget {
   final String title;
   final int value;
-  final int? step;
-  final List<int>? possibleValues;
   final String? description;
-  final Function(int) onNewValue;
+  final void Function({required bool increase}) onAdjust;
 
-  const AdjustmentSettingTile(
-      {super.key,
-      required this.onNewValue,
-      required this.title,
-      this.description,
-      required this.value,
-      this.possibleValues,
-      this.step})
-      : assert(step == null || possibleValues == null,
-            'Can\' have both step and possible values');
+  const AdjustmentSettingTile({
+    super.key,
+    required this.onAdjust,
+    required this.title,
+    this.description,
+    required this.value,
+  });
 
   KeyEventResult onKeyEvent(FocusNode node, KeyEvent event, BuildContext ctx) {
-    if (event is KeyUpEvent) {
-      log.fine('onTvSelect, ${event.logicalKey}, $event');
-      if (event.logicalKey == LogicalKeyboardKey.arrowLeft) {
-        if (step != null) {
-          onNewValue(value - step!);
-        } else if (possibleValues != null) {
-          int index = possibleValues!.indexOf(value);
-          if (index > 0) {
-            onNewValue(possibleValues![index - 1]);
-          }
-        }
-        return KeyEventResult.handled;
-      }
-      if (event.logicalKey == LogicalKeyboardKey.arrowRight) {
-        if (step != null) {
-          onNewValue(value + step!);
-        } else if (possibleValues != null) {
-          int index = possibleValues!.indexOf(value);
-          if (index < possibleValues!.length - 1) {
-            onNewValue(possibleValues![index + 1]);
-          }
-        }
-        return KeyEventResult.handled;
-      }
+    final key = event.logicalKey;
+    if (key != LogicalKeyboardKey.arrowLeft &&
+        key != LogicalKeyboardKey.arrowRight) {
+      return KeyEventResult.ignored;
     }
-
-    return KeyEventResult.ignored;
+    if (event is KeyUpEvent) {
+      onAdjust(increase: key == LogicalKeyboardKey.arrowRight);
+    }
+    return KeyEventResult.handled;
   }
 
   @override
@@ -554,22 +526,13 @@ class AdjustmentSettingTile extends StatelessWidget {
         mainAxisSize: MainAxisSize.min,
         children: [
           const Padding(
-            padding: EdgeInsets.only(right: 8.0),
-            child: Padding(
-              padding: EdgeInsets.all(8.0),
-              child: Icon(Icons.chevron_left),
-            ),
+            padding: EdgeInsets.fromLTRB(8, 8, 16, 8),
+            child: Icon(Icons.chevron_left),
           ),
-          Text(
-            value.floor().toString(),
-            style: textTheme.bodyLarge,
-          ),
+          Text(value.toString(), style: textTheme.bodyLarge),
           const Padding(
-            padding: EdgeInsets.only(left: 8.0),
-            child: Padding(
-              padding: EdgeInsets.all(8.0),
-              child: Icon(Icons.chevron_right),
-            ),
+            padding: EdgeInsets.fromLTRB(16, 8, 8, 8),
+            child: Icon(Icons.chevron_right),
           ),
         ],
       ),

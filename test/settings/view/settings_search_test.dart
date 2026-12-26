@@ -24,6 +24,8 @@ import 'package:clipious/notifications/models/db/playlist_notifications.dart';
 import 'package:clipious/settings/views/screens/notifications.dart';
 import 'package:clipious/settings/views/screens/dearrow.dart';
 import 'package:clipious/settings/views/screens/instances.dart';
+import 'package:clipious/settings/views/tv/screens/settings.dart'
+    show AdjustmentSettingTile;
 import 'package:clipious/utils/backup.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
 import 'package:flutter/material.dart';
@@ -650,6 +652,29 @@ void main() {
     expect(target, findsOneWidget);
     expect(hasPrimaryFocus(tester, target), isTrue);
   }
+
+  testWidgets('TV skip and subtitle rows keep focus during adjustments',
+      (tester) async {
+    await mountSettings(tester, television: true);
+    final locals = AppLocalizations.of(tester.element(entry))!;
+    for (final (title, before, after) in [
+      (locals.skipStep, 10, 15),
+      (locals.subtitleFontSize, 14, 15),
+    ]) {
+      final row = find.widgetWithText(AdjustmentSettingTile, title);
+      await moveFocusTo(tester, row);
+      for (final (key, value) in [
+        (LogicalKeyboardKey.arrowRight, after),
+        (LogicalKeyboardKey.arrowLeft, before),
+      ]) {
+        await remote(tester, key);
+        await settleInstances(tester);
+        expect(hasPrimaryFocus(tester, row), isTrue);
+        expect(find.descendant(of: row, matching: find.text('$value')),
+            findsOneWidget);
+      }
+    }
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
 
   testWidgets('TV subscription groups setting toggles with Select',
       (tester) async {

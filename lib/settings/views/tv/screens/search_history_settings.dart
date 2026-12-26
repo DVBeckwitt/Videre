@@ -102,7 +102,7 @@ class TvSearchHistorySettingsScreen extends StatelessWidget {
                   title: locals.searchHistoryLimit,
                   description: locals.searchHistoryLimitDescription,
                   value: state.searchHistoryLimit,
-                  onNewValue: cubit.setHistoryLimit,
+                  onAdjust: cubit.changeSearchHistoryLimit,
                 ),
                 SettingsTile(
                   key: ValueKey(SearchHistoryControl.clear.id),

@@ -43,6 +43,7 @@ import 'package:clipious/settings/views/screens/settings.dart';
 import 'package:clipious/settings/views/screens/appearance.dart';
 import 'package:clipious/settings/views/screens/video_player.dart';
 import 'package:clipious/settings/views/tv/screens/settings.dart';
+import 'package:clipious/settings/views/tv/screens/search_history_settings.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
 import 'package:clipious/utils/backup.dart';
 import 'package:clipious/utils/interfaces/db.dart';
@@ -70,6 +71,9 @@ Future<void> main() async {
   setUp(() async {
     originalIsTv = app.isTv;
     app.isTv = false;
+    // Android installs its native scheduler on first access. Do that before
+    // replacing it so even the first test stays off the real task queue.
+    Workmanager();
     originalWorkmanager = WorkmanagerPlatform.instance;
     workmanager = _Workmanager();
     WorkmanagerPlatform.instance = workmanager;
@@ -2408,6 +2412,79 @@ Future<void> main() async {
     expect(SettingsState.init().hideWatchedSubscriptions, isFalse);
   });
 
+  testWidgets('TV history limit follows Left and Right without losing focus',
+      (tester) async {
+    app.isTv = true;
+    await tester
+        .runAsync(() async => await settingsCubit.setUseSearchHistory(true));
+    await tester.pumpWidget(BlocProvider<SettingsCubit>.value(
+      value: settingsCubit,
+      child: const MaterialApp(
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: TvSearchHistorySettingsScreen(),
+      ),
+    ));
+    await tester.pumpAndSettle();
+    final row = find.byType(AdjustmentSettingTile);
+    final tile = find.descendant(of: row, matching: find.byType(ListTile));
+    final focus = Focus.of(tester.element(tile))..requestFocus();
+    await tester.pumpAndSettle();
+    expect(focus.hasFocus, isTrue);
+    for (final (key, limit) in [
+      (LogicalKeyboardKey.arrowLeft, 11),
+      (LogicalKeyboardKey.arrowRight, 12),
+    ]) {
+      await tester.sendKeyEvent(key);
+      await tester.pumpAndSettle();
+      expect(settingsCubit.state.searchHistoryLimit, limit);
+      expect(SettingsState.init().searchHistoryLimit, limit);
+      expect(focus.hasFocus, isTrue);
+    }
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
+  test('rapid history and skip adjustments count every step', () async {
+    final start = settingsCubit.state.searchHistoryLimit;
+    final updates = [
+      settingsCubit.changeSearchHistoryLimit(increase: false),
+      settingsCubit.changeSearchHistoryLimit(increase: false),
+      settingsCubit.changeSkipStep(increase: true),
+      settingsCubit.changeSkipStep(increase: true),
+    ];
+    for (final update in updates) {
+      await update;
+    }
+    final saved = SettingsState.init();
+    expect((saved.searchHistoryLimit, saved.skipStep), (start - 2, 20));
+  });
+
+  test('legacy limits can step down without discarding a whole history',
+      () async {
+    await settingsCubit
+        .saveSetting(SettingsValue(searchHistoryLimitSettingName, '35'));
+    for (var index = 0; index < 35; index++) {
+      await db.addToSearchHistory(SearchHistoryItem('query $index', index));
+    }
+    await settingsCubit.changeSearchHistoryLimit(increase: true);
+    expect(settingsCubit.state.searchHistoryLimit, 35);
+    await settingsCubit.changeSearchHistoryLimit(increase: false);
+    expect(settingsCubit.state.searchHistoryLimit, 34);
+    expect(db.getSearchHistory(), hasLength(34));
+    await settingsCubit.setHistoryLimit(30);
+    await settingsCubit.changeSearchHistoryLimit(increase: true);
+    expect(settingsCubit.state.searchHistoryLimit, 30);
+  });
+
+  test('skip adjustments start from the nearest interval on either side',
+      () async {
+    await settingsCubit.setSkipStep(12);
+    await settingsCubit.changeSkipStep(increase: true);
+    expect(settingsCubit.state.skipStep, 15);
+    await settingsCubit.setSkipStep(12);
+    await settingsCubit.changeSkipStep(increase: false);
+    expect(settingsCubit.state.skipStep, 10);
+  });
+
   test('reducing the history limit immediately trims existing history',
       () async {
     for (var index = 0; index < 5; index++) {
@@ -2463,6 +2540,15 @@ Future<void> main() async {
     await saving;
 
     expect(SettingsState.init().skipStep, 30);
+  });
+
+  test('closing settings after another saved step keeps the next adjustment',
+      () async {
+    await settingsCubit.changeSkipStep(increase: true);
+    final saving = settingsCubit.changeSkipStep(increase: true);
+    await settingsCubit.close();
+    await saving;
+    expect(SettingsState.init().skipStep, 20);
   });
 
   test('optional video services default off for new profiles', () async {

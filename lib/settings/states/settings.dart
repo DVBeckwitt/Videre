@@ -3,7 +3,6 @@ import 'dart:convert';
 import 'dart:typed_data' show Float32List;
 
 import 'package:awesome_notifications/awesome_notifications.dart';
-import 'package:bloc/bloc.dart';
 import 'package:easy_debounce/easy_debounce.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -216,18 +215,16 @@ class SettingsCubit extends Cubit<SettingsState> {
     appCubit.rebuildApp();
   }
 
-  changeSkipStep({required bool increase}) async {
-    int index = skipSteps.indexOf(state.skipStep);
-    if (increase) {
-      if (index < skipSteps.length - 1) {
-        await setSkipStep(skipSteps[index + 1]);
-      }
-    } else {
-      if (index > 0) {
-        await setSkipStep(skipSteps[index - 1]);
-      }
-    }
-  }
+  Future<void> changeSkipStep({required bool increase}) =>
+      _saveSettingInOrder(skipStepSettingName, () {
+        final current = state.skipStep;
+        final steps = increase ? skipSteps : skipSteps.reversed;
+        for (final step in steps) {
+          if (increase ? step > current : step < current)
+            return step.toString();
+        }
+        return null;
+      });
 
   Future<void> changeSubtitleSize({required bool increase}) =>
       _updateSubtitleSize((current) =>
@@ -241,19 +238,24 @@ class SettingsCubit extends Cubit<SettingsState> {
   }
 
   Future<void> changeSearchHistoryLimit({required bool increase}) =>
-      setHistoryLimit(state.searchHistoryLimit + (increase ? 1 : -1));
+      _updateHistoryLimit((current) => current + (increase ? 1 : -1));
 
-  Future<void> setHistoryLimit(int value) async {
-    if (value > 30) return;
-    final limit = value < 1 ? 1 : value;
-    final previousLimit = state.searchHistoryLimit;
-    if (limit == previousLimit) return;
-    final owner = db.forProfile(db.profileId);
-    await setSearchHistoryLimit(limit);
+  Future<void> setHistoryLimit(int value) => _updateHistoryLimit((_) => value);
 
-    if (limit < previousLimit) {
-      await owner.clearExcessSearchHistory();
-    }
+  Future<void> _updateHistoryLimit(int Function(int) update) {
+    var reducing = false;
+    return _saveSettingInOrder(searchHistoryLimitSettingName, () {
+      final current = state.searchHistoryLimit;
+      final next = update(current);
+      final limit = next < 1 ? 1 : next;
+      // Older backups can exceed 30. Still allow one step down at a time.
+      reducing = limit < current;
+      if (limit == current || (limit > 30 && !reducing)) return null;
+      return limit.toString();
+    }, persist: (owner, setting) async {
+      await owner.saveSetting(setting);
+      if (reducing) await owner.clearExcessSearchHistory();
+    });
   }
 
   String getThemeLabel(AppLocalizations locals, ThemeMode theme) {
@@ -621,9 +623,6 @@ class SettingsCubit extends Cubit<SettingsState> {
 
   setForceTvUi(bool b) async => await _set(forceTvUiSettingName, b);
 
-  setSearchHistoryLimit(int b) async =>
-      await _set(searchHistoryLimitSettingName, b);
-
   Future<void> setLastSpeed(double value, {bool music = false}) =>
       _savePlaybackPreference(SettingsValue(
           music ? musicSpeedSettingName : videoSpeedSettingName,
@@ -682,7 +681,7 @@ class SettingsCubit extends Cubit<SettingsState> {
       _saveSettingInOrder(
           subtitleSizeSettingName, () => update(state.subtitleSize).toString());
 
-  Future<void> _saveSettingInOrder(String name, String Function() nextValue,
+  Future<void> _saveSettingInOrder(String name, String? Function() nextValue,
       {Future<void> Function(IDbClient, SettingsValue)? persist}) {
     final profile = db.profileId;
     final session = appCubit.state.sessionRevision;
@@ -690,7 +689,9 @@ class SettingsCubit extends Cubit<SettingsState> {
 
     Future<void> save() async {
       if (!_isCurrentSession(profile, session)) return;
-      final setting = SettingsValue(name, nextValue());
+      final value = nextValue();
+      if (value == null) return;
+      final setting = SettingsValue(name, value);
       if (persist == null) {
         await owner.saveSetting(setting);
       } else {
@@ -703,10 +704,18 @@ class SettingsCubit extends Cubit<SettingsState> {
   }
 
   Future<void> _queueSettingWrite(String name, Future<void> Function() save) {
-    // Each adjustment sees the result of the previous write to this setting.
-    final previous = _pendingSettingWrites[name] ?? Future<void>.value();
-    final saving = previous.then((_) => save());
-    _pendingSettingWrites[name] = saving.catchError((Object _) {});
+    // Start idle writes before the caller can close Settings. A queued step
+    // still reads the value committed by its predecessor.
+    final previous = _pendingSettingWrites[name];
+    late final Future<void> tail;
+    final saving = (previous == null ? save() : previous.then((_) => save()))
+        .whenComplete(() {
+      if (identical(_pendingSettingWrites[name], tail)) {
+        _pendingSettingWrites.remove(name);
+      }
+    });
+    tail = saving.catchError((Object _) {});
+    _pendingSettingWrites[name] = tail;
     return saving;
   }
 
@@ -983,7 +992,8 @@ class SettingsCubit extends Cubit<SettingsState> {
   setDearrowThumbnails(bool b) async =>
       await _set(dearrowThumbnailsSettingName, b);
 
-  setSkipStep(int s) async => await _set(skipStepSettingName, s);
+  Future<void> setSkipStep(int s) =>
+      _saveSettingInOrder(skipStepSettingName, s.toString);
 
   setSkipExponentially(bool b) async =>
       await _set(skipExponentialSettingName, b);
