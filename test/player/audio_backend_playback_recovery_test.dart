@@ -21,6 +21,7 @@ import 'package:clipious/music/services/local_music_library.dart';
 import 'package:clipious/music/services/cached_music.dart';
 import 'package:clipious/music/services/music_catalog_service.dart';
 import 'package:clipious/music/models/music_alternate_upload.dart';
+import 'package:clipious/music/models/music_background_playback.dart';
 import 'package:clipious/music/services/music_recommendation_playability.dart';
 import 'package:clipious/music/models/music_library_entry.dart';
 import 'package:clipious/music/services/music_library_service.dart';
@@ -485,6 +486,20 @@ class _NativeAudio implements AudioPlayer {
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _HeldOffloadAudio extends _NativeAudio {
+  final offloadRequested = Completer<void>();
+  final releaseOffload = Completer<void>();
+
+  @override
+  bool get androidMusicStartup => true;
+
+  @override
+  Future<void> preferAndroidMusicOffload() {
+    offloadRequested.complete();
+    return releaseOffload.future;
+  }
 }
 
 class _Audio extends AudioPlayerCubit {
@@ -6438,6 +6453,34 @@ void main() {
       expect(retryService.retryCalls, 0);
     });
   }
+
+  test('a paused Music opening keeps the latest seek during offload setup',
+      () async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    await settings.setMusicAudioOffload(MusicAudioOffload.whenSupported);
+    final native = _HeldOffloadAudio()..loadGate = Completer<void>();
+    final loading = Completer<void>();
+    native.onLoad = loading.complete;
+    final song = _video('next-song', preferred).copyWith(
+        musicMetadata: const MusicMetadata(title: 'Next', artist: 'Band'));
+    final audio = create(native, video: song);
+    final opening = audio.playVideo(false);
+    await loading.future.timeout(const Duration(seconds: 2));
+    audio.pause();
+    native.loadGate!.complete();
+    await native.offloadRequested.future.timeout(const Duration(seconds: 2));
+    const latest = Duration(seconds: 45);
+    audio.seek(const Duration(seconds: 16));
+    audio.seek(latest);
+    native.releaseOffload.complete();
+    await opening;
+
+    expect(native.seeks, [latest]);
+    expect(native.nativePosition, latest);
+    expect(audio.state.audioPosition, latest);
+    expect(native.playCalls, 0);
+  });
 
   test('a seek during audio recovery and rate setup survives replacement',
       () async {

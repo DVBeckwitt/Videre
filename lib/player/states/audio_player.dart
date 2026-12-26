@@ -3993,6 +3993,12 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
               openingPlay != true) {
             await current.preferAndroidMusicOffload();
             if (!active()) return false;
+            // A paused opening can receive a seek while Android applies
+            // offload. Publish the playhead only after that seek settles.
+            while (_pendingSeek != null) {
+              await applyPendingSeeks();
+              if (!active()) return false;
+            }
           }
           // Focus can take long enough for another seek to arrive. Publish
           // the admitted position before the rate and Play notifications so
