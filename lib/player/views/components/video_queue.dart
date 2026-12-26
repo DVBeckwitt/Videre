@@ -193,12 +193,14 @@ class _VideoQueueState extends State<VideoQueue> {
                 previous.offlineVideos != current.offlineVideos ||
                 previous.currentQueueId != current.currentQueueId ||
                 previous.playedVideos != current.playedVideos ||
-                !listEquals(
-                    previous.playQueue.toList(), current.playQueue.toList()),
+                (!identical(previous.playQueue, current.playQueue) &&
+                    !listEquals(previous.playQueue.toList(),
+                        current.playQueue.toList())),
             builder: (context, state) {
               final entries = _entries(state);
               final order = entries.map(playbackQueueId).toList();
               final upcoming = state.playQueue.toList();
+              final upcomingIds = upcoming.toSet();
               final current = state.currentQueueId;
               final generation = controller.playlistGeneration;
               return ReorderableListView.builder(
@@ -243,8 +245,10 @@ class _VideoQueueState extends State<VideoQueue> {
                   if (slot == from) return;
                   final remaining = [...expected];
                   final moved = remaining.removeAt(from);
-                  final before =
-                      remaining.skip(slot).where(upcoming.contains).firstOrNull;
+                  final before = remaining
+                      .skip(slot)
+                      .where(upcomingIds.contains)
+                      .firstOrNull;
                   controller.moveQueueOccurrence(moved, beforeId: before);
                 },
                 itemBuilder: (context, index) => _queueVideo(
@@ -252,7 +256,7 @@ class _VideoQueueState extends State<VideoQueue> {
                     canMove: current == null
                         ? entries.length > 1
                         : upcoming.length > 1 &&
-                            upcoming.contains(order[index])),
+                            upcomingIds.contains(order[index])),
               );
             },
           )

@@ -17,6 +17,9 @@ class _QueuePlayer extends Cubit<PlayerState> implements PlayerCubit {
 
   final removed = <String>[];
   final moved = <String>[];
+  String? before;
+
+  void update(PlayerState next) => emit(next);
 
   @override
   final playlistLoadingRevision = ValueNotifier(0);
@@ -44,8 +47,10 @@ class _QueuePlayer extends Cubit<PlayerState> implements PlayerCubit {
   void removeVideoFromQueue(String queueId) => removed.add(queueId);
 
   @override
-  void moveQueueOccurrence(String movedId, {String? beforeId}) =>
-      moved.add(movedId);
+  void moveQueueOccurrence(String movedId, {String? beforeId}) {
+    before = beforeId;
+    moved.add(movedId);
+  }
 
   @override
   Future<void> close() {
@@ -57,11 +62,60 @@ class _QueuePlayer extends Cubit<PlayerState> implements PlayerCubit {
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
+Future<void> _showQueue(WidgetTester tester, _QueuePlayer player,
+    {VoidCallback? onDismiss}) async {
+  addTearDown(player.close);
+  await tester.pumpWidget(BlocProvider<PlayerCubit>.value(
+    value: player,
+    child: MaterialApp(
+      localizationsDelegates: AppLocalizations.localizationsDelegates,
+      supportedLocales: AppLocalizations.supportedLocales,
+      home: Scaffold(
+        body:
+            ServerScope(server: null, child: VideoQueue(onDismiss: onDismiss)),
+      ),
+    ),
+  ));
+  await tester.pumpAndSettle();
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   setUp(() async => db = await SembastSqfDb.createInMemory());
   tearDown(() => db.close());
+
+  testWidgets('queue ignores progress, but invalidates a drag on reorder',
+      (tester) async {
+    const videos = [
+      Video(videoId: 'past'),
+      Video(videoId: 'now'),
+      Video(videoId: 'a'),
+      Video(videoId: 'b'),
+    ];
+    final player = _QueuePlayer(PlayerState.init(videos).copyWith(
+      currentlyPlaying: videos[1],
+      playedVideos: ['past'],
+      playQueue: ListQueue.of(['a', 'b']),
+    ));
+    await _showQueue(tester, player);
+    ReorderableListView queue() =>
+        tester.widget<ReorderableListView>(find.byType(ReorderableListView));
+    final original = queue();
+    original.onReorderStart!(3);
+    player.update(player.state.copyWith(position: const Duration(seconds: 1)));
+    await tester.pump();
+    expect(queue(), same(original));
+    player.update(player.state.copyWith(playQueue: ListQueue.of(['b', 'a'])));
+    await tester.pumpAndSettle();
+    expect(queue(), isNot(same(original)));
+    queue().onReorder(3, 0);
+    expect(player.moved, isEmpty);
+    queue().onReorderStart!(3);
+    queue().onReorder(3, 0);
+    expect(player.moved, ['a']);
+    expect(player.before, 'b');
+  });
 
   testWidgets('queue flick preserves horizontal drags, scrolling and reorder',
       (tester) async {
@@ -73,22 +127,8 @@ void main() {
       currentlyPlaying: videos.first,
       playQueue: ListQueue.of(videos.skip(1).map((video) => video.videoId)),
     ));
-    addTearDown(player.close);
     var dismissals = 0;
-    await tester.pumpWidget(BlocProvider<PlayerCubit>.value(
-      value: player,
-      child: MaterialApp(
-        localizationsDelegates: AppLocalizations.localizationsDelegates,
-        supportedLocales: AppLocalizations.supportedLocales,
-        home: Scaffold(
-          body: ServerScope(
-            server: null,
-            child: VideoQueue(onDismiss: () => dismissals++),
-          ),
-        ),
-      ),
-    ));
-    await tester.pumpAndSettle();
+    await _showQueue(tester, player, onDismiss: () => dismissals++);
 
     final list = find.byType(Scrollable);
     final position = tester.state<ScrollableState>(list).position;
@@ -138,16 +178,7 @@ void main() {
         currentlyPlaying: first,
         playQueue: ListQueue.of(['next', 'last']),
       ));
-      addTearDown(player.close);
-      await tester.pumpWidget(BlocProvider<PlayerCubit>.value(
-        value: player,
-        child: const MaterialApp(
-          localizationsDelegates: AppLocalizations.localizationsDelegates,
-          supportedLocales: AppLocalizations.supportedLocales,
-          home: Scaffold(body: ServerScope(server: null, child: VideoQueue())),
-        ),
-      ));
-      await tester.pumpAndSettle();
+      await _showQueue(tester, player);
 
       final nextRow = find.byKey(const ValueKey('next'));
       final originalHeight = tester.getSize(nextRow).height;
