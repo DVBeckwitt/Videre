@@ -764,6 +764,95 @@ void main() {
     expect(probes, [_playable, _badMedia]);
   });
 
+  for (final scenario in [
+    'warm primary',
+    'explicit backup',
+    'failed primary',
+    'late set',
+    'cancelled tap'
+  ]) {
+    test('ranked chart tap with an expired recovery copy: $scenario', () async {
+      final database = await openChartDatabase();
+      const server = Server(url: 'https://charts.invalid', inUse: true);
+      await database.upsertServer(server);
+      var now = DateTime.utc(2026);
+      final probing = Completer<bool>();
+      final release = Completer<bool>();
+      var rechecking = false;
+      final policy = MusicRecommendationPlayability.installForTesting(database,
+          primary: server,
+          clock: () => now,
+          preflight: (video, _, __) async {
+            if (!rechecking) return true;
+            expect(video.videoId, _badMedia);
+            probing.complete(false);
+            return release.future;
+          });
+      MusicChartPreparation.installClockForTesting(database, () => now);
+      MusicTrack copy(String id) => MusicTrack(
+          videoId: id,
+          title: _title,
+          artists: const [_artist],
+          isArtTrack: true,
+          isListed: true);
+      final primary = copy(_playable), backup = copy(_badMedia);
+      await policy.filter([backup], toVideo: (track) => track.toVideo());
+      now = now.add(const Duration(minutes: 7, seconds: 45));
+      await policy.filter([primary], toVideo: (track) => track.toVideo());
+      final catalog = _StudioRemasterCatalog([primary, backup]);
+      final chart = MusicChartPreparation.forProfile(
+          database, database.profileId, catalog);
+      const entry = MusicChartEntry(title: _title, artist: _artist, rank: 1);
+      final prepared = await chart.warm(entry, isCurrent: () => true);
+      expect(
+          prepared?.equivalents.map((v) => v.videoId), [_playable, _badMedia]);
+      now = now.add(const Duration(seconds: 30));
+      expect(policy.isKnownPlayable(primary.toVideo()), isTrue);
+      expect(policy.isKnownPlayable(backup.toVideo()), isFalse);
+      rechecking = true;
+      if (scenario == 'failed primary') {
+        policy.recordPlayback(primary.toVideo(), BackendPlayback(server),
+            MusicPlayabilityOutcome.unavailable);
+      }
+      final chooseBackup =
+          scenario == 'explicit backup' || scenario == 'cancelled tap';
+      if (chooseBackup) chart.selectVersion(entry, backup.toVideo());
+      var current = true;
+      final opening = chart.playbackCandidates(entry, isCurrent: () => current);
+      if (scenario == 'late set') {
+        // The cached chart response is already captured by this tap.
+        policy.recordPlayback(
+            primary.toVideo().copyWith(
+                lengthSeconds: 4200,
+                description: 'Tracklist:\n0:00 North\n4:00 West'),
+            BackendPlayback(server),
+            MusicPlayabilityOutcome.played);
+      }
+      try {
+        expect(await Future.any([opening.then((_) => true), probing.future]),
+            scenario == 'warm primary');
+        if (scenario == 'cancelled tap') current = false;
+      } finally {
+        release.complete(true);
+        await opening;
+      }
+      final launched = await opening;
+      expect(catalog.queries, 1);
+      if (scenario == 'warm primary') {
+        expect(launched.map((v) => v.videoId), [_playable]);
+        expect(chart.recoveryEquivalents(launched.first)?.map((v) => v.videoId),
+            [_badMedia]);
+        policy.recordPlayback(backup.toVideo(), BackendPlayback(server),
+            MusicPlayabilityOutcome.unavailable);
+        expect(chart.recoveryEquivalents(launched.first), isEmpty);
+      } else if (scenario == 'cancelled tap') {
+        expect(launched, isEmpty);
+      } else {
+        expect(launched.first.videoId, _badMedia);
+      }
+    });
+  }
+
   test('alternative-only chart results check both choices', () async {
     final database = await openChartDatabase();
     final policy = MusicRecommendationPlayability.installForTesting(database,

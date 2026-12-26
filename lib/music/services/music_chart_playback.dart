@@ -921,9 +921,17 @@ class MusicChartPreparation extends ChangeNotifier {
           ];
     final eligible = RecommendationService.forProfile(_database, _profileId)
         .eligibleMusicVideos(candidates)
-        .where(musicVideoAllowed);
-    final verified = await _playability.filter(eligible,
-        toVideo: (video) => video, isCurrent: current);
+        .where((video) => musicVideoAllowed(video) && allowsRecording(video))
+        .toList();
+    final ready = _playability.knownPlayable(eligible, toVideo: (v) => v);
+    // A lower-ranked copy with expired evidence must not delay the chosen
+    // recording. An unverified first choice still gets its normal check.
+    final firstReady =
+        ready.isNotEmpty && identical(ready.first, eligible.first);
+    final verified = firstReady
+        ? ready
+        : await _playability.filter(eligible,
+            toVideo: (video) => video, isCurrent: current);
     if (!current() || chosen != null && !allowsRecording(chosen)) return [];
     final playable = verified.where(allowsRecording).toList();
     if (playable.isEmpty) return [];
@@ -934,7 +942,11 @@ class MusicChartPreparation extends ChangeNotifier {
     _expirePlaybackRecoveries();
     _playbackRecoveries[occurrence] = (
       videoId: selected.videoId,
-      equivalents: List.unmodifiable(playable.skip(1)),
+      // Recovery loads fresh media for these matched copies if the selected
+      // decoder actually fails. Only proven copies are returned for playback.
+      equivalents: List.unmodifiable(firstReady
+          ? eligible.skip(1).where((v) => !_playability.isKnownUnplayable(v))
+          : playable.skip(1)),
       until: _now().add(_readyLifetime),
     );
     if (_playbackRecoveries.length > _maximumPlaybackRecoveries) {
