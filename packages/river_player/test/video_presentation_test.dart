@@ -121,12 +121,16 @@ class _ControlsState extends BetterPlayerControlsState<_Controls> {
       TextButton(onPressed: onShowMoreClicked, child: const Text('Options'));
 }
 
-Future<void> _openSelector(
-    WidgetTester tester, _MenuController controller, String menu) async {
-  tester.view.physicalSize = const Size(320, 680);
+void _viewport(WidgetTester tester, Size size) {
+  tester.view.physicalSize = size;
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.resetPhysicalSize);
   addTearDown(tester.view.resetDevicePixelRatio);
+}
+
+Future<void> _openSelector(
+    WidgetTester tester, _MenuController controller, String menu) async {
+  _viewport(tester, const Size(320, 680));
   await tester.pumpWidget(MaterialApp(
     builder: (context, child) => MediaQuery(
       data: MediaQuery.of(context).copyWith(textScaler: TextScaler.linear(1.6)),
@@ -318,6 +322,7 @@ void main() {
 
   testWidgets('display changes reshape a paused texture inside the same player',
       (tester) async {
+    _viewport(tester, const Size(800, 600));
     final controller = _Controller();
     final native = _PausedVideo();
     controller.videoPlayerController = native;
@@ -385,6 +390,7 @@ void main() {
   testWidgets('the surface builder transforms only the clipped video texture', (
     tester,
   ) async {
+    _viewport(tester, const Size(800, 600));
     final visibility = VisibilityDetectorController.instance;
     final updateInterval = visibility.updateInterval;
     visibility.updateInterval = Duration.zero;
