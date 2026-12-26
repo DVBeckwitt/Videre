@@ -387,8 +387,11 @@ abstract class MusicCatalogService {
   /// Public editorial playlist metadata for a selected genre, when supported.
   /// When opening a genre, await [hasEnoughRecordings] after each growing
   /// snapshot. Only admitted recordings count toward that caller's limit.
+  /// [retainPageSpares] keeps up to one extra window of candidates from the
+  /// same response for later verification if a slot reopens.
   Future<List<MusicTrack>> getEditorialGenreSongs(String genre,
           {required bool Function() isCurrent,
+          bool retainPageSpares = false,
           Future<bool> Function(List<MusicTrack>)? hasEnoughRecordings,
           void Function(List<MusicTrack>)? onPartialResults}) async =>
       const [];

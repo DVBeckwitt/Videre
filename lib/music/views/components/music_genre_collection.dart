@@ -445,7 +445,8 @@ class _MusicGenreCollectionState extends State<MusicGenreCollection>
           List<MusicTrack> received = const [];
           try {
             final rows = await _optionalPlaylist(() => musicCatalogService
-                    .getEditorialGenreSongs(widget.genre, isCurrent: current,
+                    .getEditorialGenreSongs(widget.genre,
+                        isCurrent: current, retainPageSpares: true,
                         hasEnoughRecordings: (snapshot) async {
                   if (!current()) throw const HttpRequestCancelled();
                   _partial = received = snapshot;

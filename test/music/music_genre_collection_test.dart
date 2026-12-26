@@ -73,6 +73,7 @@ class _Catalog extends MusicCatalogService {
   @override
   Future<List<MusicTrack>> getEditorialGenreSongs(String genre,
       {required bool Function() isCurrent,
+      bool retainPageSpares = false,
       Future<bool> Function(List<MusicTrack>)? hasEnoughRecordings,
       void Function(List<MusicTrack>)? onPartialResults}) async {
     playlistReads++;
@@ -965,17 +966,15 @@ void main() {
     });
   }
 
-  testWidgets('editorial replay retries both openings interrupted by startup',
-      (tester) async {
-    final rows = singles(50);
-    const id = 'RDCLAK5uy_mv1P2oVguxLCIDXavV-jcDG1lQyukfSpo';
-    const listing = {
+  const editorialId = 'RDCLAK5uy_mv1P2oVguxLCIDXavV-jcDG1lQyukfSpo';
+  List<String> serveEditorialPage(List<MusicTrack> rows) {
+    final listing = {
       'type': 'playlist',
-      'playlistId': id,
+      'playlistId': editorialId,
       'title': 'Jazz Essentials',
       'author': 'YouTube Music',
       'authorId': youtubeMusicPublisher,
-      'videoCount': 50,
+      'videoCount': rows.length,
       'isListed': true,
     };
     final calls = <String>[];
@@ -983,7 +982,7 @@ void main() {
       final path = request.url.path;
       calls.add(request.url.queryParameters['type'] ?? path);
       final body = switch (path) {
-        '/api/v1/playlists/$id' => {
+        '/api/v1/playlists/$editorialId' => {
             ...listing,
             'videos': [
               for (final (index, song) in rows.indexed)
@@ -1008,6 +1007,13 @@ void main() {
     addTearDown(client.close);
     musicCatalogService =
         InvidiousMusicCatalogService(api: Service(httpClient: client));
+    return calls;
+  }
+
+  testWidgets('editorial replay retries both openings interrupted by startup',
+      (tester) async {
+    final rows = singles(50);
+    final calls = serveEditorialPage(rows);
     final pending = Completer<void>();
     catalog.onProbe = (_) => pending.future;
     await show(tester);
@@ -1027,9 +1033,62 @@ void main() {
     expect(catalog.inspected, [...ids.take(2), ...ids]);
     expect(calls, [
       'playlist',
-      '/api/v1/playlists/$id',
+      '/api/v1/playlists/$editorialId',
       'playlist',
-      '/api/v1/playlists/$id',
+      '/api/v1/playlists/$editorialId',
     ]);
+  });
+
+  testWidgets('decoder failure uses a spare from the same editorial page',
+      (tester) async {
+    final rows = singles(51);
+    final calls = serveEditorialPage(rows);
+    final ids = rows.map((song) => song.videoId);
+    await show(tester);
+    expect(displayedIds(tester), ids.take(50));
+    expect(catalog.inspected, ids.take(50));
+
+    final policy = MusicRecommendationPlayability.forProfile(db, db.profileId);
+    policy.recordPlayback(rows.first.toVideo(), BackendPlayback(_server),
+        MusicPlayabilityOutcome.decoderFailure);
+    await tester.pumpAndSettle();
+    expect(displayedIds(tester), ids.skip(1));
+    expect(catalog.inspected, ids);
+    expect(calls, ['playlist', '/api/v1/playlists/$editorialId']);
+  });
+
+  test('editorial spares stay within one window without another admission',
+      () async {
+    final rows = singles(100);
+    final calls = serveEditorialPage([
+      ...rows.take(50),
+      rows.first,
+      const MusicTrack(
+          videoId: 'collection1',
+          title: 'Full Album',
+          artists: ['Artist'],
+          durationSeconds: 310),
+      ...rows.skip(50),
+      const MusicTrack(
+          videoId: 'lastspare01',
+          title: 'Another song',
+          artists: ['Another artist'],
+          durationSeconds: 205),
+    ]);
+    final offers = <int>[];
+    final snapshots = <int>[];
+    final retained = await musicCatalogService.getEditorialGenreSongs('jazz',
+        isCurrent: () => true,
+        retainPageSpares: true,
+        onPartialResults: (songs) => snapshots.add(songs.length),
+        hasEnoughRecordings: (songs) async {
+          offers.add(songs.length);
+          return songs.length >= 50;
+        });
+    expect(offers, [50]);
+    expect(snapshots, [50]);
+    expect(
+        retained.map((song) => song.videoId), rows.map((song) => song.videoId));
+    expect(calls, ['playlist', '/api/v1/playlists/$editorialId']);
   });
 }

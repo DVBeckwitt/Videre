@@ -1237,6 +1237,7 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
   @override
   Future<List<MusicTrack>> getEditorialGenreSongs(String genre,
       {required bool Function() isCurrent,
+      bool retainPageSpares = false,
       Future<bool> Function(List<MusicTrack>)? hasEnoughRecordings,
       void Function(List<MusicTrack>)? onPartialResults}) async {
     if (!musicExploreGenres.contains(genre)) return const [];
@@ -1420,9 +1421,12 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
                     .followedBy(window.where(longWork));
                 final alternatives = <Video>[];
                 var before = songs.length;
+                var filled = false;
                 for (final video in candidates) {
                   if (songs.length - before == musicGenreCollectionLimit) {
-                    if (await enough()) return songs;
+                    if (filled) return songs;
+                    filled = await enough();
+                    if (filled && !retainPageSpares) return songs;
                     before = songs.length;
                   }
                   if (_videoId.hasMatch(video.videoId) &&
@@ -1440,6 +1444,7 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
                         playlistEntry: true, provisionalPlaylistOrigin: true));
                   }
                 }
+                if (filled) return songs;
                 if (songs.length > before && await enough()) return songs;
                 if (alternatives.isNotEmpty) {
                   songs.addAll(alternatives.map((video) => _track(
