@@ -19,6 +19,7 @@ class VideoWatchProgress extends StatefulWidget {
 
 class _VideoWatchProgressState extends State<VideoWatchProgress> {
   late final IDbClient _database = db.forProfile(db.profileId);
+  late final _watch = WatchRepository.forDatabase(_database);
 
   @override
   Widget build(BuildContext context) => ValueListenableBuilder<int>(
@@ -28,9 +29,9 @@ class _VideoWatchProgressState extends State<VideoWatchProgress> {
           final progress = value.progress.isFinite
               ? value.progress.clamp(0.0, 1.0).toDouble()
               : 0.0;
-          final watched = WatchRepository.forDatabase(_database)
-                  ?.isWatched(widget.videoId) ??
-              progress >= watchedProgressThreshold;
+          final watched =
+              _watch?.isWatched(widget.videoId, progress: value.progress) ??
+                  progress >= watchedProgressThreshold;
           if (!watched && progress == 0) return const SizedBox.shrink();
           final locals = AppLocalizations.of(context)!;
           final colors = Theme.of(context).colorScheme;

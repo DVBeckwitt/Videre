@@ -12,6 +12,7 @@ part 'video_in_list.freezed.dart';
 
 class VideoInListCubit extends Cubit<VideoInListState> {
   late final IDbClient _database;
+  late final _watch = WatchRepository.forDatabase(_database);
   VideoInListCubit(super.initialState) {
     _database = db.forProfile(db.profileId);
     playbackHistoryRevision.addListener(updateProgress);
@@ -23,19 +24,13 @@ class VideoInListCubit extends Cubit<VideoInListState> {
   }
 
   void updateProgress() {
-    if (state.video != null) {
-      setProgress(_database.getVideoProgress(state.video!.videoId));
-    }
-  }
-
-  void setProgress(double progress) {
-    if (state.video != null) {
-      emit(state.copyWith(
-          progress: progress,
-          watched: WatchRepository.forDatabase(_database)
-                  ?.isWatched(state.video!.videoId) ??
-              progress >= watchedProgressThreshold));
-    }
+    final id = state.video?.videoId;
+    if (id == null) return;
+    final progress = _database.getVideoProgress(id);
+    emit(state.copyWith(
+        progress: progress,
+        watched: _watch?.isWatched(id, progress: progress) ??
+            progress >= watchedProgressThreshold));
   }
 
   @override

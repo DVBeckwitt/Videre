@@ -135,7 +135,8 @@ List<Video> continuingVideos(IDbClient owner, {int limit = 12}) {
         return progress.progress.isFinite &&
             progress.progress > 0 &&
             progress.progress < watchedProgressThreshold &&
-            watched?.isWatched(entry.videoId) != true &&
+            watched?.isWatched(entry.videoId, progress: progress.progress) !=
+                true &&
             !filters.any((filter) => filter.filterVideo(entry.toVideo()));
       })
       .take(limit)

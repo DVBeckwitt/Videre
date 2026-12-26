@@ -326,8 +326,6 @@ class _ForYouAdmission {
   _ForYouAdmission(this.owner) : watch = WatchRepository.forDatabase(owner);
   final IDbClient owner;
   final WatchRepository? watch;
-  Set<String>? _serverWatched;
-  int _revision = -1;
 
   bool allows(Video video, Map<String, String> channels,
       {bool membershipReady = true}) {
@@ -337,15 +335,10 @@ class _ForYouAdmission {
         channels.containsKey(channel)) {
       return false;
     }
-    if (_revision != playbackHistoryRevision.value) {
-      _serverWatched = watch?.serverWatchedIds();
-      _revision = playbackHistoryRevision.value;
-    }
     // The recommendation shelf admits only unstarted videos. The watch badge
     // and history synchronization continue to use their own completion rule.
-    if (owner.getVideoPlaybackProgress(video.videoId).hasStarted) return false;
-    return !(watch?.isWatched(video.videoId,
-            serverWatchedIds: _serverWatched) ??
-        owner.getVideoProgress(video.videoId) >= watchedProgressThreshold);
+    final progress = owner.getVideoPlaybackProgress(video.videoId);
+    return !progress.hasStarted &&
+        watch?.isWatched(video.videoId, progress: progress.progress) != true;
   }
 }

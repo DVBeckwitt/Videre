@@ -205,6 +205,22 @@ void main() {
       expect(database.getVideoProgress('remote'), 0);
     });
 
+    test('remote badges follow the owning profile, deletion and history reset',
+        () async {
+      final other = await database.createProfile('Other');
+      final neighbor = WatchRepository(database.forProfile(other.id));
+      await repository.mergeRemote(account.accountId, {'one', 'two'},
+          complete: true);
+      expect(repository.isWatched('one'), isTrue);
+      expect(neighbor.isWatched('one'), isFalse);
+      expect(WatchRepository(database).isWatched('one'), isTrue);
+      await database.deleteLocalHistory('one');
+      expect(repository.isWatched('one'), isFalse);
+      expect(repository.isWatched('two'), isTrue);
+      await database.clearLocalHistory();
+      expect(repository.isWatched('two'), isFalse);
+    });
+
     test('completion survives replay until explicitly reset', () async {
       final first = await repository.beginPlayback('video');
       await repository.recordPlayback('video', 0.95, first);

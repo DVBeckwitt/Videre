@@ -7,6 +7,7 @@ import 'package:sembast/sembast.dart';
 import '../../playback_sync/checkpoint.dart';
 import '../../playback_sync/playback_sync.dart';
 import '../../player/models/playback_session.dart';
+import '../../player/models/playback_session_persistence.dart';
 import '../../player/models/playback_queue.dart';
 import '../../playlists/services/playlist_progress.dart';
 import '../../network/gateway_session_bridge.dart';
@@ -38,11 +39,12 @@ class WatchStatus {
           completed: json['completed'] == true,
           revision: (json['revision'] as num?)?.toInt() ?? 0);
 
-  bool isWatched(double progress, bool serverHistory) =>
+  /// Only a video without a local decision needs server history.
+  bool? watchedLocally(double progress) =>
       manualWatched ??
       (localPlayback || progress > 0
           ? completed || progress >= watchedProgressThreshold
-          : serverHistory);
+          : null);
 
   Map<String, dynamic> toJson() => {
         'manualWatched': manualWatched,
@@ -96,19 +98,29 @@ class WatchRepository {
   WatchStatus status(String videoId) =>
       WatchStatus.fromJson(states.record(videoId).getSync(database.db));
 
-  Set<String> serverWatchedIds() => {
-        for (final row in memberships.findSync(database.db))
-          if (row.value['videoId'] case final String id) id,
-      };
+  // Share one membership scan across the visible cards. Keep only the most
+  // recent profile per database. Local history deletion has its own revision.
+  static final _remote =
+      Expando<({(Object, int, int) scope, Set<String> ids})>();
 
-  bool isWatched(String videoId, {Set<String>? serverWatchedIds}) {
-    final remote = serverWatchedIds?.contains(videoId) ??
-        memberships.findFirstSync(database.db,
-                finder: Finder(filter: Filter.equals('videoId', videoId))) !=
-            null;
-    return status(videoId)
-        .isWatched(database.getVideoProgress(videoId), remote);
+  Set<String> get _serverWatchedIds {
+    final db = database.db;
+    final owner = PlaybackSessionPersistence.forProfile(db, database.profileId);
+    final scope = (owner, owner.resetRevision, playbackHistoryRevision.value);
+    final cached = _remote[db];
+    if (cached != null && cached.scope == scope) return cached.ids;
+    final ids = {
+      for (final row in memberships.findSync(db))
+        if (row.value['videoId'] case final String id) id,
+    };
+    _remote[db] = (scope: scope, ids: ids);
+    return ids;
   }
+
+  bool isWatched(String videoId, {double? progress}) =>
+      status(videoId)
+          .watchedLocally(progress ?? database.getVideoProgress(videoId)) ??
+      _serverWatchedIds.contains(videoId);
 
   bool acceptsPlayback(String videoId, int revision) =>
       status(videoId).revision == revision;
