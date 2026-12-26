@@ -190,16 +190,17 @@ final class MusicLibrarySearchAlbum extends MusicLibrarySearchHit {
 }
 
 final class MusicLibrarySearchArtist extends MusicLibrarySearchHit {
-  const MusicLibrarySearchArtist(this.artist);
+  const MusicLibrarySearchArtist(this.artist, {this.alias});
 
   final LocalMusicArtist artist;
+  final String? alias;
 
   @override
   String get key => 'artist:${artist.key}';
   @override
-  String get title => artist.name;
+  String get title => alias ?? artist.name;
   @override
-  String? get subtitle => null;
+  String? get subtitle => alias == null ? null : artist.name;
 }
 
 final class MusicLibrarySearchGenre extends MusicLibrarySearchHit {
@@ -408,6 +409,19 @@ class MusicLibrarySearch extends ChangeNotifier {
 
     final library = MusicLibraryService.forProfile(database, profileId);
     late final aliases = library.artistAliases;
+    MusicLibrarySearchHit? matchGroup(MusicLibrarySearchHit group) {
+      // Device groups outlive alias edits. Cache only their source labels.
+      if (group is MusicLibrarySearchArtist && !aliases.isEmpty) {
+        final alias = aliases[MusicArtistIdentity.device(group.artist.key)];
+        if (alias != null) {
+          return matches(group, () => [group.artist.name], [alias])
+              ? MusicLibrarySearchArtist(group.artist, alias: alias)
+              : null;
+        }
+      }
+      return matches(group, () => [group.title, group.subtitle]) ? group : null;
+    }
+
     final owner = (database: database, profileId: profileId);
     final includeSongs = types.contains(MusicLibrarySearchType.songs);
     final includePlaylists = types.contains(MusicLibrarySearchType.playlists);
@@ -471,7 +485,7 @@ class MusicLibrarySearch extends ChangeNotifier {
           _device.enabled &&
           !_device.unavailable)
         for (final group in _groups(types))
-          if (matches(group, () => [group.title, group.subtitle])) group,
+          if (matchGroup(group) case final hit?) hit,
     ];
   }
 

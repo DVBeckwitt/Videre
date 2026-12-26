@@ -318,7 +318,10 @@ void main() {
         database: database, profileId: database.profileId, downloads: [file]);
     List<MusicLibrarySearchHit> songs(String query) =>
         search(reader, query, types: {MusicLibrarySearchType.songs});
+    List<MusicLibrarySearchHit> artists(String query) =>
+        search(reader, query, types: {MusicLibrarySearchType.artists});
     expect(songs('credit'), hasLength(2));
+    expect(artists('credit'), hasLength(2));
 
     final library =
         MusicLibraryService.forProfile(database, database.profileId);
@@ -335,7 +338,22 @@ void main() {
     expect(songs('album alias').single.title, 'Device file');
     expect(
         songs('catalog credit online alias').single.subtitle, 'Online Alias');
+    expect(artists('local alias'), hasLength(1));
+    final hit = artists('device local').single as MusicLibrarySearchArtist;
+    expect(hit.title, 'Local Alias');
+    expect(hit.artist.name, 'Device credit');
+    expect(hit.subtitle, 'Device credit');
+    expect(artists('record credit').single.title, 'Album Alias');
+    expect(artists('online alias'), isEmpty);
+
+    await library.setArtistAlias(deviceArtist, 'Album Alias',
+        isCurrent: () => true);
+    expect(artists('local alias'), isEmpty);
+    expect(artists('album alias').map((hit) => hit.key),
+        unorderedEquals(['artist:device credit', 'artist:record credit']));
     await library.setArtistAlias(deviceArtist, null, isCurrent: () => true);
+    expect(artists('album alias').single.key, 'artist:record credit');
+    expect(artists('device credit').single.title, 'Device credit');
     expect(songs('local alias'), isEmpty);
     expect(songs('device credit').single.subtitle, 'Device credit');
     expect(songs('online alias').single.title, 'Catalog download');
