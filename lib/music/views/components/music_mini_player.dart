@@ -162,10 +162,15 @@ class MusicMiniPlayer extends StatelessWidget {
         : pending == null
             ? player.duration.inMilliseconds
             : (length ?? 0) * 1000;
-    final progress = duration <= 0
+    // A buffered handoff can display its successor before the native clock
+    // and completion event have moved off the previous queue occurrence.
+    final clockMatchesEntry =
+        pending == null || playbackQueueId(pending) == state.currentQueueId;
+    final progress = !clockMatchesEntry || duration <= 0
         ? 0.0
         : (state.position.inMilliseconds / duration).clamp(0.0, 1.0);
-    final completed = !state.isPlaying &&
+    final completed = clockMatchesEntry &&
+        !state.isPlaying &&
         duration > 0 &&
         player.playbackStatus == MediaState.completed;
     final largeText = MediaQuery.textScalerOf(context).scale(14) > 22;

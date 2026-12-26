@@ -56,6 +56,11 @@ class _Player extends TestPlayerCubit {
   Duration? sought;
   bool loadingMoreSongs = false;
   IdedVideo? opening;
+  String? automaticHandoff;
+
+  @override
+  bool isAutomaticMusicHandoffTo(String queueId) =>
+      queueId == automaticHandoff || super.isAutomaticMusicHandoffTo(queueId);
 
   @override
   IdedVideo? get openingMusicEntry => opening ?? super.openingMusicEntry;
@@ -911,6 +916,34 @@ void main() {
       expect(tester.takeException(), isNull);
     });
   }
+
+  testWidgets('a buffered next song does not inherit the last song position',
+      (tester) async {
+    await player
+        .seed(player.state.copyWith(position: const Duration(seconds: 162)));
+    await pump(tester);
+    double? progress() => tester
+        .widget<LinearProgressIndicator>(key('music-mini-progress'))
+        .value;
+    expect(progress(), 0.9);
+
+    player.opening = next;
+    player.automaticHandoff = next.videoId;
+    player.isMusicStandbyBuffered = (_) => true;
+    await player
+        .seed(player.state.copyWith(position: const Duration(seconds: 171)));
+    await tester.pump();
+    expect(find.text('Next'), findsOneWidget);
+    expect(player.state.currentlyPlaying, song);
+    expect(player.isMusicPlaybackLoading, isFalse);
+    expect(progress(), 0.0);
+
+    player.opening = null;
+    await player.seed(player.state.copyWith(
+        currentlyPlaying: next, position: const Duration(seconds: 18)));
+    await tester.pump();
+    expect(progress(), 0.1);
+  });
 
   testWidgets('single-song playback leaves room instead of a dead next button',
       (tester) async {
