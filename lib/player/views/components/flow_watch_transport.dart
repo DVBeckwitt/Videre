@@ -1,9 +1,12 @@
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 
 import '../../../l10n/generated/app_localizations.dart';
 import '../../../utils.dart';
 import '../../../utils/models/pair.dart';
 import '../../../videos/models/video_chapter.dart';
+import 'flow_video_gestures.dart';
+import 'minimize_on_swipe_down.dart';
 import 'watch_chapter_markers.dart';
 
 /// Flutter translation of Flow's PlayerBottomBar, PlayerTimePill and
@@ -154,9 +157,9 @@ class _FlowWatchTransportState extends State<FlowWatchTransport> {
               // Media time increases left to right independently from text.
               child: Directionality(
                 textDirection: TextDirection.ltr,
-                child: Listener(
-                  onPointerCancel: (_) => widget.onScrubCancel(),
-                  child: Slider(
+                child: WatchTimeline(
+                  onCancel: widget.onScrubCancel,
+                  slider: Slider(
                     key: const ValueKey('flow-watch-seekbar'),
                     value: widget.position.inMilliseconds
                         .clamp(0, duration)
@@ -179,6 +182,128 @@ class _FlowWatchTransportState extends State<FlowWatchTransport> {
       ],
     );
   }
+}
+
+class WatchTimeline extends StatefulWidget {
+  const WatchTimeline(
+      {super.key, required this.slider, required this.onCancel});
+
+  final Slider slider;
+  final VoidCallback onCancel;
+
+  @override
+  State<WatchTimeline> createState() => _WatchTimelineState();
+}
+
+class _WatchTimelineState extends State<WatchTimeline> {
+  double _startY = 0;
+  double _target = 0;
+  double _trackWidth = 0;
+  bool _fine = false;
+
+  double get _preview => _target.clamp(0.0, widget.slider.max);
+
+  @override
+  void didUpdateWidget(WatchTimeline oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.slider.max <= 0) _fine = false;
+  }
+
+  Rect _track() {
+    final theme = SliderTheme.of(context);
+    final shape = theme.trackShape ?? const RoundedRectSliderTrackShape();
+    return shape.getPreferredRect(
+      parentBox: context.findRenderObject()! as RenderBox,
+      isEnabled: true,
+      sliderTheme: theme.copyWith(
+        trackHeight: theme.trackHeight ?? 4,
+        thumbShape: theme.thumbShape ?? const RoundSliderThumbShape(),
+        overlayShape: theme.overlayShape ?? const RoundSliderOverlayShape(),
+      ),
+    );
+  }
+
+  void _handle(PointerEvent event) {
+    final slider = widget.slider;
+    final rtl = Directionality.of(context) == TextDirection.rtl;
+    if (event is PointerDownEvent) {
+      MinimizeOnSwipeDown.excludePointer(context, event.pointer);
+      final track = _track();
+      _trackWidth = track.width;
+      if (_trackWidth <= 0) return;
+      _startY = event.position.dy;
+      final fraction = (event.localPosition.dx - track.left) / _trackWidth;
+      _target = (rtl ? 1 - fraction : fraction) * slider.max;
+      slider.onChangeStart!(_preview);
+    } else if (event is PointerMoveEvent && _trackWidth > 0) {
+      final fine =
+          _startY - event.position.dy >= FlowVideoGestures.fineSeekLift;
+      if (fine != _fine) setState(() => _fine = fine);
+      final scale = fine ? FlowVideoGestures.fineSeekScale : 1.0;
+      final delta = event.localDelta.dx / _trackWidth * slider.max * scale;
+      _target += rtl ? -delta : delta;
+      slider.onChanged!(_preview);
+    } else if (event is PointerUpEvent || event is PointerCancelEvent) {
+      if (_fine) setState(() => _fine = false);
+      if (event is PointerCancelEvent) {
+        widget.onCancel();
+      } else if (_trackWidth > 0) {
+        slider.onChangeEnd!(_preview);
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => RawGestureDetector(
+        excludeFromSemantics: true,
+        gestures: {
+          if (widget.slider.max > 0)
+            _TimelineTouch:
+                GestureRecognizerFactoryWithHandlers<_TimelineTouch>(
+              _TimelineTouch.new,
+              (recognizer) => recognizer.onPointer = _handle,
+            ),
+        },
+        child: Listener(
+            onPointerCancel: (event) {
+              if (event.kind != PointerDeviceKind.touch) widget.onCancel();
+            },
+            child: Stack(fit: StackFit.passthrough, children: [
+              widget.slider,
+              if (_fine)
+                const Positioned(
+                    right: 8,
+                    top: 0,
+                    child: ColoredBox(
+                        color: Colors.black87,
+                        child: Text('¼×',
+                            style:
+                                TextStyle(color: Colors.white, fontSize: 12)))),
+            ])),
+      );
+}
+
+// Slider ends an active tap when a vertical swipe wins. Keep only touches
+// that began on the timeline so the fullscreen swipe cannot end a scrub.
+class _TimelineTouch extends PrimaryPointerGestureRecognizer {
+  _TimelineTouch()
+      : super(
+            supportedDevices: const {PointerDeviceKind.touch},
+            postAcceptSlopTolerance: null);
+
+  late ValueChanged<PointerEvent> onPointer;
+
+  @override
+  void addAllowedPointer(PointerDownEvent event) {
+    super.addAllowedPointer(event);
+    resolve(GestureDisposition.accepted);
+  }
+
+  @override
+  void handlePrimaryPointer(PointerEvent event) => onPointer(event);
+
+  @override
+  String get debugDescription => 'timeline touch';
 }
 
 /// The illustrated band hugs the edge while the larger Slider target remains

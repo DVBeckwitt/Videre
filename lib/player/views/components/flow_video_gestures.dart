@@ -14,6 +14,9 @@ import 'seek_preview.dart';
 // DoubleTapSeekZones.kt and PlayerDragGestures.kt. Flutter's gesture arena
 // leaves buttons, the transport slider and the other player gestures intact.
 class FlowVideoGestures extends StatefulWidget {
+  static const fineSeekLift = 56.0;
+  static const fineSeekScale = 0.25;
+
   final Video? video;
   final List<VideoChapter> chapters;
   final Duration duration;
@@ -182,7 +185,7 @@ class _FlowVideoGesturesState extends State<FlowVideoGestures> {
 
   void _updateDrag(double delta, double y) {
     if (_baseMs == null) return;
-    final fine = _startY - y >= 56;
+    final fine = _startY - y >= FlowVideoGestures.fineSeekLift;
     if (delta == 0 && fine == _fineSeek) return;
     final width = context.size!.width;
     final duration = widget.duration.inMilliseconds;
@@ -190,7 +193,7 @@ class _FlowVideoGesturesState extends State<FlowVideoGestures> {
     final span = math.min(_dragSpanMs, duration);
     // Lift a finger during an established horizontal drag for finer steps.
     // Scale only the new movement so switching precision never jumps.
-    final scale = fine ? 0.25 : 1.0;
+    final scale = fine ? FlowVideoGestures.fineSeekScale : 1.0;
     _targetMs = (_targetMs + delta / width * span * scale)
         .clamp(0.0, duration.toDouble());
     final targetMs = _targetMs.round();

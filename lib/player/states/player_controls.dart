@@ -219,6 +219,7 @@ class PlayerControlsCubit extends Cubit<PlayerControlsState>
   }
 
   void setDuration(Duration duration) {
+    if (duration <= Duration.zero) cancelScrub();
     emit(state.copyWith(
         duration: duration,
         position: state.draggingPositionSlider

@@ -24,6 +24,14 @@ class MinimizeDragScope extends InheritedWidget {
 }
 
 class MinimizeOnSwipeDown extends StatefulWidget {
+  static void excludePointer(BuildContext context, int pointer) {
+    final surface =
+        context.findAncestorStateOfType<_MinimizeOnSwipeDownState>();
+    if (surface != null && surface._pointer == pointer) {
+      surface._resetPointer();
+    }
+  }
+
   final bool enabled;
   final bool scrollable;
   final bool _scrollablePanel;

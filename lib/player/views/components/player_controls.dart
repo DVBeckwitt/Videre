@@ -1726,16 +1726,13 @@ class _WatchSeekbar extends StatelessWidget {
       onChanged: controls.onScrubDrag,
       onChangeEnd: controls.onScrubEnd,
     );
-    return Listener(
-      onPointerCancel: (_) => controls.cancelScrub(),
-      child: SliderTheme(
-        data: chapters.isEmpty
-            ? theme
-            : theme.copyWith(
-                trackShape: WatchChapterSliderTrack(chapters, state.duration),
-              ),
-        child: slider,
-      ),
+    return SliderTheme(
+      data: chapters.isEmpty
+          ? theme
+          : theme.copyWith(
+              trackShape: WatchChapterSliderTrack(chapters, state.duration),
+            ),
+      child: WatchTimeline(slider: slider, onCancel: controls.cancelScrub),
     );
   }
 }

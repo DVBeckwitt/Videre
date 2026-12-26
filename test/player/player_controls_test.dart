@@ -63,6 +63,13 @@ class _ControlsTestPlayer extends TestPlayerCubit {
   int reloads = 0;
   final chosenInstances = <(Server, int)>[];
   final queueModes = <bool>[];
+  final seeks = <Duration>[];
+
+  @override
+  void seek(Duration position) {
+    seeks.add(position);
+    super.seek(position);
+  }
 
   @override
   void generatePlayQueue() {
@@ -2298,6 +2305,116 @@ void main() {
     return tester.element(find.byType(Slider)).read<PlayerControlsCubit>();
   }
 
+  for (final fullscreen in [false, true]) {
+    testWidgets(
+        'diagonal timeline drag seeks only on release (fullscreen=$fullscreen)',
+        (tester) async {
+      tester.view.physicalSize = const Size(540, 1080);
+      tester.view.devicePixelRatio = 1.5;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final video =
+          await createPlayingVideo(tester, lengthSeconds: 750, playing: false);
+      const initial = Duration(seconds: 32);
+      player.reportPosition(initial);
+      if (fullscreen) player.setFullScreen(FullScreenState.fullScreen);
+      final minimizeUpdates = <double>[];
+      final minimizeEndings = <bool>[];
+      await tester.pumpWidget(hostControls(MinimizeDragScope(
+          identity: video,
+          onUpdate: minimizeUpdates.add,
+          onEnd: minimizeEndings.add,
+          child: MinimizeOnSwipeDown(
+              enabled: !fullscreen,
+              onSwipeDown: player.showMiniPlayer,
+              child: SizedBox(
+                width: 360,
+                height: fullscreen ? 720 : 202.5,
+                child: PlayerControls(mediaPlayerCubit: video),
+              )))));
+      await tester.pumpAndSettle();
+      final mode = player.state.fullScreenState;
+      final slider = find
+          .byKey(ValueKey(fullscreen ? 'watch-seekbar' : 'flow-watch-seekbar'));
+      final bounds = tester.getRect(slider);
+      final start =
+          bounds.centerLeft + Offset(85 / tester.view.devicePixelRatio, 0);
+      final drag = await tester.startGesture(start);
+      Duration preview() =>
+          tester.widget<SeekPreview>(find.byType(SeekPreview)).position;
+      const steps = 60;
+      final travel = const Offset(248, 209) - const Offset(85, 399);
+      final step = travel / tester.view.devicePixelRatio / steps.toDouble();
+      final frame = const Duration(seconds: 3) ~/ steps;
+      await tester.pump();
+      if (!fullscreen) expect(preview(), const Duration(milliseconds: 110714));
+      late Duration from;
+      late Duration coarse;
+      late Duration beforeLast;
+      for (var i = 0; i < steps; i++) {
+        await drag.moveBy(step);
+        await tester.pump(frame);
+        expect(player.state.position, initial, reason: 'step $i');
+        if (i == steps ~/ 4) from = preview();
+        if (i == steps ~/ 4 + 1) coarse = preview() - from;
+        if (i == steps - 2) beforeLast = preview();
+      }
+      expect(find.text('¼×'), findsOneWidget);
+      final target = preview();
+      expect(coarse, greaterThan(Duration.zero));
+      expect((target - beforeLast).inMilliseconds,
+          closeTo(coarse.inMilliseconds / 4, 1));
+      expect(player.seeks, isEmpty);
+      await drag.up();
+      await tester.pumpAndSettle();
+      expect(player.seeks, [target]);
+      expect(player.state.fullScreenState, mode);
+      expect(player.state.isPlaying, isFalse);
+      if (!fullscreen) {
+        final horizontal = await tester.startGesture(start);
+        await horizontal.moveTo(
+            bounds.centerLeft + Offset(279 / tester.view.devicePixelRatio, 0));
+        await horizontal.up();
+        await tester.pumpAndSettle();
+        expect(player.state.position, const Duration(milliseconds: 387857));
+      }
+      await tester.tapAt(bounds.centerRight - const Offset(1, 0));
+      await tester.pumpAndSettle();
+      expect(player.state.position, const Duration(seconds: 750));
+      await tester.tapAt(bounds.centerLeft + const Offset(1, 0));
+      await tester.pumpAndSettle();
+      expect(player.state.position, Duration.zero);
+      final down = await tester.startGesture(bounds.center);
+      await down.moveBy(const Offset(15, 80));
+      await down.moveTo(bounds.center + const Offset(25, 235));
+      await down.up();
+      await tester.pumpAndSettle();
+      expect(minimizeUpdates, isEmpty);
+      expect(minimizeEndings, isEmpty);
+      expect(player.state.isMini, isFalse);
+      expect(player.state.fullScreenState, mode);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
+  testWidgets('timeline keeps Material keyboard and accessibility adjustments',
+      (tester) async {
+    final semantics = tester.ensureSemantics();
+    await mountSeekbar(tester);
+    final slider = find.byType(Slider);
+    final data = tester.getSemantics(slider).getSemanticsData();
+    expect(data.hasAction(SemanticsAction.increase), isTrue);
+    semantics.dispose();
+    final track = find.descendant(
+        of: slider, matching: find.byType(CompositedTransformTarget));
+    Focus.of(tester.element(track)).requestFocus();
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    await tester.pumpAndSettle();
+    expect(player.state.position, greaterThan(Duration.zero));
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   const scrubStep = Offset(40, 0);
   Future<TestGesture> startScrub(
       WidgetTester tester, PlayerControlsCubit controls) async {
@@ -2325,6 +2442,53 @@ void main() {
     expect(target, greaterThan(before));
     expect(player.state.position, target);
     expect(player.state.isPlaying, isFalse);
+  }
+
+  for (final left in [true, false]) {
+    testWidgets(
+        'fullscreen drag stays at the endpoint in the ${left ? "left" : "right"} gutter',
+        (tester) async {
+      final controls = await mountSeekbar(tester);
+      final bounds = tester.getRect(find.byType(Slider));
+      final edge = left ? bounds.centerLeft : bounds.centerRight;
+      final inward = Offset(left ? 1 : -1, 0);
+      final endpoint = left ? Duration.zero : controls.state.duration;
+      final inset = const RoundSliderOverlayShape().overlayRadius;
+      final drag = await tester.startGesture(edge + inward);
+      await drag.moveTo(edge + inward * inset);
+      await tester.pump();
+      expect(controls.state.position, endpoint);
+      await drag.moveTo(edge - inward * inset);
+      await drag.moveTo(edge - inward);
+      await drag.up();
+      await tester.pumpAndSettle();
+      expect(player.seeks, [endpoint]);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
+  for (final fullscreen in [false, true]) {
+    testWidgets(
+        'a missing timeline duration cancels a held touch (fullscreen=$fullscreen)',
+        (tester) async {
+      final controls = await mountSeekbar(tester, fullscreen: fullscreen);
+      final drag = await startScrub(tester, controls);
+      await drag.moveBy(const Offset(0, -80));
+      await tester.pump();
+      expect(find.text('¼×'), findsOneWidget);
+      controls.setDuration(Duration.zero);
+      await tester.pumpAndSettle();
+      expect(find.text('¼×'), findsNothing);
+      if (!fullscreen) expect(find.byType(Slider), findsNothing);
+      controls.setDuration(const Duration(minutes: 1));
+      await tester.pumpAndSettle();
+      expect(find.text('¼×'), findsNothing);
+      await drag.up();
+      await tester.pumpAndSettle();
+      expect(controls.state.draggingPositionSlider, isFalse);
+      expect(player.seeks, isEmpty);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
   }
 
   testWidgets('a fullscreen seek survives chapters arriving mid-drag',
