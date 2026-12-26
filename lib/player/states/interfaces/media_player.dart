@@ -15,10 +15,49 @@ enum FullScreenState {
 
 abstract class MediaPlayerCubit<T extends MediaPlayerState> extends Cubit<T> {
   final PlayerCubit player;
+  int _parentPlaybackGeneration = 0;
+  int get parentPlaybackGeneration => _parentPlaybackGeneration;
+  int? _manualRetryGeneration;
   final _sampleClock = Stopwatch()..start();
   int _nextProgressMs = 0;
   int _nextBufferMs = 0;
   Duration? _lastBuffer;
+
+  @protected
+  void bindPlaybackGeneration() {
+    _parentPlaybackGeneration = player.backendPlaybackGeneration;
+  }
+
+  @protected
+  Future<void> retryAfterFailure(
+      {required bool audio, required int Function() decoderGeneration}) async {
+    final generation = decoderGeneration();
+    if (isClosed ||
+        player.state.isAudio != audio ||
+        parentPlaybackGeneration != player.backendPlaybackGeneration ||
+        _manualRetryGeneration == generation) {
+      return;
+    }
+    _manualRetryGeneration = generation;
+    final queueId = player.state.currentQueueId;
+    try {
+      final retry = player.retryCurrentVideo();
+      final parent = player.backendPlaybackGeneration;
+      await retry;
+      if (!isClosed &&
+          generation == decoderGeneration() &&
+          parent == player.backendPlaybackGeneration &&
+          queueId == player.state.currentQueueId &&
+          player.state.mediaEvent.state == MediaState.error) {
+        // A failed metadata retry keeps this decoder available for a later Play.
+        _parentPlaybackGeneration = parent;
+      }
+    } catch (_) {
+      // Keep the actionable playback error without exposing request details.
+    } finally {
+      if (_manualRetryGeneration == generation) _manualRetryGeneration = null;
+    }
+  }
 
   // A decoder can be reused across tracks. Never let its previous source
   // suppress the first position or buffered range of the next one.

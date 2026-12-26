@@ -68,7 +68,7 @@ class _MusicAbRepeatPlayback {
     bool isCurrent() =>
         identical(_controls, controls) && _isSource(decoder, revision);
     _controls = controls = MusicAbRepeatControls(
-      generation: owner._parentPlaybackGeneration,
+      generation: owner.parentPlaybackGeneration,
       sourceRevision: revision,
       start: start,
       end: end,

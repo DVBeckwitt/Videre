@@ -429,10 +429,9 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
   AudioPlayer? audioPlayer;
   final SettingsCubit settings;
   int _playbackGeneration = 0;
-  int _parentPlaybackGeneration = 0;
   bool get _ownsParentPlayback =>
       player.state.isAudio &&
-      _parentPlaybackGeneration == player.backendPlaybackGeneration;
+      parentPlaybackGeneration == player.backendPlaybackGeneration;
   bool get _selectedSourceIsMusic =>
       (state.video?.musicMetadata ?? state.offlineVideo?.musicMetadata) != null;
   bool _requiresLocalSource(Video? video) =>
@@ -458,7 +457,6 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
   bool _playbackOffline = false;
   bool _wantsToPlay = true;
   bool _terminalErrorSent = false;
-  int? _manualRetryGeneration;
   bool _sourceAdmitted = false;
   ({int revision, void Function() confirm})? _pendingMusicReliability;
   ({BackendPlayback route, Duration? startAt})? _crossProfileSource;
@@ -1934,7 +1932,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
       if ((offlineVideo ?? video) case final entry?) {
         final quality = _playabilityQuality;
         player.confirmMusicStartup(entry,
-            generation: _parentPlaybackGeneration,
+            generation: parentPlaybackGeneration,
             remote: !_playbackOffline && !_usingDownloadedSource,
             route: quality != null && _remoteAudioSource(current.audioSource)
                 ? _remainingFormatRoute
@@ -1956,7 +1954,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
         // A local decoder stall can advance its queue without resolving any
         // alternate source for this occurrence.
         final skipped = player.trySkipStalledLocalMusicOccurrence(
-            generation: _parentPlaybackGeneration,
+            generation: parentPlaybackGeneration,
             occurrenceId: playbackQueueId(entry));
         if (skipped && !isClosed && generation == _playbackGeneration) {
           _terminalErrorSent = true;
@@ -2279,7 +2277,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
           route != null &&
           quality != null) {
         player.reportTerminalMusicAudioFailure(entry, route, error,
-            generation: _parentPlaybackGeneration, quality: quality);
+            generation: parentPlaybackGeneration, quality: quality);
       }
       _failPlayback(error,
           unavailableOccurrence: _playbackOffline &&
@@ -2389,7 +2387,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
         : null;
     if (id != null && provider != null) {
       player.reportProviderSeekability(
-          id, _parentPlaybackGeneration, provider.uri,
+          id, parentPlaybackGeneration, provider.uri,
           canSeek: false);
       unawaited(LocalMusicLibrary.instance.revalidate());
     }
@@ -2416,10 +2414,10 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
       }
       final skipped = afterStall
           ? player.trySkipStalledMusicOccurrence(
-              generation: _parentPlaybackGeneration,
+              generation: parentPlaybackGeneration,
               occurrenceId: unavailableOccurrence)
           : player.trySkipUnavailableMusicOccurrence(
-              generation: _parentPlaybackGeneration,
+              generation: parentPlaybackGeneration,
               occurrenceId: unavailableOccurrence);
       if (skipped) {
         _wantsToPlay = false;
@@ -4424,7 +4422,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
     _clearMusicQuality();
     _clearWatchAudioTracks();
     _qualityPreference = null;
-    _parentPlaybackGeneration = player.backendPlaybackGeneration;
+    bindPlaybackGeneration();
     final currentVideo = state.video;
     if (!offline &&
         currentVideo != null &&
@@ -4504,7 +4502,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
     final provider = providerMusicTrackForPlayback(videoId);
     if (provider != null) {
       player.reportProviderSeekability(
-          id, _parentPlaybackGeneration, provider.uri,
+          id, parentPlaybackGeneration, provider.uri,
           canSeek: false);
     }
     final candidate = _standbys[id];
@@ -4756,7 +4754,8 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
     if (_terminalErrorSent) {
       if (state.offlineVideo == null &&
           state.video?.explicitMusicDownload == null) {
-        unawaited(_retryAfterFailure());
+        unawaited(retryAfterFailure(
+            audio: true, decoderGeneration: () => _playbackGeneration));
       } else {
         unawaited(playVideo(state.offlineVideo != null,
             startAt: player.state.position));
@@ -4804,36 +4803,6 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
     _startStallWatch();
     player.setEvent(
         const MediaEvent(state: MediaState.playing, type: MediaEventType.play));
-  }
-
-  Future<void> _retryAfterFailure() async {
-    final generation = _playbackGeneration;
-    if (isClosed ||
-        !player.state.isAudio ||
-        !_ownsParentPlayback ||
-        _manualRetryGeneration == generation) {
-      return;
-    }
-    _manualRetryGeneration = generation;
-    final queueId = player.state.currentQueueId;
-    try {
-      final retry = player.retryCurrentVideo();
-      final parentGeneration = player.backendPlaybackGeneration;
-      await retry;
-      if (!isClosed &&
-          generation == _playbackGeneration &&
-          parentGeneration == player.backendPlaybackGeneration &&
-          queueId == player.state.currentQueueId &&
-          player.state.mediaEvent.state == MediaState.error) {
-        // Failed fresh metadata retains this decoder's actionable error. A
-        // later explicit Play may retry the same retained queue occurrence.
-        _parentPlaybackGeneration = parentGeneration;
-      }
-    } catch (_) {
-      // Keep the existing error without exposing request or credential data.
-    } finally {
-      if (_manualRetryGeneration == generation) _manualRetryGeneration = null;
-    }
   }
 
   @override

@@ -451,7 +451,7 @@ class _GaplessAlbumPlayback {
         usingSavedDownload: false);
     if (track?.isDocumentProvider == true) {
       owner.player.reportProviderSeekability(
-          slot.key.successor, owner._parentPlaybackGeneration, track!.uri,
+          slot.key.successor, owner.parentPlaybackGeneration, track!.uri,
           canSeek: slot.seekable);
     }
     unawaited(_remove(slot, index: 0));

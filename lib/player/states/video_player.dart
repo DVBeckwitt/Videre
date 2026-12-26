@@ -885,10 +885,8 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
   int _playbackSourceIndex = 0;
   bool _playbackInitialized = false;
   bool _terminalErrorSent = false;
-  int? _manualRetryGeneration;
   bool _sourceFailurePending = false;
   int _playbackGeneration = 0;
-  int _parentPlaybackGeneration = 0;
   Future<void>? _controllerSetup;
   ({int generation, int sourceIndex})? _controllerSetupAttempt;
   Completer<void> _setupCancellation = Completer<void>();
@@ -1513,7 +1511,7 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
       RecordingFailureStage stage = RecordingFailureStage.video}) {
     if (isClosed ||
         _terminalErrorSent ||
-        _parentPlaybackGeneration != player.backendPlaybackGeneration) {
+        parentPlaybackGeneration != player.backendPlaybackGeneration) {
       return;
     }
     if (_audioSourceTrialActive) {
@@ -1732,7 +1730,7 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
   bool _isCurrentAttempt(int generation, int sourceIndex) =>
       !isClosed &&
       !player.state.isAudio &&
-      _parentPlaybackGeneration == player.backendPlaybackGeneration &&
+      parentPlaybackGeneration == player.backendPlaybackGeneration &&
       generation == _playbackGeneration &&
       sourceIndex == _playbackSourceIndex &&
       (_instanceConnectionIsCurrent?.call() ?? true) &&
@@ -2718,7 +2716,7 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
     }
     _subtitleTimingPlayback = null;
     _clearQualityPreparation();
-    _parentPlaybackGeneration = player.backendPlaybackGeneration;
+    bindPlaybackGeneration();
     if (_controllerSetup != null) {
       _controllerSetup = null;
       _controllerSetupAttempt = null;
@@ -2885,7 +2883,7 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
               ? () =>
                   !isClosed &&
                   !_terminalErrorSent &&
-                  _parentPlaybackGeneration ==
+                  parentPlaybackGeneration ==
                       player.backendPlaybackGeneration &&
                   _playbackOwner == admittedOwner &&
                   _instanceConnectionIsCurrent?.call() == true
@@ -3088,36 +3086,6 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
     super.handleCommand(command);
   }
 
-  Future<void> _retryAfterFailure() async {
-    final generation = _playbackGeneration;
-    if (isClosed ||
-        player.state.isAudio ||
-        _parentPlaybackGeneration != player.backendPlaybackGeneration ||
-        _manualRetryGeneration == generation) {
-      return;
-    }
-    _manualRetryGeneration = generation;
-    final queueId = player.state.currentQueueId;
-    try {
-      final retry = player.retryCurrentVideo();
-      final parentGeneration = player.backendPlaybackGeneration;
-      await retry;
-      if (!isClosed &&
-          generation == _playbackGeneration &&
-          parentGeneration == player.backendPlaybackGeneration &&
-          queueId == player.state.currentQueueId &&
-          player.state.mediaEvent.state == MediaState.error) {
-        // A failed metadata retry keeps this decoder terminal. Re-admit only
-        // a later explicit Retry command for that same retained queue entry.
-        _parentPlaybackGeneration = parentGeneration;
-      }
-    } catch (_) {
-      // Keep the existing actionable error without exposing request details.
-    } finally {
-      if (_manualRetryGeneration == generation) _manualRetryGeneration = null;
-    }
-  }
-
   @override
   void pause() {
     _cancelRewindHold?.call();
@@ -3133,7 +3101,8 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
   void play() {
     _cancelRewindHold?.call();
     if (_terminalErrorSent) {
-      unawaited(_retryAfterFailure());
+      unawaited(retryAfterFailure(
+          audio: false, decoderGeneration: () => _playbackGeneration));
       return;
     }
     _requestedPlaying = true;
@@ -3868,7 +3837,7 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
         player.isClosed ||
         player.state.isAudio ||
         player.state.isClosing ||
-        _parentPlaybackGeneration != player.backendPlaybackGeneration ||
+        parentPlaybackGeneration != player.backendPlaybackGeneration ||
         videoController == null ||
         playback.videoId !=
             (state.offlineVideo?.videoId ?? state.video?.videoId) ||
