@@ -465,6 +465,32 @@ void main() {
           }
         });
 
+        test('a long classical work stays eligible without moving the mix tail',
+            () async {
+          final tracks = await loadMix((start) => {
+                ...mix(start),
+                'videos': [
+                  for (var i = start; i <= (start == 10 ? 20 : 49); i++)
+                    if (i == 11)
+                      {
+                        ...rankedSong(i),
+                        'title': 'Symphony No. 9',
+                        'lengthSeconds': 7500,
+                      }
+                    else
+                      rankedSong(i),
+                ],
+              });
+          expect(tails, [_discoveryId(10), _discoveryId(20)]);
+          expect(snapshots.map((songs) => songs.length), [11, 21, 50]);
+          expect(tracks.map((song) => song.videoId), [
+            for (var i = 0; i <= 10; i++) _discoveryId(i),
+            for (var i = 12; i <= 20; i++) _discoveryId(i),
+            _discoveryId(11),
+            for (var i = 21; i < 50; i++) _discoveryId(i),
+          ]);
+        });
+
         test('an all-set page advances to songs until a prior tail returns',
             () async {
           final tracks = await loadMix((start) {
@@ -620,6 +646,39 @@ void main() {
           expect(requests, hasLength(1));
         });
       }
+
+      test('editorial pages offer 50 shorter songs before long recordings',
+          () async {
+        await db.saveSetting(SettingsValue(browsingCountry, 'US'));
+        final source = usMusicGenrePlaylists['reggae']!;
+        respond = (request) async {
+          expect(request.url.path, '/api/v1/playlists/${source.id}');
+          return _json({
+            ...page(author: source.publisher),
+            'playlistId': source.id,
+            'title': 'Reggae',
+            'videoCount': 52,
+            'videos': [
+              {...rankedSong(0), 'lengthSeconds': 3736},
+              {...rankedSong(1), 'lengthSeconds': 1199},
+              {...rankedSong(2), 'lengthSeconds': 1200},
+              for (var i = 3; i < 52; i++) rankedSong(i),
+            ],
+          }, request);
+        };
+        final snapshots = <List<MusicTrack>>[];
+        final tracks = await catalog.getEditorialGenreSongs('reggae',
+            isCurrent: () => true,
+            onPartialResults: snapshots.add,
+            hasEnoughRecordings: (songs) async => songs.length >= 50);
+        final expected = [
+          _discoveryId(1),
+          for (var i = 3; i < 52; i++) _discoveryId(i),
+        ];
+        expect(snapshots.single.map((song) => song.videoId), expected);
+        expect(tracks.map((song) => song.videoId), expected);
+        expect(requests, hasLength(1));
+      });
 
       test('a large genre page can supply the last song beyond row 200',
           () async {

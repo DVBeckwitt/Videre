@@ -1415,17 +1415,22 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
                 // A single response can contain over 200 rows. Allow up to
                 // three standard pages, checking each window as soon as it
                 // fills so a useful first page does not wait for spares.
+                // Prefer shorter songs from this unranked page. Keep long
+                // works as spares and use the original page for pagination.
+                final window = page.videos.take(3 * _maximumChartTracks);
+                bool longWork(Video video) =>
+                    (video.lengthSeconds ?? 0) >= 20 * 60;
+                final candidates = window
+                    .where((video) => !longWork(video))
+                    .followedBy(window.where(longWork));
                 var before = songs.length;
-                for (final video in page.videos.take(3 * _maximumChartTracks)) {
+                for (final video in candidates) {
                   if (songs.length - before == musicGenreCollectionLimit) {
                     if (await enough()) return songs;
                     before = songs.length;
                   }
                   if (_videoId.hasMatch(video.videoId) &&
-                      video.title?.trim().isNotEmpty == true &&
-                      (video.lengthSeconds ?? 0) > 0 &&
                       isGenreRecording(video, trustedGenreList: true) &&
-                      automaticMusicCandidate(video) &&
                       musicVideoAllowed(video) &&
                       seen.add(video.videoId)) {
                     if (recordings.any((other) => sameDiscoveryRecording(
