@@ -8,3 +8,4 @@ build-runner-watch:
 
 splashscreen:
 	dart run flutter_native_splash:create --path flutter_native_splash.yaml
+	dart tools/prune_splash.dart
