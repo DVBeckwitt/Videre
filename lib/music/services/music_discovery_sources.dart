@@ -6,6 +6,7 @@ import 'music_video_match.dart';
 final _topic = RegExp(r'\s+[-–—]\s+topic$', caseSensitive: false);
 final _audio = RegExp(r'\bofficial audio\b', caseSensitive: false);
 final _channelSuffix = RegExp(r'(?:vevo| and \d+ more)$', caseSensitive: false);
+final _extraArtists = RegExp(r' and \d+ more$', caseSensitive: false);
 final _packaging = RegExp(
     r'\s*[\[(]\s*(?:official (?:music )?(?:audio|video)|music video)\s*[\])](?=\s*(?:$|(?:ft|feat)\.?\s))',
     caseSensitive: false);
@@ -13,9 +14,10 @@ final _edition = RegExp(
     r'\b(?:clean|explicit|live|cover|remix|remaster(?:ed)?|deluxe|radio edit|instrumental|acoustic|karaoke|re-?recorded|single version|sped up|slowed)\b',
     caseSensitive: false);
 
-String _artistKey(String text) => musicRecordingLabel(
-        text.trim().replaceFirst(_topic, '').replaceFirst(_channelSuffix, ''))
-    .replaceAll(' ', '');
+String _artistLabel(String text) => musicRecordingLabel(
+    text.trim().replaceFirst(_topic, '').replaceFirst(_channelSuffix, ''));
+
+String _artistKey(String text) => _artistLabel(text).replaceAll(' ', '');
 
 /// The set contains video IDs with a verified publisher in this live response.
 /// A title or a channel ending in "Topic" alone establishes no such authority.
@@ -78,14 +80,16 @@ List<Video> rankDiscoverySources(Iterable<Video> candidates,
   ];
 }
 
-typedef _Recording = ({
+typedef DiscoveryRecordingIdentity = ({
   String artist,
   String channel,
   String title,
   String album
 });
 
-_Recording? _recording(Video video) {
+/// Identity for grouping possible duplicates before checking the source,
+/// duration and edition with [sameDiscoveryRecording].
+DiscoveryRecordingIdentity? discoveryRecordingIdentity(Video video) {
   final music = video.musicMetadata;
   final uploader = musicUploaderChannelId(video.authorId, video.authorUrl);
   final author = video.author?.trim() ?? '';
@@ -103,24 +107,33 @@ _Recording? _recording(Video video) {
       (music != null && artist != _artistKey(music.artist))) {
     return null;
   }
-  String? track(String label) {
+  (String, String)? track(String label) {
     final (song, performer) = musicRecordingIdentity(
         label.replaceFirst(_packaging, ''),
-        author.replaceFirst(_channelSuffix, ''));
+        author.replaceFirst(_extraArtists, ''));
     if (_artistKey(performer) != artist || song.isEmpty) return null;
-    return musicRecordingLabel(song);
+    return (musicRecordingLabel(song), _artistLabel(performer));
   }
 
   final song = track(title);
-  if (song == null || (music != null && track(music.title) != song)) {
+  if (song == null || (music != null && track(music.title)?.$1 != song.$1)) {
+    return null;
+  }
+  final performer = song.$2;
+  if ([
+    if (music != null) music.artist,
+    if (credit != null) credit.name,
+  ].any((name) =>
+      musicRecordingLabel(name) != musicRecordingLabel(author) &&
+      _artistLabel(name) != performer)) {
     return null;
   }
   return (
-    artist: artist,
+    artist: performer,
     channel: credit?.inferredFromUploader == true
         ? uploader
         : musicUploaderChannelId(credit?.id, null) ?? uploader,
-    title: song,
+    title: song.$1,
     album: musicRecordingLabel(music?.album ?? video.stockArtTrackAlbum ?? '')
   );
 }
@@ -148,8 +161,8 @@ bool sameDiscoveryRecording(Video first, Video second,
       return false;
     }
   }
-  final x = _recording(first);
-  final y = _recording(second);
+  final x = discoveryRecordingIdentity(first);
+  final y = discoveryRecordingIdentity(second);
   if (x == null ||
       y == null ||
       x.artist != y.artist ||

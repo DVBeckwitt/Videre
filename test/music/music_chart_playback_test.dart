@@ -6,6 +6,7 @@ import 'package:clipious/globals.dart' as globals;
 import 'package:clipious/music/models/ranked_music_chart.dart';
 import 'package:clipious/music/models/music_track.dart';
 import 'package:clipious/music/services/music_catalog_service.dart';
+import 'package:clipious/music/services/music_discovery_sources.dart';
 import 'package:clipious/music/services/music_genre_recording.dart';
 import 'package:clipious/music/services/music_recommendation_playability.dart';
 import 'package:clipious/music/services/music_recording_matcher.dart';
@@ -231,6 +232,20 @@ void main() {
     expect(matches('A & B, C & D', title: '$_title (Live)'), isFalse);
   });
 
+  test('verified VEVO discovery keeps the artist spelling from the title', () {
+    final audio = Video.fromJson({
+      ..._row(_playable),
+      'title': 'A BC - Echo (Official Audio)',
+      'author': 'A BC',
+    });
+    final video = audio.copyWith(videoId: _badMedia, author: 'ABCVEVO');
+    bool same(String performer) => sameDiscoveryRecording(
+        audio, video.copyWith(title: '$performer - Echo (Official Video)'),
+        verifiedPublishers: {audio.videoId, video.videoId});
+    expect(same('A BC'), isTrue);
+    expect(same('AB C'), isFalse);
+  });
+
   test('chart preparation recognizes a verified pipe-labeled official audio',
       () async {
     final database = await SembastSqfDb.createInMemory();
@@ -256,6 +271,84 @@ void main() {
             isCurrent: () => true);
     expect(prepared?.equivalents.map((video) => video.videoId), [_playable]);
     expect(catalog.queries, 1);
+  });
+
+  test('recording identity requires compatible declared editions', () {
+    bool matches(String title, String upload,
+            {String? album, String? uploadAlbum, int? duration = 180}) =>
+        matchesMusicRecording(
+            _remaster(title: upload, album: uploadAlbum, duration: 180),
+            title: title,
+            artist: 'Wham!',
+            album: album,
+            durationSeconds: duration,
+            requireAlbumEditionProof: true);
+    expect(
+        matches('Echo', 'Echo',
+            album: 'Night (Explicit)', uploadAlbum: 'Night (Clean)'),
+        isFalse);
+    expect(matches('Echo', 'Echo', album: 'Night (Clean)'), isFalse);
+    expect(matches('Echo', 'Echo', album: 'Night', uploadAlbum: 'Unplugged'),
+        isFalse);
+    expect(matches('Echo', 'Echo', uploadAlbum: 'Live Forever'), isTrue);
+    expect(
+        matches('Echo', 'Echo',
+            album: 'Night (Clean)', uploadAlbum: 'Night - Clean'),
+        isTrue);
+    expect(
+        matches('Echo', 'Echo',
+            album: 'Night (Clean)',
+            uploadAlbum: 'Night - Clean',
+            duration: null),
+        isFalse);
+    expect(
+        matches('Echo', 'Echo', album: 'Night', uploadAlbum: 'MTV Unplugged'),
+        isFalse);
+    expect(
+        matches('Echo (Live)', 'Echo (Live)', uploadAlbum: 'Night (Karaoke)'),
+        isFalse);
+    expect(matches('Live Forever', 'Live Forever', uploadAlbum: 'Night (Live)'),
+        isFalse);
+    expect(matches('Echo (Live at Dawn)', 'Echo - Live at Dawn'), isTrue);
+    expect(matches('Echo (Live at Dawn)', 'Echo - Live at Dusk'), isFalse);
+    expect(
+        matches('Echo (Live at Dawn)', 'Echo - Live at Dawn', duration: null),
+        isFalse);
+    expect(
+        matches('Echo (Live at Dawn)', 'Echo - Live at Dawn',
+            duration: null, album: 'Night', uploadAlbum: 'Night'),
+        isTrue);
+  });
+
+  test(
+      'recording identity retains word boundaries and ordered featured artists',
+      () {
+    bool verified(String artist, String uploader, String title) =>
+        matchesMusicRecording(
+            MusicTrack(
+                videoId: _playable,
+                title: title,
+                uploaderName: uploader,
+                verifiedRecordingPublisher: true,
+                durationSeconds: 180),
+            title: 'Echo',
+            artist: artist,
+            durationSeconds: 180);
+    expect(verified('A BC', 'AB C', 'AB C - Echo (Official Audio)'), isFalse);
+    expect(
+        verified('A BC', 'ABCVEVO', 'AB C - Echo (Official Video)'), isFalse);
+    expect(verified('A BC', 'ABCVEVO', 'A BC - Echo (Official Video)'), isTrue);
+    const track = MusicTrack(
+        videoId: _playable,
+        title: 'Echo',
+        artists: ['Ada & Co', 'Birch'],
+        isArtTrack: true);
+    bool credits(String artist) =>
+        matchesMusicRecording(track, title: 'Echo', artist: artist);
+    expect(credits('Ada & Co feat. Birch'), isTrue);
+    expect(credits('Ada & Co featuring Birch'), isTrue);
+    expect(credits('Birch feat. Ada & Co'), isFalse);
+    expect(credits('Ada & Co'), isFalse);
   });
 
   test(
