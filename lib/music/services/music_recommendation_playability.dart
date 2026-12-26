@@ -25,10 +25,7 @@ import '../models/music_similar_radio_preferences.dart';
 import '../models/music_track.dart';
 import 'browse_music_opening.dart';
 import 'music_catalog_service.dart'
-    show
-        musicDiscoveryMustStop,
-        isMusicGatewayAccessFailure,
-        isMusicBrowseConnectionFailure;
+    show isMusicGatewayAccessFailure, isMusicBrowseConnectionFailure;
 import 'music_genre_recording.dart';
 import 'music_playability_probe.dart';
 import 'music_video_match.dart';
@@ -1140,16 +1137,17 @@ final class MusicRecommendationPlayability {
       );
     } on Object catch (error) {
       if (!isCurrent()) return null;
-      if (musicDiscoveryMustStop(error) ||
+      final instance = error is InvidiousServiceError ? error : null;
+      final blocked = instance?.blocksFurtherFeedRequests ?? false;
+      if (blocked ||
           isMusicGatewayAccessFailure(error) ||
           (error is! TimeoutException &&
               isMusicBrowseConnectionFailure(error))) {
         _recordRouteFailure(server,
-            transient: !musicDiscoveryMustStop(error) &&
-                (error is! InvidiousServiceError || error.retryAfter == null) &&
+            transient: !blocked &&
+                instance?.retryAfter == null &&
                 isMusicBrowseConnectionFailure(error),
-            retryAfter:
-                error is InvidiousServiceError ? error.retryAfter : null);
+            retryAfter: instance?.retryAfter);
         return null;
       }
       if (isUnavailableMusicVideo(error) ||
@@ -1158,11 +1156,10 @@ final class MusicRecommendationPlayability {
       }
       // A single unexplained 500 is inconclusive for this recording. Let
       // a list detect a run of them without blocking unrelated requests.
-      if (error is InvidiousServiceError &&
-          error.statusCode == 500 &&
-          !error.isGatewayResponse &&
-          !error.responseWasHtml &&
-          !error.blocksFurtherFeedRequests) {
+      if (instance != null &&
+          instance.statusCode == 500 &&
+          !instance.isGatewayResponse &&
+          !instance.responseWasHtml) {
         request.metadataServerError = true;
       }
       if (error is Error &&

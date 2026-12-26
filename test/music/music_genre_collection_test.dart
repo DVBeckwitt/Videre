@@ -573,7 +573,8 @@ void main() {
   testWidgets('only consecutive ordinary metadata 500s pause a genre',
       (tester) async {
     catalog.probe = true;
-    catalog.chartFailure = MusicChartIncomplete(singles(9));
+    final rows = singles(9);
+    catalog.chartFailure = MusicChartIncomplete(rows);
     api.status = 500;
     api.onProbe = (index) async {
       if (index == 3) {
@@ -593,7 +594,40 @@ void main() {
     expect(api.probes, 10);
     expect(catalog.completed, 1);
     expect(retry, findsNothing);
+    final policy = MusicRecommendationPlayability.forProfile(db, db.profileId);
+    final route = BackendPlayback(_server);
+    expect(policy.preferenceFor(rows[2].toVideo(), route),
+        MusicPlayabilityPreference.rejected);
+    expect(policy.preferenceFor(rows.last.toVideo(), route),
+        MusicPlayabilityPreference.unknown);
   });
+
+  for (final denial in [
+    for (final status in [401, 403])
+      InvidiousServiceError('HTML', statusCode: status, responseWasHtml: true),
+    for (final status in [500, 503])
+      InvidiousServiceError('Denied',
+          statusCode: status, errorCode: 'Invalid scope'),
+  ]) {
+    testWidgets(
+        'metadata ${denial.errorCode ?? 'HTML'} ${denial.statusCode} stops the genre until manual retry',
+        (tester) async {
+      catalog.probe = true;
+      catalog.editorial = singles(8);
+      api.onProbe = (_) async => throw denial;
+      await show(tester);
+      final probes = api.probes;
+      expect(
+          probes,
+          inInclusiveRange(
+              1, MusicRecommendationPlayability.maximumConcurrent));
+      expect(tester.widget<TextButton>(retry).onPressed, isNotNull);
+      await tester.pump(const Duration(minutes: 1));
+      await tester.pumpAndSettle();
+      expect(api.probes, probes);
+      expect(catalog.attempts, isEmpty);
+    });
+  }
 
   testWidgets('a pending denial overrides repeated metadata 500s',
       (tester) async {
