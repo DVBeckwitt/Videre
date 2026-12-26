@@ -678,6 +678,35 @@ void main() {
         });
       }
 
+      test('DVB uses the public list before its failing Lo-Fi mix redirect',
+          () async {
+        const dvb =
+            Server(id: 'dvb', url: 'https://invidious.dvbeckwitt.duckdns.org/');
+        await db.upsertServer(dvb);
+        await InstanceActivityPreferences.save(
+            db,
+            InstanceActivity.music,
+            InstanceActivityPreference(
+                primaryChoice: InstanceActivityPreferences.choiceId(dvb)));
+        await db.saveSetting(SettingsValue(browsingCountry, 'US'));
+        final full = usMusicGenreFullPlaylists['lo-fi']!;
+        respond = (request) async {
+          if (request.url.path != '/api/v1/playlists/${full.id}') {
+            return http.Response('Mix unavailable', 500, request: request);
+          }
+          return _json({
+            ...page(author: full.publisher),
+            'playlistId': full.id,
+            'title': 'Lofi Hip Hop',
+          }, request);
+        };
+        final tracks = await catalog.getEditorialGenreSongs('lo-fi',
+            isCurrent: () => true);
+        expect(tracks.map((item) => item.videoId).toSet().length,
+            greaterThanOrEqualTo(50));
+        expect(requests.single.url.host, Uri.parse(dvb.url).host);
+      });
+
       test('short House mix uses the checked public list before search',
           () async {
         await db.saveSetting(SettingsValue(browsingCountry, 'US'));

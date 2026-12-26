@@ -317,9 +317,9 @@ with a dedicated YouTube Music chart. If there is no chart or it has fewer
 than 50 eligible songs, Videre looks for a public genre playlist through your
 Music instance. US sources include YouTube Music lists for House, Lo-Fi,
 Opera, Trap, Salsa and Bluegrass, The Ambient Zone for Ambient, Vevo for Afrobeats,
-Deutsche Grammophon for Classical and Redlist for Blues. On NerdVPN, Videre
-tries a regular public playlist first for genres where YouTube Music tends
-to return short, overlapping lists. These are unranked
+Deutsche Grammophon for Classical and Redlist for Blues. On NerdVPN and
+DVB, Videre tries a regular public playlist first for genres where a mix
+can repeat songs or fail to load. These are unranked
 Discover selections. Videre checks the publisher, playlist ID, genre and
 visibility. Videre can check later pages when the first page contains too
 many unavailable songs, sets or duplicates. If a public list has disappeared,
