@@ -1,6 +1,6 @@
 class Country {
-  String code;
-  String name;
+  final String code;
+  final String name;
 
-  Country(this.code, this.name);
+  const Country(this.code, this.name);
 }

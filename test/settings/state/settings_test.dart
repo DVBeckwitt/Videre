@@ -1979,6 +1979,8 @@ Future<void> main() async {
 
     expect(settingsCubit.state.country.code, 'FR');
     expect(SettingsState.init().country.code, 'FR');
+    await settingsCubit.selectCountry('No matching country');
+    expect(SettingsState.init().country.code, 'FR');
   });
 
   test('TV defaults include History without changing phone sections', () {

@@ -138,9 +138,10 @@ class SettingsCubit extends Cubit<SettingsState> {
   }
 
   Future<void> selectCountry(String selected) async {
-    await setCountry(countryCodes.firstWhere(
+    final country = countryCodes.firstWhere(
         (element) => element.name == selected,
-        orElse: () => state.country));
+        orElse: () => state.country);
+    await _set(browsingCountry, country.code);
   }
 
   toggleSslVerification(bool value) async {
@@ -664,14 +665,6 @@ class SettingsCubit extends Cubit<SettingsState> {
 
   setPlayRecommendedNext(bool b) async =>
       await _set(playRecommendedNextSettingName, b);
-
-  Future<void> setCountry(Country c) async {
-    String code = countryCodes
-        .firstWhere((element) => element.name == c.name,
-            orElse: () => state.country)
-        .code;
-    await _set(browsingCountry, code);
-  }
 
   setUseDash(bool b) async => await _set(useDashSettingName, b);
 

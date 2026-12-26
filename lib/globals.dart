@@ -29,7 +29,7 @@ final FileDB fileDb = FileDB();
 
 PackageInfo? packageInfo;
 
-List<Country> countryCodes = [
+const countryCodes = [
   Country('AD', 'Andorra'),
   Country('AE', 'United Arab Emirates'),
   Country('AF', 'Afghanistan'),

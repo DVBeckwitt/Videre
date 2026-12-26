@@ -367,7 +367,7 @@ Future<void> showTvDialog(
 
 Country getCountryFromCode(String code) {
   return countryCodes.firstWhere((element) => element.code == code,
-      orElse: () => Country('US', 'United States of America'));
+      orElse: () => const Country('US', 'United States of America'));
 }
 
 KeyEventResult onTvSelect(
