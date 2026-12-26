@@ -468,16 +468,8 @@ class SembastSqfDb extends IDbClient {
   }
 
   @override
-  Future<void> addToSearchHistory(SearchHistoryItem searchHistoryItem) async {
-    if (_fixedProfileId == null) {
-      return forProfile(profileId).addToSearchHistory(searchHistoryItem);
-    }
-    searchHistoryItem.time = DateTime.now().millisecondsSinceEpoch;
-    await _writeProfile((owner, txn) => owner.searchHistoryStore
-        .record(searchHistoryItem.search)
-        .put(txn, searchHistoryItem.toJson()));
-    await clearExcessSearchHistory();
-  }
+  Future<void> addToSearchHistory(SearchHistoryItem item) =>
+      _updateSearchHistory(item);
 
   @override
   Future<void> deleteFromSearchHistory(String search) async {
@@ -496,26 +488,35 @@ class SembastSqfDb extends IDbClient {
   }
 
   @override
-  Future<void> clearExcessSearchHistory() async {
-    if (_fixedProfileId == null) {
-      return forProfile(profileId).clearExcessSearchHistory();
-    }
-    final limit = int.parse(getSettings(searchHistoryLimitSettingName)?.value ??
-        searchHistoryDefaultLength);
+  Future<void> clearExcessSearchHistory() => _updateSearchHistory();
 
-    log.fine('History limit ? $limit');
-
-    var count = searchHistoryStore.countSync(db);
-    log.fine('search history clear $count/$limit');
-    if (count > limit) {
-      await _writeProfile((owner, txn) => owner.searchHistoryStore.delete(txn,
-          finder: Finder(
-              sortOrders: [SortOrder("time")],
-              offset: 0,
-              limit: count - limit)));
-      log.fine('clearing ${count - limit} history itens');
-    }
-  }
+  // Measure and prune the same snapshot, even when submissions overlap.
+  Future<void> _updateSearchHistory([SearchHistoryItem? item]) =>
+      _writeProfile((owner, txn) async {
+        final setting = await owner.settingsStore
+            .record(searchHistoryLimitSettingName)
+            .get(txn);
+        final limit = int.parse(
+            setting?['value'] as String? ?? searchHistoryDefaultLength);
+        final history = owner.searchHistoryStore;
+        if (limit <= 0) {
+          await history.delete(txn);
+          return;
+        }
+        final rows = owner._recentSearches(txn);
+        if (item != null) {
+          // Equal millisecond timestamps would otherwise sort by query text.
+          item.time = max(DateTime.now().millisecondsSinceEpoch,
+              (rows.firstOrNull?.time ?? 0) + 1);
+          await history.record(item.search).put(txn, item.toJson());
+        }
+        final expired = rows
+            .map((row) => row.search)
+            .where((key) => key != item?.search)
+            .skip(item == null ? limit : limit - 1)
+            .toList();
+        if (expired.isNotEmpty) await history.records(expired).delete(txn);
+      });
 
   @override
   Future<void> clearSearchHistory() async {
@@ -788,15 +789,16 @@ class SembastSqfDb extends IDbClient {
     }
   }
 
+  List<SearchHistoryItem> _recentSearches(DatabaseClient client) =>
+      searchHistoryStore
+          .findSync(client)
+          .map((row) => SearchHistoryItem.fromJson(row.value))
+          .toList()
+        ..sort((a, b) => b.time.compareTo(a.time));
+
   @override
-  List<String> getSearchHistory() {
-    var list = searchHistoryStore
-        .findSync(db)
-        .map((e) => SearchHistoryItem.fromJson(e.value))
-        .toList();
-    list.sort((a, b) => b.time.compareTo(a.time));
-    return list.map((e) => e.search).toList();
-  }
+  List<String> getSearchHistory() =>
+      _recentSearches(db).map((row) => row.search).toList();
 
   @override
   Server? getServer(String key) {

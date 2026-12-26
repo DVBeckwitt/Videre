@@ -36,6 +36,49 @@ void main() {
 
   tearDown(() => database.close());
 
+  test('overlapping history cleanups keep the newest searches', () async {
+    await database
+        .saveSetting(SettingsValue(searchHistoryLimitSettingName, '2'));
+    for (var i = 0; i < 6; i++) {
+      await database.searchHistoryStore
+          .record('query $i')
+          .put(database.db, SearchHistoryItem('query $i', i).toJson());
+    }
+    await Future.wait([
+      database.clearExcessSearchHistory(),
+      database.clearExcessSearchHistory(),
+    ]);
+    expect(database.getSearchHistory(), ['query 5', 'query 4']);
+  });
+
+  test('a burst of search submissions keeps the last distinct queries',
+      () async {
+    await database
+        .saveSetting(SettingsValue(searchHistoryLimitSettingName, '3'));
+    await Future.wait([
+      for (final query in ['d', 'c', 'b', 'a', 'c', 'e'])
+        database.addToSearchHistory(SearchHistoryItem(query, 0)),
+    ]);
+    expect(database.getSearchHistory(), ['e', 'c', 'a']);
+  });
+
+  test('search order survives a clock change and a repeat at the limit',
+      () async {
+    await database
+        .saveSetting(SettingsValue(searchHistoryLimitSettingName, '2'));
+    final tomorrow =
+        DateTime.now().add(const Duration(days: 1)).millisecondsSinceEpoch;
+    await database.searchHistoryStore
+        .record('a')
+        .put(database.db, SearchHistoryItem('a', tomorrow).toJson());
+    await database.addToSearchHistory(SearchHistoryItem('b', 0));
+    expect(database.getSearchHistory(), ['b', 'a']);
+    await database.addToSearchHistory(SearchHistoryItem('a', 0));
+    expect(database.getSearchHistory(), ['a', 'b']);
+    await database.addToSearchHistory(SearchHistoryItem('c', 0));
+    expect(database.getSearchHistory(), ['c', 'a']);
+  });
+
   test('legacy stores become one Default library without rewriting accounts',
       () async {
     final directory = await Directory.systemTemp.createTemp('videre-profiles-');
