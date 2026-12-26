@@ -1333,6 +1333,28 @@ void main() {
         return BackendPlayback.instanceFallback(selected, backup);
       }
 
+      test(
+          'Watch queue respects hidden suggestions and keeps Play Recommended Next',
+          () async {
+        const next = Video(videoId: 'recommended');
+        const current = Video(videoId: recording, recommendedVideos: [
+          next,
+          Video(videoId: 'hidden', filterHide: true),
+        ]);
+        await settings.setPlayRecommendedNext(true);
+        expect(video.playbackQueue(current), [current, next]);
+        await settings.setHideSuggestedVideos(true);
+        expect(video.playbackQueue(current), [current]);
+        expect(settings.state.playRecommendedNext, isTrue);
+        await settings.setDistractionFreeMode(true);
+        await settings.setHideSuggestedVideos(false);
+        expect(video.playbackQueue(current), [current]);
+        await settings.setDistractionFreeMode(false);
+        expect(video.playbackQueue(current), [current, next]);
+        await settings.setPlayRecommendedNext(false);
+        expect(video.playbackQueue(current), [current]);
+      });
+
       test('public Watch 404 opens B only on an explicit choice', () async {
         final route = await enableBackup();
         final failed = video.stream.firstWhere((state) => !state.loadingVideo);
@@ -1866,9 +1888,14 @@ void main() {
       expect(player.state.mediaCommand, isNull);
     });
 
-    for (final queueEdited in [false, true]) {
+    for (final (queueEdited, hideSuggestions) in [
+      (false, false),
+      (true, false),
+      (false, true),
+      (true, true),
+    ]) {
       test(
-          'Watch dispatch precedes details and keeps queue ownership (edited = $queueEdited)',
+          'Watch dispatch precedes details and keeps queue ownership (edited = $queueEdited, hidden = $hideSuggestions)',
           () async {
         service = FakeService();
         final app = TestAppCubit(AppState(0, null, HomeLayout()));
@@ -1914,6 +1941,7 @@ void main() {
             type: MediaEventType.playbackSample,
             value: Duration(milliseconds: 50)));
         await detailsRequested.future;
+        if (hideSuggestions) await settings.setHideSuggestedVideos(true);
         if (queueEdited) player.queueVideos([manuallyQueued]);
         final enriched = player.stream.firstWhere(
             (state) => state.currentlyPlaying?.title == 'Display title');
@@ -1925,8 +1953,12 @@ void main() {
         expect(player.state.currentlyPlaying?.author, 'Recording author');
         expect(player.state.currentlyPlaying?.playbackSourceId, same(source));
         expect(player.state.mediaCommand, same(command));
-        expect(player.state.playQueue,
-            [queueEdited ? manuallyQueued.videoId : recommended.videoId]);
+        expect(player.state.playQueue, [
+          if (queueEdited)
+            manuallyQueued.videoId
+          else if (!hideSuggestions)
+            recommended.videoId,
+        ]);
       });
     }
 

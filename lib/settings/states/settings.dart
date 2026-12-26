@@ -950,6 +950,9 @@ class SettingsCubit extends Cubit<SettingsState> {
   Future<void> setDistractionFreeMode(bool b) =>
       _set(distractionFreeModeSettingName, b);
 
+  Future<void> setHideSuggestedVideos(bool value) =>
+      _saveSettingInOrder(hideSuggestedVideosSettingName, value.toString);
+
   Future<void> setHideCommentsByDefault(bool value) =>
       _saveSettingInOrder(hideCommentsByDefaultSettingName, value.toString);
 
@@ -1417,6 +1420,11 @@ sealed class SettingsState with _$SettingsState {
 
   bool get distractionFreeMode =>
       _get(distractionFreeModeSettingName)?.value == "true";
+
+  bool get hideSuggestedVideos =>
+      _get(hideSuggestedVideosSettingName)?.value == 'true';
+
+  bool get showSuggestedVideos => !distractionFreeMode && !hideSuggestedVideos;
 
   bool get hideCommentsByDefault =>
       _get(hideCommentsByDefaultSettingName)?.value == 'true';

@@ -180,12 +180,16 @@ class _Downloads extends Cubit<DownloadManagerState>
 class _Settings extends Fake implements SettingsCubit {
   final bool autoplay;
   final bool distractionFree;
+  final bool hideSuggested;
   final bool? playOnLoad;
   @override
   final AppCubit appCubit;
 
   _Settings(this.appCubit,
-      {this.autoplay = false, this.distractionFree = false, this.playOnLoad});
+      {this.autoplay = false,
+      this.distractionFree = false,
+      this.hideSuggested = false,
+      this.playOnLoad});
   @override
   Stream<SettingsState> get stream => const Stream.empty();
 
@@ -198,6 +202,8 @@ class _Settings extends Fake implements SettingsCubit {
           SettingsValue(playRecommendedNextSettingName, '$autoplay'),
       distractionFreeModeSettingName:
           SettingsValue(distractionFreeModeSettingName, '$distractionFree'),
+      hideSuggestedVideosSettingName:
+          SettingsValue(hideSuggestedVideosSettingName, '$hideSuggested'),
       if (playOnLoad != null)
         playerAutoplayOnLoad:
             SettingsValue(playerAutoplayOnLoad, '$playOnLoad'),
@@ -372,13 +378,14 @@ void main() {
     });
   }
 
-  for (final (autoplay, distractionFree) in [
-    (false, false),
-    (true, false),
-    (true, true),
+  for (final (autoplay, distractionFree, hideSuggested) in [
+    (false, false, false),
+    (true, false, false),
+    (true, true, false),
+    (true, false, true),
   ]) {
     testWidgets(
-        'TV Watch observes related-video settings ($autoplay, $distractionFree)',
+        'TV Watch observes related-video settings ($autoplay, $distractionFree, $hideSuggested)',
         (tester) async {
       service = _Service(recommendations: const [
         Video(videoId: 'next', title: 'Recommended video'),
@@ -396,12 +403,18 @@ void main() {
         ),
         autoplay ? const Size(1280, 900) : const Size(720, 360),
         settings: _Settings(app,
-            autoplay: autoplay, distractionFree: distractionFree),
+            autoplay: autoplay,
+            distractionFree: distractionFree,
+            hideSuggested: hideSuggested),
       );
 
       final play = find.byIcon(Icons.play_arrow);
       expect(play.hitTestable(), findsOneWidget);
       expect(find.text('A video').hitTestable(), findsOneWidget);
+      final visible = !distractionFree && !hideSuggested;
+      expect(find.byType(RecommendedVideos),
+          visible ? findsOneWidget : findsNothing);
+      expect(find.text('Recommended'), visible ? findsOneWidget : findsNothing);
       expect(router.playback, isNull,
           reason: 'An explicit Details route does not auto-start.');
       expect(router.replacements, 0);
@@ -411,9 +424,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(router.playback?.startAt, const Duration(seconds: 12));
       expect(router.playback?.videos.map((video) => video.videoId),
-          ['video', if (autoplay && !distractionFree) 'next']);
-      expect(find.byType(RecommendedVideos),
-          distractionFree ? findsNothing : findsOneWidget);
+          ['video', if (autoplay && visible) 'next']);
       expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox.shrink());
     });

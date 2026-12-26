@@ -2,6 +2,8 @@ import 'package:flutter/foundation.dart';
 
 import 'package:clipious/content_filter/community_filter.dart';
 import 'package:clipious/l10n/generated/app_localizations.dart';
+import 'package:clipious/settings/models/db/settings.dart'
+    show hideSuggestedVideosSettingName;
 import 'package:clipious/settings/models/search_history_control.dart';
 import 'package:clipious/settings/models/settings_search_entry.dart';
 import 'package:clipious/settings/views/screens/app_updates.dart';
@@ -36,6 +38,24 @@ List<SettingsSearchEntry> generalSettingsSearchEntries(
       ],
       destination: (_, focusNode) =>
           AppUpdatesScreen(television: television, focusNode: focusNode),
+    ),
+    SettingsSearchEntry(
+      id: hideSuggestedVideosSettingName,
+      title: locals.hideSuggestedVideos,
+      category: locals.browsing,
+      description: television
+          ? locals.hideSuggestedVideosTvDescription
+          : locals.hideSuggestedVideosDescription,
+      keywords: [
+        locals.recommended,
+        locals.distractionFreeMode,
+        locals.addRecommendedToQueue,
+        'Watch',
+        'recommendations',
+        'suggestions',
+      ],
+      destination: (_, focusNode) =>
+          WatchSuggestionsSetting(focusNode: focusNode, television: television),
     ),
     if (!television)
       SettingsSearchEntry(

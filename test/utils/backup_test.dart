@@ -1288,6 +1288,21 @@ void main() {
     expect(target.getSettings(hideCommentsByDefaultSettingName)?.value, 'true');
   });
 
+  test('Watch suggested video visibility survives portable backup restore',
+      () async {
+    for (final value in ['true', 'false']) {
+      await source
+          .saveSetting(SettingsValue(hideSuggestedVideosSettingName, value));
+      final backup = UserBackup.parse((await source.exportBackup()).encode());
+      await target.restoreBackup(backup, replace: true);
+      expect(target.getSettings(hideSuggestedVideosSettingName)?.value, value);
+    }
+    expect(
+        UserBackup.validSetting(
+            SettingsValue(hideSuggestedVideosSettingName, 'yes')),
+        isFalse);
+  });
+
   test('watched subscription visibility survives backup restore', () async {
     for (final value in ['true', 'false']) {
       await source.saveSetting(

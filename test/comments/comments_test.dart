@@ -19,6 +19,7 @@ import 'package:clipious/player/models/media_event.dart';
 import 'package:clipious/player/states/player.dart';
 import 'package:clipious/player/views/components/flow_watch_side_pane.dart';
 import 'package:clipious/player/views/components/minimize_on_swipe_down.dart';
+import 'package:clipious/player/views/components/video_queue.dart';
 import 'package:clipious/playlists/models/playlist.dart';
 import 'package:clipious/service.dart';
 import 'package:clipious/settings/models/db/server.dart';
@@ -27,6 +28,7 @@ import 'package:clipious/settings/states/settings.dart';
 import 'package:clipious/utils/models/image_object.dart';
 import 'package:clipious/videos/models/video.dart';
 import 'package:clipious/videos/views/components/flow_watch_body.dart';
+import 'package:clipious/videos/views/components/recommended_videos.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_cache_manager/flutter_cache_manager.dart';
@@ -117,12 +119,14 @@ Future<_CommentsPlayer> _pumpComments(
   Widget child, {
   bool scrollable = true,
   Video? playingVideo,
+  List<Video> queue = const [],
   bool opening = false,
 }) async {
   final app = TestAppCubit(AppState(0, null, HomeLayout()));
   app.intentDataStreamSubscription = const Stream<void>.empty().listen((_) {});
   final settings = TestSettingsCubit(SettingsState.init(), app);
-  final player = _CommentsPlayer(PlayerState.init(null), settings);
+  final player =
+      _CommentsPlayer(PlayerState.init(null).copyWith(videos: queue), settings);
   if (playingVideo != null && opening) {
     await tester.runAsync(() async => player.opening(playingVideo));
   } else if (playingVideo != null) {
@@ -137,6 +141,7 @@ Future<_CommentsPlayer> _pumpComments(
   });
   await tester.pumpWidget(MultiBlocProvider(
     providers: [
+      BlocProvider<AppCubit>.value(value: app),
       BlocProvider<PlayerCubit>.value(value: player),
       BlocProvider<SettingsCubit>.value(value: settings),
     ],
@@ -321,6 +326,67 @@ void main() {
   }
 
   final openComments = find.byKey(const ValueKey('watch-open-comments'));
+  for (final wide in [false, true]) {
+    testWidgets('Flow Watch hides only suggested videos (side pane: $wide)',
+        (tester) async {
+      const related = Video(videoId: 'related0001', title: 'Suggested fixture');
+      const video = Video(
+          videoId: 'current0001',
+          lengthSeconds: 120,
+          description: '0:00 Start\n0:30 Second chapter',
+          recommendedVideos: [related]);
+      const queued = Video(videoId: 'queued00001', title: 'Queued fixture');
+      Widget? opened;
+      void open(String title, Widget child, bool scrollable) => opened = child;
+      final body = FlowWatchBody(
+          video: video,
+          inPlayer: true,
+          onOpenPanel: open,
+          queueDockVisible: wide,
+          showRelated: !wide);
+      final player = await _pumpComments(
+          tester,
+          wide
+              ? Row(children: [
+                  Expanded(child: SingleChildScrollView(child: body)),
+                  Expanded(
+                      child: FlowWatchSidePane(
+                          video: video,
+                          panel: null,
+                          onOpen: open,
+                          onClose: () {})),
+                ])
+              : body,
+          scrollable: !wide,
+          playingVideo: video,
+          queue: [video, queued]);
+      fakeService.responses.single.complete(
+          VideoComments(1, video.videoId, null, [_comment('Comment fixture')]));
+      await tester.pumpAndSettle();
+      expect(find.text(related.title!), findsOneWidget);
+      final header = find.text('Recommended');
+      if (wide) expect(header, findsOneWidget);
+      await tester.runAsync(() => player.settings.setHideSuggestedVideos(true));
+      await tester.pumpAndSettle();
+      expect(find.byType(RecommendedVideos), findsNothing);
+      expect(find.text(related.title!), findsNothing);
+      expect(header, findsNothing);
+      expect(openComments, findsOneWidget);
+      expect(find.text('Comment fixture'), findsOneWidget);
+      expect(find.byKey(const ValueKey('watch-chapter-rail')), findsOneWidget);
+      final queue = find.byKey(const ValueKey('watch-open-queue'));
+      await tester.ensureVisible(queue);
+      await tester.tap(queue);
+      expect(opened, isA<VideoQueue>());
+      expect(player.state.videos, [video, queued]);
+      await tester
+          .runAsync(() => player.settings.setHideSuggestedVideos(false));
+      await tester.pumpAndSettle();
+      expect(find.text(related.title!), findsOneWidget);
+      expect(fakeService.requests, hasLength(1));
+    });
+  }
+
   testWidgets('Watch waits for playback before requesting optional comments',
       (tester) async {
     final player = await _pumpComments(

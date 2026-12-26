@@ -4306,7 +4306,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
               video,
         ]));
         if (queueUnedited &&
-            !settings.state.distractionFreeMode &&
+            settings.state.showSuggestedVideos &&
             settings.state.playRecommendedNext) {
           queueVideos(details.recommendedVideos
               .where((video) => !video.filterHide && !hideCommunityVideo(video))

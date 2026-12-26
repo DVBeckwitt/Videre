@@ -143,6 +143,7 @@ const musicDownloadOrderSettingName = 'music-download-order';
 const navigationBarLabelBehaviorSettingName = 'navigation-bar-label-behavior';
 const refreshOnActiveTabTapSettingName = 'refresh-on-active-tab-tap';
 const distractionFreeModeSettingName = 'distraction-free-mode';
+const hideSuggestedVideosSettingName = 'hide-suggested-videos';
 const hideCommentsByDefaultSettingName = 'hide-comments-by-default';
 const hideWatchedSubscriptionsSettingName = 'hide-watched-subscriptions';
 const showSubscriptionGroupsSettingName = 'show-subscription-groups';

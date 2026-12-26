@@ -19,6 +19,7 @@ import '../../components/app_language_picker.dart';
 import '../../../../feedback/views/open_feedback.dart';
 import '../../../../downloads/views/components/download_folder.dart';
 import '../../../states/settings.dart';
+import '../../../models/db/settings.dart' show hideSuggestedVideosSettingName;
 import '../../../models/theme_palette.dart';
 import '../../screens/community_filter_settings.dart';
 import '../../screens/app_updates.dart';
@@ -151,6 +152,36 @@ class TVSettingsScreen extends StatelessWidget {
                       openAppUpdates(context, television: true),
                 ),
                 SettingsTitle(title: locals.browsing),
+                SettingsTile(
+                  title: locals.distractionFreeMode,
+                  description: locals.distractionFreeModeDescription,
+                  onSelected: (_) =>
+                      cubit.setDistractionFreeMode(!state.distractionFreeMode),
+                  trailing: ExcludeFocus(
+                    child: Switch(
+                      value: state.distractionFreeMode,
+                      onChanged: cubit.setDistractionFreeMode,
+                    ),
+                  ),
+                ),
+                SettingsTile(
+                  key: const ValueKey(hideSuggestedVideosSettingName),
+                  title: locals.hideSuggestedVideos,
+                  description: state.distractionFreeMode
+                      ? locals.hideSuggestedVideosOverride
+                      : locals.hideSuggestedVideosTvDescription,
+                  enabled: !state.distractionFreeMode,
+                  onSelected: (_) =>
+                      cubit.setHideSuggestedVideos(!state.hideSuggestedVideos),
+                  trailing: ExcludeFocus(
+                    child: Switch(
+                      value: !state.showSuggestedVideos,
+                      onChanged: state.distractionFreeMode
+                          ? null
+                          : cubit.setHideSuggestedVideos,
+                    ),
+                  ),
+                ),
                 SettingsTile(
                   title: locals.localRecommendations,
                   description: locals.recommendationLearningHint,

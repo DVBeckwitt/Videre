@@ -985,7 +985,7 @@ class VideoCubit extends Cubit<VideoState> {
 
   List<Video> playbackQueue(Video video) => [
         video,
-        if (!settings.state.distractionFreeMode &&
+        if (settings.state.showSuggestedVideos &&
             settings.state.playRecommendedNext)
           ...video.recommendedVideos
               .where((item) => !item.filterHide && !hideCommunityVideo(item)),

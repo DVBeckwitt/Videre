@@ -630,6 +630,82 @@ void main() {
     await tester.pumpAndSettle();
   }
 
+  for (final tv in [false, true]) {
+    testWidgets('Watch suggestion search changes only suggestions (TV $tv)',
+        (tester) async {
+      await mountSettings(tester, television: tv);
+      expect(settings.state.showSuggestedVideos, isTrue);
+      await tester.runAsync(() => settings.setPlayRecommendedNext(true));
+      const query = 'hide recommended videos';
+      final result = searchResult(hideSuggestedVideosSettingName);
+      if (tv) {
+        await tester.sendKeyEvent(LogicalKeyboardKey.select);
+        await tester.pumpAndSettle();
+        await submitTvQuery(tester, query);
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+        await tester.pumpAndSettle();
+        expect(hasPrimaryFocus(tester, result), isTrue);
+        await tester.sendKeyEvent(LogicalKeyboardKey.select);
+        await tester.pumpAndSettle();
+      } else {
+        await tapAndSettle(tester, entry);
+        await tester.enterText(input, query);
+        await tester.pumpAndSettle();
+        await tapAndSettle(tester, result);
+      }
+      final toggle = find.byKey(const ValueKey(hideSuggestedVideosSettingName));
+      expect(hasPrimaryFocus(tester, toggle), isTrue);
+      await tester.runAsync(() async {
+        final saved =
+            settings.stream.firstWhere((state) => state.hideSuggestedVideos);
+        if (tv) {
+          await tester.sendKeyEvent(LogicalKeyboardKey.select);
+        } else {
+          await tester.tap(toggle);
+        }
+        await saved.timeout(const Duration(seconds: 5));
+      });
+      await tester.pumpAndSettle();
+      final saved = SettingsState.init();
+      expect(saved.showSuggestedVideos, isFalse);
+      expect(saved.distractionFreeMode, isFalse);
+      expect(saved.hideCommentsByDefault, isFalse);
+      expect(saved.playRecommendedNext, isTrue);
+    }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+  }
+
+  testWidgets('Browsing explains when distraction free mode hides suggestions',
+      (tester) async {
+    await mountSettings(tester,
+        size: const Size(360, 640), textScaler: TextScaler.linear(1.6));
+    await tester.runAsync(() => settings.setDistractionFreeMode(true));
+    await tapAndSettle(tester, find.text('Browsing'));
+    final row = find.byKey(const ValueKey(hideSuggestedVideosSettingName));
+    final toggle = find.descendant(of: row, matching: find.byType(Switch));
+    await scrollTo(tester, toggle);
+    expect(tester.widget<Switch>(toggle).value, isTrue);
+    expect(tester.widget<Switch>(toggle).onChanged, isNull);
+    expect(
+        find.textContaining('Turn off Distraction free mode'), findsOneWidget);
+    expect(settings.state.hideSuggestedVideos, isFalse);
+    await tester.runAsync(() => settings.setDistractionFreeMode(false));
+    await tester.pumpAndSettle();
+    expect(tester.widget<Switch>(toggle).value, isFalse);
+    await scrollTo(tester, toggle);
+    await tester.runAsync(() async {
+      final saved =
+          settings.stream.firstWhere((state) => state.hideSuggestedVideos);
+      await tester.tap(toggle);
+      await saved.timeout(const Duration(seconds: 5));
+      await settings.setDistractionFreeMode(true);
+      await settings.setDistractionFreeMode(false);
+    });
+    await tester.pumpAndSettle();
+    expect(tester.widget<Switch>(toggle).value, isTrue);
+    expect(SettingsState.init().hideSuggestedVideos, isTrue);
+    expect(tester.takeException(), isNull);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
   Future<void> back(WidgetTester tester) async {
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
@@ -639,6 +715,38 @@ void main() {
     await tester.sendKeyEvent(key);
     await tester.pumpAndSettle();
   }
+
+  testWidgets('TV can unlock and hide suggestions without losing focus',
+      (tester) async {
+    await mountSettings(tester, television: true);
+    await tester.runAsync(() => settings.setDistractionFreeMode(true));
+    await remote(tester, LogicalKeyboardKey.select);
+    await submitTvQuery(tester, 'hide suggestions');
+    await remote(tester, LogicalKeyboardKey.arrowDown);
+    expect(
+        hasPrimaryFocus(tester, searchResult(hideSuggestedVideosSettingName)),
+        isTrue);
+    await remote(tester, LogicalKeyboardKey.select);
+    final master = find.widgetWithText(SwitchListTile, 'Distraction free mode');
+    expect(hasPrimaryFocus(tester, master), isTrue);
+    await tester.runAsync(() async {
+      final saved = settings.stream.firstWhere((s) => !s.distractionFreeMode);
+      await tester.sendKeyEvent(LogicalKeyboardKey.select);
+      await saved.timeout(const Duration(seconds: 5));
+    });
+    await tester.pumpAndSettle();
+    expect(hasPrimaryFocus(tester, master), isTrue);
+    await remote(tester, LogicalKeyboardKey.arrowDown);
+    final toggle = find.byKey(const ValueKey(hideSuggestedVideosSettingName));
+    expect(hasPrimaryFocus(tester, toggle), isTrue);
+    await tester.runAsync(() async {
+      final saved = settings.stream.firstWhere((s) => s.hideSuggestedVideos);
+      await tester.sendKeyEvent(LogicalKeyboardKey.select);
+      await saved.timeout(const Duration(seconds: 5));
+    });
+    await tester.pumpAndSettle();
+    expect(settings.state.showSuggestedVideos, isFalse);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
 
   Future<void> moveFocusTo(
     WidgetTester tester,
@@ -654,6 +762,26 @@ void main() {
     expect(target, findsOneWidget);
     expect(hasPrimaryFocus(tester, target), isTrue);
   }
+
+  testWidgets('TV settings select changes suggestions once and keeps focus',
+      (tester) async {
+    await mountSettings(tester, television: true);
+    final row = find.byKey(const ValueKey(hideSuggestedVideosSettingName));
+    await moveFocusTo(tester, row);
+    await remote(tester, LogicalKeyboardKey.arrowRight);
+    expect(hasPrimaryFocus(tester, row), isTrue);
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.select);
+    await tester.pumpAndSettle();
+    expect(settings.state.hideSuggestedVideos, isFalse);
+    await tester.runAsync(() async {
+      final saved = settings.stream.firstWhere((s) => s.hideSuggestedVideos);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.select);
+      await saved.timeout(const Duration(seconds: 5));
+    });
+    await tester.pumpAndSettle();
+    expect(settings.state.hideSuggestedVideos, isTrue);
+    expect(hasPrimaryFocus(tester, row), isTrue);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
 
   testWidgets(
       'phone settings expose only available size, skip and history steps',

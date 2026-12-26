@@ -178,8 +178,11 @@ class FlowWatchBody extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final locals = AppLocalizations.of(context)!;
-    final distractionFree = context
-        .select((SettingsCubit cubit) => cubit.state.distractionFreeMode);
+    final (distractionFree, showSuggestions) =
+        context.select((SettingsCubit cubit) => (
+              cubit.state.distractionFreeMode,
+              showRelated && cubit.state.showSuggestedVideos,
+            ));
     final showDislikes = context
         .select((SettingsCubit cubit) => cubit.state.useReturnYoutubeDislike);
     final channelId = video.authorId;
@@ -469,7 +472,7 @@ class FlowWatchBody extends StatelessWidget {
                     followPlayingSource: inPlayer,
                     onOpen: _openComments,
                   ),
-                  if (showRelated) ...[
+                  if (showSuggestions) ...[
                     const SizedBox(height: 14),
                     RecommendedVideos(
                       video: video,

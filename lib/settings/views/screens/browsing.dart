@@ -8,6 +8,8 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:clipious/l10n/generated/app_localizations.dart';
 import 'package:clipious/globals.dart';
 import 'package:clipious/router.dart';
+import 'package:clipious/settings/models/db/settings.dart'
+    show hideSuggestedVideosSettingName;
 import 'package:clipious/settings/states/settings.dart';
 import 'package:clipious/settings/views/screens/settings.dart';
 import '../components/app_language_picker.dart';
@@ -173,6 +175,7 @@ class BrowsingSettingsScreen extends StatelessWidget {
                     initialValue: state.distractionFreeMode,
                     onToggle: cubit.setDistractionFreeMode,
                   ),
+                  const WatchSuggestionsSetting(),
                   SettingsTile.switchTile(
                     leading: const Icon(Icons.chat_bubble_outline),
                     title: Text(locals.hideCommentsByDefault),
@@ -264,6 +267,78 @@ class BrowsingSettingsScreen extends StatelessWidget {
           ),
         );
       })),
+    );
+  }
+}
+
+class WatchSuggestionsSetting extends AbstractSettingsTile {
+  const WatchSuggestionsSetting(
+      {super.key, this.focusNode, this.television = false});
+
+  final FocusNode? focusNode;
+  final bool television;
+
+  @override
+  Widget build(BuildContext context) {
+    final locals = AppLocalizations.of(context)!;
+    final settings = context.watch<SettingsCubit>();
+    final locked = settings.state.distractionFreeMode;
+    final hidden = !settings.state.showSuggestedVideos;
+    const key = ValueKey(hideSuggestedVideosSettingName);
+    const icon = Icon(Icons.playlist_remove);
+    final title = Text(locals.hideSuggestedVideos);
+    final help = Text(locked
+        ? locals.hideSuggestedVideosOverride
+        : television
+            ? locals.hideSuggestedVideosTvDescription
+            : locals.hideSuggestedVideosDescription);
+    Future<void> save(bool value) async {
+      try {
+        await settings.setHideSuggestedVideos(value);
+      } catch (_) {
+        if (context.mounted) {
+          ScaffoldMessenger.of(context)
+              .showSnackBar(SnackBar(content: Text(locals.error)));
+        }
+      }
+    }
+
+    if (focusNode == null) {
+      return MergeSemantics(
+        child: SettingsTile.switchTile(
+          key: key,
+          leading: icon,
+          title: title,
+          description: help,
+          enabled: !locked,
+          initialValue: hidden,
+          onToggle: locked ? null : save,
+        ),
+      );
+    }
+    return Scaffold(
+      appBar: AppBar(title: Text(locals.browsing)),
+      body: SafeArea(
+        child: ListView(children: [
+          SwitchListTile(
+            autofocus: locked,
+            secondary: const Icon(Icons.self_improvement_outlined),
+            title: Text(locals.distractionFreeMode),
+            subtitle: Text(locals.distractionFreeModeDescription),
+            value: locked,
+            onChanged: settings.setDistractionFreeMode,
+          ),
+          SwitchListTile(
+            key: key,
+            focusNode: focusNode,
+            secondary: icon,
+            title: title,
+            subtitle: help,
+            value: hidden,
+            onChanged: locked ? null : save,
+          ),
+        ]),
+      ),
     );
   }
 }

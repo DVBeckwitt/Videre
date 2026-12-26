@@ -123,8 +123,8 @@ class _TvVideoScreenState extends State<TvVideoScreen> {
         final showDislikes = context.select(
             (SettingsCubit cubit) => cubit.state.useReturnYoutubeDislike);
         var tvCubit = context.read<TvVideoCubit>();
-        final distractionFree = context
-            .select((SettingsCubit cubit) => cubit.state.distractionFreeMode);
+        final showSuggestions = context
+            .select((SettingsCubit cubit) => cubit.state.showSuggestedVideos);
 
         final content = DefaultTextStyle(
           style: textTheme.bodyLarge!,
@@ -464,7 +464,7 @@ class _TvVideoScreenState extends State<TvVideoScreen> {
                                                   authorUrl: videoState
                                                       .video?.authorUrl,
                                                 ),
-                                                if (!distractionFree) ...[
+                                                if (showSuggestions) ...[
                                                   Padding(
                                                     padding:
                                                         const EdgeInsets.only(

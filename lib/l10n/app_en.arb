@@ -1282,6 +1282,10 @@
   "@distractionFreeModeDescription": {
     "description": "Description for distraction free mode"
   },
+  "hideSuggestedVideos": "Hide suggested videos",
+  "hideSuggestedVideosDescription": "Keep comments available. Hide related videos and stop adding them to the queue.",
+  "hideSuggestedVideosTvDescription": "Hide related videos and stop adding them to the queue.",
+  "hideSuggestedVideosOverride": "Turn off Distraction free mode to choose this separately.",
   "hideCommentsByDefault": "Hide comments by default",
   "@hideCommentsByDefault": {
     "description": "Title for the setting that blurs comment previews"

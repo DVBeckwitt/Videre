@@ -511,6 +511,7 @@ class UserBackup {
       useSearchHistorySettingName,
       skipExponentialSettingName,
       distractionFreeModeSettingName,
+      hideSuggestedVideosSettingName,
       refreshOnActiveTabTapSettingName,
       videoRewindAudioSettingName,
       hideCommentsByDefaultSettingName,
