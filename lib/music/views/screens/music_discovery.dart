@@ -880,6 +880,8 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
   int _generation = 0;
   bool _loading = false;
   Future<void>? _request;
+  Future<void>? _homeRefresh;
+  GlobalKey? _homeRetry;
   InvidiousServiceError? _pauseFailure;
   bool _resumedBackoff = false;
   VoidCallback? _resumeWhenReady;
@@ -942,6 +944,7 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
   @override
   void dispose() {
     _generation++;
+    _cancelHomeRefresh();
     MusicStartupPriority.active.removeListener(_startupChanged);
     _releaseDiscoveryPlayer?.call();
     _stopChecks();
@@ -1064,6 +1067,7 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
   }
 
   void _reset() {
+    _cancelHomeRefresh();
     _releaseDiscoveryPlayer?.call();
     _releaseDiscoveryPlayer = null;
     _generation++;
@@ -1094,6 +1098,7 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
   }
 
   void _cancelLoading() {
+    _cancelHomeRefresh();
     _releaseDiscoveryPlayer?.call();
     _releaseDiscoveryPlayer = null;
     _stopChecks();
@@ -1716,12 +1721,37 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
     }
   }
 
+  void _cancelHomeRefresh() {
+    _homeRefresh = null;
+    final action = _homeRetry;
+    if (action == null) return;
+    _homeRetry = null;
+    // The messenger spans routes. Only dismiss this Home's visible action.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (action.currentContext case final context?) {
+        ScaffoldMessenger.maybeOf(context)?.hideCurrentSnackBar();
+      }
+    });
+  }
+
   Future<void> _refreshHome(_DiscoverySession session) async {
     if (widget.filter == _DiscoverFilter.genres) return widget.refreshGenres();
     if (widget.filter == _DiscoverFilter.charts) {
       await _freshSelection.currentState?.refreshShelves();
       return;
     }
+    // The active Home tab can also be tapped while a pull awaits releases.
+    if (_homeRefresh case final pending?) return pending;
+    _cancelHomeRefresh();
+    final refresh = _homeRefresh = _refreshForYou(session);
+    try {
+      await refresh;
+    } finally {
+      if (identical(_homeRefresh, refresh)) _homeRefresh = null;
+    }
+  }
+
+  Future<void> _refreshForYou(_DiscoverySession session) async {
     final generation = _generation;
     bool current() =>
         generation == _generation && _pageVisible && _sameConnection(session);
@@ -1731,6 +1761,8 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
       setState(_clearPause);
     }
     final fresh = _freshSelection.currentState;
+    final releaseGeneration = fresh?._generation;
+    final selection = _artistSelectionRevision;
     final previous = fresh?._request;
     final freshWasLoading = fresh?._loading == true;
     final artist = _artist;
@@ -1745,14 +1777,49 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
         !identical(fresh, _freshSelection.currentState)) {
       return;
     }
-    // A chart or release request can finish while discovery is still loading.
+    // A release request can finish while discovery is still loading.
     // Reuse work started before or during this pull instead of requesting it twice.
-    final freshRequest = fresh._request;
-    if (freshWasLoading || !identical(previous, freshRequest)) {
-      await freshRequest;
-    } else if (!_paused) {
-      await fresh.refreshShelves();
+    var releases = fresh._request;
+    if (!freshWasLoading && identical(previous, releases)) {
+      if (_paused) return;
+      releases = fresh._loadReleases(refresh: true);
     }
+    final failure = _failures[artist];
+    await releases;
+    bool canRetry() =>
+        current() &&
+        !_paused &&
+        selection == _artistSelectionRevision &&
+        artist == _artist &&
+        failure != null &&
+        identical(failure, _failures[artist]) &&
+        identical(fresh, _freshSelection.currentState) &&
+        releaseGeneration == fresh._generation &&
+        identical(releases, fresh._request) &&
+        fresh._allReleasesFailed;
+    if (!mounted || !canRetry()) return;
+    final locals = AppLocalizations.of(context)!;
+    final messenger = ScaffoldMessenger.of(context);
+    final action = _homeRetry = GlobalKey();
+    messenger.showSnackBar(SnackBar(
+      onVisible: () {
+        if (action != _homeRetry || !canRetry()) {
+          messenger.hideCurrentSnackBar();
+        }
+      },
+      content: Text(_batches[artist]?.songs.isNotEmpty == true
+          ? locals.musicDiscoverRefreshFailed
+          : locals.musicLoadError),
+      action: SnackBarAction(
+        key: action,
+        label: locals.retry,
+        onPressed: () {
+          if (action == _homeRetry && canRetry()) {
+            unawaited(_refreshHome(session));
+          }
+        },
+      ),
+    ));
   }
 
   Future<_DiscoveryBatch> _rank(_DiscoverySession session,
@@ -2254,6 +2321,7 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
                                     scope == _scopeFor(recommendations)
                                 : readyNow(seed);
                             if (selected && seed != artist && available) {
+                              _cancelHomeRefresh();
                               setState(() {
                                 _loadingMore = null;
                                 _artist = seed;
@@ -3036,7 +3104,8 @@ class _FreshSelectionState extends State<_FreshSelection>
   final _releases = <String, List<MusicCollection>>{};
   final _checkedReleaseCache = <String>{};
   final _loadedReleases = <String>{};
-  List<MusicTrack> _chartTracks = const [];
+  List<MusicTrack>? _chartSnapshot;
+  List<MusicTrack> get _chartTracks => _chartSnapshot ?? const [];
   bool _partialChartTracks = false;
   List<MusicChartEntry> _providerChart = const [];
   MusicChartGenreIndex? _genreIndex;
@@ -3056,6 +3125,7 @@ class _FreshSelectionState extends State<_FreshSelection>
   bool _loading = false;
   Future<void>? _request;
   bool _prepared = false;
+  bool _allReleasesFailed = false;
   bool _chartPrepared = false;
   bool _retryChartOnVisit = false;
   bool _checkedChartCache = false;
@@ -3095,7 +3165,7 @@ class _FreshSelectionState extends State<_FreshSelection>
       _releases.clear();
       _checkedReleaseCache.clear();
       _loadedReleases.clear();
-      _chartTracks = const [];
+      _chartSnapshot = null;
       _providerChart = const [];
       _resetGenreClassification();
       if (!identical(widget.session.database, oldWidget.session.database) ||
@@ -3204,7 +3274,7 @@ class _FreshSelectionState extends State<_FreshSelection>
     for (final track in tracks) {
       unique.putIfAbsent(track.videoId, () => track);
     }
-    _chartTracks = unique.values.toList();
+    _chartSnapshot = unique.values.toList();
     _partialChartTracks = partial;
     _classifyChart();
   }
@@ -3304,14 +3374,14 @@ class _FreshSelectionState extends State<_FreshSelection>
 
   bool _isPublishedGenre(String? genre) => _publishedGenres.contains(genre);
 
-  // Keep the published ranking intact. If removing a set leaves a gap,
-  // offer separate Apple rows just as for a sparse filtered chart.
-  bool get _needsPublishedSupplement =>
+  // A complete snapshot can already exclude sets, including its final row.
+  bool _needsPublishedSupplement(int songs) =>
       _chartProvider == MusicChartProvider.youtubeMusic &&
+      _chartPrepared &&
+      _chartSnapshot != null &&
       !_partialChartTracks &&
       _chartFailure == null &&
-      _rankedChart.any((row) => !isGenreChartRecording(row)) &&
-      _rankedChart.where(isGenreChartRecording).length < musicChartMaximumLimit;
+      songs < musicChartMaximumLimit;
 
   String? get _appleGenreMarket {
     final market = _chartMarket;
@@ -3380,7 +3450,7 @@ class _FreshSelectionState extends State<_FreshSelection>
       if (reload) {
         _cancelChart();
         _resetGenreClassification();
-        _chartTracks = const [];
+        _chartSnapshot = null;
         _providerChart = const [];
         _chartPrepared = false;
         _retryChartOnVisit = false;
@@ -3435,12 +3505,16 @@ class _FreshSelectionState extends State<_FreshSelection>
     final session = widget.session;
     final market = _appleGenreMarket;
     final genre = _chartGenre;
+    final published = _isPublishedGenre(genre);
     if (market == null ||
         genre == null ||
-        (_isPublishedGenre(genre) && !_needsPublishedSupplement) ||
-        !_current(session) ||
+        (published
+            ? !_needsPublishedSupplement(
+                session.playability.individualGenreSongs(_chartTracks).length)
+            : _rankedChart.isEmpty) ||
+        !_sameScope(session) ||
+        !_supplementVisible ||
         widget.filter != _DiscoverFilter.charts ||
-        _rankedChart.isEmpty ||
         !refresh &&
             (_genreLoading ||
                 _genreFailed ||
@@ -3491,7 +3565,7 @@ class _FreshSelectionState extends State<_FreshSelection>
     setState(() {
       _cancelChart();
       _chartPrepared = true;
-      _chartTracks = const [];
+      _chartSnapshot = null;
       _resetGenreClassification();
       _chartFailure = const MusicPlaylistAccessChanged();
     });
@@ -3515,6 +3589,8 @@ class _FreshSelectionState extends State<_FreshSelection>
     final provider = _chartProvider;
     final market = _chartMarket;
     final genre = _chartGenre;
+    final publishedStock =
+        provider == MusicChartProvider.youtubeMusic && _isPublishedGenre(genre);
     final generation = _chartGeneration;
     final access = _chartAccess;
     final accessRevision = access?.value;
@@ -3525,7 +3601,8 @@ class _FreshSelectionState extends State<_FreshSelection>
       if (_storeLoading) _genreRevision++;
       _storePrepared = false;
       _storeLoading = false;
-      unawaited(_loadAppleGenres(refresh: true));
+      // A new published edition may fill the previous edition's gap.
+      if (!publishedStock) unawaited(_loadAppleGenres(refresh: true));
     }
 
     try {
@@ -3610,7 +3687,9 @@ class _FreshSelectionState extends State<_FreshSelection>
               (!musicDiscoveryMustStop(error) &&
                   !isMusicBrowseConnectionFailure(error)));
           // Opted-in classification has its own cached publisher feeds.
-          unawaited(_loadAppleGenres(revisit: revisit && error == null));
+          unawaited(_loadAppleGenres(
+              refresh: publishedStock && refresh,
+              revisit: revisit && error == null));
         }
       }
     }
@@ -3653,10 +3732,12 @@ class _FreshSelectionState extends State<_FreshSelection>
     final session = widget.session;
     final generation = _generation;
     final artists = widget.artists;
+    var failures = 0;
     bool current() => generation == _generation && _current(session);
     setState(() {
       _loading = true;
       _failure = null;
+      _allReleasesFailed = false;
     });
 
     try {
@@ -3692,8 +3773,10 @@ class _FreshSelectionState extends State<_FreshSelection>
             }
             return;
           }
+          failures++;
         }
       }
+      _allReleasesFailed = artists.isNotEmpty && failures == artists.length;
     } finally {
       if (mounted && generation == _generation) {
         setState(() {
@@ -3718,7 +3801,14 @@ class _FreshSelectionState extends State<_FreshSelection>
     if (_wantsChart) {
       _prepareChart(session);
     }
-    if (filter == _DiscoverFilter.charts) return _buildChart(context, session);
+    if (filter == _DiscoverFilter.charts) {
+      if (_chartProvider != MusicChartProvider.youtubeMusic) {
+        return _buildChart(context, session);
+      }
+      return ListenableBuilder(
+          listenable: session.playability.changes,
+          builder: (context, _) => _buildChart(context, session));
+    }
     if (filter != _DiscoverFilter.forYou) return const SizedBox.shrink();
 
     if (visible) {
@@ -3855,6 +3945,9 @@ class _FreshSelectionState extends State<_FreshSelection>
     });
   }
 
+  bool get _supplementVisible =>
+      _foreground && (_visible || _fullChartVisible?.call() == true);
+
   Widget _buildChart(BuildContext context, _DiscoverySession session,
       {MusicChartSelection? fullSelection}) {
     final chart = _chart;
@@ -3865,14 +3958,21 @@ class _FreshSelectionState extends State<_FreshSelection>
     final edition = market == null ? null : _provider?.editionLabel(market);
     final ranked = !stock || genre != null;
     final publishedGenre = _isPublishedGenre(genre);
-    final appleGenreMarket =
-        genre == null || publishedGenre && !_needsPublishedSupplement
-            ? null
-            : _appleGenreMarket;
+    final singles = session.playability.individualGenreSongs(_chartTracks);
+    final publishedGap =
+        publishedGenre && _needsPublishedSupplement(singles.length);
+    final appleGenreMarket = genre == null || publishedGenre && !publishedGap
+        ? null
+        : _appleGenreMarket;
     final locals = AppLocalizations.of(context)!;
     final recommendations = RecommendationService.forProfile(
         session.database, session.app.profileId);
-    final admitted = recommendations.eligibleMusic(_chartTracks);
+    final eligibleIds = {
+      for (final track in recommendations.eligibleMusic(_chartTracks))
+        track.videoId,
+    };
+    final admitted =
+        singles.where((track) => eligibleIds.contains(track.videoId));
     final tracks = admitted.take(_shelfSize).toList();
     final admittedById = {for (final track in admitted) track.videoId: track};
     final stockRanks = {
@@ -3911,30 +4011,31 @@ class _FreshSelectionState extends State<_FreshSelection>
     final accessRevision = _chartAccess?.value;
     final generation = _chartGeneration;
     final genreRevision = _genreRevision;
-    bool sameSource() =>
+    final preferencesRevision = _preferencesRevision;
+    bool sameEdition() =>
         mounted &&
         widget.filter == _DiscoverFilter.charts &&
         generation == _chartGeneration &&
-        genreRevision == _genreRevision &&
+        preferencesRevision == _preferencesRevision &&
         _chartProvider == provider &&
         _chartMarket == market &&
         _chartGenre == genre &&
         _chartAccess?.value == accessRevision &&
         _sameScope(session);
+    bool sameSource() => genreRevision == _genreRevision && sameEdition();
     bool current() => sameSource() && _visible;
-    bool supplementVisible() =>
-        _foreground && (_visible || _fullChartVisible?.call() == true);
     // Hidden preloads skip genre matching, and leaving Charts cancels it.
     // Resume only when this chart is visible and still needs a classification.
     final resumeGenre = appleGenreMarket != null &&
+        (!publishedGenre || !loading) &&
         _classifiedChart == null &&
         !_genreLoading &&
         !_genreFailed &&
-        _rankedChart.isNotEmpty &&
-        _visible;
+        (_rankedChart.isNotEmpty || publishedGap) &&
+        _supplementVisible;
     if (resumeGenre) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && current()) unawaited(_loadAppleGenres());
+        if (sameSource() && _supplementVisible) unawaited(_loadAppleGenres());
       });
     }
     final recordings = {
@@ -3943,10 +4044,10 @@ class _FreshSelectionState extends State<_FreshSelection>
           if (admittedById[entry.id] case final track?)
             track.videoId: track.toVideo(),
     };
-    // Hidden recordings are excluded even if a duration or ambiguous title
-    // prevents classification. Only visible matches occupy a slot.
+    // Personal exclusions apply to matching Apple recordings. A tracklist
+    // belongs to the specific YouTube upload that supplied it.
     final hidden = stock
-        ? _rankedChart.where((row) => !admittedById.containsKey(row.id))
+        ? _rankedChart.where((row) => !eligibleIds.contains(row.id))
         : const <MusicChartEntry>[];
     final additional = genre == null || appleGenreMarket == null
         ? const <MusicChartEntry>[]
@@ -3978,10 +4079,10 @@ class _FreshSelectionState extends State<_FreshSelection>
         !_storePrepared &&
         !_storeLoading &&
         widget.filter == _DiscoverFilter.charts &&
-        supplementVisible();
+        _supplementVisible;
     if (startStore) {
       WidgetsBinding.instance.addPostFrameCallback((_) async {
-        bool storeCurrent() => sameSource() && supplementVisible();
+        bool storeCurrent() => sameSource() && _supplementVisible;
         if (!storeCurrent() ||
             _storeLoading ||
             _storePrepared ||
@@ -4102,13 +4203,16 @@ class _FreshSelectionState extends State<_FreshSelection>
       if (!current()) return;
       final selection = MusicChartSelection();
       final route = MaterialPageRoute<void>(
-          builder: (context) => ValueListenableBuilder<int>(
-              valueListenable: _supplementRevision,
-              builder: (context, _, __) => sameSource()
+          builder: (context) => ListenableBuilder(
+              listenable: Listenable.merge([
+                _supplementRevision,
+                if (stock) session.playability.changes
+              ]),
+              builder: (context, _) => sameEdition()
                   ? _buildChart(context, session, fullSelection: selection)
                   : Scaffold(
                       appBar: AppBar(title: Text(locals.musicTopCharts)))));
-      bool visible() => route.isCurrent && sameSource();
+      bool visible() => route.isCurrent && sameEdition();
       _fullChartVisible = visible;
       try {
         await Navigator.of(context).push(route);
@@ -4204,6 +4308,7 @@ class _FreshSelectionState extends State<_FreshSelection>
                 );
                 Future<void> open() async {
                   if (!current() ||
+                      session.playability.isCollectionUpload(track.toVideo()) ||
                       recommendations.eligibleMusic([track]).isEmpty) {
                     return;
                   }
@@ -4264,9 +4369,11 @@ class _FreshSelectionState extends State<_FreshSelection>
                     key: ValueKey('music-home-fresh-browse-offline')),
             ],
           ),
-        ] else if (!_genreFailed || _rankedChart.isEmpty)
+        ] else if (!_genreFailed || _rankedChart.isEmpty && !publishedGap)
           Text(locals.musicNoResults),
-        if (_genreFailed && _rankedChart.isNotEmpty && !loading) ...[
+        if (_genreFailed &&
+            (_rankedChart.isNotEmpty || publishedGap) &&
+            !loading) ...[
           Text(locals.musicChartGenreUnavailable),
           TextButton(
             key: const ValueKey('music-chart-genre-retry'),

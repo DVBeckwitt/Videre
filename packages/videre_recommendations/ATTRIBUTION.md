@@ -20,6 +20,17 @@ a channel only when the selected profile and period identify a single artist.
 Missing or ambiguous credits never create a channel link. This change stays
 in `music_listening_rankings.dart` and leaves recommendation learning alone.
 
+Two existing Flow behaviors also inform Videre's Music Home.
+
+- [MusicQuickPicks](https://github.com/Flow-Tube/Flow/blob/d1d48ef7fd7fca6efae2729e61a7549479972959/app/src/main/java/io/github/aedev/flow/data/recommendation/music/MusicQuickPicks.kt)
+  limits how often one artist appears across the shelf. Videre favors up to
+  three songs per credited artist in the general Quick Picks row. When fewer
+  than twelve qualify, it restores deferred songs in their original order.
+- [MusicHomeRefresh](https://github.com/Flow-Tube/Flow/blob/d1d48ef7fd7fca6efae2729e61a7549479972959/app/src/main/java/io/github/aedev/flow/ui/screens/music/MusicHomeRefresh.kt)
+  tracks whether any requested section succeeded. Videre offers one retry
+  when both Discover and the requested saved-artist releases fail. It keeps
+  usable rows visible and respects the server's retry delay.
+
 ## Upstream recommendation changes through December 2, 2026
 
 The comparison with Flow `main` at `bcddece4` covers the video scorer,
