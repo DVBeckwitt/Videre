@@ -736,6 +736,44 @@ void main() {
         });
       }
 
+      test('editorial duplicates require matching credits, duration and album',
+          () async {
+        await db.saveSetting(SettingsValue(browsingCountry, 'US'));
+        final source = usMusicGenrePlaylists['blues']!;
+        final original = _genreVideo(0);
+        final description = original['description'] as String;
+        final deluxe = description.replaceFirst('Test album', 'Deluxe');
+        final duet =
+            description.replaceFirst('Test artist', 'Test artist · Guest');
+        final videos = [
+          original,
+          {...original, 'videoId': _discoveryId(1), 'lengthSeconds': 214},
+          {...original, 'videoId': _discoveryId(2), 'lengthSeconds': 215},
+          for (final (index, text)
+              in [deluxe, deluxe, duet, duet, null, null].indexed)
+            {
+              ...original,
+              'videoId': _discoveryId(index + 3),
+              'description': text,
+            },
+          for (var i = 9; i <= 51; i++) _genreVideo(i),
+        ];
+        respond = (request) async => _json({
+              ...page(author: source.publisher),
+              'playlistId': source.id,
+              'title': 'Blues Music Playlist',
+              'videoCount': videos.length,
+              'videos': videos,
+            }, request);
+        final songs = await catalog.getEditorialGenreSongs('blues',
+            isCurrent: () => true);
+        expect(songs.map((song) => song.videoId), [
+          for (var i = 0; i <= 51; i++)
+            if (i != 1 && i != 4) _discoveryId(i),
+        ]);
+        expect(requests.single.url.path, '/api/v1/playlists/${source.id}');
+      });
+
       test('a large genre page can supply the last song beyond row 200',
           () async {
         await db.saveSetting(SettingsValue(browsingCountry, 'US'));

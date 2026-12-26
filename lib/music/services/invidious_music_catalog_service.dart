@@ -1342,7 +1342,23 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
           read: () async {
             final covers = _savedCovers(server);
             final seen = <String>{};
-            final recordings = <Video>[];
+            final recordings = <(String, String, String), List<Video>>{};
+            bool addRecording(Video video) {
+              final priority =
+                  discoverySourcePriority(video, verifiedPublishers: const {});
+              if (priority == 0) return true;
+              final identity = discoveryRecordingIdentity(video);
+              if (identity == null) return true;
+              final key = (identity.channel, identity.artist, identity.title);
+              final editions = recordings.putIfAbsent(key, () => []);
+              if (editions.any((other) => sameDiscoveryRecording(other, video,
+                  verifiedPublishers: const {}))) {
+                return false;
+              }
+              editions.add(video);
+              return true;
+            }
+
             final songs = <MusicTrack>[];
             Future<bool> enough() async {
               final snapshot = List<MusicTrack>.unmodifiable(songs);
@@ -1433,13 +1449,10 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
                       isGenreRecording(video, trustedGenreList: true) &&
                       musicVideoAllowed(video) &&
                       seen.add(video.videoId)) {
-                    if (recordings.any((other) => sameDiscoveryRecording(
-                        other, video,
-                        verifiedPublishers: const {}))) {
+                    if (!addRecording(video)) {
                       if (hasEnoughRecordings != null) alternatives.add(video);
                       continue;
                     }
-                    recordings.add(video);
                     songs.add(_track(video, covers, server,
                         playlistEntry: true, provisionalPlaylistOrigin: true));
                   }
