@@ -17,30 +17,18 @@ class MusicPlaylistRenameButton extends StatelessWidget {
   final String title;
 
   Future<void> _open(BuildContext context) async {
-    final app = context.read<AppCubit>();
-    final session = MusicLibrarySession(app);
+    final session = MusicLibrarySession(context.read<AppCubit>());
     if (!session.isCurrent ||
         session.library.profileId != reference.profileId) {
       return;
     }
-    final navigator = Navigator.of(context);
-    final route = DialogRoute<void>(
-      context: context,
-      builder: (_) => _RenameMusicPlaylistDialog(
+    await session.showDialog<void>(
+      context,
+      (_) => _RenameMusicPlaylistDialog(
         title: title,
         rename: (name) => session.renamePlaylist(reference, name),
       ),
     );
-    final changes = app.stream.listen((_) {
-      if (!session.isCurrent && route.isActive && navigator.mounted) {
-        navigator.removeRoute(route);
-      }
-    });
-    try {
-      await navigator.push(route);
-    } finally {
-      await changes.cancel();
-    }
   }
 
   @override
@@ -81,6 +69,7 @@ class _RenameMusicPlaylistDialogState
 
   Future<void> _save() async {
     if (!_canSave) return;
+    final route = ModalRoute.of(context)!;
     setState(() {
       _saving = true;
       _failed = false;
@@ -91,14 +80,18 @@ class _RenameMusicPlaylistDialogState
     } catch (_) {
       // Keep the input available if the write fails.
     }
-    if (!mounted) return;
-    if (saved && ModalRoute.of(context)?.isCurrent == true) {
-      Navigator.of(context).pop();
+    if (!mounted || !route.isActive) return;
+    if (saved) {
+      if (route.isCurrent) {
+        route.navigator!.pop();
+      } else {
+        route.navigator!.removeRoute(route);
+      }
       return;
     }
     setState(() {
       _saving = false;
-      _failed = !saved;
+      _failed = true;
     });
   }
 

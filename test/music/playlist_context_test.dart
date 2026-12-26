@@ -11,6 +11,7 @@ import 'package:clipious/music/models/music_track.dart';
 import 'package:clipious/music/services/music_catalog_service.dart';
 import 'package:clipious/music/services/music_library_service.dart';
 import 'package:clipious/music/views/components/music_library_actions.dart';
+import 'package:clipious/music/views/components/music_playlist_rename.dart';
 import 'package:clipious/music/views/screens/music.dart';
 import 'package:clipious/music/views/screens/music_library.dart';
 import 'package:clipious/player/states/player.dart';
@@ -44,6 +45,19 @@ const _collection = MusicCollection(
 class _Catalog extends MusicCatalogService {
   @override
   Future<MusicCollection> getPlaylist(String id) async => _collection;
+}
+
+class _RenameService extends Service {
+  final retry = Completer<bool>();
+  final names = <String>[];
+
+  @override
+  Future<bool> renameLocalPlaylist(PlaylistReference source, String name,
+      {required bool Function() isCurrent}) async {
+    names.add(name);
+    if (names.length == 1) return false;
+    return retry.future;
+  }
 }
 
 class _PlaylistCall {
@@ -264,6 +278,64 @@ void main() {
     expect(player.calls.last.audio, isTrue);
     expect(player.calls.last.videos, hasLength(3));
   });
+
+  for (final retired in [false, true]) {
+    final completion = retired ? 'session change' : 'successful retry';
+    testWidgets('covered rename closes only its own route after $completion',
+        (tester) async {
+      final backend = _RenameService();
+      service = backend;
+      final ref = PlaylistReference(
+          kind: PlaylistSourceKind.local,
+          playlistId: 'local:test',
+          profileId: db.profileId);
+      await show(
+          tester,
+          Navigator(
+              onGenerateRoute: (_) => MaterialPageRoute<void>(
+                  builder: (_) => Scaffold(
+                      body: MusicPlaylistRenameButton(
+                          reference: ref, title: 'Old title')))));
+      final button = find.byType(MusicPlaylistRenameButton);
+      final page = tester.element(button);
+      final navigator = Navigator.of(page);
+      await tester.tap(button);
+      await tester.pumpAndSettle();
+      final field = find.byType(TextField);
+      final save = find.widgetWithText(TextButton, 'Save');
+      await tester.enterText(field, 'New title');
+      await tester.pump();
+      await tester.tap(save);
+      await tester.pumpAndSettle();
+      expect(find.text(AppLocalizations.of(page)!.musicLibraryActionError),
+          findsOneWidget);
+      expect(tester.widget<TextField>(field).controller!.text, 'New title');
+      await tester.tap(save);
+      await tester.pumpAndSettle();
+      expect(backend.names, ['New title', 'New title']);
+      expect(tester.widget<TextField>(field).readOnly, isTrue);
+
+      final newer = showDialog<int>(
+          context: page,
+          useRootNavigator: false,
+          builder: (_) => const AlertDialog(title: Text('New dialog')));
+      await tester.pumpAndSettle();
+      if (retired) {
+        app.setGlobalLoading(true);
+        await tester.pumpAndSettle();
+        expect(find.byType(TextField, skipOffstage: false), findsNothing);
+      }
+      backend.retry.complete(true);
+      await tester.pumpAndSettle();
+      expect(find.text('New dialog'), findsOneWidget);
+      navigator.pop(42);
+      await tester.pumpAndSettle();
+      expect(await newer, 42);
+      expect(field, findsNothing);
+      expect(navigator.canPop(), isFalse);
+      expect(player.calls, isEmpty);
+    });
+  }
 
   testWidgets(
       'renaming a local Music playlist keeps its queue and resume point',
