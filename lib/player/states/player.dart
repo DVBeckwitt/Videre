@@ -6770,6 +6770,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
     }
     emit(state.copyWith(
         mediaEvent: pending.event,
+        bufferedPosition: _bufferAfter(pending.event),
         requestedBackend: mounted?.backendPlayback,
         backendRecovery: null));
   }

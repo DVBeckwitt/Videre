@@ -675,6 +675,31 @@ void main() {
         'a');
   });
 
+  test('canceling a backend selection restores the mounted video buffer',
+      () async {
+    const buffered = Duration(seconds: 73);
+    const event = MediaEvent<Duration>(
+        state: MediaState.playing,
+        type: MediaEventType.bufferChanged,
+        value: buffered);
+    player.setEvent(event);
+    final mounted = player.state.currentlyPlaying;
+    final hold = manualService.hold = Completer<void>();
+    final choosing = player.selectBackend('b');
+    await manualService.started.future;
+    expect(player.state.bufferedPosition, Duration.zero);
+    player.prepareForInstanceSwitch();
+    hold.complete();
+    await choosing;
+    expect(player.state.currentlyPlaying, same(mounted));
+    expect(player.state.mediaEvent, same(event));
+    expect(player.state.bufferedPosition, buffered);
+
+    await player.playVideo([_loaded('other', initial)]);
+    expect(player.state.currentlyPlaying!.videoId, 'other');
+    expect(player.state.bufferedPosition, Duration.zero);
+  });
+
   test('changing video discards a pending manual result and its status',
       () async {
     manualService.hold = Completer<void>();
