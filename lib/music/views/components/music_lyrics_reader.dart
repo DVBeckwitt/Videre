@@ -507,9 +507,8 @@ class _MusicLyricsReaderState extends State<MusicLyricsReader> {
         child: Center(
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 760),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
+            child: LayoutBuilder(builder: (context, constraints) {
+              final header = <Widget>[
                 Padding(
                   padding: const EdgeInsetsDirectional.fromSTEB(24, 8, 24, 8),
                   child: Column(
@@ -528,10 +527,8 @@ class _MusicLyricsReaderState extends State<MusicLyricsReader> {
                   ),
                 ),
                 if (hasTiming && _showTimingControls) _timingControls(locals),
-                const Divider(height: 1),
-                Expanded(
-                  child: hasText ? MusicLyricsKeepAwake(child: body) : body,
-                ),
+              ];
+              final footer = <Widget>[
                 if (_offlineUpdateFailed)
                   Padding(
                     padding: const EdgeInsets.symmetric(horizontal: 24),
@@ -560,8 +557,36 @@ class _MusicLyricsReaderState extends State<MusicLyricsReader> {
                       ),
                     ),
                   ),
-              ],
-            ),
+              ];
+              final content =
+                  hasText ? MusicLyricsKeepAwake(child: body) : body;
+              final scaledRow = MediaQuery.textScalerOf(context)
+                  .scale(kMinInteractiveDimension);
+              // Reserve a row each for metadata, timing, lyrics and seeking.
+              if (MediaQuery.orientationOf(context) == Orientation.landscape &&
+                  constraints.maxHeight < 4 * scaledRow) {
+                return Row(children: [
+                  Expanded(
+                    flex: 2,
+                    child: SingleChildScrollView(
+                      child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [...header, ...footer]),
+                    ),
+                  ),
+                  const VerticalDivider(width: 1),
+                  Expanded(flex: 3, child: content),
+                ]);
+              }
+              return Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    ...header,
+                    const Divider(height: 1),
+                    Expanded(child: content),
+                    ...footer,
+                  ]);
+            }),
           ),
         ),
       ),

@@ -4761,6 +4761,48 @@ void main() {
     });
   }
 
+  for (final scale in [2.0, 2.5]) {
+    testWidgets(
+        'short landscape reader keeps timing and seek accessible at $scale',
+        (tester) async {
+      player.seekZone = await tester.runAsync(() async => Zone.current);
+      await tester.runAsync(() => setLrclibEnabled(true));
+      await player.seed(player.state.copyWith(
+          currentlyPlaying: song.copyWith(
+              musicMetadata: const MusicMetadata(
+                  title:
+                      'A synthetic two-line title for the small landscape reader',
+                  artist: 'Singer'))));
+      await pump(tester,
+          size: const Size(568, 320),
+          scale: scale,
+          child: MusicPlayer(
+              lyricsLoader: (_, __, ___) async => const MusicLyrics.synced(
+                  [(start: Duration(seconds: 30), text: 'Synthetic cue')],
+                  source: 'Saved fixture')));
+      await tap(tester, 'music-player-lyrics');
+      await tester.pumpAndSettle();
+      await tap(tester, 'music-lyrics-timing');
+      await tester.pumpAndSettle();
+      final later = find.text('Later');
+      await tester.ensureVisible(later);
+      await tester.pumpAndSettle();
+      expect(later.hitTestable(), findsOneWidget);
+      await changeLyricsTiming(tester, 'Later');
+      expect(find.text('+100 ms'), findsOneWidget);
+      final lyric = find.widgetWithText(ListTile, 'Synthetic cue');
+      await Scrollable.ensureVisible(tester.element(lyric), alignment: 0.5);
+      await tester.pumpAndSettle();
+      expect(lyric.hitTestable(), findsOneWidget);
+      final slider = find.byKey(const ValueKey('music-lyrics-position'));
+      expect(slider.hitTestable(), findsOneWidget);
+      await tester.tap(slider);
+      await tester.pumpAndSettle();
+      expect(player.sought, isNotNull);
+      expect(tester.takeException(), isNull);
+    });
+  }
+
   testWidgets('Lyrics uses a measured duration when the listing is unknown',
       (tester) async {
     await tester.runAsync(() => setLrclibEnabled(true));
