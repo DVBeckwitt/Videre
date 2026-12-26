@@ -145,6 +145,7 @@ class _VideoTranscriptSheetState extends State<_VideoTranscriptSheet> {
   bool _following = true;
   bool _hasPlayback = true;
   VideoTranscript? _transcript;
+  TranscriptLineIndex? _lineIndex;
   bool _canCopyTranscript = false;
   List<int>? _searchResults;
   bool _loading = false;
@@ -181,6 +182,8 @@ class _VideoTranscriptSheetState extends State<_VideoTranscriptSheet> {
 
   void _showTranscript(VideoTranscript? transcript) {
     _transcript = transcript;
+    _lineIndex =
+        transcript == null ? null : TranscriptLineIndex(transcript.lines);
     _canCopyTranscript =
         transcript?.lines.any((line) => line.text.trim().isNotEmpty) ?? false;
     _searchResults = _findMatches();
@@ -222,25 +225,8 @@ class _VideoTranscriptSheetState extends State<_VideoTranscriptSheet> {
     }
   }
 
-  int? _activeLineAtPosition() {
-    final lines = _transcript?.lines;
-    if (lines == null) return null;
-    final position = widget.player.state.position.inMilliseconds;
-    int? active;
-    var latestStart = 0;
-    for (var index = 0; index < lines.length; index++) {
-      final line = lines[index];
-      // Transcript providers can use placeholder end times. Keep the latest
-      // spoken line highlighted until the next one starts.
-      if (line.type == VideoTranscriptLineType.regular &&
-          line.startMs >= latestStart &&
-          line.startMs <= position) {
-        active = index;
-        latestStart = line.startMs;
-      }
-    }
-    return active;
-  }
+  int? _activeLineAtPosition() =>
+      _lineIndex?.at(widget.player.state.position.inMilliseconds);
 
   void _syncActiveLine() {
     if (!_isCurrent) {

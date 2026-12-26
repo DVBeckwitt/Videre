@@ -582,6 +582,51 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('active transcript lines keep source order for tied starts',
+      (tester) async {
+    await pumpWatch(tester, position: Duration.zero);
+    VideoTranscriptLine line(int start, String text, {bool heading = false}) =>
+        VideoTranscriptLine(
+          type: heading
+              ? VideoTranscriptLineType.heading
+              : VideoTranscriptLineType.regular,
+          startMs: start,
+          endMs: start + 1,
+          text: text,
+        );
+    final lines = [
+      line(3000, 'Last in time'),
+      line(-1, 'Negative start'),
+      line(1000, 'First duplicate'),
+      line(1000, 'Last duplicate'),
+      line(2000, 'Section heading', heading: true),
+    ];
+    (service as _TranscriptService).transcriptsByLanguage['English'] =
+        VideoTranscript(label: 'English', languageCode: 'en', lines: lines);
+    await tester.tap(shortcut);
+    await tester.pumpAndSettle();
+    expect(activeLine, findsNothing);
+
+    for (final (position, text) in [
+      (1000, 'Last duplicate'),
+      (2400, 'Last duplicate'),
+      (3000, 'Last in time'),
+      (1000, 'Last duplicate'),
+    ]) {
+      await reportProgress(tester, position);
+      await tester.pumpAndSettle();
+      expect(find.descendant(of: activeLine, matching: find.text(text)),
+          findsOneWidget);
+    }
+    expect(lines.map((line) => line.text), [
+      'Last in time',
+      'Negative start',
+      'First duplicate',
+      'Last duplicate',
+      'Section heading',
+    ]);
+  });
+
   testWidgets('late language and replaced video cannot move the transcript',
       (tester) async {
     await pumpWatch(tester, additionalCaptions: [
