@@ -3692,6 +3692,46 @@ void main() {
     expect(player.backendProgress, [const Duration(seconds: 12)]);
   });
 
+  test('the next song publishes its first position and buffer immediately',
+      () async {
+    final native = _NativeAudio()..loadDuration = const Duration(minutes: 2);
+    final audio = create(native);
+    await audio.playVideo(false);
+    audio.onPositionChanged(const Duration(seconds: 80));
+    audio.onBufferChanged(const Duration(seconds: 97));
+
+    final next = _video('second', preferred);
+    player.emit(player.state.copyWith(currentlyPlaying: next));
+    audio.switchVideo(next);
+    await _flush();
+    expect(native.sources, hasLength(2));
+    player.events.clear();
+    audio.onPositionChanged(const Duration(seconds: 2));
+    audio.onBufferChanged(const Duration(seconds: 9));
+    expect(audio.state.audioPosition, const Duration(seconds: 2));
+    expect(player.events.map((e) => (e.type, e.value)), [
+      (MediaEventType.progress, const Duration(seconds: 2)),
+      (MediaEventType.bufferChanged, const Duration(seconds: 9)),
+    ]);
+  });
+
+  test('audio buffer reports completion and reset between ordinary ticks',
+      () async {
+    final native = _NativeAudio()..loadDuration = const Duration(seconds: 20);
+    final audio = create(native);
+    await audio.playVideo(false);
+    expect(native.duration, const Duration(seconds: 20));
+    player.events.clear();
+    for (final second in [2, 3, 4, 20, 20, 0, 7]) {
+      audio.onBufferChanged(Duration(seconds: second));
+    }
+    expect(
+        player.events
+            .where((e) => e.type == MediaEventType.bufferChanged)
+            .map((e) => (e.value as Duration).inSeconds),
+        [2, 20, 0, 7]);
+  });
+
   test('alternate recovery progress also requires actual native advancement',
       () async {
     final native = _NativeAudio();

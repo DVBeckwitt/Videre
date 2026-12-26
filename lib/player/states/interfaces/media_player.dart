@@ -15,6 +15,45 @@ enum FullScreenState {
 
 abstract class MediaPlayerCubit<T extends MediaPlayerState> extends Cubit<T> {
   final PlayerCubit player;
+  final _sampleClock = Stopwatch()..start();
+  int _nextProgressMs = 0;
+  int _nextBufferMs = 0;
+  Duration? _lastBuffer;
+
+  // A decoder can be reused across tracks. Never let its previous source
+  // suppress the first position or buffered range of the next one.
+  @protected
+  void resetPlaybackSamples() {
+    _nextProgressMs = _nextBufferMs = 0;
+    _lastBuffer = null;
+  }
+
+  @protected
+  bool sampleProgress() {
+    final now = _sampleClock.elapsedMilliseconds;
+    if (now < _nextProgressMs) return false;
+    _nextProgressMs = now + Duration.millisecondsPerSecond;
+    return true;
+  }
+
+  @protected
+  bool sampleBuffer(Duration end, Duration? length) {
+    final now = _sampleClock.elapsedMilliseconds;
+    final previous = _lastBuffer;
+    // Native players may report a reset or the last range only once.
+    if (previous != null && now < _nextBufferMs && end >= previous) {
+      if (end == previous ||
+          length == null ||
+          length <= Duration.zero ||
+          end < length) {
+        return false;
+      }
+    }
+    _lastBuffer = end;
+    _nextBufferMs =
+        end == Duration.zero ? 0 : now + Duration.millisecondsPerSecond;
+    return true;
+  }
 
   MediaPlayerCubit(super.initialState, this.player) {
     NetworkProxy.instance.addBeforeApply(_proxyChanging);

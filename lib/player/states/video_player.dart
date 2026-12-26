@@ -884,9 +884,6 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
   ({Video previous, Video alternate})? _pendingInstanceFallback;
   String? _playbackVideoId;
   int _playbackSourceIndex = 0;
-  final _sampleClock = Stopwatch()..start();
-  int _nextProgressMs = 0;
-  int _nextBufferMs = 0;
   bool _playbackInitialized = false;
   bool _terminalErrorSent = false;
   int? _manualRetryGeneration;
@@ -1122,15 +1119,13 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
       case BetterPlayerEventType.progress:
       case BetterPlayerEventType.seekTo:
         if (event.betterPlayerEventType == BetterPlayerEventType.progress) {
-          final now = _sampleClock.elapsedMilliseconds;
-          if (now < _nextProgressMs ||
-              !_isCurrentAttempt(_playbackGeneration, _playbackSourceIndex) ||
+          if (!_isCurrentAttempt(_playbackGeneration, _playbackSourceIndex) ||
               _terminalErrorSent ||
               _backendRecoveryPending ||
-              _cancelRewindHold != null) {
+              _cancelRewindHold != null ||
+              !sampleProgress()) {
             return;
           }
-          _nextProgressMs = now + Duration.millisecondsPerSecond;
         }
         // A seek must update the controls even between progress samples.
         player.setEvent(MediaEvent(
@@ -1373,18 +1368,10 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
         final List<DurationRange> ranges = event.parameters?['buffered'] ?? [];
         final buffered = ranges.fold(Duration.zero,
             (latest, range) => range.end > latest ? range.end : latest);
-        final previous = state.bufferPosition ?? Duration.zero;
-        final now = _sampleClock.elapsedMilliseconds;
-        // Android only reports changed ranges. Never drop a reset or the
-        // final range just because it followed the last update closely.
-        if (now < _nextBufferMs &&
-            (buffered == previous ||
-                (buffered > previous && buffered < duration()))) {
+        if (!sampleBuffer(
+            buffered, videoController?.videoPlayerController?.value.duration)) {
           return;
         }
-        _nextBufferMs = buffered == Duration.zero
-            ? 0
-            : now + Duration.millisecondsPerSecond;
         emit(state.copyWith(bufferPosition: buffered));
         player.setEvent(MediaEvent(
             state: MediaState.playing,
@@ -1428,7 +1415,7 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
   }
 
   void _listenForPlaybackEvents(int generation, int positionGeneration) {
-    _nextProgressMs = _nextBufferMs = 0;
+    resetPlaybackSamples();
     if (_videoListener != null) {
       videoController?.removeEventsListener(_videoListener!);
     }

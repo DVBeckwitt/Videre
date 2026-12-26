@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:io' show Platform, SocketException;
 
-import 'package:easy_debounce/easy_throttle.dart';
 import 'package:audio_session/audio_session.dart';
 import 'package:freezed_annotation/freezed_annotation.dart';
 import 'package:flutter/foundation.dart';
@@ -781,8 +780,6 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
     final clearingSound = current == null
         ? Future<void>.value()
         : player.musicSound.detach(current);
-    EasyThrottle.cancel('audio-progress');
-    EasyThrottle.cancel('audio-buffering');
     final subscriptions = List.of(_playerSubscriptions);
     _playerSubscriptions.clear();
     if (current == null && subscriptions.isEmpty && _retiring.isEmpty) {
@@ -1641,7 +1638,9 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
         }
       }),
       current.bufferedPositionStream.listen((value) {
-        if (active()) onBufferChanged(value);
+        if (active() && !_gapless.awaitingBoundary(current)) {
+          onBufferChanged(value);
+        }
       }),
       current.pitchStream.listen((value) {
         if (active() &&
@@ -2146,25 +2145,24 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
           position, current.duration ?? state.audioLength, current.speed);
     }
     _transition.update(position: position);
-    EasyThrottle.throttle('audio-progress', const Duration(seconds: 1), () {
-      if (isClosed ||
-          _terminalErrorSent ||
-          !_ownsParentPlayback ||
-          current == null ||
-          !identical(audioPlayer, current) ||
-          _awaitingBackendMetadata) {
-        return;
-      }
-      emit(state.copyWith(audioPosition: position));
-      player.setEvent(MediaEvent(
-          state: MediaState.playing,
-          type: MediaEventType.progress,
-          value: position));
-    });
+    if (isClosed ||
+        _terminalErrorSent ||
+        !_ownsParentPlayback ||
+        current == null ||
+        !identical(audioPlayer, current) ||
+        _awaitingBackendMetadata ||
+        !sampleProgress()) {
+      return;
+    }
+    emit(state.copyWith(audioPosition: position));
+    player.setEvent(MediaEvent(
+        state: MediaState.playing,
+        type: MediaEventType.progress,
+        value: position));
   }
 
   void _reportMusicAbRepeatSeek(Duration position) {
-    EasyThrottle.cancel('audio-progress');
+    resetPlaybackSamples();
     emit(state.copyWith(audioPosition: position));
     player.setEvent(DecoderSeekEvent(position));
     player.setEvent(MediaEvent<Duration>(
@@ -3569,6 +3567,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
               awaitingOutgoingSource = false;
               stalledAt = null;
               final previousRevision = _sourceLoadRevision++;
+              resetPlaybackSamples();
               _pendingMusicReliability = null;
               _stopStallWatch(forgetProgress: true);
               _watchdogProgressRequest = null;
@@ -4382,6 +4381,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
     final id = playbackQueueId(entry);
     if (_gapless.adopt(entry, startAt)) {
       final decoder = audioPlayer!;
+      resetPlaybackSamples();
       emit(state.copyWith(
           audioLength: decoder.duration ?? Duration.zero,
           audioPosition: decoder.position,
@@ -4892,22 +4892,19 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
   }
 
   void onBufferChanged(Duration event) {
-    if (_terminalErrorSent || _awaitingBackendMetadata) return;
     final current = audioPlayer;
-    EasyThrottle.throttle('audio-buffering', const Duration(seconds: 1), () {
-      if (isClosed ||
-          _terminalErrorSent ||
-          !_ownsParentPlayback ||
-          current == null ||
-          !identical(audioPlayer, current) ||
-          _awaitingBackendMetadata) {
-        return;
-      }
-      player.setEvent(MediaEvent(
-          state: MediaState.playing,
-          type: MediaEventType.bufferChanged,
-          value: event));
-    });
+    if (isClosed ||
+        _terminalErrorSent ||
+        _awaitingBackendMetadata ||
+        !_ownsParentPlayback ||
+        current == null ||
+        !sampleBuffer(event, current.duration)) {
+      return;
+    }
+    player.setEvent(MediaEvent(
+        state: MediaState.playing,
+        type: MediaEventType.bufferChanged,
+        value: event));
   }
 
   bool get playing => audioPlayer?.playing ?? false;
