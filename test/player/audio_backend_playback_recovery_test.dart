@@ -3722,7 +3722,7 @@ void main() {
     await audio.playVideo(false);
     expect(native.duration, const Duration(seconds: 20));
     player.events.clear();
-    for (final second in [2, 3, 4, 20, 20, 0, 7]) {
+    for (final second in [2, 3, 4, 20, 20, 0, 0, 0, 7]) {
       audio.onBufferChanged(Duration(seconds: second));
     }
     expect(

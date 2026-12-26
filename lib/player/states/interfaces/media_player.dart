@@ -41,17 +41,15 @@ abstract class MediaPlayerCubit<T extends MediaPlayerState> extends Cubit<T> {
     final now = _sampleClock.elapsedMilliseconds;
     final previous = _lastBuffer;
     // Native players may report a reset or the last range only once.
-    if (previous != null && now < _nextBufferMs && end >= previous) {
-      if (end == previous ||
-          length == null ||
-          length <= Duration.zero ||
-          end < length) {
+    if (previous != null && now < _nextBufferMs) {
+      if (end == previous) return false;
+      final full = length != null && length > Duration.zero && end >= length;
+      if (previous > Duration.zero && end > previous && !full) {
         return false;
       }
     }
     _lastBuffer = end;
-    _nextBufferMs =
-        end == Duration.zero ? 0 : now + Duration.millisecondsPerSecond;
+    _nextBufferMs = now + Duration.millisecondsPerSecond;
     return true;
   }
 
