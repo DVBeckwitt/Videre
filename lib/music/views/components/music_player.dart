@@ -1749,7 +1749,7 @@ class _MusicPlayerState extends State<MusicPlayer>
     final app = context.read<AppCubit>();
     final session = app.state;
     final opening = player.openingMusicEntry != null;
-    final timelineLength =
+    int timelineLength() =>
         opening || (length == null && player.observedMusicDuration == null)
             ? (length ?? 0) * 1000
             : player.duration.inMilliseconds;
@@ -1780,7 +1780,7 @@ class _MusicPlayerState extends State<MusicPlayer>
     Widget progress({MountedMusicWaveform? recording}) {
       final decodedLength = recording?.duration;
       final duration =
-          math.max(0, decodedLength?.inMilliseconds ?? timelineLength);
+          math.max(0, decodedLength?.inMilliseconds ?? timelineLength());
       final canSeek = !opening &&
           !state.isClosing &&
           duration > 0 &&
@@ -1794,12 +1794,13 @@ class _MusicPlayerState extends State<MusicPlayer>
         session.sessionRevision,
         recording,
       );
-      final owner = (recordingOwner, layoutRevision, style, canSeek);
+      final owner = (recordingOwner, layoutRevision, style, canSeek, duration);
       final maxPosition = math.max(1, duration).toDouble();
       final elapsed = opening ? 0 : state.position.inMilliseconds;
       final position = elapsed.toDouble().clamp(0.0, maxPosition);
       bool recordingIsCurrent() =>
           isCurrent() &&
+          (decodedLength != null || timelineLength() == duration) &&
           !player.state.isHidden &&
           !player.state.isMini &&
           seekAllowed() &&

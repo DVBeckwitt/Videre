@@ -264,10 +264,10 @@ class _FollowingLyricsReader extends StatelessWidget {
     }
 
     final player = context.read<PlayerCubit>();
-    final track = _musicMetadata(player.state)!;
-    final local = isLocalMusicPlaybackId(song.videoId);
-    final video = player.state.currentlyPlaying;
+    final video = player.state.currentlyPlaying?.soundingMusicVersion;
     final offline = player.state.offlineCurrentlyPlaying;
+    final track = (video?.musicMetadata ?? offline?.musicMetadata)!;
+    final local = isLocalMusicPlaybackId(song.videoId);
     final route = video?.playbackConnection ?? video?.backendPlayback;
     final server = route == null
         ? (video == null ? null : context.read<AppCubit>().state.server)

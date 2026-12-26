@@ -47,6 +47,9 @@ import 'package:clipious/music/models/music_alternate_upload.dart';
 import 'package:clipious/music/services/local_music_library.dart';
 import 'package:clipious/music/services/local_music_lyrics_authoring.dart';
 import 'package:clipious/music/services/music_community_cover_preferences.dart';
+import 'package:clipious/music/services/music_community_cover_cache.dart';
+import 'package:clipious/music/views/components/music_lyrics_button.dart';
+import 'package:clipious/music/views/components/music_lyrics_reader.dart';
 import 'package:clipious/music/services/music_library_service.dart';
 import 'package:clipious/music/services/music_lyrics_preferences.dart';
 import 'package:clipious/music/services/music_passage_bookmarks.dart';
@@ -4196,6 +4199,76 @@ void main() {
     expect(player.state.currentlyPlaying?.videoId, next.videoId);
   });
 
+  testWidgets('lyric sharing uses the cover of the credited performance',
+      (tester) async {
+    final original =
+        song.copyWith(videoId: 'coverStudio', queueEntryId: 'saved-row');
+    final performance = next.copyWith(videoId: 'coverLive01');
+    final directory =
+        Directory.systemTemp.createTempSync('videre-share-covers-');
+    const channel = MethodChannel('plugins.flutter.io/path_provider');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(channel, (_) async => directory.path);
+    addTearDown(() async {
+      messenger.setMockMethodCallHandler(channel, null);
+      await directory.delete(recursive: true);
+    });
+    final cache = MusicCommunityCoverCache(
+      loader: (track, _, {required isCurrent}) async {
+        final recorder = PictureRecorder();
+        Canvas(recorder).drawColor(
+            track == original.musicMetadata ? Colors.red : Colors.blue,
+            BlendMode.src);
+        final picture = recorder.endRecording();
+        final image = await picture.toImage(1, 1);
+        final png = await image.toByteData(format: ImageByteFormat.png);
+        image.dispose();
+        picture.dispose();
+        return png!.buffer.asUint8List();
+      },
+    );
+    final files = <String, String>{};
+    await tester.runAsync(() async {
+      await setCommunityCoverArtEnabled(true);
+      await setLrclibEnabled(true);
+      for (final recording in [original, performance]) {
+        final file = await cache.load(db.profileId, recording.videoId,
+            recording.musicMetadata!, recording.lengthSeconds,
+            isCurrent: () => true);
+        files[recording.videoId] = file!.path;
+      }
+    });
+    Future<void> play({required bool sameRecording}) =>
+        player.seed(player.state.copyWith(
+            currentlyPlaying:
+                MusicAlternateUpload(performance, sameRecording: sameRecording)
+                    .playbackFor(original)));
+    await play(sameRecording: false);
+    await pump(tester,
+        child: MusicLyricsButton(
+            loader: (_, __, ___) async => const MusicLyrics.synced(
+                [(start: Duration.zero, text: 'Silver tile')])));
+    await tap(tester, 'music-player-lyrics');
+    await tester.pumpAndSettle();
+    MusicLyricsReader reader() => tester.widget(find.byType(MusicLyricsReader));
+    final live = reader();
+    expect(live.recordingId, performance.videoId);
+    expect(live.track, performance.musicMetadata);
+    expect((await tester.runAsync(live.loadShareArtwork!))!.single.path,
+        files[performance.videoId]);
+    expect(player.state.currentQueueId, original.queueEntryId);
+
+    await play(sameRecording: true);
+    await tester.pumpAndSettle();
+    expect(await tester.runAsync(live.loadShareArtwork!), isEmpty);
+    final studio = reader();
+    expect(studio.recordingId, original.videoId);
+    expect((await tester.runAsync(studio.loadShareArtwork!))!.single.path,
+        files[original.videoId]);
+    await tester.runAsync(() => setCommunityCoverArtEnabled(false));
+    expect(await tester.runAsync(studio.loadShareArtwork!), isEmpty);
+  });
+
   testWidgets('Timed lyric sharing requires permission for each export', (
     tester,
   ) async {
@@ -4646,6 +4719,66 @@ void main() {
         player.sought!.inMilliseconds.toDouble());
     await tester.pump(const Duration(milliseconds: 1300));
     expect(preview, findsNothing);
+  });
+
+  for (final reader in [false, true]) {
+    testWidgets(
+        'decoder duration retires a pending Music seek (reader=$reader)',
+        (tester) async {
+      player.seekZone = await tester.runAsync(() async => Zone.current);
+      await tester.runAsync(() => setLrclibEnabled(true));
+      await player.seed(player.state
+          .copyWith(currentlyPlaying: song.copyWith(lengthSeconds: 120)));
+      await pump(tester,
+          child: MusicPlayer(
+              lyricsLoader: (_, __, ___) async => const MusicLyrics.synced([
+                    (start: Duration(seconds: 30), text: 'First cue'),
+                    (start: Duration(seconds: 60), text: 'Second cue'),
+                  ])));
+      if (reader) {
+        await tap(tester, 'music-player-lyrics');
+        await tester.pumpAndSettle();
+      }
+      final progress = find.byKey(
+          ValueKey(reader ? 'music-lyrics-position' : 'music-player-progress'));
+      final old = tester.widget<Slider>(progress);
+      expect(old.max, 120000);
+      old.onChangeStart!(30000);
+      old.onChanged!(60000);
+      await tester.pump();
+      const measured = Duration(seconds: 90);
+      player.reportMusicDecoderDuration(player.state.currentQueueId!,
+          player.playbackPositionGeneration, measured);
+      await player.seed(player.state.copyWith(
+          mediaEvent: const MediaEvent<Duration>(
+              state: MediaState.playing,
+              type: MediaEventType.durationChanged,
+              value: measured)));
+      await tester.pumpAndSettle();
+      old.onChangeEnd!(45000);
+      expect(player.sought, isNull);
+      expect(tester.widget<Slider>(progress).max, 90000);
+    });
+  }
+
+  testWidgets('Lyrics uses a measured duration when the listing is unknown',
+      (tester) async {
+    await tester.runAsync(() => setLrclibEnabled(true));
+    await player.seed(player.state
+        .copyWith(currentlyPlaying: song.copyWith(lengthSeconds: null)));
+    player.reportMusicDecoderDuration(player.state.currentQueueId!,
+        player.playbackPositionGeneration, const Duration(seconds: 90));
+    await pump(tester,
+        child: MusicPlayer(
+            lyricsLoader: (_, __, ___) async => const MusicLyrics.synced(
+                [(start: Duration(seconds: 30), text: 'First cue')])));
+    await tap(tester, 'music-player-lyrics');
+    await tester.pumpAndSettle();
+    expect(
+        tester
+            .widget<Slider>(find.byKey(const ValueKey('music-lyrics-position')))
+            .max,
+        90000);
   });
 
   testWidgets('Lyrics retires a scrub when the next song starts',
