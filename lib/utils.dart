@@ -16,6 +16,7 @@ import 'package:clipious/player/states/player.dart';
 import 'package:clipious/player/views/components/player_modal_back_handler.dart';
 import 'package:clipious/settings/states/settings.dart';
 import 'package:clipious/utils/models/sharelink.dart';
+import 'package:clipious/utils/views/route_visibility.dart';
 import 'package:clipious/utils/views/tv/components/tv_button.dart';
 import 'package:clipious/utils/views/tv/components/tv_overscan.dart';
 import 'package:logging/logging.dart';
@@ -153,7 +154,9 @@ void showSharingSheet(BuildContext context, ShareLinks links,
           }
 
           Future<void> share({required bool youtube}) async {
-            if (sharing || !currentSession(context)) return;
+            final route = ModalRoute.of(context)!;
+            bool current() => currentSession(context) && isRouteVisible(route);
+            if (sharing || !current()) return;
             final position = timestamp();
             setState(() {
               sharing = true;
@@ -161,10 +164,7 @@ void showSharingSheet(BuildContext context, ShareLinks links,
             });
             try {
               final server = await owner.getCurrentlySelectedServer();
-              if (!currentSession(context) ||
-                  ModalRoute.of(context)?.isCurrent != true) {
-                return;
-              }
+              if (!current()) return;
               final saved = owner.getAccount(server.accountId);
               if (saved?.inUse != true ||
                   saved!.url != server.url ||
@@ -186,12 +186,9 @@ void showSharingSheet(BuildContext context, ShareLinks links,
                       position?.inSeconds);
               await SharePlus.instance
                   .share(ShareParams(text: link.toString()));
-              if (currentSession(context) &&
-                  ModalRoute.of(context)?.isCurrent == true) {
-                Navigator.of(context).pop();
-              }
+              if (current()) route.navigator!.pop();
             } catch (_) {
-              if (currentSession(context)) {
+              if (current()) {
                 setState(() => failed = true);
               }
             } finally {

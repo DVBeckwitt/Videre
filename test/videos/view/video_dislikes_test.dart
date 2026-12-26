@@ -234,6 +234,33 @@ void main() {
     expect(find.byType(SnackBar), findsNothing);
   });
 
+  testWidgets('a root dialog suppresses a nested Watch Like failure',
+      (tester) async {
+    final backend = _LikeService();
+    service = backend;
+    await show(
+        tester,
+        Navigator(
+            onGenerateRoute: (_) => MaterialPageRoute<void>(
+                builder: (_) => likeButton(watch: true))));
+    final button = find.byKey(const ValueKey('watch-like'));
+    await tester.tap(button);
+    await tester.pump();
+    expect(backend.writes, ['first']);
+    unawaited(showDialog<void>(
+        context: tester.element(button),
+        builder: (_) => const AlertDialog(title: Text('Root dialog'))));
+    await tester.pumpAndSettle();
+    backend.firstWrite.completeError(StateError('write rejected'));
+    await tester.pumpAndSettle();
+    Navigator.pop(tester.element(find.text('Root dialog')));
+    await tester.pumpAndSettle();
+    expect(find.byType(SnackBar), findsNothing);
+    await retryLike(tester, button);
+    expect(backend.writes, ['first', 'first']);
+    expect(find.byIcon(Icons.thumb_up), findsOneWidget);
+  });
+
   for (final retireAccount in [false, true]) {
     final change = retireAccount ? 'account retirement' : 'session switch';
     testWidgets('Watch Like write failure stays silent after $change',

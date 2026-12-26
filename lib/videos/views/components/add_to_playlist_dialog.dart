@@ -69,12 +69,13 @@ class AddToPlaylistDialog extends StatefulWidget {
     if (!context.mounted || cubit.isClosed) return;
     final current = _requestCurrent(context, cubit, inPlayer);
     if (!current()) return;
+    final route = ModalRoute.of(context);
     try {
       await cubit.toggleLike();
     } catch (_) {
       if (!context.mounted ||
           !current() ||
-          ModalRoute.of(context)?.isCurrent == false) {
+          (route != null && !isRouteVisible(route))) {
         return;
       }
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(

@@ -715,6 +715,54 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  testWidgets('a root dialog suppresses a nested transcript copy until retried',
+      (tester) async {
+    await tester.runAsync(
+        () => db.upsertServer(const Server(url: 'https://source.example')));
+    final response = Completer<http.Response>();
+    useHttp(MockClient((request) async {
+      if (request.url.path == '/api/v1/videos/flow-card') {
+        return http.Response(
+            '{"videoId":"flow-card","captions":[{"label":"English","languageCode":"en","url":"/captions/en"}]}',
+            200);
+      }
+      return response.future;
+    }));
+    final copied = recordClipboardWrites();
+    const card =
+        Align(alignment: Alignment.topLeft, child: VideoListItem(video: video));
+    await show(
+        tester,
+        Navigator(
+            onGenerateRoute: (_) =>
+                MaterialPageRoute<void>(builder: (_) => card)));
+    await tester.longPress(find.text(video.title!));
+    await tester.pumpAndSettle();
+    final copy = find.text('Copy transcript');
+    await tester.ensureVisible(copy);
+    await tester.tap(copy);
+    await tester.pump();
+    expect(find.text('Loading transcript…'), findsOneWidget);
+    unawaited(showDialog<void>(
+        context: tester.element(copy),
+        builder: (_) => const AlertDialog(title: Text('Root dialog'))));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    response.complete(http.Response(
+        '{"transcript":{"body":[{"startMs":1000,"endMs":2000,"line":"Example."}]}}',
+        200));
+    await tester.pumpAndSettle();
+    expect(copied, isEmpty);
+    Navigator.pop(tester.element(find.text('Root dialog')));
+    await tester.pumpAndSettle();
+    expect(find.text('Transcript copied'), findsNothing);
+    await tester.tap(copy);
+    await tester.pumpAndSettle();
+    expect(copied, ['Example.']);
+    expect(find.text('Transcript copied'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('an instance switch stops a pending transcript and its fallback',
       (tester) async {
     const selected = Server(url: 'https://selected.example');

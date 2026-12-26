@@ -7,6 +7,7 @@ import 'package:clipious/l10n/generated/app_localizations.dart';
 import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/settings/states/settings.dart';
 import 'package:clipious/utils/motion.dart';
+import 'package:clipious/utils/views/route_visibility.dart';
 import 'package:clipious/videos/models/video.dart';
 import 'package:clipious/videos/models/video_transcript.dart';
 import 'package:clipious/videos/models/watch_video_selection.dart';
@@ -130,7 +131,10 @@ class _VideoMenuTranscriptActionState extends State<VideoMenuTranscriptAction> {
   Future<void> _copy() async {
     final route = ModalRoute.of(context);
     bool current() =>
-        mounted && route?.isCurrent == true && widget._sessionCurrent();
+        mounted &&
+        route != null &&
+        isRouteVisible(route) &&
+        widget._sessionCurrent();
     if (_loading || !current()) return;
 
     final locals = AppLocalizations.of(context)!;

@@ -206,7 +206,20 @@ void main() {
         {ShareLinks item = video,
         bool timestamp = false,
         double textScale = 1,
+        bool nested = false,
         bool inPlayer = false}) async {
+      final action = Builder(builder: (context) {
+        if (inPlayer) {
+          return VideoShareButton(
+              video: item as Video,
+              showTimestampOption: timestamp,
+              inPlayer: true);
+        }
+        return TextButton(
+            onPressed: () =>
+                showSharingSheet(context, item, showTimestampOption: timestamp),
+            child: const Text('Open sharing'));
+      });
       await tester.pumpWidget(MultiBlocProvider(
         providers: [
           BlocProvider<AppCubit>.value(value: app),
@@ -219,18 +232,12 @@ void main() {
               data: MediaQuery.of(context)
                   .copyWith(textScaler: TextScaler.linear(textScale)),
               child: child!),
-          home: Scaffold(body: Builder(builder: (context) {
-            if (inPlayer) {
-              return VideoShareButton(
-                  video: item as Video,
-                  showTimestampOption: timestamp,
-                  inPlayer: true);
-            }
-            return TextButton(
-                onPressed: () => showSharingSheet(context, item,
-                    showTimestampOption: timestamp),
-                child: const Text('Open sharing'));
-          })),
+          home: Scaffold(
+              body: nested
+                  ? Navigator(
+                      onGenerateRoute: (_) =>
+                          MaterialPageRoute<void>(builder: (_) => action))
+                  : action),
         ),
       ));
       await tester
@@ -510,6 +517,41 @@ void main() {
       expect(find.text('Keep dialog'), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
+
+    for (final dispatched in [false, true]) {
+      testWidgets(
+          'a root dialog covers a nested share (already dispatched: $dispatched)',
+          (tester) async {
+        if (dispatched) {
+          shareResult = Completer<String>();
+        } else {
+          database.lookup = Completer<Server>();
+        }
+        final locals = await open(tester, nested: true);
+        final destination = find.text(locals.shareYoutubeLink);
+        await tester.tap(destination);
+        await tester.pump();
+        expect(shared, hasLength(dispatched ? 1 : 0));
+        unawaited(showDialog<void>(
+            context: tester.element(destination),
+            builder: (_) => const AlertDialog(title: Text('Root dialog'))));
+        await tester.pumpAndSettle();
+        if (dispatched) {
+          shareResult!.complete('dev.fluttercommunity.plus/share/unavailable');
+        } else {
+          database.lookup!.complete(server);
+        }
+        await tester.pumpAndSettle();
+        expect(shared, hasLength(dispatched ? 1 : 0));
+        Navigator.pop(tester.element(find.text('Root dialog')));
+        await tester.pumpAndSettle();
+        expect(destination.hitTestable(), findsOneWidget);
+        await tester.tap(destination);
+        await tester.pumpAndSettle();
+        expect(shared, hasLength(dispatched ? 2 : 1));
+        expect(find.byType(BottomSheet), findsNothing);
+      });
+    }
 
     testWidgets('pending sharing disables both destinations and timestamp',
         (tester) async {
