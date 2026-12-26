@@ -1,5 +1,6 @@
 import 'package:clipious/globals.dart';
 import 'package:clipious/l10n/generated/app_localizations.dart';
+import 'package:clipious/settings/models/db/settings.dart' show maxSubtitleSize;
 import 'package:clipious/settings/states/settings.dart';
 import 'package:clipious/utils.dart';
 import 'package:clipious/utils/motion.dart';
@@ -82,6 +83,7 @@ class _SubtitleSizePickerState extends State<_SubtitleSizePicker> {
                   IconButton(
                     key: const ValueKey('player-subtitle-size-decrease'),
                     tooltip: locals.subtitleFontSizeDecrease,
+                    autofocus: size >= maxSubtitleSize,
                     onPressed:
                         size <= 1 ? null : () => _changeSize(increase: false),
                     icon: const Icon(Icons.remove),
@@ -95,9 +97,11 @@ class _SubtitleSizePickerState extends State<_SubtitleSizePicker> {
                   ),
                   IconButton(
                     key: const ValueKey('player-subtitle-size-increase'),
-                    autofocus: true,
+                    autofocus: size < maxSubtitleSize,
                     tooltip: locals.subtitleFontSizeIncrease,
-                    onPressed: () => _changeSize(increase: true),
+                    onPressed: size >= maxSubtitleSize
+                        ? null
+                        : () => _changeSize(increase: true),
                     icon: const Icon(Icons.add),
                   ),
                 ],

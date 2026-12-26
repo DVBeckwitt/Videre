@@ -241,6 +241,33 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('TV can lower the largest subtitle size on opening the picker',
+      (tester) async {
+    app_main.darkColorScheme = const ColorScheme.dark();
+    player.showBigPlayer();
+    player.setEvent(const MediaEvent(state: MediaState.pause));
+    await tester.runAsync(() => settings.setSubtitleSize(200));
+    settings.releaseFirstChange.complete();
+    await tester.pumpWidget(watchControls(television: true));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('player-subtitle-size-open')));
+    await tester.pumpAndSettle();
+    final decrease =
+        find.byKey(const ValueKey('player-subtitle-size-decrease'));
+    final increase =
+        find.byKey(const ValueKey('player-subtitle-size-increase'));
+    expect(tester.widget<IconButton>(increase).onPressed, isNull);
+    expect(hasFocus(decrease), isTrue);
+    await tester.runAsync(() async {
+      final changed = settings.stream.firstWhere((s) => s.subtitleSize == 199);
+      await tester.sendKeyEvent(LogicalKeyboardKey.select);
+      await changed.timeout(const Duration(seconds: 2));
+    });
+    await tester.pumpAndSettle();
+    expect(tester.widget<IconButton>(increase).onPressed, isNotNull);
+    expect(find.text('199'), findsOneWidget);
+  });
+
   for (final television in [false, true]) {
     testWidgets(
         '${television ? 'TV' : 'phone'} changes saved subtitle size in the player',

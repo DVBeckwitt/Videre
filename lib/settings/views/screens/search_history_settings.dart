@@ -4,10 +4,13 @@ import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:clipious/l10n/generated/app_localizations.dart';
 import 'package:clipious/globals.dart';
+import 'package:clipious/settings/models/db/settings.dart'
+    show maxSearchHistoryLimit;
 import 'package:clipious/settings/models/search_history_control.dart';
 import 'package:clipious/settings/states/settings.dart';
 import 'package:settings_ui/settings_ui.dart';
 
+import '../components/setting_stepper.dart';
 import 'settings.dart';
 
 @RoutePage()
@@ -99,24 +102,13 @@ class SearchHistorySettingsScreen extends StatelessWidget {
                         enabled: state.useSearchHistory,
                         title: Text(locals.searchHistoryLimit),
                         description: Text(locals.searchHistoryLimitDescription),
-                        trailing: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            IconButton(
-                                onPressed: () => state.useSearchHistory
-                                    ? cubit.changeSearchHistoryLimit(
-                                        increase: false)
-                                    : null,
-                                icon: const Icon(Icons.remove)),
-                            Text(state.searchHistoryLimit.toString()),
-                            IconButton(
-                                onPressed: () => state.useSearchHistory
-                                    ? cubit.changeSearchHistoryLimit(
-                                        increase: true)
-                                    : null,
-                                icon: const Icon(Icons.add)),
-                          ],
-                        ),
+                        trailing: settingStepper(
+                            state.searchHistoryLimit,
+                            1,
+                            maxSearchHistoryLimit,
+                            state.useSearchHistory
+                                ? cubit.changeSearchHistoryLimit
+                                : null),
                       ),
                       CustomSettingsTile(
                         child: ListTile(

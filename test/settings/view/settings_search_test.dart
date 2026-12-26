@@ -24,6 +24,8 @@ import 'package:clipious/notifications/models/db/playlist_notifications.dart';
 import 'package:clipious/settings/views/screens/notifications.dart';
 import 'package:clipious/settings/views/screens/dearrow.dart';
 import 'package:clipious/settings/views/screens/instances.dart';
+import 'package:clipious/settings/views/screens/search_history_settings.dart';
+import 'package:clipious/settings/views/screens/video_player.dart';
 import 'package:clipious/settings/views/tv/screens/settings.dart'
     show AdjustmentSettingTile;
 import 'package:clipious/utils/backup.dart';
@@ -652,6 +654,65 @@ void main() {
     expect(target, findsOneWidget);
     expect(hasPrimaryFocus(tester, target), isTrue);
   }
+
+  testWidgets(
+      'phone settings expose only available size, skip and history steps',
+      (tester) async {
+    app_globals.isTv = false;
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(360, 640);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    await tester.runAsync(() async {
+      await settings.setSubtitleSize(200);
+      await settings.setSkipStep(5);
+      await settings.setUseSearchHistory(false);
+    });
+    Future<void> show(Widget page) async {
+      await tester.pumpWidget(BlocProvider<SettingsCubit>.value(
+          value: settings,
+          child: MaterialApp(
+              localizationsDelegates: AppLocalizations.localizationsDelegates,
+              supportedLocales: AppLocalizations.supportedLocales,
+              home: page)));
+      await tester.pumpAndSettle();
+    }
+
+    Future<void> check(String text, bool decrease, bool increase) async {
+      final target = find.text(text);
+      await scrollTo(tester, target, delta: 260);
+      await Scrollable.ensureVisible(tester.element(target), alignment: .5);
+      await tester.pumpAndSettle();
+      final row = find.ancestor(of: target, matching: find.byType(Row)).first;
+      final buttons =
+          find.descendant(of: row, matching: find.byType(IconButton));
+      expect(buttons, findsNWidgets(2));
+      expect(
+          tester.widget<IconButton>(buttons.first).onPressed != null, decrease);
+      expect(
+          tester.widget<IconButton>(buttons.last).onPressed != null, increase);
+      if (decrease || increase) {
+        await tester.tap(decrease ? buttons.first : buttons.last);
+        await settleInstances(tester);
+      }
+    }
+
+    await show(const VideoPlayerSettingsScreen());
+    await check('5', false, true);
+    expect(settings.state.skipStep, 10);
+    await check('200', true, false);
+    expect(settings.state.subtitleSize, 199);
+    await show(const SearchHistorySettingsScreen());
+    await check('12', false, false);
+    await tester.runAsync(() async {
+      await settings.setUseSearchHistory(true);
+      await settings.setHistoryLimit(30);
+    });
+    await tester.pumpAndSettle();
+    await check('30', true, false);
+    expect(settings.state.searchHistoryLimit, 29);
+    expect(tester.takeException(), isNull);
+  });
 
   testWidgets('TV skip and subtitle rows keep focus during adjustments',
       (tester) async {
