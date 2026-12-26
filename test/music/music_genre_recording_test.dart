@@ -137,6 +137,26 @@ void main() {
     }
   });
 
+  test('song links between timestamps do not hide a multi-song upload', () {
+    const first = '0:00 Iris - Shore';
+    const second = '2:01 Finch - Winter';
+    const link = 'https://artist.example/song';
+    for (final (description, collection) in [
+      ('Tracklist:\n$first\n$link\n\n$second\n$link', true),
+      ('Tracklist:\n$first\n\n$second', true),
+      ('$first\n$link\n\n$second\n$link\n\n3:33 Ash - Moss', true),
+      ('Tracklist:\n$first\nAnother section:\n\n$second', false),
+      ('Tracklist:\n$first\n$link\n\n0:00 Finch - Winter', false),
+      ('Tracklist:\n$first\n$link\n\n2:01 Iris - Shore', false),
+    ]) {
+      expect(
+          isGenreRecordingCollection(
+              upload.copyWith(lengthSeconds: 601, description: description)),
+          collection,
+          reason: description);
+    }
+  });
+
   test('genre recording checks chapter and description evidence independently',
       () {
     const description =

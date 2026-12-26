@@ -72,6 +72,7 @@ final _listNumber = RegExp(r'^(?:\d{1,3}[.)]|[-*•])\s+');
 final _numbered = RegExp(r'^(\d{1,3})[.)]\s+(\S.*)$');
 final _clockHint = RegExp(r'\d:[0-5]\d');
 final _listHint = RegExp(r'\b(?:track|set)\s*list', caseSensitive: false);
+final _creditLink = RegExp(r'^https?://\S+$', caseSensitive: false);
 final _artistSeparator = RegExp(r'\s+[-–—]\s+');
 final _topic = RegExp(r'\s+[-–—]\s+topic$', caseSensitive: false);
 final _section = RegExp(
@@ -170,7 +171,18 @@ bool _timedTracklist(String text, Video video, {required bool explicit}) {
   final duration = video.lengthSeconds ?? 0;
   if (duration <= 0 || !_clockHint.hasMatch(text)) return false;
   final chapters = <VideoChapter>[];
+  var separators = 0;
   for (final line in LineSplitter.split(text).take(128)) {
+    // Some tracklists give each artist a link and a blank line beneath
+    // their timestamp. Do not join separate paragraphs of commentary.
+    if (chapters.isNotEmpty && separators < 2 && line.length <= 512) {
+      final trimmed = line.trim();
+      if (trimmed.isEmpty || _creditLink.hasMatch(trimmed)) {
+        separators++;
+        continue;
+      }
+    }
+    separators = 0;
     final entry = _timedEntry(line, explicit: explicit);
     if (entry == null ||
         entry.start.inSeconds >= duration ||
