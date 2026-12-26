@@ -560,11 +560,15 @@ class _MusicLyricsReaderState extends State<MusicLyricsReader> {
               ];
               final content =
                   hasText ? MusicLyricsKeepAwake(child: body) : body;
-              final scaledRow = MediaQuery.textScalerOf(context)
-                  .scale(kMinInteractiveDimension);
-              // Reserve a row each for metadata, timing, lyrics and seeking.
+              final fontSize = theme.textTheme.bodyLarge!.fontSize!;
+              final scaledRow = kMinInteractiveDimension *
+                  MediaQuery.textScalerOf(context).scale(fontSize) /
+                  fontSize;
+              // Metadata, lyrics, seeking and selection occupy separate rows.
+              final rows =
+                  4 + (hasTiming ? 1 : 0) + (footer.isNotEmpty ? 1 : 0);
               if (MediaQuery.orientationOf(context) == Orientation.landscape &&
-                  constraints.maxHeight < 4 * scaledRow) {
+                  constraints.maxHeight < rows * scaledRow) {
                 return Row(children: [
                   Expanded(
                     flex: 2,

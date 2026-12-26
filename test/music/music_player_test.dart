@@ -4761,7 +4761,7 @@ void main() {
     });
   }
 
-  for (final scale in [2.0, 2.5]) {
+  for (final scale in [1.0, 1.25, 2.0, 2.5]) {
     testWidgets(
         'short landscape reader keeps timing and seek accessible at $scale',
         (tester) async {
@@ -4771,7 +4771,7 @@ void main() {
           currentlyPlaying: song.copyWith(
               musicMetadata: const MusicMetadata(
                   title:
-                      'A synthetic two-line title for the small landscape reader',
+                      'A synthetic two-line title\nfor the small landscape reader',
                   artist: 'Singer'))));
       await pump(tester,
           size: const Size(568, 320),
@@ -4784,6 +4784,10 @@ void main() {
       await tester.pumpAndSettle();
       await tap(tester, 'music-lyrics-timing');
       await tester.pumpAndSettle();
+      final saveOffline = find.text('Save lyrics offline');
+      await tester.ensureVisible(saveOffline);
+      await tester.pumpAndSettle();
+      expect(saveOffline.hitTestable(), findsOneWidget);
       final later = find.text('Later');
       await tester.ensureVisible(later);
       await tester.pumpAndSettle();
@@ -4796,7 +4800,13 @@ void main() {
       expect(lyric.hitTestable(), findsOneWidget);
       final slider = find.byKey(const ValueKey('music-lyrics-position'));
       expect(slider.hitTestable(), findsOneWidget);
-      await tester.tap(slider);
+      final drag = await tester.startGesture(tester.getCenter(slider));
+      await drag.moveBy(const Offset(24, 0));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('music-lyrics-seek-preview')),
+          findsOneWidget);
+      expect(player.sought, isNull);
+      await drag.up();
       await tester.pumpAndSettle();
       expect(player.sought, isNotNull);
       expect(tester.takeException(), isNull);
