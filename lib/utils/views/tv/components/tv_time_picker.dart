@@ -8,8 +8,6 @@ import 'package:clipious/utils/states/tv/time_picker.dart';
 import 'package:clipious/utils/views/tv/components/tv_button.dart';
 import 'package:clipious/utils/views/tv/components/tv_overscan.dart';
 
-RegExp time = RegExp(r'^[0-2][0-3]:[0-5][0-9]:[0-5][0-9]$');
-
 // removes the seconds from the displayed time
 String displayTime(String time) {
   return time.split(":").sublist(0, 2).join(":");
@@ -56,20 +54,17 @@ class TvTimePickerScreen extends StatelessWidget {
           child: BlocProvider(
         create: (context) => TimePickerCubit(value),
         child: BlocBuilder<TimePickerCubit, String>(builder: (context, state) {
-          var cubit = context.read<TimePickerCubit>();
+          final cubit = context.read<TimePickerCubit>();
+          final parts = state.split(':');
           return Center(
             child: Row(
               mainAxisAlignment: MainAxisAlignment.center,
               crossAxisAlignment: CrossAxisAlignment.center,
               children: [
                 TimeChanger(
-                  value: cubit.getHoursString(),
-                  onUp: () {
-                    cubit.addHours(1);
-                  },
-                  onDown: () {
-                    cubit.addHours(-1);
-                  },
+                  value: parts[0],
+                  onUp: () => cubit.addHours(1),
+                  onDown: () => cubit.addHours(-1),
                   autoFocus: true,
                 ),
                 const SizedBox(
@@ -83,13 +78,9 @@ class TvTimePickerScreen extends StatelessWidget {
                   width: 8,
                 ),
                 TimeChanger(
-                  value: cubit.getMinutesString(),
-                  onUp: () {
-                    cubit.addMinutes(1);
-                  },
-                  onDown: () {
-                    cubit.addMinutes(-1);
-                  },
+                  value: parts[1],
+                  onUp: () => cubit.addMinutes(1),
+                  onDown: () => cubit.addMinutes(-1),
                 ),
                 const SizedBox(
                   width: 8,
