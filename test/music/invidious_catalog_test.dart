@@ -27,6 +27,7 @@ import 'package:clipious/music/services/music_recommendation_playability.dart';
 import 'package:clipious/music/services/music_song_radio.dart';
 import 'package:clipious/network/activity_instance_route.dart';
 import 'package:clipious/network/gateway_context.dart';
+import 'package:clipious/network/gateway_session_bridge.dart';
 import 'package:clipious/network/nerdvpn_access.dart';
 import 'package:clipious/network/network_proxy.dart';
 import 'package:clipious/notifications/models/db/channel_notifications.dart';
@@ -679,6 +680,59 @@ void main() {
         expect(tracks.map((song) => song.videoId), expected);
         expect(requests, hasLength(1));
       });
+
+      for (final rejectFirst in [true, false, null]) {
+        test(
+            'editorial recording alternatives respect admission (reject=$rejectFirst)',
+            () async {
+          await db.saveSetting(SettingsValue(browsingCountry, 'US'));
+          final source = usMusicGenrePlaylists['blues']!;
+          respond = (request) async {
+            if (request.url.path != '/api/v1/playlists/${source.id}') {
+              return request.url.path == '/api/v1/search'
+                  ? _json([], request)
+                  : http.Response('Missing', 404, request: request);
+            }
+            return _json({
+              ...page(author: source.publisher),
+              'playlistId': source.id,
+              'title': 'Blues Music Playlist',
+              'videoCount': 52,
+              'videos': [
+                _genreVideo(0),
+                for (var i = 0; i < 2; i++)
+                  {..._genreVideo(0), 'videoId': _discoveryId(50)},
+                for (var i = 1; i < 50; i++) _genreVideo(i),
+              ],
+            }, request);
+          };
+          final offers = <List<String>>[];
+          final rows = await catalog.getEditorialGenreSongs('blues',
+              isCurrent: () => true,
+              hasEnoughRecordings: rejectFirst == null
+                  ? null
+                  : (snapshot) async {
+                      final ids = snapshot.map((song) => song.videoId).toList();
+                      offers.add(ids);
+                      return ids
+                              .where(
+                                  (id) => !rejectFirst || id != _discoveryId(0))
+                              .length >=
+                          50;
+                    });
+          final first = [for (var i = 0; i < 50; i++) _discoveryId(i)];
+          final expected = [
+            ...first,
+            if (rejectFirst == true) _discoveryId(50)
+          ];
+          expect(offers, [
+            if (rejectFirst != null) first,
+            if (rejectFirst == true) expected
+          ]);
+          expect(rows.map((track) => track.videoId), expected);
+          expect(requests, hasLength(1));
+        });
+      }
 
       test('a large genre page can supply the last song beyond row 200',
           () async {
@@ -6373,6 +6427,47 @@ void main() {
       expect(tracks.map((track) => track.videoId),
           [_discoveryId(0), _discoveryId(1)]);
       expect(snapshots.last, tracks.map((track) => track.videoId));
+    });
+  }
+
+  for (final (label, error) in [
+    ('native rate limit', const NerdVpnAccessRequired('rateLimited')),
+    ('gateway authentication', const GatewayAuthenticationRequired()),
+    ('gateway transport', const GatewayTransportUnavailable()),
+  ]) {
+    test('selected genre stops on $label and retries the same recording',
+        () async {
+      await NetworkProxy.instance
+          .initialize(saved: '{"enabled":true}', configureNative: false);
+      final continuation = MusicGenreContinuation();
+      final inspected = <int>[];
+      var blocked = true;
+      respond = (request) async {
+        if (request.url.path == '/api/v1/search') {
+          final firstPage = request.url.queryParameters['q'] == 'jazz music' &&
+              request.url.queryParameters['page'] == '1';
+          return _json(firstPage ? List.generate(5, (i) => _genreVideo(i)) : [],
+              request);
+        }
+        final id = int.parse(request.url.pathSegments.last.replaceAll('v', ''));
+        inspected.add(id);
+        if (blocked && id > 0) throw error;
+        if (id == 2) return http.Response('Item error', 500, request: request);
+        return _json(_genreVideo(id), request);
+      };
+      Future<List<MusicTrack>> load() => catalog.getGenreCollection('jazz',
+          isCurrent: () => true, continuation: continuation);
+
+      await expectLater(load(), throwsA(same(error)));
+      expect(inspected, [0, 1]);
+      expect(
+          requests.where((r) => r.url.path == '/api/v1/search'), hasLength(1));
+
+      blocked = false;
+      final tracks = await load();
+      expect(inspected, [0, 1, 1, 2, 3, 4]);
+      expect(
+          tracks.map((song) => song.videoId), [0, 1, 3, 4].map(_discoveryId));
     });
   }
 

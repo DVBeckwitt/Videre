@@ -1423,6 +1423,7 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
                 final candidates = window
                     .where((video) => !longWork(video))
                     .followedBy(window.where(longWork));
+                final alternatives = <Video>[];
                 var before = songs.length;
                 for (final video in candidates) {
                   if (songs.length - before == musicGenreCollectionLimit) {
@@ -1436,6 +1437,7 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
                     if (recordings.any((other) => sameDiscoveryRecording(
                         other, video,
                         verifiedPublishers: const {}))) {
+                      if (hasEnoughRecordings != null) alternatives.add(video);
                       continue;
                     }
                     recordings.add(video);
@@ -1444,6 +1446,12 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
                   }
                 }
                 if (songs.length > before && await enough()) return songs;
+                if (alternatives.isNotEmpty) {
+                  songs.addAll(alternatives.map((video) => _track(
+                      video, covers, server,
+                      playlistEntry: true, provisionalPlaylistOrigin: true)));
+                  if (await enough()) return songs;
+                }
                 if (!mix) {
                   final count = page.videos.length + page.removedByFilter;
                   // Short RDCLAK windows can redirect to a mix. Prefer the
@@ -2442,12 +2450,10 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
             !error.isUnavailableMusicRecording;
         connectionFailed = isMusicBrowseConnectionFailure(error);
         timedOut = error is TimeoutException;
-        if (grid != null &&
-                (musicDiscoveryMustStop(error) ||
-                    isMusicGatewayAccessFailure(error)) ||
-            _discoveryCooldown(error) ||
-            onInstanceFailure != null && musicDiscoveryMustStop(error) ||
-            onAccessRejection != null &&
+        if (_discoveryCooldown(error) ||
+            (grid != null ||
+                    onInstanceFailure != null ||
+                    onAccessRejection != null) &&
                 (musicDiscoveryMustStop(error) ||
                     isMusicGatewayAccessFailure(error))) {
           rejection = error;
