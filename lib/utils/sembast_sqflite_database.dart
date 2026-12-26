@@ -556,11 +556,32 @@ class SembastSqfDb extends IDbClient {
   }
 
   @override
-  deleteServerById(Server server) async {
+  Future<void> deleteServerById(Server server) =>
+      _deleteServer(server, keepSelectedAccount: false);
+
+  @override
+  Future<void> deleteServer(Server server) =>
+      _deleteServer(server, keepSelectedAccount: true);
+
+  Future<void> _deleteServer(Server server,
+      {required bool keepSelectedAccount}) async {
     _checkServerOwner(server);
     await _writeProfile((owner, txn) async {
       final record = owner.serversStore.record(server.accountId);
       final row = await record.get(txn);
+      if (keepSelectedAccount) {
+        if (row == null) return;
+        final survivors = owner
+            ._savedServers(txn)
+            .where((saved) => saved.accountId != server.accountId)
+            .toList();
+        if (survivors.isEmpty) return;
+        if (!survivors.any((saved) => saved.inUse)) {
+          await owner.serversStore
+              .record(survivors.first.accountId)
+              .update(txn, {'inUse': true});
+        }
+      }
       final account = _mediaAccount(row);
       if (account != null) await _revokeMediaCompanions(account);
       await record.delete(txn);
@@ -739,12 +760,13 @@ class SembastSqfDb extends IDbClient {
     }
   }
 
-  List<Server> _savedServers() {
+  List<Server> _savedServers([DatabaseClient? client]) {
+    final reader = client ?? db;
     return serversStore
-        .findSync(db)
+        .findSync(reader)
         .map((record) => Server.fromJson(record.value))
         .where((server) => server.profileId == profileId)
-        .map((server) => _withInstanceDecision(server, db))
+        .map((server) => _withInstanceDecision(server, reader))
         .toList();
   }
 
@@ -827,15 +849,6 @@ class SembastSqfDb extends IDbClient {
   Future<Server> getCurrentlySelectedServer() => _fixedProfileId == null
       ? forProfile(profileId).getCurrentlySelectedServer()
       : super.getCurrentlySelectedServer();
-
-  @override
-  Future<void> deleteServer(Server server) async {
-    if (_fixedProfileId == null) {
-      return forProfile(profileId).deleteServer(server);
-    }
-    _checkServerOwner(server);
-    await super.deleteServer(server);
-  }
 
   @override
   SettingsValue? getSettings(String name) {

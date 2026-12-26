@@ -19,6 +19,7 @@ import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/settings/models/db/settings.dart';
 import 'package:clipious/settings/models/errors/invidious_service_error.dart';
 import 'package:clipious/settings/states/server_list_settings.dart';
+import 'package:clipious/settings/states/server_settings.dart';
 import 'package:clipious/utils/file_db.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
 import 'package:clipious/videos/models/music_metadata.dart';
@@ -151,6 +152,61 @@ void main() {
     expect(app.state.globalLoading, isFalse);
     expect(app.state.sessionRecoveryRequired, isFalse);
   }
+
+  test('overlapping Settings deletions revoke only the removed account',
+      () async {
+    final survivor = first.copyWith(id: 'survivor', authToken: 'keep');
+    await db.upsertServer(survivor);
+    final removeFirst =
+        ServerSettingsCubit(ServerSettingsState(server: first), app);
+    final removeOther =
+        ServerSettingsCubit(ServerSettingsState(server: survivor), app);
+    addTearDown(removeFirst.close);
+    addTearDown(removeOther.close);
+    final entered = Completer<void>();
+    final release = Completer<void>();
+    sessionService.revoke = (account) async {
+      if (account.accountId == first.accountId) {
+        entered.complete();
+        await release.future;
+      }
+      await db.upsertServer(
+          db.getAccount(account.accountId)!.copyWith(authToken: null));
+    };
+    final deleting = removeFirst.deleteServer();
+    await entered.future;
+    final overlapping = removeOther.deleteServer();
+    release.complete();
+    await Future.wait([deleting, overlapping]);
+    expect(sessionService.revokedAccounts, ['default/first']);
+    expect((await db.getServers()).single.accountId, survivor.accountId);
+    await expectSelected(survivor);
+  });
+
+  test('a queued Settings deletion cannot reopen a profile being left',
+      () async {
+    final spare = first.copyWith(id: 'spare');
+    await db.upsertServer(spare);
+    final removeFirst =
+        ServerSettingsCubit(ServerSettingsState(server: first), app);
+    addTearDown(removeFirst.close);
+    final entered = Completer<void>();
+    final release = Completer<void>();
+    app.beforeAccountSwitch = () async {
+      if (!entered.isCompleted) entered.complete();
+      await release.future;
+    };
+    final switching = app.switchProfile(second.profileId);
+    await entered.future;
+    final deleting = removeFirst.deleteServer();
+    release.complete();
+    await Future.wait([switching, deleting]);
+    await expectSelected(second);
+    expect(sessionService.revokedAccounts, isEmpty);
+    expect(
+        db.forProfile(first.profileId).getAccount(first.accountId)?.authToken,
+        first.authToken);
+  });
 
   testWidgets(
       'startup draws before validation and reflects rejected credentials',

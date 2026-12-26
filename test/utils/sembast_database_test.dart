@@ -4,8 +4,12 @@ import 'package:clipious/settings/models/db/app_logs.dart';
 import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
 import 'package:clipious/videos/models/music_metadata.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sembast/sembast.dart';
+
+import '../support/media_companion_transport.dart';
 
 void main() {
   late SembastSqfDb database;
@@ -111,6 +115,61 @@ void main() {
     final servers = await database.getServers();
     expect(servers.where((server) => server.inUse).map((server) => server.url),
         [second.url]);
+  });
+
+  test('concurrent server deletions preserve a selected survivor', () async {
+    const first = Server(url: 'https://first.example', authToken: 'first');
+    const second = Server(url: 'https://second.example', authToken: 'second');
+    await database.upsertServer(first);
+    await database.upsertServer(second);
+    await Future.wait(
+        [database.deleteServer(first), database.deleteServer(second)]);
+
+    final survivor = (await database.getServers()).single;
+    expect(survivor.inUse, isTrue);
+    expect(survivor.authToken, survivor.url == first.url ? 'first' : 'second');
+  });
+
+  test(
+      'deleting a selected account from an older snapshot commits its fallback',
+      () async {
+    const first = Server(url: 'https://first.example');
+    const second = Server(url: 'https://second.example');
+    await database.upsertServer(first);
+    await database.upsertServer(second);
+    await database.deleteServer(first);
+    expect(database.getAccount(second.accountId)?.inUse, isTrue);
+    await database.deleteServerById(second);
+    expect(await database.getServers(), isEmpty);
+  });
+
+  test('guarded account deletion rolls back if native revocation fails',
+      () async {
+    final platform = debugDefaultTargetPlatformOverride;
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    addTearDown(() => debugDefaultTargetPlatformOverride = platform);
+    const first = Server(url: 'https://first.example');
+    const second = Server(url: 'https://second.example');
+    const origin = 'https://media.example';
+    var revocations = 0;
+    mockMediaCompanionTransport(onSetOrigins: (call) async {
+      if ((call.arguments['origins'] as List?)?.isEmpty == true) {
+        revocations++;
+        throw PlatformException(code: 'UNAVAILABLE');
+      }
+    });
+    await database.upsertServer(first);
+    await database.setMediaCompanionOrigin(first, origin, enabled: true);
+    await database.deleteServer(first);
+    expect(revocations, 0);
+    await database.upsertServer(second);
+    await expectLater(
+        database.deleteServer(first), throwsA(isA<PlatformException>()));
+    expect(revocations, 1);
+    expect(
+        database.getAccount(first.accountId)?.mediaCompanionOrigins, [origin]);
+    expect(database.getAccount(first.accountId)?.inUse, isTrue);
+    expect(database.getAccount(second.accountId)?.inUse, isFalse);
   });
 
   test('log cleanup keeps the newest entries independent of record order',

@@ -349,20 +349,11 @@ class ServerSettingsCubit extends Cubit<ServerSettingsState> {
 
   bool get isActiveProfile => db.profileId == state.server.profileId;
 
-  Future<void> _deleteGatewaySession(Server server) async {
-    await service.logOutProtected(server);
-  }
-
-  Future<void> deleteServer() async {
-    if ((await _profileDb.getServers()).length < 2) return;
-    _nerdVpnAccessGeneration++;
-    await _deleteGatewaySession(_savedServer());
-    await _profileDb.deleteServer(state.server);
-
-    if (!isActiveProfile) return;
-    final currentServer = await _profileDb.getCurrentlySelectedServer();
-    if (!app.isClosed) await app.switchServer(currentServer);
-  }
+  Future<void> deleteServer() =>
+      app.deleteServer(state.server, revoke: (saved) async {
+        _nerdVpnAccessGeneration++;
+        await service.logOutProtected(saved);
+      });
 
   Future<void> canDelete() async {
     bool canDelete = (await _profileDb.getServers()).length > 1;

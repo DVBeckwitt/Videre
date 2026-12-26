@@ -109,12 +109,12 @@ abstract class IDbClient {
 
   deleteServerById(Server server);
 
-  deleteServer(Server server) async {
+  /// Multi-account stores must check the last-account guard and select any
+  /// fallback in the same transaction as the deletion.
+  Future<void> deleteServer(Server server) async {
     if ((await getServers()).length >= 2) {
       await deleteServerById(server);
-      if (server.inUse) {
-        getCurrentlySelectedServer();
-      }
+      await getCurrentlySelectedServer();
     }
   }
 
