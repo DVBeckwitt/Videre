@@ -1,5 +1,6 @@
 import 'package:clipious/music/services/music_genre_recording.dart';
 import 'package:clipious/videos/models/video.dart';
+import 'package:clipious/videos/models/video_chapter.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
@@ -49,6 +50,18 @@ void main() {
     expect(hasGenreCollectionLabel('First Light', channel, 4140), isFalse);
   });
 
+  test('a mix subtitle can name a countdown or a numbered dance series', () {
+    for (final (title, collection) in [
+      ('Quiet Harbour (Top 50 Countdown Mix)', true),
+      ('Night Session (Deep House Vol. 8 Mix)', true),
+      ('Into the Night (Extended Trance Mix)', false),
+      ('Into the Night – Extended Trance Mix', false),
+    ]) {
+      expect(hasGenreCollectionLabel(title, null, 4500), collection,
+          reason: title);
+    }
+  });
+
   test('an unlabeled upload can supply a timestamped set list in details', () {
     const title = 'First Light';
     for (final (description, collection) in [
@@ -62,6 +75,229 @@ void main() {
           collection,
           reason: description);
     }
+  });
+
+  test('complete show and album packaging distinguishes ordinary song titles',
+      () {
+    for (final title in [
+      'Selene at Riverside Festival | Full Live Set',
+      'Harbor Quartet – Live at Riverside [Full Show]',
+      'Isla Norte — Mareas (Álbum completo)',
+      'Quatuor des îles – Paris [Concert intégral]',
+    ]) {
+      expect(hasGenreCollectionLabel(title, null, 2470), isTrue, reason: title);
+      expect(hasGenreCollectionLabel(title, null, 240), isFalse, reason: title);
+    }
+    for (final title in [
+      'Mareas de un álbum completo',
+      'Harbor Quartet – Full Show (Official Audio)',
+      'The Full Show Must Go On',
+      'Selene – After Midnight (Live at Riverside Festival)',
+    ]) {
+      expect(hasGenreCollectionLabel(title, null, 4500), isFalse,
+          reason: title);
+    }
+  });
+
+  test('explicit tracklists can start after an introduction or put times last',
+      () {
+    for (final (description, collection) in [
+      (
+        'Tracklist:\n00:41 Iris Lane – Blue Room\n12:02 Coastline – Across the Bay',
+        true
+      ),
+      (
+        'Tracklist:\n01. Iris Lane – Blue Room [00:00]\n02. Coastline – Across the Bay [12:02]',
+        true
+      ),
+      (
+        'Tracklist:\n01. Iris Lane – Blue Room [12:02]\n02. Coastline – Across the Bay [10:00]',
+        false
+      ),
+      ('Tracklist:\n00:41 Blue Room\n99:00 Across the Bay', false),
+      (
+        'Tracklist:\nIris Lane – Blue Room [00:00)\nCoastline – Across the Bay [04:12]',
+        false
+      ),
+      (
+        'Setlist:\n[0:00] – Iris Lane – Intro\n[4:00] – Iris Lane – Outro',
+        false
+      ),
+      ('Setlist:\n[0:00] ---\n[4:00] ...', false),
+      ('Movement notes:\n01. Opening [00:00]\n02. Variation [12:02]', false),
+      (
+        'Tracklist:\nSee the album booklet.\n\nSong sections:\n00:00 Intro\n14:03 Solo',
+        false
+      ),
+    ]) {
+      expect(
+          isGenreRecordingCollection(upload.copyWith(description: description)),
+          collection,
+          reason: description);
+    }
+  });
+
+  test('genre recording checks chapter and description evidence independently',
+      () {
+    const description =
+        '00:00 Iris Lane – Blue Room\n12:02 Coastline – Across the Bay\n27:40 Lake Choir – Winter Sun';
+    final chapters = [
+      for (final (i, title) in ['Introduction', 'Main stage', 'Finale'].indexed)
+        VideoChapter(title: title, start: Duration(minutes: i * 10)),
+    ];
+    expect(
+        isGenreRecordingCollection(
+            upload.copyWith(chapters: chapters, description: description)),
+        isTrue);
+    expect(isGenreRecordingCollection(upload.copyWith(chapters: chapters)),
+        isFalse);
+  });
+
+  test('unheaded nonzero timestamps need multiple credited recordings', () {
+    for (final (description, collection) in [
+      (
+        '00:41 Iris – Blue Room\n06:17 Coast – Sundown\n11:02 Birch – Wind',
+        true
+      ),
+      ('00:41 Iris – Blue Room\n06:17 Coast – Sundown', false),
+      (
+        '00:41 Iris – Blue Room\n11:02 Coast – Sundown\n06:17 Birch – Wind',
+        false
+      ),
+      (
+        '00:41 I. Allegro – Con brio\n06:17 II. Adagio – Cantabile\n11:02 III. Presto – Con fuoco',
+        false
+      ),
+    ]) {
+      expect(
+          isGenreRecordingCollection(upload.copyWith(description: description)),
+          collection,
+          reason: description);
+    }
+  });
+
+  test('HTML-only descriptions can identify genre tracklists', () {
+    const markup = '<p>Tracklist:</p><p>0:41 Blue Room<br>6:17 Sundown</p>';
+    expect(isGenreRecordingCollection(upload.copyWith(descriptionHtml: markup)),
+        isTrue);
+    expect(
+        isGenreRecordingCollection(upload.copyWith(
+            description: 'Single recording', descriptionHtml: markup)),
+        isFalse);
+    expect(
+        isGenreRecordingCollection(
+            upload.copyWith(descriptionHtml: '<script>$markup</script>')),
+        isFalse);
+  });
+
+  test('long uploads can supply consecutively numbered artist and song credits',
+      () {
+    const tracks =
+        '01. Iris – Blue Room\n02. Coast – Sundown\n03. Birch – Wind';
+    final listed = upload.copyWith(description: 'Tracklist:\n$tracks');
+    expect(isGenreRecordingCollection(listed), isTrue);
+    expect(isGenreRecordingCollection(listed.copyWith(lengthSeconds: 240)),
+        isFalse);
+    for (final description in [
+      'My favorite songs:\n$tracks',
+      'Tracklist:\n01. Iris – Blue Room\n03. Coast – Sundown\n04. Birch – Wind',
+      'Tracklist:\n01. I. Allegro – Con brio\n02. II. Adagio – Cantabile\n03. III. Presto – Con fuoco',
+      'Tracklist:\n01. Iris – Blue Room [99:00]\n02. Coast – Sundown [98:00]\n03. Birch – Wind [97:00]',
+    ]) {
+      expect(
+          isGenreRecordingCollection(listed.copyWith(description: description)),
+          isFalse,
+          reason: description);
+    }
+  });
+
+  test(
+      'album chapters crediting the same artist preserve movements and song sections',
+      () {
+    const songs = [
+      'Blue Room',
+      'Riverside',
+      'Winter Sun',
+      'After Midnight',
+      'Lost and Found',
+      'First Light',
+      'Two Moons',
+      'Sleeping Harbor'
+    ];
+    bool collection(List<String> chapters,
+            {String author = 'Iris Lane - Topic'}) =>
+        isGenreRecordingCollection(upload.copyWith(
+            author: author,
+            title: 'Evening Cycle',
+            description: [
+              for (final (i, chapter) in chapters.indexed)
+                '${i * 5}:00 $chapter',
+            ].join('\n')));
+    expect(collection([for (final song in songs) 'Iris Lane – $song']), isTrue);
+    expect(
+        collection(
+            [for (final song in songs) 'Iris Lane – Evening Cycle: $song']),
+        isFalse);
+    expect(
+        collection(
+            [for (final (i, song) in songs.indexed) '$i. Iris Lane – $song']),
+        isTrue);
+    expect(collection([for (final song in songs) 'Unverified prefix – $song']),
+        isFalse);
+    expect(
+        collection([for (final _ in songs) 'Iris Lane – Blue Room']), isFalse);
+    expect(
+        collection([
+          'I. Allegro – Con brio',
+          'II. Adagio – Cantabile',
+          'III. Presto – Con fuoco'
+        ]),
+        isFalse);
+    expect(
+        collection([
+          for (final title in [
+            'Intro',
+            'Verse 1',
+            'Chorus',
+            'Verse 2',
+            'Bridge',
+            'Guitar Solo',
+            'Reprise',
+            'Outro'
+          ])
+            'Iris Lane – $title'
+        ]),
+        isFalse);
+    expect(
+        collection([
+          for (final tempo in [
+            'Allegro',
+            'Adagio',
+            'Andante',
+            'Largo',
+            'Moderato',
+            'Scherzo',
+            'Presto',
+            'Finale'
+          ])
+            'Iris Lane – $tempo'
+        ]),
+        isFalse);
+  });
+
+  test(
+      'genre collection parsing bounds descriptions and skips oversized chapter labels',
+      () {
+    final padding = 'x' * 8500;
+    final hidden = upload.copyWith(
+        description:
+            '$padding\nTracklist:\n0:00 First Light\n4:00 Second Wind');
+    expect(isGenreRecordingCollection(hidden), isFalse);
+    final video = upload.copyWith(chapters: [
+      for (final (i, artist) in ['Iris', 'Birch', 'Fern'].indexed)
+        VideoChapter(title: '$artist – $padding', start: Duration(minutes: i)),
+    ]);
+    expect(isGenreRecordingCollection(video), isFalse);
   });
 
   test('long collections include songs and jukebox selections outside dance',

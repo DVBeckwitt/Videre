@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import '../../videos/models/video.dart';
 import '../../videos/models/video_chapter.dart';
 import 'music_discovery_sources.dart';
@@ -22,8 +24,11 @@ final _collectionHint = RegExp(
     r'\b(?:mix|yearmix|mixtape|playlist|greatest hits|study music|sleep music|'
     r'(?:all|top) songs|music videos|(?:instrumental|music) collection|'
     r'(?:songs|concert) .*jukebox|songs\s*\|[^|]*& more|'
-    r'\d+\s*(?:hours?|hrs?) of|top \d+ countdown)\b',
+    r'\d+\s*(?:hours?|hrs?) of)\b',
     caseSensitive: false);
+final _countdown = RegExp(r'\btop \d+ countdown\b', caseSensitive: false);
+final _series =
+    RegExp(r'\b(?:vol(?:ume)?\.?|episode)\s*\d+\b', caseSensitive: false);
 // A long dance listing may identify a series or venue instead of saying
 // "mix". Keep these weaker signals away from e.g. numbered symphonies.
 final _danceStyle = RegExp(
@@ -35,6 +40,14 @@ final _setHint = RegExp(
     r'set(?=\s*(?:$|\d{4}\b|[|:,])))\b)',
     caseSensitive: false);
 final _mixChannel = RegExp(r'\bmixes\b', caseSensitive: false);
+// Subtitles advertising the whole release, e.g. "At the festival | Full Show".
+// The same words in the name of a song do not establish that it is a set.
+const _completeLabel =
+    r'\s*(?:full live set|full show|[áa]lbum completo|concert int[ée]gral)\s*';
+final _completeRelease = RegExp(
+    '(?:\\($_completeLabel\\)|\\[$_completeLabel\\]|\\|$_completeLabel)'
+    r'\s*$',
+    caseSensitive: false);
 final _countedRecordings = RegExp(
     r'\b(?:[2-9]|[1-9]\d{1,3})\s+(?:[\p{L}-]+\s+){0,4}'
     r'(?:songs|tracks|hits|pieces|recordings|anthems)\b',
@@ -43,43 +56,189 @@ final _countedRecordings = RegExp(
 final _variousArtists = RegExp(r'\bvarious artists\b', caseSensitive: false);
 final _singleMix = RegExp(
     r'\b(?:original|extended|club|radio|dub|vocal|instrumental|alternate) mix\b|'
+    r'\bextended (?:trance|techno|house|dubstep|dnb) mix\b|'
     r'[\[(][^()\[\]]{1,80}\bmix[\])]',
     caseSensitive: false);
-final _tracklist = RegExp(r'^\s*(?:track\s*list(?:ing)?|set\s*list)\s*:?\s*$',
-    multiLine: true, caseSensitive: false);
-final _artistSeparator = RegExp(r'\s+[-–—]\s+');
-final _section = RegExp(
-    r'^(?:[ivxlcdm]+\.?|\d+[.)]?)$|\b(?:act|part|movement|section|chapter|verse|chorus)\b',
+final _tracklist = RegExp(
+    r'^[ \t]*(?:track[ \t]*list(?:ing)?|set[ \t]*list)[ \t]*:?[ \t]*\r?$',
+    multiLine: true,
     caseSensitive: false);
+const _time = r'\d{1,3}(?::[0-5]\d){1,2}';
+const _wrappedTime = '\\[$_time\\]|\\($_time\\)';
+final _timeFirst =
+    RegExp('^($_wrappedTime|$_time)' r'(?:\s*[-–—|:]\s*|\s+)(\S.*)$');
+final _timeLast = RegExp(r'^(.+?)\s+' '($_wrappedTime)' r'$');
+final _listNumber = RegExp(r'^(?:\d{1,3}[.)]|[-*•])\s+');
+final _numbered = RegExp(r'^(\d{1,3})[.)]\s+(\S.*)$');
+final _clockHint = RegExp(r'\d:[0-5]\d');
+final _listHint = RegExp(r'\b(?:track|set)\s*list', caseSensitive: false);
+final _artistSeparator = RegExp(r'\s+[-–—]\s+');
+final _topic = RegExp(r'\s+[-–—]\s+topic$', caseSensitive: false);
+final _section = RegExp(
+    r'^(?:[ivxlcdm]+\.?|\d+[.)]?)$|^(?:[ivxlcdm]+|\d+)[.)]\s+|'
+    r'\b(?:act|part|movement|section|chapter|verse|chorus)\b',
+    caseSensitive: false);
+final _songSection = RegExp(
+    r'^(?:intro(?:duction)?|outro|bridge|reprise|coda|finale|(?:guitar |drum |piano )?solo|'
+    r'allegro|adagio|andante|largo|lento|moderato|scherzo|presto|vivace|rondo)\b',
+    caseSensitive: false);
+final _named = RegExp(r'[\p{L}\p{N}]', unicode: true);
+final _partSeparator = RegExp(r'\s*[:(\[–—#-]');
 
-bool _listsMultipleTracks(Video video) {
-  final description = video.description ?? '';
-  final explicitTracklist = _tracklist.hasMatch(description);
-  final minimumChapters = explicitTracklist ? 2 : 3;
-  if (video.chapters.length < minimumChapters && !description.contains(':')) {
-    return false;
+bool _isTrackName(String title) =>
+    _named.hasMatch(title) &&
+    !_section.hasMatch(title) &&
+    !_songSection.hasMatch(title);
+
+(String?, String)? _recordingCredit(String title) {
+  final separator = _artistSeparator.firstMatch(title);
+  final artist = separator == null
+      ? null
+      : title.substring(0, separator.start).replaceFirst(_listNumber, '');
+  final song = separator == null ? title : title.substring(separator.end);
+  if (artist != null && !_isTrackName(artist) || !_isTrackName(song)) {
+    return null;
   }
-  final chapters = video.chapters.length >= minimumChapters
-      ? video.chapters
-      : VideoChapter.fromDescription(
-          description, Duration(seconds: video.lengthSeconds ?? 0));
-  if (chapters.length < minimumChapters) return false;
-  if (explicitTracklist) return true;
+  return (artist, song);
+}
+
+bool _creditedChapters(List<VideoChapter> chapters, Video video,
+    {bool explicit = false}) {
+  if (chapters.length < (explicit ? 2 : 3)) return false;
   final artists = <String>{};
-  for (final chapter in chapters) {
-    final separator = _artistSeparator.firstMatch(chapter.title);
-    if (separator == null) continue;
-    final name =
-        chapter.title.substring(0, separator.start).trim().toLowerCase();
-    if (_section.hasMatch(name)) continue;
+  final titles = <(String?, String)>{};
+  String? label(String? value) =>
+      value == null || value.length > 512 ? null : value.trim().toLowerCase();
+  final uploader = label(video.author)?.replaceFirst(_topic, '');
+  final artist = label(video.musicMetadata?.artist)?.replaceFirst(_topic, '');
+  final work = label(video.musicMetadata?.title ?? video.title);
+  bool partOfWork(String title) =>
+      work != null &&
+      work.isNotEmpty &&
+      title.startsWith(work) &&
+      _partSeparator.matchAsPrefix(title, work.length) != null;
+  final duration = video.lengthSeconds;
+  var previous = const Duration(microseconds: -1);
+  for (final chapter in chapters.take(128)) {
+    if (chapter.start <= previous ||
+        duration != null && chapter.start.inSeconds >= duration ||
+        chapter.title.length > 512) {
+      continue;
+    }
+    previous = chapter.start;
+    final title = chapter.title.trim().toLowerCase();
+    final credit = _recordingCredit(title);
+    if (credit == null) continue;
+    final (name, song) = credit;
+    if (partOfWork(song) || partOfWork(title)) continue;
+    if (explicit) {
+      titles.add(credit);
+      if (titles.length >= 2) return true;
+      continue;
+    }
+    if (name == null) continue;
     artists.add(name);
     if (artists.length >= 3) return true;
+    if (name == uploader || name == artist) {
+      // Without a tracklist heading, require eight different song titles
+      // credited to the actual artist before treating their album as a set.
+      titles.add(credit);
+      if (titles.length >= 8) return true;
+    }
   }
   return false;
 }
 
+VideoChapter? _timedEntry(String line, {required bool explicit}) {
+  if (line.length > 512) return null;
+  final entry = line.trim().replaceFirst(_listNumber, '');
+  final leading = _timeFirst.firstMatch(entry);
+  final match = leading ?? (explicit ? _timeLast.firstMatch(entry) : null);
+  if (match == null) return null;
+  final stamp = match[leading != null ? 1 : 2]!;
+  final time = stamp.startsWith('[') || stamp.startsWith('(')
+      ? stamp.substring(1, stamp.length - 1)
+      : stamp;
+  final seconds =
+      time.split(':').fold(0, (n, part) => n * 60 + int.parse(part));
+  return VideoChapter(
+      title: match[leading != null ? 2 : 1]!,
+      start: Duration(seconds: seconds));
+}
+
+bool _timedTracklist(String text, Video video, {required bool explicit}) {
+  final duration = video.lengthSeconds ?? 0;
+  if (duration <= 0 || !_clockHint.hasMatch(text)) return false;
+  final chapters = <VideoChapter>[];
+  for (final line in LineSplitter.split(text).take(128)) {
+    final entry = _timedEntry(line, explicit: explicit);
+    if (entry == null ||
+        entry.start.inSeconds >= duration ||
+        chapters.isNotEmpty && entry.start <= chapters.last.start) {
+      // Do not join names from unrelated blocks of prose or restart inside
+      // a malformed tracklist below an explicit heading.
+      if (explicit) break;
+      if (_creditedChapters(chapters, video)) return true;
+      chapters.clear();
+    } else {
+      chapters.add(entry);
+    }
+  }
+  return _creditedChapters(chapters, video, explicit: explicit);
+}
+
+bool _numberedTracklist(String entries) {
+  final artists = <String>{};
+  var next = 1;
+  for (final line in LineSplitter.split(entries).take(128)) {
+    if (line.length > 512 || _clockHint.hasMatch(line)) break;
+    final match = _numbered.firstMatch(line.trim());
+    if (match == null || int.parse(match[1]!) != next) break;
+    final artist = _recordingCredit(match[2]!.toLowerCase())?.$1;
+    if (artist == null) break;
+    artists.add(artist);
+    if (artists.length >= 3) return true;
+    next++;
+  }
+  return false;
+}
+
+bool _listsMultipleTracks(Video video) {
+  var raw = video.description ?? '';
+  final markup = video.descriptionHtml;
+  if (markup != null &&
+      markup.length <= 16384 &&
+      raw.length <= 8192 &&
+      raw.trim().isEmpty &&
+      (_clockHint.hasMatch(markup) || _listHint.hasMatch(markup))) {
+    raw = video.displayDescription;
+  }
+  if (raw.isEmpty) return _creditedChapters(video.chapters, video);
+  final description = raw.length <= 8192
+      ? raw
+      : raw.substring(0, raw.lastIndexOf('\n', 8192) + 1);
+  final duration = video.lengthSeconds ?? 0;
+  final header = _tracklist.firstMatch(description);
+  final entries =
+      header == null ? null : description.substring(header.end).trimLeft();
+  if (_creditedChapters(video.chapters, video,
+      explicit: entries == '' && description.length == raw.length)) {
+    return true;
+  }
+  if (entries != null &&
+      (_timedTracklist(entries, video, explicit: true) ||
+          duration >= 20 * 60 && _numberedTracklist(entries))) {
+    return true;
+  }
+  return _timedTracklist(description, video, explicit: false);
+}
+
 /// Chart rows have titles and credits but no description or chapters.
 bool hasGenreCollectionLabel(String name, String? artist, int? seconds) {
+  if (name.length > 1024) {
+    name = '${name.substring(0, 512)} … ${name.substring(name.length - 512)}';
+  }
+  if (artist != null && artist.length > 512) artist = null;
   final title = name.replaceAll(_dashes, ' ');
   if (_collection.hasMatch(title) ||
       _countedRecordings.hasMatch(title) ||
@@ -93,6 +252,11 @@ bool hasGenreCollectionLabel(String name, String? artist, int? seconds) {
     return true;
   }
   if ((seconds ?? 0) < 20 * 60) return false;
+  if (_completeRelease.hasMatch(name) ||
+      _countdown.hasMatch(title) ||
+      _series.hasMatch(title) && _danceStyle.hasMatch(title)) {
+    return true;
+  }
   final listing = title.replaceAll(_singleMix, '');
   if (_collectionHint.hasMatch(listing)) return true;
   if (!_danceStyle.hasMatch(title)) return false;
