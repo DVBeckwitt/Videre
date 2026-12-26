@@ -71,6 +71,19 @@ final class _Trickle extends http.BaseClient {
   }
 }
 
+class _GenreMetadata extends Service {
+  Video detail = _song;
+  int reads = 0;
+
+  @override
+  Future<Video> getMusicRecommendationMetadata(String videoId,
+      {required Server serverOverride,
+      required bool Function() isCurrent}) async {
+    reads++;
+    return detail;
+  }
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   final aac =
@@ -572,6 +585,41 @@ void main() {
     ]);
   });
 
+  test('genre collection proof refreshes from matching full details', () async {
+    final database = await SembastSqfDb.createInMemory();
+    await database.upsertServer(_primary);
+    final previousService = globals.service;
+    globals.db = database;
+    final api = _GenreMetadata();
+    globals.service = api;
+    addTearDown(() async {
+      globals.service = previousService;
+      await database.close();
+    });
+    final policy =
+        MusicRecommendationPlayability.forProfile(database, database.profileId);
+    Future<Video?> refresh() => policy.pickPreferred([_song],
+        toVideo: (v) => v, isCurrent: () => true, retryFailedProbes: true);
+    api.detail = _song.copyWith(title: 'Late Shift (DJ Set)');
+    await refresh();
+    expect(api.reads, 1);
+    expect(policy.isCollectionUpload(_song), isTrue);
+    policy.recordPlayback(
+        _song, BackendPlayback(_primary), MusicPlayabilityOutcome.played);
+    expect(await refresh(), _song);
+    expect(api.reads, 1);
+    expect(policy.isCollectionUpload(_song), isTrue);
+    await database.setMusicHistoryRecordingPaused(true);
+    api.detail = _song;
+    await refresh();
+    expect(api.reads, 2);
+    expect(policy.isCollectionUpload(_song), isFalse);
+    api.detail = _other.copyWith(title: 'Another DJ Set');
+    await refresh();
+    expect(api.reads, 3);
+    expect(policy.isCollectionUpload(_song), isFalse);
+  });
+
   group('recommendation evidence', () {
     late SembastSqfDb database;
     late DateTime clock;
@@ -593,6 +641,64 @@ void main() {
 
     Future<List<Video>> filter(List<Video> candidates) =>
         policy.filter(candidates, toVideo: (candidate) => candidate);
+
+    for (final fromPlayback in [false, true]) {
+      test(
+          'genre collection proof survives later openings (playback: $fromPlayback)',
+          () async {
+        var reads = 0;
+        preflight = (_, __, ___) async {
+          reads++;
+          return true;
+        };
+        final route = BackendPlayback(_primary);
+        final detail = _song.copyWith(
+            lengthSeconds: 3900,
+            description: 'Tracklist:\n0:00 Opening\n4:00 Eastbound');
+        if (fromPlayback) {
+          policy.recordPlayback(detail, route, MusicPlayabilityOutcome.played);
+        } else {
+          expect(
+              await policy.verifyPreparedOpening(detail, route,
+                  isCurrent: () => true),
+              isTrue);
+        }
+        expect(policy.isCollectionUpload(_song), isTrue);
+        expect(policy.isCollectionUpload(_other), isFalse);
+        expect(
+            policy.isCollectionUpload(_song.copyWith(
+                watchSource: WatchVideoAccount.fromServer(
+                    _primary.copyWith(id: 'another-account')))),
+            isFalse);
+        expect(
+            await policy.verifyPreparedOpening(_song, route,
+                isCurrent: () => true),
+            isTrue);
+        expect(policy.isCollectionUpload(_song), isTrue);
+        policy.recordPlayback(_song, route, MusicPlayabilityOutcome.played);
+        clock = clock.add(const Duration(minutes: 9));
+        expect(policy.isCollectionUpload(_song), isTrue);
+        final before = reads;
+        expect(await filter([_song]), [_song]);
+        expect(reads, before);
+
+        final profile = database.profileId;
+        final otherProfile = await database.createProfile('Another listener');
+        await database.useProfile(otherProfile.id);
+        final otherPolicy = MusicRecommendationPlayability.forProfile(
+            database, otherProfile.id);
+        expect(await otherPolicy.filter([_song], toVideo: (v) => v), [_song]);
+        expect(otherPolicy.isCollectionUpload(_song), isFalse);
+        expect(policy.isCollectionUpload(_song), isFalse);
+        await database.useProfile(profile);
+        expect(policy.isCollectionUpload(_song), isTrue);
+
+        clock = clock.add(const Duration(hours: 6));
+        expect(policy.isCollectionUpload(_song), isFalse);
+        expect(await filter([_song]), [_song]);
+        expect(policy.isCollectionUpload(_song), isFalse);
+      });
+    }
 
     test('caches exact confirmed routes but keeps unknown out of queue denial',
         () async {
@@ -644,6 +750,45 @@ void main() {
                 toVideo: (song) => song, preferEquivalentVersions: prefer),
             isEmpty);
       }
+    });
+
+    test('For You removes collections from cached and partial song suggestions',
+        () async {
+      preflight = (_, __, ___) async => true;
+      final single = _song.copyWith(
+          title: 'Harbor',
+          author: 'Maple Circuit - Topic',
+          authorId: 'UC0123456789012345678901',
+          genre: 'Music',
+          lengthSeconds: 248,
+          musicMetadata:
+              const MusicMetadata(title: 'Harbor', artist: 'Maple Circuit'));
+      final cached = single.copyWith(videoId: _other.videoId);
+      final labelled = _third.copyWith(title: 'Overnight DJ Set');
+      await filter([single]);
+      policy.recordPlayback(
+          cached.copyWith(description: 'Tracklist:\n0:00 North\n1:40 West'),
+          BackendPlayback(_primary),
+          MusicPlayabilityOutcome.played);
+      final rows = [cached, labelled, single];
+      for (final route in [_primary, null]) {
+        for (final familiar in [
+          <Video>[],
+          [cached]
+        ]) {
+          expect(
+              policy.discoveryCandidates(rows,
+                  previewOn: route, familiar: familiar, toVideo: (v) => v),
+              [single]);
+        }
+      }
+      expect(policy.excludedFromDiscovery(cached), isTrue);
+      expect(policy.excludedFromDiscovery(labelled), isTrue);
+      expect(policy.excludedFromDiscovery(single), isFalse);
+      expect(await filter(rows), rows);
+      clock = clock.add(const Duration(hours: 6));
+      expect(policy.canPreviewDiscovery(cached, _primary), isTrue);
+      expect(policy.canPreviewDiscovery(labelled, _primary), isFalse);
     });
 
     test('Discover rechecks quality, expiry and history before hiding copies',

@@ -157,6 +157,7 @@ final class MusicRecommendationPlayability {
   late final _revision = _PlayabilityChanges(_scheduleExpiry);
   Timer? _expiryTimer;
   Server? _primary;
+  String? _lastCollectionAccount;
   bool _waitingToNotify = false;
   int _routeFailureRevision = 0;
   bool _routeFailureTransient = false;
@@ -296,9 +297,6 @@ final class MusicRecommendationPlayability {
       {required Server? previewOn,
       required Video Function(T) toVideo,
       Iterable<T> familiar = const []}) {
-    if (previewOn == null && familiar.isEmpty) {
-      return candidates.toList(growable: false);
-    }
     if (previewOn != null &&
         (!_active || (_testPrimary == null && !_routeIsCurrent(previewOn)))) {
       return <T>[];
@@ -306,6 +304,9 @@ final class MusicRecommendationPlayability {
     final primary = _primary;
     final sameRoute = primary != null && primary == previewOn;
     final previewScope = previewOn == null ? null : _scope(previewOn);
+    final collectionScope = previewOn != null && previewScope != null
+        ? (previewOn, previewScope)
+        : _collectionScope;
     final current = primary != null &&
         ((sameRoute && _testPrimary == null) || _routeIsCurrent(primary));
     final scope = !current
@@ -321,7 +322,8 @@ final class MusicRecommendationPlayability {
       for (final item in familiar) {
         final copy = toVideo(item);
         if (_preference((scope, copy.videoId)) !=
-            MusicPlayabilityPreference.played) {
+                MusicPlayabilityPreference.played ||
+            _isCollectionUpload(copy, (primary, scope))) {
           continue;
         }
         final other = _versionIdentity(copy, primary);
@@ -333,6 +335,7 @@ final class MusicRecommendationPlayability {
 
     return candidates.where((item) {
       final video = toVideo(item);
+      if (_isCollectionUpload(video, collectionScope)) return false;
       if (previewOn != null && previewScope != null) {
         if (!_admitted(video, previewOn)) return false;
         // Taps may have failed on the preview route before _primary was set.
@@ -359,25 +362,45 @@ final class MusicRecommendationPlayability {
   }
 
   bool excludedFromDiscovery(Video song) {
-    final server = _primary;
-    return server != null &&
-        _recent((_scope(server), song.videoId))?.excludedFromDiscovery == true;
+    final scope = _collectionScope;
+    return _isCollectionUpload(song, scope) ||
+        scope != null &&
+            _boundTo(song, scope.$1) &&
+            _recent((scope.$2, song.videoId))?.excludedFromDiscovery == true;
   }
 
-  _Scope? get _collectionScope {
+  (Server, _Scope)? get _collectionScope {
     final primary = _primary;
-    return primary != null && _routeIsCurrent(primary) ? _scope(primary) : null;
+    if (primary != null && _routeIsCurrent(primary)) {
+      return (primary, _scope(primary));
+    }
+    // Selected playback can supply details before Discover has checked a row.
+    final account = _lastCollectionAccount;
+    if (account == null || !_active) return null;
+    final route = _owner.getAccount(account);
+    return route != null && _routeIsCurrent(route)
+        ? (route, _scope(route))
+        : null;
   }
 
   // Decoder success can supersede an opening check for playback, but its
   // full metadata may still disqualify a playlist snippet from a genre.
-  bool _isCollectionUpload(Video candidate, _Scope? scope) {
+  bool _isCollectionUpload(Video candidate, (Server, _Scope)? scope) {
     if (isGenreRecordingCollection(candidate)) return true;
-    if (scope == null) return false;
-    final response = _evidence[(scope, candidate.videoId)];
-    return response != null &&
+    return scope != null &&
+        _knownCollection((scope.$2, candidate.videoId)) &&
+        _boundTo(candidate, scope.$1);
+  }
+
+  bool _knownCollection(_Recording key) {
+    final response = _evidence[key];
+    if (response != null &&
         response.collection &&
-        _clock().isBefore(response.until);
+        _clock().isBefore(response.until)) {
+      return true;
+    }
+    return _decoderEvidence[key]?.collection == true &&
+        _recent(key)?.historyRevision != null;
   }
 
   bool isCollectionUpload(Video candidate) =>
@@ -671,12 +694,18 @@ final class MusicRecommendationPlayability {
         : null;
   }
 
-  void _store(_Recording key, bool? playable, Duration lifetime,
+  void _store(Server server, _Recording key, bool? playable, Duration lifetime,
       {bool fromDecoder = false,
       MusicAudioQuality? opening,
-      bool collection = false,
+      bool? collection,
       bool excludedFromDiscovery = false}) {
     final wasPlayable = _recent(key)?.playable == true;
+    final wasCollection = _knownCollection(key);
+    if (collection == true &&
+        server.accountId != _lastCollectionAccount &&
+        _routeIsCurrent(server)) {
+      _lastCollectionAccount = server.accountId;
+    }
     final now = _clock();
     final observations = fromDecoder ? _decoderEvidence : _evidence;
     // A failed exact decoder contradicts any older opening check. Successful
@@ -688,7 +717,7 @@ final class MusicRecommendationPlayability {
     observations[key] = (
       playable: playable,
       excludedFromDiscovery: excludedFromDiscovery,
-      collection: collection,
+      collection: collection ?? wasCollection,
       until: now.add(lifetime),
       historyRevision: fromDecoder ? musicHistoryPrivacyRevision.value : null,
       opening: playable == true && opening != null
@@ -698,7 +727,9 @@ final class MusicRecommendationPlayability {
     if (observations.length > _maximumEvidence) {
       observations.remove(observations.keys.first);
     }
-    if ((playable != true && wasPlayable) || fromDecoder) {
+    if ((playable != true && wasPlayable) ||
+        collection != null && collection != wasCollection ||
+        fromDecoder) {
       _revision.changed();
     }
     _scheduleExpiry();
@@ -727,6 +758,7 @@ final class MusicRecommendationPlayability {
     // The earlier response cannot undo newer decoder evidence.
     _inFlight.remove(key)?.cancel.cancel();
     _store(
+        route.server,
         key,
         outcome == MusicPlayabilityOutcome.played,
         switch (outcome) {
@@ -734,6 +766,7 @@ final class MusicRecommendationPlayability {
           MusicPlayabilityOutcome.decoderFailure => _retryLifetime,
           MusicPlayabilityOutcome.unavailable => _failedLifetime,
         },
+        collection: isGenreRecordingCollection(video) ? true : null,
         fromDecoder: true);
   }
 
@@ -994,7 +1027,12 @@ final class MusicRecommendationPlayability {
     }
     MusicAudioQuality? opening;
     var excluded = false;
-    var collection = false;
+    // Prepared openings may contain only queue metadata. A successful byte
+    // check cannot clear an earlier collection verdict for this upload.
+    bool? collection =
+        preparedProbe != null && isGenreRecordingCollection(video)
+            ? true
+            : null;
     final probe = preparedProbe ?? _testPreflight;
     request.done = () async {
       try {
@@ -1009,7 +1047,7 @@ final class MusicRecommendationPlayability {
                     admitted,
                     (quality) => opening = quality,
                     discovery ? () => excluded = true : null,
-                    () => collection = true),
+                    (value) => collection = value),
           ),
         )
             .timeout(
@@ -1021,6 +1059,7 @@ final class MusicRecommendationPlayability {
         );
         if (admitted() && (preparedProbe == null || result == true)) {
           _store(
+            primary,
             key,
             result,
             result == true
@@ -1035,7 +1074,7 @@ final class MusicRecommendationPlayability {
         }
       } on Exception {
         if (admitted() && preparedProbe == null) {
-          _store(key, null, unknownLifetime);
+          _store(primary, key, null, unknownLifetime, collection: collection);
         }
       } on StateError {
         // The route or candidate was revoked while resolving this request.
@@ -1056,7 +1095,7 @@ final class MusicRecommendationPlayability {
     bool Function() isCurrent,
     void Function(MusicAudioQuality) onAudioOpening,
     void Function()? excludeFromDiscovery,
-    void Function() markCollection,
+    void Function(bool) classifyCollection,
   ) async {
     final api = globals.service;
     if (!isCurrent()) return null;
@@ -1101,7 +1140,7 @@ final class MusicRecommendationPlayability {
         !automaticMusicCandidate(detail)) {
       return false;
     }
-    if (isGenreRecordingCollection(detail)) markCollection();
+    classifyCollection(isGenreRecordingCollection(detail));
     // Search may omit the category or shorten the description. A conflict
     // removes the card without reporting an audio or decoder failure.
     if (excludeFromDiscovery != null) {
