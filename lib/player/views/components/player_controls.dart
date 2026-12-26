@@ -543,10 +543,10 @@ class _PlayerControlsState extends State<PlayerControls> {
             bool hasTimer =
                 context.select((PlayerCubit cubit) => cubit.state.hasTimer);
 
-            bool isPausedAndDone = playerState.position.inMilliseconds >
-                    player.duration.inMilliseconds * 0.99 &&
-                context.select((SettingsCubit value) =>
-                    value.state.playerRepeatMode == PlayerRepeat.noRepeat);
+            final isPausedAndDone =
+                context.select((PlayerCubit p) => p.canReplayFromControls) &&
+                    context.select((SettingsCubit value) =>
+                        value.state.playerRepeatMode == PlayerRepeat.noRepeat);
 
             var cubit = context.read<PlayerControlsCubit>();
             final videoPlayer = mediaPlayerCubit;
@@ -714,12 +714,7 @@ class _PlayerControlsState extends State<PlayerControls> {
                               cubit.showControls();
                             }
                           },
-                          togglePlayback: () {
-                            if (!player.state.isPlaying && isPausedAndDone) {
-                              player.seek(Duration.zero);
-                            }
-                            player.togglePlaying();
-                          },
+                          togglePlayback: player.toggleFromControls,
                           skipChapter: hasChapterActions &&
                                   !playerState.draggingPositionSlider
                               ? (forward) =>
@@ -1113,16 +1108,7 @@ class _PlayerControlsState extends State<PlayerControls> {
                                                       : 60),
                                             )
                                           : null,
-                                      onPressed: () {
-                                        if (isPlaying) {
-                                          player.pause();
-                                        } else if (isPausedAndDone) {
-                                          player.seek(Duration.zero);
-                                          player.play();
-                                        } else {
-                                          player.play();
-                                        }
-                                      },
+                                      onPressed: player.toggleFromControls,
                                       icon: Icon(
                                           isPlaying
                                               ? Icons.pause

@@ -5126,7 +5126,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
 
   final _watchSyncClock = Stopwatch()..start();
   int? _watchSyncGeneration;
-  int? _watchSyncCompletedGeneration;
+  int? _completedPlaybackGeneration;
   Duration? _lastWatchSync;
 
   void _saveWatchSync(Duration position,
@@ -5296,19 +5296,19 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
     }
     _observePlaybackClocks(event);
     if (event.state == MediaState.completed) {
-      _watchSyncCompletedGeneration = _videoSwitchGeneration;
+      _completedPlaybackGeneration = _videoSwitchGeneration;
       _saveWatchSync(state.position, force: true, completed: true);
     } else if (event.type == MediaEventType.pause &&
-        _watchSyncCompletedGeneration != _videoSwitchGeneration) {
+        _completedPlaybackGeneration != _videoSwitchGeneration) {
       _saveWatchSync(state.position, force: true);
     } else if (event.type == MediaEventType.progress &&
         event.state == MediaState.playing &&
         state.isPlaying &&
         event.value is Duration) {
       final position = event.value as Duration;
-      if (_watchSyncCompletedGeneration != _videoSwitchGeneration ||
+      if (_completedPlaybackGeneration != _videoSwitchGeneration ||
           position.inSeconds < duration.inSeconds - 1) {
-        _watchSyncCompletedGeneration = null;
+        _completedPlaybackGeneration = null;
         _saveWatchSync(position);
       }
     }
@@ -13357,6 +13357,28 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
     (_activeWatchCast?.isPlaying ?? state.isPlaying) ? pause() : play();
   }
 
+  bool get canReplayFromControls {
+    if (state.isPlaying || state.currentlyPlaying?.liveNow == true) {
+      return false;
+    }
+    final length = duration;
+    // The decoder can finish before its final position sample. A manual
+    // pause in the last percent can still leave minutes to watch.
+    return length > Duration.zero &&
+        (state.position >= length ||
+            _completedPlaybackGeneration == _videoSwitchGeneration) &&
+        canSeekCurrentMedia;
+  }
+
+  void toggleFromControls() {
+    if (_activeWatchCast?.isPlaying != true &&
+        canReplayFromControls &&
+        settings.state.playerRepeatMode == PlayerRepeat.noRepeat) {
+      seek(Duration.zero);
+    }
+    togglePlaying();
+  }
+
   _VolumePauseOwner get _volumePauseOwner => (
         intentRevision: _transportIntentRevision,
         selectionRevision: _musicSelectionRequestRevision,
@@ -15693,7 +15715,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
       return;
     }
     if (!sponsorTransport && canExecute?.call() != false) {
-      _watchSyncCompletedGeneration = null;
+      _completedPlaybackGeneration = null;
       _saveWatchSync(position, force: true);
     }
     _prepareSeek(position, sponsorTransport: sponsorTransport);

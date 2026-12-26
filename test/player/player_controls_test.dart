@@ -94,6 +94,14 @@ class _ControlsTestPlayer extends TestPlayerCubit {
   void replaceOffline(DownloadedVideo download) =>
       emit(state.copyWith(offlineCurrentlyPlaying: download));
 
+  void reportPosition(Duration position) => emit(state.copyWith(
+        position: position,
+        mediaEvent: MediaEvent<Duration>(
+            state: MediaState.playing,
+            type: MediaEventType.progress,
+            value: position),
+      ));
+
   void replaceWithChapteredVideo() => emit(state.copyWith(
         currentlyPlaying: const Video(
           videoId: 'description-chapters',
@@ -2227,6 +2235,112 @@ void main() {
     await tester.pumpWidget(hostControls(const MiniPlayerControls()));
     await tester.pumpAndSettle();
   }
+
+  testWidgets('mini transport pauses without rewinding in the last percent',
+      (tester) async {
+    await createPlayingVideo(tester, lengthSeconds: 100);
+    player.showMiniPlayer();
+    const nearEnd = Duration(milliseconds: 99500);
+    player.reportPosition(nearEnd);
+    await tester.pumpWidget(hostControls(const MiniPlayerControls()));
+    await tester.tap(find.byIcon(Icons.pause));
+    expect(player.state.mediaCommand?.type, MediaCommandType.pause);
+    expect(player.state.position, nearEnd);
+  });
+
+  testWidgets('mini transport ignores progress ticks while playing',
+      (tester) async {
+    await createPlayingVideo(tester);
+    player.showMiniPlayer();
+    await tester.pumpWidget(hostControls(const MiniPlayerControls()));
+    final button = find.widgetWithIcon(IconButton, Icons.pause);
+    final first = tester.widget<IconButton>(button);
+    for (var second = 1; second < 10; second++) {
+      player.reportPosition(Duration(seconds: second));
+      await tester.pump();
+      expect(tester.widget<IconButton>(button), same(first));
+    }
+  });
+
+  Future<void> finishPlayback(WidgetTester tester) async {
+    // EOF also writes Watch history using a real asynchronous transaction.
+    await tester.runAsync(() async {
+      player.setEvent(const MediaEvent(state: MediaState.completed));
+      await PlaybackSessionPersistence.pendingWrites;
+    });
+  }
+
+  for (final mini in [true, false]) {
+    testWidgets(
+        '${mini ? "mini" : "Watch"} transport resumes a long video until completion',
+        (tester) async {
+      final video =
+          await createPlayingVideo(tester, lengthSeconds: 3600, playing: false);
+      if (mini) player.showMiniPlayer();
+      await tester.pumpWidget(hostControls(mini
+          ? const MiniPlayerControls()
+          : SizedBox(
+              width: 390,
+              height: 220,
+              child: PlayerControls(mediaPlayerCubit: video))));
+      const nearEnd = Duration(minutes: 59, seconds: 30);
+      player.reportPosition(nearEnd);
+      await tester.pump(Duration.zero);
+      await tester.tap(find.byIcon(Icons.play_arrow));
+      expect(player.state.mediaCommand?.type, MediaCommandType.play);
+      expect(player.state.position, nearEnd);
+      player.pause();
+      player.reportPosition(const Duration(milliseconds: 3599900));
+      await finishPlayback(tester);
+      await tester.pump();
+      await tester.tap(find.byIcon(Icons.refresh));
+      expect(player.state.mediaCommand?.type, MediaCommandType.play);
+      expect(player.state.position, Duration.zero);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
+  testWidgets('mini transport resumes a seek away from the completed position',
+      (tester) async {
+    await createPlayingVideo(tester, lengthSeconds: 3600, playing: false);
+    player.showMiniPlayer();
+    player.pause();
+    player.reportPosition(const Duration(hours: 1));
+    await finishPlayback(tester);
+    await tester.pumpWidget(hostControls(const MiniPlayerControls()));
+    expect(find.byIcon(Icons.refresh), findsOneWidget);
+    const target = Duration(minutes: 59, seconds: 30);
+    player.seek(target);
+    await tester.pump();
+    await tester.tap(find.byIcon(Icons.play_arrow));
+    expect(player.state.mediaCommand?.type, MediaCommandType.play);
+    expect(player.state.position, target);
+  });
+
+  testWidgets('mini transport honors repeat at the end of a video',
+      (tester) async {
+    await createPlayingVideo(tester, playing: false);
+    player.showMiniPlayer();
+    player.reportPosition(const Duration(seconds: 60));
+    await tester.pumpWidget(hostControls(const MiniPlayerControls()));
+    expect(find.byIcon(Icons.refresh), findsOneWidget);
+    await tester.runAsync(() => settings.setRepeatMode(PlayerRepeat.repeatOne));
+    await tester.pump();
+    await tester.tap(find.byIcon(Icons.play_arrow));
+    expect(player.state.mediaCommand?.type, MediaCommandType.play);
+    expect(player.state.position, const Duration(seconds: 60));
+  });
+
+  testWidgets('mini transport resumes unknown duration without seeking',
+      (tester) async {
+    await createPlayingVideo(tester, lengthSeconds: 0, playing: false);
+    player.showMiniPlayer();
+    player.reportPosition(const Duration(seconds: 8));
+    await tester.pumpWidget(hostControls(const MiniPlayerControls()));
+    await tester.tap(find.byIcon(Icons.play_arrow));
+    expect(player.state.mediaCommand?.type, MediaCommandType.play);
+    expect(player.state.position, const Duration(seconds: 8));
+  });
 
   testWidgets('saved video shuffle restores original order after turning off',
       (tester) async {

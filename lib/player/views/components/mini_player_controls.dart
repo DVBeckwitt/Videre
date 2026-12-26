@@ -17,11 +17,9 @@ const ButtonStyle buttonStyle =
     ButtonStyle(visualDensity: VisualDensity.compact);
 
 class MiniPlayerControls extends StatelessWidget {
-  final bool inSheet;
   final bool directActions;
 
-  const MiniPlayerControls(
-      {super.key, this.inSheet = false, this.directActions = false});
+  const MiniPlayerControls({super.key, this.directActions = false});
 
   @override
   Widget build(BuildContext context) {
@@ -29,11 +27,9 @@ class MiniPlayerControls extends StatelessWidget {
 
     var player = context.read<PlayerCubit>();
     bool isMini = context.select((PlayerCubit value) => value.state.isMini);
-    bool hasQueue = context.select((PlayerCubit value) => value.state.hasQueue);
-    bool isPlaying =
-        context.select((PlayerCubit value) => value.state.isPlaying);
-    final video =
-        context.select((PlayerCubit value) => value.state.currentlyPlaying);
+    final video = isMini
+        ? null
+        : context.select((PlayerCubit value) => value.state.currentlyPlaying);
 
     if (directActions && !isMini && !isTv && video != null) {
       return Padding(
@@ -42,10 +38,12 @@ class MiniPlayerControls extends StatelessWidget {
       );
     }
 
-    bool isPausedAndDone = context
-                .select((PlayerCubit value) => value.state.position)
-                .inMilliseconds >
-            player.duration.inMilliseconds * 0.99 &&
+    final hasQueue =
+        context.select((PlayerCubit value) => value.state.hasQueue);
+    final isPlaying =
+        isMini && context.select((PlayerCubit value) => value.state.isPlaying);
+    final isPausedAndDone = isMini &&
+        context.select((PlayerCubit p) => p.canReplayFromControls) &&
         context.select((SettingsCubit value) =>
             value.state.playerRepeatMode == PlayerRepeat.noRepeat);
 
@@ -74,12 +72,7 @@ class MiniPlayerControls extends StatelessWidget {
                       Icons.fast_rewind,
                     )),
                 IconButton(
-                    onPressed: isPausedAndDone
-                        ? () {
-                            player.seek(Duration.zero);
-                            player.play();
-                          }
-                        : player.togglePlaying,
+                    onPressed: player.toggleFromControls,
                     style: buttonStyle,
                     icon: Icon(
                       isPlaying
@@ -117,19 +110,13 @@ class MiniPlayerControls extends StatelessWidget {
               var cubit = context.read<SettingsCubit>();
               var isAudio =
                   context.select((PlayerCubit value) => value.state.isAudio);
-              var video = context
-                  .select((PlayerCubit value) => value.state.currentlyPlaying);
-
-              var hasAudio = context.select((PlayerCubit value) =>
-                  !(value.state.currentlyPlaying?.liveNow ?? false));
 
               return Row(
-                mainAxisSize: inSheet ? MainAxisSize.min : MainAxisSize.max,
                 mainAxisAlignment: MainAxisAlignment.end,
                 children: [
                   Visibility(
                     // only for online videos
-                    visible: player.state.currentlyPlaying != null && hasAudio,
+                    visible: video != null && video.liveNow != true,
                     child: MultiValueSwitch(
                       left: Icons.ondemand_video,
                       right: Icons.audiotrack,
@@ -140,10 +127,9 @@ class MiniPlayerControls extends StatelessWidget {
                           : MultiValueSwitchPosition.left,
                     ),
                   ),
-                  if (!inSheet) const Spacer(),
-                  if (!inSheet &&
-                      context.select((PlayerCubit player) =>
-                          player.canOpenOfflineChapters))
+                  const Spacer(),
+                  if (context.select(
+                      (PlayerCubit player) => player.canOpenOfflineChapters))
                     IconButton(
                       key: const ValueKey('watch-open-chapters'),
                       style: buttonStyle,
