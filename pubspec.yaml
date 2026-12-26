@@ -111,9 +111,7 @@ flutter:
 flutter_launcher_icons: 
   image_path: assets/icon-with-background.png
   android: true
-  adaptive_icon_background: '#171D36'
-  adaptive_icon_foreground: assets/icon.png
-  adaptive_icon_monochrome: assets/icon_monochrome.png
-  adaptive_icon_foreground_inset: 12
+  # Adaptive icons use the native vectors in res/drawable derived from
+  # assets/icon.svg and assets/icon_monochrome.svg. Generate legacy PNGs only.
   ios: false
   min_sdk_android: 21
