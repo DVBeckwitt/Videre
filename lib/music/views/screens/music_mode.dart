@@ -131,7 +131,6 @@ class MusicTabRefreshController {
 
 class MusicModeScreen extends StatefulWidget {
   final bool showSearchShortcut;
-  final Widget? mainNavigationBar;
   final Widget? mainNavigationRail;
   final bool inMainPager;
   final MusicDestination initialDestination;
@@ -140,7 +139,6 @@ class MusicModeScreen extends StatefulWidget {
   const MusicModeScreen({
     super.key,
     this.showSearchShortcut = false,
-    this.mainNavigationBar,
     this.mainNavigationRail,
     this.inMainPager = false,
     this.initialDestination = MusicDestination.home,
@@ -332,11 +330,8 @@ class _MusicModeScreenState extends State<MusicModeScreen> {
   Widget _buildMusicMode(BuildContext context) {
     final locals = AppLocalizations.of(context)!;
     final phone = getDeviceType() == DeviceType.phone;
-    final embedded = widget.inMainPager ||
-        widget.mainNavigationBar != null ||
-        widget.mainNavigationRail != null;
-    final embeddedPhone =
-        phone && (widget.inMainPager || widget.mainNavigationBar != null);
+    final embedded = widget.inMainPager || widget.mainNavigationRail != null;
+    final embeddedPhone = phone && widget.inMainPager;
     final dock = embeddedPhone ? MiniPlayerDock.maybeOf(context) : null;
     final keyboardVisible =
         dock?.keyboardVisible ?? MediaQuery.viewInsetsOf(context).bottom > 0;
@@ -348,16 +343,6 @@ class _MusicModeScreenState extends State<MusicModeScreen> {
             compact: slimNavigation ||
                 embeddedPhone && usesCompactMusicNavigation(context))
         : null;
-    final mainBar = widget.mainNavigationBar;
-    final bottomBar = mainBar == null
-        ? phoneBar
-        : embeddedPhone
-            ? keyboardVisible
-                ? null
-                : Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [phoneBar!, mainBar])
-            : mainBar;
     List<Widget> headerActions(MusicDestination destination) => [
           if (_page == destination) ...[
             if (widget.showSearchShortcut)
@@ -376,7 +361,7 @@ class _MusicModeScreenState extends State<MusicModeScreen> {
           before.musicLayout.destinations, after.musicLayout.destinations),
       listener: (_, state) => _applyOrder(state.musicLayout.destinations),
       child: Scaffold(
-        bottomNavigationBar: bottomBar,
+        bottomNavigationBar: phoneBar,
         body: SafeArea(
             left: false,
             right: false,

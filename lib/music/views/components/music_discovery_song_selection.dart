@@ -1,7 +1,6 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
-import '../../../l10n/generated/app_localizations.dart';
 import '../../../main.dart' show isTv;
 import '../../../videos/models/video.dart';
 import '../../models/music_song_selection.dart';
@@ -58,7 +57,6 @@ class MusicDiscoverySongSelection extends StatefulWidget {
     required this.songs,
     required this.isCurrent,
     required this.builder,
-    this.removeSavedSongs,
     this.fill = false,
   });
 
@@ -66,7 +64,6 @@ class MusicDiscoverySongSelection extends StatefulWidget {
   final List<Video> songs;
   final bool Function() isCurrent;
   final Widget Function(BuildContext, MusicDiscoverySelectionRows) builder;
-  final Future<bool> Function(List<String>, bool Function())? removeSavedSongs;
   final bool fill;
 
   @override
@@ -142,31 +139,15 @@ class _MusicDiscoverySongSelectionState
     final chosen = ids.where(_selection.contains).toList();
     final selecting = enabled && (active || home?.value != null);
 
-    bool sameSelection() =>
+    bool current() =>
         mounted &&
         TickerMode.of(context) &&
         widget.isCurrent() &&
         widget.source == source &&
         _revision == revision &&
-        (home == null || home.value == _owner);
-    bool current() =>
-        sameSelection() &&
+        (home == null || home.value == _owner) &&
         listEquals(chosen,
             _rows(widget.songs).keys.where(_selection.contains).toList());
-    final removeSavedSongs = widget.removeSavedSongs;
-    final removal = removeSavedSongs == null || chosen.isEmpty
-        ? null
-        : (
-            label: AppLocalizations.of(context)!.musicRemoveSelectedSavedSongs,
-            run: () async {
-              if (!current()) return;
-              if (await removeSavedSongs(
-                      [for (final id in chosen) rows[id]!.videoId], current) &&
-                  sameSelection()) {
-                _close();
-              }
-            },
-          );
 
     void toggle(int index) {
       if (!mounted ||
@@ -211,7 +192,6 @@ class _MusicDiscoverySongSelectionState
               onClose: _close,
               closeFocus: _closeFocus,
               isCurrent: current,
-              removal: removal,
             ),
           if (widget.fill) Expanded(child: content) else content,
         ],
