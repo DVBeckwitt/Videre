@@ -21,6 +21,8 @@ import 'package:clipious/settings/models/errors/invidious_service_error.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
 import 'package:clipious/videos/models/video.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 
 const _removed = 'leftthelist';
 const _badMedia = 'invalidbody';
@@ -44,6 +46,7 @@ enum _ChartCase {
   playableCopy,
   disguisedSet,
   missingFormat,
+  deletedCopies,
   oversized,
   unauthorized,
   rateLimited,
@@ -186,6 +189,51 @@ MusicTrack _remaster(
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  test('chart rechecks missing uploads on a new connection or preparation',
+      () async {
+    final database = globals.db = await SembastSqfDb.createInMemory();
+    addTearDown(database.close);
+    await NetworkProxy.instance.initialize(saved: '{}', configureNative: false);
+    const first = Server(url: 'https://first.invalid');
+    const second = Server(url: 'https://second.invalid');
+    await database.upsertServer(first);
+    await database.upsertServer(second);
+    await database.useServer(first);
+    final detailHosts = <String>[];
+    final client = MockClient((request) async {
+      Object body = [_row(_playable)];
+      var status = 200;
+      if (request.url.path == '/api/v1/videos/$_playable') {
+        detailHosts.add(request.url.host);
+        if (detailHosts.length == 1) {
+          body = {'error': 'Video unavailable'};
+          status = 410;
+        } else {
+          body = {..._row(_playable), 'genre': 'Music'};
+        }
+      }
+      return http.Response(jsonEncode(body), status,
+          headers: {'content-type': 'application/json'}, request: request);
+    });
+    addTearDown(client.close);
+    final catalog =
+        InvidiousMusicCatalogService(api: Service(httpClient: client));
+    final page = MusicChartSearchPage(_title);
+    Future<List<MusicTrack>> search(MusicChartSearchPage preparation) =>
+        catalog.searchRankedChartCandidates(_title, () => true,
+            listings: preparation,
+            isPlausible: (_) => true,
+            compare: (_, __) => 0);
+
+    expect(await search(page), isEmpty);
+    expect(await search(page), isEmpty);
+    expect(
+        (await search(MusicChartSearchPage(_title))).single.videoId, _playable);
+    await database.useServer(second);
+    expect((await search(page)).single.videoId, _playable);
+    expect(detailHosts, ['first.invalid', 'first.invalid', 'second.invalid']);
+  });
 
   test('chart detail distinguishes a two-song tracklist from song sections',
       () {
@@ -1103,6 +1151,10 @@ void main() {
       'chart ranks a large set of same-title uploads before verifying eight'
     ),
     (
+      _ChartCase.deletedCopies,
+      'chart frees slots for a playable copy after definitive missing details'
+    ),
+    (
       _ChartCase.disguisedSet,
       'chart skips a same-title set before probing the correct single'
     ),
@@ -1193,6 +1245,11 @@ void main() {
       final rows = switch (scenario) {
         _ChartCase.playableCopy =>
           [_removed, _badMedia, _live, _playable].map(_row).toList(),
+        _ChartCase.deletedCopies => [
+            for (var i = 0; i < 7; i++) _row('deleted000$i'),
+            _row(_badMedia),
+            _row(_playable),
+          ],
         _ChartCase.oversized => [
             for (var i = 0; i < 12; i++)
               {
@@ -1308,6 +1365,17 @@ void main() {
                     : 'Temporary metadata failure',
               }));
             }
+          } else if (scenario == _ChartCase.deletedCopies &&
+              path.startsWith('/api/v1/videos/') &&
+              id.startsWith('deleted000')) {
+            final gone = id.endsWith('0');
+            response
+              ..statusCode =
+                  gone ? HttpStatus.internalServerError : HttpStatus.notFound
+              ..write(jsonEncode({
+                'error':
+                    gone ? 'This video is unavailable' : 'Video unavailable'
+              }));
           } else if (path.startsWith('/api/v1/videos/') && id == _removed) {
             if (metadataFailures.contains(scenario)) siblingStarted.complete();
             response
@@ -1321,6 +1389,8 @@ void main() {
                 (row['author'] as String).replaceFirst(' - Topic', '');
             response.write(jsonEncode({
               ...row,
+              if (scenario == _ChartCase.deletedCopies && id == _badMedia)
+                'videoId': _removed,
               'genre': 'Music',
               if (scenario == _ChartCase.disguisedSet && id == _badMedia)
                 'chapters': [
@@ -1441,6 +1511,15 @@ void main() {
           expect(chosen?.videoId, _playable);
           expect(searches, hasLength(1));
           expect(details, {'/api/v1/videos/$_playable'});
+          expect(byteRanges.keys, [_playable]);
+        case _ChartCase.deletedCopies:
+          expect(requests.where((path) => path.contains('/videos/deleted000')),
+              hasLength(7));
+          expect(chosen?.videoId, _playable);
+          expect(searches, hasLength(2));
+          expect(requests.where((path) => path == '/api/v1/videos/$_badMedia'),
+              hasLength(2),
+              reason: 'Mismatched details remain retryable');
           expect(byteRanges.keys, [_playable]);
         case _ChartCase.unauthorized:
         case _ChartCase.rateLimited:

@@ -698,19 +698,20 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
       Future<List<Object?>> fetchRows() =>
           api.searchMusicPage(text, searchType, page,
               server: server, beforeRequest: check);
-      final rows = chartListings == null
-          ? await fetchRows()
+      final chartPage = chartListings == null
+          ? null
           : await chartListings.read((
-              text,
               searchType,
               page,
               db,
               db.profileId,
               db.getSettings(browsingCountry)?.value,
               BackendHealth.connectionFingerprint(server),
+              api,
               api.sessionRevision,
               NetworkProxy.instance.revision,
-            ), fetchRows);
+            ), text, fetchRows);
+      final rows = chartPage?.rows ?? await fetchRows();
       await check();
       final hits = <String, MusicCatalogSearchHit?>{};
       final rawKeys = <String>[];
@@ -736,6 +737,7 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
           switch (kind) {
             case MusicCatalogSearchType.songs:
               if (verifySongs) {
+                if (chartPage?.missing.contains(id) == true) break;
                 // Full details supply the display fields. A partial search
                 // snippet with a valid ID can still identify a song.
                 final snippet = chartCandidate != null
@@ -922,6 +924,7 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
                     ? _verifySearchSong(api, server, id, covers,
                         verificationCurrent, checkVerification,
                         chartRecording: chartCandidate != null,
+                        missing: chartPage?.missing,
                         verifiedPublisher: publisher)
                     : _verifySearchArtist(api, server, id, checkVerification)));
         if (!verifying) return;
@@ -1048,6 +1051,7 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
       bool Function() isCurrent,
       Future<void> Function() check,
       {bool chartRecording = false,
+      Set<String>? missing,
       String? verifiedPublisher}) async {
     try {
       var detailsVerifiedPublisher = false;
@@ -1085,6 +1089,7 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
           !(error.isUnavailableMusicRecording || malformed)) {
         rethrow;
       }
+      if (error.isUnavailableMusicRecording && isCurrent()) missing?.add(id);
       return null;
     } on MusicCatalogException {
       // Mismatched details do not establish the requested recording's genre.

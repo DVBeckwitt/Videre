@@ -73,7 +73,7 @@ Future<MusicChartPreparationResult?> _matchRankedMusicChartEntry(
   if (recording == null) return MusicChartPreparationResult();
   final recommendations = RecommendationService.forProfile(database, profileId);
   final query = musicChartCatalogQuery(entry);
-  final baseListings = MusicChartSearchPage();
+  final listings = MusicChartSearchPage(query);
   final attempted = <String>{};
   final seenTracks = <String, MusicTrack>{};
   final equivalents = <Video>[];
@@ -149,8 +149,7 @@ Future<MusicChartPreparationResult?> _matchRankedMusicChartEntry(
         likelyChartRelease(track, entry.artist, entry.durationSeconds);
     try {
       tracks = await catalog.searchRankedChartCandidates(search, current,
-          listings:
-              search == query && !includeAlternatives ? baseListings : null,
+          listings: listings,
           isPreferred: !includeAlternatives
               ? (track) =>
                   (exactOnly ? exact(track) : equivalent(track)) &&

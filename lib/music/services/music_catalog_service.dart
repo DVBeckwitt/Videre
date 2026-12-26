@@ -139,19 +139,28 @@ class MusicChartRecordingAmbiguous extends MusicCatalogException {
       : super('Too many possible matches for this chart recording.');
 }
 
-/// Only the raw search listings are reusable between passes for one song.
-/// Each pass still applies its own candidate rules and verifies details.
+/// One chart preparation can reuse its original listings and skip recordings
+/// the same connection has definitively reported missing.
 final class MusicChartSearchPage {
+  final String baseQuery;
   Object? _scope;
   List<Object?>? _rows;
+  Set<String> _missing = {};
 
-  Future<List<Object?>> read(
-      Object scope, Future<List<Object?>> Function() load) async {
-    final cached = _rows;
-    if (_scope == scope && cached != null) return cached;
-    final rows = await load();
-    _scope = scope;
-    return _rows = rows;
+  MusicChartSearchPage(this.baseQuery);
+
+  Future<({List<Object?> rows, Set<String> missing})> read(
+      Object scope, String query, Future<List<Object?>> Function() load) async {
+    if (_scope != scope) {
+      _scope = scope;
+      _rows = null;
+      _missing = {};
+    }
+    final missing = _missing;
+    final cache = query == baseQuery;
+    final rows = (cache ? _rows : null) ?? await load();
+    if (cache && identical(missing, _missing)) _rows = rows;
+    return (rows: rows, missing: missing);
   }
 }
 
