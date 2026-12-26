@@ -506,14 +506,62 @@ void main() {
     expect(faster.hitTestable(), findsOneWidget);
   });
 
-  testWidgets('TV Sound keeps direct access to the original controls',
+  testWidgets('TV Sound D-pad moves between sliders without adjusting them',
       (tester) async {
     final previous = app_main.isTv;
     app_main.isTv = true;
     addTearDown(() => app_main.isTv = previous);
-    await show(tester, modal: true);
+    await show(tester, modal: true, width: 960, height: 540);
     expect(find.byTooltip('Equalizer'), findsNothing);
     expect(find.textContaining('60 Hz ·'), findsOneWidget);
+    FocusNode focusOf(Finder slider) => tester
+        .widget<FocusableActionDetector>(find.descendant(
+            of: slider, matching: find.byType(FocusableActionDetector)))
+        .focusNode!;
+
+    Future<void> press(LogicalKeyboardKey key) async {
+      await tester.sendKeyEvent(key);
+      await tester.pumpAndSettle();
+    }
+
+    final enabled = find.byKey(const ValueKey('music-equalizer-enabled'));
+    final bands = find.descendant(
+        of: find.byType(MusicEqualizerControls), matching: find.byType(Slider));
+    final remaining = FocusManager.instance.rootScope.descendants.toSet();
+    for (final target in [
+      find.byKey(const ValueKey('music-playback-volume')),
+      find.byKey(const ValueKey('playback-speed-slider')),
+      find.byKey(const ValueKey('playback-pitch-slider')),
+      enabled,
+      bands.first,
+      bands.at(1),
+      bands.last,
+    ]) {
+      final focus = target == enabled
+          ? Focus.of(tester.element(find.text('Equalizer')))
+          : focusOf(target);
+      while (!focus.hasFocus) {
+        expect(remaining.remove(FocusManager.instance.primaryFocus), isTrue,
+            reason: 'D-pad focus stopped before $target');
+        await press(LogicalKeyboardKey.arrowDown);
+      }
+      expect(target.hitTestable(), findsOneWidget);
+      if (target == enabled) {
+        await press(LogicalKeyboardKey.select);
+        expect(backend.enabled, isTrue);
+      }
+    }
+    expect(settings.state.musicPlaybackVolume, 1);
+    expect(player.requestedSpeed, isNull);
+    expect(player.requestedPitch, isNull);
+    expect(backend.levels, {0: 0, 1: 0, 2: 0});
+    await press(LogicalKeyboardKey.arrowRight);
+    expect(backend.levels[2], 1);
+    await press(LogicalKeyboardKey.arrowUp);
+    expect(focusOf(bands.at(1)).hasFocus, isTrue);
+    expect(backend.levels[2], 1);
+    await press(LogicalKeyboardKey.arrowLeft);
+    expect(backend.levels[1], -1);
     await tap(tester, 'music-equalizer-bass');
     expect(backend.levels[0], 4);
   });

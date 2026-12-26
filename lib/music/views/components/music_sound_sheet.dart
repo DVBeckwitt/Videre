@@ -90,7 +90,14 @@ class _MusicSoundSheetState extends State<MusicSoundSheet> {
       key: const ValueKey('music-sound-scroll'),
       child: child,
     );
-    if (isTv || !_current) return scroll;
+    if (isTv) {
+      return MediaQuery(
+        data: MediaQuery.of(context)
+            .copyWith(navigationMode: NavigationMode.directional),
+        child: scroll,
+      );
+    }
+    if (!_current) return scroll;
     final locals = AppLocalizations.of(context)!;
     final theme = Theme.of(context);
     final sections = [
