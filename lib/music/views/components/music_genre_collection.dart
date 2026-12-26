@@ -275,6 +275,14 @@ class _MusicGenreCollectionState extends State<MusicGenreCollection>
           );
 
       final inspected = <String>{};
+      // Visibility and equivalent-copy checks can only reduce this bound.
+      // Recount live rows once the previews, confirmed IDs and pending
+      // openings could fill the collection.
+      bool full([int pending = 0]) =>
+          _tracks.length + _confirmed.length + pending >=
+              musicGenreCollectionLimit &&
+          _eligible(_tracks).length + pending >= musicGenreCollectionLimit;
+
       Future<void> admit(List<MusicTrack>? source) async {
         if (source == null || source.isEmpty || !current()) return;
         final candidates = widget.visiblePlaylistTracks(source).where((song) =>
@@ -288,9 +296,7 @@ class _MusicGenreCollectionState extends State<MusicGenreCollection>
         Future<void> worker() async {
           while (checking()) {
             checkRoute();
-            if (_eligible(_tracks).length + inFlight >=
-                    musicGenreCollectionLimit ||
-                !pending.moveNext()) {
+            if (full(inFlight) || !pending.moveNext()) {
               return;
             }
             final song = pending.current;
@@ -327,7 +333,7 @@ class _MusicGenreCollectionState extends State<MusicGenreCollection>
       if (!current()) return;
       await admit(_ranked);
       if (!current()) return;
-      if (_eligible(_tracks).length < musicGenreCollectionLimit) {
+      if (!full()) {
         if (_editorial == null) {
           // Only reuse pages from this request if a later search endpoint
           // is missing. Never promote stale rows left by a cancelled load.
@@ -340,7 +346,7 @@ class _MusicGenreCollectionState extends State<MusicGenreCollection>
                   _partial = received = snapshot;
                   await admit(snapshot);
                   if (!current()) throw const HttpRequestCancelled();
-                  return _eligible(_tracks).length >= musicGenreCollectionLimit;
+                  return full();
                 }));
             if (!current()) return;
             _editorial = rows ?? received;
@@ -353,7 +359,7 @@ class _MusicGenreCollectionState extends State<MusicGenreCollection>
         await admit(_editorial);
         if (!current()) return;
       }
-      if (_eligible(_tracks).length >= musicGenreCollectionLimit) {
+      if (full()) {
         setState(() {
           _completedCount = musicGenreCollectionLimit;
           _load = _GenreLoad.finished;

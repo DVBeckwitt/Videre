@@ -45,6 +45,7 @@ class _Catalog extends MusicCatalogService {
   int invalidations = 0;
   List<MusicTrack> editorial = const [];
   int playlistReads = 0;
+  int visibleRows = 0;
   Object? nextPageError;
   int? counted;
 
@@ -155,7 +156,11 @@ void main() {
                         catalog.invalidations++;
                       },
                     ),
-              visiblePlaylistTracks: (songs) => songs.toList(),
+              visiblePlaylistTracks: (songs) {
+                final rows = songs.toList();
+                catalog.visibleRows += rows.length;
+                return rows;
+              },
               tracks: previews,
               playability: policy,
               isCurrent: () => true,
@@ -291,6 +296,8 @@ void main() {
     expect(find.text('Single 1'), findsNothing);
     expect(catalog.inspected, rows.skip(1).take(51).map((e) => e.videoId));
     expect(catalog.attempts, isEmpty);
+    expect(catalog.visibleRows, lessThan(10 * musicGenreCollectionLimit),
+        reason: 'Do not refilter all prior songs for every opening check.');
   });
 
   testWidgets('an interrupted second playlist page keeps verified songs',
