@@ -36,130 +36,134 @@ class PlaylistList extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final appState =
-        includeSavedPlaylists ? context.watch<AppCubit>().state : null;
-    final library = includeSavedPlaylists
-        ? PlaylistLibraryService.forProfile(db, db.profileId)
-        : null;
-    return BlocProvider(
-      key: includeSavedPlaylists
-          ? ValueKey((db.profileId, appState?.sessionRevision))
-          : null,
-      create: (BuildContext context) => PlaylistListCubit(
-          PlaylistListState(paginatedList: paginatedList),
-          accountChanges: library?.accountChanges),
-      child: BlocBuilder<PlaylistListCubit, PlaylistListState>(
-        builder: (context, state) {
-          final cubit = context.read<PlaylistListCubit>();
-          final refresh =
-              state.paginatedList.hasRefresh() ? cubit.refreshPlaylists : null;
-          final list = ListenableBuilder(
-            listenable:
-                Listenable.merge([if (library != null) library.changes]),
-            builder: (context, _) {
-              final items =
-                  library?.merge(state.playlists, server: appState?.server) ??
-                      state.playlists.map(PlaylistLibraryItem.new).toList();
-              final emptyFailure = items.isEmpty && state.error.isNotEmpty;
-              Widget card(PlaylistLibraryItem item, {bool tablet = false}) =>
-                  PlaylistInList(
-                    key: ValueKey(item.key),
-                    playlist: item.playlist,
-                    reference: item.reference,
-                    bookmarkOwner: item.bookmarkOwner,
-                    saved: item.saved,
-                    canDeleteVideos: canDeleteVideos &&
-                        !item.saved &&
-                        item.reference?.kind != PlaylistSourceKind.public,
-                    small: small,
-                    isTablet: tablet,
-                    thumbnailsHeight: tablet ? 160 : 95,
-                  );
-              return Column(
-                children: [
-                  Expanded(
-                    child: Stack(
-                      children: [
-                        if (emptyFailure)
-                          const Center(child: PlaylistListPageAction())
-                        else
-                          Padding(
-                            padding: const EdgeInsets.all(8.0),
-                            child: MotionAnimation.fadeIn(
-                              child: RefreshIndicator(
-                                onRefresh: () async {
-                                  if (!small) await refresh?.call();
-                                },
-                                child: NotificationListener<ScrollNotification>(
-                                  onNotification: (notice) {
-                                    if (nestedScroll &&
-                                        notice.depth == 0 &&
-                                        notice is ScrollUpdateNotification) {
-                                      cubit.onScrollEvent(notice.metrics);
-                                    }
-                                    return false;
-                                  },
-                                  child: DeviceWidget(
-                                    forcedTyped:
-                                        small ? DeviceType.phone : null,
-                                    phone: ListView.builder(
-                                      scrollDirection: small
-                                          ? Axis.horizontal
-                                          : Axis.vertical,
-                                      controller: nestedScroll
-                                          ? null
-                                          : cubit.scrollController,
-                                      primary: nestedScroll ? true : null,
-                                      itemCount: items.length +
-                                          (state.loading ? 7 : 0),
-                                      itemBuilder: (context, index) => index <
-                                              items.length
-                                          ? card(items[index])
-                                          : PlaylistPlaceHolder(small: small),
-                                    ),
-                                    tablet: GridView.builder(
-                                      controller: nestedScroll
-                                          ? null
-                                          : cubit.scrollController,
-                                      primary: nestedScroll ? true : null,
-                                      itemCount: items.length,
-                                      gridDelegate:
-                                          SliverGridDelegateWithFixedCrossAxisCount(
-                                        childAspectRatio: 16 / 12,
-                                        crossAxisCount: getGridCount(context),
-                                      ),
-                                      itemBuilder: (context, index) =>
-                                          card(items[index], tablet: true),
-                                    ),
-                                  ),
-                                ),
+    return buildPlaylistList(context, paginatedList,
+        includeSavedPlaylists: includeSavedPlaylists,
+        builder: (context, state, items) {
+      final cubit = context.read<PlaylistListCubit>();
+      final refresh =
+          state.paginatedList.hasRefresh() ? cubit.refreshPlaylists : null;
+      final emptyFailure = items.isEmpty && state.error.isNotEmpty;
+      Widget card(PlaylistLibraryItem item, {bool tablet = false}) =>
+          PlaylistInList(
+            key: ValueKey(item.key),
+            playlist: item.playlist,
+            reference: item.reference,
+            bookmarkOwner: item.bookmarkOwner,
+            saved: item.saved,
+            canDeleteVideos: canDeleteVideos &&
+                !item.saved &&
+                item.reference?.kind != PlaylistSourceKind.public,
+            small: small,
+            isTablet: tablet,
+            thumbnailsHeight: tablet ? 160 : 95,
+          );
+      final list = Column(
+        children: [
+          Expanded(
+            child: Stack(
+              children: [
+                if (emptyFailure)
+                  const Center(child: PlaylistListPageAction())
+                else
+                  Padding(
+                    padding: const EdgeInsets.all(8.0),
+                    child: MotionAnimation.fadeIn(
+                      child: RefreshIndicator(
+                        onRefresh: () async {
+                          if (!small) await refresh?.call();
+                        },
+                        child: NotificationListener<ScrollNotification>(
+                          onNotification: (notice) {
+                            if (nestedScroll &&
+                                notice.depth == 0 &&
+                                notice is ScrollUpdateNotification) {
+                              cubit.onScrollEvent(notice.metrics);
+                            }
+                            return false;
+                          },
+                          child: DeviceWidget(
+                            forcedTyped: small ? DeviceType.phone : null,
+                            phone: ListView.builder(
+                              scrollDirection:
+                                  small ? Axis.horizontal : Axis.vertical,
+                              controller:
+                                  nestedScroll ? null : cubit.scrollController,
+                              primary: nestedScroll ? true : null,
+                              itemCount: items.length + (state.loading ? 7 : 0),
+                              itemBuilder: (context, index) =>
+                                  index < items.length
+                                      ? card(items[index])
+                                      : PlaylistPlaceHolder(small: small),
+                            ),
+                            tablet: GridView.builder(
+                              controller:
+                                  nestedScroll ? null : cubit.scrollController,
+                              primary: nestedScroll ? true : null,
+                              itemCount: items.length,
+                              gridDelegate:
+                                  SliverGridDelegateWithFixedCrossAxisCount(
+                                childAspectRatio: 16 / 12,
+                                crossAxisCount: getGridCount(context),
                               ),
+                              itemBuilder: (context, index) =>
+                                  card(items[index], tablet: true),
                             ),
                           ),
-                        if (state.loading && !small) const TopListLoading(),
-                        if (!small && canDeleteVideos)
-                          const Positioned(
-                              bottom: 15,
-                              right: 15,
-                              child: AddPlayListButton()),
-                      ],
+                        ),
+                      ),
                     ),
                   ),
-                  if (!emptyFailure) const PlaylistListPageAction(),
-                ],
-              );
-            },
-          );
-          return ActiveTabRefresh(
-            scrollController:
-                small || nestedScroll ? null : cubit.scrollController,
-            onRefresh: refresh,
-            child: list,
-          );
-        },
-      ),
-    );
+                if (state.loading && !small) const TopListLoading(),
+                if (!small && canDeleteVideos)
+                  const Positioned(
+                      bottom: 15, right: 15, child: AddPlayListButton()),
+              ],
+            ),
+          ),
+          if (!emptyFailure) const PlaylistListPageAction(),
+        ],
+      );
+      return ActiveTabRefresh(
+        scrollController: small || nestedScroll ? null : cubit.scrollController,
+        onRefresh: refresh,
+        child: list,
+      );
+    });
   }
+}
+
+Widget buildPlaylistList(
+    BuildContext context, PaginatedList<Playlist> paginatedList,
+    {required bool includeSavedPlaylists,
+    required Widget Function(
+            BuildContext, PlaylistListState, List<PlaylistLibraryItem>)
+        builder}) {
+  final appState =
+      includeSavedPlaylists ? context.watch<AppCubit>().state : null;
+  final library = includeSavedPlaylists
+      ? PlaylistLibraryService.forProfile(db, db.profileId)
+      : null;
+  return BlocProvider(
+    key: includeSavedPlaylists
+        ? ValueKey((db.profileId, appState?.sessionRevision))
+        : null,
+    create: (_) => PlaylistListCubit(
+        PlaylistListState(paginatedList: paginatedList),
+        accountChanges: library?.accountChanges),
+    child: BlocBuilder<PlaylistListCubit, PlaylistListState>(
+      builder: (context, state) {
+        if (library == null) {
+          return builder(context, state,
+              state.playlists.map(PlaylistLibraryItem.new).toList());
+        }
+        return ListenableBuilder(
+          listenable: library.changes,
+          builder: (context, _) => builder(context, state,
+              library.merge(state.playlists, server: appState?.server)),
+        );
+      },
+    ),
+  );
 }
 
 class PlaylistListPageAction extends StatelessWidget {
