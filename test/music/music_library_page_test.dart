@@ -47,6 +47,7 @@ import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/settings/models/db/settings.dart';
 import 'package:clipious/settings/models/instance_activity_preferences.dart';
 import 'package:clipious/settings/states/settings.dart';
+import 'package:clipious/utils/interfaces/db.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
 import 'package:clipious/utils/models/image_object.dart';
 import 'package:clipious/utils/views/components/thumbnail.dart';
@@ -77,6 +78,16 @@ Map<String, Object> _cachedSong(Video video, String digit) => {
       'lengthSeconds': 84,
       'rendition': digit * 64,
     };
+
+class _PlaylistReadCounter extends Service {
+  int reads = 0;
+
+  @override
+  List<Playlist> getLocalPlaylists({IDbClient? database}) {
+    reads++;
+    return super.getLocalPlaylists(database: database);
+  }
+}
 
 class _App extends AppCubit {
   _App() : super(AppState(0, null, HomeLayout())) {
@@ -645,6 +656,38 @@ void main() {
       await reopenLibrary();
       expectLayout(grid: grid);
     }
+  });
+
+  testWidgets(
+      'Songs and Channels skip local playlists until an import opens one',
+      (tester) async {
+    final counter = _PlaylistReadCounter();
+    service = counter;
+    await tester.runAsync(() => library.save(MusicLibraryEntry.song(song)));
+    await show(tester);
+    counter.reads = 0;
+    await tester.tap(find.byKey(const ValueKey('music-library-tab-channels')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('music-library-tab-songs')));
+    await tester.pumpAndSettle();
+    await startSelection(
+        tester, 'music-saved-songs-select', find.text('Saved song'));
+    expect(find.text('1 selected'), findsOneWidget);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(counter.reads, 0);
+
+    await openLibraryDestination(
+        tester, 'music-library-playlist-export-import');
+    // Return a saved playlist ID just as the import dialog does.
+    final id = await tester.runAsync(
+        () => service.createLocalPlaylistWithEntries('Imported songs', [song]));
+    Navigator.of(tester.element(find.byType(Dialog))).pop(id);
+    await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+    await tester.pumpAndSettle();
+    expect(find.text('Imported songs'), findsOneWidget);
+    expect(find.byKey(const ValueKey('music-local-playlist-search')),
+        findsOneWidget);
   });
 
   testWidgets('Saved songs scroll quickly from the right in List and Grid',

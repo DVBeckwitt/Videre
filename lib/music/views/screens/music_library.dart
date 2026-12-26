@@ -2192,10 +2192,15 @@ class MusicLibraryPageState extends State<MusicLibraryPage> {
       List<_LibraryFilter> filters,
       MusicPlaylistFolderService folderService,
       MusicLayout layout) {
-    final playlists = service
-        .getLocalPlaylists(database: db.forProfile(library.profileId))
-        .where(library.isMusicPlaylist)
-        .toList();
+    final hasPlaylists =
+        _filter == _LibraryFilter.playlists || _filter == _LibraryFilter.all;
+    // The import dialog can open a playlist from any catalog tab.
+    final playlists = hasPlaylists || _playlistId != null
+        ? service
+            .getLocalPlaylists(database: db.forProfile(library.profileId))
+            .where(library.isMusicPlaylist)
+            .toList()
+        : const <Playlist>[];
     final selected = playlists
         .where((playlist) => playlist.playlistId == _playlistId)
         .firstOrNull;
@@ -2243,8 +2248,6 @@ class MusicLibraryPageState extends State<MusicLibraryPage> {
             entry.kind != MusicLibraryKind.album &&
             (kind == null || entry.kind == kind))
         .toList();
-    final hasPlaylists =
-        _filter == _LibraryFilter.playlists || _filter == _LibraryFilter.all;
     final filter = _filter;
     final settingName = _libraryOrderSetting(filter);
     final order = MusicCollectionSortMenu.readOrder(context, settingName);
