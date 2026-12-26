@@ -11,24 +11,34 @@ final _world = RegExp(r'\bworld\b');
 final _qualifier = RegExp(r'[\[(|]');
 final _separator = RegExp(r'\s+[-–—]\s+');
 
+Set<String> _styleNames(String genre) => {
+      musicRecordingLabel(genre),
+      ...?musicGenreEditorialAliases[genre],
+    };
+
+// A field that confirms a style must also count as a known style when
+// checking another genre, including aliases and labels like "Jazz Music".
+final _knownFields = {
+  for (final genre in musicExploreGenres)
+    for (final style in _styleNames(genre)) ...[style, '$style music'],
+};
+
 /// A Music category and verified uploader identify a recording, not its
 /// style. Search keywords also often repeat the name of the single.
 GenreSearchEvidence genreSearchEvidence(Video video, String genre) {
-  final styles = {
-    musicRecordingLabel(genre),
-    ...?musicGenreEditorialAliases[genre]
-  };
+  final styles = _styleNames(genre);
   final fields = _genreField
       .allMatches(video.description ?? '')
       .expand((match) => match[1]!.split(RegExp(r'[,;|]')))
       .map(musicRecordingLabel)
+      .where((field) => field.isNotEmpty)
       .toSet();
   bool musicPhrase(String value) =>
       styles.any((style) => value == '$style music');
   if (fields.any((value) => styles.contains(value) || musicPhrase(value))) {
     return GenreSearchEvidence.match;
   }
-  if (fields.isNotEmpty && fields.every(musicExploreGenres.contains)) {
+  if (fields.isNotEmpty && fields.every(_knownFields.contains)) {
     return GenreSearchEvidence.conflict;
   }
 
