@@ -378,16 +378,9 @@ class _MusicGenreCollectionState extends State<MusicGenreCollection>
           );
 
       final inspected = <String>{};
-      var metadataFailures = 0;
-      const failureLimit = 3;
-      void recordMetadata(bool failed) {
-        if (metadataFailures < failureLimit) {
-          metadataFailures = failed ? metadataFailures + 1 : 0;
-        }
-      }
-
+      final metadataFailures = MusicMetadataFailures();
       void checkMetadataFailures() {
-        if (metadataFailures >= failureLimit) {
+        if (metadataFailures.exhausted) {
           throw MusicDiscoveryBackoff(
               MusicRecommendationPlayability.unknownLifetime);
         }
@@ -427,7 +420,7 @@ class _MusicGenreCollectionState extends State<MusicGenreCollection>
         // Reserve one slot per check, and refill each lane independently.
         // _eligible reads confirmed IDs in publisher order.
         Future<void> worker() async {
-          while (current() && metadataFailures < failureLimit) {
+          while (current() && !metadataFailures.exhausted) {
             checkRoute();
             if (full(inFlight.length) || !pending.moveNext()) {
               return;
@@ -445,7 +438,7 @@ class _MusicGenreCollectionState extends State<MusicGenreCollection>
             }
             if (!current()) return;
             inspected.add(song.videoId);
-            recordMetadata(failed);
+            metadataFailures.record(failed);
             if (proof.isCollectionUpload(video)) {
               if (_confirmed.contains(song.videoId)) {
                 setState(() => _confirmed.remove(song.videoId));
@@ -526,7 +519,7 @@ class _MusicGenreCollectionState extends State<MusicGenreCollection>
           var failed = false;
           final playable =
               await verify(batch, onMetadataServerError: () => failed = true);
-          recordMetadata(failed && playable.isEmpty);
+          metadataFailures.record(failed && playable.isEmpty);
           checkMetadataFailures();
           if (playable.isEmpty &&
               batch.length == 1 &&

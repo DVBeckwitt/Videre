@@ -7519,6 +7519,121 @@ void main() {
     int indexOf(http.Request request) =>
         int.parse(request.url.pathSegments.last.replaceAll('v', ''));
 
+    Map<String, Object?> incomplete(int i) => {
+          ..._discoveryVideo(i, genre: ''),
+          'lengthSeconds': 0,
+          'isListed': true,
+          'formatStreams': [],
+          'adaptiveFormats': [],
+          'dashUrl': '/api/manifest/dash/id/${_discoveryId(i)}',
+        };
+
+    for (final grid in [false, true]) {
+      test('incomplete recording details stop repeated discovery (grid: $grid)',
+          () async {
+        respond = (request) async => request.url.path == '/api/v1/search'
+            ? _json(List.generate(20, (i) => _discoveryVideo(i)), request)
+            : _json(incomplete(indexOf(request)), request);
+
+        for (var attempt = 0; attempt < 2; attempt++) {
+          final start = requests.length;
+          await expectLater(
+              catalog.getDiscoverySongs(
+                  gridSlotsNeeded: grid ? (rows) => 9 - rows.length : null,
+                  includePlaybackWindow: grid),
+              throwsA(isA<MusicDiscoveryIncomplete>()
+                  .having(musicDiscoveryMustStop, 'stop discovery', isTrue)
+                  .having((error) => error.statusCode, 'HTTP error', isNull)));
+          final batch = requests.skip(start);
+          expect(
+              batch.where((r) => r.url.path == '/api/v1/search'), hasLength(1));
+          final details = batch.skip(1).map((r) => r.url.path);
+          expect(details.length, grid ? equals(3) : inInclusiveRange(3, 4));
+          expect(details.toSet(), hasLength(details.length));
+        }
+      });
+    }
+
+    test('incomplete recording details keep trusted previews and allow retry',
+        () async {
+      final failures = <InvidiousServiceError>[];
+      var recovered = false;
+      respond = (request) async {
+        if (request.url.path == '/api/v1/search') {
+          return _json([
+            preview(0),
+            for (var i = 1; i < 12; i++) _discoveryVideo(i),
+          ], request);
+        }
+        final i = indexOf(request);
+        return _json(recovered ? _discoveryVideo(i) : incomplete(i), request);
+      };
+      Future<List<MusicTrack>> load() => catalog.getDiscoverySongs(
+          gridSlotsNeeded: (rows) => 9 - rows.length,
+          onInstanceFailure: failures.add);
+
+      final kept = await load();
+      expect(kept.single.videoId, _discoveryId(0));
+      expect(kept.single.discoveryPreview, isTrue);
+      expect(failures.single, isA<MusicDiscoveryIncomplete>());
+      expect(requests.skip(1).length, inInclusiveRange(3, 4));
+      recovered = true;
+      expect(await load(), hasLength(9));
+      expect(failures, hasLength(1));
+    });
+
+    test('complete details break a run of incomplete recording details',
+        () async {
+      await NetworkProxy.instance.initialize(
+          saved: '{"enabled":true,"host":"127.0.0.1","port":19050}',
+          configureNative: false);
+      respond = (request) async {
+        if (request.url.path == '/api/v1/search') {
+          return _json(List.generate(6, (i) => _discoveryVideo(i)), request);
+        }
+        final i = indexOf(request);
+        return _json(
+            switch (i) {
+              2 => _discoveryVideo(i, genre: 'Sports'),
+              5 => _discoveryVideo(i),
+              _ => incomplete(i),
+            },
+            request);
+      };
+      for (final grid in [false, true]) {
+        final start = requests.length;
+        final tracks = await catalog.getDiscoverySongs(
+            gridSlotsNeeded: grid ? (rows) => 9 - rows.length : null,
+            onInstanceFailure: (error) => fail(error.message));
+        expect(tracks.single.videoId, _discoveryId(5));
+        expect(requests.skip(start), hasLength(7));
+      }
+    });
+
+    test('ineligible details never trigger incomplete recording warnings',
+        () async {
+      await NetworkProxy.instance.initialize(
+          saved: '{"enabled":true,"host":"127.0.0.1","port":19050}',
+          configureNative: false);
+      await db.saveFilter(VideoFilter(value: 'Hidden')..hideFromFeed = true);
+      respond = (request) async {
+        if (request.url.path == '/api/v1/search') {
+          return _json(List.generate(4, (i) => _discoveryVideo(i)), request);
+        }
+        final i = indexOf(request);
+        return _json(
+            switch (i) {
+              0 => {...incomplete(i), 'genre': 'Sports'},
+              1 => {...incomplete(i), 'title': '[Deleted video]'},
+              2 => {...incomplete(i), 'title': 'Hidden'},
+              _ => _discoveryVideo(i),
+            },
+            request);
+      };
+      expect(
+          (await catalog.getDiscoverySongs()).single.videoId, _discoveryId(3));
+    });
+
     test('checks all 20 rows if playback proofs are sparse', () async {
       final snapshots = <List<MusicTrack>>[];
       respond = (request) async {

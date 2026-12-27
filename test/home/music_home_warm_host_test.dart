@@ -612,6 +612,28 @@ void main() {
     expect(snapshots, isEmpty);
   });
 
+  for (final delay in [Duration.zero, const Duration(seconds: 16)]) {
+    testWidgets('incomplete discovery replays eligible previews after $delay',
+        (tester) async {
+      await mount(tester);
+      await wait(tester);
+      catalog.publish!([_song]);
+      catalog.requests.single.completeError(MusicDiscoveryIncomplete());
+      await tester.pump();
+      await tester.pump(delay);
+      final snapshots = <List<MusicTrack>>[];
+      final pending = seed!.takeDiscovery(onPartialResults: snapshots.add);
+      if (delay == Duration.zero) {
+        await expectLater(pending, throwsA(isA<MusicDiscoveryIncomplete>()));
+        expect(snapshots.single, [_song]);
+      } else {
+        expect(await pending, isNull);
+        expect(snapshots, isEmpty);
+      }
+      expect(catalog.requests, hasLength(1));
+    });
+  }
+
   testWidgets('joining during proof gets the entire catalog immediately',
       (tester) async {
     final held = Completer<bool>();

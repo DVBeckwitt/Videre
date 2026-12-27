@@ -2,6 +2,7 @@ import 'dart:async';
 
 import '../../network/http_request_cancellation.dart';
 import '../../videos/models/video.dart';
+import 'music_catalog_service.dart' show MusicMetadataFailures;
 import 'music_recommendation_playability.dart';
 
 /// One foreground Discover selection. Catalog requests and swipes never wait
@@ -15,7 +16,7 @@ final class MusicDiscoveryChecks {
   final void Function(Video song) _onResult;
   final int _route;
   final _cancel = HttpRequestCancellation();
-  bool get routeFailed => _proof.routeFailureRevision != _route;
+  final _incomplete = MusicMetadataFailures();
   final _attempted = <String>{};
   final _pending = <String, Video>{};
   final _running = <String>{};
@@ -24,8 +25,13 @@ final class MusicDiscoveryChecks {
   bool _catalogBusy = false;
   bool _backedOff = false;
 
+  bool get routeFailed => _proof.routeFailureRevision != _route;
+  bool get incompleteMetadata => _incomplete.exhausted;
+
   bool checking(String id) =>
-      !routeFailed && (_pending.containsKey(id) || _running.contains(id));
+      !routeFailed &&
+      !incompleteMetadata &&
+      (_pending.containsKey(id) || _running.contains(id));
 
   bool _unknown(Video song) =>
       !_proof.isKnownPlayable(song) &&
@@ -33,6 +39,7 @@ final class MusicDiscoveryChecks {
       !_proof.excludedFromDiscovery(song);
 
   void update(Iterable<Video> songs, {required bool catalogBusy}) {
+    if (incompleteMetadata) return;
     _catalogBusy = catalogBusy;
     _selection.clear();
     _pending.clear();
@@ -66,6 +73,7 @@ final class MusicDiscoveryChecks {
       !_cancel.isCancelled &&
       _current() &&
       !routeFailed &&
+      !incompleteMetadata &&
       !_proof.waitingForSelectedPlayback;
 
   void _start() {
@@ -105,6 +113,11 @@ final class MusicDiscoveryChecks {
       await _cancel.run(() => _proof.filter([song],
           toVideo: (video) => video,
           discovery: true,
+          onMetadataResult: (incomplete) {
+            if (_selection.containsKey(song.videoId)) {
+              _incomplete.record(incomplete);
+            }
+          },
           isCurrent: () => _active));
       if (!retry &&
           _active &&

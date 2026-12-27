@@ -2417,6 +2417,7 @@
   "musicStatusSaved": "Saved",
   "musicStatusPlayableOffline": "Playable offline",
   "musicDiscover": "Discover music",
+  "musicDiscoverIncomplete": "This instance returned incomplete song details, so Videre paused audio checks.",
   "musicDiscoverHint": "Music from your instance. Audio checks continue as you browse.",
   "musicDiscoverByArtist": "Explore by saved artist",
   "musicDiscoverAllMusic": "All music",

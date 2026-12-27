@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:clipious/globals.dart' as globals;
 import 'package:clipious/music/models/music_artist.dart';
+import 'package:clipious/music/services/music_discovery_checks.dart';
 import 'package:clipious/music/services/music_playability_probe.dart';
 import 'package:clipious/music/services/music_recommendation_playability.dart';
 import 'package:clipious/music/services/shared_music_queue_catalog.dart';
@@ -626,6 +627,126 @@ void main() {
       globals.service = previous;
       await database.close();
     });
+
+    List<String> serveIncompleteDetails({Future<void>? gate}) {
+      final paths = <String>[];
+      final client = MockClient((request) async {
+        paths.add(request.url.path);
+        if (gate != null) await gate;
+        final id = request.url.pathSegments.last;
+        return http.Response(
+            '{"videoId":"$id","isListed":true,"genre":"",'
+            '"lengthSeconds":0,"formatStreams":[],"adaptiveFormats":[],'
+            '"dashUrl":"${_primary.url}/api/manifest/dash/id/$id"}',
+            200,
+            request: request,
+            headers: {'content-type': 'application/json'});
+      });
+      addTearDown(client.close);
+      globals.service = Service(httpClient: client);
+      return paths;
+    }
+
+    test(
+        'incomplete public Music details defer discovery without opening audio',
+        () async {
+      final paths = serveIncompleteDetails();
+      var openings = 0;
+      await HttpOverrides.runZoned(() async {
+        Future<List<Video>> check() =>
+            policy.filter([_song], discovery: true, toVideo: (v) => v);
+        expect(await check(), isEmpty);
+        expect(policy.hasInconclusiveEvidence(_song), isTrue);
+        expect(policy.isKnownUnplayable(_song), isFalse);
+        expect(policy.remainingMetadataBackoff(_song),
+            MusicRecommendationPlayability.unknownLifetime);
+        expect(await check(), isEmpty);
+      }, createHttpClient: (_) {
+        openings++;
+        throw const SocketException('Unexpected audio opening');
+      });
+      expect(paths, ['/api/v1/videos/${_song.videoId}']);
+      expect(openings, 0);
+    });
+
+    testWidgets(
+        'incomplete Music details from replaced rows cannot stop the grid',
+        (tester) async {
+      final gate = Completer<void>();
+      final paths = serveIncompleteDetails(gate: gate.future);
+      final queue = MusicDiscoveryChecks(policy, () => true, (_) {});
+      try {
+        queue.update(const [_song, _other], catalogBusy: false);
+        await tester.pump();
+        expect(paths, hasLength(2));
+        queue.update(const [_third], catalogBusy: false);
+        gate.complete();
+        await tester.pump();
+        expect(paths, hasLength(3));
+        expect(queue.incompleteMetadata, isFalse);
+        expect(policy.hasInconclusiveEvidence(_third), isTrue);
+      } finally {
+        queue.cancel();
+        globals.service.clearSessionCaches();
+      }
+    });
+
+    for (final error in [
+      null,
+      TimeoutException('Metadata read timed out'),
+      InvidiousServiceError('Server error', statusCode: 500),
+    ]) {
+      testWidgets(
+          'incomplete Music discovery queue with ${error ?? 'DASH only'}',
+          (tester) async {
+        final songs =
+            List.generate(8, (i) => _song.copyWith(videoId: 'abcdefghij$i'));
+        final paths = error == null ? serveIncompleteDetails() : null;
+        if (error != null) api.onRead = () => throw error;
+        final queue = MusicDiscoveryChecks(policy, () => true, (_) {});
+        try {
+          queue.update(songs, catalogBusy: false);
+          await tester.pump();
+          expect(queue.incompleteMetadata, error == null);
+          if (paths == null) {
+            expect(api.reads, greaterThanOrEqualTo(3));
+            return;
+          }
+          final count = paths.length;
+          expect(count, inInclusiveRange(3, 4));
+          expect(paths.toSet(), hasLength(count));
+          queue.update(songs.reversed, catalogBusy: false);
+          await tester.pump();
+          expect(paths, hasLength(count));
+          expect(queue.checking(songs.last.videoId), isFalse);
+        } finally {
+          queue.cancel();
+          globals.service.clearSessionCaches();
+        }
+      });
+    }
+
+    for (final (condition, detail) in [
+      ('private', _song.copyWith(isListed: false)),
+      ('filtered', _song.copyWith(filtered: true)),
+      ('wrong ID', _other),
+    ]) {
+      test('incomplete Music details stay excluded when $condition', () async {
+        api.detail = detail.copyWith(
+            lengthSeconds: 0,
+            genre: '',
+            formatStreams: const [],
+            adaptiveFormats: const [],
+            dashUrl: '${_primary.url}/api/manifest/dash/id/${detail.videoId}');
+        pending.complete();
+        expect(await policy.filter([_song], discovery: true, toVideo: (v) => v),
+            isEmpty);
+        expect(api.reads, 1);
+        expect(policy.isKnownUnplayable(_song), isTrue);
+        expect(policy.hasInconclusiveEvidence(_song), isFalse);
+        expect(policy.remainingMetadataBackoff(_song), isNull);
+      });
+    }
 
     for (final (error, retryable) in [
       (TimeoutException('Metadata read timed out'), true),

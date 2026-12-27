@@ -124,6 +124,10 @@ continue in the background. The **Discover music** shortcut appears when it
 can take you to songs. Saved artist choices appear as their tracks become
 available.
 
+If your instance returns incomplete song details three times in a row,
+**Discover** pauses audio checks and keeps eligible previews visible.
+Choose **Retry** to check again or **Instances** to review your Music servers.
+
 In Music recommendation settings, **Discovery variety** lets you favor
 **Familiar artists** or **New artists**. **Balanced mix** is the default.
 Videre can give other songs a turn when you have recently seen a suggestion,

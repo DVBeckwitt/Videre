@@ -65,7 +65,8 @@ bool isMusicPlaylistOverlapCandidate(String id) =>
 
 bool musicDiscoveryMustStop(Object error) =>
     error is InvidiousServiceError &&
-    (error.isRateLimited ||
+    (error is MusicDiscoveryIncomplete ||
+        error.isRateLimited ||
         error.retryAfterIsInvalid ||
         (error.retryAfter ?? Duration.zero) > Duration.zero ||
         error.isAuthenticationFailure ||
@@ -111,6 +112,27 @@ class MusicCatalogException implements Exception {
 /// Discovery could not finish verifying candidates because the connection failed.
 class MusicCatalogConnectionFailure extends MusicCatalogException {
   const MusicCatalogConnectionFailure(super.message);
+}
+
+/// Stop a batch after three consecutive metadata failures. A late response
+/// from another in-flight read cannot reopen that batch.
+final class MusicMetadataFailures {
+  static const _limit = 3;
+  int _count = 0;
+
+  int get remaining => _limit - _count;
+  bool get exhausted => remaining == 0;
+
+  void record(bool failed) {
+    if (!exhausted) _count = failed ? _count + 1 : 0;
+  }
+}
+
+final class MusicDiscoveryIncomplete extends InvidiousServiceError {
+  final List<MusicTrack> previews;
+
+  MusicDiscoveryIncomplete({this.previews = const []})
+      : super('The instance returned incomplete recording details.');
 }
 
 /// Local Discover backoff after repeated metadata timeouts. It never

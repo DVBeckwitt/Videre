@@ -1982,6 +1982,8 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
             resultLimit: resultLimit,
             knownPublic: true,
             allowIsolatedFailures: choco,
+            incompleteMetadata:
+                genre == null && !choco ? MusicMetadataFailures() : null,
             accept: genre == null
                 ? (video) => !isGenreRecordingCollection(video)
                 : null,
@@ -2466,6 +2468,7 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
       bool requireRecording = false,
       bool publishEachRecording = false,
       bool allowIsolatedFailures = false,
+      MusicMetadataFailures? incompleteMetadata,
       void Function(Video)? onVerified,
       bool knownPublic = false,
       void Function(List<MusicTrack>)? onPartialResults,
@@ -2494,6 +2497,13 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
                 hasMusicEvidence == null && discoveryPublishers == null
                     ? null
                     : (verified) => authorVerified = verified);
+        if (incompleteMetadata != null) {
+          final incomplete = hasIncompleteMusicMetadata(video);
+          incompleteMetadata.record(incomplete);
+          if (incomplete && incompleteMetadata.exhausted) {
+            rejection = MusicDiscoveryIncomplete();
+          }
+        }
         if (accept?.call(video) != false &&
             (requireRecording
                 ? hasMusicEvidence?.call(video, authorVerified) == true
@@ -2521,6 +2531,7 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
       } catch (error) {
         await check();
         if (error is HttpRequestCancelled) rethrow;
+        incompleteMetadata?.record(false);
         availability.recordFailure(id, error, check: observation);
         // A deleted result uses one lookup slot without making the batch
         // unhealthy. Connection failures still prevent supplemental requests.
@@ -2569,6 +2580,7 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
           check: check,
           serial: concurrency == 1,
           pacing: grid,
+          incompleteMetadata: incompleteMetadata,
           slotsNeeded: gridSlotsNeeded,
           onPartialResults: onPartialResults,
           onInstanceFailure: onInstanceFailure);
@@ -2631,7 +2643,9 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
           progressed = progressed || !item.failed;
           connectionFailed = connectionFailed || item.connectionFailed;
           if (item.rejection case final error?) {
-            if (rejection == null || backoff(error) > backoff(rejection)) {
+            if (rejection == null ||
+                rejection is MusicDiscoveryIncomplete ||
+                backoff(error) > backoff(rejection)) {
               rejection = error;
             }
           }
@@ -2666,7 +2680,9 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
         }
         onAccessRejection?.call();
         if (songs.isEmpty &&
-            (onInstanceFailure != null || onAccessRejection != null)) {
+            (error is MusicDiscoveryIncomplete ||
+                onInstanceFailure != null ||
+                onAccessRejection != null)) {
           throw error;
         }
         break;

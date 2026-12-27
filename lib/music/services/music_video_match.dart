@@ -23,6 +23,11 @@ bool automaticMusicCandidate(Video video, {bool allowMasked = false}) =>
     (!video.filtered || allowMasked) &&
     !video.filterHide;
 
+bool hasIncompleteMusicMetadata(Video video) =>
+    video.hasIncompletePlaybackMetadata &&
+    (video.genre?.trim().isEmpty ?? true) &&
+    musicVideoAllowed(video);
+
 bool musicVideoAllowed(Video video) =>
     !video.filtered &&
     !video.filterHide &&

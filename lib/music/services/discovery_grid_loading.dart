@@ -56,6 +56,7 @@ Future<List<MusicTrack>> _loadDiscoveryGrid({
   required Future<void> Function() check,
   required bool serial,
   required MusicDiscoveryPacing pacing,
+  required MusicMetadataFailures? incompleteMetadata,
   required int Function(List<MusicTrack>) slotsNeeded,
   required void Function(List<MusicTrack>)? onPartialResults,
   required void Function(InvidiousServiceError)? onInstanceFailure,
@@ -107,8 +108,9 @@ Future<List<MusicTrack>> _loadDiscoveryGrid({
           .where(
               (read) => read.clock.elapsed >= MusicDiscoveryPacing.softDeadline)
           .length;
+      final capacity = min(needed, incompleteMetadata?.remaining ?? needed);
       final width =
-          min(needed, pacing.concurrency(serial: serial, slowInFlight: slow));
+          min(capacity, pacing.concurrency(serial: serial, slowInFlight: slow));
       while (next < candidates.length && reads.length < width) {
         if (!previews.containsKey(candidates[next])) start(next);
         next++;
@@ -121,7 +123,7 @@ Future<List<MusicTrack>> _loadDiscoveryGrid({
       if (!serial &&
           slow == 0 &&
           width == 2 &&
-          needed > 2 &&
+          capacity > 2 &&
           reads.length == 2 &&
           next < candidates.length) {
         final left = MusicDiscoveryPacing.softDeadline -

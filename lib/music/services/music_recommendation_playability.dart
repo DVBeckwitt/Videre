@@ -833,6 +833,7 @@ final class MusicRecommendationPlayability {
     bool stopAfterFirstPlayable = false,
     void Function(String)? onProbeConsidered,
     VoidCallback? onMetadataServerError,
+    void Function(bool incomplete)? onMetadataResult,
     void Function(List<T>)? onProgress,
   }) async {
     bool active() => isCurrent?.call() != false && _active;
@@ -855,7 +856,9 @@ final class MusicRecommendationPlayability {
     final attempted = <String>{};
     final started =
         stopAfterFirstPlayable || discovery ? <_PendingProbe>[] : null;
-    final monitored = onMetadataServerError == null ? null : <_PendingProbe>[];
+    final monitored = onMetadataServerError == null && onMetadataResult == null
+        ? null
+        : <_PendingProbe>[];
     final parent = HttpRequestCancellation.current;
     final routeRevision = _routeFailureRevision;
     DateTime? finishedAt;
@@ -991,11 +994,16 @@ final class MusicRecommendationPlayability {
     if (!current()) return const [];
     final expiredDuringProbe =
         !waitedForAdmission && elapsed.elapsed >= _deadline;
-    if (monitored?.any((probe) =>
-            probe.metadataServerError ||
-            probe.awaitingMetadata && expiredDuringProbe) ==
-        true) {
-      onMetadataServerError?.call();
+    if (monitored != null) {
+      for (final probe in monitored) {
+        onMetadataResult
+            ?.call(probe.metadataFailure == _MetadataFailure.incomplete);
+      }
+      if (monitored.any((probe) =>
+          probe.metadataFailure != null ||
+          probe.awaitingMetadata && expiredDuringProbe)) {
+        onMetadataServerError?.call();
+      }
     }
     if (waitingForSelectedPlayback && values.map(toVideo).any(needsProbe)) {
       _notifyAfterStartup();
@@ -1160,7 +1168,7 @@ final class MusicRecommendationPlayability {
           _deadline,
           onTimeout: () {
             final timedOut = request.awaitingMetadata;
-            if (timedOut) request.metadataServerError = true;
+            if (timedOut) request.metadataFailure = _MetadataFailure.server;
             request.finishMetadata();
             if (timedOut &&
                 identical(_inFlight[key], request) &&
@@ -1186,7 +1194,8 @@ final class MusicRecommendationPlayability {
             excludedFromDiscovery: excluded,
             collection: request.collection,
             metadataOnly: request.metadataOnly,
-            metadataServerError: request.metadataServerError && result == null,
+            metadataServerError:
+                request.metadataFailure != null && result == null,
           );
         }
       } on Exception {
@@ -1232,7 +1241,7 @@ final class MusicRecommendationPlayability {
     } on Object catch (error) {
       if (!isCurrent()) return null;
       if (error is TimeoutException) {
-        request.metadataServerError = true;
+        request.metadataFailure = _MetadataFailure.server;
         return null;
       }
       final instance = error is InvidiousServiceError ? error : null;
@@ -1280,7 +1289,7 @@ final class MusicRecommendationPlayability {
           instance.statusCode == 500 &&
           !instance.isGatewayResponse &&
           !instance.responseWasHtml) {
-        request.metadataServerError = true;
+        request.metadataFailure = _MetadataFailure.server;
       }
       if (error is Error &&
           error is! StateError &&
@@ -1291,9 +1300,12 @@ final class MusicRecommendationPlayability {
     } finally {
       request.finishMetadata();
     }
-    if (!isCurrent() ||
-        detail.videoId != candidate.videoId ||
-        !automaticMusicCandidate(detail)) {
+    if (!isCurrent() || detail.videoId != candidate.videoId) return false;
+    if (!automaticMusicCandidate(detail)) {
+      if (hasIncompleteMusicMetadata(detail)) {
+        request.metadataFailure = _MetadataFailure.incomplete;
+        return null;
+      }
       return false;
     }
     request.collection = isGenreRecordingCollection(detail);
@@ -1367,13 +1379,15 @@ final class MusicRecommendationPlayability {
   }
 }
 
+enum _MetadataFailure { server, incomplete }
+
 final class _PendingProbe {
   _PendingProbe({required bool shareable, required this.discovery})
       : waiters = shareable ? [] : null;
 
   final cancel = HttpRequestCancellation();
   final bool discovery;
-  bool metadataServerError = false;
+  _MetadataFailure? metadataFailure;
   bool readingMetadata = false;
   int? deferredRevision;
   VoidCallback? afterMetadata;

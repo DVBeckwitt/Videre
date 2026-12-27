@@ -39,6 +39,7 @@ import 'package:clipious/music/views/components/music_home_warm_host.dart';
 import 'package:clipious/music/views/components/music_library_actions.dart';
 import 'package:clipious/music/views/components/music_song_selection_bar.dart';
 import 'package:clipious/music/views/components/music_offline_recovery.dart';
+import 'package:clipious/music/views/components/music_playback_backup_button.dart';
 import 'package:clipious/music/views/components/music_ranked_chart.dart';
 import 'package:clipious/music/views/components/music_genre_collection.dart';
 import 'package:clipious/music/views/components/music_recommendation_impression.dart';
@@ -877,6 +878,7 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
   int _artistSelectionRevision = 0;
   UndoMusicDismissal? _visibleUndo;
   String? _loadingArtist;
+  bool _replacingSelection = false;
   int _generation = 0;
   bool _loading = false;
   Future<void>? _request;
@@ -886,6 +888,7 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
   bool _resumedBackoff = false;
   VoidCallback? _resumeWhenReady;
   bool get _paused => _pauseFailure != null;
+  bool get _incomplete => _pauseFailure is MusicDiscoveryIncomplete;
   Timer? _cooldown;
   bool _visible = false;
   VoidCallback? _releaseDiscoveryPlayer;
@@ -982,7 +985,10 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
   void _checkOpenings(_DiscoverySession session, String? artist,
       Iterable<MusicTrackResult> rows, _DiscoveryDisplay display) {
     final proof = session.playability;
-    if (!_visible || _paused || proof.waitingForSelectedPlayback) {
+    if (!_visible ||
+        _paused ||
+        (_loading && _loadingArtist == artist && _replacingSelection) ||
+        proof.waitingForSelectedPlayback) {
       _stopChecks();
       return;
     }
@@ -992,6 +998,10 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
     _checks ??= MusicDiscoveryChecks(proof, current, (song) {
       if (!current()) return;
       setState(() {
+        if (_checks?.incompleteMetadata == true) {
+          _pause(MusicDiscoveryIncomplete(), artist);
+          return;
+        }
         if (!proof.isKnownUnplayable(song) &&
             !proof.excludedFromDiscovery(song)) {
           return;
@@ -1345,6 +1355,10 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
       final batch = append(ranked.songs, ranked);
       final count = _gridSongs(session, artist, batch.songs).length;
       _batches[artist] = batch;
+      if (_incomplete) {
+        pages.failure = _pauseFailure;
+        return;
+      }
       // A local timeout is not evidence of an exhausted page. Retry the
       // same candidates without spending a continuation or skipping IDs.
       if (_pauseFailure is MusicDiscoveryBackoff && count <= before) return;
@@ -1416,11 +1430,11 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
             : session.cache?.songRotation(artist) ?? 0;
     setState(() {
       _loadingArtist = artist;
+      _replacingSelection = false;
       _loading = true;
       _failures.remove(artist);
       _requestedExclusions[artist] = exclusions;
       _refreshForLayout.remove(artist);
-      if (refresh && artist == _artist) _stopChecks();
     });
     try {
       void onInstanceFailure(InvidiousServiceError error) {
@@ -1436,7 +1450,10 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
             ? const <MusicTrack>[]
             : _gridSongs(session, artist, retained.songs);
         final keepSelection = kept.isNotEmpty && (refresh || updatedAt != null);
-        return _loadPreviews(session, recommendations, current, fetch, (ready) {
+        _replacingSelection = keepSelection;
+        if ((refresh || keepSelection) && artist == _artist) _stopChecks();
+        final tracks = await _loadPreviews(
+            session, recommendations, current, fetch, (ready) {
           if (keepSelection) return;
           final ids = <String>{};
           final preview = [
@@ -1456,6 +1473,8 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
                 publicCandidates: ready, isCurrent: current));
           }
         });
+        if (keepSelection && _incomplete) throw _pauseFailure!;
+        return tracks;
       }
 
       if (previous != null &&
@@ -2279,26 +2298,27 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
           key: const ValueKey('music-discovery'),
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Row(children: [
-              Expanded(
-                child: Text(locals.musicDiscoverHint,
-                    style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                        color: Theme.of(context).colorScheme.onSurfaceVariant)),
-              ),
-              if (songs.isNotEmpty ||
-                  (batch != null &&
-                      (missing.isEmpty || (personalized && artist == null)) &&
-                      !_paused))
-                IconButton(
-                  key: const ValueKey('music-discovery-refresh'),
-                  tooltip: locals.recommendationsRefreshShelf(
-                      artist ?? locals.musicDiscoverAllMusic),
-                  onPressed: _loading || _paused
-                      ? null
-                      : () => _load(session, artist, refresh: true),
-                  icon: const Icon(Icons.refresh_rounded),
+            if (!_paused)
+              Row(children: [
+                Expanded(
+                  child: Text(locals.musicDiscoverHint,
+                      style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                          color:
+                              Theme.of(context).colorScheme.onSurfaceVariant)),
                 ),
-            ]),
+                if (songs.isNotEmpty ||
+                    (batch != null &&
+                        (missing.isEmpty || (personalized && artist == null))))
+                  IconButton(
+                    key: const ValueKey('music-discovery-refresh'),
+                    tooltip: locals.recommendationsRefreshShelf(
+                        artist ?? locals.musicDiscoverAllMusic),
+                    onPressed: _loading
+                        ? null
+                        : () => _load(session, artist, refresh: true),
+                    icon: const Icon(Icons.refresh_rounded),
+                  ),
+              ]),
             if (ready.any((seed) => seed != null)) ...[
               Text(locals.musicDiscoverByArtist),
               const SizedBox(height: 6),
@@ -2347,9 +2367,11 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
               Padding(
                 padding: const EdgeInsets.only(bottom: 12),
                 child: Text(
-                  failed && songs.isNotEmpty
-                      ? locals.musicDiscoverRefreshFailed
-                      : locals.musicLoadError,
+                  _incomplete
+                      ? locals.musicDiscoverIncomplete
+                      : failed && songs.isNotEmpty
+                          ? locals.musicDiscoverRefreshFailed
+                          : locals.musicLoadError,
                   key: const ValueKey('music-discovery-failure'),
                 ),
               ),
@@ -2479,6 +2501,7 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
                 ),
               )
             else if (pending.isEmpty &&
+                !_incomplete &&
                 !_loading &&
                 !needsMore &&
                 missing.isEmpty &&
@@ -2508,7 +2531,9 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
                 children: [
                   FilledButton.tonalIcon(
                     key: const ValueKey('music-discovery-retry'),
-                    onPressed: _loading || _cooldown != null
+                    onPressed: _loading ||
+                            _cooldown != null ||
+                            (_incomplete && _loadingMore != null)
                         ? null
                         : () {
                             if (!_sameConnection(session) || !_pageVisible) {
@@ -2523,8 +2548,9 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
                             }
                             final refreshPartial =
                                 (_paused || connectionFailed) &&
-                                    pending.isEmpty &&
+                                    (pending.isEmpty || _incomplete) &&
                                     missing.isEmpty;
+                            final refresh = _incomplete;
                             setState(() {
                               _clearPause();
                               for (final seed in missing) {
@@ -2532,11 +2558,14 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
                                 _batches.remove(seed);
                               }
                             });
-                            if (refreshPartial) _load(session, artist);
+                            if (refreshPartial) {
+                              _load(session, artist, refresh: refresh);
+                            }
                           },
                     icon: const Icon(Icons.refresh),
                     label: Text(locals.retry),
                   ),
+                  if (_incomplete) const MusicInstanceSettingsButton(),
                   if (connectionFailed)
                     const BrowseOfflineMusicButton(
                         key: ValueKey('music-discovery-browse-offline')),

@@ -420,11 +420,13 @@ class MusicHomeSeed {
       final checks = <Future<void>>[];
       final queue = <MusicTrack>[];
       final queued = <String>{};
+      final incompleteMetadata = MusicMetadataFailures();
       var next = 0;
       var running = 0;
       bool canStart() =>
           current() &&
           refusal == null &&
+          !incompleteMetadata.exhausted &&
           _showPartial == null &&
           _openingIds.length <
               (extra.isCancelled
@@ -448,6 +450,7 @@ class MusicHomeSeed {
             }
             Future<List<MusicTrack>> verify() => proof.filter([song],
                 toVideo: (song) => song.toVideo(),
+                onMetadataResult: incompleteMetadata.record,
                 isCurrent: () => current() && refusal == null);
             if (_openingIds.length <= _mobileOpeningLimit) {
               await verify();
@@ -510,6 +513,11 @@ class MusicHomeSeed {
               isMusicGatewayAccessFailure(error))) {
         _refusalAge = WidgetsBinding.instance.samplingClock.stopwatch()
           ..start();
+        if (error is MusicDiscoveryIncomplete &&
+            _showPartial == null &&
+            _partial != null) {
+          throw MusicDiscoveryIncomplete(previews: _partial!);
+        }
         rethrow;
       }
       return null;
@@ -537,10 +545,14 @@ class MusicHomeSeed {
       _showPartial = Zone.current.bindUnaryCallback(onPartialResults);
       if (_partial case final rows?) onPartialResults(rows);
     }
-    return _join(pending);
+    return _join(
+        pending, isCurrent, _request == null ? onPartialResults : null);
   }
 
-  Future<List<MusicTrack>?> _join(Future<List<MusicTrack>?> pending) async {
+  Future<List<MusicTrack>?> _join(
+      Future<List<MusicTrack>?> pending,
+      bool Function()? isCurrent,
+      void Function(List<MusicTrack>)? replay) async {
     try {
       return await pending;
     } on Object catch (error) {
@@ -552,6 +564,12 @@ class MusicHomeSeed {
           : null;
       if (delay == null || delay <= Duration.zero) {
         if (elapsed >= const Duration(seconds: 15)) return null;
+        if (error is MusicDiscoveryIncomplete &&
+            error.previews.isNotEmpty &&
+            _current() &&
+            isCurrent?.call() != false) {
+          replay?.call(error.previews);
+        }
         rethrow;
       }
       if (elapsed >= delay) return null;

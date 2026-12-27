@@ -23,6 +23,7 @@
   "nerdVpnKeyVerified": "NerdVPN a accepté la clé API de ce compte.",
   "nerdVpnNewKeyCheckFailed": "La vérification de la nouvelle clé API a échoué.",
   "instanceMissingStreams": "Le serveur a renvoyé les informations de la vidéo sans flux lisible. Essayez une autre instance. Si vous gérez ce serveur, vérifiez qu’Invidious Companion est configuré et répond.",
+  "musicDiscoverIncomplete": "Cette instance a fourni des informations incomplètes sur les titres. Videre a suspendu les vérifications audio.",
   "instanceIncompleteStreams": "L’API indique une durée nulle et aucun format audio ou vidéo. Le lien DASH peut encore fonctionner. Si la lecture échoue sur plusieurs vidéos, essayez une autre instance ou demandez à l’administrateur de vérifier Invidious Companion et son proxy.",
   "openInBrowser": "Ouvrir dans le navigateur",
   "instanceWebPlayer": "Lecteur web",
