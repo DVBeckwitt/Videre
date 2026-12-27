@@ -1,0 +1,16 @@
+plugins {
+    id 'com.android.library'
+}
+
+android {
+    namespace 'com.github.dvbeckwitt.videre.cast'
+    compileSdkVersion 36
+
+    defaultConfig {
+        minSdkVersion 24
+    }
+}
+
+dependencies {
+    api 'com.google.android.gms:play-services-cast-framework:22.1.0'
+}

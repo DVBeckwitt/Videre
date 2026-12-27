@@ -17,6 +17,7 @@ def flutterVersionName = localProperties.getProperty('flutter.versionName', '1.0
 def keyFile = System.getenv().getOrDefault('ANDROID_KEY_FILE', '/home/gz/dev/android/keys/key.properties')
 
 def buildNumber = localProperties.getProperty('flutter.versionCode', '1').toInteger()
+def hasWatchChromecast = findProject(':watch_chromecast') != null
 // Keep every APK from a newer release ahead of all APKs from the previous
 // release. F-Droid uses the APK's version code to identify each ABI build.
 def versionCodeBase = buildNumber * 10
@@ -62,7 +63,10 @@ android {
     }
 
     sourceSets {
-        main.java.srcDirs += 'src/main/kotlin'
+        main.java.srcDirs += [
+            'src/main/kotlin',
+            hasWatchChromecast ? 'src/chromecast/kotlin' : 'src/fdroid/kotlin',
+        ]
         androidTest.assets.srcDir '../../test/fixtures/music_playability'
     }
 
@@ -102,7 +106,9 @@ dependencies {
     // Match the WorkManager version used by workmanager_android.
     implementation 'androidx.work:work-runtime:2.10.2'
     implementation 'androidx.concurrent:concurrent-futures:1.1.0'
-    implementation 'com.google.android.gms:play-services-cast-framework:22.1.0'
+    if (hasWatchChromecast) {
+        implementation project(':watch_chromecast')
+    }
     testImplementation 'junit:junit:4.13.2'
     androidTestImplementation 'androidx.test:runner:1.6.2'
     androidTestImplementation 'androidx.test.ext:junit:1.2.1'

@@ -24,6 +24,10 @@ plugins {
 
 include ":app"
 
+if (providers.environmentVariable('VIDERE_FDROID_BUILD').orNull != '1') {
+    include ":watch_chromecast"
+}
+
 def sourceFfmpegPath = providers.environmentVariable('VIDERE_FFMPEG_DIR')
 def ffmpegDirectory = file(sourceFfmpegPath.getOrElse('../build/ffmpeg-android'))
 if (sourceFfmpegPath.isPresent() || new File(ffmpegDirectory, 'sources.lock').isFile() ||

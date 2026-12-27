@@ -18,7 +18,7 @@ Skip community-marked sponsor segments with SponsorBlock. See alternative titles
 Keep subscriptions, playlists and watch history in separate local profiles, or import a Google Takeout library. Follow podcasts by RSS, download episodes and read or copy transcripts when the publisher provides them.
 
 <b>Privacy and connections</b>
-Route requests through a SOCKS5 proxy such as Orbot. Optional online lyrics lookups send song details to LRCLIB. Searching the podcast directory sends your query to Apple. Feed updates and playback contact the publisher or its media host.
+Charts use the selected provider. To fill short genre charts, including YouTube Music charts, Videre may send the region and genre to Apple Music and the iTunes Store. Route requests through a SOCKS5 proxy such as Orbot. Optional online lyrics lookups send song details to LRCLIB. Searching the podcast directory sends your query to Apple. Feed updates and playback contact the publisher or its media host.
 
 If you send a bug report or suggestion, the developer’s relay at feedback.dvbeckwitt.duckdns.org creates a public issue on GitHub. You can review the text and any diagnostics or screenshot before sending. Everything you include in the issue becomes public.
 
