@@ -5660,6 +5660,89 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  const density = 300 / 160;
+  const systemBars = EdgeInsets.symmetric(vertical: 24);
+  const headerHeight = 48.0;
+  final landscapePane =
+      Size(1480 / density, 720 / density - systemBars.vertical - headerHeight);
+  for (final (pane, scale, loop) in [
+    (landscapePane, 1.6, false),
+    (landscapePane, 1.0, false),
+    (const Size(480, 288), 1.6, false),
+    (const Size(480, 288), 1.6, true),
+    (landscapePane, 1.6, true),
+  ]) {
+    testWidgets(
+        'landscape transport fits above pinned actions at scale $scale '
+        'on $pane with active loop $loop', (tester) async {
+      final family = 'LandscapeTransportRoboto$scale${pane.width}$loop';
+      await loadRoboto(tester, family);
+      const artist = 'Fixture Ensemble - Topic';
+      final duration = Duration(hours: loop ? 1 : 0, minutes: 12, seconds: 30);
+      final track = originalPerformance.copyWith(
+          lengthSeconds: duration.inSeconds,
+          musicMetadata: const MusicMetadata(
+              title: 'Fixture Audio Loop',
+              artist: artist,
+              artistCredits: [
+                MusicArtistCredit(name: artist, id: 'UCabcdefghijklmnopqrstuv'),
+              ]));
+      player.seekZone = await tester.runAsync(() async => Zone.current);
+      await player.seed(player.state.copyWith(
+          currentlyPlaying: track,
+          videos: [track, next],
+          position: loop
+              ? const Duration(hours: 1, minutes: 4, seconds: 56)
+              : const Duration(seconds: 56),
+          isPlaying: true));
+      player.reportMusicAbRepeatControls(MusicAbRepeatControls(
+          generation: player.backendPlaybackGeneration,
+          sourceRevision: 0,
+          start: loop ? const Duration(hours: 1) : null,
+          end: loop ? const Duration(hours: 1, minutes: 10) : null,
+          mark: () => true,
+          clear: () {}));
+      await pump(tester, size: pane, scale: scale, fontFamily: family);
+
+      final play = find.byKey(const ValueKey('music-player-play'));
+      final sound = find.byKey(const ValueKey('music-player-sound'));
+      final versions = find.byKey(const ValueKey('music-player-versions'));
+      void checkTransport() {
+        final bounds = tester.getRect(play);
+        expect(bounds.bottom, lessThanOrEqualTo(tester.getRect(sound).top));
+        expect((Offset.zero & pane).intersect(bounds), bounds);
+        expect(play.hitTestable(), findsOneWidget);
+      }
+
+      checkTransport();
+      expect(sound.hitTestable(), findsOneWidget);
+      expect(versions.hitTestable(), findsOneWidget);
+      expect(find.text('Fixture Audio Loop').hitTestable(), findsOneWidget);
+      final byline = find.widgetWithText(TextButton, artist);
+      final marker = find.text(loop ? 'A 1:00:00 – B 1:10:00' : 'A–B repeat');
+      final progress = find.byKey(const ValueKey('music-player-progress'));
+      final elapsed = tester.getRect(find.text(loop ? '1:04:56' : '00:56'));
+      final total = tester.getRect(find.text(loop ? '1:12:30' : '12:30'));
+      expect(elapsed.center.dy, total.center.dy);
+      expect(elapsed.right, lessThanOrEqualTo(total.left));
+      final slider = tester.getRect(progress);
+      expect(elapsed.left, greaterThanOrEqualTo(slider.left));
+      expect(total.right, lessThanOrEqualTo(slider.right));
+      for (final target in [marker, byline, progress]) {
+        if (loop || pane != landscapePane) {
+          await tester.ensureVisible(target);
+          await tester.pumpAndSettle();
+          checkTransport();
+        }
+        expect(target.hitTestable(), findsOneWidget);
+      }
+      await tester.drag(progress, const Offset(80, 0));
+      await tester.pumpAndSettle();
+      expect(player.sought, greaterThan(duration ~/ 2));
+      expect(tester.takeException(), isNull);
+    });
+  }
+
   testWidgets('short landscape keeps artwork beside reachable transport',
       (tester) async {
     await pump(tester, size: const Size(568, 256));
@@ -10271,7 +10354,8 @@ void main() {
     expect(player.state.currentQueueId, playbackQueueId(song));
   });
 
-  testWidgets('Music Now Playing minimizes on a short header or artwork flick',
+  testWidgets(
+      'Music Now Playing minimizes on a short header, artwork or Play flick',
       (tester) async {
     await tester.runAsync(() async {
       await db.upsertServer(
@@ -10302,6 +10386,7 @@ void main() {
         .seed(player.state.copyWith(orientation: Orientation.landscape));
     await tester.pumpAndSettle();
     await flick(artwork);
+    await flick(find.byKey(const ValueKey('music-player-play')));
     expect(tester.takeException(), isNull);
     await tester.runAsync(() async {
       final decoder = tester

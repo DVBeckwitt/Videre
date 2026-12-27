@@ -693,7 +693,11 @@ class _MusicPlayerState extends State<MusicPlayer>
           ),
       ];
       final compactHeader = shortLandscape && !widget.television;
-      final tightLandscape = compactHeader && constraints.maxHeight < 280;
+      const landscapePlaySize = 64.0;
+      final landscapeHeight = constraints.maxHeight - kMinInteractiveDimension;
+      final tightLandscape = compactHeader && landscapeHeight < 280;
+      final pinTransport = compactHeader &&
+          landscapeHeight >= landscapePlaySize + kMinInteractiveDimension;
       List<Widget> metadataActions(double width, double textScale) => [
             PlaybackInstanceButton(
               key: const ValueKey('music-instance-quick'),
@@ -743,6 +747,74 @@ class _MusicPlayerState extends State<MusicPlayer>
                 ]));
       }
 
+      final loading = player.isMusicPlaybackLoading;
+      final transport = IconButtonTheme(
+          data: portraitPhone
+              ? IconButtonThemeData(
+                  style: IconButton.styleFrom(
+                  minimumSize: const Size.square(48),
+                  shape: const CircleBorder(),
+                  foregroundColor: colors.onSurfaceVariant,
+                  backgroundColor: colors.surfaceContainerHighest,
+                ))
+              : IconButtonTheme.of(context),
+          child: Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 0,
+            runSpacing: 8,
+            children: [
+              const MusicShuffleButton(
+                  controlKey: ValueKey('music-player-shuffle')),
+              _trackTransport(context, player, state,
+                  previous: true, seekStep: seekStep),
+              Stack(alignment: Alignment.center, children: [
+                IconButton.filledTonal(
+                    key: const ValueKey('music-player-play'),
+                    autofocus: widget.television,
+                    iconSize: 36,
+                    style: IconButton.styleFrom(
+                        fixedSize: Size.square(
+                            shortLandscape ? landscapePlaySize : 72),
+                        backgroundColor: colors.primaryContainer,
+                        foregroundColor: colors.onPrimaryContainer,
+                        shape: portraitPhone
+                            ? const CircleBorder()
+                            : RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(25))),
+                    tooltip:
+                        state.isPlaying ? locals.musicPause : locals.musicPlay,
+                    onPressed: pending == null ? player.togglePlaying : null,
+                    icon: Icon(state.isPlaying
+                        ? Icons.pause_rounded
+                        : player.playbackStatus == MediaState.completed
+                            ? Icons.replay_rounded
+                            : Icons.play_arrow_rounded)),
+                ValueListenableBuilder(
+                  valueListenable: player.musicSelectionFeedback,
+                  builder: (_, selection, __) {
+                    final requestedTitle =
+                        selection != null && !selection.failed
+                            ? selection.occurrence.title
+                            : null;
+                    if (!loading && requestedTitle == null) {
+                      return const SizedBox.shrink();
+                    }
+                    return IgnorePointer(
+                        child: SizedBox.square(
+                      dimension: shortLandscape ? 52 : 60,
+                      child: _MusicLoadingRing(
+                          title: requestedTitle ?? displayTitle),
+                    ));
+                  },
+                ),
+              ]),
+              _trackTransport(context, player, state,
+                  previous: false, seekStep: seekStep),
+              const MusicRepeatButton(
+                  controlKey: ValueKey('music-player-repeat')),
+            ],
+          ));
       final scrollPadding = shortLandscape
           ? EdgeInsets.fromLTRB(12, tightLandscape ? 0 : 8, 12, 8)
           : EdgeInsets.fromLTRB(
@@ -763,7 +835,6 @@ class _MusicPlayerState extends State<MusicPlayer>
                               MediaQuery.textScalerOf(context).scale(20);
                           final failed = pending == null &&
                               player.playbackStatus == MediaState.error;
-                          final loading = player.isMusicPlaybackLoading;
                           final showBackup = player.playbackFailureReason ==
                                   PlaybackFailureReason
                                       .temporaryStreamFailure &&
@@ -907,6 +978,7 @@ class _MusicPlayerState extends State<MusicPlayer>
                                 ],
                                 _progress(context, player, state,
                                     visible: nowPlayingVisible,
+                                    landscape: compactHeader,
                                     style: scrubber,
                                     length: video?.lengthSeconds ??
                                         offline?.lengthSeconds,
@@ -917,99 +989,7 @@ class _MusicPlayerState extends State<MusicPlayer>
                                         : portraitPhone
                                             ? 12
                                             : 16),
-                                IconButtonTheme(
-                                    data: portraitPhone
-                                        ? IconButtonThemeData(
-                                            style: IconButton.styleFrom(
-                                            minimumSize: const Size.square(48),
-                                            shape: const CircleBorder(),
-                                            foregroundColor:
-                                                colors.onSurfaceVariant,
-                                            backgroundColor:
-                                                colors.surfaceContainerHighest,
-                                          ))
-                                        : IconButtonTheme.of(context),
-                                    child: Wrap(
-                                      alignment: WrapAlignment.spaceBetween,
-                                      crossAxisAlignment:
-                                          WrapCrossAlignment.center,
-                                      spacing: 0,
-                                      runSpacing: 8,
-                                      children: [
-                                        const MusicShuffleButton(
-                                            controlKey: ValueKey(
-                                                'music-player-shuffle')),
-                                        _trackTransport(context, player, state,
-                                            previous: true, seekStep: seekStep),
-                                        Stack(
-                                            alignment: Alignment.center,
-                                            children: [
-                                              IconButton.filledTonal(
-                                                  key: const ValueKey(
-                                                      'music-player-play'),
-                                                  autofocus: widget.television,
-                                                  iconSize: 36,
-                                                  style: IconButton.styleFrom(
-                                                      fixedSize: Size.square(
-                                                          shortLandscape
-                                                              ? 64
-                                                              : 72),
-                                                      backgroundColor: colors
-                                                          .primaryContainer,
-                                                      foregroundColor: colors
-                                                          .onPrimaryContainer,
-                                                      shape: portraitPhone
-                                                          ? const CircleBorder()
-                                                          : RoundedRectangleBorder(
-                                                              borderRadius: BorderRadius.circular(
-                                                                  25))),
-                                                  tooltip: state.isPlaying
-                                                      ? locals.musicPause
-                                                      : locals.musicPlay,
-                                                  onPressed: pending == null
-                                                      ? player.togglePlaying
-                                                      : null,
-                                                  icon: Icon(state.isPlaying
-                                                      ? Icons.pause_rounded
-                                                      : player.playbackStatus ==
-                                                              MediaState.completed
-                                                          ? Icons.replay_rounded
-                                                          : Icons.play_arrow_rounded)),
-                                              ValueListenableBuilder(
-                                                valueListenable: player
-                                                    .musicSelectionFeedback,
-                                                builder: (_, selection, __) {
-                                                  final requestedTitle =
-                                                      selection != null &&
-                                                              !selection.failed
-                                                          ? selection
-                                                              .occurrence.title
-                                                          : null;
-                                                  if (!loading &&
-                                                      requestedTitle == null) {
-                                                    return const SizedBox
-                                                        .shrink();
-                                                  }
-                                                  return IgnorePointer(
-                                                      child: SizedBox.square(
-                                                    dimension: shortLandscape
-                                                        ? 52
-                                                        : 60,
-                                                    child: _MusicLoadingRing(
-                                                        title: requestedTitle ??
-                                                            displayTitle),
-                                                  ));
-                                                },
-                                              ),
-                                            ]),
-                                        _trackTransport(context, player, state,
-                                            previous: false,
-                                            seekStep: seekStep),
-                                        const MusicRepeatButton(
-                                            controlKey: ValueKey(
-                                                'music-player-repeat')),
-                                      ],
-                                    )),
+                                if (!pinTransport) transport,
                                 if (widget.television) ...[
                                   const SizedBox(height: 20),
                                   options,
@@ -1146,7 +1126,27 @@ class _MusicPlayerState extends State<MusicPlayer>
                       interactive: interactiveArtwork,
                       swipeToMinimize: swipeToMinimize,
                       onSeekStep: widget.television ? null : seekStep)),
-              Expanded(flex: 5, child: nowPlaying),
+              Expanded(
+                flex: 5,
+                child: pinTransport
+                    ? Column(children: [
+                        Expanded(child: nowPlaying),
+                        MinimizeOnSwipeDown(
+                          enabled: swipeToMinimize,
+                          allowShortSwipe: true,
+                          onSwipeDown: player.showMiniPlayer,
+                          child: Padding(
+                            padding: scrollPadding.copyWith(top: 0, bottom: 0),
+                            child: ConstrainedBox(
+                              constraints: const BoxConstraints(maxWidth: 510),
+                              child: SizedBox(
+                                  width: double.infinity, child: transport),
+                            ),
+                          ),
+                        ),
+                      ])
+                    : nowPlaying,
+              ),
             ])
           : nowPlaying);
       if (swipeQueue) {
@@ -1531,6 +1531,7 @@ class _MusicPlayerState extends State<MusicPlayer>
 
   Widget _progress(BuildContext context, PlayerCubit player, PlayerState state,
       {required bool visible,
+      required bool landscape,
       required MusicScrubberStyle style,
       required int? length,
       required bool live}) {
@@ -1613,25 +1614,35 @@ class _MusicPlayerState extends State<MusicPlayer>
                             (repeat.generation, repeat.sourceRevision)),
                         controls: repeat)
                     : null;
+                final currentTime = Text(prettyDurationCustom(Duration(
+                    milliseconds: duration > 0
+                        ? position.round()
+                        : math.max(0, elapsed))));
+                final endTime = Text(duration > 0
+                    ? prettyDurationCustom(Duration(milliseconds: duration))
+                    : '--:--');
                 final separateMarker =
                     MediaQuery.textScalerOf(context).scale(14) > 14;
                 return Wrap(
                     alignment: WrapAlignment.spaceBetween,
                     crossAxisAlignment: WrapCrossAlignment.center,
                     spacing: 16,
-                    children: [
-                      Text(prettyDurationCustom(Duration(
-                          milliseconds: duration > 0
-                              ? position.round()
-                              : math.max(0, elapsed)))),
-                      if (marker != null && !separateMarker) marker,
-                      Text(duration > 0
-                          ? prettyDurationCustom(
-                              Duration(milliseconds: duration))
-                          : '--:--'),
-                      if (marker != null && separateMarker)
-                        SizedBox(width: double.infinity, child: marker),
-                    ]);
+                    children: landscape && marker != null
+                        ? [
+                            Wrap(spacing: 4, children: [
+                              currentTime,
+                              const Text('/'),
+                              endTime,
+                            ]),
+                            marker,
+                          ]
+                        : [
+                            currentTime,
+                            if (marker != null && !separateMarker) marker,
+                            endTime,
+                            if (marker != null && separateMarker)
+                              SizedBox(width: double.infinity, child: marker),
+                          ]);
               }));
       Widget slider(List<double>? peaks) => MusicPlayerScrubber(
             key: ValueKey(owner),
