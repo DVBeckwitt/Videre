@@ -62,8 +62,6 @@ class HlsPlaylistParser {
   static const String keyFormatWidevinePsshBinary =
       'urn:uuid:edef8ba9-79d6-4ace-a3c8-27dcd51d21ed';
   static const String keyFormatWidevinePsshJson = 'com.widevine';
-  static const String booleanTrue = 'YES';
-  static const String booleanFalse = 'NO';
   static const String attrClosedCaptionsNone = 'CLOSED-CAPTIONS=NONE';
   static const String regexpAverageBandwidth = 'AVERAGE-BANDWIDTH=(\\d+)\\b';
   static const String regexpVideo = 'VIDEO="(.+?)"';
@@ -97,15 +95,6 @@ class HlsPlaylistParser {
   static const String regexpGroupId = 'GROUP-ID="(.+?)"';
   static const String regexpCharacteristics = 'CHARACTERISTICS="(.+?)"';
   static const String regexpInStreamId = 'INSTREAM-ID="((?:CC|SERVICE)\\d+)"';
-  static final String
-      regexpAutoSelect = // ignore: non_constant_identifier_names
-      _compileBooleanAttrPattern('AUTOSELECT');
-
-  // ignore: non_constant_identifier_names
-  static final String regexpDefault = _compileBooleanAttrPattern('DEFAULT');
-
-  // ignore: non_constant_identifier_names
-  static final String regexpForced = _compileBooleanAttrPattern('FORCED');
   static const String regexpValue = 'VALUE="(.+?)"';
   static const String regexpImport = 'IMPORT="(.+?)"';
   static const String regexpVariableReference = '\\{\\\$([a-zA-Z0-9\\-_]+)\\}';
@@ -122,7 +111,8 @@ class HlsPlaylistParser {
         .where((line) => line.trim().isNotEmpty) // ignore: always_specify_types
         .toList();
 
-    if (!_checkPlaylistHeader(lineList[0])) {
+    if (lineList.isEmpty ||
+        !lineList.first.trimLeft().startsWith(playlistHeader)) {
       throw UnrecognizedInputFormatException(
           'Input does not start with the #EXTM3U header.', uri);
     }
@@ -153,27 +143,6 @@ class HlsPlaylistParser {
     return isMasterPlayList
         ? _parseMasterPlaylist(extraLines.iterator, uri.toString())
         : _parseMediaPlaylist(masterPlaylist, extraLines, uri.toString());
-  }
-
-  static String _compileBooleanAttrPattern(String attribute) =>
-      '$attribute=($booleanFalse|$booleanTrue)';
-
-  static bool _checkPlaylistHeader(String string) {
-    List<int> codeUnits = LibUtil.excludeWhiteSpace(string).codeUnits;
-
-    if (codeUnits[0] == 0xEF) {
-      if (LibUtil.startsWith(codeUnits, [0xEF, 0xBB, 0xBF])) {
-        return false;
-      }
-      codeUnits =
-          codeUnits.getRange(5, codeUnits.length - 1).toList(); //不要な文字が含まれている
-    }
-
-    if (!LibUtil.startsWith(codeUnits, playlistHeader.runes.toList())) {
-      return false;
-    }
-
-    return true;
   }
 
   HlsMasterPlaylist _parseMasterPlaylist(
@@ -599,37 +568,21 @@ class HlsPlaylistParser {
     return null;
   }
 
+  static final _quotedValue = RegExp(r'"[^"]*"');
+
   static int _parseSelectionFlags(String line) {
-    int flags = 0;
-
-    if (parseOptionalBooleanAttribute(
-        line: line,
-        pattern: regexpDefault,
-        defaultValue: false)) flags |= Util.selectionFlagDefault;
-    if (parseOptionalBooleanAttribute(
-        line: line,
-        pattern: regexpForced,
-        defaultValue: false)) flags |= Util.selectionFlagForced;
-    if (parseOptionalBooleanAttribute(
-        line: line,
-        pattern: regexpAutoSelect,
-        defaultValue: false)) flags |= Util.selectionFlagAutoSelect;
+    final attributes =
+        line.substring(line.indexOf(':') + 1).replaceAll(_quotedValue, '');
+    var flags = 0;
+    for (final attribute in attributes.split(',')) {
+      flags |= switch (attribute.trim()) {
+        'DEFAULT=YES' => Util.selectionFlagDefault,
+        'FORCED=YES' => Util.selectionFlagForced,
+        'AUTOSELECT=YES' => Util.selectionFlagAutoSelect,
+        _ => 0,
+      };
+    }
     return flags;
-  }
-
-  static bool parseOptionalBooleanAttribute({
-    required String line,
-    required String pattern,
-    required bool defaultValue,
-  }) {
-    final regExp = RegExp(pattern);
-    final List<Match> list = regExp.allMatches(line).toList();
-    final ret = list.isEmpty
-        ? defaultValue
-        : line
-            .substring(list.first.start, list.first.end)
-            .contains(booleanTrue);
-    return ret;
   }
 
   static int _parseRoleFlags(
@@ -692,6 +645,12 @@ class HlsPlaylistParser {
     return const Base64Decoder().convert(uriPre);
   }
 
+  static int _parseTimeUs(String line, String pattern) {
+    final seconds =
+        double.parse(_parseStringAttr(source: line, pattern: pattern)!);
+    return (seconds * Duration.microsecondsPerSecond).round();
+  }
+
   static HlsMediaPlaylist _parseMediaPlaylist(HlsMasterPlaylist masterPlaylist,
       List<String> extraLines, String baseUri) {
     int playlistType = HlsMediaPlaylist.playlistTypeUnknown;
@@ -742,11 +701,7 @@ class HlsPlaylistParser {
           playlistType = HlsMediaPlaylist.playlistTypeEvent;
         }
       } else if (line.startsWith(tagStart)) {
-        final String string = _parseStringAttr(
-            source: line,
-            pattern: regexpTimeOffset,
-            variableDefinitions: {})!; // ignore: always_specify_types
-        startOffsetUs = (double.parse(string) * 1000000).toInt();
+        startOffsetUs = _parseTimeUs(line, regexpTimeOffset);
       } else if (line.startsWith(tagInitSegment)) {
         final String? uri = _parseStringAttr(
             source: line,
@@ -779,9 +734,7 @@ class HlsPlaylistParser {
         segmentByteRangeOffset = null;
         segmentByteRangeLength = null;
       } else if (line.startsWith(tagTargetDuration)) {
-        targetDurationUs = int.parse(_parseStringAttr(
-                source: line, pattern: regexpTargetDuration)!) *
-            1000000;
+        targetDurationUs = _parseTimeUs(line, regexpTargetDuration);
       } else if (line.startsWith(tagMediaSequence)) {
         mediaSequence = int.parse(
             _parseStringAttr(source: line, pattern: regexpMediaSequence)!);
@@ -813,9 +766,7 @@ class HlsPlaylistParser {
           variableDefinitions[key] = value;
         }
       } else if (line.startsWith(tagMediaDuration)) {
-        final String string =
-            _parseStringAttr(source: line, pattern: regexpMediaDuration)!;
-        segmentDurationUs = (double.parse(string) * 1000000).toInt();
+        segmentDurationUs = _parseTimeUs(line, regexpMediaDuration);
         segmentTitle = _parseStringAttr(
             source: line,
             pattern: regexpMediaTitle,
@@ -884,7 +835,7 @@ class HlsPlaylistParser {
       } else if (line.startsWith(tagProgramDateTime)) {
         if (playlistStartTimeUs == null) {
           final int programDatetimeUs =
-              LibUtil.parseXsDateTime(line.substring(line.indexOf(':') + 1));
+              LibUtil.parseXsDateTimeUs(line.substring(line.indexOf(':') + 1));
           playlistStartTimeUs = programDatetimeUs - (segmentStartTimeUs ?? 0);
         }
       } else if (line == tagGap) {

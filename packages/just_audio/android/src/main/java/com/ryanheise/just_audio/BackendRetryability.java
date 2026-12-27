@@ -27,6 +27,7 @@ import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CancellationException;
 import javax.net.ssl.SSLException;
@@ -99,21 +100,34 @@ final class BackendRetryability {
                     || code == PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED);
     }
 
-    private static HttpDataSource.InvalidResponseCodeException progressiveResponse(
-            PlaybackException error, MediaItem item) {
+    private static HttpDataSource.InvalidResponseCodeException sourceResponse(
+            PlaybackException error, MediaItem item, String mimeType) {
         if (!(error instanceof ExoPlaybackException)
                 || ((ExoPlaybackException) error).type != ExoPlaybackException.TYPE_SOURCE
                 || error.errorCode != PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS
-                || item == null || item.localConfiguration == null || item.localConfiguration.mimeType != null
+                || item == null || item.localConfiguration == null
+                || !Objects.equals(mimeType, item.localConfiguration.mimeType)
                 || !(error.getCause() instanceof HttpDataSource.InvalidResponseCodeException)) {
             return null;
         }
         return (HttpDataSource.InvalidResponseCodeException) error.getCause();
     }
 
+    static Integer manifestHttpStatus(PlaybackException error, MediaItem item) {
+        final HttpDataSource.InvalidResponseCodeException response =
+                sourceResponse(error, item, MimeTypes.APPLICATION_MPD);
+        if (response == null || response.getCause() != null
+                || response.dataSpec.httpMethod != DataSpec.HTTP_METHOD_GET
+                || !item.localConfiguration.uri.equals(response.dataSpec.uri)
+                || !NativeHttpRetryPolicy.allowsTransientResponse(response.responseCode, response.headerFields)) {
+            return null;
+        }
+        return response.responseCode;
+    }
+
     static boolean isMissingUpload(PlaybackException error, MediaItem item) {
         final HttpDataSource.InvalidResponseCodeException response =
-                progressiveResponse(error, item);
+                sourceResponse(error, item, null);
         // Only the opened progressive upload counts. A missing manifest child,
         // a stale source, and an account or gateway refusal cannot identify it.
         return response != null
@@ -123,7 +137,7 @@ final class BackendRetryability {
     // A refused media URL is neither an unavailable recording nor a transient
     // backend failure. Only Music may use it to choose another saved instance.
     static boolean isMediaAccessRefused(PlaybackException error, MediaItem item) {
-        final HttpDataSource.InvalidResponseCodeException response = progressiveResponse(error, item);
+        final HttpDataSource.InvalidResponseCodeException response = sourceResponse(error, item, null);
         if (response == null || response.responseCode != 403 || response.getCause() != null
                 || response.dataSpec.httpMethod != DataSpec.HTTP_METHOD_GET) return false;
         // OkHttp keeps the initial DataSpec on approved companion redirects.

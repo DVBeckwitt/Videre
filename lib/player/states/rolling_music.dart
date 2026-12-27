@@ -555,7 +555,8 @@ extension _RollingMusic on _AdjacentMusicPreparation {
     if (first is! ProgressiveAudioSource ||
         validatedMediaUrl(first.sourceUrl, route.server) == null) {
       if (!isAlternate) {
-        if (canRecoverOriginal()) {
+        if (canRecoverOriginal() ||
+            first == null && resolved.hasIncompletePlaybackMetadata) {
           return failedOpening(MusicPreparationStatus.deferred);
         }
         // The speculative reader cannot use companion-only or

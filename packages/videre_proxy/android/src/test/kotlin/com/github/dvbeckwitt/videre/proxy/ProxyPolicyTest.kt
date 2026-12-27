@@ -14,6 +14,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
 import java.util.concurrent.TimeUnit
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Request
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -22,6 +23,22 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ProxyPolicyTest {
+    @Test
+    fun `instance browser requires a known direct policy and an allowed HTTPS destination`() {
+        val watch = "https://instance.example/watch?v=aqz-KE_bpkQ&quality=sabr&local=true".toHttpUrl()
+        assertTrue(ProxyPolicy().permitsInstancePlayer(watch))
+        assertFalse(ProxyPolicy(enabled = true).permitsInstancePlayer(watch))
+        val unknown: ProxyPolicy? = null
+        assertFalse(unknown.permitsInstancePlayer(watch))
+        for (url in listOf(
+            "http://instance.example", "https://user@instance.example", "https://user:pass@instance.example",
+            "https://instance.onion", "https://EXAMPLE.ONION.", "https://music.youtube.com",
+            "https://www.google.co.uk", "https://video.googlevideo.com", "https://img.ytimg.com",
+        )) {
+            assertFalse(url, ProxyPolicy().permitsInstancePlayer(url.toHttpUrl()))
+        }
+    }
+
     @Test
     fun `Orbot defaults are disabled until chosen`() {
         val defaults = ProxyPolicy()

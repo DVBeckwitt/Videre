@@ -74,7 +74,7 @@ class _DownloadManagerViewState extends State<_DownloadManagerView> {
   void didUpdateWidget(_DownloadManagerView oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (_selection.active &&
-        !listEquals(oldWidget.state.videos, widget.state.videos)) {
+        !sameDownloadRecords(oldWidget.state.videos, widget.state.videos)) {
       _selection.retain(
         _songDownloads(widget.state).map(musicDownloadFingerprint),
       );

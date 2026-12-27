@@ -54,6 +54,9 @@ final selectKeyShortcuts = Map<ShortcutActivator, Intent>.unmodifiable({
   for (final key in selectKeys) SingleActivator(key): const ActivateIntent(),
 });
 
+Widget wrapPlayerDialog(Widget child) => PlayerModalBackHandler(
+    child: Shortcuts(shortcuts: selectKeyShortcuts, child: child));
+
 bool isOk(LogicalKeyboardKey key, {PhysicalKeyboardKey? physicalKeyboardKey}) {
   log.fine(
       'Received key event, Logical: ${key.debugName}, Physical ${physicalKeyboardKey?.debugName}');

@@ -53,7 +53,6 @@ class MusicPlayingDeviceArtists extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final app = context.watch<AppCubit>();
-    final player = context.watch<PlayerCubit>();
     final library = LocalMusicLibrary.instance;
     final aliases = MusicLibraryService.forProfile(db, db.profileId);
     final locals = AppLocalizations.of(context)!;
@@ -64,9 +63,10 @@ class MusicPlayingDeviceArtists extends StatelessWidget {
       listenable: Listenable.merge([library, aliases.changes]),
       builder: (context, _) {
         final session = app.state;
+        final (player, active) = context.select(
+            (PlayerCubit player) => (player, _current(app, session, player)));
         final selection = library.selectionId;
-        final track = _current(app, session, player) &&
-                library.acceptsSessionSelection(selection)
+        final track = active && library.acceptsSessionSelection(selection)
             ? localMusicTrackForPlayback(occurrence.$4)
             : null;
         final credits = track == null

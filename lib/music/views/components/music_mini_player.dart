@@ -214,6 +214,20 @@ class MusicMiniPlayer extends StatelessWidget {
         child: const Center(child: Icon(Icons.music_note_rounded)),
       ),
     );
+    Widget progress(BuildContext context, BoxConstraints _) =>
+        LinearProgressIndicator(
+          key: const ValueKey('music-mini-progress'),
+          value: busy
+              ? null
+              : !clockMatchesEntry || duration <= 0
+                  ? 0.0
+                  : context.select((PlayerCubit p) =>
+                      (p.state.position.inMilliseconds / duration)
+                          .clamp(0.0, 1.0)),
+          color: failed ? error : foreground,
+          backgroundColor: foreground.withValues(alpha: 0.15),
+          semanticsLabel: selectionLabel ?? locals.musicPosition,
+        );
 
     return MusicTrackSwipe(
         compact: true,
@@ -428,21 +442,12 @@ class MusicMiniPlayer extends StatelessWidget {
                   ]);
                 }),
               ),
-              Builder(
-                  builder: (context) => LinearProgressIndicator(
-                        key: const ValueKey('music-mini-progress'),
-                        value: busy
-                            ? null
-                            : !clockMatchesEntry || duration <= 0
-                                ? 0.0
-                                : context.select((PlayerCubit p) =>
-                                    (p.state.position.inMilliseconds / duration)
-                                        .clamp(0.0, 1.0)),
-                        minHeight: 3,
-                        color: failed ? error : foreground,
-                        backgroundColor: foreground.withValues(alpha: 0.15),
-                        semanticsLabel: selectionLabel ?? locals.musicPosition,
-                      )),
+              // Keep clock ticks out of the swipe area's layout and paint.
+              SizedBox(
+                width: double.infinity,
+                height: 3,
+                child: RepaintBoundary(child: LayoutBuilder(builder: progress)),
+              ),
             ]),
           ),
         ));

@@ -4,11 +4,15 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import '../../../app/states/app.dart';
 import '../../../globals.dart' show service;
 import '../../../l10n/generated/app_localizations.dart';
+import '../../../main.dart' show isTv;
 import '../../../settings/models/db/server.dart';
+import '../../../settings/models/instance_activity_preferences.dart';
 import '../../../settings/views/components/saved_account_setting.dart';
+import '../../../settings/views/screens/instances.dart';
 import '../../../utils.dart' show selectKeyShortcuts;
 import '../../../utils/motion.dart';
 import '../../../videos/models/video.dart';
+import '../../models/playback_instance_fallback.dart';
 import '../../states/player.dart';
 import 'player_modal_back_handler.dart';
 
@@ -20,8 +24,8 @@ Future<void> showPlayerInstancePicker(BuildContext context,
   final occurrence = player.playbackOccurrenceRevision;
   final queueId = player.state.currentQueueId;
   final video = player.state.currentlyPlaying;
-  final current = video?.playbackConnection?.server ??
-      video?.backendPlayback?.server ??
+  final connection = video?.playbackConnection ?? video?.backendPlayback;
+  final current = connection?.server ??
       player.recordingPlaybackFailure?.instance ??
       player.state.requestedBackend?.server;
 
@@ -52,9 +56,26 @@ Future<void> showPlayerInstancePicker(BuildContext context,
       showPlaybackInstanceUnavailable(context);
       return;
     }
-    final choice =
-        await pickPlaybackInstance(context, choices: choices, current: current);
-    if (choice == null || !stillCurrent()) return;
+    final origin = current ?? choices.firstOrNull;
+    final hasAlternative = origin != null &&
+        choices.any((choice) =>
+            PlaybackInstanceFallback.eligibleBackup(origin, choice));
+    var manage = false;
+    final choice = await pickPlaybackInstance(context,
+        choices: choices,
+        current: current,
+        onManage: hasAlternative ? null : () => manage = true);
+    if (!context.mounted || !stillCurrent()) return;
+    if (manage) {
+      final activity = connection?.activityRoute?.activity ??
+          (player.isMusicAudio
+              ? InstanceActivity.music
+              : InstanceActivity.video);
+      await openInstancesSettings(context,
+          television: isTv, activity: choices.length <= 1 ? activity : null);
+      return;
+    }
+    if (choice == null) return;
     submitted = true;
     await player.selectPlaybackInstance(choice, expectedGeneration: generation);
   } catch (_) {
@@ -244,6 +265,7 @@ Future<Server?> pickPlaybackInstance(
   BuildContext context, {
   required List<Server> choices,
   Server? current,
+  VoidCallback? onManage,
 }) =>
     showDialog<Server>(
       context: context,
@@ -300,6 +322,14 @@ Future<Server?> pickPlaybackInstance(
                 ),
               ),
               actions: [
+                if (onManage != null)
+                  TextButton(
+                    onPressed: () {
+                      onManage();
+                      Navigator.of(dialogContext).pop();
+                    },
+                    child: Text(locals.instances),
+                  ),
                 TextButton(
                     autofocus: choices.isEmpty,
                     onPressed: () => Navigator.of(dialogContext).pop(),

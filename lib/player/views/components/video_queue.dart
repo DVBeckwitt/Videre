@@ -27,6 +27,7 @@ class VideoQueue extends StatefulWidget {
 
 class _VideoQueueState extends State<VideoQueue> {
   final _scrollController = ScrollController();
+  (String, int, double, Orientation)? _followed;
   ({
     int from,
     String? current,
@@ -44,6 +45,39 @@ class _VideoQueueState extends State<VideoQueue> {
         played: state.playedVideos,
         current: state.currentQueueId,
         upcoming: state.playQueue);
+  }
+
+  void _followCurrent(
+      String? id, int generation, List<String> order, double extent) {
+    if (id == null) {
+      _followed = null;
+      return;
+    }
+    final target = (id, generation, extent, MediaQuery.orientationOf(context));
+    final previous = _followed;
+    if (target == previous) return;
+    final index = order.indexOf(id);
+    _followed = index < 0 ? null : target;
+    if (index < 0) return;
+
+    // A replacement queue can have different scroll limits from its predecessor.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _followed != target || !_scrollController.hasClients) {
+        return;
+      }
+      final position = _scrollController.position;
+      final lead = (position.viewportDimension - extent).clamp(0.0, extent);
+      final offset = (index * extent - lead)
+          .clamp(position.minScrollExtent, position.maxScrollExtent);
+      final distance = (offset - position.pixels).abs();
+      if (distance == 0) return;
+      if (previous == null || distance >= position.viewportDimension) {
+        position.jumpTo(offset);
+      } else {
+        AppMotion.scrollTo(context, _scrollController, offset,
+            duration: animationDuration * 4);
+      }
+    });
   }
 
   @override
@@ -170,24 +204,9 @@ class _VideoQueueState extends State<VideoQueue> {
     final hasVideos = context.select((PlayerCubit player) =>
         player.state.videos.isNotEmpty ||
         player.state.offlineVideos.isNotEmpty);
+    if (!hasVideos) _followed = null;
     final content = hasVideos
-        ? BlocConsumer<PlayerCubit, PlayerState>(
-            listenWhen: (previous, current) =>
-                previous.currentQueueId != current.currentQueueId,
-            listener: (context, state) {
-              final videos = _entries(state);
-              if (!_scrollController.hasClients || videos.isEmpty) return;
-
-              final index = videos.indexWhere((element) =>
-                  playbackQueueId(element) == state.currentQueueId);
-              if (index < 0) return;
-              final offset = ((index - 1) *
-                      (compactVideoRowHeight(context) + innerHorizontalPadding))
-                  .clamp(0.0, _scrollController.position.maxScrollExtent);
-              if (offset == _scrollController.offset) return;
-              AppMotion.scrollTo(context, _scrollController, offset,
-                  duration: animationDuration * 4);
-            },
+        ? BlocBuilder<PlayerCubit, PlayerState>(
             buildWhen: (previous, current) =>
                 previous.videos != current.videos ||
                 previous.offlineVideos != current.offlineVideos ||
@@ -203,11 +222,15 @@ class _VideoQueueState extends State<VideoQueue> {
               final upcomingIds = upcoming.toSet();
               final current = state.currentQueueId;
               final generation = controller.playlistGeneration;
+              final extent =
+                  compactVideoRowHeight(context) + innerHorizontalPadding;
+              _followCurrent(current, generation, order, extent);
               return ReorderableListView.builder(
                 buildDefaultDragHandles: false,
                 footer: const PlaylistLoadingNotice(),
                 scrollController: _scrollController,
                 physics: physics,
+                itemExtent: extent,
                 itemCount: entries.length,
                 onReorderStart: (index) => _drag = (
                   from: index,

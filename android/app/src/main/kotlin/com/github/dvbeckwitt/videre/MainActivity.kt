@@ -48,6 +48,7 @@ class MainActivity : AudioServiceActivity() {
     private var gatewayChannel: MethodChannel? = null
     private var gatewayBrowser: GatewayAuthBrowser? = null
     private var torBrowserChannel: MethodChannel? = null
+    private var instancePlayerChannel: MethodChannel? = null
     private var musicAndroidSettingsChannel: MethodChannel? = null
     private var autoPip = false
     private var watchSubtitlePickerActive = false
@@ -138,6 +139,12 @@ class MainActivity : AudioServiceActivity() {
         val torBrowser = TorBrowserLauncher(this)
         torBrowserChannel = MethodChannel(messenger, "videre/tor_browser").also {
             it.setMethodCallHandler(torBrowser::handle)
+        }
+        instancePlayerChannel = MethodChannel(messenger, "videre/instance_player").also {
+            it.setMethodCallHandler { call, result ->
+                if (call.method == "open") result.success(openInstancePlayer(call.arguments))
+                else result.notImplemented()
+            }
         }
         val musicAndroidSettings = MusicAndroidSettingsLauncher(this)
         musicAndroidSettingsChannel = MethodChannel(messenger, "videre/music_android_settings").also {
@@ -402,6 +409,8 @@ class MainActivity : AudioServiceActivity() {
         musicAndroidSettingsChannel = null
         torBrowserChannel?.setMethodCallHandler(null)
         torBrowserChannel = null
+        instancePlayerChannel?.setMethodCallHandler(null)
+        instancePlayerChannel = null
         gatewayChannel?.setMethodCallHandler(null)
         gatewayChannel = null
         gatewayBrowser?.close()

@@ -2,6 +2,7 @@ package ir.r3r.river_player;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 import androidx.media3.common.PlaybackException;
@@ -36,6 +37,8 @@ public class BackendRetryabilityTest {
         for (int status : new int[] {408, 500, 502, 503, 504}) {
             BackendRetryability.Result result = classifyHttp(status, Collections.emptyMap(), "");
             assertEquals(status >= 502, result.backendRetryable);
+            assertEquals(Integer.valueOf(status), result.httpStatus);
+            assertNull(result.refusalStatus);
             assertFalse(result.networkTransportFailure);
             assertTrue(result.instanceRetryable);
             assertFalse(result.instanceRetryDisallowed);
@@ -77,6 +80,7 @@ public class BackendRetryabilityTest {
             BackendRetryability.Result result = BackendRetryability.classify(sourceError(
                     error, PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED));
             assertTrue(result.networkTransportFailure);
+            assertNull(result.httpStatus);
         }
         BackendRetryability.Result refused = BackendRetryability.classify(sourceError(
                 new SSLException("fixture"), PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED));

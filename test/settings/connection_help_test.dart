@@ -1,11 +1,16 @@
 import 'dart:async';
 
+import 'package:back_button_interceptor/back_button_interceptor.dart';
 import 'package:clipious/app/states/app.dart';
 import 'package:clipious/globals.dart';
 import 'package:clipious/home/models/db/home_layout.dart';
 import 'package:clipious/l10n/generated/app_localizations.dart';
 import 'package:clipious/main.dart' as app;
 import 'package:clipious/network/nerdvpn_access.dart';
+import 'package:clipious/network/network_proxy.dart';
+import 'package:clipious/player/models/playback_recovery.dart';
+import 'package:clipious/player/models/recording_playback_failure.dart';
+import 'package:clipious/player/views/components/backend_recovery_notice.dart';
 import 'package:clipious/service.dart';
 import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/settings/models/errors/invidious_service_error.dart';
@@ -51,6 +56,8 @@ class _Launcher extends UrlLauncherPlatform {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   const torChannel = MethodChannel('videre/tor_browser');
+  const playerChannel = MethodChannel('videre/instance_player');
+  final browserCalls = <MethodCall>[];
   final messenger =
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
   final torCalls = <MethodCall>[];
@@ -63,6 +70,11 @@ void main() {
   late UrlLauncherPlatform originalLauncher;
 
   setUp(() async {
+    browserCalls.clear();
+    messenger.setMockMethodCallHandler(playerChannel, (call) async {
+      browserCalls.add(call);
+      return true;
+    });
     torCalls.clear();
     platformCalls.clear();
     messenger.setMockMethodCallHandler(torChannel, (call) async {
@@ -84,6 +96,7 @@ void main() {
     service = Service();
     UrlLauncherPlatform.instance = originalLauncher;
     messenger.setMockMethodCallHandler(torChannel, null);
+    messenger.setMockMethodCallHandler(playerChannel, null);
     messenger.setMockMethodCallHandler(SystemChannels.platform, null);
     await db.close();
   });
@@ -106,6 +119,208 @@ void main() {
     await tester.tap(find.text('Help'));
     await tester.pumpAndSettle();
   }
+
+  Future<void> pumpWebPlayer(WidgetTester tester,
+      {bool audio = false,
+      Locale? locale,
+      String? videoId = 'emptyclip01',
+      Server account = server,
+      String? policy = '{}'}) async {
+    if (policy != null) {
+      await NetworkProxy.instance
+          .initialize(saved: policy, configureNative: false);
+    }
+    await tester.pumpWidget(MaterialApp(
+      locale: locale,
+      localizationsDelegates: AppLocalizations.localizationsDelegates,
+      supportedLocales: AppLocalizations.supportedLocales,
+      home: Scaffold(
+        body: RecordingConnectionActionButton(
+            failure: RecordingPlaybackFailure(
+                error: InvidiousServiceError('hidden server response',
+                    statusCode: 502),
+                instance: account,
+                stage: audio
+                    ? RecordingFailureStage.audio
+                    : RecordingFailureStage.video,
+                webPlayerVideoId: videoId)),
+      ),
+    ));
+    await tester.pumpAndSettle();
+  }
+
+  for (final audio in [false, true]) {
+    testWidgets(
+        'web player sends only the approved public item once (audio=$audio)',
+        (tester) async {
+      await pumpWebPlayer(tester, audio: audio);
+      final open = find.text('Web player');
+      final uri = '${server.url}/watch?v=emptyclip01&quality=sabr&local=true'
+          '${audio ? '&listen=1' : ''}';
+      await tester.tap(open);
+      await tester.pumpAndSettle();
+      expect(find.text(uri), findsOneWidget);
+      expect(find.textContaining('IP address'), findsOneWidget);
+      expect(find.textContaining('cookies'), findsOneWidget);
+      expect(find.textContaining('private'), findsNothing);
+      expect(find.textContaining('hidden server response'), findsNothing);
+      await tester.sendKeyEvent(LogicalKeyboardKey.select);
+      await tester.pumpAndSettle();
+      expect(find.byType(AlertDialog), findsNothing);
+      expect(browserCalls, isEmpty);
+      await tester.tap(open);
+      await tester.pumpAndSettle();
+      expect(browserCalls, isEmpty);
+      await tester.tap(find.text('Open once'));
+      await tester.pumpAndSettle();
+      expect(browserCalls.single.method, 'open');
+      expect(browserCalls.single.arguments,
+          {'server': server.url, 'videoId': 'emptyclip01', 'audio': audio});
+      expect(launcher.calls, isEmpty);
+      expect(torCalls, isEmpty);
+      expect(
+          platformCalls.where((c) => c.method == 'Clipboard.setData'), isEmpty);
+      await tester.tap(open);
+      await tester.pumpAndSettle();
+      expect(find.text('Open once'), findsOneWidget);
+      expect(browserCalls, hasLength(1));
+    });
+  }
+
+  testWidgets('web player never offers a direct handoff on a protected route',
+      (tester) async {
+    for (final policy in ['{"enabled":true}', 'invalid']) {
+      await pumpWebPlayer(tester, policy: policy);
+      expect(find.text('Web player'), findsNothing);
+    }
+    for (final id in [null, 'v&bad=extra', '12345678901&']) {
+      await pumpWebPlayer(tester, videoId: id);
+      expect(find.text('Web player'), findsNothing);
+    }
+    for (final url in [
+      'http://invidious.example',
+      'https://test.onion',
+      'https://youtube.com',
+      'https://instance.example/?token=data',
+      'https://name@instance.example',
+    ]) {
+      final account = Server(url: url);
+      await tester.runAsync(() => db.useServer(account));
+      await pumpWebPlayer(tester, account: account);
+      expect(find.text('Web player'), findsNothing, reason: url);
+    }
+    expect(browserCalls, isEmpty);
+  });
+
+  testWidgets('web player explains privacy in French before opening a tab',
+      (tester) async {
+    await pumpWebPlayer(tester, locale: const Locale('fr'));
+    await tester.tap(find.text('Lecteur web'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('adresse IP'), findsOneWidget);
+    expect(find.textContaining('cookies'), findsOneWidget);
+    expect(find.text('Ouvrir une fois'), findsOneWidget);
+    expect(browserCalls, isEmpty);
+  });
+
+  Future<void> removeAccount(WidgetTester tester) async {
+    await tester.runAsync(() async {
+      await db.useServer(const Server(url: 'https://other.example'));
+      await db.deleteServerById(server);
+    });
+  }
+
+  for (final change in ['account', 'connection', 'recording']) {
+    testWidgets(
+        'web player cancels when the $change changes during the warning',
+        (tester) async {
+      await pumpWebPlayer(tester);
+      await tester.tap(find.text('Web player'));
+      await tester.pumpAndSettle();
+      switch (change) {
+        case 'account':
+          await removeAccount(tester);
+        case 'connection':
+          await NetworkProxy.instance
+              .initialize(saved: '{"enabled":true}', configureNative: false);
+          await NetworkProxy.instance
+              .initialize(saved: '{}', configureNative: false);
+        case 'recording':
+          await pumpWebPlayer(tester, videoId: 'emptyclip02', policy: null);
+      }
+      if (find.text('Open once').evaluate().isNotEmpty) {
+        await tester.tap(find.text('Open once'));
+        await tester.pumpAndSettle();
+      }
+      expect(browserCalls, isEmpty);
+    });
+  }
+
+  testWidgets('connection help stops sharing a removed account’s video link',
+      (tester) async {
+    await pumpHelp(tester, videoId: 'emptyclip01');
+    await tester.tap(find.text('External link'));
+    await tester.pumpAndSettle();
+    await removeAccount(tester);
+    await tester.tap(find.text('Copy to clipboard'));
+    await tester.pumpAndSettle();
+    expect(platformCalls.where((call) => call.method == 'Clipboard.setData'),
+        isEmpty);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('External link'));
+    await tester.pumpAndSettle();
+    expect(find.text('Copy to clipboard'), findsNothing);
+  });
+
+  Future<void> Function() expectDialogBack(WidgetTester tester) {
+    var playerBacks = 0;
+    bool playerBack(bool stopped, RouteInfo info) {
+      playerBacks++;
+      return true;
+    }
+
+    BackButtonInterceptor.add(playerBack, zIndex: 2, ifNotYetIntercepted: true);
+    addTearDown(() => BackButtonInterceptor.remove(playerBack));
+    return () async {
+      await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+          SystemChannels.navigation.name,
+          SystemChannels.navigation.codec
+              .encodeMethodCall(const MethodCall('popRoute')),
+          null);
+      await tester.pumpAndSettle();
+      expect(playerBacks, 0);
+    };
+  }
+
+  testWidgets('player Back closes the copied address then connection help',
+      (tester) async {
+    final back = expectDialogBack(tester);
+    await pumpHelp(tester);
+    await tester.tap(find.text('External link'));
+    await tester.pumpAndSettle();
+    await back();
+    expect(find.text('Test connection'), findsOneWidget);
+    await back();
+    expect(find.byType(AlertDialog), findsNothing);
+  });
+
+  testWidgets('web player offers a copyable link when a tab is unavailable',
+      (tester) async {
+    final back = expectDialogBack(tester);
+    messenger.setMockMethodCallHandler(playerChannel, (call) async => false);
+    await pumpWebPlayer(tester);
+    await tester.tap(find.text('Web player'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Open once'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('could not open'), findsOneWidget);
+    expect(find.text('Copy to clipboard'), findsOneWidget);
+    expect(launcher.calls, isEmpty);
+    expect(torCalls, isEmpty);
+    await back();
+    expect(find.byType(AlertDialog), findsNothing);
+  });
 
   testWidgets('Choose instance opens Instances settings without a request',
       (tester) async {
@@ -279,6 +494,73 @@ void main() {
         findsOneWidget);
     expect(find.textContaining('took too long to respond'), findsOneWidget);
   });
+
+  for (final extra in [
+    '',
+    ',"dashUrl":"https://stream.example/manifest"',
+    ',"hlsUrl":"https://stream.example/live"',
+    ',"isUpcoming":true',
+    ',"liveNow":true',
+  ]) {
+    testWidgets('Connection help distinguishes missing streams $extra',
+        (tester) async {
+      final paths = <String>[];
+      service = Service(httpClient: MockClient((request) async {
+        paths.add(request.url.path);
+        return http.Response(
+            request.url.path.endsWith('/stats')
+                ? '{"software":{"name":"invidious"}}'
+                : '{"videoId":"sample","formatStreams":[],"adaptiveFormats":[]$extra}',
+            200);
+      }));
+      await pumpHelp(tester, videoId: 'sample');
+      await tester.tap(find.text('Test connection'));
+      await tester.pumpAndSettle();
+      expect(paths,
+          ['/invidious/api/v1/stats', '/invidious/api/v1/videos/sample']);
+      expect(find.textContaining('Invidious Companion'),
+          extra.isEmpty ? findsOneWidget : findsNothing);
+      expect(find.textContaining('video API responded'),
+          extra.isEmpty ? findsNothing : findsOneWidget);
+    });
+  }
+
+  for (final (fields, incomplete) in [
+    ('"lengthSeconds":0,"isListed":true', true),
+    ('"lengthSeconds":12,"isListed":true', false),
+    ('"lengthSeconds":0,"isListed":true,"liveNow":true', false),
+    ('"lengthSeconds":0,"isListed":true,"isUpcoming":true', false),
+    (
+      '"lengthSeconds":0,"isListed":true,"hlsUrl":"https://stream.example/live"',
+      false
+    ),
+    ('"lengthSeconds":0,"isListed":false', false),
+  ]) {
+    testWidgets('DASH-only connection advice respects video metadata $fields',
+        (tester) async {
+      final paths = <String>[];
+      service = Service(httpClient: MockClient((request) async {
+        paths.add(request.url.path);
+        return http.Response(
+            request.url.path.endsWith('/stats')
+                ? '{"software":{"name":"invidious"}}'
+                : '{"videoId":"sample","formatStreams":[],"adaptiveFormats":[],'
+                    '"dashUrl":"https://watch.example/api/manifest/dash/id/sample?key=hidden",$fields}',
+            200);
+      }));
+      await pumpHelp(tester, videoId: 'sample');
+      await tester.tap(find.text('Test connection'));
+      await tester.pumpAndSettle();
+      expect(paths,
+          ['/invidious/api/v1/stats', '/invidious/api/v1/videos/sample']);
+      expect(find.textContaining('DASH'),
+          incomplete ? findsOneWidget : findsNothing);
+      expect(find.textContaining('Invidious Companion'),
+          incomplete ? findsOneWidget : findsNothing);
+      expect(find.textContaining('without usable streams'), findsNothing);
+      expect(find.textContaining('key=hidden'), findsNothing);
+    });
+  }
 
   testWidgets('Watch connection help tests the failed playback instance',
       (tester) async {

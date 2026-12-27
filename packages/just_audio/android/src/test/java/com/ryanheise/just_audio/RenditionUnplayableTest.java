@@ -10,15 +10,28 @@ import com.github.dvbeckwitt.videre.proxy.UnexpectedMediaDocument;
 import java.io.IOException;
 import java.net.SocketException;
 import java.net.SocketTimeoutException;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ExecutionException;
 import org.junit.Test;
+import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 public class RenditionUnplayableTest {
     private static PlaybackException sourceError(Throwable cause, int code) {
         return new PlaybackException("fixture", cause, code, null, 0L) {};
+    }
+
+    @Test public void gatewayResponsesWithAuthenticationChallengesCannotRetry() {
+        for (int status : new int[]{502, 503, 504}) {
+            for (String header : List.of("WWW-Authenticate", "proxy-authenticate", "Retry-After", "Content-Type")) {
+                PlaybackException error = sourceError(new HttpDataSource.InvalidResponseCodeException(
+                        status, "fixture", null, Map.of(header, List.of("")), null, new byte[0]),
+                        PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS);
+                assertEquals(header, header.equals("Content-Type"), BackendRetryability.isRetryable(error));
+            }
+        }
     }
 
     @Test public void networkHandoffEvidenceExcludesHttpResponsesAndAuthentication() {

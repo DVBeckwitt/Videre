@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:ui' show AppLifecycleState;
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:river_player/river_player.dart';
@@ -7,6 +8,7 @@ import 'package:river_player/src/video_player/video_player.dart';
 class _DelayedPlayPlatform extends VideoPlayerPlatform {
   final streams = <int, StreamController<VideoEvent>>{};
   final pendingPlays = <Completer<void>>[];
+  Completer<void>? heldPause;
   int nextId = 0;
   Completer<Duration>? heldPosition;
   Completer<DateTime?>? heldAbsolutePosition;
@@ -21,6 +23,7 @@ class _DelayedPlayPlatform extends VideoPlayerPlatform {
 
   void reset() {
     pendingPlays.clear();
+    heldPause = null;
     heldPosition = null;
     heldAbsolutePosition = null;
     positionStarted = Completer<void>();
@@ -82,7 +85,7 @@ class _DelayedPlayPlatform extends VideoPlayerPlatform {
   }
 
   @override
-  Future<void> pause(int? textureId) async {}
+  Future<void> pause(int? textureId) => heldPause?.future ?? Future.value();
   @override
   Future<void> seekTo(int? textureId, Duration? position) async {}
   @override
@@ -197,6 +200,44 @@ void main() {
     });
   }
 
+  for (final (first, second, preferDub, expected) in [
+    ('NO', 'YES', false, 1),
+    ('NO', 'YES', true, 0),
+    ('NO', 'NO', false, 0),
+    ('YES', 'YES', false, null),
+  ]) {
+    test('HLS audio defaults $first/$second with preferred dub $preferDub',
+        () async {
+      final controller = adaptivePlayer();
+      try {
+        await controller.setupDataSource(
+          BetterPlayerDataSource(
+            BetterPlayerDataSourceType.network,
+            'https://instance.example/master.m3u8',
+            mediaCompanions: const {'origin': 'https://instance.example'},
+            trackManifestLoader: (_) async => '#EXTM3U\n'
+                '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="a",NAME="Dub",LANGUAGE="fr",DEFAULT=$first,AUTOSELECT=YES,URI="fr.m3u8"\n'
+                '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="a",NAME="English",LANGUAGE="en",DEFAULT=$second,AUTOSELECT=YES,URI="en.m3u8"\n'
+                '#EXT-X-STREAM-INF:BANDWIDTH=100000,AUDIO="a"\nvideo.m3u8\n',
+          ),
+          initialAudioTrackSelector: (tracks) =>
+              preferDub ? tracks.first : null,
+        );
+        await flush();
+        expect(platform.audioSelections, [
+          if (expected != null)
+            (platform.nextId, expected == 0 ? 'Dub' : 'English', expected),
+        ]);
+        expect(controller.betterPlayerAsmsAudioTracks!.map((t) => t.isDefault),
+            [first == 'YES', second == 'YES']);
+        expect(controller.betterPlayerAsmsAudioTrack?.id, expected);
+      } finally {
+        controller.dispose();
+        await flush();
+      }
+    });
+  }
+
   test('a rejected audio switch preserves the confirmed selection', () async {
     final controller = adaptivePlayer();
     try {
@@ -274,6 +315,80 @@ void main() {
     await flush();
     expect(beforeDisposal, isEmpty);
     expect(platform.audioSelections, isEmpty);
+  });
+
+  const play = BetterPlayerEventType.play;
+  const pause = BetterPlayerEventType.pause;
+  for (final (first, next) in [
+    (play, pause),
+    (pause, play),
+    (play, play),
+    (play, null),
+    (pause, null),
+  ]) {
+    test(
+        'a delayed ${first.name} cannot override ${next?.name ?? 'a new load'}',
+        () async {
+      final controller = adaptivePlayer();
+      final events = <BetterPlayerEventType>[];
+      controller.addEventsListener((event) {
+        final type = event.betterPlayerEventType;
+        if (type == play || type == pause) events.add(type);
+      });
+      try {
+        final source = dashSource('first');
+        await controller.setupDataSource(source);
+        if (first == pause) platform.heldPause = Completer<void>();
+        final pending = first == play ? controller.play() : controller.pause();
+        final held = platform.heldPause ?? platform.pendingPlays.single;
+        platform.heldPause = null;
+        if (next == null) {
+          await controller.setupDataSource(source);
+        } else if (next == play) {
+          final latest = controller.play();
+          platform.pendingPlays.last.complete();
+          await latest;
+        } else {
+          await controller.pause();
+        }
+        held.complete();
+        await pending;
+        expect(events, [if (next != null) next]);
+        expect(controller.isPlaying(), next == play);
+        expect(controller.hasCurrentDataSourceStarted, next == play);
+      } finally {
+        controller.dispose();
+        await flush();
+      }
+    });
+  }
+
+  test('pausing during an automatic resume prevents a later restart', () async {
+    final controller = BetterPlayerController(const BetterPlayerConfiguration(
+        autoPlay: false, allowedScreenSleep: true));
+    try {
+      await controller.setupDataSource(BetterPlayerDataSource(
+          BetterPlayerDataSourceType.podcast,
+          'https://publisher.example/episode.mp4'));
+      final initial = controller.play();
+      platform.pendingPlays.single.complete();
+      await initial;
+      controller.setAppLifecycleState(AppLifecycleState.paused);
+      await flush();
+      expect(controller.isPlaying(), isFalse);
+      controller.setAppLifecycleState(AppLifecycleState.resumed);
+      expect(platform.pendingPlays, hasLength(2));
+
+      await controller.pause();
+      platform.pendingPlays.last.complete();
+      await flush();
+      controller.onPlayerVisibilityChanged(1);
+      expect(platform.pendingPlays, hasLength(2));
+      expect(controller.isPlaying(), isFalse);
+    } finally {
+      controller.dispose();
+      await flush();
+    }
   });
 
   Future<VideoPlayerController> player() async {

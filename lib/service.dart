@@ -2530,6 +2530,7 @@ class Service {
     // history between dispatch and admission also invalidates the timing.
     _recordPlayableBackend(
         instanceFallback == null ? playback ?? initialRequest : null, processed,
+        music: !enrichResults,
         metadataLatency: video.playbackSourceId is! PreparedMusicSource &&
                 metadataLatency?.historyRevision ==
                     playbackHistoryRevision.value
@@ -2632,7 +2633,7 @@ class Service {
               (enrichResults || !database.musicHistoryRecordingPaused) &&
               (isKnownPublicRecording(processed) ||
                   playback.activityRoute?.publicContent == true));
-      _recordPlayableBackend(playback, processed);
+      _recordPlayableBackend(playback, processed, music: !enrichResults);
       return processed;
     }
   }
@@ -2701,9 +2702,10 @@ class Service {
   }
 
   void _recordPlayableBackend(BackendPlayback? route, Video video,
-      {Duration? metadataLatency}) {
+      {required bool music, Duration? metadataLatency}) {
     if (route == null ||
-        route.server.backendSelector == null && metadataLatency == null) {
+        route.server.backendSelector == null && metadataLatency == null ||
+        music && video.hasIncompletePlaybackMetadata) {
       return;
     }
     if (route.activityRoute?.activity == InstanceActivity.video &&
@@ -4089,7 +4091,8 @@ class Service {
             !active()) {
           return null;
         }
-        _recordPlayableBackend(next, processed);
+        _recordPlayableBackend(next, processed,
+            music: video.musicMetadata != null);
         final preserved = _preservePlaybackVisibility(processed, video);
         next.setPublicRecordingForDecoder(isKnownPublicRecording(preserved) &&
             (video.musicMetadata == null ||
@@ -4603,7 +4606,10 @@ class Service {
     if (loaded.videoId != video.videoId) {
       throw const FormatException('The server returned another video.');
     }
-    if (automaticRetry) _recordPlayableBackend(connection, loaded);
+    if (automaticRetry) {
+      _recordPlayableBackend(connection, loaded,
+          music: video.musicMetadata != null);
+    }
     // A refresh can narrow this occurrence's known visibility. Missing fields
     // retain prior evidence, and newly public flags cannot authorize backups.
     final refreshed = video
@@ -5933,7 +5939,7 @@ class Service {
 
   /// Checks the instance's stats and the requested video's metadata on the
   /// same account. A probe performs fresh reads without playback side effects.
-  Future<void> probeInstanceConnection(Server server,
+  Future<InstanceConnectionProbeResult> probeInstanceConnection(Server server,
       {required String videoId,
       required bool Function() isCurrent,
       String? proposedNerdVpnKey,
@@ -6075,10 +6081,19 @@ class Service {
           serverOverride: requestServer);
       final response = await read(requestServer, request.uri, request.headers);
       lastResponse = response;
-      if (_decodeVideoMetadata(response).video.videoId != videoId) {
+      final video = _decodeVideoMetadata(response).video;
+      if (video.videoId != videoId) {
         throw InvidiousServiceError('The instance returned a different video.',
             statusCode: response.statusCode);
       }
+      if (video.hasIncompletePlaybackMetadata) {
+        return InstanceConnectionProbeResult.incomplete;
+      }
+      if (video.hasEmptyPlaybackFormats &&
+          (video.dashUrl?.trim().isEmpty ?? true)) {
+        return InstanceConnectionProbeResult.noStreams;
+      }
+      return InstanceConnectionProbeResult.reachable;
     } on InstanceConnectionProbeCancelled {
       rethrow;
     } catch (error) {

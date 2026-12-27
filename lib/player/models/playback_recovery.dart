@@ -181,6 +181,7 @@ String recordingFailureDetails(
   };
   final status = switch (error) {
     InvidiousServiceError(:final statusCode) => statusCode,
+    PlayerException(:final manifestHttpStatus) => manifestHttpStatus,
     PlaybackFailureReason.nadekoMediaRefused => 403,
     _ => null,
   };

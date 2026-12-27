@@ -210,6 +210,8 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
   Timer? _impressionFlush;
   bool _impressionSurface = false;
   bool _discoveryVisible = false;
+  bool _tabActivated = false;
+  late ({bool enabled, bool thumbnails}) _branding;
   bool _visibilityScheduled = false;
   int _viewportGeneration = 0;
   AppLifecycleState? _lifecycle;
@@ -711,9 +713,11 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
       _preparationStopped = false;
     }
     if (discoveryVisible &&
+        !_tabActivated &&
         _selectedTab == HomeTabsLayout.forYou &&
         _lastForYou != null) {
-      // Custom filters can be edited on a covering route without a notification.
+      // Returning from a covering route needs a filter check. Tab activation
+      // already checked before display in didUpdateWidget.
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted &&
             _discoveryVisible &&
@@ -811,21 +815,34 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
     );
   }
 
-  List<Video> _stillInFeed(List<Video> videos) {
-    if (videos.isEmpty) return videos;
-    final ids = videos.map((video) => video.videoId).toSet();
-    final local = _selectedInterest == null
-        ? _sources.localVideos(ids: ids, admit: _canRecommend)
-        : const <Video>[];
-    final available =
-        _feedCandidates(local).map((video) => video.videoId).toSet();
-    return videos.where((video) => available.contains(video.videoId)).toList();
+  Map<String, Video> _currentFeed({Set<String>? ids}) {
+    // Preserve the published order while membership is pending. The display
+    // still checks _canRecommend to hide unverified channels.
+    final candidates = _waitingForFollows
+        ? [..._discovered, ..._sources.localVideos(ids: ids)]
+        : _feedCandidates(ids: ids);
+    // Local rows follow discovery previews and carry the latest Watch source.
+    return {for (final video in candidates) video.videoId: video};
   }
 
-  Set<String> _admittedIds(List<Video> candidates) => _engine
-      .eligibleVideos(candidates.where(_canRecommend), limit: candidates.length)
-      .map((video) => video.videoId)
-      .toSet();
+  List<Video> _stillInFeed(List<Video> videos, {Map<String, Video>? current}) {
+    if (videos.isEmpty) return videos;
+    final byId = current ??
+        _currentFeed(ids: videos.map((video) => video.videoId).toSet());
+    return [
+      for (final video in videos)
+        if (byId[video.videoId] case final latest?) latest,
+    ];
+  }
+
+  Set<String> _admittedIds(Iterable<Video> candidates,
+          {bool recheck = false}) =>
+      _engine
+          .eligibleVideos(
+              recheck ? candidates.where(_canRecommend) : candidates,
+              limit: candidates.length)
+          .map((video) => video.videoId)
+          .toSet();
 
   void _flushImpressions() {
     _impressionFlush = null;
@@ -1026,11 +1043,7 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
     _discovered.addAll(page.discovered);
     _discoveredSubjects = page.subjects;
     _preparedTabs.addAll(page.topics);
-    final local =
-        _sources.localVideos(ids: page.order.toSet(), admit: _canRecommend);
-    final byId = {
-      for (final video in _feedCandidates(local)) video.videoId: video,
-    };
+    final byId = _currentFeed(ids: page.order.toSet());
     _videos = _engine.eligibleVideos([
       for (final id in page.order)
         if (byId[id] case final video?) video
@@ -1077,14 +1090,14 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
     final changed = !mapEquals(channels, _followedChannels) ||
         _membershipComplete != complete ||
         !_subscriptionMembershipReady;
+    _membershipReusable = membership?.reusable ?? () => false;
+    if (!changed) return;
     setState(() {
       _followedChannels = channels;
       _subscriptionMembershipReady = true;
       _membershipComplete = complete;
-      _membershipReusable = membership?.reusable ?? () => false;
-      if (changed && !forceRefresh) _restorePage();
+      if (!forceRefresh) _restorePage();
     });
-    if (!changed) return;
     _appendForYouCards = true;
     if (_discovering) {
       _subscriptionRankWaiting = true;
@@ -1159,23 +1172,29 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
       if (!_subscriptionMembershipReady) unawaited(_warmSubscriptions());
     } else if (_discovering || _waitingForFollows) {
       // Apply immediate exclusions while the requested source is loading.
-      setState(() {});
+      setState(() {
+        if (checkForYouFilters) _videos = _stillInFeed(_videos);
+      });
       return;
     } else if (!feedbackChanged &&
         _videos.isNotEmpty &&
         (!_topicTab || _topicLoaded)) {
       var added = false;
       var fillVacancies = false;
+      Map<String, Video>? current;
       if (_selectedTab == HomeTabsLayout.forYou &&
           (checkForYouFilters ||
               _forYouFilterRevision != communityFilters.revision ||
               _forYouHistoryRevision != playbackHistoryRevision.value)) {
-        final ids = _admittedIds(
-            _feedCandidates(_sources.localVideos(admit: _canRecommend)));
+        final candidates = _currentFeed();
+        final ids = _admittedIds(candidates.values);
         added = !_forYouAdmittedIds.containsAll(ids);
         final displayed = _videos.map((video) => video.videoId).toSet();
-        fillVacancies =
-            !ids.containsAll(displayed) && ids.difference(displayed).isNotEmpty;
+        if (ids.containsAll(displayed)) {
+          current = candidates;
+        } else {
+          fillVacancies = ids.difference(displayed).isNotEmpty;
+        }
         // Remove hidden IDs now. An added ID belongs to this snapshot only
         // after its rank is published, since leaving Home cancels that rank.
         _forYouAdmittedIds.retainAll(ids);
@@ -1185,7 +1204,7 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
       // Progress, clicks and background sync update history and future ranks.
       // Keep the published order, dropping cards whose source was removed.
       setState(() {
-        _videos = _stillInFeed(_videos);
+        _videos = _stillInFeed(_videos, current: current);
         if (_selectedTab == HomeTabsLayout.forYou) {
           _lastForYou =
               (videos: _videos, reasons: _reasons, available: _available);
@@ -1209,6 +1228,7 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
       _discovering = false;
       _subscriptionRevision++;
       if (widget.active) {
+        _tabActivated = true;
         final generation = _tasteGeneration;
         _changed(checkForYouFilters: true);
         if (generation == _tasteGeneration) unawaited(_warmSubscriptions());
@@ -1229,9 +1249,12 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
         membershipReady: _membershipComplete);
   }
 
-  List<Video> _feedCandidates(List<Video> local, {List<Video>? found}) =>
+  List<Video> _feedCandidates({Set<String>? ids, List<Video>? found}) =>
       _selectedInterest == null
-          ? [...(found ?? _discovered), ...local].where(_canRecommend).toList()
+          ? [
+              ...(found ?? _discovered).where(_canRecommend),
+              ..._sources.localVideos(ids: ids, admit: _canRecommend),
+            ]
           : found ?? _interestVideos;
 
   Video? _nextRelatedSeed(List<Video> local, {bool publicOnly = false}) {
@@ -1406,9 +1429,7 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
       late int rankHistoryRevision;
       late RecommendationResult<Video> result;
       do {
-        candidates = _feedCandidates(
-            forYou ? _sources.localVideos(admit: _canRecommend) : local,
-            found: found);
+        candidates = _feedCandidates(found: found);
         if (forYou) admittedAtStart = _admittedIds(candidates);
         rankHistoryRevision = playbackHistoryRevision.value;
         feedbackRevision = _engine.videoFeedbackRevision;
@@ -1438,11 +1459,8 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
           feedbackRevision != _engine.videoFeedbackRevision ||
           (forYou &&
               rankHistoryRevision != playbackHistoryRevision.value &&
-              !setEquals(
-                  admittedAtStart,
-                  _admittedIds(_feedCandidates(
-                      _sources.localVideos(admit: _canRecommend),
-                      found: found)))));
+              !setEquals(admittedAtStart,
+                  _admittedIds(_feedCandidates(found: found)))));
       setState(() {
         final keepPage = rotate && !_rebuildForYouOrder;
         final previous = keepPage
@@ -1519,9 +1537,9 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
         };
         if (forYou) {
           _forYouAdmittedIds = keepPage
-              ? _admittedIds(
-                  _feedCandidates(_sources.localVideos(admit: _canRecommend)))
-              : admittedAtStart.intersection(_admittedIds(candidates));
+              ? _admittedIds(_feedCandidates())
+              : admittedAtStart
+                  .intersection(_admittedIds(candidates, recheck: true));
           _forYouFilterRevision = communityFilters.revision;
           _forYouHistoryRevision = playbackHistoryRevision.value;
           _appendForYouCards = false;
@@ -1821,27 +1839,24 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
   }
 
   Widget _withDeArrow(Video video, Widget Function(Video) card) {
-    if (!video.canRoutePublicly || video.filtered || video.deArrowed) {
+    if (!_branding.enabled ||
+        !video.canRoutePublicly ||
+        video.filtered ||
+        video.deArrowed ||
+        !_sessionCurrent) {
       return card(video);
     }
-    if (!_sessionCurrent) return card(video);
     if (_discoveryVisible && _online != false) {
       return FeedVideoBranding(video: video, builder: card);
     }
     // An offline feed can still use previously saved community branding.
-    return BlocSelector<SettingsCubit, SettingsState, (bool, bool)>(
-      selector: (settings) => (settings.dearrow, settings.dearrowThumbnails),
-      builder: (context, options) {
-        if (!options.$1) return card(video);
-        final cached = DeArrow.cachedMetadata(_owner, video.videoId);
-        return card(cached == null
-            ? video
-            : video.copyWith(
-                title: cached.title ?? video.title,
-                deArrowThumbnailUrl:
-                    options.$2 ? cached.url : video.deArrowThumbnailUrl));
-      },
-    );
+    final cached = DeArrow.cachedMetadata(_owner, video.videoId);
+    return card(cached == null
+        ? video
+        : video.copyWith(
+            title: cached.title ?? video.title,
+            deArrowThumbnailUrl:
+                _branding.thumbnails ? cached.url : video.deArrowThumbnailUrl));
   }
 
   Widget _phoneCard(Video video) => _observeFeedCard(
@@ -1982,6 +1997,10 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
   @override
   Widget build(BuildContext context) {
     final routeVisible = ModalRoute.isCurrentOf(context) != false;
+    _branding = context.select((SettingsCubit settings) => (
+          enabled: settings.state.dearrow,
+          thumbnails: settings.state.dearrowThumbnails,
+        ));
     final (playerCoversHome, floatingVideo) =
         context.select((PlayerCubit player) {
       final state = player.state;
@@ -1994,6 +2013,7 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
     final discoveryVisible = homeVisible &&
         (_lifecycle == null || _lifecycle == AppLifecycleState.resumed);
     _setDiscoveryVisible(discoveryVisible);
+    _tabActivated = false;
     // A floating video can cover individual cards while Home itself is visible.
     // Read the persisted consent when Home builds. Scroll and per-card
     // visibility callbacks only need to recheck the live session/generation.

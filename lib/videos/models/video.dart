@@ -462,6 +462,21 @@ sealed class Video with _$Video implements ShareLinks, IdedVideo {
           formatStreams != null ||
           adaptiveFormats != null);
 
+  bool get hasEmptyPlaybackFormats =>
+      isUpcoming != true &&
+      liveNow != true &&
+      formatStreams?.isEmpty == true &&
+      adaptiveFormats?.isEmpty == true &&
+      (hlsUrl?.trim().isEmpty ?? true);
+
+  /// Invidious can return listing data after a failed player request. The
+  /// advertised DASH manifest may still work independently.
+  bool get hasIncompletePlaybackMetadata =>
+      lengthSeconds == 0 &&
+      canRoutePublicly &&
+      hasEmptyPlaybackFormats &&
+      dashUrl?.trim().isNotEmpty == true;
+
   /// A playback refresh can return an empty list or only end markers.
   /// Keep the existing index until a source offers a usable replacement.
   List<VideoChapter> chaptersAfterRefresh(Video source) {

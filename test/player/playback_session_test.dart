@@ -40,6 +40,8 @@ import 'package:clipious/player/models/named_music_queue.dart';
 import 'package:clipious/player/models/playback_queue.dart';
 import 'package:clipious/player/models/media_command.dart';
 import 'package:clipious/player/models/media_event.dart';
+import 'package:clipious/player/models/playback_recovery.dart';
+import 'package:clipious/player/models/recording_playback_failure.dart';
 import 'package:clipious/player/states/audio_player.dart';
 import 'package:clipious/player/states/interfaces/media_player.dart';
 import 'package:clipious/player/states/player.dart';
@@ -932,6 +934,29 @@ void main() {
       player.setEvent(const MediaEvent(state: MediaState.ready));
       expect(player.playbackStatus, MediaState.ready);
       expect(player.playbackFailureReason, isNull);
+    });
+
+    test('fullscreen changes preserve the failed recording until retry', () {
+      const failure = RecordingPlaybackFailure(
+          error: PlaybackFailureReason.separateMediaHost,
+          instance: Server(url: 'https://watch.example'),
+          stage: RecordingFailureStage.video,
+          reason: PlaybackFailureReason.separateMediaHost,
+          webPlayerVideoId: 'emptyclip01');
+      player.seedVideo(const Video(videoId: 'emptyclip01'));
+      player
+          .setEvent(const MediaEvent(state: MediaState.error, value: failure));
+      for (final mode in [
+        FullScreenState.fullScreen,
+        FullScreenState.notFullScreen,
+      ]) {
+        player.setFullScreen(mode);
+        expect(player.state.fullScreenState, mode);
+        expect(player.recordingPlaybackFailure, same(failure));
+        expect(player.playbackFailureReason, failure.reason);
+      }
+      player.setEvent(const MediaEvent(state: MediaState.loading));
+      expect(player.recordingPlaybackFailure, isNull);
     });
 
     test('playback status cannot leak to replacement queue or profile',

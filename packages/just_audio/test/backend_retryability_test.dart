@@ -566,6 +566,42 @@ void main() {
     });
   }
 
+  for (final (status, expected) in [
+    (502, 502),
+    (503, 503),
+    (504, 504),
+    (403, null),
+    ('502', null),
+    (null, null)
+  ]) {
+    final label = 'DASH gateway status $status (${status.runtimeType})';
+    final uri = Uri.parse('https://instance.example/media.mpd');
+    final error = PlatformException(
+        code: '0',
+        message: 'Source error',
+        details: {'index': 0, 'manifestHttpStatus': status});
+    test('$label on load', () async {
+      platform.loadError = error;
+      await expectLater(
+          player.setAudioSource(AudioSource.uri(uri)),
+          throwsA(isA<PlayerException>().having(
+              (e) => e.manifestHttpStatus, 'manifest status', expected)));
+    });
+    test('$label follows only its source', () async {
+      await player.setAudioSource(AudioSource.uri(uri));
+      final reported = player.errorStream.first;
+      platform.player!.events.addError(error);
+      platform.player!.events.add(
+          platform.player!.event(errorCode: 0, errorMessage: 'Source error'));
+      expect((await reported).manifestHttpStatus, expected);
+      await player.setAudioSource(AudioSource.uri(uri.resolve('other.mpd')));
+      final unrelated = player.errorStream.first;
+      platform.player!.events.add(
+          platform.player!.event(errorCode: 0, errorMessage: 'Source error'));
+      expect((await unrelated).manifestHttpStatus, isNull);
+    });
+  }
+
   for (final failure in AndroidMediaFailure.values) {
     final platformError = PlatformException(
         code: '0',

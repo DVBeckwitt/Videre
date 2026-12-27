@@ -20,8 +20,15 @@ import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.Request
 import okhttp3.Response
+import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.json.JSONObject
+
+internal fun ProxyPolicy?.permitsInstancePlayer(url: HttpUrl): Boolean {
+    val host = url.host.trimEnd('.')
+    return this?.enabled == false && url.isHttps && url.username.isEmpty() && url.password.isEmpty() &&
+        host != "onion" && !host.endsWith(".onion") && !isOfficialYoutubeUrl(url)
+}
 
 /** One transport shared by foreground video, audio-service and background engines. */
 object ProxyDataSource {
@@ -73,6 +80,9 @@ object ProxyDataSource {
     internal fun configuration(): Map<String, Any> = checkNotNull(policy) {
         "Saved SOCKS5 proxy settings are invalid."
     }.toMap()
+
+    @Synchronized
+    fun mayOpenInstancePlayer(url: HttpUrl): Boolean = policy.permitsInstancePlayer(url)
 
     internal fun newApiCall(request: Request, options: ApiRedirectOptions): Call = calls.newApiCall(request, options)
 

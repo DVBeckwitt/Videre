@@ -30,6 +30,8 @@ import 'package:clipious/utils/sembast_sqflite_database.dart';
 import 'package:clipious/videos/models/music_metadata.dart';
 import 'package:clipious/videos/models/video.dart';
 import 'package:clipious/videos/models/watch_video_selection.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -48,6 +50,8 @@ class _RecoveryPlayer extends PlayerCubit {
 
   @override
   Future<void> onReady() async {}
+
+  Future<void> start() => super.onReady();
 
   @override
   void mapMediaEventToMediaHandler(MediaEvent event) {}
@@ -425,6 +429,57 @@ void main() {
     player.setEvent(
         const MediaEvent(state: MediaState.playing, type: MediaEventType.play));
   }
+
+  test('Android only monitors wired routes while autoplay is enabled',
+      () async {
+    const channel = MethodChannel('videre/music_output');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final calls = <String>[];
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      calls.add(call.method);
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    final target = debugDefaultTargetPlatformOverride;
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    addTearDown(() => debugDefaultTargetPlatformOverride = target);
+
+    Future<void> setAutoplay(bool enabled) async {
+      await settings.setMusicWiredHeadsetAutoplay(enabled);
+      await Future<void>.delayed(Duration.zero);
+    }
+
+    final observer = _RecoveryPlayer(PlayerState.init(null), settings, wait);
+    try {
+      await observer.start();
+      expect(calls, isEmpty);
+      await setAutoplay(true);
+      expect(calls, ['listen']);
+      final bluetooth = androidMusicBluetoothOutputs.listen((_) {});
+      addTearDown(bluetooth.cancel);
+      final song = original.copyWith(
+          musicMetadata: const MusicMetadata(title: 'Song', artist: 'Artist'));
+      observer.seed(player.state
+          .copyWith(videos: [song], currentlyPlaying: song, isAudio: true));
+      observer.handleBecomingNoisy();
+      observer.onWiredHeadsetRemoved();
+      expect(observer.requestedPlaying, isFalse);
+      await setAutoplay(false);
+      expect(calls, ['listen']);
+      await bluetooth.cancel();
+      await Future<void>.delayed(Duration.zero);
+      expect(calls, ['listen', 'cancel']);
+      await setAutoplay(true);
+      expect(calls, ['listen', 'cancel', 'listen']);
+      observer.onWiredHeadsetInserted();
+      expect(observer.requestedPlaying, isFalse,
+          reason: 'Re-enabling autoplay must not revive a previous unplug.');
+    } finally {
+      await observer.close();
+    }
+    expect(calls, ['listen', 'cancel', 'listen', 'cancel']);
+  });
 
   for (final removalFirst in [false, true]) {
     test(

@@ -118,30 +118,9 @@ class RecommendationCandidates {
       {Set<String>? ids, int? limit, bool Function(Video)? admit}) {
     final maximum = ids?.length ?? maximumLocalCandidates;
     final count = (limit ?? maximum).clamp(0, maximum);
-    if (!_current || count == 0) return const [];
+    if (count == 0 || !_current) return const [];
     try {
-      final videos = <Video>[];
-      try {
-        videos.addAll(_database
-            .getPlaybackHistory(PlaybackHistoryOrigin.video)
-            .where((entry) => ids == null || ids.contains(entry.videoId))
-            .map((entry) {
-          final video = entry.toVideo();
-          // Offline history may retain only an account ID, with no endpoint
-          // or public-listing evidence. Show the card without using its ID
-          // for a network lookup.
-          if (entry.playedFromDownload &&
-              !entry.publicRecording &&
-              video.watchSource == null) {
-            return video.copyWith(isListed: false);
-          }
-          return video;
-        }));
-      } on UnsupportedError {
-        // A database without history can still supply saved playlists.
-      }
-      videos.addAll(_playlistVideos(music: false)
-          .where((video) => ids == null || ids.contains(video.videoId)));
+      final videos = _localVideos(ids);
       return _videos(admit == null ? videos : videos.where(admit),
           limit: count);
     } on StateError {
@@ -149,33 +128,42 @@ class RecommendationCandidates {
     }
   }
 
+  Iterable<HistoryVideoCache> _localHistory(PlaybackHistoryOrigin origin,
+      {Set<String>? ids}) {
+    try {
+      final history = _database.getPlaybackHistory(origin);
+      return ids == null
+          ? history
+          : history.where((entry) => ids.contains(entry.videoId));
+    } on UnsupportedError {
+      // A database without history can still supply saved songs and playlists.
+      return const [];
+    }
+  }
+
+  Iterable<Video> _localVideos(Set<String>? ids) sync* {
+    for (final entry in _localHistory(PlaybackHistoryOrigin.video, ids: ids)) {
+      final video = entry.toVideo();
+      // Download history may lack both a public listing and an endpoint.
+      yield entry.playedFromDownload &&
+              !entry.publicRecording &&
+              video.watchSource == null
+          ? video.copyWith(isListed: false)
+          : video;
+    }
+    yield* _playlistVideos(music: false, ids: ids);
+  }
+
   /// Local songs need no catalog request. A bookmark is not a counted listen.
   List<MusicTrack> localMusic({
     int limit = maximumLocalCandidates,
     Set<String>? ids,
   }) {
-    if (!_current || limit <= 0) return const [];
     final maximum = limit.clamp(0, maximumLocalCandidates);
+    final count = ids == null ? maximum : maximum.clamp(0, ids.length);
+    if (count == 0 || !_current) return const [];
     try {
-      final library = MusicLibraryService.forProfile(_source, _profileId);
-      final history = _musicHistory(library);
-      final heardById = {for (final video in history) video.videoId: video};
-      final videos = [
-        for (final entry in library.entries)
-          if (entry.kind == MusicLibraryKind.song)
-            _withUploader(entry.toVideo(), heardById[entry.id]?.authorId),
-        ...history,
-        ..._playlistVideos(music: true).map((video) => _withUploader(
-            video,
-            library.savedSong(video.videoId)?.uploaderChannelId ??
-                heardById[video.videoId]?.authorId)),
-      ];
-      return _videos(
-              ids == null
-                  ? videos
-                  : videos.where((video) => ids.contains(video.videoId)),
-              limit: maximum,
-              music: true)
+      return _videos(_localMusic(ids), limit: count, music: true)
           .map(_musicTrack)
           .toList(growable: false);
     } on StateError {
@@ -183,9 +171,33 @@ class RecommendationCandidates {
     }
   }
 
+  Iterable<Video> _localMusic(Set<String>? ids) sync* {
+    final library = MusicLibraryService.forProfile(_source, _profileId);
+    late final history = _localHistory(PlaybackHistoryOrigin.music, ids: ids);
+    late final heardById = {
+      for (final entry in history) entry.videoId: entry.authorId
+    };
+    for (final entry in library.entries) {
+      if (entry.kind != MusicLibraryKind.song ||
+          ids != null && !ids.contains(entry.id)) {
+        continue;
+      }
+      yield _withUploader(entry.toVideo(), () => heardById[entry.id]);
+    }
+    yield* _musicHistory(library, history);
+    for (final video in _playlistVideos(music: true, ids: ids)) {
+      yield _withUploader(
+          video,
+          () =>
+              library.savedSong(video.videoId)?.uploaderChannelId ??
+              heardById[video.videoId]);
+    }
+  }
+
   /// Reads the existing profile-owned playlist store without resolving any
   /// recording. Only an explicit Music marker can classify untagged tracks.
-  Iterable<Video> _playlistVideos({required bool music}) sync* {
+  Iterable<Video> _playlistVideos(
+      {required bool music, required Set<String>? ids}) sync* {
     try {
       final markedMusic =
           MusicLibraryService.forProfile(_source, _profileId).localPlaylistIds;
@@ -196,7 +208,10 @@ class RecommendationCandidates {
         final marked = markedMusic.contains(playlist.playlistId);
         for (final video in playlist.videos) {
           final isMusic = marked || video.musicMetadata != null;
-          if (isMusic == music) yield video;
+          if (isMusic == music &&
+              (ids == null || ids.contains(video.videoId))) {
+            yield video;
+          }
         }
       }
     } on FormatException {
@@ -215,8 +230,9 @@ class RecommendationCandidates {
     final maximum = limit.clamp(0, maximumLocalCandidates);
     try {
       final library = MusicLibraryService.forProfile(_source, _profileId);
+      final history = _localHistory(PlaybackHistoryOrigin.music);
       final videos =
-          _videos(_musicHistory(library), limit: maximum, music: true);
+          _videos(_musicHistory(library, history), limit: maximum, music: true);
       if (videos.isEmpty) return const [];
       final savedCovers = library.coversBySongId;
       return videos
@@ -230,23 +246,14 @@ class RecommendationCandidates {
     }
   }
 
-  List<Video> _musicHistory(MusicLibraryService library) {
-    try {
-      return [
-        for (final entry
-            in _database.getPlaybackHistory(PlaybackHistoryOrigin.music))
-          _withUploader(entry.toVideo(),
-              library.savedSong(entry.videoId)?.uploaderChannelId),
-      ];
-    } on UnsupportedError {
-      // A database without history can still supply saved songs.
-      return const [];
-    }
-  }
+  Iterable<Video> _musicHistory(
+          MusicLibraryService library, Iterable<HistoryVideoCache> history) =>
+      history.map((entry) => _withUploader(entry.toVideo(),
+          () => library.savedSong(entry.videoId)?.uploaderChannelId));
 
-  static Video _withUploader(Video video, String? exactRecordingUploader) {
+  static Video _withUploader(Video video, String? Function() fallback) {
     final uploader = musicUploaderChannelId(video.authorId, video.authorUrl) ??
-        musicUploaderChannelId(exactRecordingUploader, null);
+        musicUploaderChannelId(fallback(), null);
     return uploader == null || uploader == video.authorId
         ? video
         : video.copyWith(authorId: uploader);

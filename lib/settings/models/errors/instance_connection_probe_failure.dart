@@ -6,6 +6,8 @@ import 'invidious_service_error.dart';
 
 enum InstanceConnectionProbeStage { stats, videoMetadata }
 
+enum InstanceConnectionProbeResult { reachable, noStreams, incomplete }
+
 class InstanceConnectionProbeCancelled implements Exception {
   const InstanceConnectionProbeCancelled();
 }

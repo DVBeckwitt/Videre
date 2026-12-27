@@ -7,10 +7,11 @@ class MediaEvent<T> {
 
   // Range and metadata updates can report playing or ready while buffering.
   bool get reportsPlaybackStatus =>
-      type == null ||
-      state.isWaiting ||
-      state == MediaState.error ||
-      state == MediaState.completed;
+      type != MediaEventType.fullScreenChanged &&
+      (type == null ||
+          state.isWaiting ||
+          state == MediaState.error ||
+          state == MediaState.completed);
 
   Duration bufferedPositionAfter(Duration previous) {
     if (state == MediaState.loading ||

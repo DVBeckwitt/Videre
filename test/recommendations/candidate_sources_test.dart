@@ -16,6 +16,7 @@ import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/settings/models/db/settings.dart';
 import 'package:clipious/settings/models/db/video_filter.dart';
 import 'package:clipious/settings/models/errors/invidious_service_error.dart';
+import 'package:clipious/utils/interfaces/db.dart';
 import 'package:clipious/utils/models/image_object.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
 import 'package:clipious/videos/models/db/history_video_cache.dart';
@@ -40,6 +41,18 @@ Map<String, Object?> _video(int index, {String? title}) => {
 Future<void> _savePlaylists(List<Playlist> playlists) =>
     db.saveSetting(SettingsValue(localPlaylistsSetting,
         jsonEncode(playlists.map((playlist) => playlist.toJson()).toList())));
+
+class _CountingService extends Service {
+  _CountingService({required super.httpClient});
+
+  int playlistReads = 0;
+
+  @override
+  List<Playlist> getLocalPlaylists({IDbClient? database}) {
+    playlistReads++;
+    return super.getLocalPlaylists(database: database);
+  }
+}
 
 class _MusicCatalog extends MusicCatalogService {
   int calls = 0;
@@ -187,6 +200,40 @@ void main() {
     expect(requests, isEmpty);
   });
 
+  test('playlist uploader URLs take precedence over exact listening history',
+      () async {
+    const heard = 'UCaaaaaaaaaaaaaaaaaaaaaa';
+    const listed = 'UCbbbbbbbbbbbbbbbbbbbbbb';
+    for (final i in [1, 2]) {
+      await db.recordPlaybackHistory(
+          PlaybackHistoryOrigin.music,
+          HistoryVideoCache(_id(i), 'Blocked listen', 'Artist', '',
+              authorId: '/channel/$heard'));
+    }
+    await db.saveFilter(VideoFilter(value: 'Blocked')..hideFromFeed = true);
+    await _savePlaylists([
+      Playlist(
+          title: 'Music',
+          playlistId: 'local:music',
+          author: '',
+          videoCount: 2,
+          videos: [
+            Video(
+                videoId: _id(1),
+                title: 'Song',
+                authorId: 'invalid',
+                authorUrl: 'https://www.youtube.com/channel/$listed'),
+            Video(videoId: _id(2), title: 'Other', authorId: ''),
+          ]),
+    ]);
+    await MusicLibraryService.forProfile(db, db.profileId)
+        .markLocalPlaylist('local:music');
+    final tracks = RecommendationCandidates(db, api: api)
+        .localMusic(ids: {_id(1), _id(2)});
+    expect(tracks.map((track) => track.uploaderChannelId), [listed, heard]);
+    expect(requests, isEmpty);
+  });
+
   test('local pools keep music separate and never fetch playback metadata',
       () async {
     await db.recordPlaybackHistory(
@@ -211,6 +258,37 @@ void main() {
         candidates.localMusic().map((item) => item.videoId), [_id(3), _id(2)]);
     expect(candidates.localMusic().every((item) => item.playbackVideo == null),
         isTrue);
+    expect(requests, isEmpty);
+  });
+
+  test('empty local selections do not decode playlists', () {
+    final source = _CountingService(httpClient: client);
+    final candidates = RecommendationCandidates(db, api: source);
+    expect(candidates.localMusic(ids: {}), isEmpty);
+    expect(candidates.localVideos(ids: {}), isEmpty);
+    expect(source.playlistReads, 0);
+  });
+
+  test('admitted local songs and videos satisfy limits before playlist reads',
+      () async {
+    final source = _CountingService(httpClient: client);
+    final candidates = RecommendationCandidates(db, api: source);
+    final library = MusicLibraryService.forProfile(db, db.profileId);
+    await library.save(MusicLibraryEntry(
+        kind: MusicLibraryKind.song, id: _id(1), title: 'Saved'));
+    await library.save(MusicLibraryEntry(
+        kind: MusicLibraryKind.song, id: _id(2), title: 'Blocked'));
+    await db.saveFilter(VideoFilter(value: 'Blocked')..hideFromFeed = true);
+    await db.recordPlaybackHistory(PlaybackHistoryOrigin.music,
+        HistoryVideoCache(_id(3), 'Listen', 'Artist', ''));
+    await db.recordPlaybackHistory(PlaybackHistoryOrigin.video,
+        HistoryVideoCache(_id(4), 'Watch', 'Uploader', ''));
+
+    expect(candidates.localMusic(limit: 1).single.videoId, _id(1));
+    expect(candidates.localMusic(ids: {_id(3)}).single.videoId, _id(3));
+    expect(candidates.localVideos(limit: 1).single.videoId, _id(4));
+    expect(candidates.localVideos(ids: {_id(4)}).single.videoId, _id(4));
+    expect(source.playlistReads, 0);
     expect(requests, isEmpty);
   });
 
@@ -348,7 +426,8 @@ void main() {
     ]);
     await MusicLibraryService.forProfile(db, db.profileId)
         .markLocalPlaylist('local:music');
-    final candidates = RecommendationCandidates(db, api: api);
+    final source = _CountingService(httpClient: client);
+    final candidates = RecommendationCandidates(db, api: source);
 
     final videos = candidates.localVideos(limit: 1000);
     expect(videos, hasLength(80));
@@ -359,6 +438,15 @@ void main() {
     expect(
         music.take(3).map((item) => item.videoId), [_id(1), _id(2), _id(110)]);
     expect(music.map((item) => item.videoId).toSet(), hasLength(80));
+    expect(
+        candidates
+            .localVideos(limit: 1, admit: (v) => v.videoId != _id(3))
+            .single
+            .videoId,
+        _id(10));
+    expect(candidates.localMusic(ids: {_id(209), _id(210)}).single.videoId,
+        _id(209));
+    expect(source.playlistReads, 4);
     expect(requests, isEmpty);
   });
 

@@ -8,7 +8,8 @@ import 'package:bloc/bloc.dart';
 import 'package:dio/dio.dart';
 import 'package:crypto/crypto.dart';
 import 'package:downloadsfolder/downloadsfolder.dart';
-import 'package:flutter/foundation.dart' show Listenable, ValueNotifier;
+import 'package:flutter/foundation.dart'
+    show Listenable, ValueNotifier, listEquals;
 import 'package:flutter/services.dart';
 import 'package:freezed_annotation/freezed_annotation.dart';
 import 'package:clipious/downloads/models/download_formats.dart';
@@ -4124,6 +4125,15 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
     _discoveryOfflineChanges.dispose();
   }
 }
+
+// A record keeps context.select from walking the entire list on transfer ticks.
+({List<DownloadedVideo>? videos}) downloadRecords(
+        DownloadManagerCubit? manager) =>
+    (videos: manager?.state.videos);
+
+bool sameDownloadRecords(
+        List<DownloadedVideo>? before, List<DownloadedVideo>? after) =>
+    before == after || listEquals(before, after);
 
 @freezed
 sealed class DownloadManagerState with _$DownloadManagerState {

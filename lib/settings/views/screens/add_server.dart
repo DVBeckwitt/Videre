@@ -43,14 +43,10 @@ class AddServerScreen extends StatelessWidget {
 
   static const instancesUrl = 'https://docs.invidious.io/instances/';
 
-  static Future<void> _openExternalUrl(
-          BuildContext context, Uri url, String title, String help) =>
-      openExternalLink(context, url, title: title, help: help);
-
   static Future<void> openInstanceDirectory(BuildContext context) {
     final locals = AppLocalizations.of(context)!;
-    return _openExternalUrl(context, Uri.parse(instancesUrl),
-        locals.findPublicInstance, locals.instanceDirectoryHelp);
+    return openExternalLink(context, Uri.parse(instancesUrl),
+        title: locals.findPublicInstance, help: locals.instanceDirectoryHelp);
   }
 
   static Uri? instanceBrowserUrl(Server server, {String? videoId}) {
@@ -144,7 +140,7 @@ class AddServerScreen extends StatelessWidget {
         animationStyle: AppMotion.dialogStyle(context),
         context: context,
         builder: (dialogContext) {
-          return StatefulBuilder(
+          return wrapPlayerDialog(StatefulBuilder(
               builder: (context, update) => AlertDialog(
                     title: Text(locals.connectionHelp),
                     content: SingleChildScrollView(
@@ -152,10 +148,12 @@ class AddServerScreen extends StatelessWidget {
                       mainAxisSize: MainAxisSize.min,
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text(locals.connectionHelpDescription),
+                        Semantics(
+                            liveRegion: result != null,
+                            child: Text(
+                                result ?? locals.connectionHelpDescription)),
                         const Gap(12),
                         Text(locals.instanceAccountSeparation),
-                        if (result != null) ...[const Gap(12), Text(result!)],
                       ],
                     )),
                     actions: [
@@ -180,7 +178,8 @@ class AddServerScreen extends StatelessWidget {
                                     }
                                     final route = ModalRoute.of(context);
                                     final connection = BackendPlayback(account);
-                                    await service.probeInstanceConnection(
+                                    final status =
+                                        await service.probeInstanceConnection(
                                       account,
                                       videoId:
                                           videoId == null || videoId.isEmpty
@@ -198,7 +197,15 @@ class AddServerScreen extends StatelessWidget {
                                             connection.matchesConnection(saved);
                                       },
                                     );
-                                    result = locals.instanceReachable;
+                                    result = switch (status) {
+                                      InstanceConnectionProbeResult.reachable =>
+                                        locals.instanceReachable,
+                                      InstanceConnectionProbeResult.noStreams =>
+                                        locals.instanceMissingStreams,
+                                      InstanceConnectionProbeResult
+                                            .incomplete =>
+                                        locals.instanceIncompleteStreams,
+                                    };
                                   } on InstanceConnectionProbeCancelled {
                                     result = locals.instancesUnavailable;
                                   } on InstanceConnectionProbeFailure catch (error) {
@@ -218,14 +225,14 @@ class AddServerScreen extends StatelessWidget {
                           child: Text(locals.chooseInstance)),
                       if (browserUrl != null)
                         TextButton(
-                            onPressed: () => _openExternalUrl(
-                                context,
-                                browserUrl,
-                                locals.externalLinkTitle,
-                                locals.instanceBrowserHelp),
+                            onPressed: () => openExternalLink(
+                                context, browserUrl,
+                                isCurrent: () => liveAccount() != null,
+                                dialogWrapper: wrapPlayerDialog,
+                                help: locals.instanceBrowserHelp),
                             child: Text(locals.externalLinkTitle)),
                     ],
-                  ));
+                  )));
         });
     if (manage == true && context.mounted) {
       await openInstancesSettings(context, television: isTv);

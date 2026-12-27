@@ -11,7 +11,6 @@ import '../../../player/views/components/backend_recovery_notice.dart';
 import '../../../player/views/components/player_instance_picker.dart';
 import '../../../settings/models/errors/invidious_service_error.dart';
 import '../../../settings/models/instance_activity_preferences.dart';
-import '../../../settings/views/screens/add_server.dart';
 import '../../states/video.dart';
 
 class WatchRecordingFailureView extends StatefulWidget {
@@ -100,12 +99,7 @@ class _WatchRecordingFailureViewState extends State<WatchRecordingFailureView> {
             (cause is InvidiousServiceError &&
                 (cause.isUnavailableRecording || cause.isRateLimited)));
     final connectionHelp = showConnectionHelp
-        ? TextButton.icon(
-            onPressed: () => AddServerScreen.showConnectionHelp(context,
-                failedInstance: failure?.instance),
-            icon: const Icon(Icons.wifi_find),
-            label: Text(locals.connectionHelp),
-          )
+        ? RecordingConnectionHelpButton(fallback: failure?.instance)
         : null;
     return SingleChildScrollView(
       padding: const EdgeInsets.all(16),

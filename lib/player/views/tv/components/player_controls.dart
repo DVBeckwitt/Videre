@@ -13,7 +13,6 @@ import 'package:clipious/player/views/components/backend_recovery_notice.dart';
 import 'package:clipious/player/views/components/player_backend_picker.dart';
 import 'package:clipious/player/views/components/player_instance_picker.dart';
 import 'package:clipious/player/views/components/backend_request_indicator.dart';
-import 'package:clipious/settings/views/screens/add_server.dart';
 import 'package:clipious/player/views/tv/components/player_settings.dart';
 import 'package:clipious/utils/views/components/channel_avatar.dart';
 import 'package:clipious/utils/views/tv/components/tv_button.dart';
@@ -78,16 +77,15 @@ class _TvPlayerControlsState extends State<TvPlayerControls> {
           var isPlaying =
               context.select((PlayerCubit value) => value.state.isPlaying);
           final visible = playerState.controlsOpacity > 0;
-          final position = context.select((PlayerCubit value) =>
-                  visible ? value.state.position : null) ??
-              player.state.position;
+          final duration = context.select(
+                  (PlayerCubit value) => visible ? value.duration : null) ??
+              player.duration;
           final failureReason = context
               .select((PlayerCubit value) => value.playbackFailureReason);
           final recordingFailure = context
               .select((PlayerCubit cubit) => cubit.recordingPlaybackFailure);
-          final errored = context.select((PlayerCubit value) =>
-                  value.state.mediaEvent.state == MediaState.error) ||
-              failureReason != null;
+          final errored = context.select(
+              (PlayerCubit value) => value.playbackStatus == MediaState.error);
           final recovery = context
               .select((PlayerCubit cubit) => cubit.state.backendRecovery);
           final failedRecovery = recovery?.phase == BackendRecoveryPhase.failed;
@@ -100,12 +98,10 @@ class _TvPlayerControlsState extends State<TvPlayerControls> {
               timelineVisible && player.canOpenWatchChapters
                   ? player.watchChapters
                   : const <VideoChapter>[]);
-          final preview = timelineVisible && currentlyPlaying?.liveNow != true
-              ? cubit.currentSeekPreview
-              : null;
-          final chapterIndex =
-              VideoChapter.activeIndexAt(chapters, preview ?? position);
-          final chapter = chapterIndex < 0 ? null : chapters[chapterIndex];
+          final preview = context.select((PlayerCubit _) =>
+              timelineVisible && currentlyPlaying?.liveNow != true
+                  ? cubit.currentSeekPreview
+                  : null);
           final timelineWidth =
               MediaQuery.sizeOf(context).width - 2 * TvOverscan.horizontal;
           final showTitleInstance =
@@ -335,8 +331,9 @@ class _TvPlayerControlsState extends State<TvPlayerControls> {
                                   child: SeekPreview(
                                     video: currentlyPlaying,
                                     position: preview,
-                                    duration: player.duration,
-                                    chapterTitle: chapter?.title,
+                                    duration: duration,
+                                    chapterTitle:
+                                        _chapterAt(chapters, preview)?.title,
                                     width:
                                         playerState.displayControls ? 320 : 480,
                                   ),
@@ -416,12 +413,10 @@ class _TvPlayerControlsState extends State<TvPlayerControls> {
                                       : Expanded(
                                           child: _TvProgress(
                                             key: ValueKey(visible),
-                                            progress: player.progress,
-                                            duration: player.duration,
+                                            visible: visible,
+                                            duration: duration,
                                             chapters: chapters,
-                                            current: preview == null
-                                                ? chapter
-                                                : null,
+                                            showCurrent: preview == null,
                                           ),
                                         ),
                                   if (!(currentlyPlaying?.liveNow ?? false))
@@ -432,12 +427,18 @@ class _TvPlayerControlsState extends State<TvPlayerControls> {
                                         constraints: BoxConstraints(
                                           maxWidth: timelineWidth / 2,
                                         ),
-                                        child: Text(
-                                          '${prettyDurationCustom(position)} / ${prettyDurationCustom(player.duration)}',
-                                          textAlign: TextAlign.end,
-                                          style: textTheme.titleLarge
-                                              ?.copyWith(color: Colors.white),
-                                        ),
+                                        child: Builder(builder: (context) {
+                                          context.select((PlayerCubit p) =>
+                                              visible
+                                                  ? p.state.position.inSeconds
+                                                  : null);
+                                          return Text(
+                                            '${prettyDurationCustom(player.state.position)} / ${prettyDurationCustom(duration)}',
+                                            textAlign: TextAlign.end,
+                                            style: textTheme.titleLarge
+                                                ?.copyWith(color: Colors.white),
+                                          );
+                                        }),
                                       ),
                                     )
                                 ],
@@ -516,6 +517,7 @@ class _TvPlayerControlsState extends State<TvPlayerControls> {
                                   ),
                                   TextButton.icon(
                                     autofocus: true,
+                                    onFocusChange: revealFocusedRetry,
                                     onPressed: !player.state.hasVideo
                                         ? null
                                         : player.retryCurrentVideo,
@@ -567,19 +569,11 @@ class _TvPlayerControlsState extends State<TvPlayerControls> {
                                       icon: const Icon(Icons.dns_outlined),
                                       label: Text(locals.backendChoose),
                                     ),
-                                  TextButton.icon(
-                                    onPressed: () =>
-                                        AddServerScreen.showConnectionHelp(
-                                      context,
-                                      failedInstance:
-                                          recordingFailure?.instance ??
-                                              currentlyPlaying
-                                                  ?.playbackConnection
-                                                  ?.server ??
-                                              requestedBackend?.server,
-                                    ),
-                                    icon: const Icon(Icons.wifi_find),
-                                    label: Text(locals.connectionHelp),
+                                  RecordingConnectionHelpButton(
+                                    failure: recordingFailure,
+                                    fallback: currentlyPlaying
+                                            ?.playbackConnection?.server ??
+                                        requestedBackend?.server,
                                   ),
                                 ],
                               ),
@@ -635,23 +629,32 @@ Widget _chapterButton(String label, VoidCallback? activate) {
   );
 }
 
+VideoChapter? _chapterAt(List<VideoChapter> chapters, Duration position) {
+  final index = VideoChapter.activeIndexAt(chapters, position);
+  return index < 0 ? null : chapters[index];
+}
+
 class _TvProgress extends StatelessWidget {
   const _TvProgress({
     super.key,
-    required this.progress,
+    required this.visible,
     required this.duration,
     required this.chapters,
-    required this.current,
+    required this.showCurrent,
   });
 
-  final double progress;
+  final bool visible;
   final Duration duration;
   final List<VideoChapter> chapters;
-  final VideoChapter? current;
+  final bool showCurrent;
 
   @override
   Widget build(BuildContext context) {
     const radius = BorderRadius.all(Radius.circular(5));
+    final current = context.select((PlayerCubit player) =>
+        showCurrent && chapters.isNotEmpty
+            ? _chapterAt(chapters, player.state.position)
+            : null);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
@@ -678,15 +681,19 @@ class _TvProgress extends StatelessWidget {
           child: Stack(
             fit: StackFit.expand,
             children: [
-              AnimatedFractionallySizedBox(
-                alignment: Alignment.centerLeft,
-                duration: AppMotion.duration(context),
-                widthFactor: progress,
-                child: const DecoratedBox(
-                  decoration:
-                      BoxDecoration(color: Colors.white, borderRadius: radius),
-                ),
-              ),
+              Builder(
+                  builder: (context) => AnimatedFractionallySizedBox(
+                        alignment: Alignment.centerLeft,
+                        duration: AppMotion.duration(context),
+                        widthFactor: visible
+                            ? context
+                                .select((PlayerCubit player) => player.progress)
+                            : context.read<PlayerCubit>().progress,
+                        child: const DecoratedBox(
+                          decoration: BoxDecoration(
+                              color: Colors.white, borderRadius: radius),
+                        ),
+                      )),
               if (chapters.isNotEmpty)
                 WatchChapterMarkers(
                   chapters: chapters,

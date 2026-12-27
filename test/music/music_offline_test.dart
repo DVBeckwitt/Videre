@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:clipious/app/states/app.dart';
+import 'package:clipious/downloads/models/download_playback_provenance.dart';
 import 'package:clipious/downloads/models/downloaded_video.dart';
 import 'package:clipious/downloads/services/download_storage.dart';
 import 'package:clipious/downloads/services/explicit_music_download.dart';
@@ -44,6 +45,19 @@ class _App extends AppCubit {
         server: server,
         sessionRevision: state.sessionRevision + 1,
       ));
+}
+
+class _CountingProvenance implements DownloadPlaybackProvenance {
+  int serializations = 0;
+
+  @override
+  Map<String, Object?> toJson() {
+    serializations++;
+    return const {};
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => throw UnimplementedError();
 }
 
 class _Storage extends DownloadStorage {
@@ -92,6 +106,18 @@ class _Player extends Cubit<PlayerState>
 
   @override
   bool get ownsAudioDecoder => true;
+
+  @override
+  final musicSelectionFailureRevision = ValueNotifier(0);
+
+  @override
+  Future<void> close() {
+    musicSelectionFailureRevision.dispose();
+    return super.close();
+  }
+
+  @override
+  bool canEnqueueOnDeviceMusic(List<OnDeviceMusicEntry> tracks) => false;
 
   bool Function()? ownsRequest;
 
@@ -234,6 +260,61 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('1 selected'), findsNothing);
     expect(tester.widget<ListTile>(tile(last, 'c' * 64)).selected, isFalse);
+  });
+
+  testWidgets(
+      'downloads fingerprint each fresh probe once and reject changed selections',
+      (tester) async {
+    final downloads = _Downloads();
+    final player = _Player();
+    addTearDown(downloads.close);
+    addTearDown(player.close);
+    final metadata = _CountingProvenance();
+    final rows = [
+      for (final title in ['First', 'Middle', 'Last'])
+        _download(title, title).copyWith(playbackProvenance: metadata),
+    ];
+    downloads.storage.proofs
+        .addAll({'First': 'a' * 64, 'Middle': 'b' * 64, 'Last': 'c' * 64});
+    downloads.show(rows);
+    await tester.pumpWidget(MultiBlocProvider(
+      providers: [
+        BlocProvider<AppCubit>.value(value: app),
+        BlocProvider<DownloadManagerCubit>.value(value: downloads),
+        BlocProvider<PlayerCubit>.value(value: player),
+      ],
+      child: const MaterialApp(
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: OfflineMusicPage(),
+      ),
+    ));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Last'));
+    await tester.pumpAndSettle();
+    expect(player.selections.single.ids, ['First', 'Middle', 'Last']);
+    expect(player.selections.single.index, 2);
+
+    Future<void> playSelection() async {
+      await tester.tap(find.byTooltip('Select song').last);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('First'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Actions for selected songs'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Play'));
+      await tester.pumpAndSettle();
+    }
+
+    await playSelection();
+    expect(player.selections.last.ids, ['First', 'Last']);
+    expect(player.selections.last.index, 0);
+    expect(player.selections.last.proof, 'a' * 64);
+    downloads.storage.proofs['Last'] = 'd' * 64;
+    await playSelection();
+    expect(player.selections, hasLength(2));
+    expect(find.text('Could not start this song.'), findsOneWidget);
+    expect(metadata.serializations, rows.length * 4);
   });
 
   for (final cached in [false, true]) {

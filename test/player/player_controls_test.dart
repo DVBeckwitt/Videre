@@ -44,6 +44,7 @@ import 'package:clipious/videos/models/watch_video_selection.dart';
 import 'package:clipious/videos/views/components/flow_watch_body.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RenderRepaintBoundary;
 import 'package:flutter/semantics.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
@@ -539,6 +540,53 @@ void main() {
       expect(tester.takeException(), isNull);
     });
   }
+
+  testWidgets('floating video updates only its progress line during playback',
+      (tester) async {
+    await createFloatingVideo(tester, floatingVideo, playing: true);
+    await tester.pumpWidget(floatingControls(wide: true));
+    await tester.pumpAndSettle();
+    final play = find.byKey(const ValueKey('watch-mini-play'));
+    final button = tester.widget<IconButton>(play);
+    final controls = tester.renderObject(find.byType(FlowFloatingMiniControls));
+    final page = tester.renderObject<RenderRepaintBoundary>(find
+        .ancestor(
+            of: find.byType(Scaffold), matching: find.byType(RepaintBoundary))
+        .first);
+    page.debugResetMetrics();
+    player.reportPosition(const Duration(seconds: 21));
+    await tester.pump(Duration.zero, EnginePhase.layout);
+    final repaint = controls.debugNeedsPaint;
+    tester.binding.scheduleFrame();
+    await tester.pump();
+    expect(
+        tester
+            .widget<LinearProgressIndicator>(
+                find.byType(LinearProgressIndicator))
+            .value,
+        0.6);
+    expect(repaint, isFalse);
+    expect(tester.widget<IconButton>(play), same(button));
+    expect(page.debugAsymmetricPaintCount + page.debugSymmetricPaintCount, 0);
+  });
+
+  testWidgets('floating video keeps buffering visible across range updates',
+      (tester) async {
+    await createFloatingVideo(tester, floatingVideo);
+    await tester.pumpWidget(floatingControls(wide: false));
+    player.setEvent(const MediaEvent(state: MediaState.buffering));
+    await tester.pump();
+    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+    player.setEvent(const MediaEvent<Duration>(
+        state: MediaState.playing,
+        type: MediaEventType.bufferChanged,
+        value: Duration(seconds: 24)));
+    await tester.pump();
+    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+    player.setEvent(const MediaEvent(state: MediaState.ready));
+    await tester.pump();
+    expect(find.byType(CircularProgressIndicator), findsNothing);
+  });
 
   testWidgets('floating video hides time seeks when compact or unseekable',
       (tester) async {
@@ -3010,6 +3058,36 @@ void main() {
       await PlaybackSessionPersistence.pendingWrites;
     });
   }
+
+  testWidgets('floating video replays after a late range update at completion',
+      (tester) async {
+    await createFloatingVideo(tester, floatingVideo);
+    await tester.pumpWidget(floatingControls(wide: false));
+    player.pause();
+    player.reportPosition(const Duration(milliseconds: 34900));
+    await finishPlayback(tester);
+    player.setEvent(const MediaEvent<Duration>(
+        state: MediaState.playing,
+        type: MediaEventType.bufferChanged,
+        value: Duration(seconds: 35)));
+    await tester.pump();
+    await tester.tap(find.byIcon(Icons.replay_rounded));
+    expect(player.state.mediaCommand?.type, MediaCommandType.play);
+    expect(player.state.position, Duration.zero);
+  });
+
+  testWidgets('floating video honors repeat at the end of a video',
+      (tester) async {
+    await createFloatingVideo(tester, floatingVideo);
+    player.reportPosition(const Duration(seconds: 35));
+    await tester.pumpWidget(floatingControls(wide: false));
+    expect(find.byIcon(Icons.replay_rounded), findsOneWidget);
+    await tester.runAsync(() => settings.setRepeatMode(PlayerRepeat.repeatOne));
+    await tester.pump();
+    await tester.tap(find.byIcon(Icons.play_arrow_rounded));
+    expect(player.state.mediaCommand?.type, MediaCommandType.play);
+    expect(player.state.position, const Duration(seconds: 35));
+  });
 
   for (final mini in [true, false]) {
     testWidgets(

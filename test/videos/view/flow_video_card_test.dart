@@ -19,6 +19,8 @@ import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/settings/models/db/settings.dart';
 import 'package:clipious/settings/states/settings.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
+import 'package:clipious/videos/models/db/history_video_cache.dart';
+import 'package:clipious/videos/models/db/progress.dart';
 import 'package:clipious/videos/models/sponsor_segment_types.dart';
 import 'package:clipious/videos/models/video.dart';
 import 'package:clipious/videos/models/watch_video_selection.dart';
@@ -421,6 +423,105 @@ void main() {
     await tester.longPress(find.text(video.title!));
     expect(menu, 2);
     await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('a refreshed card opens and offers the newly bound recording',
+      (tester) async {
+    final router = _CardRouter();
+    addTearDown(router.dispose);
+    Video? menu;
+    Widget card(Video entry) => StackRouterScope(
+          controller: router,
+          stateHash: 0,
+          child: VideoListItem(
+            key: ValueKey(entry.videoId),
+            video: entry,
+            showVideoModalSheet: (_, current) => menu = current,
+          ),
+        );
+    final bound = WatchVideoSelection.bind(
+        video.copyWith(title: 'Replacement', isListed: false),
+        const Server(url: 'https://protected.example'));
+    await show(tester, card(video.copyWith(isListed: true)));
+    await show(tester, card(bound));
+    await tester.tap(find.text(bound.title!));
+    final selection = (router.pushed as VideoRoute).args!.selection!;
+    expect(selection.publicContent, isFalse);
+    expect(selection.source, bound.watchSource);
+    await tester.tap(find.byType(IconButton));
+    expect(menu, bound);
+    final updated = bound.copyWith(title: 'Updated title');
+    await show(tester, card(updated));
+    await tester.longPress(find.text(updated.title!));
+    expect(menu, updated);
+  });
+
+  testWidgets('a refreshed filter hides the card until a new reveal',
+      (tester) async {
+    Widget card(Video entry) =>
+        VideoListItem(layout: VideoCardLayout.flowRow, video: entry);
+    await show(tester, card(video));
+    final filtered = video.copyWith(filtered: true);
+    await show(tester, card(filtered));
+    expect(find.text(video.title!), findsNothing);
+    await tester.tap(find.text('**********'));
+    await tester.pump();
+    await show(tester, card(filtered.copyWith()));
+    expect(find.text(video.title!), findsOneWidget);
+    await show(tester, card(filtered.copyWith(videoId: 'another')));
+    expect(find.text(video.title!), findsNothing);
+  });
+
+  testWidgets('a reveal survives fresh thumbnails only for the same occurrence',
+      (tester) async {
+    final history =
+        HistoryVideoCache(video.videoId, video.title!, video.author, '');
+    Widget card(String occurrence) => VideoListItem(
+        layout: VideoCardLayout.flowRow,
+        video: history
+            .toVideo()
+            .copyWith(filtered: true, queueEntryId: occurrence));
+    await show(tester, card('first'));
+    await tester.tap(find.text('**********'));
+    await tester.pump();
+    expect(find.text(video.title!), findsOneWidget);
+    await show(tester, card('first'));
+    expect(find.text(video.title!), findsOneWidget);
+    await show(tester, card('second'));
+    expect(find.text(video.title!), findsNothing);
+    await tester.tap(find.text('**********'));
+    await tester.pump();
+    expect(find.text(video.title!), findsOneWidget);
+    history.rememberPlaybackSource(
+        WatchVideoSelection.bind(
+            video, const Server(url: 'https://protected.example')),
+        profileId: db.profileId);
+    await show(tester, card('second'));
+    expect(find.text(video.title!), findsNothing);
+  });
+
+  testWidgets('compact progress only rebuilds when its own status changes',
+      (tester) async {
+    Future<void> save(String id, double progress) async {
+      await tester
+          .runAsync(() async => await db.saveProgress(Progress(progress, id)));
+      await tester.pump();
+    }
+
+    await save(video.videoId, 0.25);
+    await show(tester,
+        const VideoListItem(layout: VideoCardLayout.flowRow, video: video));
+    LinearProgressIndicator bar() => tester
+        .widget(find.byKey(ValueKey('video-watch-progress-${video.videoId}')));
+    final first = bar();
+    expect(first.value, 0.25);
+    await save('unrelated', 0.4);
+    expect(bar(), same(first));
+    await save(video.videoId, 0.5);
+    expect(bar().value, 0.5);
+    await save(video.videoId, 1);
+    expect(
+        find.byKey(ValueKey('video-watched-${video.videoId}')), findsOneWidget);
   });
 
   testWidgets('a public card picks an instance for its own video',

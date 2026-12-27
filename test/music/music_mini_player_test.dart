@@ -21,10 +21,13 @@ import 'package:clipious/music/services/music_lyrics_corrections.dart';
 import 'package:clipious/music/services/music_lyrics_reader_preferences.dart';
 import 'package:clipious/music/services/music_offline_lyrics.dart';
 import 'package:clipious/music/views/components/music_mini_player.dart';
+import 'package:clipious/network/network_proxy.dart';
 import 'package:clipious/player/models/media_command.dart';
 import 'package:clipious/player/models/local_music_playback.dart';
 import 'package:clipious/player/models/media_event.dart';
 import 'package:clipious/player/models/music_selection_feedback.dart';
+import 'package:clipious/player/models/playback_recovery.dart';
+import 'package:clipious/player/models/recording_playback_failure.dart';
 import 'package:clipious/player/models/backend_playback.dart';
 import 'package:clipious/player/models/backend_recovery.dart';
 import 'package:clipious/player/states/player.dart';
@@ -171,6 +174,84 @@ void main() {
   }
 
   Finder key(String value) => find.byKey(ValueKey(value));
+
+  Future<void> androidBack(WidgetTester tester) async {
+    await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+      SystemChannels.navigation.name,
+      SystemChannels.navigation.codec
+          .encodeMethodCall(const MethodCall('popRoute')),
+      null,
+    );
+    await tester.pumpAndSettle();
+  }
+
+  testWidgets('Android Back dismisses Details before Music recovery',
+      (tester) async {
+    await pump(tester);
+    const occurrence = MusicSelectionOccurrence(
+        source: 'queue', id: 'next#2', title: 'Next', entry: next);
+    player.musicSelectionFeedback.value = const MusicSelectionStatus(occurrence,
+        failed: true,
+        failure: RecordingPlaybackFailure(
+            error: null, instance: null, stage: RecordingFailureStage.audio));
+    var playerBacks = 0;
+    bool playerBack(bool stopped, RouteInfo info) {
+      playerBacks++;
+      return true;
+    }
+
+    BackButtonInterceptor.add(playerBack, zIndex: 2, ifNotYetIntercepted: true);
+    addTearDown(() => BackButtonInterceptor.remove(playerBack));
+    await tester.pump();
+    await tester.tap(key('music-mini-selection-retry'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Details'));
+    await tester.pumpAndSettle();
+    expect(find.byType(AlertDialog), findsNWidgets(2));
+    await androidBack(tester);
+    expect(playerBacks, 0);
+    expect(find.byType(AlertDialog), findsOneWidget);
+    await androidBack(tester);
+    expect(playerBacks, 0);
+    expect(find.byType(AlertDialog), findsNothing);
+  });
+
+  testWidgets('web player cannot open after the failed selection is replaced',
+      (tester) async {
+    const account = Server(url: 'https://instance.example');
+    const channel = MethodChannel('videre/instance_player');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    var launches = 0;
+    messenger.setMockMethodCallHandler(channel, (_) async {
+      launches++;
+      return true;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    await tester.runAsync(() => db.useServer(account));
+    await NetworkProxy.instance.initialize(saved: '{}', configureNative: false);
+    await pump(tester);
+    const occurrence = MusicSelectionOccurrence(
+        source: 'queue', id: 'next#2', title: 'Next', entry: next);
+    player.musicSelectionFeedback.value = const MusicSelectionStatus(occurrence,
+        failed: true,
+        failure: RecordingPlaybackFailure(
+            error: null,
+            instance: account,
+            stage: RecordingFailureStage.audio,
+            webPlayerVideoId: 'next0000001'));
+    await tester.pump();
+    await tester.tap(key('music-mini-selection-retry'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Web player'));
+    await tester.pumpAndSettle();
+    expect(find.text('Open once'), findsOneWidget);
+    player.musicSelectionFeedback.value = null;
+    await tester.pump();
+    await tester.tap(find.text('Open once'));
+    await tester.pumpAndSettle();
+    expect(launches, 0);
+    expect(find.text('Web player'), findsNothing);
+  });
 
   testWidgets(
       'pending selection identifies the song while mini transport works',
@@ -919,26 +1000,17 @@ void main() {
 
     BackButtonInterceptor.add(pageBack, zIndex: 1, ifNotYetIntercepted: true);
     addTearDown(() => BackButtonInterceptor.remove(pageBack));
-    Future<void> back() async {
-      await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
-        SystemChannels.navigation.name,
-        SystemChannels.navigation.codec
-            .encodeMethodCall(const MethodCall('popRoute')),
-        null,
-      );
-      await tester.pumpAndSettle();
-    }
 
     await tester.tap(key('music-mini-more'));
     await tester.pumpAndSettle();
     expect(key('music-mini-next'), findsOneWidget);
-    await back();
+    await androidBack(tester);
     expect(key('music-mini-next'), findsNothing);
     expect(pageBacks, 0);
     expect(
         tester.widget<IconButton>(key('music-mini-more')).focusNode!.hasFocus,
         isTrue);
-    await back();
+    await androidBack(tester);
     expect(pageBacks, 1);
     expect(player.closeCalls, 0);
   });
@@ -1124,6 +1196,34 @@ void main() {
       expect(tester.takeException(), isNull);
     });
   }
+
+  testWidgets('mini progress advances without repainting the song and controls',
+      (tester) async {
+    await player.seed(player.state.copyWith(
+        isPlaying: true,
+        mediaEvent: const MediaEvent(state: MediaState.playing)));
+    await pump(tester);
+    await tester.pumpAndSettle();
+    final bar = tester.renderObject(key('music-mini-player'));
+    final page = tester.renderObject<RenderRepaintBoundary>(find
+        .ancestor(
+            of: find.byType(Scaffold), matching: find.byType(RepaintBoundary))
+        .first);
+    page.debugResetMetrics();
+    await player
+        .seed(player.state.copyWith(position: const Duration(seconds: 90)));
+    await tester.pump(Duration.zero, EnginePhase.layout);
+    final repaint = bar.debugNeedsPaint;
+    tester.binding.scheduleFrame();
+    await tester.pump();
+    expect(
+        tester
+            .widget<LinearProgressIndicator>(key('music-mini-progress'))
+            .value,
+        0.5);
+    expect(repaint, isFalse);
+    expect(page.debugAsymmetricPaintCount + page.debugSymmetricPaintCount, 0);
+  });
 
   testWidgets('a buffered next song does not inherit the last song position',
       (tester) async {

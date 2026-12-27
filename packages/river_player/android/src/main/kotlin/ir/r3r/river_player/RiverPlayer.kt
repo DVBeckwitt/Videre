@@ -173,12 +173,15 @@ internal fun TrackSelectionParameters.withDashVideoHeight(
         .build()
 }
 
+internal fun startsAtEnd(startMs: Long?, durationMs: Long) =
+    startMs != null && durationMs > 0L && startMs >= durationMs
+
 internal class RiverPlayer(
     private val context: Context,
     private val eventChannel: EventChannel,
     private val textureEntry: SurfaceTextureEntry,
     customDefaultLoadControl: CustomDefaultLoadControl?,
-    videoOutputEnabled: Boolean,
+    private val videoOutput: VideoOutputVisibility,
     result: MethodChannel.Result
 ) {
     private val exoPlayer: ExoPlayer?
@@ -207,7 +210,6 @@ internal class RiverPlayer(
     private var isDashSource = false
     private var surface: Surface? = null
     private var attachedSurface: Surface? = null
-    private var videoOutputEnabled = false
     private var reverseAllowed = false
     private var reverseOutputClosing = false
     private var disposed = false
@@ -219,7 +221,7 @@ internal class RiverPlayer(
     private val reverseAudio = VideoRewindAudio(captureEnabled = false)
     private val reverseFrameCallback = Choreographer.FrameCallback(::renderReverseFrame)
     private var key: String? = null
-    private var reportInitialPosition = false
+    private var requestedStartMs: Long? = null
     private var startupPlayRequested = false
     private val pausedPreviewHandler = Handler(Looper.getMainLooper())
     private val pausedPreviewTimeout = Runnable { expirePausedPreview("timeout") }
@@ -281,7 +283,7 @@ internal class RiverPlayer(
             .setLoadControl(loadControl)
             .setAudioAttributes(audioAttributes, false)
             .build()
-        setupVideoPlayer(eventChannel, textureEntry, videoOutputEnabled, result)
+        setupVideoPlayer(eventChannel, textureEntry, result)
     }
 
     fun setDataSource(
@@ -313,7 +315,7 @@ internal class RiverPlayer(
         onEarlyPlay: (() -> Unit)? = null
     ) {
         if (isPausedPreview || (pausedPlaybackToken != null &&
-                (this.key != null || !videoOutputEnabled || videoOnly || liveStream ||
+                (this.key != null || !videoOutput.enabled || videoOnly || liveStream ||
                     podcast || startPlaying || handlesAudioFocus ||
                     !licenseUrl.isNullOrEmpty() || !clearKey.isNullOrEmpty() ||
                     initialPositionMs == null ||
@@ -492,7 +494,7 @@ internal class RiverPlayer(
             updateAudioFocusPolicy()
         }
         dashStartupRetry = startupRetry
-        reportInitialPosition = initialPositionMs != null
+        requestedStartMs = initialPositionMs
         if (!preserveDashTrack) {
             if (dashHeight != null && dashHeight > 0) {
                 setTrackParameters(Int.MAX_VALUE, dashHeight, Int.MAX_VALUE)
@@ -550,7 +552,7 @@ internal class RiverPlayer(
 
     private fun preparePausedPreviewIfOutputReady() {
         val preview = pausedPreview ?: return
-        if (disposed || preview.expired || !videoOutputEnabled ||
+        if (disposed || preview.expired || !videoOutput.enabled ||
             !preview.readiness.beginPreparation()) return
         logPausedPreview("prepareDispatched")
         exoPlayer?.prepare()
@@ -674,7 +676,7 @@ internal class RiverPlayer(
             preview.expired -> "expired"
             !isInitialized -> "notInitialized"
             !preview.readiness.hasRenderedFrame -> "frameMissing"
-            !videoOutputEnabled || !preview.readiness.hasOutput -> "noOutput"
+            !videoOutput.enabled || !preview.readiness.hasOutput -> "noOutput"
             player.playbackState != Player.STATE_READY -> "notReady"
             player.playWhenReady -> "playRequested"
             player.isCurrentMediaItemLive -> "live"
@@ -992,7 +994,6 @@ internal class RiverPlayer(
     private fun setupVideoPlayer(
         eventChannel: EventChannel,
         textureEntry: SurfaceTextureEntry,
-        videoOutputEnabled: Boolean,
         result: MethodChannel.Result
     ) {
         eventChannel.setStreamHandler(
@@ -1009,7 +1010,6 @@ internal class RiverPlayer(
         exoPlayer?.setVideoFrameMetadataListener { mediaTimeUs, releaseTimeNs, _, _ ->
             reverseFrames?.onVideoFrame(mediaTimeUs, releaseTimeNs)
         }
-        this.videoOutputEnabled = videoOutputEnabled
         exoPlayer?.addListener(object : Player.Listener {
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 if (!isPlaying) return
@@ -1042,6 +1042,12 @@ internal class RiverPlayer(
                     return
                 }
                 if (playbackState != Player.STATE_BUFFERING) loadControl.cancelRewindResume()
+                if (!isInitialized && (playbackState == Player.STATE_READY ||
+                    playbackState == Player.STATE_ENDED && startsAtEnd(requestedStartMs, getDuration()))) {
+                    dashStartupRetry?.finishStartup()
+                    isInitialized = true
+                    sendInitialized()
+                }
                 when (playbackState) {
                     Player.STATE_BUFFERING -> {
                         sendBufferingUpdate(true)
@@ -1051,27 +1057,13 @@ internal class RiverPlayer(
                     }
 
                     Player.STATE_READY -> {
-                        if (!isInitialized) {
-                            dashStartupRetry?.finishStartup()
-                            isInitialized = true
-                            sendInitialized()
-                        }
                         val event: MutableMap<String, Any> = HashMap()
                         event["event"] = "bufferingEnd"
                         eventSink.success(event)
                     }
 
                     Player.STATE_ENDED -> {
-                        // A start position at the end can skip STATE_READY.
-                        if (reportInitialPosition && !isInitialized && getDuration() >= 0L) {
-                            dashStartupRetry?.finishStartup()
-                            isInitialized = true
-                            sendInitialized()
-                        }
-                        val event: MutableMap<String, Any?> = HashMap()
-                        event["event"] = "completed"
-                        event["key"] = key
-                        eventSink.success(event)
+                        eventSink.success(mapOf("event" to "completed", "key" to key))
                     }
 
                     Player.STATE_IDLE -> {
@@ -1114,6 +1106,7 @@ internal class RiverPlayer(
                         "key" to key,
                         "positionMs" to failedPosition,
                         "backendRetryable" to retry.backendRetryable,
+                        "httpStatus" to retry.httpStatus,
                         "refusalStatus" to retry.refusalStatus,
                         "networkTransportFailure" to retry.networkTransportFailure,
                         "instanceRetryable" to retry.instanceRetryable,
@@ -1194,20 +1187,19 @@ internal class RiverPlayer(
         result.success(reply)
     }
 
-    fun setVideoOutputEnabled(enabled: Boolean) {
+    fun onVideoOutputChanged(enabled: Boolean) {
         // A Flutter texture may stop consuming frames with the screen off.
         // Keep the existing player and audio running without that output.
         if (!enabled) {
             endReversePlayback(resume = true, settle = true)
             reverseFrames?.clearHistory()
+            expirePausedPreview("screenOff")
         }
-        videoOutputEnabled = enabled
-        if (!enabled) expirePausedPreview("screenOff")
         if (key != null) applyVideoOutput()
     }
 
     private fun applyVideoOutput() {
-        val output = if (videoOutputEnabled && !reverseOutputClosing) {
+        val output = if (videoOutput.enabled && !reverseOutputClosing) {
             if (reverseFrames != null) bridgeInput else surface
         } else null
         attachVideoOutput(output)
@@ -1310,6 +1302,7 @@ internal class RiverPlayer(
 
     fun play() {
         if (isPausedPreview) return
+        videoOutput.restore()
         endReversePlayback(resume = true, settle = true)
         exoPlayer?.playWhenReady = true
     }
@@ -1437,7 +1430,7 @@ internal class RiverPlayer(
         if (isPausedPreview) return false
         val player = exoPlayer ?: return false
         val frames = reverseFrames
-        if (reverseRun != null || !videoOutputEnabled || bridgeInput == null ||
+        if (reverseRun != null || !videoOutput.enabled || bridgeInput == null ||
             !rate.isFinite() || rate !in 1.0..4.0 || !player.playWhenReady ||
             player.playbackState !in Player.STATE_BUFFERING..Player.STATE_READY ||
             !player.isCurrentMediaItemSeekable || player.isCurrentMediaItemLive || frames == null) {
@@ -1655,7 +1648,7 @@ internal class RiverPlayer(
             if (startupPlayRequested && exoPlayer?.playWhenReady == true) {
                 event["startedEarly"] = true
             }
-            if (reportInitialPosition) {
+            if (requestedStartMs != null) {
                 event["position"] = position
             }
             event["isLiveStream"] = exoPlayer?.isCurrentWindowLive

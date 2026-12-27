@@ -11,6 +11,7 @@ import '../../../player/states/player.dart';
 import '../../../player/views/components/backend_recovery_notice.dart';
 import '../../../player/views/components/player_instance_picker.dart';
 import '../../../settings/views/components/profile_picker.dart';
+import '../../../utils.dart' show wrapPlayerDialog;
 import '../../../videos/models/video.dart';
 import 'music_alternate_upload_button.dart';
 import 'previous_music_queue_action.dart';
@@ -57,32 +58,44 @@ void showMusicSelectionRecovery(
       isOnlineMusicPlaybackEntry(expected.occurrence.entry);
   showDialog<void>(
     context: context,
-    builder: (context) => AlertDialog(
+    builder: (context) => wrapPlayerDialog(AlertDialog(
+      scrollable: true,
       title: Text(expected.occurrence.title),
-      content: Text(musicSelectionStatusLabel(locals, expected)),
+      content: Column(mainAxisSize: MainAxisSize.min, children: [
+        Text(musicSelectionStatusLabel(locals, expected)),
+        const SizedBox(height: 8),
+        Wrap(alignment: WrapAlignment.center, children: [
+          if (chooseInstance != null)
+            TextButton(
+              onPressed: () {
+                Navigator.of(context).pop();
+                unawaited(chooseInstance());
+              },
+              child: Text(locals.chooseInstance),
+            ),
+          if (showInstances) const MusicInstanceSettingsButton(),
+          if (expected.failure case final failure?) ...[
+            RecordingFailureDetailsButton(failure: failure),
+            RecordingMediaHostButton(failure: failure),
+            ValueListenableBuilder(
+              valueListenable: player.musicSelectionFeedback,
+              builder: (context, current, _) =>
+                  !player.isClosed && identical(current, expected)
+                      ? RecordingConnectionActionButton(failure: failure)
+                      : const SizedBox.shrink(),
+            ),
+          ],
+          if (expected.backup case final backup?)
+            TextButton(
+              onPressed: () {
+                Navigator.of(context).pop();
+                unawaited(player.tryMusicSelectionBackup(expected));
+              },
+              child: Text(recordingBackupActionLabel(locals, backup)),
+            ),
+        ]),
+      ]),
       actions: [
-        if (chooseInstance != null)
-          TextButton(
-            onPressed: () {
-              Navigator.of(context).pop();
-              unawaited(chooseInstance());
-            },
-            child: Text(locals.chooseInstance),
-          ),
-        if (showInstances) const MusicInstanceSettingsButton(),
-        if (expected.failure case final failure?) ...[
-          RecordingFailureDetailsButton(failure: failure),
-          RecordingMediaHostButton(failure: failure),
-          RecordingConnectionActionButton(failure: failure),
-        ],
-        if (expected.backup case final backup?)
-          TextButton(
-            onPressed: () {
-              Navigator.of(context).pop();
-              unawaited(player.tryMusicSelectionBackup(expected));
-            },
-            child: Text(recordingBackupActionLabel(locals, backup)),
-          ),
         TextButton(
           autofocus: true,
           onPressed: () {
@@ -92,7 +105,7 @@ void showMusicSelectionRecovery(
           child: Text(locals.retry),
         ),
       ],
-    ),
+    )),
   );
 }
 
@@ -101,10 +114,12 @@ class MusicSelectionNotice extends StatelessWidget {
   const MusicSelectionNotice(
       {super.key,
       this.fallback,
+      this.autofocus = false,
       this.compact = false,
       this.failuresOnly = false});
 
   final Widget? fallback;
+  final bool autofocus;
   final bool compact;
   final bool failuresOnly;
 
@@ -122,8 +137,9 @@ class MusicSelectionNotice extends StatelessWidget {
         final label = musicSelectionStatusLabel(locals, selection);
         final failure = selection.failure;
         final backup = selection.backup;
-        final chooseInstance =
-            _chooseMusicSelectionInstance(context, player, selection);
+        final chooseInstance = selection.failed
+            ? _chooseMusicSelectionInstance(context, player, selection)
+            : null;
         final showBackup = !compact &&
             selection.failed &&
             backup == null &&
@@ -133,78 +149,76 @@ class MusicSelectionNotice extends StatelessWidget {
             backup == null &&
             !showBackup &&
             isOnlineMusicPlaybackEntry(selection.occurrence.entry);
+        final Widget notice;
         if (selection.failed && failure != null) {
-          return Material(
-            color: Theme.of(context).colorScheme.surfaceContainerHigh,
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
+          notice = Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Semantics(
+                  liveRegion: true,
+                  child: Text(label, textAlign: TextAlign.center)),
+              Wrap(
+                alignment: WrapAlignment.center,
                 children: [
-                  Semantics(
-                      liveRegion: true,
-                      child: Text(label, textAlign: TextAlign.center)),
-                  Wrap(
-                    alignment: WrapAlignment.center,
-                    children: [
-                      TextButton(
-                        onPressed: () => player.retryMusicSelection(selection),
-                        child: Text(locals.retry),
-                      ),
-                      if (chooseInstance != null)
-                        TextButton(
-                          onPressed: chooseInstance,
-                          child: Text(locals.chooseInstance),
-                        ),
-                      if (showInstances)
-                        MusicInstanceSettingsButton(compact: compact),
-                      if (backup != null)
-                        TextButton(
-                          onPressed: () =>
-                              player.tryMusicSelectionBackup(selection),
-                          child:
-                              Text(recordingBackupActionLabel(locals, backup)),
-                        ),
-                      RecordingFailureDetailsButton(failure: failure),
-                      RecordingMediaHostButton(failure: failure),
-                      RecordingConnectionActionButton(failure: failure),
-                      if (showBackup) const MusicPlaybackBackupButton(),
-                    ],
+                  TextButton(
+                    autofocus: autofocus,
+                    onFocusChange: autofocus ? revealFocusedRetry : null,
+                    onPressed: () => player.retryMusicSelection(selection),
+                    child: Text(locals.retry),
                   ),
+                  if (chooseInstance != null)
+                    TextButton(
+                      onPressed: chooseInstance,
+                      child: Text(locals.chooseInstance),
+                    ),
+                  if (showInstances)
+                    MusicInstanceSettingsButton(compact: compact),
+                  if (backup != null)
+                    TextButton(
+                      onPressed: () =>
+                          player.tryMusicSelectionBackup(selection),
+                      child: Text(recordingBackupActionLabel(locals, backup)),
+                    ),
+                  RecordingFailureDetailsButton(failure: failure),
+                  RecordingMediaHostButton(failure: failure),
+                  RecordingConnectionActionButton(failure: failure),
+                  if (showBackup) const MusicPlaybackBackupButton(),
                 ],
               ),
-            ),
+            ],
           );
+        } else {
+          notice = Row(children: [
+            if (!selection.failed)
+              const ExcludeSemantics(
+                child: SizedBox.square(
+                    dimension: 18,
+                    child: CircularProgressIndicator(strokeWidth: 2)),
+              ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Semantics(
+                liveRegion: true,
+                child: Text(label,
+                    maxLines: compact ? 1 : 3, overflow: TextOverflow.ellipsis),
+              ),
+            ),
+            if (selection.failed)
+              IconButton(
+                  autofocus: autofocus,
+                  tooltip: locals.retry,
+                  icon: const Icon(Icons.refresh),
+                  onPressed: () => player.retryMusicSelection(selection)),
+            if (showInstances) MusicInstanceSettingsButton(compact: compact),
+            if (showBackup) const Flexible(child: MusicPlaybackBackupButton()),
+          ]);
         }
         return Material(
           color: Theme.of(context).colorScheme.surfaceContainerHigh,
-          child: Padding(
+          child: SingleChildScrollView(
+            primary: false,
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-            child: Row(children: [
-              if (!selection.failed)
-                const ExcludeSemantics(
-                  child: SizedBox.square(
-                      dimension: 18,
-                      child: CircularProgressIndicator(strokeWidth: 2)),
-                ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Semantics(
-                  liveRegion: true,
-                  child: Text(label,
-                      maxLines: compact ? 1 : 3,
-                      overflow: TextOverflow.ellipsis),
-                ),
-              ),
-              if (selection.failed)
-                IconButton(
-                    tooltip: locals.retry,
-                    icon: const Icon(Icons.refresh),
-                    onPressed: () => player.retryMusicSelection(selection)),
-              if (showInstances) MusicInstanceSettingsButton(compact: compact),
-              if (showBackup)
-                const Flexible(child: MusicPlaybackBackupButton()),
-            ]),
+            child: notice,
           ),
         );
       },

@@ -1,15 +1,20 @@
 import 'package:clipious/app/states/app.dart';
+import 'package:clipious/downloads/models/downloaded_video.dart';
 import 'package:clipious/globals.dart';
 import 'package:clipious/home/models/db/home_layout.dart';
 import 'package:clipious/l10n/generated/app_localizations.dart';
 import 'package:clipious/main.dart' as app_main;
+import 'package:clipious/music/views/screens/music.dart';
 import 'package:clipious/player/models/media_event.dart';
+import 'package:clipious/player/models/playback_recovery.dart';
 import 'package:clipious/player/models/playback_session_persistence.dart';
+import 'package:clipious/player/models/recording_playback_failure.dart';
 import 'package:clipious/player/states/player.dart';
 import 'package:clipious/player/states/tv_player_controls.dart';
 import 'package:clipious/player/views/components/seek_preview.dart';
 import 'package:clipious/player/views/components/watch_chapter_markers.dart';
 import 'package:clipious/player/views/tv/components/player_controls.dart';
+import 'package:clipious/player/views/tv/screens/tv_player_view.dart';
 import 'package:clipious/settings/states/settings.dart';
 import 'package:clipious/videos/models/video.dart';
 import 'package:clipious/videos/models/video_chapter.dart';
@@ -26,6 +31,13 @@ class _TvTestPlayer extends TestPlayerCubit {
   _TvTestPlayer(super.initialState, super.settings);
 
   int? selected;
+  bool retainedOwner = false;
+
+  @override
+  bool get ownsAudioDecoder => retainedOwner || super.ownsAudioDecoder;
+
+  void setDownload(DownloadedVideo? file) => emit(state.copyWith(
+      isAudio: true, currentlyPlaying: null, offlineCurrentlyPlaying: file));
 
   @override
   Future<void> skipToVideo(int index) async {
@@ -167,6 +179,78 @@ void main() {
     await tester.pumpAndSettle();
   }
 
+  testWidgets('TV keeps recording actions when the player expands',
+      (tester) async {
+    try {
+      await showPlayer(tester);
+      tester.view.physicalSize = const Size(568, 230);
+      tester.view.devicePixelRatio = 1;
+      tester.platformDispatcher.textScaleFactorTestValue = 2;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      player.setEvent(const MediaEvent(
+          state: MediaState.error,
+          value: RecordingPlaybackFailure(
+              error: PlaybackFailureReason.separateMediaHost,
+              instance: null,
+              reason: PlaybackFailureReason.separateMediaHost,
+              stage: RecordingFailureStage.video)));
+      await tester.pumpAndSettle();
+      final retry = find.text('Retry');
+      expect(Focus.of(tester.element(retry)).hasPrimaryFocus, isTrue);
+      expect(retry.hitTestable(), findsOneWidget);
+      expect(find.text('Details'), findsOneWidget);
+      player.showBigPlayer();
+      await tester.pumpAndSettle();
+      expect(find.text('Details'), findsOneWidget);
+      player.setEvent(const MediaEvent(state: MediaState.ready));
+      await tester.pumpAndSettle();
+      expect(find.text('Details'), findsNothing);
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.runAsync(player.close);
+    }
+  });
+
+  testWidgets('TV player surface skips progress but follows source changes',
+      (tester) async {
+    const download = DownloadedVideo(
+        videoId: 'saved', title: 'Saved', lengthSeconds: 60, quality: 'audio');
+    app_main.darkColorScheme = ThemeData.dark().colorScheme;
+    try {
+      player.retainedOwner = true;
+      player.setDownload(download);
+      await tester.pumpWidget(MaterialApp(
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: TvPlayerScreen.download(
+            download: download, fromMusic: true, musicOwner: player),
+      ));
+      final surface = find.byType(MusicScreen.tvAudio().runtimeType);
+      final first = tester.widget(surface);
+      for (var second = 3; second <= 5; second++) {
+        player.tick(Duration(seconds: second));
+        await tester.pump();
+        expect(tester.widget(surface), same(first));
+      }
+      player.setDownload(download.copyWith(videoId: 'next'));
+      await tester.pump();
+      expect(tester.widget(surface), isNot(same(first)));
+      player.setDownload(null);
+      await tester.pump();
+      expect(surface, findsNothing);
+      player.setEvent(const MediaEvent(state: MediaState.error));
+      await tester.pump();
+      final locals =
+          AppLocalizations.of(tester.element(find.byType(Scaffold)))!;
+      expect(find.text(locals.couldntLoadVideo), findsOneWidget);
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.runAsync(player.close);
+    }
+  });
+
   testWidgets('TV progress does not scan a hidden video queue', (tester) async {
     final videos = CountingVideoQueue(
         List.generate(1000, (index) => Video(videoId: 'entry-$index')));
@@ -236,7 +320,8 @@ void main() {
     await tester.pumpAndSettle();
   }
 
-  testWidgets('hidden TV controls skip ticks and reveal the current playhead',
+  testWidgets(
+      'TV ticks skip hidden controls and update only the visible timeline',
       (tester) async {
     addTearDown(() => tester.runAsync(player.close));
     await showPlayer(tester);
@@ -268,11 +353,20 @@ void main() {
         of: find.byType(AnimatedFractionallySizedBox),
         matching: find.byType(FractionallySizedBox));
     expect(tester.widget<FractionallySizedBox>(bar).widthFactor, .75);
+    await tester.pumpAndSettle();
+    final focus = Focus.of(tester.element(find.byIcon(Icons.play_arrow)));
+    expect(focus.hasPrimaryFocus, isTrue);
+    builds = 0;
     player.tick(const Duration(seconds: 18));
     await tester.pumpAndSettle();
     expect(find.text('00:18 / 01:00'), findsOneWidget);
     expect(find.text('00:15 · First section'), findsOneWidget);
     expect(tester.widget<FractionallySizedBox>(bar).widthFactor, .3);
+    player.tick(const Duration(milliseconds: 18750));
+    await tester.pumpAndSettle();
+    expect(tester.widget<FractionallySizedBox>(bar).widthFactor, .3125);
+    expect(focus.hasPrimaryFocus, isTrue);
+    expect(builds, 0);
     expect(player.state.isPlaying, isFalse);
     await tester.pumpWidget(const SizedBox.shrink());
   });

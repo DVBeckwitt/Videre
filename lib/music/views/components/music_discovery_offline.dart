@@ -32,7 +32,7 @@ class MusicDiscoveryOffline extends StatelessWidget {
       BlocBuilder<DownloadManagerCubit, DownloadManagerState>(
         bloc: manager,
         buildWhen: (before, after) =>
-            !listEquals(before.videos, after.videos) ||
+            !sameDownloadRecords(before.videos, after.videos) ||
             before.wifiOnly != after.wifiOnly ||
             before.waitingForWifi != after.waitingForWifi ||
             before.wifiConnected != after.wifiConnected ||

@@ -6,6 +6,11 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:river_player/river_player.dart';
+import 'package:river_player/src/hls/hls_parser/exception.dart';
+import 'package:river_player/src/hls/hls_parser/hls_master_playlist.dart';
+import 'package:river_player/src/hls/hls_parser/hls_media_playlist.dart';
+import 'package:river_player/src/hls/hls_parser/hls_playlist_parser.dart';
+import 'package:river_player/src/hls/hls_parser/util.dart';
 import 'package:river_player/src/video_player/method_channel_video_player.dart';
 import 'package:river_player/src/video_player/video_player.dart'
     show VideoPlayerController;
@@ -148,6 +153,178 @@ void main() {
   VideoPlayerPlatform.instance = platform;
   setUp(platform.reset);
   tearDown(platform.disposeRemainingTextures);
+
+  group('track discovery', () {
+    const origin = 'https://instance.example';
+    const dash = '''<MPD><Period><AdaptationSet mimeType="video/mp4">
+      <Representation id="1" width="1280" height="720" bandwidth="1000000"/>
+      </AdaptationSet><AdaptationSet mimeType="audio/mp4" lang="en"/>
+      </Period></MPD>''';
+    const hls = '#EXTM3U\n'
+        '#EXT-X-STREAM-INF:BANDWIDTH=100000,RESOLUTION=640x360\n'
+        'video.m3u8\n';
+    BetterPlayerController createController() {
+      final controller = BetterPlayerController(const BetterPlayerConfiguration(
+          autoPlay: false, handleLifecycle: false, allowedScreenSleep: true));
+      addTearDown(() async {
+        controller.dispose();
+        await Future<void>.delayed(Duration.zero);
+      });
+      return controller;
+    }
+
+    for (final (format, url, body, height) in [
+      (BetterPlayerVideoFormat.dash, '$origin/manifest.mpd', dash, 720),
+      (BetterPlayerVideoFormat.hls, '$origin/dash/playlist.m3u8', hls, 360),
+      (BetterPlayerVideoFormat.other, '$origin/video.mp4?q=dash', null, null),
+      (BetterPlayerVideoFormat.ss, '$origin/m3u8/stream', null, null),
+      (null, '$origin/dash/manifest', dash, 720),
+      (null, '$origin/manifest.mpd', dash, 720),
+      (null, '$origin/video.mp4?token=dash', null, null),
+      (null, '$origin/playlist.m3u8', hls, 360),
+      (null, '$origin/bom.m3u8', '\uFEFF \t$hls', 360),
+      (null, '$origin/playlist.m3u8?token=dash', hls, 360),
+      (null, '$origin/dash/playlist.m3u8', hls, 360),
+      (BetterPlayerVideoFormat.hls, '$origin/blank.m3u8', ' \n ', null),
+      (BetterPlayerVideoFormat.dash, '$origin/empty.mpd', '', null),
+      (BetterPlayerVideoFormat.dash, 'https://media.example/dash', null, null),
+    ]) {
+      test('uses $format for $url', () async {
+        final controller = createController();
+        final requests = <String>[];
+        await controller.setupDataSource(
+            BetterPlayerDataSource(BetterPlayerDataSourceType.network, url,
+                videoFormat: format, mediaCompanions: const {'origin': origin},
+                trackManifestLoader: (requested) async {
+              requests.add(requested);
+              return body;
+            }),
+            initialAudioTrackSelector: (_) => null);
+        expect(requests, [if (body != null) url]);
+        expect(controller.betterPlayerAsmsTracks.lastOrNull?.height, height);
+        if (height == 720) {
+          expect(controller.betterPlayerAsmsAudioTracks!.single.language, 'en');
+        }
+        if (height == null) {
+          expect(controller.betterPlayerAsmsAudioTracks, isNull);
+        }
+        expect(platform.sources.single.source.uri, url);
+      });
+    }
+
+    test('a repeated source drops its previous manifest before parsing',
+        () async {
+      final controller = createController();
+      final pending = Completer<String?>();
+      var requests = 0;
+      final source = BetterPlayerDataSource(
+          BetterPlayerDataSourceType.network, '$origin/manifest.mpd',
+          videoFormat: BetterPlayerVideoFormat.dash,
+          mediaCompanions: const {'origin': origin},
+          trackManifestLoader: (_) =>
+              ++requests == 1 ? pending.future : Future.value(dash));
+      try {
+        await expectLater(() async {
+          await controller.setupDataSource(source);
+          await controller.setupDataSource(source,
+              initialAudioTrackSelector: (_) => null);
+          pending.complete('<broken');
+          await Future<void>.delayed(Duration.zero);
+        }, prints(isNot(contains('Exception on DASH parse'))));
+        expect(requests, 2);
+        expect(controller.betterPlayerAsmsTracks.single.height, 720);
+      } finally {
+        if (!pending.isCompleted) pending.complete(null);
+      }
+    });
+
+    test(
+        'overlapping loads of the same source add only one subtitle off option',
+        () async {
+      final controller = createController();
+      final source = BetterPlayerDataSource(
+          BetterPlayerDataSourceType.network, '$origin/manifest.mpd',
+          videoFormat: BetterPlayerVideoFormat.dash, inlineDashManifest: dash);
+      await Future.wait([
+        controller.setupDataSource(source),
+        controller.setupDataSource(source),
+      ]);
+      expect(controller.betterPlayerSubtitlesSourceList.single.type,
+          BetterPlayerSubtitlesSourceType.none);
+    });
+
+    Future<HlsMediaPlaylist> hlsTiming(String timestamp,
+            {String offset = '-1', String first = '1.5'}) async =>
+        await HlsPlaylistParser.create().parseString(
+            null,
+            '#EXTM3U\n#EXT-X-TARGETDURATION:3\n#EXT-X-START:TIME-OFFSET=$offset\n'
+            '#EXTINF:$first,\na.ts\n#EXT-X-PROGRAM-DATE-TIME:$timestamp\n'
+            '#EXTINF:2.25,\nb.ts\n#EXT-X-ENDLIST\n') as HlsMediaPlaylist;
+
+    test('HLS includes the last segment in duration and negative offsets',
+        () async {
+      final playlist = await hlsTiming('2026-12-26T03:00:01Z');
+      expect(playlist.durationUs, 3750000);
+      expect(playlist.startOffsetUs, 2750000);
+    });
+
+    test('HLS preserves whole microseconds in fractional segment times',
+        () async {
+      final playlist = await hlsTiming('2026-12-26T03:00:01Z',
+          first: '2.002', offset: '2.002');
+      expect(playlist.segments.last.relativeStartTimeUs, 2002000);
+      expect(playlist.startOffsetUs, 2002000);
+      expect(playlist.durationUs, 4252000);
+    });
+
+    test('HLS caps preferred start positions at the playlist boundaries',
+        () async {
+      const time = '2026-12-26T03:00:01Z';
+      expect((await hlsTiming(time, offset: '-10')).startOffsetUs, 0);
+      expect((await hlsTiming(time, offset: '10')).startOffsetUs, 3750000);
+    });
+
+    test('HLS selection flags ignore quoted values and vendor attributes',
+        () async {
+      final playlist = await HlsPlaylistParser.create().parseString(
+          Uri.parse('https://instance.example/master.m3u8'),
+          '#EXTM3U\n'
+          '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",URI="fr.m3u8?DEFAULT=YES",'
+          'NAME="fr,DEFAULT=YES,AUTOSELECT=YES,FORCED=YES,fr",X-DEFAULT=YES,DEFAULT=NO\n'
+          '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="English",'
+          'URI="en.m3u8",DEFAULT=YES,AUTOSELECT=YES\n'
+          '#EXT-X-STREAM-INF:BANDWIDTH=100000,AUDIO="audio"\n'
+          'video.m3u8\n') as HlsMasterPlaylist;
+      expect(playlist.audios.first.format.selectionFlags, 0);
+      expect(playlist.audios.last.format.selectionFlags,
+          Util.selectionFlagDefault | Util.selectionFlagAutoSelect);
+    });
+
+    test('HLS program time uses microseconds and the segment offset', () async {
+      final epoch = DateTime.utc(2026, 12, 26, 3, 0, 0, 123, 456);
+      for (final timestamp in [
+        '2026-12-26T03:00:01.623456Z',
+        '2026-12-26t03:00:01.623456z',
+        '2026-12-26t08:30:01,623456+5:30',
+        '2026-12-26T03:00:01.623456',
+        '2026-12-26T08:30:01.623456+05:30',
+        '2026-12-25T22:00:01.623456-0500',
+      ]) {
+        final playlist = await hlsTiming(timestamp);
+        expect(playlist.startTimeUs, epoch.microsecondsSinceEpoch,
+            reason: timestamp);
+      }
+      await expectLater(
+          hlsTiming('bad timestamp'), throwsA(isA<ParserException>()));
+    });
+
+    test('the HLS parser rejects missing and truncated headers', () async {
+      for (final input in [' \n ', '#EXT']) {
+        await expectLater(HlsPlaylistParser.create().parseString(null, input),
+            throwsA(isA<UnrecognizedInputFormatException>()));
+      }
+    });
+  });
 
   test('delayed memory staging cannot replace the current decoder source',
       () async {
@@ -1086,6 +1263,200 @@ void main() {
       }
     });
 
+    test('a fresh end seek reports completion once when readiness arrives',
+        () async {
+      final events = <BetterPlayerEventType>[];
+      final controller = controllerWithResume()
+        ..addEventsListener((event) => events.add(event.betterPlayerEventType));
+      platform.holdInitialization = true;
+      try {
+        final setup = controller.setupDataSource(video(),
+            initialPosition: platform.duration);
+        await Future<void>.delayed(Duration.zero);
+        final load = platform.sources.single;
+        platform.initialize(load);
+        platform.emit(
+            load.textureId,
+            VideoEvent(
+                key: load.source.key, eventType: VideoEventType.completed));
+        await setup.timeout(const Duration(seconds: 1));
+        await Future<void>.delayed(Duration.zero);
+        expect(controller.videoPlayerController!.value.hasError, isFalse);
+        expect(events.where((event) => event == BetterPlayerEventType.finished),
+            hasLength(1));
+      } finally {
+        controller.dispose();
+        await Future<void>.delayed(Duration.zero);
+      }
+    });
+
+    test('ending before readiness fails setup without finishing the video',
+        () async {
+      final events = <BetterPlayerEventType>[];
+      final controller = controllerWithResume()
+        ..addEventsListener((event) => events.add(event.betterPlayerEventType));
+      final source = video();
+      try {
+        await controller.setupDataSource(source,
+            initialPosition: Duration.zero);
+        final previous = platform.sources.single;
+        platform.holdInitialization = true;
+        final setup = controller.setupDataSource(source);
+        await Future<void>.delayed(Duration.zero);
+        final active = platform.sources.last;
+        void end(String key) => platform.emit(active.textureId,
+            VideoEvent(key: key, eventType: VideoEventType.completed));
+
+        end(previous.source.key);
+        await Future<void>.delayed(Duration.zero);
+        expect(controller.currentSourceInitializationEvent, isNull);
+        end(active.source.key);
+        await expectLater(setup.timeout(const Duration(seconds: 1)),
+            throwsA(isA<PlatformException>()));
+        expect(events, contains(BetterPlayerEventType.exception));
+        expect(events, isNot(contains(BetterPlayerEventType.finished)));
+
+        final replacement = controller.setupDataSource(source,
+            initialPosition: platform.duration);
+        await Future<void>.delayed(Duration.zero);
+        final last = platform.sources.last;
+        platform.initialize(last);
+        end(last.source.key);
+        await replacement;
+        await Future<void>.delayed(Duration.zero);
+        expect(controller.videoPlayerController!.value.hasError, isFalse);
+        expect(events.where((event) => event == BetterPlayerEventType.finished),
+            hasLength(1));
+      } finally {
+        controller.dispose();
+        await Future<void>.delayed(Duration.zero);
+      }
+    });
+
+    for (final earlyEnd in [false, true]) {
+      test('an immediate retry owns its own setup error (ended: $earlyEnd)',
+          () async {
+        final native = VideoPlayerController();
+        addTearDown(native.dispose);
+        final url = video().url;
+        Future<Object?> open() => native
+            .setNetworkDataSource(url)
+            .then<Object?>((_) => null, onError: (Object failure) => failure);
+        late Future<Object?> retry;
+        void onFailure() {
+          if (!native.value.hasError) return;
+          native.removeListener(onFailure);
+          retry = open();
+        }
+
+        native.addListener(onFailure);
+        platform.holdInitialization = true;
+        final original = open();
+        await Future<void>.delayed(Duration.zero);
+        final load = platform.sources.single;
+        platform.holdInitialization = false;
+        if (earlyEnd) {
+          platform.emit(
+              load.textureId,
+              VideoEvent(
+                  key: load.source.key, eventType: VideoEventType.completed));
+        } else {
+          platform.streams[load.textureId]!.addError(PlatformException(
+              code: 'VideoError', details: {'key': load.source.key}));
+        }
+        expect(await original, isA<PlatformException>());
+        expect(await retry, isNull);
+        expect(native.value.initialized, isTrue);
+      });
+    }
+
+    test('initialization cannot pause a replacement started by a listener',
+        () async {
+      final native = VideoPlayerController();
+      addTearDown(native.dispose);
+      late Future<void> next;
+      void replace() {
+        if (!native.value.initialized) return;
+        native.removeListener(replace);
+        platform.holdInitialization = true;
+        next = native.setNetworkDataSource(video().url);
+      }
+
+      native.addListener(replace);
+      await native.setNetworkDataSource(video().url);
+      expect(platform.sources, hasLength(2));
+      expect(platform.commands, isNot(contains('pause')));
+      platform.initialize(platform.sources.last);
+      await next;
+    });
+
+    test('retry resumes only the current recording at its failed position',
+        () async {
+      final controller = BetterPlayerController(const BetterPlayerConfiguration(
+          handleLifecycle: false, allowedScreenSleep: true));
+      addTearDown(controller.dispose);
+      final events = <BetterPlayerEventType>[];
+      controller.addEventsListener(
+          (event) => events.add(event.betterPlayerEventType));
+      for (final second in [5, 11]) {
+        await controller.setupDataSource(video(),
+            initialPosition: Duration(seconds: second));
+        final load = platform.sources.last;
+        platform.streams[load.textureId]!.addError(PlatformException(
+            code: 'VideoError', details: {'key': load.source.key}));
+        await Future<void>.delayed(Duration.zero);
+        expect(controller.videoPlayerController!.value.hasError, isTrue);
+      }
+      events.clear();
+      await controller.retryDataSource();
+      expect(platform.sources.last.source.initialPosition,
+          const Duration(seconds: 11));
+      expect(controller.videoPlayerController!.value.position,
+          const Duration(seconds: 11));
+      expect(platform.commands, isNot(contains(startsWith('seek:'))));
+      expect(events.where((e) => e == BetterPlayerEventType.initialized),
+          hasLength(1));
+    });
+
+    test('retry with a configured start and autoplay resumes once', () async {
+      final controller = BetterPlayerController(const BetterPlayerConfiguration(
+          startAt: Duration(seconds: 40),
+          autoPlay: true,
+          handleLifecycle: false,
+          allowedScreenSleep: true));
+      addTearDown(controller.dispose);
+      await controller.setupDataSource(video(),
+          initialPosition: const Duration(seconds: 5));
+      final load = platform.sources.last;
+      platform.streams[load.textureId]!.addError(PlatformException(
+          code: 'VideoError',
+          details: {'key': load.source.key, 'positionMs': 11000}));
+      await Future<void>.delayed(Duration.zero);
+      platform.commands.clear();
+      await controller.retryDataSource();
+      expect(platform.sources.last.source.initialPosition,
+          const Duration(seconds: 11));
+      expect(
+          platform.commands.where((c) => c == 'play' || c.startsWith('seek:')),
+          ['play']);
+    });
+
+    test('a track chosen while loading stays selected without a starting cap',
+        () async {
+      final controller = controllerWithResume();
+      addTearDown(controller.dispose);
+      platform.holdInitialization = true;
+      final setup =
+          controller.setupDataSource(video(), initialPosition: Duration.zero);
+      await Future<void>.delayed(Duration.zero);
+      final selected =
+          BetterPlayerAsmsTrack('mid', 640, 360, 200000, 30, null, null);
+      controller.setTrack(selected);
+      platform.initialize(platform.sources.single);
+      await setup;
+      expect(controller.betterPlayerAsmsTrack, same(selected));
+    });
+
     test('errors keep the active load and its last good position', () async {
       final controller = controllerWithResume();
       final source = video();
@@ -1124,6 +1495,27 @@ void main() {
         controller.dispose();
         await Future<void>.delayed(Duration.zero);
       }
+    });
+
+    test('uncapped DASH retry keeps a track selected before native creation',
+        () async {
+      final controller = controllerWithResume();
+      addTearDown(controller.dispose);
+      final release = platform.creationReleased = Completer<void>();
+      final original = controller.setupDataSource(
+          BetterPlayerDataSource(BetterPlayerDataSourceType.network,
+              'https://example.com/video.mpd',
+              videoFormat: BetterPlayerVideoFormat.dash,
+              inlineDashManifest: '<MPD><Period/></MPD>'),
+          initialPosition: Duration.zero);
+      final picked = BetterPlayerAsmsTrack(
+          'selected', 854, 480, 1000000, null, null, 'video/mp4');
+      controller.setTrack(picked);
+      final retry = controller.retryDataSource();
+      release.complete();
+      await Future.wait([original, retry]);
+      expect(platform.sources.single.source.initialDashHeight, 480);
+      expect(controller.betterPlayerAsmsTrack, same(picked));
     });
 
     test(
@@ -1201,6 +1593,243 @@ void main() {
       }
     });
   });
+
+  test('retry while loading cannot autoplay the replacement before readiness',
+      () async {
+    final controller = BetterPlayerController(const BetterPlayerConfiguration(
+        autoPlay: true, handleLifecycle: false, allowedScreenSleep: true));
+    addTearDown(controller.dispose);
+    platform.holdInitialization = true;
+    final original = controller.setupDataSource(BetterPlayerDataSource(
+        BetterPlayerDataSourceType.network, 'https://example.com/video.mp4',
+        videoFormat: BetterPlayerVideoFormat.other));
+    await Future<void>.delayed(Duration.zero);
+    expect(platform.sources, hasLength(1));
+    final retry = controller.retryDataSource();
+    final selected =
+        BetterPlayerAsmsTrack('mid', 640, 360, 200000, 30, null, null);
+    controller.setTrack(selected);
+    await original;
+    expect(platform.sources, hasLength(2));
+    expect(platform.commands, isNot(contains('play')));
+    expect(controller.betterPlayerAsmsTrack, same(selected));
+    platform.initialize(platform.sources.last);
+    await retry;
+    expect(
+        platform.commands.where((command) => command == 'play'), hasLength(1));
+  });
+
+  test(
+      'a late seek cannot play a failed decoder or overwrite its last position',
+      () async {
+    final controller = BetterPlayerController(const BetterPlayerConfiguration(
+        autoPlay: true, handleLifecycle: false, allowedScreenSleep: true));
+    addTearDown(controller.dispose);
+    await controller.setupDataSource(BetterPlayerDataSource(
+        BetterPlayerDataSourceType.podcast, 'file:///local/episode.mp4'));
+    final load = platform.sources.single;
+    final events = <BetterPlayerEventType>[];
+    controller
+        .addEventsListener((event) => events.add(event.betterPlayerEventType));
+    platform.commands.clear();
+    final seek = controller.seekTo(const Duration(seconds: 40));
+    await platform.seekStarted.future;
+    platform.streams[load.textureId]!.addError(PlatformException(
+        code: 'VideoError',
+        details: {'key': load.source.key, 'positionMs': 11000}));
+    await Future<void>.delayed(Duration.zero);
+    platform.seekReleased.complete();
+    await seek;
+    expect(platform.commands, isNot(contains('play')));
+    expect(events, isNot(contains(BetterPlayerEventType.seekTo)));
+    expect(controller.videoPlayerController!.value.position,
+        const Duration(seconds: 11));
+  });
+
+  for (final interruption in ['pause', 'error']) {
+    test('podcast retry seeks once and respects $interruption during the seek',
+        () async {
+      final controller = BetterPlayerController(const BetterPlayerConfiguration(
+          autoPlay: true, handleLifecycle: false, allowedScreenSleep: true));
+      addTearDown(controller.dispose);
+      await controller.setupDataSource(BetterPlayerDataSource(
+          BetterPlayerDataSourceType.podcast, 'file:///local/episode.mp4'));
+      final load = platform.sources.single;
+      platform.streams[load.textureId]!.addError(PlatformException(
+          code: 'VideoError',
+          details: {'key': load.source.key, 'positionMs': 11000}));
+      await Future<void>.delayed(Duration.zero);
+      platform.commands.clear();
+      final retry = controller.retryDataSource();
+      await platform.seekStarted.future;
+      if (interruption == 'pause') {
+        await controller.pause();
+      } else {
+        final active = platform.sources.last;
+        platform.streams[active.textureId]!.addError(PlatformException(
+            code: 'VideoError', details: {'key': active.source.key}));
+        await Future<void>.delayed(Duration.zero);
+      }
+      platform.seekReleased.complete();
+      await retry;
+      expect(
+          platform.commands.where((c) => c == 'play' || c.startsWith('seek:')),
+          ['seek:11']);
+      expect(controller.isPlaying(), isFalse);
+      if (interruption == 'error') {
+        platform.seekStarted = Completer<void>();
+        platform.commands.clear();
+        await controller.retryDataSource();
+        expect(
+            platform.commands
+                .where((c) => c == 'play' || c.startsWith('seek:')),
+            ['seek:11', 'play']);
+      }
+    });
+  }
+
+  for (final endedBySeek in [false, true]) {
+    test('a finished podcast cancels pending autoplay (seek: $endedBySeek)',
+        () async {
+      platform.duration = const Duration(seconds: 40);
+      platform.seekReleased.complete();
+      final controller = BetterPlayerController(BetterPlayerConfiguration(
+          startAt: endedBySeek ? const Duration(seconds: 50) : null,
+          autoPlay: true,
+          handleLifecycle: true,
+          allowedScreenSleep: true));
+      addTearDown(controller.dispose);
+      final events = <BetterPlayerEventType>[];
+      controller.addEventsListener(
+          (event) => events.add(event.betterPlayerEventType));
+      if (!endedBySeek)
+        controller.setAppLifecycleState(AppLifecycleState.paused);
+      await controller.setupDataSource(BetterPlayerDataSource(
+          BetterPlayerDataSourceType.podcast, 'file:///local/episode.mp4'));
+      if (!endedBySeek) {
+        final load = platform.sources.single;
+        platform.emit(
+            load.textureId,
+            VideoEvent(
+                key: load.source.key, eventType: VideoEventType.completed));
+        await Future<void>.delayed(Duration.zero);
+        controller.setAppLifecycleState(AppLifecycleState.resumed);
+      }
+      expect(events, contains(BetterPlayerEventType.finished));
+      expect(platform.commands, isNot(contains('play')));
+      expect(controller.isPlaying(), isFalse);
+    });
+  }
+
+  for (final manual in [false, true]) {
+    test(
+        'hidden podcast waits for visibility and respects explicit pause: $manual',
+        () async {
+      final controller = BetterPlayerController(const BetterPlayerConfiguration(
+          autoPlay: true, handleLifecycle: true, allowedScreenSleep: true));
+      addTearDown(controller.dispose);
+      platform.holdInitialization = true;
+      final setup = controller.setupDataSource(BetterPlayerDataSource(
+          BetterPlayerDataSourceType.podcast, 'file:///local/episode.mp4'));
+      await Future<void>.delayed(Duration.zero);
+      controller.setAppLifecycleState(AppLifecycleState.paused);
+      platform.initialize(platform.sources.single);
+      await setup;
+      expect(platform.playing, isFalse);
+      if (manual) await controller.pause();
+      controller.setAppLifecycleState(AppLifecycleState.resumed);
+      await Future<void>.delayed(Duration.zero);
+      expect(platform.playing, !manual);
+    });
+  }
+
+  test('a manual pause during setup cancels pending autoplay', () async {
+    final controller = BetterPlayerController(const BetterPlayerConfiguration(
+        autoPlay: true, handleLifecycle: false, allowedScreenSleep: true));
+    addTearDown(controller.dispose);
+    platform.holdInitialization = true;
+    final setup = controller.setupDataSource(BetterPlayerDataSource(
+        BetterPlayerDataSourceType.podcast, 'file:///local/episode.mp4'));
+    await Future<void>.delayed(Duration.zero);
+    await controller.pause();
+    platform.initialize(platform.sources.single);
+    await setup;
+    expect(platform.commands, isNot(contains('play')));
+    expect(controller.isPlaying(), isFalse);
+  });
+
+  for (final retry in [false, true]) {
+    test('queued completion cannot finish a new load (retry: $retry)',
+        () async {
+      final controller = BetterPlayerController(const BetterPlayerConfiguration(
+          handleLifecycle: false, allowedScreenSleep: true));
+      final source = BetterPlayerDataSource(
+          BetterPlayerDataSourceType.network, 'https://example.com/video.mp4',
+          videoFormat: BetterPlayerVideoFormat.other);
+      final events = <BetterPlayerEventType>[];
+      controller.addEventsListener(
+          (event) => events.add(event.betterPlayerEventType));
+      try {
+        await controller.setupDataSource(source);
+        await controller.play();
+        final native = controller.videoPlayerController!;
+        late Future<void> next;
+        void replace() {
+          if (native.value.isPlaying ||
+              native.value.position != platform.duration) return;
+          native.removeListener(replace);
+          next = retry
+              ? controller.retryDataSource()
+              : controller.setupDataSource(source);
+        }
+
+        native.addListener(replace);
+        void end() {
+          final load = platform.sources.last;
+          platform.emit(
+              load.textureId,
+              VideoEvent(
+                  key: load.source.key, eventType: VideoEventType.completed));
+        }
+
+        platform.holdInitialization = true;
+        end();
+        await Future<void>.delayed(Duration.zero);
+        expect(platform.sources, hasLength(2));
+        expect(events, isNot(contains(BetterPlayerEventType.finished)));
+        final loading = platform.sources.last;
+        platform.emit(
+            loading.textureId,
+            VideoEvent(
+                key: loading.source.key,
+                eventType: VideoEventType.bufferingStart));
+        platform.emit(
+            loading.textureId,
+            VideoEvent(
+                key: loading.source.key,
+                eventType: VideoEventType.bufferingUpdate,
+                buffered: [
+                  DurationRange(Duration.zero, const Duration(seconds: 2))
+                ]));
+        await Future<void>.delayed(Duration.zero);
+        expect(
+            events,
+            containsAllInOrder([
+              BetterPlayerEventType.bufferingStart,
+              BetterPlayerEventType.bufferingUpdate,
+            ]));
+        platform.initialize(loading);
+        await next;
+        end();
+        await Future<void>.delayed(Duration.zero);
+        expect(events.where((e) => e == BetterPlayerEventType.finished),
+            hasLength(1));
+      } finally {
+        controller.dispose();
+        await Future<void>.delayed(Duration.zero);
+      }
+    });
+  }
 
   test('a late completion cannot finish a replacement playing the same URL',
       () async {

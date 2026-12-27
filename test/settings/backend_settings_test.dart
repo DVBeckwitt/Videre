@@ -145,7 +145,11 @@ void main() {
       await tester.runAsync(() => db.upsertServer(account));
       await tester.pumpWidget(testApp(tv
           ? const TvManageSingleServerScreen(server: account)
-          : const ManageSingleServerScreen(server: account)));
+          : Navigator(
+              onGenerateRoute: (_) => MaterialPageRoute<void>(
+                builder: (_) => const ManageSingleServerScreen(server: account),
+              ),
+            )));
       await tester.pumpAndSettle();
 
       Future<void> selectTile(String label) async {
@@ -162,6 +166,13 @@ void main() {
           await tester.tap(tile);
         }
         await tester.pumpAndSettle();
+        if (!tv && find.byType(AlertDialog).evaluate().isNotEmpty) {
+          final dialog = tester.element(find.byType(AlertDialog));
+          expect(Navigator.of(dialog),
+              same(Navigator.of(dialog, rootNavigator: true)),
+              reason:
+                  'The floating player covers dialogs in the inner navigator.');
+        }
       }
 
       await selectTile('How do I find this address?');

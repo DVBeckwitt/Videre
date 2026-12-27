@@ -270,7 +270,7 @@ void main() {
     final master = 'http://127.0.0.1:${server.port}/master.m3u8';
     const manifest = '#EXTM3U\n'
         '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="English",LANGUAGE="en",URI="en.m3u8"\n'
-        '#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="text",NAME="English",URI="text/subs.m3u8"\n'
+        '#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="text",NAME="English",DEFAULT=YES,URI="text/subs.m3u8"\n'
         '#EXT-X-STREAM-INF:BANDWIDTH=48000,AUDIO="audio",SUBTITLES="text"\nvideo.m3u8\n';
     for (final captions in [false, true]) {
       final result = await BetterPlayerHlsUtils.parse(manifest, master,
@@ -279,6 +279,7 @@ void main() {
       expect(result.tracks!.last.bitrate, 48000);
       expect(result.audios!.single.language, 'en');
       expect(result.subtitles, hasLength(captions ? 1 : 0));
+      if (captions) expect(result.subtitles!.single.isDefault, isTrue);
       expect(requests, captions ? ['/text/subs.m3u8'] : isEmpty);
     }
   });

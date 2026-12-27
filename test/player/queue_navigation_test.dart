@@ -880,6 +880,30 @@ void main() {
 
   group('Next occurrence lookup', () {
     const labels = MusicMetadata(title: 'Song', artist: 'Artist');
+
+    test('media updates reuse the active queue index until the source changes',
+        () async {
+      final rows = List.generate(
+          1000, (i) => Video(videoId: 'repeat', queueEntryId: 'copy-$i'));
+      final queue = CountingVideoQueue(rows);
+      final fixture = _LookupPlayer(
+          PlayerState.init(null).copyWith(
+              videos: queue, currentlyPlaying: rows.last, isHidden: false),
+          settings);
+      addTearDown(fixture.close);
+      queue.visits = 0;
+      for (var pass = 0; pass < 6; pass++) {
+        expect(fixture.currentIndex, rows.length - 1);
+      }
+      expect(queue.visits, lessThanOrEqualTo(rows.length));
+      fixture.replace(rows.reversed.toList());
+      expect(fixture.currentIndex, 0);
+      fixture.replace([rows.first]);
+      expect(fixture.currentIndex, -1);
+      fixture.replace([rows.first, rows.last]);
+      expect(fixture.currentIndex, 1);
+    });
+
     for (final automatic in [false, true]) {
       for (final missing in [0, 500]) {
         test(
@@ -4728,6 +4752,7 @@ void main() {
       bool companionRendition = false,
       bool companionOnly = false,
       bool noRenditions = false,
+      bool incompleteMetadata = false,
       bool backendFallback = false,
       bool backupInstance = false,
     }) async {
@@ -4782,16 +4807,20 @@ void main() {
       ];
       final deferToPlayback = multipleRenditions ||
           useCompanion ||
+          incompleteMetadata ||
           backendFallback ||
           backupInstance;
       Video upload(String id) {
+        final incomplete = incompleteMetadata && id == originalId;
         final connection = BackendPlayback(server,
             activityRoute: route,
             backendRetries: PlaybackInstanceFallback.backendRetries(db));
         return Video(
           videoId: id,
-          isListed: backendFallback || backupInstance ? true : null,
-          lengthSeconds: 180,
+          isListed:
+              backendFallback || backupInstance || incomplete ? true : null,
+          lengthSeconds: incomplete ? 0 : 180,
+          dashUrl: incomplete ? '${server.url}/api/manifest/dash/id/$id' : null,
           musicMetadata:
               const MusicMetadata(title: 'Same song', artist: 'Artist'),
           playbackConnection: connection,
@@ -5037,6 +5066,10 @@ void main() {
         'autoplay keeps an empty primary plan with an original instance backup',
         () => prepareAlternate(
             adjacent: true, noRenditions: true, backupInstance: true));
+    test(
+        'autoplay retries incomplete Music metadata instead of skipping the song',
+        () => prepareAlternate(
+            adjacent: true, noRenditions: true, incompleteMetadata: true));
     test(
         'retry refreshes the original upload after an unsuccessful alternate search',
         () => prepareAlternate(retryFirst: true));
@@ -6350,6 +6383,10 @@ void main() {
         ('native 404 and unexplained backup', true, 200, false),
         ('disabled', false, 200, false),
         ('exhausted audio', true, 200, false),
+        ('incomplete metadata', true, 200, false),
+        ('incomplete without alternatives', false, 200, false),
+        ('incomplete then refused', true, 403, false),
+        ('incomplete then cooldown', true, 429, false),
         ('exhausted metadata', true, 503, false),
         ('cooldown', true, 429, false),
       ]) {
@@ -6375,6 +6412,7 @@ void main() {
           final backupMissing = scenario == 'native 404 and missing backup';
           final backupUnexplained =
               scenario == 'native 404 and unexplained backup';
+          final incomplete = scenario.startsWith('incomplete');
           final useBackup = backupMissing || backupUnexplained;
           await db.upsertServer(primary);
           if (useBackup) await db.upsertServer(backup);
@@ -6417,10 +6455,14 @@ void main() {
                   },
                   request: request);
             }
+            final partial = incomplete && choice == '0';
             return http.Response(
                 jsonEncode(Video(
                     videoId: id,
                     isListed: true,
+                    lengthSeconds: partial ? 0 : null,
+                    dashUrl:
+                        partial ? '$origin/api/manifest/dash/id/$id' : null,
                     adaptiveFormats: const [],
                     formatStreams: const []).toJson()),
                 200,
@@ -6432,11 +6474,13 @@ void main() {
 
           final old = player.state.currentlyPlaying;
           var finished = false;
-          final selecting = player.playVideo(
-              [song(id).copyWith(isListed: true)],
-              audio: true,
-              fromMusic: true,
-              songTap: true).whenComplete(() => finished = true);
+          final target = song(id).copyWith(isListed: true);
+          final selecting = player
+              .selectMusicOccurrence(
+                  player.musicQueueSelectionOccurrence(target),
+                  (_) => player.playVideo([target],
+                      audio: true, fromMusic: true, songTap: true))
+              .whenComplete(() => finished = true);
           await until(() => preparer.requests.containsKey(id));
           final first = preparer.requests[id]!;
           final missing = ManualMusicSourceFailure(switch (scenario) {
@@ -6472,8 +6516,9 @@ void main() {
             if (status == 503) '1',
             if (useBackup) null,
           ]);
-          expect(catalog.requests,
-              hasLength(!ready && status == 200 && !backupUnexplained ? 1 : 0));
+          final searchAlternate =
+              !ready && status == 200 && !backupUnexplained && !incomplete;
+          expect(catalog.requests, hasLength(searchAlternate ? 1 : 0));
           if (catalog.requests case [(final original, final expected)]) {
             expect(original.videoId, id);
             expect(original.musicMetadata?.artist, 'Band');
@@ -6486,6 +6531,16 @@ void main() {
             expect(committed?.backendPlayback?.label, 'Second');
           } else {
             expect(player.state.currentlyPlaying, same(old));
+            final failure = player.musicSelectionFeedback.value?.failure;
+            expect(failure?.webPlayerVideoId,
+                incomplete && !automatic ? id : isNull);
+            if (incomplete && status != 200) {
+              expect(failure?.instance?.accountId, primary.accountId);
+              expect(
+                  failure?.error,
+                  isA<InvidiousServiceError>()
+                      .having((e) => e.statusCode, 'status', status));
+            }
           }
           expect(
               selector.selectedValue(db.getAccount(primary.accountId)!), '0');

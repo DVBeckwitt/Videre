@@ -65,6 +65,7 @@ import 'package:clipious/music/views/components/music_collection_sort_menu.dart'
 import 'package:clipious/player/models/named_music_queue.dart';
 import 'package:clipious/player/models/music_selection_feedback.dart';
 import 'package:clipious/player/models/media_command.dart';
+import 'package:clipious/player/models/media_event.dart';
 import 'package:clipious/player/models/playback_recovery.dart';
 import 'package:clipious/player/models/recording_playback_failure.dart';
 import 'package:clipious/player/states/player.dart';
@@ -87,6 +88,7 @@ import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/settings/models/instance_activity_preferences.dart';
 import 'package:clipious/settings/models/errors/invidious_service_error.dart';
 import 'package:clipious/settings/views/screens/browsing.dart';
+import 'package:clipious/utils/interfaces/db.dart' show IDbClient;
 import 'package:clipious/utils/models/image_object.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
 import 'package:clipious/utils/views/components/thumbnail.dart';
@@ -192,6 +194,16 @@ class _HeldStoreChart
     requests.add(reply);
     guards.add(isCurrent);
     return reply.future;
+  }
+}
+
+class _LibraryReads extends Service {
+  int playlists = 0;
+
+  @override
+  List<Playlist> getLocalPlaylists({IDbClient? database}) {
+    playlists++;
+    return super.getLocalPlaylists(database: database);
   }
 }
 
@@ -716,6 +728,14 @@ class _Player extends TestPlayerCubit {
   }
 
   int resumes = 0;
+  int savedSessionReads = 0;
+
+  @override
+  PlaybackSession? get savedSession {
+    savedSessionReads++;
+    return super.savedSession;
+  }
+
   bool? resumedFromMusic;
   int shows = 0;
   bool? sponsorFailureIsAsync;
@@ -2367,6 +2387,52 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Second song'), findsOneWidget);
     expect(find.text('First song'), findsNothing);
+  });
+
+  testWidgets('moving the caret avoids rescanning the Music library',
+      (tester) async {
+    final reads = _LibraryReads();
+    service = reads;
+    final library = MusicLibraryService.forProfile(db, db.profileId);
+    await tester.runAsync(() => library.save(const MusicLibraryEntry(
+        kind: MusicLibraryKind.song,
+        id: 'firstsong01',
+        title: 'Another demo')));
+    await show(tester, screen: const MusicScreen(embedded: true));
+    await tester.tap(find.byKey(const ValueKey('music-search-source-library')));
+    await tester.pumpAndSettle();
+    final field = find.byKey(const ValueKey('music-search'));
+    await search(tester, 'demo');
+    await tester.pumpAndSettle();
+    expect(find.text('Another demo'), findsOneWidget);
+    final before = reads.playlists;
+    expect(before, greaterThan(0));
+    final input = tester.widget<TextField>(field).controller!;
+    for (var offset = 0; offset < 4; offset++) {
+      input.selection = TextSelection.collapsed(offset: offset);
+      await tester.pump();
+    }
+    expect(reads.playlists, before);
+    await tester
+        .state<MusicScreenState>(find.byType(MusicScreen))
+        .refreshSearch();
+    await tester.pumpAndSettle();
+    final refreshed = reads.playlists;
+    expect(refreshed, greaterThan(before));
+    await search(tester, 'another');
+    await tester.pumpAndSettle();
+    expect(reads.playlists, greaterThan(refreshed));
+    await tester.runAsync(() => library.save(const MusicLibraryEntry(
+        kind: MusicLibraryKind.song,
+        id: 'secondsong2',
+        title: 'Another recording')));
+    await tester.pumpAndSettle();
+    expect(find.text('Another recording'), findsOneWidget);
+    app.setGlobalLoading(true);
+    await tester.pumpAndSettle();
+    expect(input.text, isEmpty);
+    expect(find.text('Another recording'), findsNothing);
+    expect(catalog.searches, isEmpty);
   });
 
   testWidgets('unified search restores each source draft and results viewport',
@@ -8108,6 +8174,60 @@ void main() {
     expect(tester.testTextInput.isVisible, isFalse);
   });
 
+  testWidgets('TV playback recovery fits short screens with large text',
+      (tester) async {
+    isTv = true;
+    addTearDown(() => isTv = false);
+    tester.view.physicalSize = const Size(568, 230);
+    tester.view.devicePixelRatio = 1;
+    tester.platformDispatcher.textScaleFactorTestValue = 2;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    player.retainedOwner = true;
+    await player.onProgress(Duration.zero,
+        event: const MediaEvent(
+            state: MediaState.error,
+            value: PlaybackFailureReason.separateMediaHost));
+    await show(tester, screen: const Text('Song'));
+    unawaited(MusicScreen.playResultSong(
+        tester.element(find.text('Song')), first.toVideo()));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(find.text('Retry').hitTestable(), findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await tester.pumpAndSettle();
+    final instances = find.text('Instances');
+    expect(Focus.of(tester.element(instances)).hasPrimaryFocus, isTrue);
+    expect(instances.hitTestable(), findsOneWidget);
+
+    player.musicSelectionFeedback.value = MusicSelectionStatus(
+        MusicSelectionOccurrence(
+            source: player,
+            id: first.videoId,
+            title: first.title,
+            entry: first.toVideo()),
+        failed: true,
+        failure: RecordingPlaybackFailure(
+            error: PlaybackFailureReason.separateMediaHost,
+            instance: app.state.server,
+            reason: PlaybackFailureReason.separateMediaHost,
+            stage: RecordingFailureStage.audio));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    final retry = find.text('Retry');
+    expect(Focus.of(tester.element(retry)).hasPrimaryFocus, isTrue);
+    expect(retry.hitTestable(), findsOneWidget);
+    final details = find.text('Details');
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await tester.pumpAndSettle();
+    expect(Focus.of(tester.element(details)).hasPrimaryFocus, isTrue);
+    expect(details.hitTestable(), findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.select);
+    await tester.pumpAndSettle();
+    expect(find.text('Close'), findsOneWidget);
+  });
+
   testWidgets(
       'TV local resume shows progress, then retries a failed folder scan',
       (tester) async {
@@ -8239,6 +8359,72 @@ void main() {
     expect(player.resumes, 1);
     expect(player.resumedFromMusic, isTrue);
     expect(player.calls, isEmpty);
+  });
+
+  for (final television in [false, true]) {
+    testWidgets(
+        '${television ? 'TV Music' : 'Watch with retained Music Search'} progress skips saved queue reads',
+        (tester) async {
+      if (television) {
+        isTv = true;
+        addTearDown(() => isTv = false);
+        player.retainedOwner = true;
+        player.holdSelections = true;
+        await show(tester, screen: const MusicScreen(initialQuery: 'songs'));
+        catalog.responses.single.complete([first, second]);
+        await tester.pumpAndSettle();
+        await tester.tap(find.text(first.title));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+        player.commitSelection(player.calls.single.videos, 0);
+        player.pendingSelections.single.complete();
+        await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+        await tester.pump();
+        expect(player.state.currentQueueId, first.videoId);
+        expect(find.text(second.title).hitTestable(), findsNothing);
+      } else {
+        await tester.runAsync(() async {
+          await player.close();
+          const video = Video(videoId: 'watchclip01');
+          player = _Player(
+              PlayerState.init([video]).copyWith(
+                  currentlyPlaying: video, isAudio: false, isHidden: false),
+              settings);
+        });
+        await show(tester,
+            screen: const TickerMode(
+                enabled: false, child: MusicScreen(embedded: true)));
+      }
+      player.savedSessionReads = 0;
+      for (var second = 1; second <= 3; second++) {
+        await player.onProgress(Duration(seconds: second));
+        await tester.pump();
+      }
+      expect(player.state.position, const Duration(seconds: 3));
+      final reads = player.savedSessionReads;
+      if (television) {
+        await tester.binding.handlePopRoute();
+        await tester.pumpAndSettle();
+      }
+      expect(reads, 0);
+    });
+  }
+
+  testWidgets('retained Music Search keeps Now playing across progress updates',
+      (tester) async {
+    player.commitSelection([first.toVideo()], 0, mini: true);
+    await show(tester,
+        screen: const TickerMode(
+            enabled: false, child: MusicScreen(embedded: true)));
+    final action = find.byKey(const ValueKey('music-now-playing'));
+    final buttons = Set<Widget>.identity()..add(tester.widget(action));
+    for (var second = 1; second <= 3; second++) {
+      await player.onProgress(Duration(seconds: second));
+      await tester.pump();
+      buttons.add(tester.widget(action));
+    }
+    expect(player.state.position, const Duration(seconds: 3));
+    expect(buttons, hasLength(1));
   });
 
   testWidgets('active music opens now playing without resetting position',

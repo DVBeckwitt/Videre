@@ -164,6 +164,15 @@ class _TvPlayerScreenState extends State<TvPlayerScreen> {
               fit: StackFit.passthrough,
               children: [
                 BlocBuilder<PlayerCubit, PlayerState>(
+                  buildWhen: (before, after) =>
+                      !identical(
+                          before.currentlyPlaying, after.currentlyPlaying) ||
+                      !identical(before.offlineCurrentlyPlaying,
+                          after.offlineCurrentlyPlaying) ||
+                      before.isAudio != after.isAudio ||
+                      before.startAt != after.startAt ||
+                      !after.hasVideo &&
+                          before.mediaEvent.state != after.mediaEvent.state,
                   builder: (context, state) {
                     if (widget.receiveRemote && !_openedReceiver) {
                       _openedReceiver = true;

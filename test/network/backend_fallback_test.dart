@@ -444,6 +444,40 @@ void main() {
     });
   }
 
+  for (final music in [true, false]) {
+    test(
+        'a zero-duration DASH link informs backend order only for Watch (music=$music)',
+        () async {
+      final routes = <String?>[];
+      respond((request) async {
+        final route = requestCookieValue(request.headers, 'ROUTE');
+        routes.add(route);
+        return route == '0'
+            ? failed(502)
+            : http.Response(
+                jsonEncode({
+                  'videoId': 'test-video',
+                  'isListed': true,
+                  'lengthSeconds': 0,
+                  'dashUrl': '${instance.url}/api/manifest/dash/id/test-video',
+                  'adaptiveFormats': [],
+                  'formatStreams': [],
+                }),
+                200,
+                headers: {'content-type': 'application/json'});
+      });
+      final route =
+          BackendPlayback.manual(instance, '2', health: api.backendHealth);
+      if (music) {
+        await api.getMusicVideoForBackend('test-video', route);
+      } else {
+        await api.getVideoForBackend('test-video', route);
+      }
+      await api.getVideo('test-video');
+      expect(routes, ['2', '0', music ? '1' : '2']);
+    });
+  }
+
   test('explicit server callers retain their routing and retry ownership',
       () async {
     final routes = <String?>[];

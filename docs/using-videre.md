@@ -51,6 +51,19 @@ Videre suggests NerdVPN and ChocolateMoo from the official Invidious directory, 
 
 To run your own instance, follow the [Invidious installation guide](https://docs.invidious.io/installation/).
 
+### When a self-hosted instance plays only in a browser
+
+Open **Connection help → Test connection** on a failed video. Videre checks the failed instance using the public recording offered under **Web player** when available, or a sample video otherwise. The check reads metadata without opening the stream. A server can return a title and a DASH link without listing any formats. Videre still tries the DASH link during playback.
+
+If a public video or song has zero duration and no formats and playback fails, Videre may offer **Web player**. Review the address and warning, then choose **Open once** to try the same instance’s [SABR player](https://github.com/iv-org/invidious/pull/5814) in an Android browser tab. This requires HTTPS and Videre’s proxy must be off. Your browser uses its own cookies and connection. It may contact sites you have not approved in Videre. Close the tab to return to Videre. The choice applies only to this attempt.
+
+To stay in the app, use **Switch instance** for one recording or add a backup under **Settings → Instances → Video playback** or **Music**. You can keep the same account for browsing. If Videre asks permission to use a separate host, review [Media companion hosts](#media-companion-hosts).
+
+If you run the instance, try the same video while watching Companion’s logs (`docker compose logs -f companion` in the standard installation).
+
+- A 503 mentioning [PO token initialization](https://docs.invidious.io/youtube-errors-explained/#po-token-initialization-taking-too-much-time-to-complete) means Companion could not prepare playback in time. Check for Invidious and Companion updates and verify that Companion can reach YouTube.
+- To isolate a 502 on a separate Companion host, temporarily omit only `public_url`, keep `private_url`, apply the configuration and retry. If playback recovers, check that the [public proxy](https://docs.invidious.io/installation/#advanced-improve-performance) forwards the full `/companion/` path to Companion before restoring `public_url`.
+
 ## Your connection and privacy
 
 Sharing offers an Invidious link or a YouTube link, with an optional playback timestamp. In **Settings → Instances → Sharing instance**, enter a public Invidious address to use in this profile’s shared links while watching on a private instance. Leave the address blank to share with the current instance. Choosing a YouTube share link only constructs the address; Videre does not connect to YouTube.

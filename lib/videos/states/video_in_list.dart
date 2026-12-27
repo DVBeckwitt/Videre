@@ -4,33 +4,40 @@ import 'package:freezed_annotation/freezed_annotation.dart';
 import 'package:clipious/downloads/models/downloaded_video.dart';
 
 import '../../globals.dart';
-import '../../utils/interfaces/db.dart';
 import '../models/db/progress.dart';
 import '../services/watch_history.dart';
 
 part 'video_in_list.freezed.dart';
 
-class VideoInListCubit extends Cubit<VideoInListState> {
-  late final IDbClient _database;
+class VideoProgressReader {
+  final _database = db.forProfile(db.profileId);
   late final _watch = WatchRepository.forDatabase(_database);
-  VideoInListCubit(super.initialState) {
-    _database = db.forProfile(db.profileId);
-    playbackHistoryRevision.addListener(updateProgress);
-    onReady();
-  }
 
-  void onReady() {
+  ({double progress, bool watched}) read(String id) {
+    final value = _database.getVideoProgress(id);
+    final progress = value.isFinite ? value.clamp(0.0, 1.0).toDouble() : 0.0;
+    final watched = _watch?.isWatched(id, progress: progress) ??
+        progress >= watchedProgressThreshold;
+    return (progress: progress, watched: watched);
+  }
+}
+
+class VideoInListCubit extends Cubit<VideoInListState> {
+  late final _history = VideoProgressReader();
+
+  VideoInListCubit(super.initialState) {
+    if (state.video == null) return;
+    playbackHistoryRevision.addListener(updateProgress);
     updateProgress();
   }
 
   void updateProgress() {
     final id = state.video?.videoId;
     if (id == null) return;
-    final progress = _database.getVideoProgress(id);
-    emit(state.copyWith(
-        progress: progress,
-        watched: _watch?.isWatched(id, progress: progress) ??
-            progress >= watchedProgressThreshold));
+    final status = _history.read(id);
+    if (status.progress != state.progress || status.watched != state.watched) {
+      emit(state.copyWith(progress: status.progress, watched: status.watched));
+    }
   }
 
   @override

@@ -29,7 +29,6 @@ class TabletPlaylistInnerView extends StatelessWidget {
       this.headerActions = const []});
 
   void showVideoModalSheet(BuildContext context, Video video) {
-    video = context.read<VideoInListCubit>().state.video ?? video;
     showPlaylistEntryActions(context, video,
         onRemove: canDeleteVideos
             ? () async => removeVideoFromPlaylist(context, video)
@@ -97,16 +96,12 @@ class TabletPlaylistInnerView extends StatelessWidget {
                                       showMetrics: false,
                                       showVideoModalSheet: showVideoModalSheet,
                                       allowModalSheet: true,
-                                      openVideoOverride: (context, video) {
-                                        final row =
-                                            context.read<VideoInListCubit>();
-                                        final selected = row.state.video;
-                                        if (!cubit.canPlayEntries ||
-                                            selected == null) {
-                                          return;
-                                        }
+                                      openVideoOverride: (context, selected) {
+                                        if (!cubit.canPlayEntries) return;
                                         if (selected.filtered) {
-                                          row.showVideoDetails();
+                                          context
+                                              .read<VideoInListCubit>()
+                                              .showVideoDetails();
                                         } else if (!selected.filterHide &&
                                             selected.isUpcoming != true) {
                                           openVideo(context, selected);

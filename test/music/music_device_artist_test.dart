@@ -96,6 +96,9 @@ class _Player extends Cubit<PlayerState>
         isMini: false,
       ));
 
+  void tick(int seconds) =>
+      emit(state.copyWith(position: Duration(seconds: seconds)));
+
   @override
   Future<void> playOnDeviceMusic(List<OnDeviceMusicEntry> tracks,
       {int startIndex = 0,
@@ -960,6 +963,38 @@ void main() {
     await tester.pumpAndSettle();
     await tester.pageBack();
     await tester.pumpAndSettle();
-    expect(find.byTooltip('Open artist: Live Ensemble'), findsOneWidget);
+    final artist = find.byTooltip('Open artist: Live Ensemble');
+    expect(artist, findsOneWidget);
+
+    final track = source.tracks[1];
+    await show(
+        tester,
+        Scaffold(
+          body: MusicPlayingDeviceArtists(
+            byline: 'Unlinked artist',
+            occurrence: (db.profileId, 0, 0, player.state.currentQueueId),
+            television: false,
+          ),
+        ));
+    final tooltip = tester.widget<Tooltip>(artist);
+    for (final second in [1, 2, 3]) {
+      player.tick(second);
+      await tester.pumpAndSettle();
+      expect(tester.widget<Tooltip>(artist), same(tooltip));
+    }
+    player.showTrack(guest);
+    await tester.pumpAndSettle();
+    expect(find.text('Unlinked artist'), findsOneWidget);
+    player.showTrack(track);
+    await tester.pumpAndSettle();
+    expect(artist, findsOneWidget);
+
+    rows[1] = song(2, track.title, 'Updated', 'Updated', sharedAlbumKey);
+    await source.refresh(force: true);
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('Open artist: Updated'), findsOneWidget);
+    app.switchSession();
+    await tester.pumpAndSettle();
+    expect(find.text('Unlinked artist'), findsOneWidget);
   });
 }

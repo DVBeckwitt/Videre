@@ -1033,10 +1033,13 @@ class _PlayerState extends State<Player> {
                     Positioned(
                       left: playerHorizontalPosition.width,
                       right: playerHorizontalPosition.width,
+                      top: padding.top,
                       bottom: miniBottom,
                       child: const SafeArea(
                           top: false,
-                          child: MusicSelectionNotice(compact: true)),
+                          child: Align(
+                              alignment: Alignment.bottomCenter,
+                              child: MusicSelectionNotice(compact: true))),
                     ),
                   if (!showOpeningSong &&
                       tuckedSide != null &&

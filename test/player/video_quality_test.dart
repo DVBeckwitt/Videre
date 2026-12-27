@@ -140,6 +140,8 @@ void main() {
   late List<int> trackHeights;
   late List<String?> nativeAudioSelections;
   late Map<String, Object?>? nativeAutomaticAudio;
+  Completer<bool>? confirmAudio;
+  Completer<Map<String, Object?>>? readAudio;
   late List<int>? nativeDashHeights;
   late List<({String key, int height})> nativeDashSelections;
   late Completer<List<int>>? pendingDashHeights;
@@ -174,6 +176,8 @@ void main() {
     trackHeights = [];
     nativeAudioSelections = [];
     nativeAutomaticAudio = null;
+    confirmAudio = null;
+    readAudio = null;
     nativeDashHeights = null;
     nativeDashSelections = [];
     pendingDashHeights = null;
@@ -200,10 +204,12 @@ void main() {
       if (call.method == 'setTrackParameters') {
         trackHeights.add(call.arguments['height'] as int);
       }
-      if (call.method == 'getSelectedAudioTrack') return nativeAutomaticAudio;
+      if (call.method == 'getSelectedAudioTrack') {
+        return readAudio?.future ?? nativeAutomaticAudio;
+      }
       if (call.method == 'setAudioTrack') {
         nativeAudioSelections.add(call.arguments['name'] as String?);
-        return true;
+        return confirmAudio?.future ?? true;
       }
       if (call.method == 'getDashVideoHeights') {
         expect(call.arguments['key'], nativeSources.last['key']);
@@ -1870,6 +1876,62 @@ void main() {
       expect(player.savedWatchAudioTrackId, 'fr.original.stable-volume');
       expect(requests, [Uri.parse('$dash?local=true')]);
     });
+    test(
+        'Listen follows a late Watch audio confirmation without delaying playback',
+        () async {
+      confirmAudio = Completer<bool>();
+      final video = await open(
+          advertiseHls: false,
+          manifest: '<MPD type="static"><Period>'
+              '<AdaptationSet id="2" contentType="audio" lang="en">'
+              '<Label>English dubbed</Label><Role value="dub"/></AdaptationSet>'
+              '<AdaptationSet id="3" contentType="audio" lang="fr">'
+              '<Label>French</Label><Role value="main"/></AdaptationSet>'
+              '</Period></MPD>');
+      final source = video.state.video!;
+      expect(nativeAudioSelections, ['French']);
+      expect(player.watchManifestFor(source)?.language, isNull);
+      final updates = <String>[];
+      final listener = video.videoController!.controllerEventStream
+          .listen((event) => updates.add(event.name));
+      addTearDown(listener.cancel);
+      confirmAudio!.complete(true);
+      await _flush();
+      expect(video.selectedAudioTrack(), 1);
+      player.switchAudio(true);
+      expect(player.watchManifestFor(source)?.language, 'fr');
+      expect(player.savedWatchAudioTrackId, isNull);
+      expect(updates, contains('changeAudioTrack'));
+    });
+
+    for (final choice in ['automatic', 'confirmed', 'refused']) {
+      test('Watch ignores obsolete native audio reads ($choice)', () async {
+        final pending = readAudio = Completer<Map<String, Object?>>();
+        final video = await open(
+            advertiseHls: false,
+            manifest: '<MPD type="static"><Period>'
+                '<AdaptationSet id="2" contentType="audio" lang="en">'
+                '<Label>English</Label><Role value="main"/></AdaptationSet>'
+                '<AdaptationSet id="3" contentType="audio" lang="fr">'
+                '<Label>French</Label><Role value="main"/></AdaptationSet>'
+                '</Period></MPD>');
+        expect(nativeAudioSelections, isEmpty);
+        final automatic = choice == 'automatic';
+        if (!automatic) {
+          readAudio = null;
+          nativeAutomaticAudio = {'adaptationSetId': '2', 'index': 0};
+          final accepted = choice == 'confirmed';
+          confirmAudio = Completer<bool>()..complete(accepted);
+          expect(await video.chooseWatchAudioTrack(accepted ? 0 : 1), accepted);
+        }
+        pending.complete({'adaptationSetId': '3', 'index': 1});
+        await _flush();
+        expect(video.selectedAudioTrack(), automatic ? 1 : 0);
+        expect(player.watchManifestFor(video.state.video!)?.language,
+            automatic ? 'fr' : 'en');
+      });
+    }
+
     test(
         'multiple main original variants stay automatic until explicitly chosen',
         () async {

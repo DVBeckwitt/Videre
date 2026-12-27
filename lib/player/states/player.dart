@@ -2196,6 +2196,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
   StreamSubscription<double>? _mediaVolumeSubscription;
   double? _lastMediaVolume;
   _VolumePauseOwner? _mediaVolumePause;
+  StreamSubscription<bool>? _wiredHeadsetSettingsSubscription;
   StreamSubscription<int>? _wiredHeadsetInsertionSubscription;
   StreamSubscription<int>? _wiredHeadsetRemovalSubscription;
   _WiredHeadsetResume? _wiredHeadsetResume;
@@ -3329,6 +3330,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
         before.position.inSeconds ~/ 5 != after.position.inSeconds ~/ 5) {
       unawaited(_saveSession(after));
     }
+    if (entriesChanged || idChanged) _currentIndex = null;
     if (entriesChanged) {
       _indexedEntries.clear();
       _indexedPrefix = 0;
@@ -5806,10 +5808,13 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
     );
   }
 
+  int? _currentIndex;
   int get currentIndex {
-    return (state.videos.isNotEmpty ? state.videos : state.offlineVideos)
-        .indexWhere(
-            (element) => playbackQueueId(element) == state.currentQueueId);
+    final id = state.currentQueueId;
+    if (id == null) return -1;
+    return _currentIndex ??=
+        (state.videos.isNotEmpty ? state.videos : state.offlineVideos)
+            .indexWhere((entry) => playbackQueueId(entry) == id);
   }
 
   Future<MediaHandler> _initializeMediaHandler() async {
@@ -5907,11 +5912,9 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
     _interruptionSubscription =
         audioSession.interruptionEventStream.listen(handleAudioInterruption);
     if (!kIsWeb && Platform.isAndroid) {
-      _watchBluetoothOutput(settings.state.musicResumeOnBluetoothReconnect);
-      _bluetoothSettingsSubscription = settings.stream
-          .map((updated) => updated.musicResumeOnBluetoothReconnect)
-          .distinct()
-          .listen(_watchBluetoothOutput);
+      _bluetoothSettingsSubscription = _watchOutputPreference(
+          (state) => state.musicResumeOnBluetoothReconnect,
+          _watchBluetoothOutput);
       _mediaVolumeSubscription =
           FlutterVolumeController.addListener(handleMediaVolumeChange)
             ..onError((Object error) {
@@ -5923,15 +5926,8 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
       _becomingNoisySubscription = audioSession.becomingNoisyEventStream
           .listen((_) => handleBecomingNoisy());
       if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
-        _wiredHeadsetInsertionSubscription =
-            androidWiredHeadsetInsertions.listen(
-          (_) => onWiredHeadsetInserted(),
-          onError: _onWiredObserverError,
-        );
-        _wiredHeadsetRemovalSubscription = androidWiredHeadsetRemovals.listen(
-          (_) => onWiredHeadsetRemoved(),
-          onError: _onWiredObserverError,
-        );
+        _wiredHeadsetSettingsSubscription = _watchOutputPreference(
+            (state) => state.musicWiredHeadsetAutoplay, _watchWiredHeadset);
       }
 
       final handler = androidMediaHandler ?? await _initializeMediaHandler();
@@ -6387,6 +6383,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
     await _bluetoothOutputSubscription?.cancel();
     await _bluetoothSettingsSubscription?.cancel();
     await _mediaVolumeSubscription?.cancel();
+    await _wiredHeadsetSettingsSubscription?.cancel();
     await _wiredHeadsetInsertionSubscription?.cancel();
     await _wiredHeadsetRemovalSubscription?.cancel();
     await _interruptionSubscription?.cancel();
@@ -7392,7 +7389,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
       bool applyPreviousPolicy = false,
       bool automatic = false}) {
     if (!_inMusicQueue || state.isClosing || state.isHidden) return null;
-    if (previous && applyPreviousPolicy && _musicPreviousRestartsCurrent) {
+    if (previous && applyPreviousPolicy && musicPreviousRestartsCurrent) {
       return state.currentlyPlaying ?? state.offlineCurrentlyPlaying;
     }
     final current = openingMusicEntry;
@@ -7544,13 +7541,13 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
     return _firstPlayableQueueId(snapshot, automatic: automatic);
   }
 
-  bool get _musicPreviousRestartsCurrent =>
-      _inMusicQueue &&
-      canSeekCurrentMedia &&
-      openingMusicEntry == null &&
+  bool get musicPreviousRestartsCurrent =>
+      state.position >= const Duration(seconds: 3) &&
       settings.state.musicPreviousTrackPolicy ==
           MusicPreviousTrackPolicy.restartCurrentAfterThreshold &&
-      state.position >= const Duration(seconds: 3);
+      openingMusicEntry == null &&
+      _inMusicQueue &&
+      canSeekCurrentMedia;
 
   bool get _keepMusicPausedOnSkip =>
       _inMusicQueue && !intendsPlayback && settings.state.musicKeepPausedOnSkip;
@@ -8441,7 +8438,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
     _waitingForPlaylistUserSkip = false;
     final keepPaused = _keepMusicPausedOnSkip;
     final toPlay =
-        _musicPreviousRestartsCurrent ? null : _previousPlayableEntry();
+        musicPreviousRestartsCurrent ? null : _previousPlayableEntry();
     if (keepMediaSessionActive) {
       _takeOverAudioHandoffForSkip(
           waitForSource: toPlay != null && !keepPaused && shouldStartPlayback);
@@ -8940,7 +8937,14 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
             CachedMusicPlayback.of(failed) != null) {
           return;
         }
-        if (failure.failedRemoteSource case final source?) {
+        final noRendition = failure.cause is NoPlayableMusicRendition;
+        if (noRendition && failed.hasIncompletePlaybackMetadata) {
+          (missingMusic ??= MissingMusicPlaybackRecovery())
+              .hasUnconfirmedRoute = true;
+        }
+        final unconfirmed =
+            noRendition && missingMusic?.hasUnconfirmedRoute == true;
+        if (failure.failedRemoteSource case final source? when !unconfirmed) {
           terminalAudio = (
             entry: failed,
             route: source.route,
@@ -8961,9 +8965,14 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
                     : failure.cause,
                 instance: route?.server,
                 stage: RecordingFailureStage.audio,
+                webPlayerVideoId: noRendition && route != null
+                    ? RecordingPlaybackFailure.webPlayerIdFor(failed)
+                    : null,
                 reason: nadekoRefused
                     ? PlaybackFailureReason.nadekoMediaRefused
-                    : failure.reason));
+                    : unconfirmed
+                        ? PlaybackFailureReason.temporaryStreamFailure
+                        : failure.reason));
       }
 
       while (current()) {
@@ -9203,15 +9212,19 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
       if (error is PlaybackNetworkRecoveryInProgress) return null;
       retryableStreamFailure = isBackendRetryable(error);
       if (current()) {
-        if (error is PlaybackNetworkOffline) {
+        final offline = error is PlaybackNetworkOffline;
+        if (offline || tap?.failure?.webPlayerVideoId != null) {
           terminalAudio = null;
+          final failed = entry is Video ? entry : null;
+          final route = failed?.playbackConnection ?? failed?.backendPlayback;
           tap?.recordFailure(
-              entry is Video ? entry : null,
+              failed,
               RecordingPlaybackFailure(
                   error: error,
-                  instance: null,
+                  instance: offline ? null : route?.server,
                   stage: RecordingFailureStage.metadata,
-                  reason: PlaybackFailureReason.networkOffline));
+                  reason:
+                      offline ? PlaybackFailureReason.networkOffline : null));
         }
         if ((error is MusicAlternateUploadResult &&
                 error.status == MusicAlternateUploadStatus.exhausted) ||
@@ -13453,6 +13466,12 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
       playbackStatus != MediaState.completed &&
       settings.state.musicResumeOnVolumeRise;
 
+  StreamSubscription<bool> _watchOutputPreference(
+      bool Function(SettingsState) read, void Function(bool) update) {
+    update(read(settings.state));
+    return settings.stream.map(read).distinct().listen(update);
+  }
+
   void _watchBluetoothOutput(bool enabled) {
     if (isClosed || _isDisposing) return;
     if (!enabled) {
@@ -13716,6 +13735,24 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
     if (event.type != AudioInterruptionType.unknown) {
       _resumeMusicOnBluetoothReconnect();
     }
+  }
+
+  void _watchWiredHeadset(bool enabled) {
+    if (isClosed || _isDisposing) return;
+    if (!enabled) {
+      unawaited(_wiredHeadsetInsertionSubscription?.cancel());
+      unawaited(_wiredHeadsetRemovalSubscription?.cancel());
+      _wiredHeadsetInsertionSubscription = null;
+      _wiredHeadsetRemovalSubscription = null;
+      _wiredHeadsetResume = null;
+      _pendingWiredDisconnect = null;
+      return;
+    }
+    _wiredHeadsetInsertionSubscription ??= androidWiredHeadsetInsertions.listen(
+        (_) => onWiredHeadsetInserted(),
+        onError: _onWiredObserverError);
+    _wiredHeadsetRemovalSubscription ??= androidWiredHeadsetRemovals
+        .listen((_) => onWiredHeadsetRemoved(), onError: _onWiredObserverError);
   }
 
   _WiredHeadsetResume? _wiredHeadsetResumeStamp() {

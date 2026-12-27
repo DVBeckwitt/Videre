@@ -16,11 +16,11 @@ verification is retained. A proxy failure does not enable a direct fallback.
 Internal loopback traffic (including just_audio's header-forwarding proxy) stays
 local; its upstream request uses SOCKS. Phone/TV remote control only accepts
 literal LAN addresses and refuses redirects, and remains local. External links,
-including onion preferences, are copy-only. The explicit **Sign in with browser**
-option for ordinary HTTPS NerdVPN accounts is the exception: it is available
-only with Videre's proxy off and opens Android's default browser using that
-browser's own network settings and destination policy. Videre never disables
-its proxy to offer this option. Open a copied onion address
+including onion preferences, are copy-only. With the proxy off, you can
+explicitly choose **Sign in with browser** for an HTTPS NerdVPN account or
+**Web player → Open once** for an eligible failed public recording on your
+HTTPS instance. Both actions use Android’s browser and its own network settings
+and destination policy. Videre never turns the proxy off for you. Open a copied onion address
 yourself in Tor Browser to obtain an API key. The embedded sign-in and backend
 pages use protected routing with page JavaScript and service-worker networking
 disabled. The sole JavaScript exception is temporary, direct HTTPS NerdVPN

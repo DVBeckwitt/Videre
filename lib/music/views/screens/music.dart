@@ -1398,6 +1398,7 @@ class MusicScreen extends StatefulWidget {
 class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
   final _onlineSearch = TextEditingController();
   final _librarySearch = TextEditingController();
+  final _libraryQuery = ValueNotifier('');
   final _queryFocus = FocusNode();
   final _playlistFindQuery = TextEditingController();
   final _playlistFindInput = FocusNode();
@@ -1653,12 +1654,12 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
 
   void _searchInputChanged(String input) {
     if (_songSelection.active) setState(_clearSongSelection);
-    if (!_searchingLibrary && input.trim().isEmpty) {
-      _onlineVoiceDraftPending = false;
+    if (!_searchingLibrary) {
+      if (input.trim().isEmpty) _onlineVoiceDraftPending = false;
+      return;
     }
-    if (_searchingLibrary &&
-        _librarySearchScroll.hasClients &&
-        _librarySearchScroll.offset != 0) {
+    _libraryQuery.value = input;
+    if (_librarySearchScroll.hasClients && _librarySearchScroll.offset != 0) {
       _librarySearchScroll.jumpTo(0);
     }
   }
@@ -2065,6 +2066,7 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
     _onlineSearch.removeListener(_onlineDraftChanged);
     _onlineSearch.dispose();
     _librarySearch.dispose();
+    _libraryQuery.dispose();
     _librarySearchScroll.dispose();
     _queryFocus.dispose();
     _playlistFindQuery.dispose();
@@ -2106,6 +2108,7 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
     _onlineVoiceDraftPending = false;
     if (_canSwitchSearchSource) {
       _librarySearch.clear();
+      _libraryQuery.value = '';
       _type = MusicCatalogSearchType.songs;
       _musicOnlySearch = widget.initialMusicOnly;
       _libraryLyricsMode = false;
@@ -3641,18 +3644,27 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
     }
   }
 
-  Widget _resumeAction() =>
-      BlocBuilder<PlayerCubit, PlayerState>(builder: (context, state) {
+  Widget _resumeAction() {
+    bool active(PlayerState state) => !state.isHidden && state.hasVideo;
+    bool showNowPlaying(PlayerState state) =>
+        !isTv &&
+        state.isAudio &&
+        (state.currentlyPlaying?.musicMetadata != null ||
+            state.offlineCurrentlyPlaying?.musicMetadata != null);
+
+    return BlocBuilder<PlayerCubit, PlayerState>(
+      buildWhen: (before, after) =>
+          !active(before) ||
+          !active(after) ||
+          showNowPlaying(before) != showNowPlaying(after),
+      builder: (context, state) {
         // Re-read the saved checkpoint when the preference changes.
         context.select((SettingsCubit settings) =>
             settings.state.musicRememberQueueAfterRestart);
         final player = context.read<PlayerCubit>();
         final locals = AppLocalizations.of(context)!;
-        final activeMusic = !state.isHidden &&
-            state.isAudio &&
-            (state.currentlyPlaying?.musicMetadata != null ||
-                state.offlineCurrentlyPlaying?.musicMetadata != null);
-        if (activeMusic && !isTv) {
+        if (active(state)) {
+          if (!showNowPlaying(state)) return const SizedBox.shrink();
           return TextButton.icon(
               key: const ValueKey('music-now-playing'),
               onPressed: player.showBigPlayer,
@@ -3660,11 +3672,7 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
               label: Text(locals.musicNowPlaying));
         }
         final saved = player.savedSession;
-        if (saved == null ||
-            !saved.audio ||
-            (!state.isHidden && state.hasVideo)) {
-          return const SizedBox.shrink();
-        }
+        if (saved == null || !saved.audio) return const SizedBox.shrink();
         final resume = TextButton.icon(
             key: const ValueKey('music-resume'),
             onPressed: _starting ? null : _resumeListening,
@@ -3711,7 +3719,9 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
                         null))
             ? resume
             : const SizedBox.shrink();
-      });
+      },
+    );
+  }
 
   Widget _artwork(List<ImageObject> images) => SizedBox.square(
       dimension: 56,
@@ -4039,11 +4049,11 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
         _sameSession(session) &&
         intent == _searchIntentRevision &&
         _searchingLibrary;
-    return ValueListenableBuilder<TextEditingValue>(
+    return ValueListenableBuilder<String>(
       key: ValueKey(_searchSessionRevision),
-      valueListenable: _librarySearch,
-      builder: (context, draft, _) => MusicLibrarySearchResults(
-        query: draft.text,
+      valueListenable: _libraryQuery,
+      builder: (context, query, _) => MusicLibrarySearchResults(
+        query: query,
         types: types,
         active: _searchingLibrary && TickerMode.of(context),
         controller: _librarySearchScroll,
@@ -4062,7 +4072,7 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
         isCurrent: () =>
             current() &&
             _libraryResultRevision == revision &&
-            _librarySearch.text == draft.text,
+            _librarySearch.text == query,
       ),
     );
   }
@@ -6459,16 +6469,13 @@ class _MusicTvPlayer extends StatelessWidget {
                   : null;
               final loading = MusicPlayerOpening.loading(
                   entry: requested, title: requestedTitle, showHeader: false);
-              final saved = player.savedSession;
-              final pinned = saved != null &&
-                  saved.offlineFingerprints.containsKey(saved.currentId);
               if (resultSong &&
-                  state.currentlyPlaying == null &&
-                  state.offlineCurrentlyPlaying == null &&
+                  !state.hasVideo &&
                   (state.isClosing ||
                       state.mediaEvent.state == MediaState.error ||
                       (onDevice == null && state.videos.isEmpty))) {
                 return MusicSelectionNotice(
+                    autofocus: true,
                     failuresOnly: true,
                     fallback: state.isClosing ||
                             state.mediaEvent.state == MediaState.error
@@ -6514,12 +6521,13 @@ class _MusicTvPlayer extends StatelessWidget {
                               collection.recommendationSources));
                 }
               }
-              if (state.currentlyPlaying == null &&
-                  state.offlineCurrentlyPlaying == null &&
-                  (tracks != null ||
-                      onDevice != null ||
-                      resumeSession &&
-                          (saved?.currentDeviceId != null || pinned))) {
+              final saved =
+                  resumeSession && !state.hasVideo ? player.savedSession : null;
+              final localResume = saved != null &&
+                  (saved.currentDeviceId != null ||
+                      saved.offlineFingerprints.containsKey(saved.currentId));
+              if (!state.hasVideo &&
+                  (tracks != null || onDevice != null || localResume)) {
                 if (state.isClosing ||
                     state.mediaEvent.state == MediaState.error) {
                   return _MusicPlaybackFailure(
@@ -6555,9 +6563,9 @@ class _MusicTvPlayer extends StatelessWidget {
                             ? player.resumeSession
                             : () => startSelection(player));
               }
-              if (state.currentlyPlaying == null &&
-                  state.offlineCurrentlyPlaying == null) {
+              if (!state.hasVideo) {
                 return MusicSelectionNotice(
+                  autofocus: true,
                   failuresOnly: true,
                   fallback: PlayerRetryIndicator.visibleFor(state)
                       ? const Center(child: PlayerRetryIndicator())
@@ -6624,35 +6632,40 @@ class _MusicPlaybackFailure extends StatelessWidget {
     final locals = AppLocalizations.of(context)!;
     final player = context.watch<PlayerCubit?>();
     return Center(
-      child: Column(mainAxisSize: MainAxisSize.min, children: [
-        Text(playbackFailureText(locals, reason, failure: failure, music: true),
-            textAlign: TextAlign.center),
-        const SizedBox(height: 12),
-        FilledButton.icon(
-            autofocus: true,
-            onPressed: onRetry,
-            icon: const Icon(Icons.refresh),
-            label: Text(locals.retry)),
-        if (player != null && player.canChangePlaybackInstance)
-          TextButton.icon(
-              key: const ValueKey('player-instance-error-open'),
-              onPressed: () =>
-                  showPlayerInstancePicker(context, player: player),
-              icon: const Icon(Icons.language),
-              label: Text(failure?.offersNadekoInstanceChoice == true
-                  ? locals.chooseInstance
-                  : locals.switchPlaybackInstance))
-        else if (offerInstanceSettings && !showBackup)
-          const MusicInstanceSettingsButton(),
-        if (reason == PlaybackFailureReason.chooseMusicUpload)
-          MusicAlternateUploadButton(player: context.read<PlayerCubit>()),
-        if (failure case final details?) ...[
-          RecordingFailureDetailsButton(failure: details),
-          RecordingMediaHostButton(failure: details),
-          RecordingConnectionActionButton(failure: details),
-        ],
-        if (showBackup) const MusicPlaybackBackupButton(),
-      ]),
+      child: SingleChildScrollView(
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          Text(
+              playbackFailureText(locals, reason,
+                  failure: failure, music: true),
+              textAlign: TextAlign.center),
+          const SizedBox(height: 12),
+          FilledButton.icon(
+              autofocus: true,
+              onFocusChange: revealFocusedRetry,
+              onPressed: onRetry,
+              icon: const Icon(Icons.refresh),
+              label: Text(locals.retry)),
+          if (player != null && player.canChangePlaybackInstance)
+            TextButton.icon(
+                key: const ValueKey('player-instance-error-open'),
+                onPressed: () =>
+                    showPlayerInstancePicker(context, player: player),
+                icon: const Icon(Icons.language),
+                label: Text(failure?.offersNadekoInstanceChoice == true
+                    ? locals.chooseInstance
+                    : locals.switchPlaybackInstance))
+          else if (offerInstanceSettings && !showBackup)
+            const MusicInstanceSettingsButton(),
+          if (reason == PlaybackFailureReason.chooseMusicUpload)
+            MusicAlternateUploadButton(player: context.read<PlayerCubit>()),
+          if (failure case final details?) ...[
+            RecordingFailureDetailsButton(failure: details),
+            RecordingMediaHostButton(failure: details),
+            RecordingConnectionActionButton(failure: details),
+          ],
+          if (showBackup) const MusicPlaybackBackupButton(),
+        ]),
+      ),
     );
   }
 }

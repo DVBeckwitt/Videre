@@ -10,10 +10,10 @@ import '../../../downloads/models/downloaded_video.dart';
 import '../../../globals.dart' show db;
 import '../../../l10n/generated/app_localizations.dart';
 import '../../../main.dart' show isTv;
+import '../../../settings/states/settings.dart';
 import '../../../utils/views/components/thumbnail.dart';
 import '../../../videos/models/video.dart';
 import '../../models/flow_mini_geometry.dart';
-import '../../models/media_event.dart';
 import '../../states/player.dart';
 
 // Motion and controls translated from Flow 565d1f7a (GPL-3.0); see
@@ -334,21 +334,17 @@ class FlowFloatingMiniControls extends StatelessWidget {
     final player = context.read<PlayerCubit>();
     final state = context.select((PlayerCubit p) => (
           playing: p.state.isPlaying,
-          buffering: p.state.mediaEvent.state == MediaState.buffering ||
-              p.state.mediaEvent.state == MediaState.loading,
-          ended: p.state.mediaEvent.state == MediaState.completed,
+          buffering: p.playbackStatus.isWaiting,
+          replay: p.canReplayFromControls,
           previous: p.state.playedVideos.isNotEmpty,
           next: p.state.playQueue.isNotEmpty,
           canSeek: _canSeek(p),
-          duration: p.duration,
-          position: p.state.position,
         ));
+    final replay = state.replay &&
+        context.select((SettingsCubit? settings) =>
+            (settings ?? player.settings).state.playerRepeatMode ==
+            PlayerRepeat.noRepeat);
     final locals = AppLocalizations.of(context)!;
-    final progress = state.duration > Duration.zero
-        ? (state.position.inMilliseconds / state.duration.inMilliseconds)
-            .clamp(0.0, 1.0)
-            .toDouble()
-        : 0.0;
 
     return LayoutBuilder(builder: (context, constraints) {
       final size = constraints.biggest;
@@ -374,18 +370,11 @@ class FlowFloatingMiniControls extends StatelessWidget {
             label: state.playing ? locals.musicPause : locals.musicPlay,
             icon: state.playing
                 ? Icons.pause_rounded
-                : state.ended
+                : replay
                     ? Icons.replay_rounded
                     : Icons.play_arrow_rounded,
             buffering: state.buffering,
-            onPressed: () {
-              if (state.ended) {
-                player.seek(Duration.zero);
-                player.play();
-              } else {
-                player.togglePlaying();
-              }
-            },
+            onPressed: player.toggleFromControls,
           ),
         ),
         Positioned(
@@ -446,12 +435,17 @@ class FlowFloatingMiniControls extends StatelessWidget {
           left: 0,
           right: 0,
           bottom: 0,
+          height: 2,
           child: IgnorePointer(
-            child: LinearProgressIndicator(
-              value: progress,
-              minHeight: 2,
-              backgroundColor: Colors.transparent,
-              color: Theme.of(context).colorScheme.primary,
+            child: RepaintBoundary(
+              // Keep progress updates in a separate layout scope from the buttons.
+              child: LayoutBuilder(
+                  builder: (context, _) => LinearProgressIndicator(
+                        value: context
+                            .select((PlayerCubit player) => player.progress),
+                        backgroundColor: Colors.transparent,
+                        color: Theme.of(context).colorScheme.primary,
+                      )),
             ),
           ),
         ),

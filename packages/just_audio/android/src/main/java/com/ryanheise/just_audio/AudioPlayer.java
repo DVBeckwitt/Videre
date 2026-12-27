@@ -508,16 +508,18 @@ public class AudioPlayer implements MethodCallHandler, Player.Listener, Metadata
         final int code = error instanceof ExoPlaybackException
                 ? ((ExoPlaybackException) error).type : error.errorCode;
         final Long retryAfterMillis = NativeHttpRetryPolicy.retryAfterMillis(error);
+        final MediaItem item = player.getCurrentMediaItem();
         final Map<String, Object> details = mapOf(
                 "index", currentIndex,
                 "mediaOriginBlocked", MediaOriginFailure.isBlocked(error),
                 "nadekoMediaRefused", NadekoMediaRefusal.isPresent(error),
-                "mediaAccessRefused", BackendRetryability.isMediaAccessRefused(error, player.getCurrentMediaItem()),
+                "mediaAccessRefused", BackendRetryability.isMediaAccessRefused(error, item),
+                "manifestHttpStatus", BackendRetryability.manifestHttpStatus(error, item),
                 "retryAfterMillis", retryAfterMillis,
                 "hasInstanceCooldown", retryAfterMillis != null,
-                "androidMediaFailure", BackendRetryability.mediaFailure(error, player.getCurrentMediaItem()),
-                "renditionUnplayable", BackendRetryability.isRenditionUnplayable(error, player.getCurrentMediaItem()),
-                "uploadUnavailable", BackendRetryability.isMissingUpload(error, player.getCurrentMediaItem()),
+                "androidMediaFailure", BackendRetryability.mediaFailure(error, item),
+                "renditionUnplayable", BackendRetryability.isRenditionUnplayable(error, item),
+                "uploadUnavailable", BackendRetryability.isMissingUpload(error, item),
                 "backendRetryable", BackendRetryability.isRetryable(error),
                 "networkTransportFailure", BackendRetryability.isNetworkTransportFailure(error));
         sendError(code, error.getMessage(), details);

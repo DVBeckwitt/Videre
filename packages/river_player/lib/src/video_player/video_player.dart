@@ -47,6 +47,7 @@ class VideoPlayerValue {
     this.mediaOriginBlocked = false,
     this.nadekoMediaRefused = false,
     this.nerdVpnRateLimited = false,
+    this.httpStatus,
     this.refusalStatus,
     this.isPip = false,
     this.isLiveStream = false,
@@ -120,6 +121,7 @@ class VideoPlayerValue {
 
   /// A NerdVPN media request received an explicit rate-limit response.
   final bool nerdVpnRateLimited;
+  final int? httpStatus;
   final int? refusalStatus;
 
   /// The [size] of the currently loaded video.
@@ -173,6 +175,7 @@ class VideoPlayerValue {
     bool? mediaOriginBlocked,
     bool? nadekoMediaRefused,
     bool? nerdVpnRateLimited,
+    int? httpStatus,
     int? refusalStatus,
     double? speed,
     double? pitch,
@@ -201,6 +204,7 @@ class VideoPlayerValue {
       mediaOriginBlocked: mediaOriginBlocked ?? this.mediaOriginBlocked,
       nadekoMediaRefused: nadekoMediaRefused ?? this.nadekoMediaRefused,
       nerdVpnRateLimited: nerdVpnRateLimited ?? this.nerdVpnRateLimited,
+      httpStatus: errorDescription != null ? httpStatus : this.httpStatus,
       refusalStatus:
           errorDescription != null ? refusalStatus : this.refusalStatus,
       isPip: isPip ?? this.isPip,
@@ -311,6 +315,68 @@ class VideoPlayerController extends ValueNotifier<VideoPlayerValue> {
     if (!_android || value.isLooping) unawaited(_applyLooping());
     if (!_android || value.volume != 1) unawaited(_applyVolume());
 
+    void errorListener(Object object) {
+      if (_isDisposed) return;
+      final VideoPlayerValue failed;
+      if (object is PlatformException) {
+        final PlatformException e = object;
+        final details = e.details;
+        final sourceKey = details is Map ? details['key'] : null;
+        if (sourceKey != null && sourceKey != _activeSourceKey) return;
+        final positionMs = details is Map ? details['positionMs'] : null;
+        // The failure can arrive before the next position poll. Preserve the
+        // latest playhead from this load without accepting a decoder reset.
+        final position = sourceKey != null &&
+                value.initialized &&
+                !value.isLiveStream &&
+                positionMs is int &&
+                positionMs >= value.position.inMilliseconds
+            ? Duration(milliseconds: positionMs)
+            : null;
+        failed = value.copyWith(
+          position: position,
+          errorDescription: e.message ?? e.code,
+          httpStatus: details is Map && details['httpStatus'] is int
+              ? details['httpStatus'] as int
+              : null,
+          refusalStatus: details is Map && details['refusalStatus'] is int
+              ? details['refusalStatus'] as int
+              : null,
+          backendRetryable:
+              details is Map && details['backendRetryable'] == true,
+          networkTransportFailure:
+              details is Map && details['networkTransportFailure'] == true,
+          instanceRetryable:
+              details is Map && details['instanceRetryable'] == true,
+          instanceRetryDisallowed:
+              details is Map && details['instanceRetryDisallowed'] == true,
+          mediaOriginBlocked:
+              details is Map && details['mediaOriginBlocked'] == true,
+          nadekoMediaRefused:
+              details is Map && details['nadekoMediaRefused'] == true,
+          nerdVpnRateLimited:
+              details is Map && details['nerdVpnRateLimited'] == true,
+        );
+      } else {
+        failed = value.copyWith(
+          errorDescription: object.toString(),
+          backendRetryable: false,
+          networkTransportFailure: false,
+          instanceRetryable: false,
+          instanceRetryDisallowed: false,
+          mediaOriginBlocked: false,
+          nadekoMediaRefused: false,
+          nerdVpnRateLimited: false,
+        );
+      }
+      _timer?.cancel();
+      final initializing = _initializingCompleter;
+      if (initializing != null && !initializing.isCompleted) {
+        initializing.completeError(object);
+      }
+      value = failed;
+    }
+
     void eventListener(VideoEvent event) {
       if (_isDisposed || (event.key != null && event.key != _activeSourceKey)) {
         return;
@@ -321,6 +387,17 @@ class VideoPlayerController extends ValueNotifier<VideoPlayerValue> {
       final initializing = _initializingCompleter;
       if (event.eventType == VideoEventType.initialized &&
           (initializing == null || initializing.isCompleted)) {
+        return;
+      }
+      if (event.eventType == VideoEventType.completed &&
+          event.key != null &&
+          !value.initialized) {
+        if (initializing != null && !initializing.isCompleted) {
+          errorListener(PlatformException(
+              code: 'VideoError',
+              message: 'The video ended before it was ready.',
+              details: {'key': event.key}));
+        }
         return;
       }
       videoEventStreamController.add(event);
@@ -337,7 +414,8 @@ class VideoPlayerController extends ValueNotifier<VideoPlayerValue> {
               size: event.size,
               position: event.position,
               isLiveStream: event.isLiveStream);
-          if (!initializing!.isCompleted) initializing.complete();
+          if (_isDisposed || initializing!.isCompleted) return;
+          initializing.complete();
           // Media3 starts paused. A reused decoder can still be playing the
           // previous item and must receive the new source's explicit state.
           if (startedEarly) {
@@ -350,8 +428,8 @@ class VideoPlayerController extends ValueNotifier<VideoPlayerValue> {
           }
           break;
         case VideoEventType.completed:
-          value = value.copyWith(isPlaying: false, position: value.duration);
           _timer?.cancel();
+          value = value.copyWith(isPlaying: false, position: value.duration);
           break;
         case VideoEventType.bufferingUpdate:
           value = value.copyWith(buffered: event.buffered);
@@ -390,63 +468,6 @@ class VideoPlayerController extends ValueNotifier<VideoPlayerValue> {
           break;
         case VideoEventType.unknown:
           break;
-      }
-    }
-
-    void errorListener(Object object) {
-      if (_isDisposed) return;
-      if (object is PlatformException) {
-        final PlatformException e = object;
-        final details = e.details;
-        final sourceKey = details is Map ? details['key'] : null;
-        if (sourceKey != null && sourceKey != _activeSourceKey) return;
-        final positionMs = details is Map ? details['positionMs'] : null;
-        // The failure can arrive before the next position poll. Preserve the
-        // latest playhead from this load without accepting a decoder reset.
-        final position = sourceKey != null &&
-                value.initialized &&
-                !value.isLiveStream &&
-                positionMs is int &&
-                positionMs >= value.position.inMilliseconds
-            ? Duration(milliseconds: positionMs)
-            : null;
-        value = value.copyWith(
-          position: position,
-          errorDescription: e.message ?? e.code,
-          refusalStatus: details is Map && details['refusalStatus'] is int
-              ? details['refusalStatus'] as int
-              : null,
-          backendRetryable:
-              details is Map && details['backendRetryable'] == true,
-          networkTransportFailure:
-              details is Map && details['networkTransportFailure'] == true,
-          instanceRetryable:
-              details is Map && details['instanceRetryable'] == true,
-          instanceRetryDisallowed:
-              details is Map && details['instanceRetryDisallowed'] == true,
-          mediaOriginBlocked:
-              details is Map && details['mediaOriginBlocked'] == true,
-          nadekoMediaRefused:
-              details is Map && details['nadekoMediaRefused'] == true,
-          nerdVpnRateLimited:
-              details is Map && details['nerdVpnRateLimited'] == true,
-        );
-      } else {
-        value = value.copyWith(
-          errorDescription: object.toString(),
-          backendRetryable: false,
-          networkTransportFailure: false,
-          instanceRetryable: false,
-          instanceRetryDisallowed: false,
-          mediaOriginBlocked: false,
-          nadekoMediaRefused: false,
-          nerdVpnRateLimited: false,
-        );
-      }
-      _timer?.cancel();
-      final initializing = _initializingCompleter;
-      if (initializing != null && !initializing.isCompleted) {
-        initializing.completeError(object);
       }
     }
 
@@ -777,7 +798,7 @@ class VideoPlayerController extends ValueNotifier<VideoPlayerValue> {
     _timer?.cancel();
     if (value.isPlaying) {
       await _videoPlayerPlatform.play(_textureId);
-      if (_isDisposed || !value.isPlaying) return;
+      if (_isDisposed || value.hasError || !value.isPlaying) return;
       _startPositionPolling();
     } else {
       await _videoPlayerPlatform.pause(_textureId);
@@ -916,6 +937,7 @@ class VideoPlayerController extends ValueNotifier<VideoPlayerValue> {
     // A source change or newer seek owns the current position and play intent.
     // The previous native request may finish after either has been replaced.
     if (_isDisposed ||
+        value.hasError ||
         sourceGeneration != _sourceGeneration ||
         seekRevision != _seekRevision) {
       return;

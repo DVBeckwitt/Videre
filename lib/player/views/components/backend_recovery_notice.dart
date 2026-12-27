@@ -7,12 +7,24 @@ import '../../../main.dart' show isTv;
 import '../../../network/nerdvpn_access.dart';
 import '../../../router.dart';
 import '../../../settings/models/db/server.dart';
+import '../../../settings/views/screens/add_server.dart';
 import '../../../settings/views/screens/network_proxy.dart';
+import '../../../utils.dart' show wrapPlayerDialog;
 import '../../models/backend_recovery.dart';
 import '../../models/media_event.dart';
 import '../../models/playback_recovery.dart';
 import '../../models/recording_playback_failure.dart';
 import 'backend_retry_notice.dart';
+import 'instance_web_player.dart';
+
+void revealFocusedRetry(bool focused) {
+  if (!focused) return;
+  final button = FocusManager.instance.primaryFocus?.context;
+  if (button != null && button.mounted) {
+    Scrollable.ensureVisible(button,
+        alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtEnd);
+  }
+}
 
 String backendRecoveryFailureText(
         AppLocalizations locals, BackendRecovery recovery) =>
@@ -65,7 +77,8 @@ class RecordingFailureDetailsButton extends StatelessWidget {
     void showDetails() {
       showDialog<void>(
         context: context,
-        builder: (context) => AlertDialog(
+        builder: (context) => wrapPlayerDialog(AlertDialog(
+          scrollable: true,
           title: Text(locals.playbackFailureDetails),
           content: Text(
               recordingFailureDetails(locals, failure.error, failure.stage)),
@@ -76,7 +89,7 @@ class RecordingFailureDetailsButton extends StatelessWidget {
                 child:
                     Text(MaterialLocalizations.of(context).closeButtonLabel)),
           ],
-        ),
+        )),
       );
     }
 
@@ -90,6 +103,23 @@ class RecordingFailureDetailsButton extends StatelessWidget {
             onPressed: showDetails,
             child: Text(locals.playbackFailureDetails));
   }
+}
+
+class RecordingConnectionHelpButton extends StatelessWidget {
+  final RecordingPlaybackFailure? failure;
+  final Server? fallback;
+
+  const RecordingConnectionHelpButton({super.key, this.failure, this.fallback});
+
+  @override
+  Widget build(BuildContext context) => TextButton.icon(
+        onPressed: () => AddServerScreen.showConnectionHelp(context,
+            failedInstance: failure?.instance ?? fallback,
+            videoId:
+                failure?.instance == null ? null : failure?.webPlayerVideoId),
+        icon: const Icon(Icons.wifi_find),
+        label: Text(AppLocalizations.of(context)!.connectionHelp),
+      );
 }
 
 class RecordingMediaHostButton extends StatelessWidget {
@@ -128,10 +158,12 @@ class RecordingConnectionActionButton extends StatelessWidget {
         child: Text(locals.networkProxy),
       );
     }
-    return recordingRequiresSignIn(failure.error, failure.stage)
-        ? _recordingAccountAction(context, failure.instance, locals.logIn,
-            fallback: fallback)
-        : fallback;
+    if (recordingRequiresSignIn(failure.error, failure.stage)) {
+      return _recordingAccountAction(context, failure.instance, locals.logIn,
+          fallback: fallback);
+    }
+    if (failure.webPlayerVideoId == null) return fallback;
+    return InstanceWebPlayerButton(key: ObjectKey(failure), failure: failure);
   }
 }
 

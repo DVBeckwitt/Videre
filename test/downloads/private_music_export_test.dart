@@ -17,6 +17,7 @@ import 'package:clipious/downloads/views/screens/download_manager.dart';
 import 'package:clipious/globals.dart';
 import 'package:clipious/home/models/db/home_layout.dart';
 import 'package:clipious/l10n/generated/app_localizations.dart';
+import 'package:clipious/music/views/components/music_offline_filter.dart';
 import 'package:clipious/player/states/player.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
 import 'package:clipious/videos/models/ided_video.dart';
@@ -377,6 +378,42 @@ void main() {
     });
   }
 
+  testWidgets('offline playback checks skip unchanged download records',
+      (tester) async {
+    final app = _App();
+    addTearDown(app.close);
+    final files = _CountingFiles(List.filled(500, _song));
+    downloads.setPending(DownloadManagerState(videos: files));
+    late MusicOfflineView view;
+    await mount(
+        tester,
+        BlocProvider<AppCubit>.value(
+            value: app,
+            child: MusicOfflineFilter(
+                videos: const [],
+                builder: (_, current) {
+                  view = current;
+                  return const SizedBox();
+                })));
+    view.toggle();
+    await tester.pumpAndSettle();
+    final current = view.isCurrent;
+    files.reads = 0;
+    for (var tick = 0; tick < 3; tick++) {
+      expect(current(), isTrue);
+    }
+    expect(files.reads, 0);
+    downloads.setPending(downloads.state.copyWith(waitingForWifi: true));
+    await tester.pump();
+    expect(current(), isTrue);
+    expect(files.reads, 0);
+    downloads.setPending(downloads.state.copyWith(videos: const [_song]));
+    expect(current(), isFalse);
+    await tester.pumpAndSettle();
+    expect(current(), isFalse);
+    expect(view.isCurrent(), isTrue);
+  });
+
   testWidgets('transfer progress only rebuilds its download row',
       (tester) async {
     final app = _App();
@@ -673,6 +710,16 @@ void main() {
     }
 
     expectSelected('standard');
+    final option = tester.widget(audioOption('standard'));
+    downloads.setPending(downloads.state.copyWith(downloadProgresses: {
+      _song.videoId: DownloadProgress(CancelToken(), count: 10, total: 100),
+    }));
+    await tester.pumpAndSettle();
+    expect(tester.widget(audioOption('standard')), same(option));
+    downloads.setPending(downloads.state.copyWith(
+        folderUri: 'content://documents/tree/video', folderName: 'New folder'));
+    await tester.pumpAndSettle();
+    expect(find.text('New folder'), findsOneWidget);
     await choose('private');
     expectSelected('private');
     await choose('custom');

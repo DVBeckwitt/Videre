@@ -29,7 +29,7 @@ class SearchCubit<T extends SearchState> extends Cubit<SearchState> {
   Timer? _suggestionTimer;
   HttpRequestCancellation? _suggestionTransport;
   late final StreamSubscription<SettingsState> _settingsChanges;
-  late String _query;
+  late ({String text, bool composing}) _draft;
   String _submittedQuery = '';
   Object _resultScope = Object();
   String? _resultCountry;
@@ -59,12 +59,26 @@ class SearchCubit<T extends SearchState> extends Cubit<SearchState> {
     onInit();
   }
 
+  ({String text, bool composing}) get _input {
+    final value = state.queryController.value;
+    return (
+      text: value.text,
+      composing: value.isComposingRangeValid && !value.composing.isCollapsed,
+    );
+  }
+
   void onInit() {
-    _query = state.queryController.text;
-    if (state.showResults) _submittedQuery = _query.trim();
+    _draft = _input;
+    if (state.showResults) _submittedQuery = _draft.text.trim();
     state.queryController.addListener(getSuggestions);
+    var historyEnabled = settings.state.useSearchHistory;
     _settingsChanges = settings.stream.listen((updated) {
-      if (!updated.distractionFreeMode || isClosed) return;
+      if (isClosed) return;
+      if (historyEnabled != updated.useSearchHistory) {
+        historyEnabled = updated.useSearchHistory;
+        getHistory();
+      }
+      if (!updated.distractionFreeMode) return;
       _cancelSuggestions();
       if (state.suggestions.isNotEmpty) {
         emit(state.copyWith(suggestions: const []));
@@ -124,7 +138,7 @@ class SearchCubit<T extends SearchState> extends Cubit<SearchState> {
   void _setQueryWithoutSuggestions(String query) {
     _cancelSuggestions();
     _queryRevision++;
-    _query = query;
+    _draft = (text: query, composing: false);
     if (state.queryController.text != query) {
       state.queryController.value = TextEditingValue(
           text: query,
@@ -132,26 +146,25 @@ class SearchCubit<T extends SearchState> extends Cubit<SearchState> {
     }
   }
 
-  // returns true search is already cleared
   bool searchCleared() {
-    if (state.queryController.value.text.isEmpty) {
-      return true;
-    } else {
-      state.queryController.clear();
-      emit(state.copyWith(showResults: false));
-      return false;
-    }
+    if (state.queryController.text.isEmpty) return true;
+    state.queryController.clear();
+    return false;
   }
 
   void getSuggestions({bool hideResult = true}) {
-    final query = state.queryController.text;
-    // Moving the cursor should not dismiss the results.
-    if (query == _query) return;
-    _query = query;
-    _queryRevision++;
+    final draft = _input;
+    if (draft == _draft) return;
+    final edited = draft.text != _draft.text;
+    _draft = draft;
+    if (edited) _queryRevision++;
     _cancelSuggestions();
-    emit(state.copyWith(showResults: !hideResult, suggestions: []));
-    if (query.isEmpty ||
+    final showing = edited ? !hideResult : state.showResults;
+    emit(state.copyWith(showResults: showing, suggestions: const []));
+    final query = draft.text.trim();
+    if (draft.composing ||
+        query.isEmpty ||
+        (showing && !showSuggestionsWithResults) ||
         settings.state.distractionFreeMode ||
         ContentLink.completeWebAddress(query) != null) {
       return;

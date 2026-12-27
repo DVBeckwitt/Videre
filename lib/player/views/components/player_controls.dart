@@ -39,7 +39,6 @@ import 'package:clipious/player/views/components/video_display_mode_picker.dart'
 import 'package:clipious/player/views/components/watch_local_subtitle_actions.dart';
 import 'package:clipious/settings/models/video_left_hold.dart';
 import 'package:clipious/settings/states/settings.dart';
-import 'package:clipious/settings/views/screens/add_server.dart';
 import 'package:clipious/videos/views/components/watch_chapter_list.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
@@ -1430,14 +1429,14 @@ class _PlayerControlsState extends State<PlayerControls> {
                                   recordingFailure != null)))
                         Positioned.fill(
                           child: ColoredBox(
-                            color: Colors.black.withValues(alpha: 0.8),
+                            color: Colors.black,
                             child: Center(
                               child: isMini || isPip
                                   ? const Icon(Icons.error_outline,
                                       color: Colors.white)
                                   : SingleChildScrollView(
-                                      padding: const EdgeInsets.symmetric(
-                                          horizontal: 12, vertical: 36),
+                                      padding: EdgeInsets.fromLTRB(
+                                          8, retryTop, 8, 0),
                                       child: Column(
                                         mainAxisSize: MainAxisSize.min,
                                         children: [
@@ -1520,24 +1519,12 @@ class _PlayerControlsState extends State<PlayerControls> {
                                                       locals.backendChoose),
                                                 ),
                                               if (currentlyPlaying != null)
-                                                TextButton.icon(
-                                                  onPressed: () =>
-                                                      AddServerScreen
-                                                          .showConnectionHelp(
-                                                    context,
-                                                    failedInstance:
-                                                        recordingFailure
-                                                                ?.instance ??
-                                                            currentlyPlaying
-                                                                .playbackConnection
-                                                                ?.server ??
-                                                            requestedBackend
-                                                                ?.server,
-                                                  ),
-                                                  icon: const Icon(
-                                                      Icons.wifi_find),
-                                                  label: Text(
-                                                      locals.connectionHelp),
+                                                RecordingConnectionHelpButton(
+                                                  failure: recordingFailure,
+                                                  fallback: currentlyPlaying
+                                                          .playbackConnection
+                                                          ?.server ??
+                                                      requestedBackend?.server,
                                                 ),
                                             ],
                                           ),

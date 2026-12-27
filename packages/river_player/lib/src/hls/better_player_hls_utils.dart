@@ -35,7 +35,7 @@ class BetterPlayerHlsUtils {
     try {
       return await _readMaster(data, url);
     } catch (error) {
-      BetterPlayerUtils.log('Exception on hls parse: $error');
+      BetterPlayerUtils.log('Exception on HLS parse: ${error.runtimeType}');
       return null;
     }
   }
@@ -68,6 +68,9 @@ class BetterPlayerHlsUtils {
     }
     return subtitles;
   }
+
+  static bool _isDefault(Rendition rendition) =>
+      ((rendition.format.selectionFlags ?? 0) & Util.selectionFlagDefault) != 0;
 
   ///Parse HLS subtitles playlist. If subtitles are segmented (more than 1
   ///segment is present in playlist), then setup subtitles as segmented.
@@ -110,13 +113,6 @@ class BetterPlayerHlsUtils {
         }
       }
 
-      bool isDefault = false;
-
-      if (rendition.format.selectionFlags != null) {
-        isDefault =
-            Util.checkBitPositionIsSet(rendition.format.selectionFlags!, 1);
-      }
-
       return BetterPlayerAsmsSubtitle(
           name: rendition.format.label,
           language: rendition.format.language,
@@ -127,9 +123,10 @@ class BetterPlayerHlsUtils {
               ? null
               : hlsMediaPlaylist.targetDurationUs! ~/ 1000,
           segments: asmsSegments,
-          isDefault: isDefault);
+          isDefault: _isDefault(rendition));
     } catch (exception) {
-      BetterPlayerUtils.log("Failed to process subtitles playlist: $exception");
+      BetterPlayerUtils.log(
+          "Failed to process subtitles playlist: ${exception.runtimeType}");
       return null;
     }
   }
@@ -148,6 +145,7 @@ class BetterPlayerHlsUtils {
           label: audio.name,
           language: audio.format.language,
           url: audio.url.toString(),
+          isDefault: _isDefault(audio),
         ));
       }
     }

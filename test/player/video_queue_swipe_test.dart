@@ -85,6 +85,62 @@ void main() {
   setUp(() async => db = await SembastSqfDb.createInMemory());
   tearDown(() => db.close());
 
+  for (final replace in [false, true]) {
+    testWidgets(
+        'Watch reveals the playing occurrence when ${replace ? "replacing" : "opening"} a long queue',
+        (tester) async {
+      const first = Video(videoId: 'shared', title: 'First');
+      final repeat = first.copyWith(queueEntryId: 'repeat', title: 'Current');
+      final past = List.generate(120, (i) => Video(videoId: 'past-$i'));
+      final long = PlayerState.init([
+        first,
+        repeat,
+        ...past,
+        const Video(videoId: 'a'),
+        const Video(videoId: 'b'),
+      ]).copyWith(
+        currentlyPlaying: repeat,
+        playedVideos: [first.videoId, ...past.map((video) => video.videoId)],
+        playQueue: ListQueue.of(['b', 'a']),
+      );
+      final player = _QueuePlayer(replace
+          ? PlayerState.init([first]).copyWith(currentlyPlaying: first)
+          : long);
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(380, 840);
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      await _showQueue(tester, player);
+      if (replace) {
+        player.update(long);
+        await tester.pumpAndSettle();
+      }
+
+      final list = find.byType(Scrollable);
+      final active = find.byKey(const ValueKey('repeat'));
+      void expectCurrentVisible() {
+        expect(active, findsOneWidget);
+        expect(tester.getRect(list).contains(tester.getCenter(active)), isTrue);
+      }
+
+      expectCurrentVisible();
+      tester.view.physicalSize = const Size(840, 380);
+      await tester.pumpAndSettle();
+      expectCurrentVisible();
+      tester.platformDispatcher.textScaleFactorTestValue = 2;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      await tester.pumpAndSettle();
+      expectCurrentVisible();
+
+      final position = tester.state<ScrollableState>(list).position;
+      position.jumpTo(0);
+      player.update(long.copyWith(playQueue: ListQueue.of(['a', 'b'])));
+      await tester.pumpAndSettle();
+      expect(position.pixels, 0);
+      expect(tester.takeException(), isNull);
+    });
+  }
+
   testWidgets('queue ignores progress, but invalidates a drag on reorder',
       (tester) async {
     const videos = [

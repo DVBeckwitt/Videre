@@ -27,4 +27,5 @@ enum BetterPlayerEventType {
   bufferingUpdate,
   bufferingEnd,
   changedPlaylistItem,
+  changedAudioTrack,
 }

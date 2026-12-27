@@ -37,10 +37,15 @@ class _SearchService extends Service {
     Completer<SearchResults> result
   })>[];
   bool deferred = false;
+  final suggestions = <String>[];
+  Completer<void>? suggestionDelay;
 
   @override
-  Future<SearchSuggestion> getSearchSuggestion(String query) async =>
-      SearchSuggestion(query, ['$query suggestion']);
+  Future<SearchSuggestion> getSearchSuggestion(String query) async {
+    suggestions.add(query);
+    await suggestionDelay?.future;
+    return SearchSuggestion(query, ['$query suggestion']);
+  }
 
   @override
   Future<SearchResults> search(String query,
@@ -423,6 +428,48 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text(entry), findsOneWidget);
     expect(fakeService.requests, isEmpty);
+    await tester.runAsync(() => settings.setUseSearchHistory(false));
+    await tester.pumpAndSettle();
+    expect(find.text(entry), findsNothing);
+    await tester.runAsync(() => settings.setUseSearchHistory(true));
+    await tester.pumpAndSettle();
+    expect(find.text(entry), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('TV skips blank and composing drafts until the IME commits',
+      (tester) async {
+    await mountSearch(tester);
+    final controller =
+        tester.widget<TvTextField>(find.byType(TvTextField)).controller;
+    const debounce = Duration(milliseconds: 500);
+    controller.text = '   ';
+    await tester.pump(debounce);
+    const draft = TextEditingValue(
+        text: 'cafe',
+        selection: TextSelection.collapsed(offset: 4),
+        composing: TextRange(start: 0, end: 4));
+    controller.value = draft;
+    await tester.pump(debounce);
+    expect(fakeService.suggestions, isEmpty);
+
+    fakeService.suggestionDelay = Completer<void>();
+    controller.clearComposing();
+    await tester.pump(debounce);
+    expect(fakeService.suggestions, ['cafe']);
+    controller.value = draft;
+    fakeService.suggestionDelay!.complete();
+    await tester.pumpAndSettle();
+    expect(find.text('cafe suggestion'), findsNothing);
+
+    controller.clearComposing();
+    await tester.pump(debounce);
+    await tester.pumpAndSettle();
+    expect(fakeService.suggestions, ['cafe', 'cafe']);
+    expect(find.text('cafe suggestion'), findsOneWidget);
+    controller.clear();
+    await tester.pumpAndSettle();
+    expect(find.text('cafe suggestion'), findsNothing);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 

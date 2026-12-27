@@ -4,7 +4,7 @@
 
 Watch YouTube through [Invidious](https://invidious.io) without a Google account. Videre **personalizes video and music recommendations on your device**.
 
-**[Download the APK](https://github.com/DVBeckwitt/Videre/releases/latest)** · Android 7.0+ · [Get started](./docs/using-videre.md#start-watching) · [Music guide](./docs/music.md) · [Matrix chat](https://matrix.to/#/#Videre:matrix.org)
+**[Download the APK](https://github.com/DVBeckwitt/Videre/releases/latest)** · Android 7.0+ · [Verify the APK](#verify-the-apk) · [Get started](./docs/using-videre.md#start-watching) · [Music guide](./docs/music.md) · [Matrix chat](https://matrix.to/#/#Videre:matrix.org)
 
 <p align="center">
   <a href="./screenshots/readme-video.png"><img src="./screenshots/readme-video.png" width="30%" alt="For you video recommendations with Blender open movies"></a>&nbsp;
@@ -28,6 +28,17 @@ Stream music or play local files in one dedicated player. Explore **daily mixes*
 - Label or hide channels flagged by [community AI content filters](./docs/music.md#home-and-search).
 - Replace clickbait titles and thumbnails with **DeArrow**.
 - See estimated dislike counts with **Return YouTube Dislike**.
+
+## Verify the APK
+
+For APKs from Videre’s GitHub releases, copy both lines into [AppVerifier](https://github.com/soupslurpr/AppVerifier). They identify the Android package and the SHA-256 fingerprint of its signing certificate.
+
+```text
+com.github.dvbeckwitt.videre
+E6:F7:0A:6E:AF:AD:31:F1:1A:8D:19:EA:F2:45:8F:4D:BC:BC:F1:94:4E:A1:69:9E:F0:59:8E:00:8A:F7:B3:F5
+```
+
+Each release also includes `SHA256SUMS` for checking individual downloaded files.
 
 ---
 

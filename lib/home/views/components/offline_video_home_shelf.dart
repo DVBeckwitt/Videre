@@ -1,6 +1,5 @@
 import 'dart:async';
 
-import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 
@@ -54,10 +53,7 @@ class _OfflineVideoHomeShelfState extends State<OfflineVideoHomeShelf>
     widget.admissionChanges.addListener(_reload);
     _lastRecords = _manager?.state.videos;
     _downloadChanges = _manager?.stream.listen((state) {
-      if (identical(state.videos, _lastRecords) ||
-          listEquals(state.videos, _lastRecords)) {
-        return;
-      }
+      if (sameDownloadRecords(state.videos, _lastRecords)) return;
       _lastRecords = state.videos;
       _reload();
     });

@@ -61,6 +61,12 @@ object NativeHttpRetryPolicy {
             isMissingUploadResponse(response.responseCode, response.headerFields, response.responseBody)
 
     @JvmStatic
+    fun blocksRecovery(status: Int, headers: Map<String?, List<String>>): Boolean =
+        hasCooldown(status, headers) || headers.keys.any {
+            it.equals("WWW-Authenticate", true) || it.equals("Proxy-Authenticate", true)
+        }
+
+    @JvmStatic
     fun allowsTransientResponse(status: Int, headers: Map<String?, List<String>>): Boolean =
-        status in setOf(502, 503, 504) && !hasCooldown(status, headers)
+        status in 502..504 && !blocksRecovery(status, headers)
 }

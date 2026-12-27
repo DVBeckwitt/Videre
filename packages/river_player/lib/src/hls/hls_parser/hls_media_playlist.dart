@@ -43,12 +43,14 @@ class HlsMediaPlaylist extends HlsPlaylist {
     required List<String> tags,
     required bool hasIndependentSegments,
   }) {
-    final int? durationUs = segments.isNotEmpty
-        ? segments.last.relativeStartTimeUs ?? 0 + segments.last.durationUs!
-        : null;
+    final last = segments.lastOrNull;
+    final durationUs = last?.durationUs == null
+        ? null
+        : (last!.relativeStartTimeUs ?? 0) + last.durationUs!;
 
-    if (startOffsetUs != null && startOffsetUs < 0) {
-      startOffsetUs = durationUs ?? 0 + startOffsetUs;
+    if (startOffsetUs != null && durationUs != null) {
+      if (startOffsetUs < 0) startOffsetUs += durationUs;
+      startOffsetUs = startOffsetUs.clamp(0, durationUs);
     }
 
     return HlsMediaPlaylist._(

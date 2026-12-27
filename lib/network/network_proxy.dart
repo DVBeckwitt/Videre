@@ -43,6 +43,10 @@ class NetworkProxy {
   bool get isChanging => _changing || _blocked is DownloadStopPending;
   bool get nativePolicyReady =>
       _nativePolicyLoaded && !_changing && _blocked == null;
+  bool get directConnectionReady =>
+      _initialized &&
+      !_config.enabled &&
+      (_useNative ? nativePolicyReady : !_changing && _blocked == null);
   ValueListenable<int> get changes => _changes;
 
   /// Advances even when a settings change returns to a previous configuration.

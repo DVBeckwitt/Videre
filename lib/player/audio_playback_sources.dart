@@ -786,12 +786,15 @@ Future<AudioPlaybackSources?> resolveAudioPlaybackSources({
           String? downloaded;
           var missingCheck = false;
           var blockedRedirect = false;
-          var backendRetryable = false;
+          int? manifestHttpStatus;
           final target = await service.dashManifestResolver.resolve(
               url, video.videoId, server,
               hasNativeCompanionContext: manifestCompanions != null,
-              onRecoverableHttpFailure: (failure) =>
-                  backendRetryable = isBackendRetryable(failure),
+              onRecoverableHttpFailure: (failure) {
+                if (isBackendRetryable(failure)) {
+                  manifestHttpStatus = failure.statusCode;
+                }
+              },
               onMissingCheck: () => missingCheck = true,
               onMediaOriginBlocked: () => blockedRedirect = true,
               onManifest: video.liveNow == true
@@ -805,7 +808,7 @@ Future<AudioPlaybackSources?> resolveAudioPlaybackSources({
             if (choice != null) watchTrackIds[source] = choice.choice.id;
             return build(target, downloaded, false, choice);
           }
-          if (!backendRetryable &&
+          if (manifestHttpStatus == null &&
               canGenerate &&
               (missingCheck || blockedRedirect)) {
             final indexes = buildWatchDashManifest(
@@ -815,9 +818,11 @@ Future<AudioPlaybackSources?> resolveAudioPlaybackSources({
             if (indexes != null) return build(url, indexes, true, null);
           }
           throw PlayerException(-1, 'Unavailable Watch DASH manifest', null,
-              backendRetryable: backendRetryable,
+              backendRetryable: manifestHttpStatus != null,
+              manifestHttpStatus: manifestHttpStatus,
               mediaOriginBlocked: blockedRedirect,
-              renditionUnplayable: !backendRetryable && !blockedRedirect);
+              renditionUnplayable:
+                  manifestHttpStatus == null && !blockedRedirect);
         };
       }
 

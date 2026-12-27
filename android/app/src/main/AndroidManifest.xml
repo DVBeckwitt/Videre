@@ -43,6 +43,9 @@
         <!-- Resolve Tor Browser's public launcher when external links are disabled. -->
         <package android:name="org.torproject.torbrowser" />
         <intent>
+            <action android:name="android.support.customtabs.action.CustomTabsService" />
+        </intent>
+        <intent>
             <action android:name="android.speech.action.RECOGNIZE_SPEECH" />
         </intent>
         <intent>

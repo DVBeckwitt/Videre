@@ -656,6 +656,9 @@ class _MusicPlayerState extends State<MusicPlayer>
       backgroundColor: colors.primaryContainer,
       minimumSize: const Size.square(48),
     );
+    const landscapePlaySize = 64.0;
+    const pinnedTransportHeight =
+        landscapePlaySize + 2 * kMinInteractiveDimension;
     final view = LayoutBuilder(builder: (context, constraints) {
       final wide = constraints.maxWidth >= 640 && constraints.maxHeight >= 480;
       final wideTouch = wide && !widget.television;
@@ -723,11 +726,10 @@ class _MusicPlayerState extends State<MusicPlayer>
           ),
       ];
       final compactHeader = shortLandscape && !widget.television;
-      const landscapePlaySize = 64.0;
       final landscapeHeight = constraints.maxHeight - kMinInteractiveDimension;
       final tightLandscape = compactHeader && landscapeHeight < 280;
-      final pinTransport = compactHeader &&
-          landscapeHeight >= landscapePlaySize + kMinInteractiveDimension;
+      final pinTransport =
+          compactHeader && constraints.maxHeight >= pinnedTransportHeight;
       List<Widget> metadataActions(double width, double textScale) => [
             PlaybackInstanceButton(
               key: const ValueKey('music-instance-quick'),
@@ -1360,14 +1362,21 @@ class _MusicPlayerState extends State<MusicPlayer>
                   !state.isMini &&
                   !state.isHidden &&
                   !state.isClosing),
-        Column(
-          key: const ValueKey('music-player-content'),
-          children: [
-            const MusicSelectionNotice(failuresOnly: true),
-            if (!onDevice && pending == null) const SponsorSkipNoticeView(),
-            Expanded(child: view),
-          ],
-        ),
+        LayoutBuilder(builder: (context, bounds) {
+          final available = math.max(kMinInteractiveDimension,
+              bounds.maxHeight - pinnedTransportHeight);
+          return Column(
+            key: const ValueKey('music-player-content'),
+            children: [
+              ConstrainedBox(
+                  constraints: BoxConstraints(
+                      maxHeight: math.min(available, bounds.maxHeight / 2)),
+                  child: const MusicSelectionNotice(failuresOnly: true)),
+              if (!onDevice && pending == null) const SponsorSkipNoticeView(),
+              Expanded(child: view),
+            ],
+          );
+        }),
       ],
     );
   }
@@ -2469,6 +2478,7 @@ class MusicQueue extends StatefulWidget {
 
 Future<void> _showMusicRequests(BuildContext context, PlayerCubit player,
     {required bool Function() isCurrent}) {
+  final app = context.read<AppCubit>();
   var busy = false;
   var failed = false;
   return showDialog<void>(
@@ -2502,72 +2512,81 @@ Future<void> _showMusicRequests(BuildContext context, PlayerCubit player,
           }
         }
 
-        return BlocBuilder<PlayerCubit, PlayerState>(
-          bloc: player,
-          builder: (context, _) => ValueListenableBuilder<int>(
-            valueListenable: player.musicRequestRevision,
-            builder: (context, _, __) {
-              final current = isCurrent();
-              final requests = current ? player.musicRequests : <IdedVideo>[];
-              return AlertDialog(
-                scrollable: true,
-                title: Text(locals.musicRequests),
-                content: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    if (requests.isEmpty) Text(locals.musicRequestsEmpty),
-                    for (final request in requests)
-                      ListTile(
-                        key: ObjectKey(request),
-                        contentPadding: EdgeInsets.zero,
-                        title: Text(musicQueueLabels(request).title),
-                        subtitle: Text(musicQueueLabels(request).artist),
-                        trailing: IconButton(
-                          tooltip: locals.musicRemoveRequest(
-                              musicQueueLabels(request).title),
-                          onPressed: busy
-                              ? null
-                              : () {
-                                  if (isCurrent()) {
-                                    player.removeMusicRequest(request);
-                                  }
-                                },
-                          icon: const Icon(Icons.close_rounded),
+        Widget requestRow(IdedVideo request) {
+          final (:title, :artist) = musicQueueLabels(request);
+          return ListTile(
+            key: ObjectKey(request),
+            contentPadding: EdgeInsets.zero,
+            title: Text(title),
+            subtitle: Text(artist),
+            trailing: IconButton(
+              tooltip: locals.musicRemoveRequest(title),
+              onPressed: busy
+                  ? null
+                  : () {
+                      if (isCurrent()) player.removeMusicRequest(request);
+                    },
+              icon: const Icon(Icons.close_rounded),
+            ),
+          );
+        }
+
+        return BlocBuilder<AppCubit, AppState>(
+          bloc: app,
+          builder: (context, _) => BlocSelector(
+            bloc: player,
+            selector: (PlayerState state) => (
+              state.isClosing,
+              player.canPlayMusicRequests,
+              player.playingMusicRequests
+            ),
+            builder: (context, _) => ValueListenableBuilder<int>(
+              valueListenable: player.musicRequestRevision,
+              builder: (context, _, __) {
+                final current = isCurrent();
+                final requests = current ? player.musicRequests : <IdedVideo>[];
+                return AlertDialog(
+                  scrollable: true,
+                  title: Text(locals.musicRequests),
+                  content: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      if (requests.isEmpty) Text(locals.musicRequestsEmpty),
+                      for (final request in requests) requestRow(request),
+                      if (failed)
+                        Semantics(
+                          liveRegion: true,
+                          child: Text(locals.musicRequestActionError),
                         ),
-                      ),
-                    if (failed)
-                      Semantics(
-                        liveRegion: true,
-                        child: Text(locals.musicRequestActionError),
+                    ],
+                  ),
+                  actions: [
+                    TextButton(
+                      onPressed: () => Navigator.of(context).pop(),
+                      child: Text(
+                          MaterialLocalizations.of(context).closeButtonLabel),
+                    ),
+                    if (current && player.playingMusicRequests)
+                      FilledButton(
+                        key: const ValueKey('music-return-to-collection'),
+                        onPressed: busy
+                            ? null
+                            : () => perform(player.returnFromMusicRequests),
+                        child: Text(locals.musicReturnToCollection),
+                      )
+                    else if (requests.isNotEmpty)
+                      FilledButton(
+                        key: const ValueKey('music-play-requests'),
+                        onPressed: busy || !player.canPlayMusicRequests
+                            ? null
+                            : () => perform(player.playMusicRequests),
+                        child: Text(locals.musicPlayRequests),
                       ),
                   ],
-                ),
-                actions: [
-                  TextButton(
-                    onPressed: () => Navigator.of(context).pop(),
-                    child: Text(
-                        MaterialLocalizations.of(context).closeButtonLabel),
-                  ),
-                  if (current && player.playingMusicRequests)
-                    FilledButton(
-                      key: const ValueKey('music-return-to-collection'),
-                      onPressed: busy
-                          ? null
-                          : () => perform(player.returnFromMusicRequests),
-                      child: Text(locals.musicReturnToCollection),
-                    )
-                  else if (requests.isNotEmpty)
-                    FilledButton(
-                      key: const ValueKey('music-play-requests'),
-                      onPressed: busy || !player.canPlayMusicRequests
-                          ? null
-                          : () => perform(player.playMusicRequests),
-                      child: Text(locals.musicPlayRequests),
-                    ),
-                ],
-              );
-            },
+                );
+              },
+            ),
           ),
         );
       }),
@@ -2980,6 +2999,9 @@ class _MusicQueueState extends State<MusicQueue> {
     };
     final order = rowsById.keys.toList();
     final upcoming = state.playQueue.where(rowsById.containsKey).toList();
+    late final upcomingIds = upcoming.toSet();
+    bool showsPreparation(String id) =>
+        settings.state.musicQueuePrefetchCount > 0 && upcomingIds.contains(id);
     final active = order.indexOf(currentId ?? '');
     final text = Theme.of(context).textTheme;
     final scaler = MediaQuery.textScalerOf(context);
@@ -3564,10 +3586,7 @@ class _MusicQueueState extends State<MusicQueue> {
                 ),
               ),
               title: Text(title, maxLines: 1, overflow: TextOverflow.ellipsis),
-              subtitle: !missing &&
-                      !failed &&
-                      upcoming.contains(id) &&
-                      settings.state.musicQueuePrefetchCount > 0
+              subtitle: !missing && !failed && showsPreparation(id)
                   ? ValueListenableBuilder(
                       valueListenable: player.musicQueuePreparationStatuses,
                       builder: (context, statuses, _) {
@@ -3668,9 +3687,7 @@ class _MusicQueueState extends State<MusicQueue> {
                               final instance = instanceAction();
                               return _menuItems(
                                   {
-                                    if (upcoming.contains(id) &&
-                                        settings.state.musicQueuePrefetchCount >
-                                            0 &&
+                                    if (showsPreparation(id) &&
                                         player.musicQueuePreparationStatuses
                                                 .value[id]?.canRetry ==
                                             true)

@@ -8,6 +8,8 @@ import 'package:clipious/main.dart' show darkColorScheme;
 import 'package:clipious/player/models/media_event.dart';
 import 'package:clipious/player/models/backend_playback.dart';
 import 'package:clipious/player/models/backend_recovery.dart';
+import 'package:clipious/player/models/playback_recovery.dart';
+import 'package:clipious/player/models/recording_playback_failure.dart';
 import 'package:clipious/player/models/sponsor_skip_notice.dart';
 import 'package:clipious/player/states/player.dart';
 import 'package:clipious/player/states/tv_player_controls.dart';
@@ -586,7 +588,67 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  testWidgets('Watch keeps recovery actions in view on a phone',
+      (tester) async {
+    await tester.pumpWidget(
+        host(const SizedBox(width: 320, height: 180, child: PlayerControls())));
+    player.setEvent(const MediaEvent(
+        state: MediaState.error,
+        value: PlaybackFailureReason.separateMediaHost));
+    await pumpRecoveryFrame(tester);
+    final playerRect = tester.getRect(find.byType(PlayerControls));
+    for (final label in ['Retry', 'Connection help']) {
+      final action = find.text(label);
+      expect(action.hitTestable(), findsOneWidget);
+      expect(tester.getBottomRight(action).dy,
+          lessThanOrEqualTo(playerRect.bottom));
+    }
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(seconds: 5));
+  });
+
   for (final mode in ['video', 'audio', 'TV']) {
+    testWidgets('$mode connection help checks the failed public item',
+        (tester) async {
+      if (mode == 'audio') player.setAudio(true);
+      const server = Server(url: 'https://test.example');
+      await tester.runAsync(() => db.useServer(server));
+      final original = service;
+      final paths = <String>[];
+      service = Service(httpClient: MockClient((request) async {
+        paths.add(request.url.path);
+        return http.Response(
+            request.url.path.endsWith('/stats')
+                ? '{"software":{"name":"invidious"}}'
+                : '{"videoId":"emptyclip01","lengthSeconds":0,"formatStreams":[],"adaptiveFormats":[]}',
+            200);
+      }));
+      addTearDown(() {
+        service.httpClient.close();
+        service = original;
+      });
+      await tester.pumpWidget(host(
+          mode == 'TV' ? const TvPlayerControls() : const PlayerControls()));
+      player.setEvent(MediaEvent(
+          state: MediaState.error,
+          value: RecordingPlaybackFailure(
+              error: null,
+              instance: server,
+              stage: mode == 'audio'
+                  ? RecordingFailureStage.audio
+                  : RecordingFailureStage.video,
+              webPlayerVideoId: 'emptyclip01')));
+      await pumpRecoveryFrame(tester);
+      await tester.tap(find.text('Connection help'));
+      await tester.pumpAndSettle();
+      expect(paths, isEmpty);
+      await tester.tap(find.text('Test connection'));
+      await tester.pumpAndSettle();
+      expect(paths, ['/api/v1/stats', '/api/v1/videos/emptyclip01']);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(const Duration(seconds: 5));
+    });
+
     testWidgets(
         '$mode shows the blocked media host only for a classified error',
         (tester) async {

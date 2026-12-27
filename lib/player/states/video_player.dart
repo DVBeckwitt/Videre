@@ -897,7 +897,7 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
   int _seekRevision = 0;
   bool _waitingForInitialSeek = false;
   bool _sourceBackendRetryable = false;
-  InvidiousServiceError? _lastManifestHttpFailure;
+  InvidiousServiceError? _lastMediaHttpFailure;
   bool? _nativeStartupTransportFailure;
   bool _networkTransportFailure = false;
   bool _sourceInstanceRetryable = false;
@@ -1279,6 +1279,8 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
           _reportNativeRefusal(event.parameters?['refusalStatus'])) {
         return;
       }
+      _lastMediaHttpFailure =
+          _nativeHttpFailure(event.parameters?['httpStatus']);
       final retryable = event.parameters?['backendRetryable'] == true;
       _networkTransportFailure =
           event.parameters?['networkTransportFailure'] == true;
@@ -1426,6 +1428,16 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
             value: buffered));
         break;
 
+      case BetterPlayerEventType.changedAudioTrack:
+        final source = videoController?.betterPlayerDataSource;
+        if (!_switchingWatchAudioTrack &&
+            _controllerSetupAttempt == null &&
+            video != null &&
+            source != null &&
+            player.watchManifestFor(video)?.url == source.url) {
+          _rememberManifestAudio(video, source);
+        }
+        break;
       case BetterPlayerEventType.changedSubtitles:
         dismissSubtitleFailure();
         final source = videoController?.betterPlayerSubtitlesSource;
@@ -1493,6 +1505,11 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
           .firstOrNull
           ?.key;
 
+  static InvidiousServiceError? _nativeHttpFailure(Object? status) =>
+      status is int && status >= 400 && status < 600
+          ? InvidiousServiceError('HTTP $status', statusCode: status)
+          : null;
+
   bool _reportNativeRefusal(Object? status) {
     if (status is! int || !const {401, 403, 407, 429, 451}.contains(status)) {
       return false;
@@ -1546,16 +1563,27 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
     }
     _terminalErrorSent = true;
     _cancelRewindHold?.call();
+    final fallback = _pendingInstanceFallback;
+    final attempted = fallback?.alternate ?? state.video;
     final route = _playbackOwner?.route ??
-        state.video?.playbackConnection ??
-        state.video?.backendPlayback;
+        attempted?.playbackConnection ??
+        attempted?.backendPlayback;
     final startFailure = !_playbackOffline &&
         !_playbackInitialized &&
         !_recoveringInitializedPlayback;
     final blocked = _sourceMediaOriginBlocked;
+    final failure =
+        cause ?? reason ?? (_playbackOffline ? null : _lastMediaHttpFailure);
     final failureReason =
         blocked ? PlaybackFailureReason.separateMediaHost : reason;
-    final fallback = _pendingInstanceFallback;
+    final allowWebPlayer = startFailure &&
+        stage == RecordingFailureStage.video &&
+        cause == null &&
+        (blocked
+            ? failure == null
+            : !_instanceFallbackDisqualified &&
+                failure is InvidiousServiceError &&
+                isBackendRetryable(failure));
     _pendingInstanceFallback = null;
     if (fallback != null && identical(state.video, fallback.alternate)) {
       emit(state.copyWith(video: fallback.previous));
@@ -1572,17 +1600,19 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
       state: MediaState.error,
       value: route != null &&
               (startFailure ||
-                  cause is InvidiousServiceError ||
+                  failure is InvidiousServiceError ||
                   blocked ||
                   (!_playbackOffline && isNadekoPlaybackOrigin(route.server)) ||
                   reason == PlaybackFailureReason.nadekoMediaRefused)
           ? RecordingPlaybackFailure(
-              error: blocked
-                  ? PlaybackFailureReason.separateMediaHost
-                  : cause ?? reason ?? _lastManifestHttpFailure,
+              error:
+                  blocked ? PlaybackFailureReason.separateMediaHost : failure,
               instance: route.server,
               stage: stage,
               reason: failureReason,
+              webPlayerVideoId: allowWebPlayer
+                  ? RecordingPlaybackFailure.webPlayerIdFor(attempted)
+                  : null,
             )
           : failureReason,
     ));
@@ -1952,7 +1982,7 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
         await _playVideo(false,
             startAt: _pendingSeek ?? resumeAt,
             preservePlaybackIntent: true,
-            previousManifestFailure: _lastManifestHttpFailure,
+            previousMediaFailure: _lastMediaHttpFailure,
             recoveringPlayback: true);
         return true;
       }
@@ -1967,7 +1997,7 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
       // Access denials, cooldowns and privacy refusals never authorize another
       // route. Only classified transient failures may use the existing budget.
       tryAlternate = isPlaybackMetadataRetryable(error);
-      if (!tryAlternate && _finishManifestRecoveryWithMetadataError(error)) {
+      if (!tryAlternate && _finishMediaRecoveryWithMetadataError(error)) {
         return true;
       }
     } finally {
@@ -1976,8 +2006,8 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
     return tryAlternate && await _recoverBackend(generation, sourceIndex);
   }
 
-  bool _finishManifestRecoveryWithMetadataError(Object error) {
-    if (_lastManifestHttpFailure == null) return false;
+  bool _finishMediaRecoveryWithMetadataError(Object error) {
+    if (_lastMediaHttpFailure == null) return false;
     _emitTerminalPlaybackError(
         cause: error, stage: RecordingFailureStage.metadata);
     return true;
@@ -2024,7 +2054,7 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
             return true;
           }
           if (!isPlaybackMetadataRetryable(error)) {
-            return !active() || _finishManifestRecoveryWithMetadataError(error);
+            return !active() || _finishMediaRecoveryWithMetadataError(error);
           }
         }
         if (!active()) return true;
@@ -2035,7 +2065,7 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
           await _playVideo(false,
               startAt: _pendingSeek ?? resumeAt,
               preservePlaybackIntent: true,
-              previousManifestFailure: _lastManifestHttpFailure);
+              previousMediaFailure: _lastMediaHttpFailure);
           return true;
         }
       }
@@ -2154,7 +2184,7 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
                 recoverUnsigned: recoverUnsigned,
                 onRecoverableHttpFailure: (failure) {
                   if (_isCurrentAttempt(generation, sourceIndex)) {
-                    _lastManifestHttpFailure = failure;
+                    _lastMediaHttpFailure = failure;
                     _sourceInstanceRetryable = true;
                   }
                 },
@@ -2251,7 +2281,7 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
 
     _listenForPlaybackEvents(generation, parentPositionGeneration);
     // Any subsequent error belongs to the source that reached the decoder.
-    _lastManifestHttpFailure = null;
+    _lastMediaHttpFailure = null;
     final selectedTrack = _selectedResolution(source);
     if (selectedTrack != null) {
       emit(state.copyWith(selectedNonDashTrack: selectedTrack));
@@ -2332,21 +2362,11 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
       }
       final explicitChoice = player.savedWatchAudioTrackId != null ||
           player.hasLocalWatchAudioChoice;
-      final selected = (explicitChoice
+      return (explicitChoice
               ? _preferredManifestAudioTrack(_qualityMetadata ?? watchVideo,
                   tracks, watchPreference?.trackId, previousManifest)
               : null) ??
           _knownDefaultAudioTrack(tracks, _qualityMetadata ?? watchVideo);
-      // Discovery may finish after the native decoder returns ready. Record
-      // the actual selected track once the controller has applied the choice.
-      scheduleMicrotask(() {
-        if (selected != null &&
-            _isCurrentAttempt(generation, sourceIndex) &&
-            identical(controller?.betterPlayerAsmsAudioTrack, selected)) {
-          _rememberManifestAudio(watchVideo, source);
-        }
-      });
-      return selected;
     }
 
     AppLifecycleListener? startupLifecycle;
@@ -2421,25 +2441,23 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
       setupFailed = true;
       if (_isCurrentAttempt(generation, sourceIndex)) {
         final details = error is PlatformException ? error.details : null;
+        final native = videoController?.videoPlayerController?.value;
         _networkTransportFailure |=
             (details is Map && details['networkTransportFailure'] == true) ||
-                (videoController?.videoPlayerController?.value
-                        .networkTransportFailure ??
-                    false);
+                native?.networkTransportFailure == true;
         if (((details is Map && details['nadekoMediaRefused'] == true) ||
-                videoController
-                        ?.videoPlayerController?.value.nadekoMediaRefused ==
-                    true) &&
+                native?.nadekoMediaRefused == true) &&
             _reportNadekoMediaRefusal()) {
           return;
         }
         if ((details is Map && details['nerdVpnRateLimited'] == true) ||
-            (videoController?.videoPlayerController?.value.nerdVpnRateLimited ??
-                false)) {
+            native?.nerdVpnRateLimited == true) {
           _reportNativeRefusal(429);
           return;
         }
-        final native = videoController?.videoPlayerController?.value;
+        _lastMediaHttpFailure = _nativeHttpFailure(
+            (details is Map ? details['httpStatus'] : null) ??
+                native?.httpStatus);
         final blocked =
             (details is Map && details['mediaOriginBlocked'] == true) ||
                 native?.mediaOriginBlocked == true;
@@ -2450,20 +2468,16 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
                     native?.refusalStatus)) {
           return;
         }
-        final retryable = (details is Map &&
-                details['backendRetryable'] == true) ||
-            (videoController?.videoPlayerController?.value.backendRetryable ??
-                false);
+        final retryable =
+            (details is Map && details['backendRetryable'] == true) ||
+                native?.backendRetryable == true;
         _sourceBackendRetryable |= retryable;
         _sourceInstanceRetryable |= retryable ||
             (details is Map && details['instanceRetryable'] == true) ||
-            (videoController?.videoPlayerController?.value.instanceRetryable ??
-                false);
+            native?.instanceRetryable == true;
         _instanceFallbackDisqualified |=
             (details is Map && details['instanceRetryDisallowed'] == true) ||
-                (videoController?.videoPlayerController?.value
-                        .instanceRetryDisallowed ??
-                    false);
+                native?.instanceRetryDisallowed == true;
         if (!_playbackInitialized) {
           _nativeStartupTransportFailure = retryable;
         }
@@ -2711,7 +2725,7 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
       {Duration? startAt,
       bool preservePlaybackIntent = false,
       bool recoveringPlayback = false,
-      InvidiousServiceError? previousManifestFailure,
+      InvidiousServiceError? previousMediaFailure,
       ({Video previous, Video alternate})? instanceFallback}) async {
     if (player.state.isAudio) {
       return;
@@ -2733,7 +2747,7 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
     _playbackOffline = offline;
     // Only an automatic refresh of this recording on the same instance carries
     // a prior HTTP failure. A new selection, explicit Retry or backup starts fresh.
-    _lastManifestHttpFailure = previousManifestFailure;
+    _lastMediaHttpFailure = previousMediaFailure;
     if (!preservePlaybackIntent) {
       _instanceFallbackDisqualified = false;
       _downloadReuseFailed = false;
@@ -4097,7 +4111,7 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
       final resumeAt = _resumePosition;
       final previousDisqualified = _instanceFallbackDisqualified;
       final previousRetryable = _sourceInstanceRetryable;
-      final previousManifestFailure = _lastManifestHttpFailure;
+      final previousMediaFailure = _lastMediaHttpFailure;
       _playbackStartAt = resumeAt;
       _waitingForInitialSeek = resumeAt > Duration.zero;
       final trialGeneration = ++_playbackGeneration;
@@ -4151,7 +4165,7 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
         _backendRecoveryPending = false;
         _instanceFallbackDisqualified = previousDisqualified;
         _sourceInstanceRetryable = previousRetryable;
-        _lastManifestHttpFailure = previousManifestFailure;
+        _lastMediaHttpFailure = previousMediaFailure;
         await _setupPlaybackSource();
         return false;
       }

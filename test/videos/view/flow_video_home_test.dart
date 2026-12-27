@@ -13,6 +13,7 @@ import 'package:clipious/l10n/generated/app_localizations.dart';
 import 'package:clipious/offline_subscriptions/models/offline_subscription.dart';
 import 'package:clipious/player/states/player.dart';
 import 'package:clipious/player/views/tv/screens/tv_player_view.dart';
+import 'package:clipious/playlists/models/playlist.dart';
 import 'package:clipious/recommendations/recommendation_service.dart';
 import 'package:clipious/search/models/db/search_history_item.dart';
 import 'package:clipious/service.dart';
@@ -22,6 +23,7 @@ import 'package:clipious/settings/models/db/video_filter.dart';
 import 'package:clipious/settings/models/errors/invidious_service_error.dart';
 import 'package:clipious/settings/states/settings.dart';
 import 'package:clipious/subscription_management/models/subscription.dart';
+import 'package:clipious/utils/interfaces/db.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
 import 'package:clipious/videos/models/db/history_video_cache.dart';
 import 'package:clipious/videos/models/db/progress.dart';
@@ -29,6 +31,7 @@ import 'package:clipious/videos/models/dearrow.dart';
 import 'package:clipious/videos/models/music_metadata.dart';
 import 'package:clipious/videos/models/video.dart';
 import 'package:clipious/videos/models/video_chapter.dart';
+import 'package:clipious/videos/models/watch_video_selection.dart';
 import 'package:clipious/videos/services/watch_history.dart';
 import 'package:clipious/videos/states/video_in_list.dart';
 import 'package:clipious/videos/views/components/community_browse.dart';
@@ -45,8 +48,35 @@ import '../../test_app_cubit.dart';
 import '../../test_player_cubit.dart';
 import '../../test_settings_cubit.dart';
 
+class _ProgressReads extends SembastSqfDb {
+  _ProgressReads(SembastSqfDb source, this.reads, {this.bound = false})
+      : super(source.db);
+
+  final List<String> reads;
+  final bool bound;
+
+  @override
+  SembastSqfDb forProfile(String id) => !bound && id == profileId
+      ? _ProgressReads(this, reads, bound: true)
+      : super.forProfile(id);
+
+  @override
+  Future<void> upsertServer(Server server) async => super.upsertServer(server);
+
+  @override
+  double getVideoProgress(String videoId) =>
+      super.getVideoPlaybackProgress(videoId).progress;
+
+  @override
+  Progress getVideoPlaybackProgress(String videoId) {
+    reads.add(videoId);
+    return super.getVideoPlaybackProgress(videoId);
+  }
+}
+
 class _FeedService extends Service {
   int requests = 0;
+  int localReads = 0;
   int historyDeletes = 0;
   final queries = <String?>[];
   final pages = <int>[];
@@ -59,6 +89,12 @@ class _FeedService extends Service {
   bool retainFollows = true;
   int followReads = 0;
   Future<List<Subscription>>? pendingFollows;
+
+  @override
+  List<Playlist> getLocalPlaylists({IDbClient? database}) {
+    localReads++;
+    return super.getLocalPlaylists(database: database);
+  }
 
   @override
   Future<DeArrow?> getDeArrow(String videoId) async {
@@ -408,25 +444,163 @@ void main() {
     await refreshed;
   }
 
+  testWidgets(
+      'Home reads each local candidate progress once per history change',
+      (tester) async {
+    const ids = ['video000001', 'video000002'];
+    await tester.runAsync(() async {
+      for (final id in ids) {
+        await remember(id, 'Local $id', 0);
+      }
+    });
+    final reads = <String>[];
+    db = _ProgressReads(db as SembastSqfDb, reads);
+    await show(tester);
+    reads.clear();
+    playbackHistoryRevision.value++;
+    expect(reads, unorderedEquals(ids));
+    reads.clear();
+    await tester.pump();
+    expect(reads, unorderedEquals(ids));
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('returning to Home checks local admission once before display',
+      (tester) async {
+    await tester.runAsync(() => remember('video000001', 'Local video', 0));
+    Future<void> visit(bool active, {bool settle = true}) => show(tester,
+        settle: settle,
+        content: ForYouWarmHost(child: FlowVideoHome(active: active)));
+    await visit(true);
+    expect(find.text('Local video'), findsOneWidget);
+    await visit(false);
+    api.localReads = 0;
+    await visit(true);
+    expect(find.text('Local video'), findsOneWidget);
+    final reads = api.localReads;
+
+    await visit(false);
+    await tester
+        .runAsync(() => db.saveFilter(VideoFilter(value: 'Local video')));
+    await visit(true, settle: false);
+    expect(find.text('Local video'), findsNothing);
+    await tester.pumpAndSettle();
+    expect(find.text('Local video'), findsNothing);
+    expect(reads, 1);
+  });
+
+  const publicVideo =
+      Video(videoId: 'public00001', title: 'Original title', isListed: true);
+  Future<void> rememberPublicVideo() => db.recordPlaybackHistory(
+      PlaybackHistoryOrigin.video,
+      HistoryVideoCache(publicVideo.videoId, publicVideo.title!, 'Creator', '')
+        ..rememberPlaybackSource(publicVideo, profileId: db.profileId));
+
+  void reportVisibilityEachFrame() {
+    final visibility = VisibilityDetectorController.instance;
+    final savedInterval = visibility.updateInterval;
+    visibility.updateInterval = Duration.zero;
+    addTearDown(() => visibility.updateInterval = savedInterval);
+  }
+
+  testWidgets('Home retains public cards until branding is enabled',
+      (tester) async {
+    reportVisibilityEachFrame();
+    await tester.runAsync(rememberPublicVideo);
+    await show(tester);
+    final card = find.byKey(const ValueKey('flow-video-public00001'));
+    final original = tester.element(card);
+    await show(tester, active: false);
+    await show(tester);
+    expect(tester.element(card), same(original));
+
+    await show(tester, active: false);
+    await tester.runAsync(() => settings.setDearrow(true));
+    await tester.pumpAndSettle();
+    VisibilityDetectorController.instance.notifyNow();
+    await tester.pump();
+    expect(api.brandedIds, isEmpty);
+    await show(tester);
+    VisibilityDetectorController.instance.notifyNow();
+    await tester.pump();
+    expect(api.brandedIds, [publicVideo.videoId]);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  for (final change in ['stable order', 'removed peer', 'pending roster']) {
+    testWidgets('Home rebinds a retained public card before display ($change)',
+        (tester) async {
+      reportVisibilityEachFrame();
+      const other = 'video000002';
+      const account =
+          Server(url: 'https://account.example', authToken: 'test-only');
+      final source = WatchVideoAccount.fromServer(account);
+      final removeOther = change == 'removed peer';
+      final gate =
+          change == 'pending roster' ? Completer<List<Subscription>>() : null;
+      await tester.runAsync(() async {
+        if (gate != null) {
+          await db.upsertServer(account);
+          await db.useServer(account);
+          app.setServer(account);
+          api.retainFollows = false;
+        }
+        await rememberPublicVideo();
+        await remember(other, 'Another video', 0);
+      });
+      await show(tester);
+      List<String> ids() => tester
+          .widget<CommunityBrowse<Video>>(find.byType(CommunityBrowse<Video>))
+          .items
+          .map((video) => video.videoId)
+          .toList();
+      final original = ids();
+      expect(original, unorderedEquals([other, publicVideo.videoId]));
+      await show(tester, active: false);
+      await tester.runAsync(() async {
+        await db.recordPlaybackHistory(
+            PlaybackHistoryOrigin.video,
+            HistoryVideoCache(
+                publicVideo.videoId, 'Account title', 'Creator', '')
+              ..rememberPlaybackSource(
+                  publicVideo.copyWith(isListed: false, watchSource: source),
+                  profileId: db.profileId));
+        if (removeOther) await db.deleteLocalHistory(other);
+        await settings.setDearrow(true);
+      });
+      final reads = api.followReads;
+      api.pendingFollows = gate?.future;
+      await show(tester, settle: false);
+      final card = find.byKey(const ValueKey('flow-video-public00001'));
+      final video = tester.widget<VideoListItem>(card).video!;
+      final selection = WatchVideoSelection.fromVideo(video);
+      expect(selection.source, source);
+      expect(selection.publicContent, isFalse);
+      expect(video.title, 'Account title');
+      expect(ids(), original.where((id) => !removeOther || id != other));
+      if (gate != null) {
+        await tester.pump();
+        expect(api.followReads, greaterThan(reads));
+        gate.complete([]);
+      }
+      await tester.ensureVisible(card);
+      await tester.pumpAndSettle();
+      expect(tester.widget<VideoListItem>(card).video?.watchSource, source);
+      expect(api.brandedIds, isEmpty);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
   for (final television in [false, true]) {
     testWidgets(
         'For You shows DeArrow as each preview finishes (TV: $television)',
         (tester) async {
-      final visibility = VisibilityDetectorController.instance;
-      final savedInterval = visibility.updateInterval;
-      visibility.updateInterval = Duration.zero;
-      addTearDown(() => visibility.updateInterval = savedInterval);
-      const publicVideo = Video(
-          videoId: 'public00001', title: 'Original title', isListed: true);
+      reportVisibilityEachFrame();
       final branding = Completer<DeArrow>();
       api.branding = (_) => branding.future;
       await tester.runAsync(() async {
         await settings.setDearrow(true);
-        await db.recordPlaybackHistory(
-            PlaybackHistoryOrigin.video,
-            HistoryVideoCache(
-                publicVideo.videoId, publicVideo.title!, 'Creator', '')
-              ..rememberPlaybackSource(publicVideo, profileId: db.profileId));
+        await rememberPublicVideo();
       });
       await show(tester, television: television);
       final title = find.text('Original title');

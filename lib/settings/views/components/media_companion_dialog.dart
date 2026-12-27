@@ -50,7 +50,6 @@ Future<void> findMediaCompanionHosts(
   Future<Set<String>>? check;
   final result = await showDialog<Set<String>>(
       context: context,
-      useRootNavigator: false,
       animationStyle: AppMotion.dialogStyle(context),
       builder: (dialogContext) {
         final route = ModalRoute.of(dialogContext)!;
@@ -107,7 +106,6 @@ Future<void> showMediaCompanionHelp(BuildContext context) {
   final locals = AppLocalizations.of(context)!;
   return showDialog<void>(
       context: context,
-      useRootNavigator: false,
       animationStyle: AppMotion.dialogStyle(context),
       builder: (context) => _remoteSelect(AlertDialog(
             scrollable: true,
@@ -250,7 +248,6 @@ Future<void> showMediaCompanionDialog(BuildContext context, Server account,
   final settings = context.read<ServerSettingsCubit>();
   return showDialog<void>(
     context: context,
-    useRootNavigator: false,
     animationStyle: AppMotion.dialogStyle(context),
     builder: (_) => _MediaCompanionDialog(
       account: account,

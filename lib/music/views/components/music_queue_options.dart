@@ -191,10 +191,15 @@ class _QueueOptionsState extends State<_QueueOptions>
     final database = db;
     final player = context.read<PlayerCubit>();
     final canShare = context.select(canShareMusicQueue);
-    final entries = context.select((PlayerCubit player) => _upcoming(player));
+    context.select((PlayerCubit p) => (
+          p.playlistGeneration,
+          p.musicQueueRevision,
+          p.state.currentQueueId,
+          p.openingMusicEntry,
+        ));
+    final entries = _upcoming(player);
     final manager = context.read<DownloadManagerCubit?>();
-    final downloads = context
-        .select((DownloadManagerCubit? manager) => manager?.state.videos);
+    final downloads = context.select(downloadRecords).videos;
     final current =
         widget.isCurrent() && database.profileId == session.profileId;
     Server? resolvePrimary() => ActivityInstanceRoute.primaryFor(
@@ -213,7 +218,7 @@ class _QueueOptionsState extends State<_QueueOptions>
     } else if (_session != session ||
         _musicPrimary != musicPrimary ||
         !listEquals(_checked, entries) ||
-        !listEquals(_downloads, downloads)) {
+        !sameDownloadRecords(_downloads, downloads)) {
       _session = session;
       _musicPrimary = musicPrimary;
       _checked = entries;

@@ -165,6 +165,9 @@ class _Playlist extends PlaylistCubit {
   @override
   bool get canPlayEntries => readyToPlay;
 
+  void replaceEntries(List<Video> videos) =>
+      emit(state.copyWith(playlist: state.playlist.copyWith(videos: videos)));
+
   @override
   PlaylistCheckpoint? get checkpoint {
     checkpointReads++;
@@ -893,12 +896,12 @@ void main() {
 
   testWidgets('tablet keeps duplicate occurrences independently selectable',
       (tester) async {
-    final selected = <String?>[];
+    final selected = <Video>[];
     await pump(
       tester,
       TabletPlaylistInnerView(
         canDeleteVideos: false,
-        openVideo: (_, video) => selected.add(video.queueEntryId),
+        openVideo: (_, video) => selected.add(video),
         removeVideoFromPlaylist: (_, __) {},
       ),
       size: const Size(1024, 500),
@@ -907,7 +910,13 @@ void main() {
     await tester.tap(find.text('First occurrence'));
     await tester.tap(find.text('Second occurrence'));
     await tester.pump();
-    expect(selected, ['occurrence-1', 'occurrence-2']);
+    expect(selected.map((item) => item.queueEntryId),
+        ['occurrence-1', 'occurrence-2']);
+    final refreshed = _first.copyWith(title: 'Updated first');
+    playlist!.replaceEntries([refreshed, _second]);
+    await tester.pump();
+    await tester.tap(find.text(refreshed.title!));
+    expect(selected.last, refreshed);
     expect(tester.takeException(), isNull);
   });
 

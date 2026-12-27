@@ -65,6 +65,7 @@ import 'package:clipious/videos/models/format_stream.dart';
 import 'package:clipious/videos/models/adaptive_format.dart';
 import 'package:clipious/videos/models/music_metadata.dart';
 import 'package:clipious/videos/models/video.dart';
+import 'package:clipious/videos/models/watch_video_selection.dart';
 import 'package:clipious/videos/models/ided_video.dart';
 import 'package:clipious/videos/models/sponsor_segment.dart';
 import 'package:clipious/videos/models/sponsor_segment_types.dart';
@@ -1992,6 +1993,9 @@ void main() {
     (true, 'blocked host', true),
     (true, 'private recording', true),
     (true, 'empty', false),
+    (true, 'incomplete metadata', true),
+    (true, 'incomplete metadata', false),
+    (true, 'both incomplete', false),
   ]) {
     test(
         'Music tries backups for empty audio '
@@ -2033,6 +2037,8 @@ void main() {
         }
         final origin = request.url.origin;
         requests.add(origin);
+        final incomplete = firstBackup == 'both incomplete' ||
+            origin == first.url && firstBackup == 'incomplete metadata';
         final audio = [
           if (origin == next.url && lastHasAudio)
             _adaptive('$origin/audio.mp4'),
@@ -2046,6 +2052,8 @@ void main() {
                     ? Video.privatePlaceholderTitle
                     : null,
                 isListed: true,
+                lengthSeconds: incomplete ? 0 : null,
+                dashUrl: incomplete ? '$origin/api/manifest/dash/id/$id' : null,
                 adaptiveFormats: audio,
                 formatStreams: const []).toJson()),
             200,
@@ -2062,14 +2070,25 @@ void main() {
       const position = Duration(seconds: 37);
       await audio.playVideo(false, startAt: position);
 
-      final reachesLast = firstBackup == 'empty';
+      final reachesLast = const {
+        'empty',
+        'incomplete metadata',
+        'both incomplete'
+      }.contains(firstBackup);
       expect(requests, [first.url, if (reachesLast) next.url]);
       expect(native.nativePlaying, reachesLast && lastHasAudio);
       expect(
           catalog.originals.map((video) => video.playbackConnection?.server),
-          primaryEmpty && reachesLast && !lastHasAudio
+          primaryEmpty && firstBackup == 'empty' && !lastHasAudio
               ? [plan.primary]
               : isEmpty);
+      if (firstBackup.contains('incomplete') && !lastHasAudio) {
+        expect(player.playbackFailureReason,
+            PlaybackFailureReason.temporaryStreamFailure);
+        expect(player.recordingPlaybackFailure?.instance?.url, next.url);
+        expect(player.recordingPlaybackFailure?.webPlayerVideoId,
+            firstBackup == 'both incomplete' ? id : isNull);
+      }
       if (reachesLast && lastHasAudio) {
         expect(
             native.sources
@@ -4931,6 +4950,127 @@ void main() {
     });
   }
 
+  for (final (scenario, status, offer) in [
+    ('blocked', 302, true),
+    ('cooldown', 302, false),
+    ('refused', 403, false),
+    ('after start', 200, false),
+    ('bad gateway', 502, true),
+    ('unavailable', 503, true),
+    ('gateway timeout', 504, true),
+    ('server error', 500, false),
+    ('challenge', 502, false),
+    ('retry after', 503, false),
+    ('account bound', 502, false),
+    ('known duration', 502, false),
+    ('refresh refused', 502, false),
+    ('native transport', 302, false),
+    ('native gateway', 302, true),
+  ]) {
+    test('Listen web player for an incomplete Watch manifest ($scenario)',
+        () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      const id = 'emptyclip01';
+      const companion = 'https://companion.example';
+      const redirect = '$companion/api/manifest/dash/id/$id';
+      final approved =
+          scenario == 'native transport' || scenario == 'native gateway';
+      if (approved) {
+        const proxy = MethodChannel('videre/proxy');
+        messenger.setMockMethodCallHandler(proxy, (_) async => null);
+        addTearDown(() => messenger.setMockMethodCallHandler(proxy, null));
+        await db.setMediaCompanionOrigin(preferred, companion, enabled: true);
+        preferred = await db.getCurrentlySelectedServer();
+      }
+      final dash = '${preferred.url}/api/manifest/dash/id/$id';
+      final source = _video(id, preferred).copyWith(
+          backendPlayback: null,
+          playbackConnection: BackendPlayback(preferred),
+          watchSource: scenario == 'account bound'
+              ? WatchVideoAccount.fromServer(preferred)
+              : null,
+          lengthSeconds: scenario == 'known duration' ? 120 : 0,
+          dashUrl: dash,
+          formatStreams: const []);
+      final requests = <String>[];
+      final client = MockClient((request) async {
+        if (request.url.path == '/api/v1/videos/$id') {
+          requests.add('${request.url.origin}${request.url.path}');
+          return http.Response(jsonEncode(source.toJson()), 200,
+              request: request, headers: {'content-type': 'application/json'});
+        }
+        requests.add(request.url.toString());
+        if (scenario == 'after start') {
+          return http.Response('<MPD type="static"><Period/></MPD>', 200,
+              request: request);
+        }
+        return http.Response('', status, request: request, headers: {
+          if (status == 302) 'location': redirect,
+          if (scenario == 'challenge') 'www-authenticate': 'Basic',
+          if (scenario == 'cooldown' || scenario == 'retry after')
+            'retry-after': '60',
+        });
+      });
+      addTearDown(client.close);
+      service = Service(httpClient: client, wait: (_) async {});
+      final native = _NativeAudio();
+      if (approved) {
+        player.realWatchRefresh = true;
+        native.errors.addAll(List.generate(
+            2,
+            (_) => scenario == 'native transport'
+                ? _retryable()
+                : PlayerException(0, 'Source error', 0,
+                    backendRetryable: true, manifestHttpStatus: 502)));
+      }
+      if (scenario == 'refresh refused') {
+        player.refreshError = InvidiousServiceError('Denied', statusCode: 403);
+      }
+      final audio = create(native, video: source);
+      player.emit(player.state.copyWith(videos: [source], isHidden: false));
+      await audio.playVideo(false);
+      if (scenario == 'after start') {
+        expect(native.nativePlaying, isTrue);
+        audio.onPlaybackError(
+            PlayerException(0, 'Blocked', 0, mediaOriginBlocked: true));
+      } else if (approved) {
+        expect(native.sources.cast<DashAudioSource>().map((s) => s.sourceUrl),
+            [redirect, redirect]);
+        expect(player.state.currentlyPlaying?.playbackSourceId, isNotNull);
+      } else {
+        expect(native.sources, isEmpty);
+      }
+      expect(requests, [
+        '$dash?local=true',
+        if (approved) ...[
+          '${preferred.url}/api/v1/videos/$id',
+          '$dash?local=true'
+        ],
+      ]);
+      final failure = player.recordingPlaybackFailure!;
+      expect(failure.instance?.url, preferred.url);
+      if (scenario == 'blocked' || scenario == 'after start') {
+        expect(failure.reason, PlaybackFailureReason.separateMediaHost);
+      }
+      if ((offer && status >= 500) || approved) {
+        final error = failure.error as PlayerException;
+        expect(error.backendRetryable, isTrue);
+        final locals = await AppLocalizations.delegate.load(const Locale('en'));
+        final details = recordingFailureDetails(locals, error, failure.stage);
+        final code = approved ? 502 : status;
+        expect(error.manifestHttpStatus, offer ? code : isNull);
+        expect(
+            details,
+            offer
+                ? contains(locals.playbackFailureHttpStatus(code))
+                : locals.playbackFailureAudio);
+        expect(player.refreshCalls, 1);
+      }
+      expect(failure.webPlayerVideoId, offer ? id : isNull);
+    });
+  }
+
   test('Listen checks a published MPD without replacing the playing source',
       () async {
     debugDefaultTargetPlatformOverride = TargetPlatform.android;
@@ -5737,6 +5877,66 @@ void main() {
     expect(MusicStartupMeasurements.summary!.failures,
         {MusicPlaybackFault.noRendition: 1});
   });
+
+  test('web player requires a public, online, incomplete recording', () {
+    const source = Video(
+        videoId: 'emptyclip01',
+        isListed: true,
+        lengthSeconds: 0,
+        dashUrl: 'https://instance.example/api/manifest/dash/id/emptyclip01',
+        formatStreams: [],
+        adaptiveFormats: []);
+    expect(RecordingPlaybackFailure.webPlayerIdFor(source), source.videoId);
+    for (final excluded in [
+      source.copyWith(isListed: null),
+      source.copyWith(isListed: false),
+      source.copyWith(title: Video.privatePlaceholderTitle),
+      source.copyWith(paid: true),
+      source.copyWith(premium: true),
+      source.copyWith(watchSource: WatchVideoAccount.fromServer(preferred)),
+      source.copyWith(liveNow: true),
+      source.copyWith(isUpcoming: true),
+      source.copyWith(downloadPlaybackOnly: true),
+      source.copyWith(explicitMusicDownload: 'saved'),
+      source.copyWith(
+          playbackSourceId: const CachedMusicPlayback('owner', 'song')),
+      source.copyWith(lengthSeconds: 30),
+    ]) {
+      expect(RecordingPlaybackFailure.webPlayerIdFor(excluded), isNull);
+    }
+  });
+
+  for (final skip in [false, true]) {
+    test('incomplete Music metadata preserves the queue (skip=$skip)',
+        () async {
+      final previousCatalog = musicCatalogService;
+      final catalog = _MissingMusicCatalog();
+      musicCatalogService = catalog;
+      addTearDown(() => musicCatalogService = previousCatalog);
+      player
+        ..playlistTraversal = true
+        ..skipAlternate = skip;
+      const id = 'emptysong01';
+      final source = _video(id, preferred).copyWith(
+          queueEntryId: 'same-occurrence',
+          backendPlayback: null,
+          playbackConnection: BackendPlayback(preferred),
+          lengthSeconds: 0,
+          dashUrl: '${preferred.url}/api/manifest/dash/id/$id',
+          formatStreams: const [],
+          musicMetadata: const MusicMetadata(title: 'Song', artist: 'Artist'));
+      final native = _NativeAudio();
+      await create(native, video: source).playVideo(false);
+      expect(native.sources, isEmpty);
+      expect(retryService.retryCalls, 0);
+      expect(retryService.instanceFallbackCalls, 0);
+      expect(catalog.originals, isEmpty);
+      expect(player.unavailableOccurrences, isEmpty);
+      expect(player.playbackFailureReason,
+          PlaybackFailureReason.temporaryStreamFailure);
+      expect(player.recordingPlaybackFailure?.webPlayerVideoId, id);
+    });
+  }
 
   test('a rejected alternate decoder offers a remaining ambiguous recording',
       () async {

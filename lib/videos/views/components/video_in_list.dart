@@ -13,7 +13,6 @@ import 'package:clipious/videos/states/video_in_list.dart';
 import 'package:clipious/videos/views/components/offline_video_thumbnail.dart';
 import 'package:clipious/videos/views/components/video_modal_sheet.dart';
 import 'package:clipious/videos/views/components/video_thumbnail.dart';
-import 'package:logging/logging.dart';
 
 import '../../../downloads/models/downloaded_video.dart';
 import '../../../downloads/states/download_manager.dart';
@@ -27,8 +26,6 @@ import 'video_metrics.dart';
 import 'video_duration_badge.dart';
 import 'video_preview_duration.dart';
 import 'watch_paused_video_card.dart';
-
-final log = Logger('VideoInList');
 
 enum VideoCardLayout { standard, flowFeed, flowRow, continueWatching }
 
@@ -67,62 +64,69 @@ class VideoListItem extends StatelessWidget {
       : assert(video == null || offlineVideo == null,
             'cannot provide both video and offline video\n');
 
+  Video _displayedVideo(VideoInListState state) =>
+      video!.filtered && state.video?.filtered == false
+          ? video!.copyWith(filtered: false)
+          : video!;
+
   void openVideo(BuildContext context) {
-    if (video != null) {
-      if (openVideoOverride != null) {
-        openVideoOverride!(context, video!);
-      } else {
-        var cubit = context.read<VideoInListCubit>();
-        if (cubit.state.video!.filtered) {
-          cubit.showVideoDetails();
-        } else {
-          if (!(cubit.state.video!.isUpcoming ?? false)) {
-            final settings = context.read<SettingsCubit>();
-            final autoplay = settings.state.autoplayVideoOnLoad;
-            final app = context.read<AppCubit?>()?.state;
-            final entry = cubit.state.video!;
-            final selection = WatchVideoSelection.fromVideo(
-                publicRecordingSource
-                    ? WatchVideoSelection.fromPublicListing(entry)
-                    : entry,
-                originatingAccount: app?.server);
-            final router = AutoRouter.of(context);
-            WatchPausedVideoCard.confirm(context, video, selection);
-            if (autoplay &&
-                selection.publicContent &&
-                entry.liveNow != true &&
-                app?.globalLoading != true &&
-                app?.sessionRecoveryRequired != true) {
-              final downloads = context.read<DownloadManagerCubit?>();
-              if (downloads != null) {
-                WatchCardPreparation.start(selection, entry.videoId, downloads,
-                    context.read<PlayerCubit>(), settings);
-              }
-            }
-            router
-                .push(VideoRoute(
-                    videoId: entry.videoId,
-                    playNow: autoplay ? true : null,
-                    selection: selection))
-                .whenComplete(() => WatchCardPreparation.cancel(selection));
-          }
-        }
+    if (video == null) {
+      if (offlineVideo case final download?) {
+        context.read<PlayerCubit>().playOfflineVideos([download]);
       }
-    } else if (offlineVideo != null) {
-      context.read<PlayerCubit>().playOfflineVideos([offlineVideo!]);
+      return;
     }
+    final cubit = context.read<VideoInListCubit>();
+    final entry = _displayedVideo(cubit.state);
+    if (openVideoOverride case final open?) {
+      open(context, entry);
+      return;
+    }
+    if (entry.filtered) {
+      cubit.showVideoDetails();
+      return;
+    }
+    if (entry.isUpcoming == true) return;
+    final settings = context.read<SettingsCubit>();
+    final autoplay = settings.state.autoplayVideoOnLoad;
+    final app = context.read<AppCubit?>()?.state;
+    final selection = WatchVideoSelection.fromVideo(
+        publicRecordingSource
+            ? WatchVideoSelection.fromPublicListing(entry)
+            : entry,
+        originatingAccount: app?.server);
+    final router = AutoRouter.of(context);
+    WatchPausedVideoCard.confirm(context, video, selection);
+    if (autoplay &&
+        selection.publicContent &&
+        entry.liveNow != true &&
+        app?.globalLoading != true &&
+        app?.sessionRecoveryRequired != true) {
+      final downloads = context.read<DownloadManagerCubit?>();
+      if (downloads != null) {
+        WatchCardPreparation.start(selection, entry.videoId, downloads,
+            context.read<PlayerCubit>(), settings);
+      }
+    }
+    router
+        .push(VideoRoute(
+            videoId: entry.videoId,
+            playNow: autoplay ? true : null,
+            selection: selection))
+        .whenComplete(() => WatchCardPreparation.cancel(selection));
   }
 
-  void _openMenu(BuildContext context, Video current) {
+  void _openMenu(BuildContext context) {
+    final cubit = context.read<VideoInListCubit>();
+    final current = _displayedVideo(cubit.state);
     final callback = showVideoModalSheet;
     if (callback != null) {
       callback(context, current);
     } else {
-      final cubit = context.read<VideoInListCubit>();
       bool isCurrent() {
         final card = context.findAncestorWidgetOfExactType<VideoListItem>();
         return !cubit.isClosed &&
-            cubit.state.video == current &&
+            cubit.state.video?.filtered == false &&
             card?.video == video &&
             card?.publicRecordingSource == publicRecordingSource;
       }
@@ -151,20 +155,29 @@ class VideoListItem extends StatelessWidget {
         ? labelVideoThumbnail(video!, child)
         : child;
 
-    final card = BlocProvider(
-      create: (context) => VideoInListCubit(
-          VideoInListState(video: video, offlineVideo: offlineVideo)),
-      child: BlocBuilder<VideoInListCubit, VideoInListState>(
-        builder: (context, state) => BlocListener<PlayerCubit, PlayerState>(
-          listenWhen: (previous, current) =>
-              state.video != null &&
-              current.currentlyPlaying?.videoId == video!.videoId &&
-              previous.position != current.position,
-          listener: (context, state) =>
-              context.read<VideoInListCubit>().updateProgress(),
-          child: layout == VideoCardLayout.flowRow && state.video != null
-              ? _compactCard(
-                  context, video!.copyWith(filtered: state.video!.filtered))
+    final compact = layout == VideoCardLayout.flowRow && video != null;
+    return WatchPausedVideoCard(
+      original: openVideoOverride == null ? video : null,
+      entry: publicRecordingSource && video != null
+          ? WatchVideoSelection.fromPublicListing(video!)
+          : video,
+      child: BlocProvider(
+        key: ValueKey((
+          video?.videoId,
+          video?.queueEntryId ?? video?.indexId,
+          video?.watchSource,
+          video?.isListed,
+          video?.filtered,
+          offlineVideo?.videoId,
+          compact,
+        )),
+        create: (context) => VideoInListCubit(
+            VideoInListState(video: video, offlineVideo: offlineVideo)),
+        child: BlocBuilder<VideoInListCubit, VideoInListState>(
+          buildWhen: (before, after) =>
+              !compact || before.video?.filtered != after.video?.filtered,
+          builder: (context, state) => compact
+              ? _compactCard(context, _displayedVideo(state))
               : InkWell(
                   borderRadius: BorderRadius.circular(radius),
                   onTap: () => openVideo(context),
@@ -173,7 +186,7 @@ class VideoListItem extends StatelessWidget {
                           state.video == null ||
                           state.video!.filtered
                       ? null
-                      : () => _openMenu(context, state.video!),
+                      : () => _openMenu(context),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     mainAxisSize: MainAxisSize.min,
@@ -358,10 +371,7 @@ class VideoListItem extends StatelessWidget {
                           resumeAction: resume ? resumeAction : null,
                           showChannel: showChannel,
                           showMetrics: showMetrics,
-                          onMenu: allowModalSheet
-                              ? (menuContext) =>
-                                  _openMenu(menuContext, state.video!)
-                              : null,
+                          onMenu: allowModalSheet ? _openMenu : null,
                         )
                       else ...[
                         SizedBox(height: small ? 4 : 8),
@@ -432,7 +442,7 @@ class VideoListItem extends StatelessWidget {
                                 visualDensity: VisualDensity.standard,
                                 onPressed: (state.video?.filtered ?? true)
                                     ? null
-                                    : () => _openMenu(context, state.video!),
+                                    : () => _openMenu(context),
                                 icon: const Icon(Icons.more_vert, size: 22),
                               )
                           ],
@@ -444,18 +454,12 @@ class VideoListItem extends StatelessWidget {
         ),
       ),
     );
-    return WatchPausedVideoCard(
-        original: openVideoOverride == null ? video : null,
-        entry: publicRecordingSource && video != null
-            ? WatchVideoSelection.fromPublicListing(video!)
-            : video,
-        child: card);
   }
 
   Widget _compactCard(BuildContext context, Video current) {
     final showMenu =
         allowModalSheet && !current.filtered && current.isUpcoming != true;
-    void openMenu() => _openMenu(context, current);
+    void openMenu() => _openMenu(context);
 
     // Flow VideoCardRow.kt uses the same video action on both presentations.
     return CompactVideo(
@@ -492,9 +496,7 @@ class _FlowThumbnailStatus extends StatelessWidget {
   Widget build(BuildContext context) {
     if (video.isUpcoming == true) return const SizedBox.shrink();
     final colors = Theme.of(context).colorScheme;
-    final progress = state.progress.isFinite
-        ? state.progress.clamp(0.0, 1.0).toDouble()
-        : 0.0;
+    final progress = state.progress;
     return Stack(
       children: [
         PositionedDirectional(

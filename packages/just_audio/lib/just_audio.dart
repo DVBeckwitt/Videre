@@ -426,6 +426,7 @@ class AudioPlayer {
               message: event.errorMessage,
               index: event.currentIndex,
               backendRetryable: event.backendRetryable,
+              manifestHttpStatus: event.manifestHttpStatus,
               networkTransportFailure: event.networkTransportFailure,
               mediaOriginBlocked: event.mediaOriginBlocked,
               nadekoMediaRefused: event.nadekoMediaRefused,
@@ -442,6 +443,7 @@ class AudioPlayer {
               error.message,
               error.index,
               backendRetryable: error.backendRetryable,
+              manifestHttpStatus: error.manifestHttpStatus,
               networkTransportFailure: error.networkTransportFailure,
               mediaOriginBlocked: error.mediaOriginBlocked,
               nadekoMediaRefused: error.nadekoMediaRefused,
@@ -2268,6 +2270,7 @@ class AudioPlayer {
           errorCode: message.errorCode,
           errorMessage: message.errorMessage,
           backendRetryable: matchingError?.backendRetryable ?? false,
+          manifestHttpStatus: matchingError?.manifestHttpStatus,
           networkTransportFailure:
               matchingError?.networkTransportFailure ?? false,
           mediaOriginBlocked: matchingError?.mediaOriginBlocked ?? false,
@@ -2583,6 +2586,10 @@ class AudioPlayer {
               ? Duration(milliseconds: retryAfterMillis)
               : null,
           backendRetryable: details?['backendRetryable'] == true,
+          manifestHttpStatus: switch (details?['manifestHttpStatus']) {
+            int code when code >= 502 && code <= 504 => code,
+            _ => null,
+          },
           networkTransportFailure: details?['networkTransportFailure'] == true,
           mediaOriginBlocked: details?['mediaOriginBlocked'] == true,
           nadekoMediaRefused: details?['nadekoMediaRefused'] == true,
@@ -2623,6 +2630,9 @@ class PlayerException implements Exception {
   /// transport or gateway failure. Other errors default to false.
   final bool backendRetryable;
 
+  /// A transient HTTP status from the requested DASH manifest itself.
+  final int? manifestHttpStatus;
+
   /// A socket, DNS or connection timeout, independent of any HTTP response.
   final bool networkTransportFailure;
 
@@ -2652,6 +2662,7 @@ class PlayerException implements Exception {
 
   PlayerException(this.code, this.message, this.index,
       {this.backendRetryable = false,
+      this.manifestHttpStatus,
       this.networkTransportFailure = false,
       this.mediaOriginBlocked = false,
       this.nadekoMediaRefused = false,
@@ -2833,6 +2844,7 @@ class PlaybackEvent {
 
   /// Whether this error was identified as a transient backend failure.
   final bool backendRetryable;
+  final int? manifestHttpStatus;
 
   /// A socket, DNS or connection timeout, independent of any HTTP response.
   final bool networkTransportFailure;
@@ -2859,6 +2871,7 @@ class PlaybackEvent {
     this.errorCode,
     this.errorMessage,
     this.backendRetryable = false,
+    this.manifestHttpStatus,
     this.networkTransportFailure = false,
     this.mediaOriginBlocked = false,
     this.nadekoMediaRefused = false,
@@ -2882,6 +2895,7 @@ class PlaybackEvent {
     int? errorCode,
     String? errorMessage,
     bool? backendRetryable,
+    int? manifestHttpStatus,
     bool? networkTransportFailure,
     bool? mediaOriginBlocked,
     bool? nadekoMediaRefused,
@@ -2904,6 +2918,7 @@ class PlaybackEvent {
         errorCode: errorCode ?? this.errorCode,
         errorMessage: errorMessage ?? this.errorMessage,
         backendRetryable: backendRetryable ?? this.backendRetryable,
+        manifestHttpStatus: manifestHttpStatus ?? this.manifestHttpStatus,
         networkTransportFailure:
             networkTransportFailure ?? this.networkTransportFailure,
         mediaOriginBlocked: mediaOriginBlocked ?? this.mediaOriginBlocked,
@@ -2928,6 +2943,7 @@ class PlaybackEvent {
         errorCode,
         errorMessage,
         backendRetryable,
+        manifestHttpStatus,
         networkTransportFailure,
         mediaOriginBlocked,
         nadekoMediaRefused,
@@ -2953,6 +2969,7 @@ class PlaybackEvent {
       errorCode == other.errorCode &&
       errorMessage == other.errorMessage &&
       backendRetryable == other.backendRetryable &&
+      manifestHttpStatus == other.manifestHttpStatus &&
       networkTransportFailure == other.networkTransportFailure &&
       mediaOriginBlocked == other.mediaOriginBlocked &&
       nadekoMediaRefused == other.nadekoMediaRefused &&

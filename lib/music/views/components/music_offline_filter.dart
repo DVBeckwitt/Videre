@@ -162,8 +162,7 @@ class _MusicOfflineFilterState extends State<MusicOfflineFilter>
     final app = context.watch<AppCubit>();
     final session = app.state;
     final database = db;
-    final downloads = context
-        .select((DownloadManagerCubit? manager) => manager?.state.videos);
+    final downloads = _enabled ? context.select(downloadRecords).videos : null;
     final canProbe = _enabled &&
         _foreground &&
         !session.globalLoading &&
@@ -179,7 +178,7 @@ class _MusicOfflineFilterState extends State<MusicOfflineFilter>
         _session != session ||
         !identical(_database, database) ||
         _sourceAccount != sourceAccount ||
-        !listEquals(_downloads, downloads) ||
+        !sameDownloadRecords(_downloads, downloads) ||
         !listEquals(_deviceTracks, deviceTracks)) {
       final generation = ++_generation;
       _session = session;
@@ -206,7 +205,7 @@ class _MusicOfflineFilterState extends State<MusicOfflineFilter>
             : null,
         isCurrent: () =>
             _current(generation, app, session, database) &&
-            listEquals(_downloads,
+            sameDownloadRecords(_downloads,
                 context.read<DownloadManagerCubit?>()?.state.videos),
         toggle: _toggle,
       )),

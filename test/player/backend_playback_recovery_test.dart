@@ -53,6 +53,7 @@ import 'package:just_audio/just_audio.dart' show UriAudioSource;
 import 'package:river_player/river_player.dart'
     show BetterPlayerEvent, BetterPlayerEventType;
 
+import '../support/media_companion_transport.dart';
 import '../test_app_cubit.dart';
 import '../test_player_cubit.dart';
 import '../test_settings_cubit.dart';
@@ -292,6 +293,7 @@ void main() {
   late Server preferred;
   late List<Map<dynamic, dynamic>> sources;
   late Map<String, bool> failedUrls;
+  final mediaStatus = <String, int>{};
   late Set<String> instanceRetryableUrls;
   late Set<String> blockedInstanceRetryUrls;
   late Set<String> nadekoRefusedUrls;
@@ -317,6 +319,7 @@ void main() {
           bool mediaOriginBlocked = false,
           bool nadekoMediaRefused = false,
           int? refusalStatus,
+          int? httpStatus,
           int? errorPositionMs}) =>
       messenger.handlePlatformMessage(
           events.name,
@@ -330,6 +333,7 @@ void main() {
                 'instanceRetryDisallowed': instanceRetryDisallowed,
                 'mediaOriginBlocked': mediaOriginBlocked,
                 if (refusalStatus != null) 'refusalStatus': refusalStatus,
+                if (httpStatus != null) 'httpStatus': httpStatus,
                 'nadekoMediaRefused': nadekoMediaRefused,
                 if (errorPositionMs != null) ...{
                   'key': sources.last['key'],
@@ -364,6 +368,7 @@ void main() {
     player = _RecoveryPlayer(PlayerState.init(null), settings);
     sources = [];
     failedUrls = {};
+    mediaStatus.clear();
     instanceRetryableUrls = {};
     blockedInstanceRetryUrls = {};
     nadekoRefusedUrls = {};
@@ -426,6 +431,7 @@ void main() {
           if (retryable != null) {
             await error(
                 retryable: retryable,
+                httpStatus: mediaStatus[source['uri']],
                 instanceRetryable:
                     instanceRetryableUrls.contains(source['uri']),
                 instanceRetryDisallowed:
@@ -2868,6 +2874,130 @@ void main() {
     }
   });
 
+  for (final (approved, status, cooldown, webPlayer) in [
+    (false, null, false, true),
+    (true, null, false, false),
+    (true, 502, false, true),
+    (true, 503, false, true),
+    (true, 503, true, false),
+    (true, 401, false, false),
+    (true, 403, false, false),
+    (true, 429, false, false),
+  ]) {
+    test(
+        'partial metadata keeps DASH usable with consent=$approved, status=$status, cooldown=$cooldown',
+        () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      const origin = 'https://media.example';
+      const id = 'emptyclip01';
+      const manifest = '/api/manifest/dash/id/$id';
+      const target = '$origin/companion$manifest?local=true';
+      mockMediaCompanionTransport();
+      final account = Server(
+          url: preferred.url, customHeaders: const {'X-Instance': 'frontend'});
+      await db.upsertServer(account);
+      await db.useServer(account);
+      final instance = approved
+          ? await db.setMediaCompanionOrigin(account, origin, enabled: true)
+          : account;
+      final requests = <Uri>[];
+      retryService.httpClient.close();
+      service =
+          retryService = _RetryService(httpClient: MockClient((request) async {
+        requests.add(request.url);
+        return http.Response('', 302,
+            request: request, headers: const {'location': target});
+      }));
+      if (status != null && status < 500) {
+        nextSetupRefusal = status;
+      } else if (status != null) {
+        failedUrls[target] = !cooldown;
+        mediaStatus[target] = status;
+        if (cooldown) blockedInstanceRetryUrls.add(target);
+      }
+      final video = cubit();
+      try {
+        video.switchVideo(Video(
+            videoId: id,
+            isListed: true,
+            lengthSeconds: 0,
+            formatStreams: [],
+            adaptiveFormats: [],
+            dashUrl: '${instance.url}$manifest',
+            playbackConnection: BackendPlayback(instance)));
+        await _flush();
+        expect(requests, [Uri.parse('${instance.url}$manifest?local=true')]);
+        expect(player.recordingPlaybackFailure?.webPlayerVideoId,
+            webPlayer ? id : isNull);
+        if (!approved) {
+          expect(sources, isEmpty);
+          expect(player.playbackFailureReason,
+              PlaybackFailureReason.separateMediaHost);
+          return;
+        }
+        expect(sources.single['uri'], target);
+        expect(sources.single['headers'], isNot(contains('X-Instance')));
+        expect(nativePlaying, status == null);
+        if (status != null) {
+          expect(
+              player.recordingPlaybackFailure?.error,
+              isA<InvidiousServiceError>()
+                  .having((e) => e.statusCode, 'status', status));
+        }
+      } finally {
+        await video.close();
+      }
+    });
+  }
+
+  for (final challenge in [false, true]) {
+    test(
+        'a failed Watch backup offers its own web player after restoring the primary (challenge=$challenge)',
+        () async {
+      const id = 'emptyclip01';
+      const backup = Server(id: 'second', url: 'https://backup.example');
+      await db.upsertServer(backup);
+      await PlaybackInstanceFallback.save(db, backup.accountId);
+      final primary = _video(id, null, sources: 0)
+          .copyWith(playbackConnection: BackendPlayback(preferred));
+      const manifest = '/api/manifest/dash/id/$id';
+      final paths = <String>[];
+      final client = MockClient((request) async {
+        expect(request.url.origin, backup.url);
+        paths.add(request.url.path);
+        if (request.url.path == manifest) {
+          return http.Response('', 502,
+              request: request,
+              headers: {if (challenge) 'www-authenticate': 'Basic'});
+        }
+        return http.Response(
+            '{"videoId":"$id","lengthSeconds":0,"isListed":true,'
+            '"formatStreams":[],"adaptiveFormats":[],"dashUrl":"${backup.url}$manifest"}',
+            200,
+            request: request,
+            headers: {'content-type': 'application/json'});
+      });
+      addTearDown(client.close);
+      service = Service(httpClient: client);
+      final video = cubit();
+      player.emit(
+          player.state.copyWith(currentlyPlaying: primary, isHidden: false));
+      try {
+        video.switchVideo(primary);
+        await _flush();
+        expect(paths, ['/api/v1/videos/$id', manifest]);
+        expect(video.state.video, same(primary));
+        expect(player.state.currentlyPlaying, same(primary));
+        expect(player.recordingPlaybackFailure?.instance?.url, backup.url);
+        expect(player.recordingPlaybackFailure?.webPlayerVideoId,
+            challenge ? isNull : id);
+      } finally {
+        await video.close();
+      }
+    });
+  }
+
   test('recovered DASH response reaches native playback with its signed base',
       () async {
     debugDefaultTargetPlatformOverride = TargetPlatform.android;
@@ -3991,12 +4121,16 @@ void main() {
           statusCode: status, retryAfter: retryAfter);
       try {
         await video.playVideo(false);
-        await error(retryable: true);
+        await error(retryable: true, httpStatus: 502);
         await _flush();
         expect(player.refreshRequests, hasLength(1));
         expect(retryService.retriedVideos, isEmpty);
         expect(sources, hasLength(1));
         expect(player.state.mediaEvent.state, MediaState.error);
+        expect(player.recordingPlaybackFailure?.stage,
+            RecordingFailureStage.metadata);
+        expect(
+            player.recordingPlaybackFailure?.error, same(player.refreshError));
         expect(nativePlaying, isFalse);
       } finally {
         await video.close();
@@ -4391,9 +4525,30 @@ void main() {
     }
   });
 
+  test('a successful replacement clears the previous HTTP failure', () async {
+    const failed = 'https://instance.example/video-a-1.mp4';
+    failedUrls[failed] = true;
+    mediaStatus[failed] = 502;
+    final video = cubit(count: 2);
+    try {
+      await video.playVideo(false);
+      await _flush();
+      expect(nativePlaying, isTrue);
+      expect(sources, hasLength(2));
+      await error(retryable: false);
+      await _flush();
+      expect(player.playbackStatus, MediaState.error);
+      expect(player.recordingPlaybackFailure?.error, isNull);
+    } finally {
+      await video.close();
+    }
+  });
+
   test('repeated backend failures share the two-alternative budget', () async {
     for (final backend in ['a', 'b', 'c']) {
-      failedUrls['https://instance.example/video-$backend-1.mp4'] = true;
+      final url = 'https://instance.example/video-$backend-1.mp4';
+      failedUrls[url] = true;
+      mediaStatus[url] = backend == 'c' ? 502 : 503;
     }
     final video = cubit();
     try {
@@ -4402,6 +4557,11 @@ void main() {
       expect(retryService.visited, ['Backend B', 'Backend C']);
       expect(sources, hasLength(3));
       expect(player.state.mediaEvent.state, MediaState.error);
+      expect(player.recordingPlaybackFailure?.webPlayerVideoId, isNull);
+      expect(
+          player.recordingPlaybackFailure?.error,
+          isA<InvidiousServiceError>()
+              .having((e) => e.statusCode, 'last status', 502));
       expect(nativePlaying, isFalse);
     } finally {
       await video.close();

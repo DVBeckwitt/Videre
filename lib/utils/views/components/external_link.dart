@@ -18,7 +18,10 @@ bool isPermittedExternalLink(Uri url) =>
 /// address for an explicit copy action, never launch a browser or another app.
 /// Even a currently safe address could redirect after an external handoff.
 Future<void> openExternalLink(BuildContext context, Uri url,
-    {String? title, String? help, bool Function()? isCurrent}) async {
+    {String? title,
+    String? help,
+    bool Function()? isCurrent,
+    Widget Function(Widget)? dialogWrapper}) async {
   if (!context.mounted || isCurrent?.call() == false) return;
   final locals = AppLocalizations.of(context)!;
   if (!isPermittedExternalLink(url)) {
@@ -40,64 +43,65 @@ Future<void> openExternalLink(BuildContext context, Uri url,
   final address = url.toString();
   var copying = false;
   String? result;
+  final dialog = StatefulBuilder(builder: (context, update) {
+    final route = ModalRoute.of(context);
+    bool current() =>
+        context.mounted &&
+        route?.isCurrent == true &&
+        isCurrent?.call() != false;
+    return AlertDialog(
+      title: Text(title ?? locals.externalLinkTitle),
+      content: SingleChildScrollView(
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          Text(help ??
+              (onion
+                  ? locals.torBrowserLinkHandoff
+                  : locals.externalLinkCopyHelp)),
+          const SizedBox(height: 12),
+          SelectableText(address),
+          if (result != null) ...[
+            const SizedBox(height: 12),
+            Text(result!),
+          ],
+        ]),
+      ),
+      actions: [
+        TextButton(
+          onPressed: copying
+              ? null
+              : () async {
+                  if (!current()) return;
+                  update(() {
+                    copying = true;
+                    result = null;
+                  });
+                  try {
+                    await Clipboard.setData(ClipboardData(text: address));
+                    if (!current()) return;
+                    update(() {
+                      copying = false;
+                      result = locals.externalLinkCopied;
+                    });
+                  } catch (_) {
+                    if (!current()) return;
+                    update(() {
+                      copying = false;
+                      result = locals.externalLinkCopyFailed;
+                    });
+                  }
+                },
+          child: Text(locals.copyToClipBoard),
+        ),
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: Text(locals.ok),
+        ),
+      ],
+    );
+  });
   await showDialog<void>(
     context: context,
     animationStyle: AppMotion.dialogStyle(context),
-    builder: (context) => StatefulBuilder(builder: (context, update) {
-      final route = ModalRoute.of(context);
-      bool current() =>
-          context.mounted &&
-          route?.isCurrent == true &&
-          isCurrent?.call() != false;
-      return AlertDialog(
-        title: Text(title ?? locals.externalLinkTitle),
-        content: SingleChildScrollView(
-          child: Column(mainAxisSize: MainAxisSize.min, children: [
-            Text(help ??
-                (onion
-                    ? locals.torBrowserLinkHandoff
-                    : locals.externalLinkCopyHelp)),
-            const SizedBox(height: 12),
-            SelectableText(address),
-            if (result != null) ...[
-              const SizedBox(height: 12),
-              Text(result!),
-            ],
-          ]),
-        ),
-        actions: [
-          TextButton(
-            onPressed: copying
-                ? null
-                : () async {
-                    if (!current()) return;
-                    update(() {
-                      copying = true;
-                      result = null;
-                    });
-                    try {
-                      await Clipboard.setData(ClipboardData(text: address));
-                      if (!current()) return;
-                      update(() {
-                        copying = false;
-                        result = locals.externalLinkCopied;
-                      });
-                    } catch (_) {
-                      if (!current()) return;
-                      update(() {
-                        copying = false;
-                        result = locals.externalLinkCopyFailed;
-                      });
-                    }
-                  },
-            child: Text(locals.copyToClipBoard),
-          ),
-          TextButton(
-            onPressed: () => Navigator.of(context).pop(),
-            child: Text(locals.ok),
-          ),
-        ],
-      );
-    }),
+    builder: (_) => dialogWrapper?.call(dialog) ?? dialog,
   );
 }

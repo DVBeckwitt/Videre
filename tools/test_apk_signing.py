@@ -14,6 +14,18 @@ LINUX_CERTIFICATE = "V2 Signer: certificate SHA-256 digest: " + EXPECTED
 
 
 class VerifyApkSigningTest(unittest.TestCase):
+    def test_appverifier_entry_matches_release_signer(self):
+        root = SCRIPT.parent.parent
+        fingerprint = bytes.fromhex(EXPECTED).hex(":").upper()
+        self.assertIn(
+            f"com.github.dvbeckwitt.videre\n{fingerprint}\n",
+            (root / "README.md").read_text(encoding="utf-8"),
+        )
+        self.assertIn(
+            f"expected_signer={EXPECTED}\n",
+            (root / ".github/workflows/release.yml").read_text(encoding="utf-8"),
+        )
+
     def invoke(self, output, *arguments):
         return subprocess.run(
             [sys.executable, str(SCRIPT), *arguments],

@@ -2463,6 +2463,23 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
     } else if (reason == null && temporaryStreamFailure) {
       reason = PlaybackFailureReason.temporaryStreamFailure;
     }
+    var allowWebPlayer = error is NoPlayableMusicRendition;
+    if (reason == PlaybackFailureReason.separateMediaHost ||
+        error is PlayerException &&
+            error.backendRetryable &&
+            error.manifestHttpStatus != null) {
+      final watch = state.video;
+      allowWebPlayer = !_sourceAdmitted &&
+          watch != null &&
+          player.watchAudioPreferenceFor(watch) != null &&
+          route != null &&
+          service.recordingRetryCooldown(route.server) == null &&
+          (error is! PlayerException ||
+              !error.mediaAccessRefused &&
+                  !error.nadekoMediaRefused &&
+                  !error.hasInstanceCooldown &&
+                  error.retryAfter == null);
+    }
     final details = !_playbackOffline &&
             route != null &&
             (reason == null ||
@@ -2475,6 +2492,9 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
                 : error,
             instance: route.server,
             stage: RecordingFailureStage.audio,
+            webPlayerVideoId: allowWebPlayer
+                ? RecordingPlaybackFailure.webPlayerIdFor(source)
+                : null,
             reason: reason)
         : reason;
     player.setEvent(MediaEvent(state: MediaState.error, value: details));
@@ -3568,6 +3588,10 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
             if (!_playbackOffline && video?.musicMetadata != null) {
               const error = NoPlayableMusicRendition();
               final attempted = instanceFallback ?? video;
+              if (attempted?.hasIncompletePlaybackMetadata == true) {
+                (missingMusic ??= MissingMusicPlaybackRecovery())
+                    .hasUnconfirmedRoute = true;
+              }
               if (attempted != null && playbackRoute != null) {
                 remoteFailure = (
                   entry: attempted,
@@ -4401,6 +4425,8 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
                 skipOccurrence && entry != null ? playbackQueueId(entry) : null,
             temporaryStreamFailure: !failureFromDownload &&
                 (isBackendRetryable(error) ||
+                    error is NoPlayableMusicRendition &&
+                        missingMusic?.hasUnconfirmedRoute == true ||
                     eligibleBackupFailure &&
                         (error is _AudioPlaybackStall ||
                             _transientAudioOpenFailure(error))));
