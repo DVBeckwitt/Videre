@@ -2,7 +2,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 
 import '../../../l10n/generated/app_localizations.dart';
-import '../../models/db/progress.dart';
 import '../../states/video_in_list.dart';
 
 /// The compact thumbnail uses the same profile-owned progress and watched
@@ -17,7 +16,15 @@ class VideoWatchProgress extends StatefulWidget {
 }
 
 class _VideoWatchProgressState extends State<VideoWatchProgress> {
-  late final _history = VideoProgressReader();
+  VideoProgressReader? _history;
+
+  void _refresh() => setState(() {});
+
+  @override
+  void dispose() {
+    _history?.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -25,14 +32,14 @@ class _VideoWatchProgressState extends State<VideoWatchProgress> {
       final state = cubit?.state;
       return state?.video?.videoId == widget.videoId ? state : null;
     });
-    if (card != null) return _indicator(context, card.progress, card.watched);
-    return ValueListenableBuilder<int>(
-      valueListenable: playbackHistoryRevision,
-      builder: (context, _, child) {
-        final status = _history.read(widget.videoId);
-        return _indicator(context, status.progress, status.watched);
-      },
-    );
+    if (card != null) {
+      _history?.dispose();
+      _history = null;
+      return _indicator(context, card.progress, card.watched);
+    }
+    final status =
+        (_history ??= VideoProgressReader(_refresh)).watch(widget.videoId);
+    return _indicator(context, status.progress, status.watched);
   }
 
   Widget _indicator(BuildContext context, double progress, bool watched) {

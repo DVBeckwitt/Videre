@@ -5767,6 +5767,10 @@ void main() {
         HistoryVideoCache('listenagain', 'Newly listened song', 'Artist', '',
             musicMetadata: const MusicMetadata(
                 title: 'Newly listened song', artist: 'Artist'))));
+    playbackHistoryRevision.positionChanged('playing');
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('music-listen-now-listenagain')),
+        findsNothing);
     playbackHistoryRevision.value++;
     await tester.pumpAndSettle();
     expect(find.text('Listen now'), findsOneWidget);

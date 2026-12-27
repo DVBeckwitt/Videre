@@ -31,6 +31,14 @@ class _PendingResponse<T> {
 }
 
 class _OfflineSubscriptionService extends Service {
+  int watchedReads = 0;
+
+  @override
+  bool isVideoWatched(String videoId) {
+    watchedReads++;
+    return super.isVideoWatched(videoId);
+  }
+
   final continuations = <String?>[];
   final feedPages = <int>[];
   final feedAccounts = <String?>[];
@@ -768,6 +776,32 @@ void main() {
     playbackHistoryRevision.value++;
     expect(cubit.state.items.map((v) => v.videoId), ['video-1', 'video-2']);
     expect(fakeService.continuations, [null, 'next-page']);
+  });
+
+  test('partial playback does not rescan every subscription on each tick',
+      () async {
+    await signIntoPlayback();
+    fakeService.onlineCounts[1] = 50;
+    await db.saveSetting(
+        SettingsValue(hideWatchedSubscriptionsSettingName, 'true'));
+    const id = 'online-1-0';
+    final history = WatchRepository(db as SembastSqfDb);
+    final revision = await history.beginPlayback(id);
+    await history.recordPlayback(id, 0.2, revision);
+    final cubit =
+        ItemListCubit<Video>(ItemListState(itemList: SubscriptionVideoList()));
+    addTearDown(cubit.close);
+    await cubit.stream.firstWhere((state) => !state.loading);
+    expect(cubit.state.items, hasLength(51));
+
+    fakeService.watchedReads = 0;
+    await history.recordPlayback(id, 0.3, revision);
+    expect(fakeService.watchedReads, 0);
+    await history.recordPlayback(id, watchedProgressThreshold, revision);
+    expect(cubit.state.items, hasLength(50));
+    expect(
+        cubit.state.items.map((video) => video.videoId), isNot(contains(id)));
+    expect(fakeService.feedPages, [1]);
   });
 
   test(

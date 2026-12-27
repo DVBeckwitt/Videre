@@ -30,6 +30,7 @@ class AudioPlayer extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final player = context.read<PlayerCubit>();
+    if (decoderOnly && player.ownsAudioDecoder) return const SizedBox.shrink();
     final controls = BlocBuilder<AudioPlayerCubit, AudioPlayerState>(
       buildWhen: (before, after) =>
           before.video != after.video ||

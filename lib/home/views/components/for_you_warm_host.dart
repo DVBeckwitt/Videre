@@ -28,7 +28,7 @@ class _ForYouWarmHostState extends State<ForYouWarmHost>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    playbackHistoryRevision.addListener(_sourcesChanged);
+    playbackHistoryRevision.entries.addListener(_sourcesChanged);
     communityFilters.changes.addListener(_sourcesChanged);
     NetworkProxy.instance.changes.addListener(_changed);
     recommendationSubscriptionRevision.addListener(_changed);
@@ -50,7 +50,7 @@ class _ForYouWarmHostState extends State<ForYouWarmHost>
     _scope = null;
     _seed?.engine.changes.removeListener(_sourcesChanged);
     _seed = null;
-    playbackHistoryRevision.removeListener(_sourcesChanged);
+    playbackHistoryRevision.entries.removeListener(_sourcesChanged);
     communityFilters.changes.removeListener(_sourcesChanged);
     NetworkProxy.instance.changes.removeListener(_changed);
     recommendationSubscriptionRevision.removeListener(_changed);

@@ -10,10 +10,24 @@ import '../services/watch_history.dart';
 part 'video_in_list.freezed.dart';
 
 class VideoProgressReader {
+  VideoProgressReader(this._onChange) {
+    playbackHistoryRevision.addListener(_historyChanged);
+  }
+
+  final void Function() _onChange;
+  String? _videoId;
   final _database = db.forProfile(db.profileId);
   late final _watch = WatchRepository.forDatabase(_database);
 
-  ({double progress, bool watched}) read(String id) {
+  void _historyChanged() {
+    final changed = playbackHistoryRevision.positionVideoId;
+    if (changed == null || changed == _videoId) _onChange();
+  }
+
+  void dispose() => playbackHistoryRevision.removeListener(_historyChanged);
+
+  ({double progress, bool watched}) watch(String id) {
+    _videoId = id;
     final value = _database.getVideoProgress(id);
     final progress = value.isFinite ? value.clamp(0.0, 1.0).toDouble() : 0.0;
     final watched = _watch?.isWatched(id, progress: progress) ??
@@ -23,18 +37,16 @@ class VideoProgressReader {
 }
 
 class VideoInListCubit extends Cubit<VideoInListState> {
-  late final _history = VideoProgressReader();
+  VideoProgressReader? _history;
 
   VideoInListCubit(super.initialState) {
-    if (state.video == null) return;
-    playbackHistoryRevision.addListener(updateProgress);
     updateProgress();
   }
 
   void updateProgress() {
     final id = state.video?.videoId;
     if (id == null) return;
-    final status = _history.read(id);
+    final status = (_history ??= VideoProgressReader(updateProgress)).watch(id);
     if (status.progress != state.progress || status.watched != state.watched) {
       emit(state.copyWith(progress: status.progress, watched: status.watched));
     }
@@ -42,7 +54,7 @@ class VideoInListCubit extends Cubit<VideoInListState> {
 
   @override
   Future<void> close() {
-    playbackHistoryRevision.removeListener(updateProgress);
+    _history?.dispose();
     return super.close();
   }
 

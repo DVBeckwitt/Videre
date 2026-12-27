@@ -4,6 +4,7 @@ import 'package:clipious/service.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
 import 'package:clipious/videos/models/db/progress.dart';
 import 'package:clipious/videos/models/video.dart';
+import 'package:clipious/videos/services/watch_history.dart';
 import 'package:clipious/videos/states/video_in_list.dart';
 import 'package:clipious/videos/views/components/watch_status_button.dart';
 import 'package:flutter/material.dart';
@@ -64,6 +65,27 @@ void main() {
     expect(card.state.watched, isFalse);
     expect(card.state.progress, 0);
     await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('watch action updates at completion without rebuilding on ticks',
+      (tester) async {
+    final history = WatchRepository.forDatabase(db)!;
+    final session =
+        (await tester.runAsync(() => history.beginPlayback('video')))!;
+    Future<void> save(double fraction) async {
+      await tester
+          .runAsync(() => history.recordPlayback('video', fraction, session));
+      await tester.pump();
+    }
+
+    await save(0.25);
+    await showButton(tester);
+    final action = find.text('Mark watched');
+    final initial = tester.widget(action);
+    await save(0.5);
+    expect(tester.widget(action), same(initial));
+    await save(watchedProgressThreshold);
+    expect(find.text('Mark unwatched'), findsOneWidget);
   });
 
   testWidgets('TV remote can toggle watched without starting playback',

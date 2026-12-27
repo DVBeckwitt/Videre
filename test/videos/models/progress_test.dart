@@ -7,6 +7,20 @@ import 'package:clipious/videos/services/watch_history.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  test('nested history notifications keep the outer video scoped', () {
+    final revision = PlaybackHistoryRevision();
+    addTearDown(revision.dispose);
+    final changes = <String?>[];
+    revision.addListener(() {
+      if (revision.positionVideoId == 'first') revision.value++;
+    });
+    revision.addListener(() => changes.add(revision.positionVideoId));
+    revision.positionChanged('first');
+    expect(changes, [null, 'first']);
+    expect(revision.positionVideoId, isNull);
+    expect(revision.entries.value, 1);
+  });
+
   test('legacy progress resumes from its fraction and preserves its JSON', () {
     final json = {'videoId': 'video', 'progress': 0.35};
     final progress = Progress.fromJson(json);
@@ -74,6 +88,8 @@ void main() {
     expect(progressDisplayChanged(fraction, zero), isTrue);
     expect(progressDisplayChanged(zero, seconds), isTrue);
     expect(progressDisplayChanged(seconds, zero), isTrue);
+    expect(progressDisplayChanged(seconds, fraction), isTrue);
+    expect(progressDisplayChanged(fraction, seconds), isTrue);
     expect(progressDisplayChanged(fraction, fraction), isFalse);
   });
 

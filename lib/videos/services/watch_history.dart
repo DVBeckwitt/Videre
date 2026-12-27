@@ -263,7 +263,9 @@ class WatchRepository {
       await database.ensureProfileExists(txn);
       final record = states.record(videoId);
       final old = WatchStatus.fromJson(await record.get(txn));
-      if (old.revision != revision) return (accepted: false, changed: false);
+      if (old.revision != revision) {
+        return (accepted: false, changed: false, positionOnly: false);
+      }
       final completed = old.completed || progress >= watchedProgressThreshold;
       final progressRecord = database.progressStore.record(videoId);
       final previous = await progressRecord.get(txn);
@@ -293,14 +295,26 @@ class WatchRepository {
           await _enqueue(txn, account.accountId, videoId, true);
         }
       }
+      final prior = previous == null ? null : Progress.fromJson(previous);
       return (
         accepted: true,
         changed: old.completed != completed ||
-            progressDisplayChanged(
-                previous == null ? null : Progress.fromJson(previous), current)
+            progressDisplayChanged(prior, current),
+        positionOnly: old.localPlayback &&
+            old.completed == completed &&
+            prior != null &&
+            prior.progress > 0 &&
+            progress > 0 &&
+            prior.isPartial == current.isPartial,
       );
     });
-    if (result.changed) playbackHistoryRevision.value++;
+    if (result.changed) {
+      if (result.positionOnly) {
+        playbackHistoryRevision.positionChanged(videoId);
+      } else {
+        playbackHistoryRevision.value++;
+      }
+    }
     return result.accepted;
   }
 

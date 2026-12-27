@@ -49,23 +49,29 @@ import '../../test_player_cubit.dart';
 import '../../test_settings_cubit.dart';
 
 class _ProgressReads extends SembastSqfDb {
-  _ProgressReads(SembastSqfDb source, this.reads, {this.bound = false})
-      : super(source.db);
+  _ProgressReads(SembastSqfDb source, this.reads,
+      {List<String>? cardReads, this.bound = false})
+      : cardReads = cardReads ?? [],
+        super(source.db);
+
+  final List<String> cardReads;
 
   final List<String> reads;
   final bool bound;
 
   @override
   SembastSqfDb forProfile(String id) => !bound && id == profileId
-      ? _ProgressReads(this, reads, bound: true)
+      ? _ProgressReads(this, reads, cardReads: cardReads, bound: true)
       : super.forProfile(id);
 
   @override
   Future<void> upsertServer(Server server) async => super.upsertServer(server);
 
   @override
-  double getVideoProgress(String videoId) =>
-      super.getVideoPlaybackProgress(videoId).progress;
+  double getVideoProgress(String videoId) {
+    cardReads.add(videoId);
+    return super.getVideoPlaybackProgress(videoId).progress;
+  }
 
   @override
   Progress getVideoPlaybackProgress(String videoId) {
@@ -462,6 +468,75 @@ void main() {
     reads.clear();
     await tester.pump();
     expect(reads, unorderedEquals(ids));
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('Music position ticks leave visible and warming Home feeds alone',
+      (tester) async {
+    const track = 'song0000001';
+    const card = 'video000001';
+    final watch = WatchRepository.forDatabase(db)!;
+    final revision = (await tester.runAsync(() async {
+      await remember(track, 'A song', 0.2, music: true);
+      await remember(card, 'Local recommendation', 0);
+      return watch.beginPlayback(track);
+    }))!;
+    final reads = <String>[];
+    final traced = _ProgressReads(db as SembastSqfDb, reads);
+    db = traced;
+    await show(tester, content: const ForYouWarmHost(child: FlowVideoHome()));
+    expect(find.text('Local recommendation'), findsOneWidget);
+    final picker = find.byKey(const ValueKey('video-home-for-you'));
+    final before = tester.widget(picker);
+    reads.clear();
+    traced.cardReads.clear();
+    final current = playbackHistoryRevision.value;
+    await tester.runAsync(() => watch.recordPlayback(track, 0.3, revision,
+        positionSeconds: 90, durationSeconds: 300));
+    await tester.pumpAndSettle();
+    expect(playbackHistoryRevision.value, greaterThan(current));
+    expect(reads, isEmpty);
+    expect(traced.cardReads, isNot(contains(card)));
+    expect(tester.widget(picker), same(before));
+    expect(db.getVideoPlaybackProgress(track).positionSeconds, 90);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('Continue watching updates one card between membership changes',
+      (tester) async {
+    const id = 'resume00001';
+    final watch = WatchRepository.forDatabase(db)!;
+    final revision = (await tester.runAsync(() async {
+      await settings.setHomeTabsLayout(HomeTabsLayout(continueWatching: true));
+      await remember('other000001', 'Another video', 0);
+      await remember(id, 'Resume me', 0);
+      return watch.beginPlayback(id);
+    }))!;
+    Future<void> save(double progress) async {
+      await tester.runAsync(() => watch.recordPlayback(id, progress, revision,
+          positionSeconds: (300 * progress).round(), durationSeconds: 300));
+      await tester.pumpAndSettle();
+    }
+
+    final card = find.byKey(const ValueKey('resume-$id'));
+    await show(tester);
+    expect(card, findsNothing);
+    await save(0.25);
+    expect(card, findsOneWidget);
+    final initial = tester.widget(card);
+    await save(0.4);
+    final indicator = find.descendant(
+        of: card,
+        matching: find.byType(BlocBuilder<VideoInListCubit, VideoInListState>));
+    expect(
+        tester.element(indicator).read<VideoInListCubit>().state.progress, 0.4);
+    expect(tester.widget(card), same(initial));
+    await save(0);
+    expect(card, findsNothing);
+    await save(0.5);
+    expect(card, findsOneWidget);
+    await save(watchedProgressThreshold);
+    expect(card, findsNothing);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 

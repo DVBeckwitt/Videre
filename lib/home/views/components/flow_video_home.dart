@@ -132,9 +132,7 @@ List<Video> continuingVideos(IDbClient owner, {int limit = 12}) {
       .getPlaybackHistory(PlaybackHistoryOrigin.video)
       .where((entry) {
         final progress = owner.getVideoPlaybackProgress(entry.videoId);
-        return progress.progress.isFinite &&
-            progress.progress > 0 &&
-            progress.progress < watchedProgressThreshold &&
+        return progress.isPartial &&
             watched?.isWatched(entry.videoId, progress: progress.progress) !=
                 true &&
             !filters.any((filter) => filter.filterVideo(entry.toVideo()));
@@ -291,7 +289,7 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
     _interestsRevision = _engine.videoInterestsRevision;
     _feedbackRevision = _engine.videoFeedbackRevision;
     _engine.changes.addListener(_changed);
-    playbackHistoryRevision.addListener(_historyChanged);
+    playbackHistoryRevision.entries.addListener(_historyChanged);
     communityFilters.changes.addListener(_changed);
     recommendationSubscriptionRevision.addListener(_subscriptionsChanged);
     NetworkProxy.instance.addBeforeApply(_resetForProxy);
@@ -992,7 +990,7 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
     final remote = {for (final row in _discovered) row.videoId: row};
     final visible = _engine.eligibleVideos(_videos.where(_canRecommend),
         limit: _videos.length);
-    final history = playbackHistoryRevision.value;
+    final history = playbackHistoryRevision.entries.value;
     final feedback = _feedbackRevision;
     unawaited(cache.save((
       refreshed: _lastDiscovery!,
@@ -1005,7 +1003,7 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
     ),
         isCurrent: () =>
             requestCurrent() &&
-            history == playbackHistoryRevision.value &&
+            history == playbackHistoryRevision.entries.value &&
             feedback == _engine.videoFeedbackRevision &&
             _membershipComplete &&
             _canDiscoverInterests));
@@ -1185,7 +1183,8 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
       if (_selectedTab == HomeTabsLayout.forYou &&
           (checkForYouFilters ||
               _forYouFilterRevision != communityFilters.revision ||
-              _forYouHistoryRevision != playbackHistoryRevision.value)) {
+              _forYouHistoryRevision !=
+                  playbackHistoryRevision.entries.value)) {
         final candidates = _currentFeed();
         final ids = _admittedIds(candidates.values);
         added = !_forYouAdmittedIds.containsAll(ids);
@@ -1199,7 +1198,7 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
         // after its rank is published, since leaving Home cancels that rank.
         _forYouAdmittedIds.retainAll(ids);
         _forYouFilterRevision = communityFilters.revision;
-        _forYouHistoryRevision = playbackHistoryRevision.value;
+        _forYouHistoryRevision = playbackHistoryRevision.entries.value;
       }
       // Progress, clicks and background sync update history and future ranks.
       // Keep the published order, dropping cards whose source was removed.
@@ -1370,7 +1369,7 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
       if (refresh || !forYou) _failed = false;
     });
     try {
-      final historyRevision = playbackHistoryRevision.value;
+      final historyRevision = playbackHistoryRevision.entries.value;
       final pages = {..._pages};
       final pageForYou = forYou && query == null;
       Map<String, VideoDiscoverySubject> freshSubjects = const {};
@@ -1431,7 +1430,7 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
       do {
         candidates = _feedCandidates(found: found);
         if (forYou) admittedAtStart = _admittedIds(candidates);
-        rankHistoryRevision = playbackHistoryRevision.value;
+        rankHistoryRevision = playbackHistoryRevision.entries.value;
         feedbackRevision = _engine.videoFeedbackRevision;
         _subscriptionRankWaiting = false;
         // A disk page has no stored explanations. Rank every restored card
@@ -1458,7 +1457,7 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
       } while (_subscriptionRankWaiting ||
           feedbackRevision != _engine.videoFeedbackRevision ||
           (forYou &&
-              rankHistoryRevision != playbackHistoryRevision.value &&
+              rankHistoryRevision != playbackHistoryRevision.entries.value &&
               !setEquals(admittedAtStart,
                   _admittedIds(_feedCandidates(found: found)))));
       setState(() {
@@ -1516,7 +1515,7 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
           _discoveredSubjects = {..._discoveredSubjects, ...freshSubjects}
             ..removeWhere((id, _) => !remote.containsKey(id));
         }
-        if (historyRevision != playbackHistoryRevision.value) {
+        if (historyRevision != playbackHistoryRevision.entries.value) {
           ranked = _stillInFeed(ranked);
         }
         final append = forYou && _appendForYouCards && !_rebuildForYouOrder;
@@ -1541,7 +1540,7 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
               : admittedAtStart
                   .intersection(_admittedIds(candidates, recheck: true));
           _forYouFilterRevision = communityFilters.revision;
-          _forYouHistoryRevision = playbackHistoryRevision.value;
+          _forYouHistoryRevision = playbackHistoryRevision.entries.value;
           _appendForYouCards = false;
           _rebuildForYouOrder = false;
           _lastForYou =
@@ -1679,7 +1678,7 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
     unawaited(_settingsChanges.cancel());
     unawaited(_networkChanges?.cancel());
     _engine.changes.removeListener(_changed);
-    playbackHistoryRevision.removeListener(_historyChanged);
+    playbackHistoryRevision.entries.removeListener(_historyChanged);
     communityFilters.changes.removeListener(_changed);
     recommendationSubscriptionRevision.removeListener(_subscriptionsChanged);
     NetworkProxy.instance.removeBeforeApply(_resetForProxy);

@@ -2398,20 +2398,30 @@ void main() {
         tester.binding
             .handleAppLifecycleStateChanged(AppLifecycleState.resumed);
         app_main.darkColorScheme = ThemeData.dark().colorScheme;
-        await tester.pumpWidget(MultiBlocProvider(
-          providers: [
-            BlocProvider<AppCubit>.value(value: app),
-            BlocProvider<SettingsCubit>.value(value: settings),
-            BlocProvider<PlayerCubit>.value(value: player),
-          ],
-          child: MaterialApp(
-            localizationsDelegates: AppLocalizations.localizationsDelegates,
-            supportedLocales: AppLocalizations.supportedLocales,
-            home: Scaffold(
-                body: view.AudioPlayer(
-                    video: player.state.currentlyPlaying, miniPlayer: false)),
-          ),
-        ));
+        Widget surface({bool decoderOnly = false}) => MultiBlocProvider(
+              providers: [
+                BlocProvider<AppCubit>.value(value: app),
+                BlocProvider<SettingsCubit>.value(value: settings),
+                BlocProvider<PlayerCubit>.value(value: player),
+              ],
+              child: MaterialApp(
+                localizationsDelegates: AppLocalizations.localizationsDelegates,
+                supportedLocales: AppLocalizations.supportedLocales,
+                home: Scaffold(
+                    body: view.AudioPlayer(
+                        video: player.state.currentlyPlaying,
+                        miniPlayer: false,
+                        decoderOnly: decoderOnly)),
+              ),
+            );
+        await tester.pumpWidget(surface(decoderOnly: true));
+        expect(
+            find.byType(BlocBuilder<AudioPlayerCubit, AudioPlayerState>,
+                skipOffstage: false),
+            findsNothing);
+        expect(player.runtimeAudioDecoder, same(transport));
+
+        await tester.pumpWidget(surface());
         expect(
             tester
                 .element(find.byType(PlayerControls))

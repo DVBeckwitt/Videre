@@ -13,7 +13,6 @@ import '../../../utils.dart' show selectKeyShortcuts;
 import '../../../utils/interfaces/db.dart';
 import '../../../utils/motion.dart';
 import '../../../utils/views/tv/components/tv_overscan.dart';
-import '../../../videos/models/db/progress.dart';
 import '../../models/music_listening_rankings.dart';
 import '../../models/music_listening_recap.dart';
 import '../../services/local_music_library.dart';
@@ -151,7 +150,7 @@ class _MusicListeningRecapPageState extends State<MusicListeningRecapPage> {
     ).toList();
     if (events.isEmpty) return;
     final eventIds = events.map((event) => event.id).toSet();
-    var verifiedRevision = playbackHistoryRevision.value;
+    var verifiedRevision = _history.changes.value;
     bool current() {
       if (!_isCurrent ||
           !_enabled ||
@@ -159,7 +158,7 @@ class _MusicListeningRecapPageState extends State<MusicListeningRecapPage> {
           route?.isActive == false) {
         return false;
       }
-      final revision = playbackHistoryRevision.value;
+      final revision = _history.changes.value;
       if (revision != verifiedRevision) {
         final remaining = _history.events().map((event) => event.id).toSet();
         if (!remaining.containsAll(eventIds)) return false;

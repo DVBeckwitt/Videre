@@ -21,7 +21,7 @@ class MusicListeningHistory {
 
   final IDbClient _database;
 
-  Listenable get changes => playbackHistoryRevision;
+  ValueListenable<int> get changes => playbackHistoryRevision.entries;
 
   bool get recordingPaused => _database.musicHistoryRecordingPaused;
 

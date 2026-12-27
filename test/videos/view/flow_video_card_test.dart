@@ -24,12 +24,14 @@ import 'package:clipious/videos/models/db/progress.dart';
 import 'package:clipious/videos/models/sponsor_segment_types.dart';
 import 'package:clipious/videos/models/video.dart';
 import 'package:clipious/videos/models/watch_video_selection.dart';
+import 'package:clipious/videos/services/watch_history.dart';
 import 'package:clipious/videos/states/video.dart';
 import 'package:clipious/videos/views/components/compact_video.dart';
 import 'package:clipious/videos/views/components/offline_video_thumbnail.dart';
 import 'package:clipious/videos/views/components/recommended_videos.dart';
 import 'package:clipious/videos/views/components/video_in_list.dart';
 import 'package:clipious/videos/views/components/video_metrics.dart';
+import 'package:clipious/videos/views/components/video_watch_progress.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
@@ -522,6 +524,54 @@ void main() {
     await save(video.videoId, 1);
     expect(
         find.byKey(ValueKey('video-watched-${video.videoId}')), findsOneWidget);
+  });
+
+  testWidgets('standalone progress follows only the current video',
+      (tester) async {
+    final history = WatchRepository.forDatabase(db)!;
+    final first = video.videoId;
+    const second = 'another';
+    final session = <String, int>{};
+    for (final id in [first, second]) {
+      session[id] = (await tester.runAsync(() => history.beginPlayback(id)))!;
+    }
+    Future<void> save(String id, double fraction) async {
+      expect(
+          await tester.runAsync(
+              () => history.recordPlayback(id, fraction, session[id]!)),
+          isTrue);
+      await tester.pump();
+    }
+
+    Future<void> display(String id) => show(
+        tester, SizedBox(height: 60, child: VideoWatchProgress(videoId: id)));
+    LinearProgressIndicator bar(String id) =>
+        tester.widget(find.byKey(ValueKey('video-watch-progress-$id')));
+
+    await save(first, 0.2);
+    await save(second, 0.3);
+    await display(first);
+    final row = find.byType(VideoWatchProgress);
+    final element = tester.element(row);
+    final initial = bar(first);
+    expect(initial.value, 0.2);
+    await save(second, 0.4);
+    expect(bar(first), same(initial));
+    await save(first, 0.5);
+    expect(bar(first).value, 0.5);
+    await display(second);
+    expect(tester.element(row), same(element));
+    final switched = bar(second);
+    expect(switched.value, 0.4);
+    await save(first, 0.6);
+    expect(bar(second), same(switched));
+    await save(second, 0.7);
+    expect(bar(second).value, 0.7);
+    await save(second, 1);
+    expect(find.byKey(const ValueKey('video-watched-another')), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+    playbackHistoryRevision.positionChanged(second);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('a public card picks an instance for its own video',

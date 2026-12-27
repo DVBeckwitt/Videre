@@ -33,6 +33,34 @@ void main() {
   tearDown(() async => database.close());
 
   group('local watched decisions', () {
+    test('position ticks only update a single video within each watch state',
+        () async {
+      const id = 'video';
+      final session = await repository.beginPlayback(id);
+      final changes = <String?>[];
+      void capture() => changes.add(playbackHistoryRevision.positionVideoId);
+      playbackHistoryRevision.addListener(capture);
+      addTearDown(() => playbackHistoryRevision.removeListener(capture));
+      final entries = playbackHistoryRevision.entries.value;
+      for (final fraction in [0.01, 0.3, 0.1, 0.0, 0.4, 0.9]) {
+        expect(await repository.recordPlayback(id, fraction, session), isTrue);
+      }
+      for (final seconds in [95, 100]) {
+        await repository.recordPlayback(id, 1, session,
+            positionSeconds: seconds, durationSeconds: 100);
+      }
+      expect(changes, [null, id, id, null, null, null, id, id]);
+      expect(playbackHistoryRevision.entries.value - entries, 4);
+      expect(playbackHistoryRevision.positionVideoId, isNull);
+
+      await repository.mark(id, false);
+      final afterReset = playbackHistoryRevision.entries.value;
+      expect(afterReset - entries, 5);
+      expect(await repository.recordPlayback(id, 0.6, session), isFalse);
+      expect(changes, hasLength(9));
+      expect(playbackHistoryRevision.entries.value, afterReset);
+    });
+
     test('manual watched preserves exact time and unwatched clears it',
         () async {
       final revision = await repository.beginPlayback('video');

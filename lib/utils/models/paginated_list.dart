@@ -491,7 +491,7 @@ class SubscriptionVideoList extends PaginatedList<Video> {
 
   @override
   late final Listenable changes = Listenable.merge(
-      [playbackHistoryRevision, channelFilter, _visibilityRevision]);
+      [playbackHistoryRevision.entries, channelFilter, _visibilityRevision]);
 
   @override
   late final Listenable sourceChanges = isNamedGroup

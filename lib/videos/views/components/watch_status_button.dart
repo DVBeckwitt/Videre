@@ -43,7 +43,7 @@ class _WatchStatusButtonState extends State<WatchStatusButton> {
 
   @override
   Widget build(BuildContext context) => ValueListenableBuilder<int>(
-      valueListenable: playbackHistoryRevision,
+      valueListenable: playbackHistoryRevision.entries,
       builder: (context, _, child) {
         final watched = service.isVideoWatched(widget.video.videoId);
         final locals = AppLocalizations.of(context)!;

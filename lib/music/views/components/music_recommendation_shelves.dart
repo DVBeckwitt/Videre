@@ -371,7 +371,7 @@ class _ProfileMusicShelvesState extends State<_ProfileMusicShelves>
     _library.changes.addListener(_refresh);
     _starterArtists.changes.addListener(_starterArtistsChanged);
     communityFilters.changes.addListener(_refresh);
-    playbackHistoryRevision.addListener(_historyChanged);
+    playbackHistoryRevision.entries.addListener(_historyChanged);
   }
 
   @override
@@ -440,7 +440,7 @@ class _ProfileMusicShelvesState extends State<_ProfileMusicShelves>
     _library.changes.removeListener(_refresh);
     _starterArtists.changes.removeListener(_starterArtistsChanged);
     communityFilters.changes.removeListener(_refresh);
-    playbackHistoryRevision.removeListener(_historyChanged);
+    playbackHistoryRevision.entries.removeListener(_historyChanged);
     for (final node in _pickFocus.values) {
       node.dispose();
     }
@@ -571,8 +571,7 @@ class _ProfileMusicShelvesState extends State<_ProfileMusicShelves>
     if (!_current) return;
     final current =
         _recommendations.eligibleMusic(_candidates.listeningHistory(limit: 12));
-    // Progress ticks often update history without changing the displayed pool.
-    // Do not rerank eighty candidates on every position notification.
+    // Elapsed listening time can change without changing the songs to rank.
     Record identity(MusicTrack t) =>
         (t.videoId, t.title, t.artists.join(', '), t.isListed, t.watchSource);
     if (listEquals(

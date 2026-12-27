@@ -5,6 +5,7 @@ import 'package:clipious/playlists/models/playlist_reference.dart';
 import 'package:clipious/utils/backup.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
 import 'package:clipious/videos/models/db/history_video_cache.dart';
+import 'package:clipious/videos/models/db/progress.dart';
 import 'package:clipious/videos/models/music_metadata.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -30,6 +31,27 @@ void main() {
     database = await SembastSqfDb.createInMemory();
     addTearDown(database.close);
     history = MusicListeningHistory.forProfile(database, database.profileId);
+  });
+
+  test('listening history tracks elapsed time and edits without position ticks',
+      () async {
+    final snapshots = <List<Duration?>>[];
+    void capture() =>
+        snapshots.add(history.events().map((event) => event.elapsed).toList());
+    history.changes.addListener(capture);
+    addTearDown(() => history.changes.removeListener(capture));
+    const elapsed = Duration(seconds: 7);
+    final play = database.beginMusicListening(_song)!;
+    await play.record(_entry(_song, 1), trackElapsed: true);
+    playbackHistoryRevision.positionChanged(_song);
+    await play.recordListeningTime(elapsed);
+    playbackHistoryRevision.positionChanged(_other);
+    await history.clear();
+    expect(snapshots, [
+      [Duration.zero],
+      [elapsed],
+      isEmpty,
+    ]);
   });
 
   test('legacy latest dates coexist with confirmed plays and device identity',
