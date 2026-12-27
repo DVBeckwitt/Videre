@@ -183,8 +183,9 @@ class RecommendationResult<T> {
         : const [];
   }
 
+  // Keep all six native proposals for rotation across bounded requests.
   List<String> get discoveryQueries =>
-      _boundedStrings(summary['discoveryQueries'], 3);
+      _boundedStrings(summary['discoveryQueries'], 6);
 
   const RecommendationResult(
       {required this.items,

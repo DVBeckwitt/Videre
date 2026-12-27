@@ -86,10 +86,11 @@ object VideoEvaluator {
                 "notInterested" -> brain = VideoLearning.notInterested(brain, video, tokenizer, at)
                 "impression" -> {
                     // Flow FeedImpressionLedger's thirty-minute recount window.
-                    val previous = brain.feedHistory[video.id]
+                    val expiryMs = NeuroScoring.FEED_HISTORY_EXPIRY_DAYS * 86_400_000L
+                    val previous = brain.feedHistory[video.id]?.takeIf { at - it.lastShown < expiryMs }
                     if (previous != null && at - previous.lastShown < 30 * 60_000L) { ignored++; return@forEach }
                     val history = (brain.feedHistory + (video.id to FeedEntry(at, (previous?.showCount ?: 0) + 1)))
-                        .filterValues { at - it.lastShown < NeuroScoring.FEED_HISTORY_EXPIRY_DAYS * 86_400_000L }
+                        .filterValues { at - it.lastShown < expiryMs }
                         .entries.sortedByDescending { it.value.lastShown }.take(NeuroScoring.FEED_HISTORY_MAX).associate { it.key to it.value }
                     brain = brain.copy(feedHistory = history)
                     impressions[video.id] = ImpressionEntry((impressions[video.id]?.count ?: 0) + 1, at)
@@ -169,8 +170,8 @@ object VideoEvaluator {
             filtered.filter { it.id in prefixIds || it.id in eligible }
         }
         val blockedTopicKeys = brain.blockedTopics.map(tokenizer::keyOf).toSet()
-        val vectors = gated.map { it to tokenizer.extractFeatures(it, idf, brain.channelTopicProfiles[it.channelId]) }.filter { (_,vector) ->
-            vector.topics.entries.sortedByDescending { it.value }.take(3).none { topic ->
+        val vectors = gated.map { it to tokenizer.extractFeatures(it, idf, brain.channelTopicProfiles[it.channelId]) }.filter { (_, vector) ->
+            blockedTopicKeys.isEmpty() || vector.topics.entries.sortedByDescending { it.value }.take(3).none { topic ->
                 val base = NeuroScoring.stripDomainTag(topic.key)
                 blockedTopicKeys.any { it == base || it in base.split(' ') }
             }

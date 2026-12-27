@@ -15,9 +15,11 @@ import '../../../content_filter/community_filter.dart';
 import '../../../downloads/models/downloaded_video.dart';
 import '../../../globals.dart';
 import '../../../l10n/generated/app_localizations.dart';
+import '../../../music/services/music_library_service.dart';
 import '../../../network/connectivity.dart';
 import '../../../network/network_proxy.dart';
 import '../../../player/states/player.dart' show PlayerCubit;
+import '../../../playlists/models/playlist.dart' show localPlaylistsSetting;
 import '../../../recommendations/candidate_sources.dart';
 import '../../../recommendations/recommendation_refresh.dart';
 import '../../../recommendations/recommendation_service.dart';
@@ -214,9 +216,9 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
   int _viewportGeneration = 0;
   AppLifecycleState? _lifecycle;
   final Set<String> _historyRemovals = {};
-  final List<Video> _discovered = [];
+  List<Video> _discovered = const [];
   Map<String, VideoDiscoverySubject> _discoveredSubjects = const {};
-  final List<Video> _interestVideos = [];
+  List<Video> _interestVideos = const [];
   RecommendationInterest? _selectedInterest;
   List<RecommendationInterest> _interests = const [];
   List<String> _discoveryQueries = const [];
@@ -224,10 +226,18 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
   late int _interestsRevision;
   late int _feedbackRevision;
   int _forYouFilterRevision = 0;
-  int _forYouHistoryRevision = 0;
+  (int, int) _forYouLocalRevision = (0, 0);
+  (int, int) get _localRevision =>
+      (playbackHistoryRevision.entries.value, _playlistRevision);
+  int _playlistRevision = 0;
+  late final StreamSubscription<String?> _playlistChanges;
+  late final _library = MusicLibraryService.forProfile(_owner, _profile);
+  String? _playlistData;
+  Set<String> _musicPlaylists = const {};
   Set<String> _forYouAdmittedIds = {};
   List<Video> _videos = [];
   List<Video> _pendingDiscovery = const [];
+  final _boundBatches = Expando<((int, int), List<Video>)>();
   int _pendingDiscoveryRevision = -1;
   ({
     List<Video> videos,
@@ -289,7 +299,14 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
     _interestsRevision = _engine.videoInterestsRevision;
     _feedbackRevision = _engine.videoFeedbackRevision;
     _engine.changes.addListener(_changed);
-    playbackHistoryRevision.entries.addListener(_historyChanged);
+    playbackHistoryRevision.entries.addListener(_localChanged);
+    _playlistData = _owner.getSettings(localPlaylistsSetting)?.value;
+    if (_playlistData != null) _musicPlaylists = _library.localPlaylistIds;
+    _playlistChanges = _owner
+        .watchSetting(localPlaylistsSetting)
+        .map((entry) => entry?.value)
+        .listen(_playlistsChanged);
+    _library.changes.addListener(_musicPlaylistsChanged);
     communityFilters.changes.addListener(_changed);
     recommendationSubscriptionRevision.addListener(_subscriptionsChanged);
     NetworkProxy.instance.addBeforeApply(_resetForProxy);
@@ -422,8 +439,10 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
     final previousInterest = _selectedInterest;
     setState(() {
       _catalogKnown = true;
-      _discoverySeed = _nextRelatedSeed(candidates, publicOnly: true);
       _discoveryQueries = _canDiscoverInterests ? result.discoveryQueries : [];
+      _discoverySeed = _discoveryQueries.isEmpty
+          ? _nextRelatedSeed(candidates, publicOnly: true)
+          : null;
       _interests = _canDiscoverInterests ? result.interests : [];
       final enabled = _layout.orderedIds(_availableTabIds);
       if (!enabled.contains(_selectedTab)) _selectedTab = enabled.firstOrNull;
@@ -496,7 +515,7 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
     _appendForYouCards = false;
     _rebuildForYouOrder = false;
     _videos = [];
-    _interestVideos.clear();
+    _interestVideos = const [];
     _loading = false;
     _discovering = false;
     _failed = false;
@@ -531,9 +550,7 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
       if (id == HomeTabsLayout.forYou) _automaticDiscoveryAttempted = false;
       _resetSelection();
       if (prepared != null) {
-        _interestVideos
-          ..clear()
-          ..addAll(prepared.found);
+        _interestVideos = prepared.found;
         _videos = _stillInFeed(prepared.ranked);
         _reasons = prepared.reasons;
         _available = prepared.available;
@@ -580,33 +597,34 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
 
   _PreparedTab? _readyTab(_TabRequest request) {
     final batch = _preparedTabs[_requestKey(request)];
-    return batch != null && _engine.eligibleVideos(batch.ranked).isNotEmpty
-        ? batch
-        : null;
+    if (batch == null) return null;
+    return _engine.eligibleVideos(_boundBatch(batch.ranked), limit: 1).isEmpty
+        ? null
+        : batch;
   }
 
   _PreparedTab _snapshot(
-          List<Video> found, RecommendationResult<Video> ranked) =>
-      (
-        found: found,
-        ranked: ranked.available
-            ? ranked.items.map((item) => item.item).toList()
-            : _engine.eligibleVideos(found),
-        reasons: {
-          for (final item in ranked.items) item.item.videoId: item.reason
-        },
-        available: ranked.available,
-      );
+      List<Video> found, RecommendationResult<Video> ranked) {
+    final originals = {for (final video in found) video.videoId: video};
+    return (
+      found: found,
+      ranked: ranked.available
+          ? [
+              for (final entry in ranked.items)
+                if (originals[entry.item.videoId] case final video?) video,
+            ]
+          : found,
+      reasons: {
+        for (final item in ranked.items) item.item.videoId: item.reason
+      },
+      available: ranked.available,
+    );
+  }
 
   bool get _coolingDown => _retryNotBefore?.isAfter(DateTime.now()) == true;
 
   bool _instanceRejected(Object error) {
-    if (error is! InvidiousServiceError ||
-        !(error.isRateLimited ||
-            error.retryAfterIsInvalid ||
-            (error.retryAfter ?? Duration.zero) > Duration.zero ||
-            error.isAuthenticationFailure ||
-            error.isGatewayAccessFailure)) {
+    if (error is! InvidiousServiceError || !error.blocksFurtherFeedRequests) {
       return false;
     }
     _preparationStopped = true;
@@ -632,6 +650,7 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
         _preparationStopped ||
         _coolingDown ||
         _loading ||
+        _canAutomaticallyDiscover ||
         _selectedTab == null) {
       return;
     }
@@ -658,7 +677,7 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
         final videos = await _discovery.discoverVideos(
             queries: next.queries, isCurrent: current);
         if (!current()) return;
-        final found = _engine.eligibleVideos(videos);
+        final found = _engine.eligibleVideos(_boundBatch(videos));
         if (found.isEmpty) {
           _preparedTabs[key] = null;
           return;
@@ -666,7 +685,7 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
         final ranked = await _engine.rankVideos(found,
             surface: 'home_topic', subscriptionChannels: _followedChannels);
         if (current()) {
-          _preparedTabs[key] = _snapshot(found, ranked);
+          _preparedTabs[key] = _snapshot(videos, ranked);
         }
       } catch (error) {
         if (current() && !_instanceRejected(error)) _preparedTabs[key] = null;
@@ -687,7 +706,24 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
 
   bool get _impressionsActive => _impressionSurface && _rankedViewport;
 
-  void _historyChanged() {
+  void _playlistsChanged(String? data) {
+    if (data == _playlistData) return;
+    _playlistData = data;
+    _musicPlaylists = data == null ? const {} : _library.localPlaylistIds;
+    _playlistRevision++;
+    _localChanged();
+  }
+
+  void _musicPlaylistsChanged() {
+    if (_playlistData == null) return;
+    final marked = _library.localPlaylistIds;
+    if (setEquals(marked, _musicPlaylists)) return;
+    _musicPlaylists = marked;
+    _playlistRevision++;
+    _localChanged();
+  }
+
+  void _localChanged() {
     // Progress keeps saving while Watch covers Home. Recheck the latest
     // history on reveal instead of scanning it on every playback tick.
     if (_discoveryVisible && !_playerCoversHome(context.read<PlayerCubit>())) {
@@ -813,14 +849,42 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
     );
   }
 
-  Map<String, Video> _currentFeed({Set<String>? ids}) {
-    // Preserve the published order while membership is pending. The display
-    // still checks _canRecommend to hide unverified channels.
-    final candidates = _waitingForFollows
-        ? [..._discovered, ..._sources.localVideos(ids: ids)]
-        : _feedCandidates(ids: ids);
-    // Local rows follow discovery previews and carry the latest Watch source.
-    return {for (final video in candidates) video.videoId: video};
+  Map<String, Video> _mergeCards(
+      Iterable<Video> first, Iterable<Video> additions) {
+    final byId = {for (final video in first) video.videoId: video};
+    for (final video in additions) {
+      final current = byId[video.videoId];
+      byId[video.videoId] = current == null
+          ? video
+          : RecommendationCandidates.preferWatchSource(current, video);
+    }
+    return byId;
+  }
+
+  List<Video> _boundBatch(List<Video> rows) {
+    if (rows.isEmpty) return rows;
+    final revision = _localRevision;
+    final cached = _boundBatches[rows];
+    if (cached != null && cached.$1 == revision) return cached.$2;
+    final bound = _sources.bindWatchSources(rows);
+    _boundBatches[rows] = (revision, bound);
+    return bound;
+  }
+
+  Map<String, Video> _currentFeed({Set<String>? ids, List<Video>? found}) {
+    final topic = _selectedInterest != null;
+    final rows = found == null
+        ? _sources.bindWatchSources(topic ? _interestVideos : _discovered)
+        : _boundBatch(found);
+    if (topic) return {for (final row in rows) row.videoId: row};
+    final waiting = _waitingForFollows;
+    return _mergeCards(waiting ? rows : rows.where(_canRecommend),
+        _sources.localVideos(ids: ids, admit: waiting ? null : _canRecommend));
+  }
+
+  void _showPending(List<Video> rows, int revision) {
+    _pendingDiscovery = rows;
+    _pendingDiscoveryRevision = revision;
   }
 
   List<Video> _stillInFeed(List<Video> videos, {Map<String, Video>? current}) {
@@ -939,9 +1003,9 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
       _preparation = null;
       _videos = [];
       _reasons = {};
-      _discovered.clear();
+      _discovered = const [];
       _discoveredSubjects = const {};
-      _interestVideos.clear();
+      _interestVideos = const [];
       _clearDiscovery();
       _retireSubscriptions();
     });
@@ -963,7 +1027,7 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
       pages: _pages,
       lastSeed: _lastRelatedSeedId,
       order: _videos.map((v) => v.videoId).toList(),
-      discovered: List.of(_discovered),
+      discovered: _discovered,
       subjects: _discoveredSubjects,
       reasons: _reasons,
       topics: _preparedTabs,
@@ -988,9 +1052,10 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
     final cache = _cache;
     if (cache == null || _manualQuery != null) return;
     final remote = {for (final row in _discovered) row.videoId: row};
-    final visible = _engine.eligibleVideos(_videos.where(_canRecommend),
+    final visible = _engine.eligibleVideos(
+        _videos.where((v) => v.canRoutePublicly && _canRecommend(v)),
         limit: _videos.length);
-    final history = playbackHistoryRevision.entries.value;
+    final sourceRevision = _localRevision;
     final feedback = _feedbackRevision;
     unawaited(cache.save((
       refreshed: _lastDiscovery!,
@@ -1003,7 +1068,7 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
     ),
         isCurrent: () =>
             requestCurrent() &&
-            history == playbackHistoryRevision.entries.value &&
+            sourceRevision == _localRevision &&
             feedback == _engine.videoFeedbackRevision &&
             _membershipComplete &&
             _canDiscoverInterests));
@@ -1019,13 +1084,14 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
     if (page == null) {
       final stored = _cache?.read(widget.clock());
       if (stored == null) return;
-      final eligible =
-          _engine.eligibleVideos(stored.videos.where(_canRecommend));
+      final ids = stored.videos.map((video) => video.videoId).toSet();
+      final current = _currentFeed(ids: ids, found: stored.videos);
+      final eligible = _engine.eligibleVideos(current.values);
       if (eligible.isEmpty) return;
       _lastDiscovery = stored.refreshed;
       _nextQuery = stored.nextQuery;
       _pages = stored.pages;
-      _discovered.addAll(stored.videos);
+      _discovered = stored.videos;
       _videos = eligible;
       _reasons = {};
       return;
@@ -1038,7 +1104,7 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
     _lastRelatedSeedId = page.lastSeed;
     _nextQuery = page.nextQuery;
     _pages = page.pages;
-    _discovered.addAll(page.discovered);
+    _discovered = page.discovered;
     _discoveredSubjects = page.subjects;
     _preparedTabs.addAll(page.topics);
     final byId = _currentFeed(ids: page.order.toSet());
@@ -1139,9 +1205,9 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
       _lastDiscovery = null;
       _nextQuery = 0;
       _preparation = null;
-      _discovered.clear();
+      _discovered = const [];
       _discoveredSubjects = const {};
-      _interestVideos.clear();
+      _interestVideos = const [];
       _clearDiscovery();
       if (generationChanged) {
         setState(() {
@@ -1171,7 +1237,9 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
     } else if (_discovering || _waitingForFollows) {
       // Apply immediate exclusions while the requested source is loading.
       setState(() {
-        if (checkForYouFilters) _videos = _stillInFeed(_videos);
+        if (checkForYouFilters || _forYouLocalRevision != _localRevision) {
+          _videos = _stillInFeed(_videos);
+        }
       });
       return;
     } else if (!feedbackChanged &&
@@ -1183,8 +1251,7 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
       if (_selectedTab == HomeTabsLayout.forYou &&
           (checkForYouFilters ||
               _forYouFilterRevision != communityFilters.revision ||
-              _forYouHistoryRevision !=
-                  playbackHistoryRevision.entries.value)) {
+              _forYouLocalRevision != _localRevision)) {
         final candidates = _currentFeed();
         final ids = _admittedIds(candidates.values);
         added = !_forYouAdmittedIds.containsAll(ids);
@@ -1198,7 +1265,7 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
         // after its rank is published, since leaving Home cancels that rank.
         _forYouAdmittedIds.retainAll(ids);
         _forYouFilterRevision = communityFilters.revision;
-        _forYouHistoryRevision = playbackHistoryRevision.entries.value;
+        _forYouLocalRevision = _localRevision;
       }
       // Progress, clicks and background sync update history and future ranks.
       // Keep the published order, dropping cards whose source was removed.
@@ -1247,14 +1314,6 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
     return _forYouAdmission.allows(video, _followedChannels,
         membershipReady: _membershipComplete);
   }
-
-  List<Video> _feedCandidates({Set<String>? ids, List<Video>? found}) =>
-      _selectedInterest == null
-          ? [
-              ...(found ?? _discovered).where(_canRecommend),
-              ..._sources.localVideos(ids: ids, admit: _canRecommend),
-            ]
-          : found ?? _interestVideos;
 
   Video? _nextRelatedSeed(List<Video> local, {bool publicOnly = false}) {
     final eligible = _engine
@@ -1316,7 +1375,7 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
     if (_discovering || (_failed && !refresh && selected != null)) {
       return;
     }
-    final local = forYou ? _sources.localVideos() : const <Video>[];
+    late final local = _sources.localVideos();
     final allowInterests = _canDiscoverInterests;
     final availableQueries = allowInterests
         ? selected?.queries ?? _discoveryQueries
@@ -1332,7 +1391,10 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
     final seed = forYou && refresh && requestedQuery == null && queries.isEmpty
         ? _nextRelatedSeed(local, publicOnly: automatic)
         : null;
-    if (automatic && queries.isEmpty && seed == null) return;
+    if (automatic && queries.isEmpty && seed == null) {
+      setState(() => _discoverySeed = null);
+      return;
+    }
     // A cold-start search remains useful until the profile supplies its own
     // queries or a related-video seed. Retry still targets the failed request.
     final query = forYou
@@ -1356,6 +1418,12 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
       return;
     }
     if (forYou && refresh && !rotate) _rebuildForYouOrder = true;
+    if (forYou &&
+        !refresh &&
+        _failed &&
+        _pendingDiscoveryRevision == _revision) {
+      _pendingDiscoveryRevision++;
+    }
     final revision = ++_revision;
     final generation = _engine.generation(RecommendationDomain.video);
     bool requestCurrent() =>
@@ -1369,7 +1437,7 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
       if (refresh || !forYou) _failed = false;
     });
     try {
-      final historyRevision = playbackHistoryRevision.entries.value;
+      final sourceRevision = _localRevision;
       final pages = {..._pages};
       final pageForYou = forYou && query == null;
       Map<String, VideoDiscoverySubject> freshSubjects = const {};
@@ -1393,12 +1461,10 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
               admit: forYou ? _canRecommend : null,
               onSubjects:
                   forYou ? (subjects) => freshSubjects = subjects : null,
+              retainPendingResults: forYou && _videos.isEmpty,
               onPartialResults: (videos) {
                 if (rotate || !requestCurrent()) return;
-                setState(() {
-                  _pendingDiscovery = videos;
-                  _pendingDiscoveryRevision = revision;
-                });
+                setState(() => _showPending(videos, revision));
               },
               isCurrent: requestCurrent)
           : null;
@@ -1408,16 +1474,16 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
       final found = fresh != null &&
               (forYou || _topicLoaded) &&
               (query == null || query == _manualQuery) &&
-              _engine.eligibleVideos(fresh.where(_canRecommend)).isEmpty
+              _engine
+                  .eligibleVideos(_boundBatch(fresh).where(_canRecommend),
+                      limit: 1)
+                  .isEmpty
           ? null
           : fresh;
       if (forYou && found != null && !rotate) {
         // Display admitted results as soon as the selected source responds.
         // They receive explanations and impressions after their rank arrives.
-        setState(() {
-          _pendingDiscovery = found.where(_canRecommend).toList();
-          _pendingDiscoveryRevision = revision;
-        });
+        setState(() => _showPending(found, revision));
       }
       // Keep the last accepted batch visible even if this fetch or ranking fails.
       // Explicit feedback or subscription changes can supersede a pending rank
@@ -1425,12 +1491,12 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
       late List<Video> candidates;
       late Set<String> admittedAtStart;
       late int feedbackRevision;
-      late int rankHistoryRevision;
+      late (int, int) rankLocalRevision;
       late RecommendationResult<Video> result;
       do {
-        candidates = _feedCandidates(found: found);
+        candidates = _currentFeed(found: found).values.toList();
         if (forYou) admittedAtStart = _admittedIds(candidates);
-        rankHistoryRevision = playbackHistoryRevision.entries.value;
+        rankLocalRevision = _localRevision;
         feedbackRevision = _engine.videoFeedbackRevision;
         _subscriptionRankWaiting = false;
         // A disk page has no stored explanations. Rank every restored card
@@ -1457,9 +1523,9 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
       } while (_subscriptionRankWaiting ||
           feedbackRevision != _engine.videoFeedbackRevision ||
           (forYou &&
-              rankHistoryRevision != playbackHistoryRevision.entries.value &&
+              rankLocalRevision != _localRevision &&
               !setEquals(admittedAtStart,
-                  _admittedIds(_feedCandidates(found: found)))));
+                  _admittedIds(_currentFeed(found: found).values))));
       setState(() {
         final keepPage = rotate && !_rebuildForYouOrder;
         final previous = keepPage
@@ -1476,46 +1542,53 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
           if (seed != null) _lastRelatedSeedId = seed.videoId;
         }
         if (found != null && !keepPage) {
-          if (forYou) _discoveredSubjects = freshSubjects;
-          (forYou ? _discovered : _interestVideos)
-            ..clear()
-            ..addAll(found);
-          if (!forYou) _topicLoaded = true;
+          if (forYou) {
+            _discoveredSubjects = freshSubjects;
+            _discovered = found;
+          } else {
+            _interestVideos = found;
+            _topicLoaded = true;
+          }
         }
         _feedbackRevision = feedbackRevision;
         _available = result.available;
         _catalogKnown = true;
-        if (selected == null) {
-          _discoverySeed = _nextRelatedSeed(local, publicOnly: true);
-        }
         _interests = _canDiscoverInterests ? result.interests : [];
         _discoveryQueries =
             _canDiscoverInterests ? result.discoveryQueries : [];
+        if (forYou) {
+          _discoverySeed = _discoveryQueries.isEmpty
+              ? _nextRelatedSeed(local, publicOnly: true)
+              : null;
+        }
         var ranked = result.available
             ? result.items.map((entry) => entry.item).toList()
             : _engine.eligibleVideos(candidates);
         if (keepPage) {
           // A card omitted by a later native rank can simply have been seen.
           // Keep eligible cards in place and retain their discovery evidence.
+          final incoming = ranked;
           ranked = stableRecommendations(
               previous: previous,
-              incoming: ranked,
+              incoming: incoming,
               id: (v) => v.videoId,
               limit: _videos.length,
               rotation: rotation,
               rotate: true);
           final ids = ranked.map((v) => v.videoId).toSet();
+          for (final video in incoming) {
+            if (ranked.length >= incoming.length) break;
+            if (ids.add(video.videoId)) ranked.add(video);
+          }
           final remote = {
             for (final video in [..._discovered, ...?found])
               if (ids.contains(video.videoId)) video.videoId: video,
           };
-          _discovered
-            ..clear()
-            ..addAll(remote.values);
+          _discovered = remote.values.toList();
           _discoveredSubjects = {..._discoveredSubjects, ...freshSubjects}
             ..removeWhere((id, _) => !remote.containsKey(id));
         }
-        if (historyRevision != playbackHistoryRevision.entries.value) {
+        if (sourceRevision != _localRevision) {
           ranked = _stillInFeed(ranked);
         }
         final append = forYou && _appendForYouCards && !_rebuildForYouOrder;
@@ -1536,11 +1609,11 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
         };
         if (forYou) {
           _forYouAdmittedIds = keepPage
-              ? _admittedIds(_feedCandidates())
+              ? _admittedIds(_currentFeed().values)
               : admittedAtStart
                   .intersection(_admittedIds(candidates, recheck: true));
           _forYouFilterRevision = communityFilters.revision;
-          _forYouHistoryRevision = playbackHistoryRevision.entries.value;
+          _forYouLocalRevision = _localRevision;
           _appendForYouCards = false;
           _rebuildForYouOrder = false;
           _lastForYou =
@@ -1550,12 +1623,11 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
           _preparedTabs[_requestKey((tab: _selectedTab!, queries: queries))] =
               _interestVideos.isEmpty
                   ? null
-                  : (
-                      found: List.of(_interestVideos),
-                      ranked: _videos,
-                      reasons: _reasons,
-                      available: _available,
-                    );
+                  : _snapshot(_interestVideos, result);
+        }
+        if (!_failed) {
+          _pendingDiscovery = const [];
+          _pendingDiscoveryRevision = -1;
         }
         _loading = false;
         _discovering = false;
@@ -1678,7 +1750,9 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
     unawaited(_settingsChanges.cancel());
     unawaited(_networkChanges?.cancel());
     _engine.changes.removeListener(_changed);
-    playbackHistoryRevision.entries.removeListener(_historyChanged);
+    playbackHistoryRevision.entries.removeListener(_localChanged);
+    unawaited(_playlistChanges.cancel());
+    _library.changes.removeListener(_musicPlaylistsChanged);
     communityFilters.changes.removeListener(_changed);
     recommendationSubscriptionRevision.removeListener(_subscriptionsChanged);
     NetworkProxy.instance.removeBeforeApply(_resetForProxy);
@@ -2163,11 +2237,9 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
     if (_current &&
         (_loading || _failed) &&
         _pendingDiscoveryRevision == _revision) {
-      final present = readyVideos.map((v) => v.videoId).toSet();
-      readyVideos = [
-        ...readyVideos,
-        ..._pendingDiscovery.where((v) => present.add(v.videoId))
-      ];
+      readyVideos = _mergeCards(readyVideos, _boundBatch(_pendingDiscovery))
+          .values
+          .toList();
     }
     final feedVideos = _engine.eligibleVideos(
         readyVideos.where((video) =>

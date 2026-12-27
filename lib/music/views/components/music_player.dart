@@ -995,14 +995,8 @@ class _MusicPlayerState extends State<MusicPlayer>
                                         MusicAlternateUploadButton(
                                             player: player),
                                       if (player.recordingPlaybackFailure
-                                          case final failure?) ...[
-                                        RecordingFailureDetailsButton(
-                                            failure: failure),
-                                        RecordingMediaHostButton(
-                                            failure: failure),
-                                        RecordingConnectionActionButton(
-                                            failure: failure),
-                                      ],
+                                          case final failure?)
+                                        ...recordingFailureActions(failure),
                                       if (showBackup)
                                         const MusicPlaybackBackupButton(),
                                     ],

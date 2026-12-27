@@ -4,6 +4,9 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:clipious/globals.dart';
+import 'package:clipious/music/services/music_discovery_checks.dart';
+import 'package:clipious/music/services/music_genre_recording.dart';
+import 'package:clipious/music/services/music_recommendation_playability.dart';
 import 'package:clipious/network/activity_instance_route.dart';
 import 'package:clipious/network/content_link.dart';
 import 'package:clipious/network/gateway_context.dart';
@@ -2394,6 +2397,45 @@ void main() {
       expect(requests, hasLength(2));
     });
 
+    for (final path in ['next', 'rolling', 'scoped']) {
+      test('a prepared song transfers once to the $path queue reader',
+          () async {
+        await discover();
+        final loaded = await MusicPlaybackTrace.withRole(
+            MusicRequestRole.prefetch, () async {
+          if (path == 'rolling') {
+            return api.getCatalogSongVideo(id, primary, tap, () async {});
+          }
+          if (path == 'scoped') {
+            final route = await ActivityInstanceRoute.resolve(
+                db, InstanceActivity.music,
+                publicContent: true, originatingAccount: primary);
+            return api.getActivityVideo(id, route, loadObserver: tap);
+          }
+          return api.getMusicVideo(id, loadObserver: tap);
+        });
+        expect(requests, hasLength(1));
+        expect(loaded.playbackSourceId, isA<PreparedMusicSource>());
+        expect(loaded.playbackConnection!.isAdmitted(db), isTrue);
+        expect(loaded.adaptiveFormats!.single.url, address);
+        expect((await select()).playbackSourceId,
+            isNot(isA<PreparedMusicSource>()));
+        expect(requests, hasLength(2));
+      });
+    }
+
+    test('queue checks without a public selection still read fresh details',
+        () async {
+      await discover();
+      final loaded = await MusicPlaybackTrace.withRole(
+          MusicRequestRole.prefetch,
+          () => api.getMusicVideo(id,
+              loadObserver:
+                  VideoLoadObserver(isCurrent: () => true, onRetry: () {})));
+      expect(loaded.playbackSourceId, isNot(isA<PreparedMusicSource>()));
+      expect(requests, hasLength(2));
+    });
+
     test('successful preview or queue details transfer, failed ones retire',
         () async {
       for (final role in [
@@ -2695,6 +2737,50 @@ void main() {
         cancelled: cancelled.future,
         reply: response.complete,
       );
+    }
+
+    for (final duringAdmission in [false, true]) {
+      test(
+          'queue prefetch leaves a replacement probe for the next tap (during admission: $duringAdmission)',
+          () async {
+        await discover();
+        await recommendation();
+        expect(requests, hasLength(1));
+        final held = holdCancellableRead(2);
+        late Future<Video> replacement;
+        late http.Request request;
+        var checks = 0;
+        Future<void> startReplacement() async {
+          replacement = MusicStartupBudget.speculate(recommendation);
+          request = await held.sent;
+        }
+
+        Future<void> replaceDuringAdmission() async {
+          if (duringAdmission && ++checks == 2) await startReplacement();
+        }
+
+        if (!duringAdmission) await startReplacement();
+        final queued = pendingSelection(() => MusicPlaybackTrace.withRole(
+            MusicRequestRole.prefetch,
+            () => api.getCatalogSongVideo(
+                id, primary, tap, replaceDuringAdmission)));
+        final joined = await Future.any([
+          queued.scheduled.then((_) => true),
+          queued.result.then((_) => false),
+        ]);
+        final release =
+            api.retainMusicRecommendation(song, isCurrent: () => true);
+        const updated = 'https://inv.example/videoplayback?itag=251';
+        held.reply(response(request, stream: updated));
+        await replacement;
+        final queuedSong = await queued.result;
+        expect(joined, isFalse);
+        expect(release, isNotNull);
+        expect(queuedSong.adaptiveFormats!.single.url, address);
+        expect((await select()).adaptiveFormats!.single.url, updated);
+        release?.call();
+        expect(requests, hasLength(3));
+      });
     }
 
     test('a tap keeps its dispatched Discover request and consumes it once',
@@ -3264,37 +3350,86 @@ void main() {
         expect(requests, hasLength(1));
       });
 
-      test(
-          'recommendation shares a ${pending ? 'pending' : 'completed'} '
-          'visible opening with the next tap', () async {
-        final held = holdFirstResponse();
-        final warmed = <Video>[];
-        final opening = api.preloadMusicMetadata(song,
-            isCurrent: () => true, onPrepared: (video, _) => warmed.add(video));
-        final request = await held.started;
-        if (!pending) {
-          held.complete(response(request));
-          await opening;
-        }
-        final probe = withTimer(
-            () => MusicStartupBudget.speculate(recommendation),
-            const Duration(milliseconds: 1200));
-        if (pending) {
-          await probe.scheduled;
+      for (final opening in [false, true]) {
+        final kind = opening ? 'opening' : 'metadata request';
+        test(
+            'recommendation shares a ${pending ? 'pending' : 'completed'} '
+            'visible $kind with the next tap', () async {
+          final held = holdFirstResponse();
+          final warmed = <Video>[];
+          final preparing = api.preloadMusicMetadata(song,
+              isCurrent: () => true,
+              onPrepared: opening ? (video, _) => warmed.add(video) : null);
+          final request = await held.started;
+          if (!pending) {
+            held.complete(response(request));
+            await preparing;
+          }
+          final probe = MusicStartupBudget.speculate(recommendation);
+          if (pending) {
+            await Future<void>.delayed(Duration.zero);
+            expect(requests, hasLength(1));
+            held.complete(response(request));
+          }
+          final metadata = await probe;
+          await preparing;
+          expect(metadata.adaptiveFormats!.single.url, address);
+          if (opening) {
+            final source = warmed.single.playbackSourceId;
+            expect(source, isA<PreparedMusicSource>());
+            expect(
+                api.musicOpeningSource(id, response: metadata, selection: song),
+                same(source));
+            expect((await select()).playbackSourceId, same(source));
+          } else {
+            expect(api.musicOpeningSource(id), isNull);
+            expect(
+                (await select()).playbackSourceId, isA<PreparedMusicSource>());
+          }
+          expect(freshReads, isEmpty);
           expect(requests, hasLength(1));
-          held.complete(response(request));
-        }
-        final metadata = await probe.result;
-        await opening;
-        final source = warmed.single.playbackSourceId;
-        expect(source, isA<PreparedMusicSource>());
-        expect(api.musicOpeningSource(id, response: metadata, selection: song),
-            same(source));
-        expect((await select()).playbackSourceId, same(source));
-        expect(freshReads, isEmpty);
-        expect(requests, hasLength(1));
-      });
+        });
+      }
     }
+
+    test('shared browse metadata preserves HTML-only tracklists', () async {
+      responder = (request) async {
+        final fields = request.url.queryParameters['fields']?.split(',');
+        return response(request, fields: {
+          'lengthSeconds': 4500,
+          if (fields == null || fields.contains('descriptionHtml'))
+            'descriptionHtml':
+                '<p>Tracklist:</p><p>0:41 Blue Room<br>6:17 Sundown</p>',
+        });
+      };
+      await prepare();
+      final metadata = await MusicStartupBudget.speculate(recommendation);
+      expect(requests, hasLength(1));
+      expect(isGenreRecordingCollection(metadata), isTrue);
+    });
+
+    test('cancelling a joined probe leaves the visible lookup for a tap',
+        () async {
+      final held = holdFirstResponse();
+      final preparing = prepare();
+      final request = await held.started;
+      final owner = HttpRequestCancellation();
+      final probe =
+          owner.run(() => MusicStartupBudget.speculate(recommendation));
+      final stopped = expectLater(probe, throwsA(isA<HttpRequestCancelled>()));
+      await Future<void>.delayed(Duration.zero);
+      owner.cancel();
+      final detached = await Future.any([
+        stopped.then((_) => true),
+        Future<bool>.delayed(Duration.zero, () => false),
+      ]);
+      held.complete(response(request));
+      await preparing;
+      await stopped;
+      expect(detached, isTrue);
+      expect((await select()).playbackSourceId, isA<PreparedMusicSource>());
+      expect(requests, hasLength(1));
+    });
 
     test('visible opening drops a joined response when the row leaves view',
         () async {
@@ -3771,12 +3906,99 @@ void main() {
       expect(requests, hasLength(9));
     });
 
-    test('details have a bounded window and evict the oldest recording',
-        () async {
-      await discover();
+    Future<void> fillDiscoveryWindow() async {
       for (var i = 2; i <= 17; i++) {
         await discover('topicSong${i.toString().padLeft(2, '0')}');
       }
+    }
+
+    test('Play all moves only four prepared songs and preserves expiry',
+        () async {
+      final ids = [
+        for (var i = 1; i <= 17; i++) 'topicSong${i.toString().padLeft(2, '0')}'
+      ];
+      for (final songId in ids.take(16)) {
+        await discover(songId);
+      }
+      now = now.add(const Duration(seconds: 14));
+      api.prioritizePreparedMusic(ids);
+      await discover(ids.last);
+      expect(requests, hasLength(17));
+      await api.getMusicVideo(ids[4], loadObserver: tap);
+      expect(requests, hasLength(18));
+      expect((await select()).playbackSourceId, isA<PreparedMusicSource>());
+      expect(requests, hasLength(18));
+      now = now.add(const Duration(seconds: 16));
+      await api.getMusicVideo(ids[1], loadObserver: tap);
+      expect(requests, hasLength(19));
+    });
+
+    for (final returning in [false, true]) {
+      test(
+          'the visible Discover song survives new checks (returning: $returning)',
+          () async {
+        final previous = service;
+        service = api;
+        addTearDown(() => service = previous);
+        final complete = Completer<void>();
+        final proof = MusicRecommendationPlayability.installForTesting(db,
+            primary: primary, preflight: (video, _, __) async {
+          await discover(video.videoId);
+          return true;
+        });
+        if (returning) {
+          await proof.filter([song], toVideo: (v) => v, discovery: true);
+          for (var i = 2; i <= 16; i++) {
+            await discover('topicSong${i.toString().padLeft(2, '0')}');
+          }
+        }
+        final songs = [
+          song,
+          for (var i = returning ? 17 : 2; i <= 18; i++)
+            song.copyWith(videoId: 'topicSong${i.toString().padLeft(2, '0')}'),
+        ];
+        var checked = 0;
+        final queue = MusicDiscoveryChecks(proof, () => true, (_) {
+          if (++checked == songs.length - (returning ? 1 : 0)) {
+            complete.complete();
+          }
+        });
+        addTearDown(queue.cancel);
+        queue.update(songs, catalogBusy: false);
+        await complete.future;
+        expect(requests, hasLength(18));
+        expect((await select()).playbackSourceId, isA<PreparedMusicSource>());
+        expect(requests, hasLength(18));
+      });
+    }
+
+    test('Play all recency releases normally under a newer page', () async {
+      await discover();
+      api.prioritizePreparedMusic([id]);
+      await fillDiscoveryWindow();
+      await select();
+      expect(requests, hasLength(18));
+    });
+
+    test('discovery evicts the oldest unprotected detail before a warm opening',
+        () async {
+      final warmed = <Video>[];
+      await api.preloadMusicMetadata(song,
+          isCurrent: () => true, onPrepared: (video, _) => warmed.add(video));
+      final source = warmed.single.playbackSourceId;
+      expect(source, isA<PreparedMusicSource>());
+      await fillDiscoveryWindow();
+      expect((await select()).playbackSourceId, same(source));
+      expect(freshReads, isEmpty);
+      expect(requests, hasLength(17));
+      await api.getMusicVideo('topicSong02', loadObserver: tap);
+      expect(requests, hasLength(18));
+    });
+
+    test('details have a bounded window and evict the oldest recording',
+        () async {
+      await discover();
+      await fillDiscoveryWindow();
       await select();
       await api.getMusicVideo('topicSong17', loadObserver: tap);
       expect(requests, hasLength(18));

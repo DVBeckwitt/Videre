@@ -647,6 +647,45 @@ void main() {
       return paths;
     }
 
+    test('a slow visible lookup keeps the discovery probe deadline', () async {
+      await database.useServer(_primary);
+      final row = _song.copyWith(
+          musicMetadata:
+              const MusicMetadata(title: 'Reference', artist: 'Artist'));
+      var reads = 0;
+      final client = MockClient((request) async {
+        reads++;
+        if (!dispatched.isCompleted) dispatched.complete();
+        await pending.future;
+        return http.Response(
+            '{"videoId":"${row.videoId}","isListed":true,'
+            '"title":"Late Shift (DJ Set)","adaptiveFormats":['
+            '{"itag":140,"type":"audio/mp4","url":"/videoplayback?part=1"}]}',
+            200,
+            request: request,
+            headers: {'content-type': 'application/json'});
+      });
+      globals.service = Service(httpClient: client);
+      try {
+        final preload =
+            globals.service.preloadMusicMetadata(row, isCurrent: () => true);
+        await Future.any([dispatched.future, preload]);
+        expect(reads, 1);
+        final check = policy.filter([row], discovery: true, toVideo: (v) => v);
+        await Future<void>.delayed(const Duration(milliseconds: 1300));
+        final inconclusive = policy.hasInconclusiveEvidence(row);
+        pending.complete();
+        await preload;
+        await check;
+        expect(inconclusive, isFalse);
+        expect(policy.isCollectionUpload(row), isTrue);
+        expect(reads, 1);
+      } finally {
+        globals.service.clearSessionCaches();
+        client.close();
+      }
+    });
+
     test(
         'incomplete public Music details defer discovery without opening audio',
         () async {
@@ -1481,6 +1520,34 @@ void main() {
       expect(policy.isKnownUnplayable(_song), isTrue);
       policy.recordPlayback(_song, route, MusicPlayabilityOutcome.played);
       expect(policy.isKnownPlayable(_song), isTrue);
+    });
+
+    test('a retry waits for a cancelled opening without spending its probe',
+        () async {
+      final started = Completer<void>();
+      final held = Completer<bool?>();
+      final retryStarted = Completer<void>();
+      final ids = <String>[];
+      preflight = (candidate, _, __) {
+        ids.add(candidate.videoId);
+        if (ids.length == 1) {
+          started.complete();
+          return held.future;
+        }
+        if (candidate == _other) retryStarted.complete();
+        return Future.value(true);
+      };
+      final owner = HttpRequestCancellation();
+      final stale = owner.run(() => policy.filter([_song],
+          toVideo: (v) => v, isCurrent: () => !owner.isCancelled));
+      await started.future;
+      owner.cancel();
+      final retried = filter([_song, _other]);
+      await retryStarted.future;
+      held.complete(false);
+      expect(await stale, isEmpty);
+      expect(await retried, [_song, _other]);
+      expect(ids, [_song.videoId, _other.videoId, _song.videoId]);
     });
 
     test('concurrent shelves share a recording and wait for unrelated slots',

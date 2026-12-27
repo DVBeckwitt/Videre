@@ -4,10 +4,12 @@ import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 
 import '../../../app/states/app.dart';
+import '../../../globals.dart' show service;
 import '../../../l10n/generated/app_localizations.dart';
 import '../../../network/http_request_cancellation.dart';
 import '../../../player/models/music_startup_priority.dart';
 import '../../../recommendations/recommendation_service.dart';
+import '../../../service.dart' show PreparedMusicMetadata;
 import '../../../settings/models/errors/invidious_service_error.dart';
 import '../../models/music_track.dart';
 import '../../services/music_catalog_service.dart';
@@ -109,6 +111,11 @@ class _MusicGenreCollectionState extends State<MusicGenreCollection>
     },
     isAdmissionCurrent: (song) =>
         widget.playability.isKnownPlayable(song.toVideo()),
+    visiblePreview: (id) => widget.tracks
+        .where((song) =>
+            song.videoId == id &&
+            widget.visiblePlaylistTracks([song]).isNotEmpty)
+        .firstOrNull,
   );
   var _load = _GenreLoad.pending;
   int _request = 0;
@@ -259,7 +266,7 @@ class _MusicGenreCollectionState extends State<MusicGenreCollection>
   }
 
   List<MusicTrack> _eligible(Iterable<MusicTrack> tracks,
-      {Set<String> warm = const {}}) {
+      {Set<String> warm = const {}, bool priorityOnly = false}) {
     final singles = widget.playability.individualGenreSongs;
     // Each visibility filter reads the profile's recommendation snapshot.
     final candidates = singles(tracks);
@@ -272,7 +279,11 @@ class _MusicGenreCollectionState extends State<MusicGenreCollection>
       if (source == null) return const [];
       final rows = singles(source.where((track) =>
           _confirmed.contains(track.videoId) || warm.contains(track.videoId)));
-      return rows.isEmpty ? rows : widget.visiblePlaylistTracks(rows);
+      // Admission already checked visibility. Only the cache hint can
+      // reuse it. Display and the 50-song limit use current filters.
+      return priorityOnly || rows.isEmpty
+          ? rows
+          : widget.visiblePlaylistTracks(rows);
     }
 
     final seen = <String>{};
@@ -378,6 +389,14 @@ class _MusicGenreCollectionState extends State<MusicGenreCollection>
           );
 
       final inspected = <String>{};
+      int countSlots(Iterable<MusicTrack> tracks, {bool priorityOnly = false}) {
+        final slots = _eligible(tracks, priorityOnly: priorityOnly);
+        if (current()) {
+          service.prioritizePreparedMusic(slots.map((song) => song.videoId));
+        }
+        return slots.length;
+      }
+
       final metadataFailures = MusicMetadataFailures();
       void checkMetadataFailures() {
         if (metadataFailures.exhausted) {
@@ -445,6 +464,11 @@ class _MusicGenreCollectionState extends State<MusicGenreCollection>
               }
             } else if (playable) {
               setState(() => _confirmed.add(song.videoId));
+            }
+            if (inspected.length %
+                    MusicRecommendationPlayability.maximumBatchProbes ==
+                0) {
+              countSlots(_tracks, priorityOnly: true);
             }
           }
         }
@@ -516,20 +540,22 @@ class _MusicGenreCollectionState extends State<MusicGenreCollection>
         continuation: _continuation,
         filterBatch: (batch) async {
           checkMetadataFailures();
+          final visible = widget.visiblePlaylistTracks(batch);
+          if (visible.isEmpty) return const <MusicTrack>[];
           var failed = false;
           final playable =
-              await verify(batch, onMetadataServerError: () => failed = true);
+              await verify(visible, onMetadataServerError: () => failed = true);
           metadataFailures.record(failed && playable.isEmpty);
           checkMetadataFailures();
           if (playable.isEmpty &&
-              batch.length == 1 &&
+              visible.length == 1 &&
               (failed ||
-                  proof.hasInconclusiveEvidence(batch.single.toVideo()))) {
+                  proof.hasInconclusiveEvidence(visible.single.toVideo()))) {
             return MusicGenreAdmissionInconclusive();
           }
           return playable;
         },
-        countSlots: (candidates) => _eligible(merged(candidates)).length,
+        countSlots: (candidates) => countSlots(merged(candidates)),
         onPartialResults: publish,
       );
       if (!current()) return;

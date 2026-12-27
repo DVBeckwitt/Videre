@@ -155,6 +155,7 @@ void main() {
       bool requirePlayable = false,
       List<MusicTrack> Function(Iterable<MusicTrack>)? visibleTracks,
       List<MusicTrack> previews = const [],
+      bool verifyPreviews = true,
       Server server = _server}) async {
     final policy = catalog.probe
         ? MusicRecommendationPlayability.forProfile(db, db.profileId)
@@ -164,7 +165,7 @@ void main() {
             await catalog.onProbe?.call(video.videoId);
             return current() && !catalog.unavailable.contains(video.videoId);
           });
-    if (previews.isNotEmpty) {
+    if (verifyPreviews && previews.isNotEmpty) {
       await policy.filter(previews, toVideo: (song) => song.toVideo());
     }
     await tester.pumpWidget(MaterialApp(
@@ -1140,6 +1141,150 @@ void main() {
     musicCatalogService =
         InvidiousMusicCatalogService(api: Service(httpClient: client));
     return calls;
+  }
+
+  for (final search in [false, true]) {
+    testWidgets(
+        'genre ${search ? 'search' : 'playlists'} keeps the Play all prefix '
+        'through 50 verified songs', (tester) async {
+      final rows = singles(51);
+      if (search) {
+        serveSearchPage(rows);
+      } else {
+        catalog.chartFailure =
+            MusicChartIncomplete([rows.first, audio, rows[1], video]);
+        catalog.editorial = rows.skip(2).toList();
+      }
+      catalog.unavailable.add(rows.first.videoId);
+      final reads = <String>[];
+      final client = MockClient((request) async {
+        final id = request.url.pathSegments.last;
+        reads.add(id);
+        return http.Response(
+            '{"videoId":"$id","title":"Song","isListed":true,'
+            '"adaptiveFormats":[{"itag":140,"type":"audio/mp4",'
+            '"url":"/videoplayback?id=$id"}]}',
+            200,
+            request: request);
+      });
+      var now = DateTime.utc(2026);
+      service = Service(httpClient: client, now: () => now);
+      catalog.onProbe = (id) async {
+        await service.getDiscoveryVideoMetadata(id, serverOverride: _server);
+      };
+      try {
+        await show(tester, requirePlayable: true);
+        final displayed = displayedIds(tester).toList();
+        expect(displayed, hasLength(50));
+        expect(displayed.take(4), [
+          if (!search) audio.videoId,
+          ...rows.skip(1).take(search ? 4 : 3).map((song) => song.videoId),
+        ]);
+        expect(reads, unorderedEquals(catalog.inspected));
+        now = now.add(const Duration(seconds: 14));
+        final tap = VideoLoadObserver(
+            isCurrent: () => true, onRetry: () {}, usePreparedMusic: true);
+        for (final id in displayed.take(4)) {
+          final song = await service.getMusicVideo(id, loadObserver: tap);
+          expect(song.adaptiveFormats!.single.url, '/videoplayback?id=$id');
+        }
+        expect(reads, unorderedEquals(catalog.inspected));
+      } finally {
+        service.clearSessionCaches();
+        client.close();
+        await tester.pump(const Duration(minutes: 1));
+      }
+    });
+  }
+
+  testWidgets('genre search skips playback probes for hidden songs',
+      (tester) async {
+    final rows = singles(51);
+    serveSearchPage(rows);
+    final hidden = rows.first.videoId;
+    await show(tester,
+        requirePlayable: true,
+        visibleTracks: (songs) =>
+            songs.where((song) => song.videoId != hidden).toList());
+    final visible = rows.skip(1).map((song) => song.videoId);
+    expect(displayedIds(tester), visible);
+    expect(catalog.inspected, unorderedEquals(visible));
+    await tester.pump(const Duration(minutes: 1));
+  });
+
+  testWidgets('genre search reuses verified previews with matching listings',
+      (tester) async {
+    final rows = singles(50);
+    final calls = serveSearchPage(rows);
+    final previews = await musicCatalogService.getGenreSongs('jazz');
+    final warm = previews.map((song) => song.videoId).toSet();
+    expect(warm, isNotEmpty);
+    calls.clear();
+    await show(tester, previews: previews, requirePlayable: true);
+    final ids = rows.map((song) => song.videoId).toSet();
+    expect(displayedIds(tester), unorderedEquals(ids));
+    expect(catalog.inspected, unorderedEquals(ids));
+    expect(calls.where(ids.contains), unorderedEquals(ids.difference(warm)));
+    await tester.pump(const Duration(minutes: 1));
+  });
+
+  testWidgets('genre search refreshes filtered or mismatched preview metadata',
+      (tester) async {
+    final rows = singles(2);
+    final calls = serveSearchPage(rows);
+    final previews = await musicCatalogService.getGenreSongs('jazz');
+    final filtered = previews.first;
+    final other = previews.last;
+    final changed = MusicTrack(
+        videoId: other.videoId,
+        title: other.title,
+        artists: other.artists,
+        uploaderName: other.uploaderName,
+        uploaderChannelId: 'UCbbbbbbbbbbbbbbbbbbbbbb',
+        durationSeconds: other.durationSeconds,
+        isArtTrack: other.isArtTrack,
+        isListed: true);
+    calls.clear();
+    await show(tester,
+        previews: [filtered, changed],
+        requirePlayable: true,
+        visibleTracks: (songs) =>
+            songs.where((song) => song != filtered).toList());
+    final ids = rows.map((song) => song.videoId);
+    expect(calls.where(ids.contains), unorderedEquals(ids));
+    expect(displayedIds(tester), ids);
+    await tester.pump(const Duration(minutes: 1));
+  });
+
+  for (final expired in [false, true]) {
+    testWidgets(
+        'genre search rechecks an ${expired ? 'expired' : 'unverified'} preview',
+        (tester) async {
+      final calls = serveSearchPage(singles(1));
+      final previews = await musicCatalogService.getGenreSongs('jazz');
+      final song = previews.single;
+      catalog.probe = true;
+      final policy = MusicRecommendationPlayability.installForTesting(db,
+          primary: _server, clock: tester.binding.clock.now,
+          preflight: (video, _, current) async {
+        catalog.inspected.add(video.videoId);
+        return current();
+      });
+      if (expired) {
+        await policy.filter(previews, toVideo: (track) => track.toVideo());
+        expect(policy.isKnownPlayable(song.toVideo()), isTrue);
+        await tester.pump(const Duration(minutes: 9));
+      }
+      expect(policy.isKnownPlayable(song.toVideo()), isFalse);
+      catalog.inspected.clear();
+      calls.clear();
+      await show(tester,
+          previews: previews, verifyPreviews: false, requirePlayable: true);
+      expect(calls.where((key) => key == song.videoId), hasLength(1));
+      expect(catalog.inspected, [song.videoId]);
+      expect(displayedIds(tester), [song.videoId]);
+      await tester.pump(const Duration(minutes: 1));
+    });
   }
 
   testWidgets('search fallback resumes a timed out admission from its details',

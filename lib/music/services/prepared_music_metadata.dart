@@ -22,9 +22,10 @@ class _MusicDetail {
   final _MusicDetailScope scope;
   final DateTime started;
   final int privacyRevision = musicHistoryPrivacyRevision.value;
-  final bool fromDiscovery;
+  final bool shareWithProbe;
   DateTime? until;
   Video? video;
+  bool? discoveryAuthorVerified;
   Object? source;
   Timer? expiry;
   _MusicBrowseLookup? browse;
@@ -34,13 +35,19 @@ class _MusicDetail {
   bool claimed = false;
   bool usedForOpening = false;
 
-  _MusicDetail(this.scope, this.started, {required this.fromDiscovery});
+  _MusicDetail(this.scope, this.started, {required this.shareWithProbe});
 
   bool isFresh(DateTime now, _MusicDetailScope? current) =>
       current == scope &&
       privacyRevision == musicHistoryPrivacyRevision.value &&
       !now.isBefore(started) &&
       now.isBefore(until ?? started.add(lifetime));
+
+  bool hasOpening(DateTime now, _MusicDetailScope? current) =>
+      handoffSource != null &&
+      !claimed &&
+      video != null &&
+      isFresh(now, current);
 }
 
 // Only a sent browse request may finish under selection rather than row
@@ -64,6 +71,19 @@ class _MusicBrowseLookup {
 
   bool get canAcceptResponse => sent && !done.isCompleted && canHandoff();
 
+  Future<void> waitForResponse() async {
+    final probe = HttpRequestCancellation.current;
+    if (probe == null) return done.future;
+    final cancelled = Completer<void>();
+    final detach = probe.onCancel(cancelled.complete);
+    try {
+      await Future.any([done.future, cancelled.future]);
+      probe.throwIfCancelled();
+    } finally {
+      detach();
+    }
+  }
+
   void dispatch() {
     if (!isCurrent() || onDispatch?.call() == false) {
       throw StateError('The Music preload was cancelled.');
@@ -82,7 +102,44 @@ class _MusicBrowseLookup {
   }
 }
 
-extension _PreparedMusicMetadata on Service {
+extension PreparedMusicMetadata on Service {
+  /// Keep the first visible songs recent while checking later recordings.
+  /// Moving the same entries preserves their expiry and single-use handoff.
+  void prioritizePreparedMusic(Iterable<String> videoIds) {
+    if (_preparedMusic.isEmpty) return;
+    final now = _now();
+    _MusicDetailScope? current;
+    for (final id in videoIds.take(1 + defaultMusicQueuePrefetchCount)) {
+      final detail = _preparedMusic[id];
+      if (detail == null ||
+          detail.video == null ||
+          detail.claimed ||
+          detail.handoffSource != null ||
+          !detail.isFresh(
+              now, current ??= _musicDetailScope(detail.scope.$5))) {
+        continue;
+      }
+      _preparedMusic.remove(id);
+      _preparedMusic[id] = detail;
+    }
+  }
+
+  (Video, bool)? preparedChartRecording(String id, Server server) {
+    final detail = _preparedMusic[id];
+    final video = detail?.video;
+    final verified = detail?.discoveryAuthorVerified;
+    if (detail == null ||
+        video == null ||
+        verified == null ||
+        detail.claimed ||
+        !detail.isFresh(_now(), _musicDetailScope(server)) ||
+        !musicVideoAllowed(video) ||
+        musicSpeculationCooldown(server) != null) {
+      return null;
+    }
+    return (video, verified);
+  }
+
   _MusicDetailScope? _musicDetailScope(Server server) {
     final proxy = NetworkProxy.instance;
     if (proxy.isChanging ||
@@ -119,17 +176,22 @@ extension _PreparedMusicMetadata on Service {
   }
 
   _MusicDetail? _beginMusicDetail(String id, Server server,
-      {bool fromDiscovery = false}) {
+      {bool shareWithProbe = false}) {
     if (Service._recordingId.stringMatch(id) != id) return null;
     final scope = _musicDetailScope(server);
     if (scope == null) return null;
     _removeMusicDetail(id);
+    final now = _now();
     if (_preparedMusic.length >= _MusicDetail.limit) {
-      _removeMusicDetail(_preparedMusic.keys.first);
+      final entries = _preparedMusic.entries;
+      final oldest = entries.firstWhere(
+          (entry) => !entry.value.hasOpening(now, scope),
+          orElse: () => entries.first);
+      _removeMusicDetail(oldest.key);
     }
     // Suppress redundant focus requests even if a server prohibits reuse.
     final detail = _preparedMusic[id] =
-        _MusicDetail(scope, _now(), fromDiscovery: fromDiscovery);
+        _MusicDetail(scope, now, shareWithProbe: shareWithProbe);
     _expireMusicDetail(id, detail, _MusicDetail.lifetime);
     return detail;
   }
@@ -140,7 +202,7 @@ extension _PreparedMusicMetadata on Service {
   Video? _discoveryDetailForProbe(String id, Server server) {
     final detail = _preparedMusic[id];
     if (detail == null ||
-        (!detail.fromDiscovery && detail.handoffSource == null) ||
+        (!detail.shareWithProbe && detail.handoffSource == null) ||
         detail.claimed ||
         detail.usedForOpening ||
         !detail.isFresh(_now(), _musicDetailScope(server))) {
@@ -179,6 +241,7 @@ extension _PreparedMusicMetadata on Service {
       final video = await transport.run(() => _getVideoMetadata(id, server,
           preparingMusic: detail,
           beforeRequest: check,
+          onAuthorVerified: (value) => detail.discoveryAuthorVerified = value,
           rejectPrivatePlaceholder: true,
           metadataRetry: _MetadataRetry.none));
       transport.throwIfCancelled();
@@ -202,6 +265,13 @@ extension _PreparedMusicMetadata on Service {
       Future<_VideoMetadata> Function(_MusicMetadataHandoff?) fresh) async {
     final detail = _preparedMusic[id];
     if (detail == null) return fresh(null);
+    if (MusicPlaybackTrace.role == MusicRequestRole.prefetch &&
+        (detail.claimed ||
+            detail.browse != null ||
+            detail.video == null ||
+            !detail.isFresh(_now(), _musicDetailScope(server)))) {
+      return fresh(null);
+    }
     if (detail.claimed) {
       _removeMusicDetail(id);
       return fresh(null);
@@ -418,9 +488,8 @@ extension _PreparedMusicMetadata on Service {
         }
         return;
       }
-      final detail = _beginMusicDetail(id, primary);
+      final detail = _beginMusicDetail(id, primary, shareWithProbe: true);
       if (detail == null) return;
-      if (onPrepared != null) detail.handoffSource = PreparedMusicSource();
       bool admitted() =>
           identical(_preparedMusic[id], detail) &&
           db.profileId == profile &&

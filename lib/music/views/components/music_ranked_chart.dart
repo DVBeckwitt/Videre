@@ -11,6 +11,7 @@ import '../../../l10n/generated/app_localizations.dart';
 import '../../../network/network_proxy.dart';
 import '../../../player/states/player.dart';
 import '../../../router.dart';
+import '../../../settings/views/components/profile_picker.dart';
 import '../../../utils/interfaces/db.dart';
 import '../../../utils/views/components/external_link.dart';
 import '../../../videos/models/video.dart';
@@ -59,11 +60,23 @@ class MusicRankedChartRows extends StatefulWidget {
   State<MusicRankedChartRows> createState() => _MusicRankedChartRowsState();
 }
 
-enum _ChartRecoveryAction { retry, versions, search }
+enum _ChartRecoveryAction { retry, versions, search, instances }
+
+typedef _ChartRowId = (String, int, String?, String, String, String?, int?);
 
 class _MusicRankedChartRowsState extends State<MusicRankedChartRows> {
-  MusicChartEntry? _opening;
+  _ChartRowId? _opening;
   int _revision = 0;
+
+  _ChartRowId _rowId(MusicChartEntry entry) => (
+        widget.chartId,
+        entry.rank,
+        entry.id,
+        entry.title,
+        entry.artist,
+        entry.album,
+        entry.durationSeconds,
+      );
 
   MusicChartPreparation get _preparation => MusicChartPreparation.forProfile(
       widget.database, widget.profileId, musicCatalogService);
@@ -72,7 +85,13 @@ class _MusicRankedChartRowsState extends State<MusicRankedChartRows> {
       {bool toggleIfPlaying = false,
       bool versions = false,
       bool retry = false}) async {
-    if (!widget.isCurrent()) return;
+    if (!mounted) return;
+    final rowId = _rowId(entry);
+    bool listed() =>
+        widget.isCurrent() &&
+        widget.entries
+            .any((row) => row.rank == entry.rank && _rowId(row) == rowId);
+    if (!listed()) return;
     final catalog = musicCatalogService;
     final preparation = _preparation;
     final route = ModalRoute.of(context);
@@ -100,10 +119,9 @@ class _MusicRankedChartRowsState extends State<MusicRankedChartRows> {
         selection?._revision == choice &&
         player?.musicSelectionRequestRevision == playbackRevision &&
         route?.isCurrent != false &&
-        widget.isCurrent() &&
-        widget.entries.contains(entry) &&
+        listed() &&
         identical(catalog, musicCatalogService);
-    setState(() => _opening = entry);
+    setState(() => _opening = rowId);
     try {
       final direct = widget.catalogRecordings[entry.id];
       Video? song;
@@ -118,10 +136,7 @@ class _MusicRankedChartRowsState extends State<MusicRankedChartRows> {
         if (!current() || result == null) return;
         Video? selected = preparation.selectedFor(entry);
         if (result.equivalents.isEmpty && result.alternatives.isEmpty) {
-          await _recover(entry, origin,
-              unavailable: result.instanceUnavailable,
-              recordingUnavailable: result.recordingUnavailable,
-              isCurrent: current);
+          await _recover(entry, origin, result: result, isCurrent: current);
           return;
         }
         if (versions || selected == null && result.preferred == null) {
@@ -129,24 +144,21 @@ class _MusicRankedChartRowsState extends State<MusicRankedChartRows> {
           selected = await _chooseVersion(result, selected ?? result.preferred);
           if (!current() || selected == null) return;
           preparation.selectVersion(entry, selected);
-          setState(() => _opening = entry);
+          setState(() => _opening = rowId);
         }
         final candidates = await preparation.playbackCandidates(entry,
             isCurrent: current, preferred: selected);
         if (!current()) return;
         song = candidates.firstOrNull;
         if (song == null) {
-          await _recover(entry, origin,
-              unavailable: result.instanceUnavailable,
-              recordingUnavailable: result.recordingUnavailable,
-              isCurrent: current);
+          await _recover(entry, origin, result: result, isCurrent: current);
           return;
         }
       }
       if (!current()) return;
       if (song == null || !preparation.allowsRecording(song)) {
         if (direct != null) retirePendingSelection();
-        await _recover(entry, origin, unavailable: false, isCurrent: current);
+        await _recover(entry, origin, isCurrent: current);
         return;
       }
       if (!mounted) return;
@@ -162,8 +174,9 @@ class _MusicRankedChartRowsState extends State<MusicRankedChartRows> {
             isMusicGatewayAccessFailure(error) ||
             isMusicBrowseConnectionFailure(error);
         await _recover(entry, origin,
-            unavailable: unavailable,
-            recordingUnavailable: !unavailable,
+            result: unavailable
+                ? MusicChartPreparationResult(routeUnavailable: true)
+                : MusicChartPreparationResult.recordingFailure(),
             isCurrent: current);
       }
     } finally {
@@ -221,11 +234,16 @@ class _MusicRankedChartRowsState extends State<MusicRankedChartRows> {
   }
 
   Future<void> _recover(MusicChartEntry entry, MusicCardOrigin origin,
-      {required bool unavailable,
-      bool recordingUnavailable = false,
+      {MusicChartPreparationResult? result,
       required bool Function() isCurrent}) async {
     final locals = AppLocalizations.of(context)!;
     final preparation = _preparation;
+    final unavailable =
+        result?.instanceUnavailable == true || !preparation.canRetryRoute;
+    final recordingUnavailable =
+        !unavailable && result?.recordingUnavailable == true;
+    final incomplete =
+        recordingUnavailable && result?.incompleteMetadata == true;
     setState(() => _opening = null);
     final action = await showDialog<_ChartRecoveryAction>(
       context: context,
@@ -237,9 +255,11 @@ class _MusicRankedChartRowsState extends State<MusicRankedChartRows> {
           title: Text(entry.title),
           content: Text(unavailable
               ? locals.musicChartInstanceUnavailable
-              : recordingUnavailable
-                  ? locals.musicChartRecordingUnavailable
-                  : locals.musicChartNoMatchingRecording),
+              : incomplete
+                  ? locals.musicDiscoverIncomplete
+                  : recordingUnavailable
+                      ? locals.musicChartRecordingUnavailable
+                      : locals.musicChartNoMatchingRecording),
           actions: [
             TextButton(
               onPressed: () => Navigator.of(context).pop(),
@@ -250,6 +270,12 @@ class _MusicRankedChartRowsState extends State<MusicRankedChartRows> {
                 onPressed: () =>
                     Navigator.of(context).pop(_ChartRecoveryAction.versions),
                 child: Text(locals.musicChartVersions),
+              ),
+            if (incomplete || unavailable)
+              TextButton(
+                onPressed: () =>
+                    Navigator.of(context).pop(_ChartRecoveryAction.instances),
+                child: Text(locals.instances),
               ),
             if (recordingUnavailable)
               TextButton(
@@ -272,6 +298,8 @@ class _MusicRankedChartRowsState extends State<MusicRankedChartRows> {
     );
     if (!mounted || !isCurrent() || action == null) return;
     switch (action) {
+      case _ChartRecoveryAction.instances:
+        await showPlaybackBackupSetting(context);
       case _ChartRecoveryAction.retry:
         await _play(entry, origin, retry: true);
       case _ChartRecoveryAction.versions:
@@ -291,10 +319,16 @@ class _MusicRankedChartRowsState extends State<MusicRankedChartRows> {
     );
     final direct = widget.catalogRecordings.containsKey(entry.id);
     final playing = watchMusicCardPlaying(context, origin);
-    final opening = identical(_opening, entry);
+    final rowId = _rowId(entry);
+    final opening = _opening == rowId;
     final locals = AppLocalizations.of(context)!;
     final preparation = _preparation;
     final route = ModalRoute.of(context);
+    final subtitle = ListTileTheme.of(context).subtitleTextStyle ??
+        Theme.of(context).textTheme.bodyMedium!;
+    final statusHeight = 2 *
+        MediaQuery.textScalerOf(context).scale(subtitle.fontSize ?? 14) *
+        (subtitle.height ?? 1);
     Widget row() {
       final result = direct ? null : preparation.resultFor(entry);
       final preferred =
@@ -325,6 +359,10 @@ class _MusicRankedChartRowsState extends State<MusicRankedChartRows> {
                           : result.alternatives.isEmpty
                               ? locals.musicChartNoMatchingRecording
                               : locals.musicChartVersions;
+      final showVersions = result != null &&
+          (result.equivalents.isNotEmpty ||
+              result.alternatives.isNotEmpty ||
+              preparation.canCheckVersions(entry));
       return ListTile(
         key: ValueKey('music-ranked-chart-${entry.rank}'),
         leading:
@@ -335,7 +373,11 @@ class _MusicRankedChartRowsState extends State<MusicRankedChartRows> {
           children: [
             Text(entry.artist, maxLines: 2, overflow: TextOverflow.ellipsis),
             if (status != null)
-              Text(status, maxLines: 2, overflow: TextOverflow.ellipsis),
+              ConstrainedBox(
+                constraints: BoxConstraints(minHeight: statusHeight),
+                child:
+                    Text(status, maxLines: 2, overflow: TextOverflow.ellipsis),
+              ),
           ],
         ),
         trailing: Row(
@@ -352,16 +394,18 @@ class _MusicRankedChartRowsState extends State<MusicRankedChartRows> {
               icon
             else
               const Icon(Icons.play_arrow_rounded),
-            if (!direct &&
-                result != null &&
-                (result.equivalents.isNotEmpty ||
-                    result.alternatives.isNotEmpty ||
-                    preparation.canCheckVersions(entry)))
-              IconButton(
-                tooltip: locals.musicChartVersions,
-                icon: const Icon(Icons.more_vert),
-                onPressed:
-                    opening ? null : () => _play(entry, origin, versions: true),
+            if (!direct)
+              SizedBox(
+                width: kMinInteractiveDimension,
+                child: showVersions
+                    ? IconButton(
+                        tooltip: locals.musicChartVersions,
+                        icon: const Icon(Icons.more_vert),
+                        onPressed: opening
+                            ? null
+                            : () => _play(entry, origin, versions: true),
+                      )
+                    : null,
               ),
           ],
         ),
@@ -378,15 +422,7 @@ class _MusicRankedChartRowsState extends State<MusicRankedChartRows> {
     // still owns its row and must open its own video.
     if (direct) return KeyedSubtree(key: ValueKey(entry.id), child: row());
     return _VisibleChartRow(
-      key: ValueKey((
-        widget.chartId,
-        entry.rank,
-        entry.id,
-        entry.title,
-        entry.artist,
-        entry.album,
-        entry.durationSeconds,
-      )),
+      key: ValueKey(rowId),
       canWarm: () =>
           mounted &&
           widget.isCurrent() &&
@@ -653,6 +689,7 @@ class MusicRankedChartPage extends StatelessWidget {
                         ActivateIntent(),
                   },
                   child: CustomScrollView(
+                    key: PageStorageKey(rows.chartId),
                     slivers: [
                       SliverToBoxAdapter(
                           child: ListTile(

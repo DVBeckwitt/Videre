@@ -1315,15 +1315,18 @@ class _PlayerControlsState extends State<PlayerControls> {
                       if (playerState.buffering &&
                           recovery == null &&
                           !retryingMetadata)
-                        const Center(
-                          child: FractionallySizedBox(
-                            heightFactor: 0.3,
-                            child: AspectRatio(
+                        const IgnorePointer(
+                          child: Center(
+                            child: FractionallySizedBox(
+                              heightFactor: 0.3,
+                              child: AspectRatio(
                                 aspectRatio: 1,
                                 child: MotionLoadingIndicator(
-                                    child: CircularProgressIndicator(
-                                  strokeWidth: 2,
-                                ))),
+                                  child:
+                                      CircularProgressIndicator(strokeWidth: 2),
+                                ),
+                              ),
+                            ),
                           ),
                         ),
                       // show icon when sleep is enabled or not
@@ -1498,12 +1501,8 @@ class _PlayerControlsState extends State<PlayerControls> {
                                                             locals,
                                                             backup.target)),
                                                   ),
-                                                RecordingFailureDetailsButton(
-                                                    failure: recordingFailure),
-                                                RecordingMediaHostButton(
-                                                    failure: recordingFailure),
-                                                RecordingConnectionActionButton(
-                                                    failure: recordingFailure),
+                                                ...recordingFailureActions(
+                                                    recordingFailure),
                                               ],
                                               if (canChooseBackend)
                                                 TextButton.icon(

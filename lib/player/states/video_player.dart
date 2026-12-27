@@ -1164,21 +1164,23 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
 
       case BetterPlayerEventType.progress:
       case BetterPlayerEventType.seekTo:
+        final value = videoController?.videoPlayerController?.value;
+        final buffering = value?.isBuffering == true;
         if (event.betterPlayerEventType == BetterPlayerEventType.progress) {
           if (!_isCurrentAttempt(_playbackGeneration, _playbackSourceIndex) ||
               _terminalErrorSent ||
               _backendRecoveryPending ||
               _cancelRewindHold != null ||
+              buffering ||
               !sampleProgress()) {
             return;
           }
         }
         // A seek must update the controls even between progress samples.
         player.setEvent(MediaEvent(
-            state: MediaState.playing,
+            state: buffering ? MediaState.buffering : MediaState.playing,
             type: MediaEventType.progress,
-            value: videoController?.videoPlayerController?.value.position ??
-                Duration.zero));
+            value: value?.position ?? Duration.zero));
         return;
       case BetterPlayerEventType.bufferingEnd:
         mediaState = MediaState.playing;

@@ -377,18 +377,25 @@ class _ProfileMusicShelvesState extends State<_ProfileMusicShelves>
   @override
   void didUpdateWidget(_ProfileMusicShelves oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (_active &&
-        oldWidget.options.listenNowVisible != widget.options.listenNowVisible) {
-      unawaited(_refresh(reuseRecent: true));
+    final options = widget.options;
+    final discoverChanged =
+        oldWidget.options.discoverVisible != options.discoverVisible;
+    if (discoverChanged) {
+      _mixVisit++;
+      _requestedMixes.clear();
+      _subscriptionLoad++;
     }
-    if (oldWidget.options.discoverVisible == widget.options.discoverVisible) {
+    if (!_active ||
+        !discoverChanged &&
+            oldWidget.options.listenNowVisible == options.listenNowVisible) {
       return;
     }
-    _mixVisit++;
-    _requestedMixes.clear();
-    _subscriptionLoad++;
-    if (_active && widget.options.discoverVisible) {
-      unawaited(_refresh(reuseRecent: true));
+    if (!options.listenNowVisible && !options.discoverVisible) {
+      _generation++;
+      return;
+    }
+    unawaited(_refresh(reuseRecent: true));
+    if (discoverChanged && options.discoverVisible) {
       unawaited(_warmSubscriptions());
       unawaited(_prepareNextMix());
     }
@@ -526,7 +533,7 @@ class _ProfileMusicShelvesState extends State<_ProfileMusicShelves>
     final previous = _eligible(_subscribedMusic, requirePlayability: false)
         .where((song) => !_playability.isKnownUnplayable(song.toVideo()))
         .toList();
-    Map<String, String> latestChannels = const {};
+    Map<String, String>? receivedChannels;
     try {
       await for (final batch in _subscriptionSource.warm(
           server: widget.session.server,
@@ -539,7 +546,7 @@ class _ProfileMusicShelvesState extends State<_ProfileMusicShelves>
             ..._recommendations.eligibleMusic(_candidates.localMusic()),
           ])) {
         if (!current()) return;
-        latestChannels = _subscriptionChannels = batch.channels;
+        receivedChannels = _subscriptionChannels = batch.channels;
         if (batch.music.isNotEmpty) {
           _subscribedMusic = musicSubscriptionPicks(
               previous: previous,
@@ -547,11 +554,11 @@ class _ProfileMusicShelvesState extends State<_ProfileMusicShelves>
               rotation: _subscriptionRotation,
               channels: batch.channels);
         }
-        await _refresh();
       }
-      if (current() && !failed) {
-        if (_subscriptionsUpdatedAt != null) _subscriptionRotation++;
-        _subscriptionsUpdatedAt = DateTime.now();
+      if (!current()) return;
+      var changed = receivedChannels != null;
+      if (!failed) {
+        final latestChannels = receivedChannels ?? const <String, String>{};
         final retained = _subscribedMusic
             .where((song) => latestChannels.containsKey(song.uploaderChannelId))
             .toList();
@@ -559,8 +566,13 @@ class _ProfileMusicShelvesState extends State<_ProfileMusicShelves>
             !mapEquals(latestChannels, _subscriptionChannels)) {
           _subscribedMusic = retained;
           _subscriptionChannels = latestChannels;
-          await _refresh();
+          changed = true;
         }
+      }
+      if (changed) await _refresh();
+      if (current() && !failed) {
+        if (_subscriptionsUpdatedAt != null) _subscriptionRotation++;
+        _subscriptionsUpdatedAt = DateTime.now();
       }
     } on Exception {
       // A follow source can be unavailable while the local shelf works.
@@ -621,9 +633,7 @@ class _ProfileMusicShelvesState extends State<_ProfileMusicShelves>
 
     final familiarProof = current() && widget.options.listenNowVisible
         ? _playability.filter(
-            _recommendations
-                .eligibleMusic([...history, ...localTracks])
-                .where((track) => !_visibility.isSnoozed(track.videoId))
+            _eligible([...history, ...localTracks], requirePlayability: false)
                 .take(4),
             toVideo: (track) => track.toVideo(),
             isCurrent: current,
@@ -654,11 +664,10 @@ class _ProfileMusicShelvesState extends State<_ProfileMusicShelves>
         ? hidden.take(2000).whereType<String>().toSet()
         : const <String>{};
     final tracks = {
-      for (final track
-          in _recommendations.eligibleMusic(_candidates.localMusic(ids: ids)))
-        if (!hiddenArtists
-            .contains(RecommendationCandidate.music(track).creatorKey))
-          track.videoId: track,
+      for (final track in _recommendations.eligibleMusic(
+          _candidates.localMusic(ids: ids),
+          hiddenArtists: hiddenArtists))
+        track.videoId: track,
     };
     final repeatIds = onRepeat.toSet();
     // Flow MusicViewModel.refreshLocalShelves omits repeat tracks from time
@@ -699,14 +708,14 @@ class _ProfileMusicShelvesState extends State<_ProfileMusicShelves>
     if (_active &&
         (widget.options.listenNowVisible || widget.options.discoverVisible)) {
       final familiar = <String, MusicTrack>{
-        for (final track in [
+        for (final track in _eligible([
           ...history,
           for (final id in onRepeat)
             if (tracks[id] case final track?) track,
           ...tracks.values,
-          ..._recommendations.eligibleMusic(localTracks),
-        ])
-          if (!_visibility.isSnoozed(track.videoId)) track.videoId: track,
+          ...localTracks,
+        ], requirePlayability: false))
+          track.videoId: track,
       };
       final recent = widget.options.listenNowVisible
           ? familiar.values.toList()
@@ -939,17 +948,16 @@ class _ProfileMusicShelvesState extends State<_ProfileMusicShelves>
   List<MusicTrack> _eligible(Iterable<MusicTrack> tracks,
       {bool applySnooze = true, bool requirePlayability = true}) {
     if (!_current) return const [];
-    final eligible = _recommendations.eligibleMusic(tracks);
+    final eligible =
+        _recommendations.eligibleMusic(tracks, hiddenArtists: _hiddenArtists);
     if (eligible.isEmpty) return eligible;
     final visible = requirePlayability
         ? _playability.knownPlayable(eligible,
             toVideo: (track) => track.toVideo())
         : eligible;
-    visible.removeWhere((track) =>
-        _hiddenArtists.isNotEmpty &&
-            _hiddenArtists
-                .contains(RecommendationCandidate.music(track).creatorKey) ||
-        applySnooze && _visibility.isSnoozed(track.videoId));
+    if (applySnooze) {
+      visible.removeWhere((track) => _visibility.isSnoozed(track.videoId));
+    }
     return visible;
   }
 

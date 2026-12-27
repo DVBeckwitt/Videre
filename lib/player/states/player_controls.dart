@@ -67,7 +67,9 @@ class PlayerControlsCubit extends Cubit<PlayerControlsState>
       case MediaEventType.progress:
         if (!state.draggingPositionSlider) {
           emit(state.copyWith(
-              position: event.value, buffering: false, errored: false));
+              position: event.value,
+              buffering: event.state.isWaiting,
+              errored: event.state == MediaState.error));
         }
         break;
       case MediaEventType.seek:

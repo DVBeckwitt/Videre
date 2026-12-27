@@ -136,8 +136,13 @@ void main() {
     messenger.setMockMethodCallHandler(bridge, (call) async {
       final arguments = call.arguments as Map;
       native.add(arguments);
+      final events = (arguments['events'] as List).whereType<Map>();
+      final learnedVideo = arguments['domain'] == 'video' &&
+          events.any((event) => event['type'] == 'search');
       return {
-        'state': <String, Object?>{},
+        'state': learnedVideo
+            ? {'schemaVersion': 1, 'domain': 'video', 'totalInteractions': 1}
+            : <String, Object?>{},
         'ranked': [
           for (final candidate
               in (arguments['candidates'] as List).whereType<Map>())
@@ -300,6 +305,47 @@ void main() {
     expect(api.accounts, [_account.accountId]);
     expect(api.discovery, isEmpty);
     expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('only video learning refreshes the hidden For You rank',
+      (tester) async {
+    await show(tester);
+    api.requests.single.complete([Subscription('Followed', _followed)]);
+    await tester.pumpAndSettle();
+    expect(rankedIds(candidateRanks().single), ['allowed0001']);
+
+    final engine = RecommendationService.forCurrentProfile();
+    final initialRank = engine.videoRankingRevision;
+    final initialFeedback = engine.videoFeedbackRevision;
+    Future<void> search(String query, RecommendationDomain domain) async {
+      await tester.runAsync(() => engine.recordSearch(query, domain));
+      await tester.pump();
+      await tester.runAsync(RecommendationService.flushPending);
+      await tester.pumpAndSettle();
+    }
+
+    await search('jazz songs', RecommendationDomain.music);
+    expect(native.last['domain'], 'music');
+    expect(engine.videoRankingRevision, initialRank);
+    expect(candidateRanks(), hasLength(1));
+
+    await search('astronomy', RecommendationDomain.video);
+    expect(engine.videoRankingRevision, initialRank + 1);
+    expect(engine.videoFeedbackRevision, initialFeedback);
+    expect(candidateRanks(), hasLength(2));
+    expect(rankedIds(candidateRanks().last), ['allowed0001']);
+    expect(
+        candidateRanks().last['state'], containsPair('totalInteractions', 1));
+    expect(api.discovery, isEmpty);
+    expect(impressions(), isEmpty);
+
+    home.value = true;
+    await tester.pumpAndSettle();
+    expect(find.text('Eligible recommendation'), findsOneWidget);
+    expect(candidateRanks(), hasLength(2));
+    expect(api.accounts, [_account.accountId]);
+    expect(api.discovery, isEmpty);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 

@@ -386,14 +386,17 @@ class _AdjacentMusicPreparation {
             return null;
           }
           Future<Video> readMetadata() {
+            final observer = VideoLoadObserver(
+                isCurrent: current,
+                onRetry: () {},
+                usePreparedMusic:
+                    !song.refreshOpening && api.canRetainMusicRequest(entry));
             if (activity.requiresScopedPlayback) {
               return api.getActivityVideo(entry.videoId, activity,
-                  loadObserver:
-                      VideoLoadObserver(isCurrent: current, onRetry: () {}));
+                  loadObserver: observer);
             }
             if (token != null) {
-              return api.getCatalogSongVideo(entry.videoId, selected,
-                  VideoLoadObserver(isCurrent: current, onRetry: () {}),
+              return api.getCatalogSongVideo(entry.videoId, selected, observer,
                   () async {
                 if (!current() ||
                     !BackendPlayback(selected)
@@ -410,9 +413,7 @@ class _AdjacentMusicPreparation {
               if (!current() || !request.matches(selected)) {
                 throw StateError('The Music playback connection changed.');
               }
-            },
-                loadObserver:
-                    VideoLoadObserver(isCurrent: current, onRetry: () {}));
+            }, loadObserver: observer);
           }
 
           final video = !song.refreshOpening &&

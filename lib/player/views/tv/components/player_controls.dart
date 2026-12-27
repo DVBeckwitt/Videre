@@ -552,12 +552,8 @@ class _TvPlayerControlsState extends State<TvPlayerControls> {
                                         label: Text(recordingBackupActionLabel(
                                             locals, backup.target)),
                                       ),
-                                    RecordingFailureDetailsButton(
-                                        failure: recordingFailure),
-                                    RecordingMediaHostButton(
-                                        failure: recordingFailure),
-                                    RecordingConnectionActionButton(
-                                        failure: recordingFailure),
+                                    ...recordingFailureActions(
+                                        recordingFailure),
                                   ],
                                   if (canChooseBackend)
                                     TextButton.icon(

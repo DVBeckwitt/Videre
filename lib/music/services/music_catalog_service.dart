@@ -34,12 +34,15 @@ const musicPlaylistOverlapCandidateLimit = 6;
 /// A single open genre owns its continuation. Never share it across routes.
 /// [onReset] drops earlier previews if their catalog scope changes.
 final class MusicGenreContinuation {
-  MusicGenreContinuation({this.onReset, this.isAdmissionCurrent});
+  MusicGenreContinuation(
+      {this.onReset, this.isAdmissionCurrent, this.visiblePreview});
 
   final void Function()? onReset;
 
   /// Playback evidence can expire while a partial collection is suspended.
   final bool Function(MusicTrack)? isAdmissionCurrent;
+
+  final MusicTrack? Function(String videoId)? visiblePreview;
 }
 
 final _versionRecordingId = RegExp(r'^[A-Za-z0-9_-]{11}$');
@@ -172,29 +175,41 @@ class MusicChartRecordingAmbiguous extends MusicCatalogException {
       : super('Too many possible matches for this chart recording.');
 }
 
-/// One recording lookup can reuse its original listings and skip recordings
-/// the same connection has definitively reported missing.
+/// Only this recording lookup skips missing or incomplete details from the
+/// same connection. A new attempt can check those uploads again.
 final class MusicChartSearchPage {
   final String baseQuery;
+  final bool retry;
   Object? _scope;
   List<Object?>? _rows;
-  Set<String> _missing = {};
+  MusicChartChecks _checks = MusicChartChecks();
 
-  MusicChartSearchPage(this.baseQuery);
+  MusicChartSearchPage(this.baseQuery, {this.retry = false});
 
-  Future<({List<Object?> rows, Set<String> missing})> read(
+  bool get hasIncompleteMetadata => _checks.incomplete.isNotEmpty;
+  bool get repeatedlyIncomplete => _checks.failures.exhausted;
+
+  Future<({List<Object?> rows, MusicChartChecks checks})> read(
       Object scope, String query, Future<List<Object?>> Function() load) async {
     if (_scope != scope) {
       _scope = scope;
       _rows = null;
-      _missing = {};
+      _checks = MusicChartChecks();
     }
-    final missing = _missing;
+    final checks = _checks;
     final cache = query == baseQuery;
     final rows = (cache ? _rows : null) ?? await load();
-    if (cache && identical(missing, _missing)) _rows = rows;
-    return (rows: rows, missing: missing);
+    if (cache && identical(checks, _checks)) _rows = rows;
+    return (rows: rows, checks: checks);
   }
+}
+
+final class MusicChartChecks {
+  final rejected = <String>{};
+  final incomplete = <String>{};
+  final failures = MusicMetadataFailures();
+
+  bool skip(String id) => rejected.contains(id) || incomplete.contains(id);
 }
 
 /// A ranked recording lookup stopped on an individual metadata failure. Only

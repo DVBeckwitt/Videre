@@ -287,9 +287,9 @@ class MusicDiscoverCache {
     final key = _key('chart', playlistId);
     final rows = _store.read(key);
     // An empty snapshot still represents a known result for this connection.
-    return rows != null
-        ? _readTracks(rows, _maximumChartTracks, allowBound: true)
-        : _readTracks(_publicRows('chart', playlistId), _maximumChartTracks);
+    return _readTracks(
+        rows ?? _publicRows('chart', playlistId), _maximumChartTracks,
+        allowBound: rows != null, chart: true);
   }
 
   ValueListenable<int> chartAccess(String playlistId) =>
@@ -302,8 +302,10 @@ class MusicDiscoverCache {
     final revision = access.value;
     bool current() => access.value == revision && isCurrent();
     if (!current()) return;
-    final rows = _trackRows(songs, _maximumChartTracks, allowBound: true);
-    final public = _trackRows(songs, _maximumChartTracks, portable: true);
+    final rows =
+        _trackRows(songs, _maximumChartTracks, allowBound: true, chart: true);
+    final public =
+        _trackRows(songs, _maximumChartTracks, portable: true, chart: true);
     await Future.wait([
       _store.write(_key('chart', playlistId), rows, current,
           allowEmpty: songs.isEmpty, verifiedChart: accessKey),
@@ -392,24 +394,28 @@ class MusicDiscoverCache {
       // visibility. These rows retain their original account binding.
       (allowBound && listed == null && source?.asBound() == _account);
 
+  static int? _chartIndex(Object? value) =>
+      value is int && value >= 0 && value < _maximumChartTracks ? value : null;
+
   List<MusicTrack>? _readTracks(List<dynamic>? rows, int maximum,
-          {bool allowBound = false}) =>
-      _nonEmpty(_tracks(rows, maximum, allowBound: allowBound).toList());
+          {bool allowBound = false, bool chart = false}) =>
+      _nonEmpty(_tracks(rows, maximum, allowBound: allowBound, chart: chart)
+          .toList());
 
   // A timestamp check needs only the first restorable track, not a second
   // decode of all five pages on the foreground path.
   Iterable<MusicTrack> _tracks(List<dynamic>? rows, int maximum,
-      {required bool allowBound}) sync* {
+      {required bool allowBound, bool chart = false}) sync* {
     for (final row in (rows ?? const []).take(maximum)) {
-      if (_decodeTrack(row, allowBound: allowBound) case final track?
-          when !availability.recentlyMissing(track.videoId)) {
+      if (_decodeTrack(row, allowBound: allowBound, chart: chart)
+          case final track? when !availability.recentlyMissing(track.videoId)) {
         yield track;
       }
     }
   }
 
   List<Map<String, Object?>> _trackRows(List<MusicTrack> songs, int maximum,
-      {bool allowBound = false, bool portable = false}) {
+      {bool allowBound = false, bool portable = false, bool chart = false}) {
     final seen = <String>{};
     return [
       for (final song in songs.take(maximum))
@@ -422,6 +428,9 @@ class MusicDiscoverCache {
           if (_encodeSong(song, portable: portable) case final entry?)
             {
               'song': entry.toJson(),
+              if (chart)
+                if (_chartIndex(song.playlistIndex) case final index?)
+                  'chartIndex': index,
               if (song.discoveryPreview) 'preview': true,
               if (normalizeChannelId(song.uploaderChannelId) case final id?)
                 'authorId': id,
@@ -451,7 +460,8 @@ class MusicDiscoverCache {
     )).toJson());
   }
 
-  MusicTrack? _decodeTrack(Object? row, {required bool allowBound}) {
+  MusicTrack? _decodeTrack(Object? row,
+      {required bool allowBound, required bool chart}) {
     if (row is! Map) return null;
     final entry = MusicLibraryEntry.tryParse(row['song']);
     if (entry == null ||
@@ -475,6 +485,7 @@ class MusicDiscoverCache {
       albumPlaylistId: entry.albumPlaylistId,
       albumTitle: entry.album,
       durationSeconds: entry.durationSeconds,
+      playlistIndex: chart ? _chartIndex(row['chartIndex']) : null,
       thumbnails: entry.coverThumbnails,
       videoThumbnails: video.videoThumbnails,
       isArtTrack: entry.isArtTrack,

@@ -446,7 +446,122 @@ void main() {
         _id(10));
     expect(candidates.localMusic(ids: {_id(209), _id(210)}).single.videoId,
         _id(209));
-    expect(source.playlistReads, 4);
+    expect(source.playlistReads, 1);
+
+    await _savePlaylists([]);
+    expect(candidates.localVideos(ids: {_id(10)}), isEmpty);
+    expect(candidates.localMusic(ids: {_id(209)}), isEmpty);
+    expect(source.playlistReads, 2);
+    expect(requests, isEmpty);
+  });
+
+  test('Watch sources follow Watch Later membership and Music changes',
+      () async {
+    final candidates = RecommendationCandidates(db, api: api);
+    final account =
+        WatchVideoAccount.fromServer(await db.getCurrentlySelectedServer());
+    final row = Video(videoId: _id(1), title: 'Listed', isListed: true);
+    Video bound() => candidates.bindWatchSources([row]).single;
+
+    expect(bound().canRoutePublicly, isTrue);
+    await api.appendLocalPlaylistEntries(localWatchLaterId, [
+      row.copyWith(isListed: false, watchSource: account),
+      Video(videoId: _id(2), title: 'Unrelated'),
+    ]);
+    expect(bound().watchSource, account);
+    expect(bound().canRoutePublicly, isFalse);
+    expect(db.getLocalHistory(), isEmpty);
+
+    await MusicLibraryService.forProfile(db, db.profileId)
+        .markLocalPlaylist(localWatchLaterId);
+    expect(bound().canRoutePublicly, isTrue);
+    await db.deleteSetting(musicLibrarySettingName);
+    expect(bound().watchSource, account);
+
+    final saved = api.getLocalPlaylists().single.videos.first;
+    expect(
+        await api.removeLocalPlaylistEntry(localWatchLaterId, saved), isTrue);
+    expect(bound().canRoutePublicly, isTrue);
+    expect(requests, isEmpty);
+  });
+
+  test('sparse Watch history keeps fresh ranking metadata', () async {
+    final account =
+        WatchVideoAccount.fromServer(await db.getCurrentlySelectedServer());
+    final row = Video(
+        videoId: _id(1),
+        title: 'Listed',
+        isListed: true,
+        authorId: 'UCaaaaaaaaaaaaaaaaaaaaaa',
+        lengthSeconds: 180,
+        keywords: ['astronomy']);
+    await db.recordPlaybackHistory(
+        PlaybackHistoryOrigin.video,
+        HistoryVideoCache(row.videoId, 'Account title', 'Creator', '')
+          ..rememberPlaybackSource(
+              row.copyWith(isListed: false, watchSource: account),
+              profileId: db.profileId));
+    final bound =
+        RecommendationCandidates(db, api: api).bindWatchSources([row]).single;
+    expect(bound.watchSource, account);
+    expect(bound.title, 'Account title');
+    expect(bound.authorId, row.authorId);
+    expect(bound.lengthSeconds, row.lengthSeconds);
+    expect(bound.keywords, row.keywords);
+    expect(requests, isEmpty);
+  });
+
+  test('private Watch placeholders suppress matching public previews',
+      () async {
+    final row = Video(videoId: _id(1), title: 'Listed', isListed: true);
+    await db.recordPlaybackHistory(PlaybackHistoryOrigin.video,
+        HistoryVideoCache(row.videoId, Video.privatePlaceholderTitle, '', ''));
+    final candidates = RecommendationCandidates(db, api: api);
+    expect(candidates.bindWatchSources([row]), isEmpty);
+    expect(requests, isEmpty);
+  });
+
+  test('a bound Watch event takes precedence over an older saved account',
+      () async {
+    final server = await db.getCurrentlySelectedServer();
+    final account = WatchVideoAccount.fromServer(server);
+    final former =
+        WatchVideoAccount.fromServer(server.copyWith(id: 'previous'));
+    final row = Video(videoId: _id(1), title: 'Public copy', isListed: true);
+    await api.appendLocalPlaylistEntries(localWatchLaterId, [
+      row.copyWith(title: 'Saved', isListed: false, watchSource: former),
+    ]);
+    await db.recordPlaybackHistory(
+        PlaybackHistoryOrigin.video,
+        HistoryVideoCache(row.videoId, 'Watched', 'Channel', '')
+          ..rememberPlaybackSource(
+              row.copyWith(isListed: false, watchSource: account),
+              profileId: db.profileId));
+    final candidates = RecommendationCandidates(db, api: api);
+    for (final item in [
+      candidates.localVideos(ids: {row.videoId}).single,
+      candidates.bindWatchSources([row]).single,
+    ]) {
+      expect(item.watchSource, account);
+      expect(item.title, 'Watched');
+      expect(item.canRoutePublicly, isFalse);
+    }
+    expect(requests, isEmpty);
+  });
+
+  test('private duplicates cannot become local seeds or consume the limit',
+      () async {
+    final hidden = Video(videoId: _id(1), title: 'Listed', isListed: true);
+    final available = Video(videoId: _id(2), title: 'Still available');
+    await api
+        .appendLocalPlaylistEntries(localWatchLaterId, [hidden, available]);
+    await db.recordPlaybackHistory(
+        PlaybackHistoryOrigin.video,
+        HistoryVideoCache(
+            hidden.videoId, Video.privatePlaceholderTitle, '', ''));
+    final candidates = RecommendationCandidates(db, api: api);
+    expect(candidates.localVideos(limit: 1).single.videoId, available.videoId);
+    expect(candidates.localVideos(ids: {hidden.videoId}), isEmpty);
     expect(requests, isEmpty);
   });
 
@@ -585,6 +700,18 @@ void main() {
     expect(
         await RecommendationCandidates(db, api: api).discoverVideos(), isEmpty);
     expect(requests, isEmpty);
+  });
+
+  test('explicit video searches skip the local seed lookup', () async {
+    final source = _CountingService(httpClient: client);
+    final candidates = RecommendationCandidates(db, api: source);
+    await candidates.discoverVideos(query: 'astronomy');
+    expect(requests.single.url.queryParameters['q'], 'astronomy');
+    expect(source.playlistReads, 0);
+
+    await candidates.discoverVideos();
+    expect(source.playlistReads, 1);
+    expect(requests, hasLength(1));
   });
 
   test('video search makes one bounded unenriched selected-instance request',
@@ -773,6 +900,26 @@ void main() {
     expect(await ids(refresh: true), [_id(1)]);
     expect(requests.map((r) => r.url.queryParameters['page']),
         ['1', '1', '2', '3', '1']);
+  });
+
+  test('topic prefetch preserves the restored For You search page', () async {
+    respond = (request) async {
+      final page = int.parse(request.url.queryParameters['page']!);
+      return http.Response(jsonEncode([_video(page)]), 200, request: request);
+    };
+    final source = RecommendationCandidates(db, api: api);
+    final chip = await source.discoverVideos(queries: ['animation']);
+    expect(chip.single.videoId, _id(1));
+
+    final pages = {'animation': 2};
+    final fresh = await source.discoverVideos(
+        queries: ['animation'],
+        forceRefresh: true,
+        restoredPage: (query) => pages[query],
+        onNextPage: (query, page) => pages[query] = page);
+    expect(fresh.single.videoId, _id(2));
+    expect(pages, {'animation': 3});
+    expect(requests.map((r) => r.url.queryParameters['page']), ['1', '2']);
   });
 
   test('late topic preparation cannot rewind a refreshed search', () async {

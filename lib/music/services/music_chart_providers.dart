@@ -258,13 +258,16 @@ final class MusicChartGenreIndex {
       final overall = _overall[identity];
       final published = _published[identity];
       if (overall == null && _overall.containsKey(identity)) return false;
+      final sameRecording = published != null &&
+          published.id != null &&
+          published.id == overall?.id;
       if (overall != null && overall.genres.contains(genre)) {
-        return _compatibleDuration(row, overall);
+        return _compatibleDuration(row, overall) &&
+            (!sameRecording || _compatibleDuration(row, published));
       }
       return published != null &&
           published.genres.contains(genre) &&
-          (overall == null ||
-              overall.id != null && overall.id == published.id) &&
+          (overall == null || sameRecording) &&
           _compatibleDuration(row, published);
     }));
   }

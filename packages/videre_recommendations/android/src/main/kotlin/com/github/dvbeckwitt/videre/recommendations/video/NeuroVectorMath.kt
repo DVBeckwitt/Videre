@@ -580,8 +580,11 @@ internal object NeuroVectorMath {
         tokens2: Set<String>,
     ): Double {
         if (tokens1.isEmpty() || tokens2.isEmpty()) return 0.0
-        val intersection = tokens1.intersect(tokens2).size
-        val union = tokens1.union(tokens2).size
-        return if (union > 0) intersection.toDouble() / union else 0.0
+        val intersection = if (tokens1.size <= tokens2.size) {
+            tokens1.count { it in tokens2 }
+        } else {
+            tokens2.count { it in tokens1 }
+        }
+        return intersection.toDouble() / (tokens1.size + tokens2.size - intersection)
     }
 }

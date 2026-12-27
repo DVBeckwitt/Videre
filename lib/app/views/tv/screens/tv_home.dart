@@ -517,16 +517,25 @@ class _TvHomeContentState extends State<_TvHomeContent> {
                                             MusicLayoutEditor.openHome,
                                           ),
                                         ),
-                                      menuAction(
-                                        const ValueKey('tv-home-settings'),
-                                        const Padding(
-                                            padding: iconPadding,
-                                            child: SettingsUpdateIcon()),
-                                        locals.settings,
-                                        openSettings,
-                                        unfocusedColor: colors
-                                            .secondaryContainer
-                                            .withValues(alpha: 0.0),
+                                      Semantics(
+                                        button: true,
+                                        label:
+                                            homeState ? null : locals.settings,
+                                        child: GestureDetector(
+                                          behavior: HitTestBehavior.opaque,
+                                          onTap: () => openSettings(context),
+                                          child: menuAction(
+                                            const ValueKey('tv-home-settings'),
+                                            const Padding(
+                                                padding: iconPadding,
+                                                child: SettingsUpdateIcon()),
+                                            locals.settings,
+                                            openSettings,
+                                            unfocusedColor: colors
+                                                .secondaryContainer
+                                                .withValues(alpha: 0.0),
+                                          ),
+                                        ),
                                       )
                                     ]))),
                               ),

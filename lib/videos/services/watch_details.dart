@@ -27,7 +27,7 @@ enum _PlaybackMetadataProjection {
         'authorUrl,videoThumbnails,isShort,chapters,musicMetadata,authorVerified,'
         'genre,viewCount,published';
     return this == music
-        ? '$common,description,authorThumbnails'
+        ? '$common,description,descriptionHtml,authorThumbnails'
         : '$common,viewCountText,publishedText,likeCount,dislikeCount,'
             'isFamilyFriendly,allowedRegions,genreUrl,subCountText,'
             'allowRatings,rating';

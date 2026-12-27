@@ -1,6 +1,8 @@
 import 'dart:async';
 
+import '../../globals.dart' show service;
 import '../../network/http_request_cancellation.dart';
+import '../../service.dart' show PreparedMusicMetadata;
 import '../../videos/models/video.dart';
 import 'music_catalog_service.dart' show MusicMetadataFailures;
 import 'music_recommendation_playability.dart';
@@ -109,6 +111,7 @@ final class MusicDiscoveryChecks {
 
   Future<void> _check(Video song, {bool retry = false}) async {
     try {
+      service.prioritizePreparedMusic(_selection.keys);
       // The five-second verification budget starts only when a slot opens.
       await _cancel.run(() => _proof.filter([song],
           toVideo: (video) => video,
@@ -131,7 +134,9 @@ final class MusicDiscoveryChecks {
       // Leaving this selection or starting playback retires pending work.
     } finally {
       _running.remove(song.videoId);
-      if (!_cancel.isCancelled && _current()) _onResult(song);
+      if (!_cancel.isCancelled && _current()) {
+        _onResult(song);
+      }
       _start();
     }
   }

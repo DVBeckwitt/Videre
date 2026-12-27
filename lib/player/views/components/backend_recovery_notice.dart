@@ -60,6 +60,12 @@ String playbackFailureText(
   return music ? locals.musicPlaybackError : locals.couldntLoadVideo;
 }
 
+List<Widget> recordingFailureActions(RecordingPlaybackFailure failure) => [
+      RecordingFailureDetailsButton(failure: failure),
+      RecordingMediaHostButton(failure: failure),
+      RecordingConnectionActionButton(failure: failure),
+    ];
+
 class RecordingFailureDetailsButton extends StatelessWidget {
   final RecordingPlaybackFailure failure;
   final bool compact;

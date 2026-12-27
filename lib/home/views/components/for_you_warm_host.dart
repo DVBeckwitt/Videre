@@ -267,10 +267,9 @@ class _ForYouSeed {
             !engine.learningEnabled(RecommendationDomain.video)) {
           continue;
         }
-        final local = RecommendationCandidates(owner, isCurrent: current)
-            .localVideos(
-                admit: (video) => admission.allows(video, channels,
-                    membershipReady: membershipResult.complete));
+        final local = discovery.localVideos(
+            admit: (video) => admission.allows(video, channels,
+                membershipReady: membershipResult.complete));
         await rank(local, channels);
       }
     } on Object {
@@ -287,7 +286,7 @@ class _ForYouSeed {
     }
     final scope = (
       engine.generation(RecommendationDomain.video),
-      engine.videoFeedbackRevision,
+      engine.videoRankingRevision,
       communityFilters.revision
     );
     final inputs = [

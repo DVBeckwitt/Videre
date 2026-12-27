@@ -422,13 +422,15 @@ final class MusicRecommendationPlayability {
   bool isCollectionUpload(Video candidate) =>
       _isCollectionUpload(candidate, _collectionScope);
 
-  List<MusicTrack> individualGenreSongs(Iterable<MusicTrack> tracks) {
+  Iterable<MusicTrack> genreSingles(Iterable<MusicTrack> tracks) sync* {
     late final scope = _collectionScope;
-    return [
-      for (final song in tracks)
-        if (!_isCollectionUpload(song.toVideo(), scope)) song,
-    ];
+    for (final song in tracks) {
+      if (!_isCollectionUpload(song.toVideo(), scope)) yield song;
+    }
   }
+
+  List<MusicTrack> individualGenreSongs(Iterable<MusicTrack> tracks) =>
+      genreSingles(tracks).toList();
 
   bool isKnownPlayable(Video candidate) => _known(candidate)?.playable == true;
 
@@ -942,9 +944,9 @@ final class MusicRecommendationPlayability {
         final key = (scope, video.videoId);
         if (!needsProbe(video)) continue;
         if (_inFlight[key] case final pending?) {
-          // A discovery-only lookup may already have declined the opening.
-          // Reconsider this ID once it publishes its metadata and releases.
-          if (!discovery && pending.metadataOnly) {
+          // Neither lookup can supply this opening. Wait for its slot.
+          if (pending.cancel.isCancelled ||
+              !discovery && pending.metadataOnly) {
             needsSlot = true;
             continue;
           }

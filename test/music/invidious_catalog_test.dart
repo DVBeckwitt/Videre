@@ -1834,6 +1834,46 @@ void main() {
       expect((await result).map((track) => track.playlistIndex), [0, 1, 2]);
     });
 
+    test('chart resumes page two after playback without replaying page one',
+        () async {
+      final started = Completer<void>();
+      final release = Completer<void>();
+      respond = (request) async {
+        if (requestedPage(request) == '1') {
+          return _json(chart([rankedSong(0)], count: 2), request);
+        }
+        if (!started.isCompleted) {
+          final detach = HttpRequestCancellation.current!.onCancel(
+              () => release.completeError(const HttpRequestCancelled()));
+          started.complete();
+          try {
+            await release.future;
+          } finally {
+            detach();
+          }
+        }
+        return _json(chart([rankedSong(1)], count: 2), request);
+      };
+      final previews = <List<MusicTrack>>[];
+      final result =
+          catalog.getChartSongs(chartId, onPartialResults: previews.add);
+      await started.future;
+      final owner = Object();
+      final startup = Object();
+      MusicStartupPriority.begin(owner, startup);
+      try {
+        await Future<void>.delayed(Duration.zero);
+        expect(release.isCompleted, isTrue);
+        expect(requests.map(requestedPage), ['1', '2']);
+      } finally {
+        if (!release.isCompleted) release.complete();
+        MusicStartupPriority.end(owner, startup);
+      }
+      expect((await result).map((track) => track.playlistIndex), [0, 1]);
+      expect(requests.map(requestedPage), ['1', '2', '2']);
+      expect(previews.single.single.playlistIndex, 0);
+    });
+
     test('full chart presents the prefetched chart before refreshing',
         () async {
       final cachedId = _discoveryId(1);

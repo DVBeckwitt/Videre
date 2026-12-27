@@ -217,7 +217,8 @@ internal object MusicBrainRanker {
             } else {
                 MusicBrainParams.MAX_CONSECUTIVE_ARTIST
             }
-        return spreadArtists(composed + suppressed, inputs, maxRun)
+        val ranked = spreadArtists(composed, inputs, maxRun)
+        return if (suppressed.isEmpty()) ranked else ranked + spreadArtists(suppressed, inputs, maxRun)
     }
 
     /** Interleave familiar and novel picks toward the target ratio, adjacent novelty first. */
@@ -287,8 +288,8 @@ internal object MusicBrainRanker {
 
     /**
      * On Repeat: tracks ordered by raw ACT-R activation. Zero network — the caller
-     * resolves display data from [MusicBrain.trackMeta]. Blocked artists are skipped;
-     * a track with no meta is kept (it just cannot be attributed).
+     * resolves display data from [MusicBrain.trackMeta]. Skip blocked artists and
+     * artists in cooldown, but keep tracks without known artist metadata.
      */
     fun heavyRotation(
         brain: MusicBrain,
@@ -299,7 +300,8 @@ internal object MusicBrainRanker {
             .asSequence()
             .filter { trackId ->
                 val meta = brain.trackMeta[trackId]
-                meta == null || !brain.isArtistBlocked(meta.artistKey)
+                meta == null ||
+                    (!brain.isArtistBlocked(meta.artistKey) && !isInDislikeCooldown(brain, meta.artistKey, nowMs))
             }.map { it to baseLevelActivation(brain, it, nowMs) }
             .filter { it.second > 0.0 }
             .sortedByDescending { it.second }

@@ -101,6 +101,7 @@ class RecommendationService extends ChangeNotifier {
   Object? _latestMusicDismissal;
   int _musicDismissalRevision = 0;
   int _videoFeedbackRevision = 0;
+  int _passiveVideoRevision = 0;
   final _interestsRevisions = <RecommendationDomain, int>{};
   final _pendingLearningChanges = <RecommendationDomain, int>{};
 
@@ -111,6 +112,11 @@ class RecommendationService extends ChangeNotifier {
 
   /// Explicit video feedback can change which cards the native ranker admits.
   int get videoFeedbackRevision => _videoFeedbackRevision;
+
+  /// Passive learning refreshes a warm rank without reordering visible cards.
+  int get videoRankingRevision =>
+      _videoFeedbackRevision + _passiveVideoRevision;
+
   int get videoInterestsRevision =>
       interestsRevision(RecommendationDomain.video);
 
@@ -1622,8 +1628,12 @@ class RecommendationService extends ChangeNotifier {
       await _write(domain, next, token);
       if (_valid(domain, token)) {
         if (nextSession != null) _sessionContexts[domain] = nextSession;
-        if (explicit && domain == RecommendationDomain.video) {
-          _videoFeedbackRevision++;
+        if (domain == RecommendationDomain.video) {
+          if (explicit) {
+            _videoFeedbackRevision++;
+          } else {
+            _passiveVideoRevision++;
+          }
         }
         if (onDismissed != null) {
           onDismissed(_MusicDismissal(candidate!, eventId, snapshot, next));

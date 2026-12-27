@@ -334,15 +334,19 @@ internal object NeuroScoring {
             "mix",
         )
 
+    private val musicWording = run {
+        val terms = MUSIC_KEYWORDS + listOf(
+            "songs", "remixes", "playlists", "official videos", "featuring", "covers", "instrumentals", "beats", "mixes",
+        )
+        val alternatives = terms.joinToString("|", transform = Regex::escape)
+        Regex("""(?<![\p{L}\p{M}\p{N}])(?:$alternatives)(?![\p{L}\p{M}\p{N}])""", RegexOption.IGNORE_CASE)
+    }
+
     fun isMusicTrack(video: Video): Boolean {
         if (video.duration > MUSIC_REWATCH_MAX_DURATION) return false
         if (video.isMusic) return true
         video.category?.takeIf(String::isNotBlank)?.let { return it.equals(MUSIC_CATEGORY, ignoreCase = true) }
-        val titleLower = video.title.lowercase()
-        val channelLower = video.channelName.lowercase()
-        return MUSIC_KEYWORDS.any { keyword ->
-            titleLower.contains(keyword) || channelLower.contains(keyword)
-        }
+        return musicWording.containsMatchIn(video.title) || musicWording.containsMatchIn(video.channelName)
     }
 
     fun isVideoClassic(viewCount: Long): Boolean = viewCount >= CLASSIC_VIEW_THRESHOLD
@@ -1435,9 +1439,14 @@ internal object NeuroScoring {
             if (isUnrelated(scored)) trace.unrelated += scored.video.id
         }
         val finalPlaylist = mutableListOf<Video>()
-        val channelWindow = mutableListOf<String>()
         val topicWindow = mutableListOf<String>()
         val tokenCache = HashMap<String, Set<String>>(candidates.size * 2)
+
+        fun withinChannelLimit(video: Video, limit: Int, window: Int = finalPlaylist.size): Boolean {
+            if (video.channelId.isBlank()) return true
+            val start = (finalPlaylist.size - window).coerceAtLeast(0)
+            return (start until finalPlaylist.size).count { finalPlaylist[it].channelId == video.channelId } < limit
+        }
 
         candidates.sortByDescending { it.score }
 
@@ -1494,9 +1503,6 @@ internal object NeuroScoring {
                     ?.key
                     ?.let { stripDomainTag(it) } ?: ""
 
-            val channelCount =
-                channelWindow
-                    .count { it == current.video.channelId }
             val topicCount = topicWindow.count { it == primaryTopic }
 
             val isTitleSimilar =
@@ -1529,13 +1535,12 @@ internal object NeuroScoring {
 
             // A slot among the first is never a prize for being from a new channel alone: a video that
             // shares nothing with the viewer waits for the relaxed fill, after the ones that do (#907).
-            if (channelCount == 0 &&
+            if (withinChannelLimit(current.video, limit = 1) &&
                 !isUnrelated(current) &&
                 topicCount < effectiveTopicCap &&
                 !isTitleSimilar
             ) {
                 finalPlaylist.add(current.video)
-                channelWindow.add(current.video.channelId)
                 if (primaryTopic.isNotEmpty()) {
                     topicWindow.add(primaryTopic)
                 }
@@ -1553,13 +1558,7 @@ internal object NeuroScoring {
         // Phase 2: Deferred quality
         deferredHighQuality.sortByDescending { it.score }
         for (scored in deferredHighQuality) {
-            val recentChannels =
-                finalPlaylist
-                    .takeLast(7)
-                    .map { it.channelId }
-            val channelOk =
-                recentChannels
-                    .count { it == scored.video.channelId } < 2
+            if (!withinChannelLimit(scored.video, limit = 2, window = 7)) continue
             val titleOk =
                 finalPlaylist
                     .takeLast(5)
@@ -1569,7 +1568,7 @@ internal object NeuroScoring {
                         NeuroVectorMath.calculateTitleSimilarity(tokens1, tokens2) >
                             TITLE_SIMILARITY_RELAXED
                     }
-            if (channelOk && titleOk && !(dropUnrelated && isUnrelated(scored))) {
+            if (titleOk && !(dropUnrelated && isUnrelated(scored))) {
                 finalPlaylist.add(scored.video)
                 placed(scored, DiversityPhase.DEFERRED)
             }
@@ -1578,13 +1577,7 @@ internal object NeuroScoring {
         // Phase 3: Relaxed fill
         phase1Candidates.sortByDescending { it.score }
         for (scored in phase1Candidates) {
-            val recentChannels =
-                finalPlaylist
-                    .takeLast(5)
-                    .map { it.channelId }
-            val channelSpam =
-                recentChannels
-                    .count { it == scored.video.channelId } >= 2
+            if (!withinChannelLimit(scored.video, limit = 2, window = 5)) continue
             val titleSimilar =
                 finalPlaylist
                     .takeLast(5)
@@ -1594,7 +1587,7 @@ internal object NeuroScoring {
                         NeuroVectorMath.calculateTitleSimilarity(tokens1, tokens2) >
                             TITLE_SIMILARITY_RELAXED
                     }
-            if (!channelSpam && !titleSimilar && !(dropUnrelated && isUnrelated(scored))) {
+            if (!titleSimilar && !(dropUnrelated && isUnrelated(scored))) {
                 finalPlaylist.add(scored.video)
                 placed(scored, DiversityPhase.RELAXED)
             }

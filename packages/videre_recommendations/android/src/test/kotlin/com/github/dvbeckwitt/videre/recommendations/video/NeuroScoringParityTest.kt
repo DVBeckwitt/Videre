@@ -23,11 +23,41 @@ class NeuroScoringParityTest {
         fun penalty(item: Video) = NeuroScoring.calculateWatchedPenalty(item, watched)
 
         assertEquals(1.0, penalty(video.copy(isMusic = true)), 0.0)
+        assertEquals(1.0, penalty(video.copy(isMusic = true, category = "Education")), 0.0)
         assertEquals(1.0, penalty(video.copy(category = "music")), 0.0)
         val interview = video.copy(title = "Lofi remix explained")
         assertEquals(NeuroScoring.WATCHED_PENALTY_FULL, penalty(interview.copy(category = "Education")), 0.0)
         assertEquals(1.0, penalty(interview.copy(category = " ")), 0.0)
         assertEquals(NeuroScoring.WATCHED_PENALTY_FULL, penalty(video.copy(isMusic = true, duration = 481)), 0.0)
+    }
+
+    @Test
+    fun musicFallbackMatchesWholeKeywordsInTitlesAndChannelNames() {
+        val video = Video(id = "video", title = "Track 7", duration = 240)
+        val watched = WatchEntry(percentWatched = 1f, timestamp = 0L)
+        fun checkWording(text: String, expected: Double) {
+            assertEquals(text, expected, NeuroScoring.calculateWatchedPenalty(video.copy(title = text), watched), 0.0)
+            assertEquals(text, expected, NeuroScoring.calculateWatchedPenalty(video.copy(channelName = text), watched), 0.0)
+        }
+
+        for (text in listOf("Photography basics", "Rocket launch", "Phone features", "Discover Antarctica", "Population trends")) {
+            checkWording(text, NeuroScoring.WATCHED_PENALTY_FULL)
+        }
+        for (text in listOf("Rap", "(ROCK)", "Hip Hop", "Track feat. Ana", "Track ft. Ana", "Songs", "Beats", "Covers", "Mixes", "Remixes")) {
+            checkWording(text, 1.0)
+        }
+    }
+
+    @Test
+    fun titleSimilarityMatchesIntersectionOverUnion() {
+        val titles = listOf(emptySet(), setOf("rock"), setOf("guitar"), words.take(3).toSet(), words.drop(2).toSet())
+        for (left in titles) {
+            for (right in titles) {
+                val union = left.union(right)
+                val expected = if (union.isEmpty()) 0.0 else left.intersect(right).size.toDouble() / union.size
+                assertEquals(expected, NeuroVectorMath.calculateTitleSimilarity(left, right), 0.0)
+            }
+        }
     }
 
     private fun vector(

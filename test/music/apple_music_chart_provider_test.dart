@@ -594,6 +594,38 @@ void main() {
     expect(index.matchingRows([...rows, rows.last], 'pop'), isEmpty);
   });
 
+  test('Overall tags respect the published duration for the same Apple ID', () {
+    const overall = MusicChartEntry(
+        title: 'Song', artist: 'Artist', rank: 9, id: '123', genres: {'pop'});
+    const published = MusicChartEntry(
+        title: 'Song',
+        artist: 'Artist',
+        rank: 2,
+        id: '123',
+        durationSeconds: 220,
+        genres: {'pop'});
+    MusicChartEntry spotify(int seconds) => MusicChartEntry(
+        title: 'Song',
+        artist: 'Artist',
+        rank: 7,
+        id: 'spotify-id',
+        durationSeconds: seconds);
+
+    for (final index in [
+      MusicChartGenreIndex(const [], const [published]),
+      MusicChartGenreIndex(const [overall], const [published]),
+    ]) {
+      final miss = index.matchingRows([spotify(216)], 'pop');
+      expect(miss, isEmpty);
+      expect(index.additionalGenreRows(miss, 'pop').single, same(published));
+
+      final source = spotify(217);
+      final matches = index.matchingRows([source], 'pop');
+      expect(matches.single, same(source));
+      expect(index.additionalGenreRows(matches, 'pop'), isEmpty);
+    }
+  });
+
   test('Chart cache shares an Apple feed, separates genres and expires',
       () async {
     var now = DateTime.utc(2026);

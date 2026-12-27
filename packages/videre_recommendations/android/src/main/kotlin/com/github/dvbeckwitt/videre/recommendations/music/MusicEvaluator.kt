@@ -226,7 +226,7 @@ object MusicEvaluator {
                 "genrePreferences" to MusicActionSignals.exploreGenres
                     .map { it to MusicBrainRanker.genreAffinity(brain, it, nowMs) }
                     .filter { it.second >= 0.02 }.sortedByDescending { it.second }.map { it.first },
-                "onRepeat" to MusicBrainRanker.heavyRotation(brain, nowMs, 16).filterNot { brain.trackMeta[it]?.artistKey in hidden },
+                "onRepeat" to MusicBrainRanker.heavyRotation(brain, nowMs, 16),
                 "rediscover" to MusicBrainRanker.rediscover(brain, nowMs, 12),
                 "timeOfDay" to MusicBrainRanker.timeOfDayRotation(brain, nowMs, 12),
                 "timeBucket" to bucket.wireName,

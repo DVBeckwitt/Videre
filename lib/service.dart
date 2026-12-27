@@ -163,8 +163,8 @@ class VideoLoadObserver {
   /// runs when this read settles or a competing response wins.
   final void Function()? Function(bool racingBrowse)? onFreshRequest;
 
-  /// Only an initial, explicitly public Music selection opts into a handoff.
-  /// Retry, refresh, downloads and manual route changes must read afresh.
+  /// Public Music selections can join a lookup. An initial queue prefetch
+  /// can consume a ready response. Retries and route changes read afresh.
   final bool usePreparedMusic;
   final bool useRecentMusic;
 
@@ -1625,7 +1625,7 @@ class Service {
           isCurrent: isCurrent,
           singleAttempt: true);
 
-  bool _canRetainMusicRequest(Video song) =>
+  bool canRetainMusicRequest(Video song) =>
       song.musicMetadata != null &&
       isKnownPublicRecording(song) &&
       musicVideoAllowed(song) &&
@@ -1646,7 +1646,7 @@ class Service {
         detail.claimed ||
         !lookup.canAcceptResponse ||
         !isCurrent() ||
-        !_canRetainMusicRequest(song)) {
+        !canRetainMusicRequest(song)) {
       return null;
     }
     lookup.selected = isCurrent;
@@ -1697,14 +1697,13 @@ class Service {
       final existing = _preparedMusic[videoId];
       final browse = existing?.browse;
       if (existing != null &&
-          existing.handoffSource != null &&
+          existing.shareWithProbe &&
           !existing.claimed &&
           browse != null &&
           !browse.recommendation &&
           browse.canAcceptResponse &&
           existing.isFresh(_now(), _musicDetailScope(server))) {
-        await browse.done.future.timeout(_MusicDetail.selectedProbeWindow,
-            onTimeout: () => throw const HttpRequestCancelled());
+        await browse.waitForResponse();
         await check();
         if (existing.claimed ||
             !identical(existing, _preparedMusic[videoId]) ||
@@ -1719,7 +1718,7 @@ class Service {
       if (prepared != null) return prepared;
     }
     final detail =
-        _beginMusicDetail(videoId, server, fromDiscovery: !singleAttempt);
+        _beginMusicDetail(videoId, server, shareWithProbe: !singleAttempt);
     try {
       if (singleAttempt && detail != null && MusicStartupBudget.speculative) {
         return await _readRecommendationForHandoff(
@@ -1729,8 +1728,10 @@ class Service {
       try {
         video = await _getVideoMetadata(videoId, server,
             preparingMusic: detail,
-            beforeRequest: check,
-            onAuthorVerified: onAuthorVerified,
+            beforeRequest: check, onAuthorVerified: (value) {
+          detail?.discoveryAuthorVerified = value;
+          onAuthorVerified?.call(value);
+        },
             rejectPrivatePlaceholder: singleAttempt,
             metadataRetry:
                 singleAttempt ? _MetadataRetry.none : _MetadataRetry.sameRoute);
@@ -1753,12 +1754,10 @@ class Service {
       {Video? response, Video? selection}) {
     final detail = _preparedMusic[id];
     if (detail == null ||
-        detail.claimed ||
-        detail.video == null ||
+        !detail.hasOpening(_now(), _musicDetailScope(detail.scope.$5)) ||
         (selection != null &&
-            (selection.videoId != id || !_canRetainMusicRequest(selection))) ||
-        (response != null && !identical(response, detail.video)) ||
-        !detail.isFresh(_now(), _musicDetailScope(detail.scope.$5))) {
+            (selection.videoId != id || !canRetainMusicRequest(selection))) ||
+        (response != null && !identical(response, detail.video))) {
       return null;
     }
     return detail.handoffSource;
@@ -2180,7 +2179,13 @@ class Service {
         activityRoute?.isPlaybackChoice != true &&
         (MusicPlaybackTrace.role == MusicRequestRole.prefetch ||
             MusicPlaybackTrace.role == MusicRequestRole.preview);
-    final detail = prepare ? _beginMusicDetail(videoId, server) : null;
+    final reuse = prepare &&
+        MusicPlaybackTrace.role == MusicRequestRole.prefetch &&
+        observer?.usePreparedMusic == true &&
+        _preparedMusic[videoId]?.isFresh(_now(), _musicDetailScope(server)) ==
+            true;
+    final detail =
+        prepare && !reuse ? _beginMusicDetail(videoId, server) : null;
     final selectedMusic = observer != null &&
         MusicPlaybackTrace.role == MusicRequestRole.selected &&
         !enrichResults &&
@@ -2387,7 +2392,7 @@ class Service {
                 ? (until) => recentUntil = until
                 : null,
             usePreparedMusic: primary &&
-                !prepare &&
+                (!prepare || reuse) &&
                 !enrichResults &&
                 !playbackOnly &&
                 observer?.usePreparedMusic == true &&

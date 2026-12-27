@@ -15,6 +15,7 @@ import 'package:clipious/playlists/models/playlist.dart';
 import 'package:clipious/service.dart';
 import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/settings/models/db/settings.dart';
+import 'package:clipious/settings/models/errors/invidious_service_error.dart';
 import 'package:clipious/subscription_management/services/subscription_account.dart';
 import 'package:clipious/utils/interfaces/db.dart';
 import 'package:clipious/utils/models/image_object.dart';
@@ -22,6 +23,7 @@ import 'package:clipious/utils/video_post_processing.dart';
 import 'package:clipious/videos/models/db/history_video_cache.dart';
 import 'package:clipious/videos/models/video.dart';
 import 'package:clipious/videos/models/watch_video_selection.dart';
+import 'package:flutter/foundation.dart' show setEquals;
 
 /// Discovery was replaced by a profile, connection, or shelf change.
 class RecommendationCandidatesCancelled implements Exception {
@@ -30,11 +32,18 @@ class RecommendationCandidatesCancelled implements Exception {
 
 typedef _SearchKey = ({String query, String region});
 typedef _VideoPage = ({List<Video> rows, VideoDiscoverySubject? subject});
+typedef _PlaylistRows = ({
+  String? stored,
+  Set<String> marked,
+  Map<String, Video> watch,
+  List<Video> music,
+});
+
 typedef _SearchPage = ({
   BackendPlayback route,
   Object proxy,
   DateTime expires,
-  int nextPage,
+  int? nextPage,
   bool complete,
   List<Video> videos
 });
@@ -120,8 +129,11 @@ class RecommendationCandidates {
     final count = (limit ?? maximum).clamp(0, maximum);
     if (count == 0 || !_current) return const [];
     try {
-      final videos = _localVideos(ids);
-      return _videos(admit == null ? videos : videos.where(admit),
+      return _videos(
+          _localVideos(ids).where((video) =>
+              (video.watchSource == null ||
+                  video.watchSource?.profileId == _profileId) &&
+              (admit == null || admit(video))),
           limit: count);
     } on StateError {
       return const [];
@@ -130,6 +142,17 @@ class RecommendationCandidates {
 
   Iterable<HistoryVideoCache> _localHistory(PlaybackHistoryOrigin origin,
       {Set<String>? ids}) {
+    if (ids != null && origin == PlaybackHistoryOrigin.video) {
+      try {
+        return [
+          for (final id in ids)
+            if (_database.getPlaybackHistoryVideo(origin, id) case final row?)
+              row,
+        ]..sort((a, b) => b.created.compareTo(a.created));
+      } on UnsupportedError {
+        // Some stores expose the collection without keyed reads.
+      }
+    }
     try {
       final history = _database.getPlaybackHistory(origin);
       return ids == null
@@ -141,17 +164,79 @@ class RecommendationCandidates {
     }
   }
 
-  Iterable<Video> _localVideos(Set<String>? ids) sync* {
-    for (final entry in _localHistory(PlaybackHistoryOrigin.video, ids: ids)) {
-      final video = entry.toVideo();
-      // Download history may lack both a public listing and an endpoint.
-      yield entry.playedFromDownload &&
-              !entry.publicRecording &&
-              video.watchSource == null
-          ? video.copyWith(isListed: false)
-          : video;
+  Video _historyVideo(HistoryVideoCache entry) {
+    final video = entry.toVideo();
+    return entry.playedFromDownload &&
+            !entry.publicRecording &&
+            video.watchSource == null
+        ? video.copyWith(isListed: false)
+        : video;
+  }
+
+  /// An account-bound match can be older than the local ranking sample.
+  List<Video> bindWatchSources(List<Video> rows) {
+    if (rows.isEmpty || !_current) return const [];
+    final ids = rows.map((video) => video.videoId).toSet();
+    final sources = <String, Video>{};
+    for (final video in _localVideos(ids)) {
+      if (video.hasRestrictedWatchVisibility || video.watchSource != null) {
+        sources.putIfAbsent(video.videoId, () => video);
+        if (sources.length == ids.length) break;
+      }
     }
-    yield* _playlistVideos(music: false, ids: ids);
+    if (sources.isEmpty) return rows;
+    final bound = <Video>[];
+    for (final row in rows) {
+      final source = sources[row.videoId];
+      if (source == null) {
+        bound.add(row);
+      } else if (source.title != privateVideoString &&
+          (source.watchSource == null ||
+              source.watchSource?.profileId == _profileId)) {
+        bound.add(row.copyWith(
+            title: source.title,
+            author: source.author?.trim().isNotEmpty == true
+                ? source.author
+                : row.author,
+            authorId: source.authorId ?? row.authorId,
+            watchSource: source.watchSource ?? row.watchSource,
+            isListed: false,
+            filtered: source.filtered || row.filtered,
+            filterHide: source.filterHide || row.filterHide));
+      }
+    }
+    return bound;
+  }
+
+  static Video preferWatchSource(Video first, Video? other) {
+    if (other == null || first.title == privateVideoString) return first;
+    if (other.title == privateVideoString ||
+        first.watchSource == null &&
+            (other.watchSource != null ||
+                !first.hasRestrictedWatchVisibility &&
+                    other.hasRestrictedWatchVisibility)) {
+      return other;
+    }
+    return first;
+  }
+
+  Iterable<Video> _localVideos(Set<String>? ids) sync* {
+    final saved = _playlistRows(storedOnly: true)?.watch;
+    final bound = <String>{};
+    for (final entry in _localHistory(PlaybackHistoryOrigin.video, ids: ids)) {
+      final video =
+          preferWatchSource(_historyVideo(entry), saved?[entry.videoId]);
+      if (video.hasRestrictedWatchVisibility || video.watchSource != null) {
+        bound.add(entry.videoId);
+      }
+      yield video;
+    }
+    final watch = saved ?? _playlistRows()?.watch;
+    if (watch == null || watch.isEmpty) return;
+    final rows = ids == null
+        ? watch.values
+        : ids.map((id) => watch[id]).whereType<Video>();
+    yield* rows.where((video) => !bound.contains(video.videoId));
   }
 
   /// Local songs need no catalog request. A bookmark is not a counted listen.
@@ -185,7 +270,8 @@ class RecommendationCandidates {
       yield _withUploader(entry.toVideo(), () => heardById[entry.id]);
     }
     yield* _musicHistory(library, history);
-    for (final video in _playlistVideos(music: true, ids: ids)) {
+    for (final video in _playlistRows()?.music ?? const <Video>[]) {
+      if (ids != null && !ids.contains(video.videoId)) continue;
       yield _withUploader(
           video,
           () =>
@@ -194,26 +280,39 @@ class RecommendationCandidates {
     }
   }
 
-  /// Reads the existing profile-owned playlist store without resolving any
-  /// recording. Only an explicit Music marker can classify untagged tracks.
-  Iterable<Video> _playlistVideos(
-      {required bool music, required Set<String>? ids}) sync* {
+  _PlaylistRows? _saved;
+
+  _PlaylistRows? _playlistRows({bool storedOnly = false}) {
     try {
-      final markedMusic =
+      final stored = _database.getSettings(localPlaylistsSetting)?.value;
+      if (storedOnly && stored == null) return null;
+      final marked =
           MusicLibraryService.forProfile(_source, _profileId).localPlaylistIds;
+      final saved = _saved;
+      if (saved != null &&
+          saved.stored == stored &&
+          setEquals(marked, saved.marked)) {
+        return saved;
+      }
+      final watch = <String, Video>{};
+      final music = <Video>[];
       final playlists =
           (_api ?? globals.service).getLocalPlaylists(database: _database);
       for (final playlist in playlists) {
         if (!playlist.isLocal) continue;
-        final marked = markedMusic.contains(playlist.playlistId);
+        final songs = marked.contains(playlist.playlistId);
         for (final video in playlist.videos) {
-          final isMusic = marked || video.musicMetadata != null;
-          if (isMusic == music &&
-              (ids == null || ids.contains(video.videoId))) {
-            yield video;
+          if (songs || video.musicMetadata != null) {
+            music.add(video);
+          } else {
+            final previous = watch[video.videoId];
+            watch[video.videoId] =
+                previous == null ? video : preferWatchSource(previous, video);
           }
         }
       }
+      return _saved =
+          (stored: stored, marked: marked, watch: watch, music: music);
     } on FormatException {
       // Malformed saved metadata cannot start a discovery request.
     } on TypeError {
@@ -221,6 +320,7 @@ class RecommendationCandidates {
     } on UnsupportedError {
       // Some database implementations have no local playlist store.
     }
+    return null;
   }
 
   /// Recent listening has its own pool so a large saved collection cannot hide
@@ -271,6 +371,7 @@ class RecommendationCandidates {
       bool forceRefresh = false,
       int? Function(String query)? restoredPage,
       void Function(String query, int page)? onNextPage,
+      bool retainPendingResults = false,
       void Function(List<Video>)? onPartialResults,
       void Function(Map<String, VideoDiscoverySubject>)? onSubjects,
       bool Function(Video)? admit,
@@ -285,7 +386,9 @@ class RecommendationCandidates {
         .take(maximumVideoDiscoveryQueries)
         .toList();
     final selectedSeed = seed ??
-        (includeSubscriptions ? null : localVideos(limit: 1).firstOrNull);
+        (includeSubscriptions || cleanQueries.isNotEmpty
+            ? null
+            : localVideos(limit: 1).firstOrNull);
     if (!includeSubscriptions &&
         cleanQueries.isEmpty &&
         (selectedSeed == null || !_videoId.hasMatch(selectedSeed.videoId))) {
@@ -339,6 +442,7 @@ class RecommendationCandidates {
         final region = _database.getSettings(browsingCountry)?.value ?? 'US';
         final searches = cleanQueries.take(remaining).toList();
         final completed = <String, _VideoPage>{};
+        (Object, StackTrace)? topicFailure;
         bool stopped = false;
         Future<void> checkSearch() async {
           await check();
@@ -347,6 +451,7 @@ class RecommendationCandidates {
 
         Future<List<Video>> load(String cleanQuery) async {
           await checkSearch();
+          if (topicFailure != null) return const [];
           final cacheKey = (query: cleanQuery, region: region);
           final previous = _videoSearches[cacheKey];
           final cached = previous != null &&
@@ -381,7 +486,7 @@ class RecommendationCandidates {
             expires: DateTime.now().add(const Duration(minutes: 5)),
             nextPage: forceRefresh
                 ? (results.isNotEmpty ? page + 1 : 1)
-                : (cached?.nextPage ?? 1),
+                : cached?.nextPage,
             complete: complete,
             // Reapply filters to complete cached metadata. For oversized pages
             // retain only a bounded fallback and refetch on the next lookup.
@@ -396,10 +501,14 @@ class RecommendationCandidates {
                   limit: maximumVideoDiscoveryCandidates);
         }
 
+        final parallel = onPartialResults != null &&
+            searches.length > 1 &&
+            !proxy.enabled &&
+            !TorBrowser.isOnionAddress(Uri.parse(server.url));
         final waiting = searches.iterator;
         Future<void> worker() async {
           try {
-            while (!stopped && waiting.moveNext()) {
+            while (!stopped && topicFailure == null && waiting.moveNext()) {
               final query = waiting.current;
               final rows = await load(query);
               await checkSearch();
@@ -410,17 +519,27 @@ class RecommendationCandidates {
                 if (partial.isNotEmpty) onPartialResults(partial);
               }
             }
-          } catch (_) {
+          } catch (error, stack) {
+            if (parallel &&
+                retainPendingResults &&
+                (error is FormatException ||
+                    error is InvidiousServiceError &&
+                        !error.blocksFurtherFeedRequests &&
+                        !error.responseWasHtml)) {
+              // An empty shelf can still show a sibling already in flight.
+              // Keep the failed batch retryable without committing any pages.
+              topicFailure ??= (error, stack);
+              return;
+            }
             stopped = true;
             rethrow;
           }
         }
 
-        final parallel = onPartialResults != null &&
-            searches.length > 1 &&
-            !proxy.enabled &&
-            !TorBrowser.isOnionAddress(Uri.parse(server.url));
         await Future.wait([worker(), if (parallel) worker()], eagerError: true);
+        if (topicFailure case (final error, final stack)) {
+          Error.throwWithStackTrace(error, stack);
+        }
         // Rank in requested query order regardless of network completion order.
         for (final query in searches) {
           pages.add(completed[query]!);
@@ -501,7 +620,8 @@ class RecommendationCandidates {
       }
       _videoSearches.remove(entry.key);
       _videoSearches[entry.key] = entry.value.page;
-      onNextPage?.call(entry.key.query, entry.value.page.nextPage);
+      final next = entry.value.page.nextPage;
+      if (next != null) onNextPage?.call(entry.key.query, next);
       if (_videoSearches.length > 12) {
         _videoSearches.remove(_videoSearches.keys.first);
       }

@@ -2829,6 +2829,36 @@ void main() {
     expect(updates, [MediaEventType.progress]);
   });
 
+  test('native progress polls cannot end buffering or delay the next sample',
+      () async {
+    final video = cubit();
+    addTearDown(video.close);
+    await video.playVideo(false);
+    await _flush();
+    Future<void> report(String event) async {
+      await messenger.handlePlatformMessage(
+          events.name,
+          const StandardMethodCodec().encodeSuccessEnvelope({'event': event}),
+          (_) {});
+      await _flush();
+    }
+
+    await report('bufferingStart');
+    expect(video.videoController!.isBuffering(), isTrue);
+    expect(player.playbackStatus, MediaState.buffering);
+    final progress = BetterPlayerEvent(BetterPlayerEventType.progress);
+    video.onVideoListener(progress);
+    expect(player.playbackStatus, MediaState.buffering);
+    video.onVideoListener(BetterPlayerEvent(BetterPlayerEventType.seekTo));
+    expect(player.state.mediaEvent.type, MediaEventType.progress);
+    expect(player.playbackStatus, MediaState.buffering);
+    await report('bufferingEnd');
+    expect(video.videoController!.isBuffering(), isFalse);
+    expect(player.playbackStatus, MediaState.playing);
+    video.onVideoListener(progress);
+    expect(player.state.mediaEvent.type, MediaEventType.progress);
+  });
+
   test('controls and track notifications keep a buffering decoder buffering',
       () async {
     final video = cubit();

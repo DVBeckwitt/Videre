@@ -321,6 +321,29 @@ class MusicEvaluatorTest {
     }
 
     @Test
+    fun artistSpreadingKeepsCooldownTracksAfterEligibleSongs() {
+        val hidden = track("other", "Muted", "UCmuted")
+        val result = MusicEvaluator.evaluate(
+            emptyMap(), listOf(track("a"), track("b"), track("c"), hidden),
+            listOf(event(type = "dislike", track = hidden)), now,
+        )
+        assertEquals(listOf("a", "b", "c", "other"), ids(result))
+    }
+
+    @Test
+    fun onRepeatExcludesCooldownTracksBeforeApplyingTheShelfLimit() {
+        val hidden = List(16) { track("hidden-$it", "Muted", "UCmuted") }
+        val events = listOf(
+            event(id = "older", track = track("older"), at = now - 30 * 60_000L),
+            event(id = "newer", track = track("newer"), at = now - 20 * 60_000L),
+        ) + hidden.mapIndexed { index, song -> event(id = "listen-$index", track = song) } +
+            event(id = "dislike", type = "dislike", track = hidden.first())
+        val result = MusicEvaluator.evaluate(emptyMap(), emptyList(), events, now)
+        val summary = result["summary"] as Map<*, *>
+        assertEquals(listOf("newer", "older"), summary["onRepeat"])
+    }
+
+    @Test
     fun onlySecondDismissalInsideTheFourteenDayWindowEscalates() {
         val key = "uploader:UCaaaaaaaaaaaaaaaaaaaaaa"
         val song = track("bbbbbbbbbbb", "Neon Paper", key)

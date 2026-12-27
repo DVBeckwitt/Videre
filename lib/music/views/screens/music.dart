@@ -6658,11 +6658,7 @@ class _MusicPlaybackFailure extends StatelessWidget {
             const MusicInstanceSettingsButton(),
           if (reason == PlaybackFailureReason.chooseMusicUpload)
             MusicAlternateUploadButton(player: context.read<PlayerCubit>()),
-          if (failure case final details?) ...[
-            RecordingFailureDetailsButton(failure: details),
-            RecordingMediaHostButton(failure: details),
-            RecordingConnectionActionButton(failure: details),
-          ],
+          if (failure case final details?) ...recordingFailureActions(details),
           if (showBackup) const MusicPlaybackBackupButton(),
         ]),
       ),

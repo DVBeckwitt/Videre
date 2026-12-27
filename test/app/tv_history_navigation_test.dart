@@ -253,6 +253,51 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('touch and remote can leave the forced TV interface',
+      (tester) async {
+    final router = AppRouter(hasServer: true);
+    addTearDown(router.dispose);
+    await tester.runAsync(() async {
+      await db.upsertServer(const Server(url: 'https://focus.example'));
+      await settings.setForceTvUi(true);
+    });
+    await mount(tester, const Size(1280, 720), router: router);
+    final gear = find.byKey(const ValueKey('tv-home-settings'));
+    await tester.ensureVisible(gear);
+    await tester.pumpAndSettle();
+    await tester.tap(gear);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('open-settings-search')), findsOneWidget);
+
+    final label = find.text('Force TV interface');
+    final tile = find.ancestor(of: label, matching: find.byType(ListTile));
+    await tester.scrollUntilVisible(label, 340,
+        scrollable: find.byType(Scrollable).first);
+    await tester.ensureVisible(tile);
+    await tester.pumpAndSettle();
+    final toggle = find.descendant(of: tile, matching: find.byType(Switch));
+    Future<void> verify(bool enabled, Future<void> Function() action) async {
+      await tester.runAsync(() async {
+        final update =
+            settings.stream.firstWhere((state) => state.forceTvUi == enabled);
+        await action();
+        await update.timeout(const Duration(seconds: 5));
+      });
+      await tester.pumpAndSettle();
+      expect(tester.widget<Switch>(toggle).value, enabled);
+      expect(SettingsState.init().forceTvUi, enabled);
+    }
+
+    await verify(false, () => tester.tap(label));
+    await verify(true, () => tester.tap(toggle));
+    Focus.of(tester.element(tile)).requestFocus();
+    await tester.pumpAndSettle();
+    await verify(false, () async {
+      await tester.sendKeyEvent(LogicalKeyboardKey.select);
+    });
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('TV profile rebuild restores remote navigation after loading',
       (tester) async {
     final router = AppRouter(hasServer: true);

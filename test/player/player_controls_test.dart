@@ -1558,6 +1558,12 @@ void main() {
         value: Duration(seconds: 20)));
     expect(controls.state.buffering, isTrue);
     expect(controls.state.buffer, const Duration(seconds: 20));
+    controls.onStreamEvent(const MediaEvent(
+        state: MediaState.buffering,
+        type: MediaEventType.progress,
+        value: Duration(seconds: 6)));
+    expect(controls.state.position, const Duration(seconds: 6));
+    expect(controls.state.buffering, isTrue);
     controls.onStreamEvent(const MediaEvent(state: MediaState.playing));
     expect(controls.state.buffering, isFalse);
     controls.onStreamEvent(waiting);
@@ -2228,6 +2234,28 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
     },
   );
+
+  for (final playing in [true, false]) {
+    testWidgets(
+        'buffering keeps the center control tappable (playing=$playing)',
+        (tester) async {
+      final videoPlayer = await createPlayingVideo(tester, playing: playing);
+      player.setEvent(const MediaEvent(state: MediaState.buffering));
+      await tester.pumpWidget(hostControls(SizedBox(
+        width: 640,
+        height: 360,
+        child: PlayerControls(mediaPlayerCubit: videoPlayer),
+      )));
+      await tester.pump(Duration.zero);
+      expect(find.byType(CircularProgressIndicator), findsOneWidget);
+      final control = find.byIcon(playing ? Icons.pause : Icons.play_arrow);
+      expect(control.hitTestable(), findsOneWidget);
+      await tester.tap(control);
+      expect(player.state.mediaCommand?.type,
+          playing ? MediaCommandType.pause : MediaCommandType.play);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
 
   testWidgets('a quick Flow center-button tap pauses without a tap delay',
       (tester) async {

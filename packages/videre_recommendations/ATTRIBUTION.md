@@ -39,8 +39,9 @@ The original import remains the source for the files listed below. [Upstream com
 
 - `NeuroScoring.isMusicTrack` now follows Flow's typed music classification
   for the video rewatch penalty. After the duration check it honors an explicit
-  Art Track flag, then the Invidious upload category. With neither available it
-  falls back to the original title and channel keywords. Videre's stock Music
+  Art Track flag, then the Invidious upload category. When both are missing,
+  Videre matches whole keywords and common inflections in titles and channel
+  names, so "photography" cannot match "rap". Videre's stock Music
   search also returns ordinary uploads, so catalog labels alone carry no type
   information. [Flow change and fixtures](https://github.com/Flow-Tube/Flow/commit/6865339bb42f08c79cfdcfbb27245ce655d1ad38)
 - Flow's MusicBrain learning, ranking and mix code and the bundled Snowball
@@ -121,7 +122,7 @@ The upstream prefix is
 | Upstream source | Destination | Adaptation |
 |---|---|---|
 | `NeuroModels.kt` | `video/NeuroModels.kt` | Package changed; UI resource references removed from persona enum; supplied clock added to time buckets; Videre schema and counted-document IDs made explicit. |
-| `NeuroScoring.kt`, `NeuroVectorMath.kt`, `NeuroCategories.kt`, `NeuroFormats.kt`, `NeuroClusters.kt`, `NeuroPhrases.kt`, `NeuroKeySpec.kt`, `NeuroChunker.kt`, `NeuroTopicCatalog.kt`, `NeuroLanguages.kt`, `NeuroSpecificity.kt`, `NeuroSearchLearning.kt`, `RankTrace.kt`, `InterestChips.kt` | Corresponding `video/` files | Package/import adaptation; unchanged mathematical functions/constants. The video-engine reference for the co-watch coefficient is replaced with its original `0.04` constant. |
+| `NeuroScoring.kt`, `NeuroVectorMath.kt`, `NeuroCategories.kt`, `NeuroFormats.kt`, `NeuroClusters.kt`, `NeuroPhrases.kt`, `NeuroKeySpec.kt`, `NeuroChunker.kt`, `NeuroTopicCatalog.kt`, `NeuroLanguages.kt`, `NeuroSpecificity.kt`, `NeuroSearchLearning.kt`, `RankTrace.kt`, `InterestChips.kt` | Corresponding `video/` files | Videre adapts package names and imports, applies creator limits only to known channel IDs and counts title overlap without building temporary sets. Scoring weights retain the original values, including the `0.04` co-watch coefficient. |
 | `NeuroTokenizer.kt`, `NeuroText.kt`, `NeuroStemmer.kt` | Corresponding `video/` files | Original multilingual processing and data retained; `ThreadLocal.get()` values explicitly checked for the pinned Kotlin/JDK nullability contract. |
 | `NeuroDiscovery.kt` | `video/NeuroDiscovery.kt` | Supplied time also determines year and time bucket; query proposals never execute network requests. |
 | `NeuroDisplayForms.kt` | `video/NeuroDisplayForms.kt` | Serialization annotations removed; Videre serializes primitive state maps. |
@@ -131,7 +132,7 @@ The upstream prefix is
 | `FlowNeuroEngine.bootstrapFromSubscriptions`, `music/MusicBrainLearn.setFavouriteArtist` | `video/VideoSubscriptionPrior.kt`, `music/MusicEvaluator.kt` | Flow's capped name and pair weights plus the music favorite-artist affinity floor calculate in temporary ranking views. Dart supplies admitted current follows and verifies Music metadata. Blocks and genuine learning survive changes to follows. |
 | `NeuroCoWatchStore.kt` | `video/NeuroCoWatchStore.kt` | Original pair confirmation, decay and strongest-neighbour scoring. Related channel IDs come from existing admitted Invidious metadata after a strong signal. The indexes stay in device-local Videre profile storage and are omitted from backups. |
 | `ui/screens/player/WatchSessionTracker.kt` (`watchSignalFor`) | `video/VideoEvaluator.kt` | Flow's 20% watched threshold and 10-second navigation-noise floor grade deliberate departures using confirmed elapsed time. Videre preserves neutral handling of interrupted playback. |
-| `music/MusicBrainModels.kt`, `MusicBrainLearn.kt`, `MusicBrainRanker.kt`, `MusicBrainMixes.kt` | Corresponding `music/` files | Package changed. Ranker's original score exposed internally for diagnostics; rank order still follows novelty composition and artist spreading. |
+| `music/MusicBrainModels.kt`, `MusicBrainLearn.kt`, `MusicBrainRanker.kt`, `MusicBrainMixes.kt` | Corresponding `music/` files | Videre changes the package name, exposes scores internally for diagnostics and retains novelty composition. Artist cooldowns apply before the On Repeat limit and suppressed songs stay last during artist spreading. |
 | `music/MusicBrainEngine.kt`, `MusicBrainShelves.kt` | `music/MusicEvaluator.kt` | New pure adapter uses upstream learning/ranking/shelf functions. No automatic history backfill, media URLs or Android state stores. |
 | `app/src/main/java/org/tartarus/snowball/` | `android/src/main/java/org/tartarus/snowball/` | Snowball 3.1.1, pinned by Flow to `cd195b51e948a902a4312f023f4a14392516a543`. Generated stemmers/tables are unchanged; unused callback support in `Among`/`SnowballProgram` removed for API 24 compatibility, as detailed below. |
 | `app/src/main/resources/neuro/` | `android/src/main/resources/neuro/` | Unmodified stop lists, word frequencies, key lists, Han conversion and topical data. |
@@ -184,8 +185,9 @@ Implementation adaptations are explicit:
   is rewarded independently of video seen suppression.
 - Flow `HomeViewModel.recordImpressions`, `FeedImpressionLedger.kt` and
   `PlaybackSessionApplier.recordWatchClick` guide Videre's viewport and
-  confirmed explicit watch inputs. The existing native recount rule grades
-  actual visible cards. An automatically advanced or restored occurrence
+  confirmed explicit watch inputs. Videre retains the 30-minute recount window
+  and resets expired impression counts before recording a new view at 14 days
+  or later. An automatically advanced or restored occurrence
   does not create a click.
 - Creator controls in Flow `ui/screens/settings/taste/HiddenContentScreen.kt`
   remove a single hard block through `FlowNeuroEngine.unblockChannel` or

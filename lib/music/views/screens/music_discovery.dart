@@ -3260,10 +3260,11 @@ class _FreshSelectionState extends State<_FreshSelection>
       _foreground = foreground;
       if (!foreground) {
         if (_loading) _cancel();
-        _cancelChart();
+        if (_chartScheduled || _chartRequest != null) _cancelChart();
         _suspendGenreRequests();
       }
     });
+    if (_fullChartVisible != null) _supplementRevision.value++;
   }
 
   @override
@@ -3549,8 +3550,10 @@ class _FreshSelectionState extends State<_FreshSelection>
     if (market == null ||
         genre == null ||
         (published
-            ? !_needsPublishedSupplement(
-                session.playability.individualGenreSongs(_chartTracks).length)
+            ? !_needsPublishedSupplement(session.playability
+                .genreSingles(
+                    session.genreRecommendations.eligibleMusic(_chartTracks))
+                .length)
             : !supplementOnly && _rankedChart.isEmpty) ||
         !_sameScope(session) ||
         !_supplementVisible ||
@@ -3572,6 +3575,7 @@ class _FreshSelectionState extends State<_FreshSelection>
       _genreLoading = true;
       _genreFailed = false;
     });
+    if (_fullChartVisible != null) _supplementRevision.value++;
     try {
       await _chartProviders.loadAppleGenres(market,
           genre: genre,
@@ -4015,30 +4019,29 @@ class _FreshSelectionState extends State<_FreshSelection>
     final stock = provider == MusicChartProvider.youtubeMusic;
     final edition = market == null ? null : _provider?.editionLabel(market);
     final ranked = !stock || genre != null;
-    final rankedRows = _rankedChart;
+    final rankedRows = ranked ? _rankedChart : const <MusicChartEntry>[];
     final publishedGenre = _isPublishedGenre(genre);
-    final singles = session.playability.individualGenreSongs(_chartTracks);
-    final publishedGap =
-        publishedGenre && _needsPublishedSupplement(singles.length);
+    final recommendations = session.genreRecommendations;
+    late final tracks = recommendations.eligibleMusic(
+        session.playability.genreSingles(_chartTracks),
+        limit: _shelfSize);
+    late final stockRanks = {
+      for (final (index, track) in _chartTracks.indexed)
+        track.videoId: _stockChartRank(index, track),
+    };
+    late final eligible = recommendations.eligibleMusic(_chartTracks);
+    late final eligibleIds = eligible.map((track) => track.videoId).toSet();
+    late final admittedById = {
+      for (final track in session.playability.genreSingles(eligible))
+        track.videoId: track,
+    };
+    final publishedGap = stock &&
+        publishedGenre &&
+        _needsPublishedSupplement(admittedById.length);
     final appleGenreMarket = genre == null || publishedGenre && !publishedGap
         ? null
         : _appleGenreMarket;
     final locals = AppLocalizations.of(context)!;
-    final recommendations = RecommendationService.forProfile(
-        session.database, session.app.profileId);
-    final eligibleIds = {
-      for (final track in recommendations.eligibleMusic(_chartTracks))
-        track.videoId,
-    };
-    final admitted =
-        singles.where((track) => eligibleIds.contains(track.videoId));
-    final tracks = admitted.take(_shelfSize).toList();
-    final admittedById = {for (final track in admitted) track.videoId: track};
-    final stockRanks = {
-      if (stock)
-        for (final (index, track) in _chartTracks.indexed)
-          track.videoId: _stockChartRank(index, track),
-    };
     final entries = [
       for (final entry in appleGenreMarket != null && !publishedGenre
           ? _classifiedChart ?? const <MusicChartEntry>[]
@@ -4081,7 +4084,8 @@ class _FreshSelectionState extends State<_FreshSelection>
         _chartGenre == genre &&
         _chartAccess?.value == accessRevision &&
         _sameScope(session);
-    bool sameSource() => genreRevision == _genreRevision && sameEdition();
+    bool sameSource() =>
+        _foreground && genreRevision == _genreRevision && sameEdition();
     bool current() => sameSource() && _visible;
     // Hidden preloads skip genre matching, and leaving Charts cancels it.
     // Resume only when this chart is visible and still needs a classification.
@@ -4099,7 +4103,7 @@ class _FreshSelectionState extends State<_FreshSelection>
         if (sameSource() && _supplementVisible) unawaited(_loadAppleGenres());
       });
     }
-    final recordings = {
+    late final recordings = {
       if (stock)
         for (final entry in entries)
           if (admittedById[entry.id] case final track?)
@@ -4268,10 +4272,8 @@ class _FreshSelectionState extends State<_FreshSelection>
       final selection = MusicChartSelection();
       final route = MaterialPageRoute<void>(
           builder: (context) => ListenableBuilder(
-              listenable: Listenable.merge([
-                _supplementRevision,
-                if (stock) session.playability.changes
-              ]),
+              listenable: Listenable.merge(
+                  [_supplementRevision, if (stock) session.genreChanges]),
               builder: (context, _) => sameEdition()
                   ? _buildChart(context, session, fullSelection: selection)
                   : Scaffold(

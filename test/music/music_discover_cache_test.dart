@@ -264,6 +264,41 @@ void main() {
     expect(timed.recentlyPlayed(song.videoId), isFalse);
   });
 
+  test('chart cache retains rank gaps without playlist entry identifiers',
+      () async {
+    final tracks = [
+      for (final index in [0, 2, 4])
+        MusicTrack(
+            videoId: 'discover00$index',
+            title: 'Ranked song $index',
+            playlistIndex: index,
+            playlistIndexId: 'private-slot-$index',
+            isListed: true),
+      song,
+    ];
+    await cache().writeChart('chart', tracks, isCurrent: () => true);
+    for (final key in [
+      musicDiscoverCacheSettingName,
+      musicPublicDiscoverCacheSettingName
+    ]) {
+      expect(database.getSettings(key)!.value, isNot(contains('private-slot')));
+    }
+    for (final reader in [
+      cache(owner: database.forProfile(profile)),
+      cache(server: source.copyWith(id: 'other')),
+    ]) {
+      final restored = reader.readChart('chart')!;
+      expect(restored.map((track) => track.videoId),
+          tracks.map((track) => track.videoId));
+      expect(restored.map((track) => track.playlistIndex), [0, 2, 4, null]);
+      expect(
+          restored.map((track) => track.playlistIndexId), everyElement(isNull));
+    }
+    await cache().writeSongs(null, tracks, isCurrent: () => true);
+    expect(cache().readSongs(null)!.map((track) => track.playlistIndex),
+        everyElement(isNull));
+  });
+
   test('chart cache preserves only current bound entries with unknown listing',
       () async {
     final account = WatchVideoAccount.fromServer(source);

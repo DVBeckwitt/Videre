@@ -19,6 +19,14 @@ class VideoEvaluatorTest {
         assertEquals(evaluate(), evaluate())
     }
 
+    @Test fun missingCreatorIdsDoNotShareAChannelQuota() {
+        val rows = listOf("Pottery", "Football", "Sculpture", "Swimming", "Parrots", "Satellites")
+            .mapIndexed { index, title -> mapOf("id" to "v$index", "title" to title) }
+        val sameChannel = rows.map { it + ("authorId" to "UCcreator") }
+        assertEquals(2, ids(evaluate(candidates = sameChannel)).size)
+        assertEquals(rows.map { it["id"] }.toSet(), ids(evaluate(candidates = rows)).toSet())
+    }
+
     @Test fun actualPositiveHistoryPromotesItsSubject() {
         val learned = evaluate(events = (0 until 35).map { event("listen-$it", "listen") })
         assertEquals("physics", ids(learned).first())
@@ -153,6 +161,23 @@ class VideoEvaluatorTest {
         assertEquals(1, VideoStateCodec.map(VideoStateCodec.map(state(repeated)["feedHistory"])["physics"])["showCount"])
         val liked = evaluate(state(repeated), events = listOf(event("liked", "like")))
         assertFalse(VideoStateCodec.map(VideoStateCodec.map(state(liked)["session"])["impressions"]).containsKey("physics"))
+    }
+
+    @Test fun expiredImpressionsRestartAtOneRegardlessOfBatchOrder() {
+        val expiry = 14 * 86_400_000L
+        val impressions = listOf(event("same", "impression"), event("other", "impression", cooking))
+        for (age in listOf(expiry - 1, expiry, expiry + 1)) {
+            val previous = mapOf("lastShown" to now - age, "showCount" to 1)
+            val snapshot = initial + ("feedHistory" to mapOf("physics" to previous))
+            for (batch in listOf(impressions, impressions.reversed())) {
+                val result = evaluate(snapshot, events = batch)
+                val history = VideoStateCodec.map(state(result)["feedHistory"])
+                val entry = VideoStateCodec.map(history["physics"])
+                assertEquals(now, entry["lastShown"])
+                assertEquals(if (age < expiry) 2 else 1, entry["showCount"])
+                assertEquals(age >= expiry, "physics" in ids(result))
+            }
+        }
     }
 
     @Test fun searchLearnsLocallyWithoutInventingCandidates() {
