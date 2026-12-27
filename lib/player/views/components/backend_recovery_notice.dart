@@ -141,7 +141,8 @@ class RecordingMediaHostButton extends StatelessWidget {
     }
     final locals = AppLocalizations.of(context)!;
     return _recordingAccountAction(
-        context, failure.instance, locals.mediaCompanionHosts);
+        context, failure.instance, locals.mediaCompanionHosts,
+        showMediaHostsFirst: true);
   }
 }
 
@@ -175,7 +176,8 @@ class RecordingConnectionActionButton extends StatelessWidget {
 
 Widget _recordingAccountAction(
     BuildContext context, Server? route, String label,
-    {Widget fallback = const SizedBox.shrink()}) {
+    {Widget fallback = const SizedBox.shrink(),
+    bool showMediaHostsFirst = false}) {
   final router = StackRouterScope.of(context)?.controller;
   if (route == null || router == null || route.profileId != db.profileId) {
     return fallback;
@@ -188,9 +190,11 @@ Widget _recordingAccountAction(
           account.profileId != route.profileId ||
           account.url != route.url) return;
       if (isTv) {
-        router.push(TvManageSingleServerRoute(server: account));
+        router.push(TvManageSingleServerRoute(
+            server: account, showMediaHostsFirst: showMediaHostsFirst));
       } else {
-        router.push(ManageSingleServerRoute(server: account));
+        router.push(ManageSingleServerRoute(
+            server: account, showMediaHostsFirst: showMediaHostsFirst));
       }
     },
     child: Text(label),

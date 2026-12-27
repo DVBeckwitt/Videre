@@ -37,6 +37,7 @@ import 'package:clipious/player/models/recording_playback_failure.dart';
 import 'package:clipious/player/states/player.dart';
 import 'package:clipious/player/states/video_player.dart';
 import 'package:clipious/player/views/components/player.dart' as widgets;
+import 'package:clipious/recommendations/recommendation_service.dart';
 import 'package:clipious/service.dart';
 import 'package:clipious/settings/models/backend_selector.dart';
 import 'package:clipious/settings/models/db/server.dart';
@@ -527,6 +528,103 @@ void main() {
         await app.close();
         service.httpClient.close();
       });
+
+      for (final (listed, restrictedTap) in [
+        (true, false),
+        (false, false),
+        (true, true)
+      ]) {
+        test(
+            'related tap keeps its account and visibility (listed $listed, restricted $restrictedTap)',
+            () async {
+          await saveVideoRoute(first: primary, backups: [secondBackup]);
+          await settings.setDearrow(true);
+          await settings.setPlayRecommendedNext(true);
+          final started = Completer<void>();
+          final release = Completer<void>();
+          player.audioSession = await AudioSession.instance;
+          service.httpClient.close();
+          final branding = <Uri>[];
+          service = Service(httpClient: MockClient((request) async {
+            final url = request.url;
+            if (url.host == 'sponsor.ajay.app') {
+              branding.add(url);
+              return http.Response(
+                  '{"titles":[{"title":"Community title"}],"thumbnails":[]}',
+                  200,
+                  request: request);
+            }
+            if (url.path != '/api/v1/videos/$recording') {
+              return http.Response('[]', 200, request: request);
+            }
+            requests.add(url);
+            if (requests.length == 1) {
+              started.complete();
+              await release.future;
+            }
+            final display =
+                url.queryParameters['fields']?.contains('description') != false;
+            return http.Response(
+                jsonEncode({
+                  'videoId': recording,
+                  'isListed': listed,
+                  'title': 'Original title',
+                  'lengthSeconds': 90,
+                  'dashUrl':
+                      '${firstBackup.url}/api/manifest/dash/id/$recording',
+                  if (display) 'description': 'Now playing',
+                  if (display)
+                    'recommendedVideos': [
+                      {'videoId': 'related0001', 'title': 'Next'}
+                    ],
+                }),
+                200,
+                request: request,
+                headers: {'content-type': 'application/json'});
+          }));
+          final item = WatchVideoSelection.bind(
+              Video(videoId: recording, isListed: restrictedTap ? false : null),
+              firstBackup);
+          player.noteWatchSelection(recording);
+          final launch = player.playVideo([item], audio: false);
+          await started.future.timeout(const Duration(seconds: 3));
+          const manual = Video(videoId: 'manual00001');
+          if (listed) player.queueVideos([manual]);
+          release.complete();
+          await launch;
+          expect(player.state.mediaCommand, isNotNull);
+          expect(branding, isEmpty);
+          expect(requests.single.origin, firstBackup.url);
+          final initial = player.state.currentlyPlaying!;
+          if (restrictedTap) {
+            expect(initial.isListed, isFalse);
+            expect(initial.title, 'Original title');
+            expect(initial.description, 'Now playing');
+            expect(player.state.playQueue, [manual.videoId]);
+            return;
+          }
+          expect(
+              requests.single.queryParameters['fields'], contains('dashUrl'));
+          expect(initial.title, 'Original title');
+          expect(initial.recommendedVideos, isEmpty);
+          final updated = player.stream.firstWhere(
+              (state) => state.currentlyPlaying?.description == 'Now playing');
+          player.setEvent(MediaEvent(
+              state: MediaState.playing,
+              type: MediaEventType.playbackSample,
+              value: const Duration(seconds: 1)));
+          final current = (await updated.timeout(const Duration(seconds: 3)))
+              .currentlyPlaying!;
+          expect(current.playbackSourceId, same(initial.playbackSourceId));
+          expect(requests.map((u) => u.origin),
+              [firstBackup.url, firstBackup.url]);
+          expect(branding, hasLength(listed ? 1 : 0));
+          expect(current.title, listed ? 'Community title' : 'Original title');
+          expect(current.recommendedVideos.single.watchSource?.accountId,
+              firstBackup.accountId);
+          expect(player.state.playQueue, [if (listed) manual.videoId]);
+        });
+      }
 
       test('search stays on current and a Watch tap uses the ordered choices',
           () async {
@@ -1338,8 +1436,11 @@ void main() {
           () async {
         const next = Video(videoId: 'recommended');
         const current = Video(videoId: recording, recommendedVideos: [
+          Video(videoId: recording, title: 'Again'),
+          Video(videoId: 'upcoming001', title: 'Premiere', isUpcoming: true),
           next,
-          Video(videoId: 'hidden', filterHide: true),
+          next,
+          Video(videoId: 'hidden00001', filterHide: true),
         ]);
         await settings.setPlayRecommendedNext(true);
         expect(video.playbackQueue(current), [current, next]);
@@ -1353,6 +1454,30 @@ void main() {
         expect(video.playbackQueue(current), [current, next]);
         await settings.setPlayRecommendedNext(false);
         expect(video.playbackQueue(current), [current]);
+      });
+
+      test('Watch queue excludes dismissed suggestions and blocked channels',
+          () async {
+        final recommendations =
+            RecommendationService.forProfile(db, db.profileId);
+        const dismissed = Video(videoId: 'dismissed01', title: 'Dismissed');
+        const creator = 'UC1234567890123456789012';
+        const blocked =
+            Video(videoId: 'blocked0001', title: 'Blocked', authorId: creator);
+        const next = Video(videoId: 'suggested01', title: 'Suggestion');
+        const current = Video(videoId: recording, recommendedVideos: [
+          dismissed,
+          Video(videoId: 'blocked0002', title: 'Other', authorId: creator),
+          next
+        ]);
+        await settings.setPlayRecommendedNext(true);
+        await recommendations.feedback(dismissed, RecommendationDomain.video,
+            RecommendationFeedback.notInterested);
+        await recommendations.feedback(
+            blocked, RecommendationDomain.video, RecommendationFeedback.block);
+        expect(
+            recommendations.eligibleVideos(current.recommendedVideos), [next]);
+        expect(video.playbackQueue(current), [current, next]);
       });
 
       test('public Watch 404 opens B only on an explicit choice', () async {
@@ -1863,6 +1988,104 @@ void main() {
         expect(video.state.estimatedLikes, 123);
       });
     });
+
+    for (final (hasManifest, emptyLists) in [
+      (true, false),
+      (false, false),
+      (false, true),
+    ]) {
+      test(
+          'a public Watch tap only reuses a playable first reply (DASH $hasManifest, empty lists $emptyLists)',
+          () async {
+        const id = 'watchClip01';
+        const manifest = 'https://inv.example/api/manifest/dash/id/$id';
+        final requests = <Uri>[];
+        final client = MockClient((request) async {
+          if (request.url.path != '/api/v1/videos/$id') {
+            return http.Response('[]', 200, request: request);
+          }
+          requests.add(request.url);
+          return http.Response(
+              jsonEncode({
+                'videoId': id,
+                'title': 'Public recording',
+                'isListed': true,
+                'lengthSeconds': 120,
+                if (hasManifest || requests.length > 1) 'dashUrl': manifest,
+                if (emptyLists) 'formatStreams': [],
+                if (emptyLists) 'adaptiveFormats': [],
+                'description': requests.length == 1 ? 'Earlier' : 'Current',
+                if (requests.length > 1)
+                  'recommendedVideos': [
+                    {'videoId': 'related0001', 'title': 'Fresh'}
+                  ],
+              }),
+              200,
+              request: request,
+              headers: {'content-type': 'application/json'});
+        });
+        addTearDown(client.close);
+        service = Service(httpClient: client);
+        final app = TestAppCubit(AppState(0, null, HomeLayout()));
+        app.intentDataStreamSubscription =
+            const Stream<void>.empty().listen((_) {});
+        addTearDown(app.close);
+        await app.stream.firstWhere((state) => state.server != null);
+        final settings = TestSettingsCubit(SettingsState.init(), app);
+        addTearDown(settings.close);
+        await settings.setUseReturnYoutubeDislike(false);
+        final player = TestPlayerCubit(PlayerState.init(null), settings);
+        player.audioSession = await AudioSession.instance;
+        addTearDown(player.close);
+        final downloads =
+            DownloadManagerCubit(const DownloadManagerState(), player);
+        addTearDown(downloads.close);
+        final selection = WatchVideoSelection.fromVideo(
+            const Video(videoId: id, isListed: true));
+        expect(selection.publicContent, isTrue);
+        WatchCardPreparation.start(selection, id, downloads, player, settings);
+        final screen = WatchCardPreparation.take(
+            selection, id, downloads, player, settings)!;
+        addTearDown(screen.close);
+        final state = await screen.stream.firstWhere((s) => !s.loadingVideo);
+        expect(state.error, isEmpty);
+        final admitted = state.video!;
+        expect(admitted.canRoutePublicly, isTrue);
+        expect(admitted.playbackConnection!.activityRoute, isNull);
+        expect(admitted.dashUrl, hasManifest ? manifest : null);
+        expect(requests.single.queryParameters['fields'], contains('dashUrl'));
+
+        expect(
+            await screen.startWatchAutoplay(
+                isCurrent: () => true, selectedByUser: true),
+            isTrue);
+        expect(player.state.mediaCommand, isNotNull);
+        expect(player.state.currentlyPlaying?.dashUrl, manifest);
+        if (hasManifest) {
+          expect(requests, hasLength(1));
+          expect(player.state.currentlyPlaying?.playbackSourceId,
+              same(admitted.playbackSourceId));
+          expect(
+              await screen.startWatchAutoplay(
+                  isCurrent: () => true, selectedByUser: true),
+              isTrue);
+        }
+        expect(requests, hasLength(2));
+        expect(requests.last.queryParameters['fields'], isNull);
+        expect(player.state.currentlyPlaying?.playbackSourceId,
+            isNot(same(admitted.playbackSourceId)));
+        expect(player.state.currentlyPlaying?.description, 'Current');
+        player.setEvent(const MediaEvent(
+            state: MediaState.playing,
+            type: MediaEventType.playbackSample,
+            value: Duration(seconds: 1)));
+        await pumpEventQueue();
+        expect(player.state.currentlyPlaying?.description, 'Current');
+        expect(player.state.currentlyPlaying?.recommendedVideos.single.title,
+            'Fresh');
+        expect(requests, hasLength(2));
+      });
+    }
 
     test('Watch returns a retryable handoff failure before queue admission',
         () async {

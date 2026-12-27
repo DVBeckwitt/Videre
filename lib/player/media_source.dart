@@ -10,6 +10,15 @@ bool sameMediaOrigin(Uri left, Uri right) =>
     left.host.toLowerCase() == right.host.toLowerCase() &&
     left.port == right.port;
 
+bool isMediaSliceParameter(String name) => const {
+      'range',
+      'sq',
+      'segment',
+      'segment_index',
+      'start',
+      'end',
+    }.contains(name.toLowerCase());
+
 String? parseMediaUrl(String? value) {
   final url = value?.trim();
   final uri = url == null ? null : Uri.tryParse(url);

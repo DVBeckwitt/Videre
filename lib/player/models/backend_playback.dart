@@ -500,10 +500,10 @@ class BackendPlayback {
         attemptIndex: retryIndex);
   }
 
-  /// A Watch details route can forward its fresh alternate once when playback
+  /// A Watch details route can forward its fresh source once when playback
   /// begins. Queue entries and saved state cannot renew this admission.
-  void allowInitialPlaybackHandoff() {
-    if (isInstanceFallback || activityRoute != null) {
+  void allowInitialPlaybackHandoff({bool preparedPublicWatch = false}) {
+    if (isInstanceFallback || activityRoute != null || preparedPublicWatch) {
       _budget.initialPlaybackHandoff = true;
     }
   }

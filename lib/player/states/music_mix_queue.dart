@@ -48,7 +48,7 @@ class _RollingMusicMix extends _RollingMusicQueue {
     return track != null &&
         !player._musicMixRemoved.containsKey(video.videoId) &&
         super.admits(video) &&
-        player._musicMixRecommendations.eligibleMusic([track]).isNotEmpty;
+        player._recommendations.eligibleMusic([track]).isNotEmpty;
   }
 
   @override
@@ -101,7 +101,7 @@ class _RollingMusicMix extends _RollingMusicQueue {
     required void Function(List<Video>) onPartialResults,
     required VoidCallback onProgress,
   }) async {
-    final recommendations = player._musicMixRecommendations;
+    final recommendations = player._recommendations;
     final generation = recommendations.generation(RecommendationDomain.music);
     bool current() =>
         isCurrent() &&

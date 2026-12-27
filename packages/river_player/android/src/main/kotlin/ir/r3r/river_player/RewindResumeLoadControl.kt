@@ -29,6 +29,10 @@ internal class RewindResumeLoadControl(config: CustomDefaultLoadControl) : Defau
         2_750_000L,
         config.bufferForPlaybackMs * 1_000L + 750_000L,
     ).coerceAtMost(config.maxBufferMs * 1_000L)
+    private val pausedBufferUs = maxOf(
+        config.bufferForPlaybackMs,
+        config.bufferForPlaybackAfterRebufferMs
+    ) * 1_000L
     @Volatile private var pausedPreview = false
     @Volatile private var pausedFrameReady = false
 
@@ -45,9 +49,16 @@ internal class RewindResumeLoadControl(config: CustomDefaultLoadControl) : Defau
         pausedFrameReady = true
     }
 
-    override fun shouldContinueLoading(parameters: LoadControl.Parameters): Boolean =
-        if (pausedPreview) !pausedFrameReady && parameters.bufferedDurationUs < pausedPreviewBufferUs
-        else super.shouldContinueLoading(parameters)
+    override fun shouldContinueLoading(parameters: LoadControl.Parameters): Boolean {
+        if (pausedPreview) return !pausedFrameReady && parameters.bufferedDurationUs < pausedPreviewBufferUs
+        if (!parameters.playWhenReady && pausedBufferUs > 0 && parameters.playoutUs >= pausedBufferUs) {
+            return false
+        }
+        return super.shouldContinueLoading(parameters)
+    }
+
+    private val LoadControl.Parameters.playoutUs: Long
+        get() = Util.getPlayoutDurationForMediaDuration(bufferedDurationUs, playbackSpeed)
 
     fun setRewindResumePending(pending: Boolean) = rewindResumePending.set(pending)
 
@@ -61,10 +72,6 @@ internal class RewindResumeLoadControl(config: CustomDefaultLoadControl) : Defau
         if (!rewindResumePending.get() || !parameters.playWhenReady || parameters.rebuffering) {
             return false
         }
-        val playableUs = Util.getPlayoutDurationForMediaDuration(
-            parameters.bufferedDurationUs,
-            parameters.playbackSpeed
-        )
-        return playableUs >= 1_000_000L && rewindResumePending.compareAndSet(true, false)
+        return parameters.playoutUs >= 1_000_000L && rewindResumePending.compareAndSet(true, false)
     }
 }

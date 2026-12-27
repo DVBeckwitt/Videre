@@ -22,7 +22,6 @@ import '../../settings/models/errors/invidious_service_error.dart';
 import '../../settings/models/instance_activity_preferences.dart';
 import '../../settings/states/settings.dart';
 import '../../player/states/video_player.dart' show WatchPreparedSelection;
-import '../models/community_video_filter.dart';
 import '../models/video.dart';
 import '../models/watch_video_selection.dart';
 
@@ -554,6 +553,7 @@ class VideoCubit extends Cubit<VideoState> {
           video = result;
         } else {
           final observer = VideoLoadObserver(
+              restrictedWatch: source != null,
               onWatchDetails: onWatchDetails,
               preparedWatch: onWatchDetails == null
                   ? null
@@ -653,8 +653,14 @@ class VideoCubit extends Cubit<VideoState> {
       if (publicContent || useUnboundActivityRoute) {
         _restrictedSource = video.watchSource;
       }
-      if (primaryFailure != null || explicitBackup != null || scoped != null) {
-        video.playbackConnection?.allowInitialPlaybackHandoff();
+      final prepared = deferredDetails != null &&
+          video.canRoutePublicly &&
+          video.playbackSourceId != null;
+      if (primaryFailure != null ||
+          explicitBackup != null ||
+          (prepared ? hasWatchStreams(video, audio: false) : scoped != null)) {
+        video.playbackConnection
+            ?.allowInitialPlaybackHandoff(preparedPublicWatch: prepared);
       }
       _startupConnectionIsCurrent = () =>
           primaryCurrent() &&
@@ -983,13 +989,8 @@ class VideoCubit extends Cubit<VideoState> {
         recordingFailure: WatchRecordingFailure(error, instance)));
   }
 
-  List<Video> playbackQueue(Video video) => [
-        video,
-        if (settings.state.showSuggestedVideos &&
-            settings.state.playRecommendedNext)
-          ...video.recommendedVideos
-              .where((item) => !item.filterHide && !hideCommunityVideo(item)),
-      ];
+  List<Video> playbackQueue(Video video) =>
+      [video, ...watchQueueSuggestions(video, settings.state)];
 }
 
 @freezed

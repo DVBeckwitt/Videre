@@ -1,9 +1,9 @@
 package com.github.dvbeckwitt.videre.proxy
 
 import java.io.IOException
-import java.security.MessageDigest
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okio.ByteString.Companion.encodeUtf8
 
 internal class PlaybackCacheOwner private constructor(
     val profileId: String,
@@ -105,8 +105,7 @@ internal class PlaybackCacheIdentity private constructor(
     }
 
     companion object {
-        internal fun digest(value: String): String = MessageDigest.getInstance("SHA-256")
-            .digest(value.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
+        internal fun digest(value: String): String = value.encodeUtf8().sha256().hex()
 
         fun parse(values: Map<*, *>, sourceUri: String?, companions: MediaCompanions? = null): PlaybackCacheIdentity {
             require((values["version"] as? Number)?.toDouble() == 1.0) { "Unsupported playback cache identity." }

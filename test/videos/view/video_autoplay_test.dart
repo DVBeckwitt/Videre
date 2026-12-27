@@ -661,7 +661,9 @@ void main() {
 
   const timestamp = Duration(seconds: 23);
   Future<void> showPreview(WidgetTester tester, Video details,
-      {Size size = const Size(390, 844), SettingsCubit? settings}) async {
+      {Size size = const Size(390, 844),
+      SettingsCubit? settings,
+      VideoRoute? route}) async {
     tester.view.physicalSize = size;
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
@@ -685,8 +687,11 @@ void main() {
       child: MaterialApp.router(
         routerConfig: router.config(
           deepLinkBuilder: (_) => DeepLink([
-            VideoRoute(
-                videoId: _details.videoId, playNow: false, startAt: timestamp),
+            route ??
+                VideoRoute(
+                    videoId: _details.videoId,
+                    playNow: false,
+                    startAt: timestamp),
           ]),
         ),
         localizationsDelegates: AppLocalizations.localizationsDelegates,
@@ -701,6 +706,31 @@ void main() {
       await tester.pump(const Duration(milliseconds: 100));
     }
     await tester.pumpAndSettle();
+  }
+
+  for (final autoplay in [true, false]) {
+    testWidgets('public Watch metadata follows default autoplay = $autoplay',
+        (tester) async {
+      await tester.runAsync(addAccount);
+      final video = WatchVideoSelection.fromPublicListing(_details);
+      await showPreview(tester, video,
+          settings: _Settings(autoplay, app),
+          route: VideoRoute(
+              videoId: video.videoId,
+              selection: WatchVideoSelection.fromVideo(video)));
+
+      expect(metadata.requestedIds, [video.videoId]);
+      expect(metadata.observer!.onWatchDetails, autoplay ? isNotNull : isNull);
+      expect(
+          player.playRequests,
+          autoplay
+              ? [
+                  [video]
+                ]
+              : isEmpty);
+      expect(player.selectedWatchIds, isEmpty);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
   }
 
   Future<TestSettingsCubit> showSuggestedPreview(

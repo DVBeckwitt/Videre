@@ -125,7 +125,6 @@ import '../../utils/models/pair.dart';
 import '../../videos/models/db/progress.dart' as db_progress;
 import '../../videos/models/db/progress.dart' show playbackHistoryRevision;
 import '../../videos/models/db/history_video_cache.dart';
-import '../../videos/models/community_video_filter.dart';
 import '../../videos/models/sponsor_segment.dart';
 import '../../videos/models/sponsor_segment_types.dart';
 import '../../videos/models/video.dart';
@@ -477,6 +476,17 @@ typedef _WatchHandoff = ({
   WatchDetailsLoader? loadDetails,
 });
 
+List<Video> watchQueueSuggestions(Video video, SettingsState settings,
+    {String? profileId}) {
+  if (video.recommendedVideos.isEmpty ||
+      !settings.showSuggestedVideos ||
+      !settings.playRecommendedNext) {
+    return const [];
+  }
+  return RecommendationService.forProfile(db, profileId ?? db.profileId)
+      .eligibleWatchQueue(video);
+}
+
 class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
   late final _MusicRequests _musicRequests = _MusicRequests(this);
 
@@ -684,7 +694,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
   String? _selectedWatchVideoId;
   ({
     int generation,
-    int queueRevision,
+    int? queueRevision,
     Video source,
     WatchDetailsLoader load,
   })? _watchDetails;
@@ -4250,6 +4260,16 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
       state.currentlyPlaying != null &&
       _samePlaybackSource(video, state.currentlyPlaying!);
 
+  void _deferWatchDetails(Video source, WatchDetailsLoader load,
+      {int? queueRevision}) {
+    _watchDetails = (
+      generation: _videoSwitchGeneration,
+      queueRevision: queueRevision,
+      source: source,
+      load: load,
+    );
+  }
+
   void _loadWatchDetailsAfterProgress() {
     final pending = _watchDetails;
     if (pending == null) return;
@@ -4277,12 +4297,9 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
             else
               video,
         ]));
-        if (queueUnedited &&
-            settings.state.showSuggestedVideos &&
-            settings.state.playRecommendedNext) {
-          queueVideos(details.recommendedVideos
-              .where((video) => !video.filterHide && !hideCommunityVideo(video))
-              .toList());
+        if (queueUnedited) {
+          queueVideos(watchQueueSuggestions(details, settings.state,
+              profileId: _profileDatabase.profileId));
         }
       } catch (error) {
         log.fine('Could not update Watch details (${error.runtimeType})');
@@ -4907,8 +4924,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
     final domain = video == null || video.musicMetadata != null
         ? RecommendationDomain.music
         : RecommendationDomain.video;
-    final recommendations =
-        RecommendationService.forProfile(db, _profileDatabase.profileId);
+    final recommendations = _recommendations;
     final previous = _learningPlayback;
     // The playlist choice applies from the next listen. A pause or backend
     // retry keeps the current occurrence's decision and consumption clock.
@@ -5098,9 +5114,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
   }
 
   void _recoverLearning() {
-    unawaited(RecommendationService.forProfile(db, _profileDatabase.profileId)
-        .recoverPlayback()
-        .catchError((Object error) {
+    unawaited(_recommendations.recoverPlayback().catchError((Object error) {
       log.fine('Could not recover local playback learning');
     }));
   }
@@ -6903,9 +6917,11 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
         current?.videoId ??
         state.offlineCurrentlyPlaying?.videoId;
     if (videoId == null || isLocalMusicPlaybackId(videoId)) return;
-    final length = current?.lengthSeconds ??
-        state.offlineCurrentlyPlaying?.lengthSeconds ??
-        0;
+    final length = state.isAudio
+        ? current?.lengthSeconds ??
+            state.offlineCurrentlyPlaying?.lengthSeconds ??
+            0
+        : duration.inSeconds;
     if (length <= 0) return;
     final playlistGeneration = _playlistGeneration;
     final audio = state.isAudio;
@@ -9964,20 +9980,11 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
         (previous == null || !_samePlaybackSource(previous, video)) &&
         connection.backendRetryLimit !=
             PlaybackInstanceFallback.backendRetries(db);
-    bool hasWatchStreams(Video source) =>
-        source.formatStreams?.any((stream) => !stream.isLegacyHd720) == true ||
-        (!audio ||
-                !kIsWeb && defaultTargetPlatform == TargetPlatform.android) &&
-            (source.dashUrl?.isNotEmpty == true ||
-                source.hlsUrl?.isNotEmpty == true) ||
-        audio &&
-            source.adaptiveFormats?.any((format) =>
-                    format.type.trim().toLowerCase().startsWith('audio/')) ==
-                true;
 
     final watchHandoff =
         useHandoff && (video.musicMetadata == null || fromWatchDetails);
-    final playableWatchHandoff = watchHandoff && hasWatchStreams(video);
+    final playableWatchHandoff =
+        watchHandoff && hasWatchStreams(video, audio: audio);
     if (watchHandoff &&
         audio &&
         backendRequest == null &&
@@ -9997,7 +10004,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
         refreshFailure = (error, stack);
       }
       while (active()) {
-        if (hasWatchStreams(candidate)) return candidate;
+        if (hasWatchStreams(candidate, audio: true)) return candidate;
         if (temporaryHandoff) break;
         final fallback = await _loadPlaybackInstanceFallback(candidate,
             isCurrent: active,
@@ -10012,8 +10019,15 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
       }
       throw StateError('No supported audio source');
     }
+    final emptyWatchReply = fromWatchDetails &&
+        !audio &&
+        !handedOff &&
+        video.canRoutePublicly &&
+        video.hasEmptyPlaybackFormats &&
+        (video.dashUrl?.trim().isEmpty ?? true);
     if (!staleActivityRoute &&
         !oldRetryLimit &&
+        !emptyWatchReply &&
         backendRequest == null &&
         (connection?.isInstanceFallback == true ||
             playableWatchHandoff ||
@@ -10051,8 +10065,22 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
         backendRequest == null &&
         !isPlaybackChoice &&
         watchDetails == null;
+    WatchDetailsLoader? deferred;
+    final watchTap = fromWatchDetails &&
+        !audio &&
+        !music &&
+        !retainOnFailure &&
+        backendRequest == null &&
+        watchDetails == null &&
+        !video.hasOnlinePlaybackDetails &&
+        !video.hasRestrictedWatchVisibility &&
+        video.liveNow != true &&
+        (video.canRoutePublicly ||
+            video.watchSource != null && activityRoute != null);
     final observer = VideoLoadObserver(
         isCurrent: stillResolving,
+        restrictedWatch: video.hasRestrictedWatchVisibility,
+        onWatchDetails: watchTap ? (load) => deferred = load : null,
         onRetry: onRetry ?? () {},
         admissionChanges: music ? musicSelectionFeedback : null,
         usePreparedMusic: usePreparedMusic,
@@ -10097,7 +10125,10 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
               'The chosen instance did not return this public recording.');
         }
       }
-      return bindPlaybackOrigin(resolved, result.playbackConnection?.server);
+      final admitted =
+          bindPlaybackOrigin(resolved, result.playbackConnection?.server);
+      if (deferred case final load?) _deferWatchDetails(admitted, load);
+      return admitted;
     } catch (error) {
       final attempt = primaryAttempt;
       if (backendRequest == null &&
@@ -10759,11 +10790,19 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
           }
         }
       }
-      final progress = device || edited
-          ? 0.0
-          : _profileDatabase.getVideoProgress(video.videoId);
+      final canResume = !device &&
+          !edited &&
+          (length > 0 ||
+              !targetIsMusic &&
+                  currentlyPlaying?.liveNow != true &&
+                  currentlyPlaying?.isUpcoming != true);
       var resumeAt = startAt ??
-          Duration(seconds: progress < 0.9 ? (length * progress).floor() : 0);
+          (canResume
+              ? _profileDatabase
+                  .getVideoPlaybackProgress(video.videoId)
+                  .automaticStart(length)
+              : null) ??
+          Duration.zero;
       final preparedIntervals = _sponsorIntervals(
           preparedSponsorSegments ?? [], _enabledSponsorTypes,
           videoLength: length);
@@ -10907,13 +10946,12 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
           offlineCurrentlyPlaying: offlineCurrentlyPlaying));
       if (watchHandoff != null) {
         if (watchHandoff.loadDetails case final load?
-            when currentlyPlaying != null && !state.isAudio) {
-          _watchDetails = (
-            generation: generation,
-            queueRevision: _musicQueueRevision,
-            source: currentlyPlaying,
-            load: load,
-          );
+            when video is Video &&
+                currentlyPlaying != null &&
+                !state.isAudio &&
+                _samePlaybackSource(video, currentlyPlaying)) {
+          _deferWatchDetails(currentlyPlaying, load,
+              queueRevision: _musicQueueRevision);
         }
         watchHandoff.onCommitted();
       }
@@ -12505,7 +12543,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
     final selection = _musicSelectionRequestRevision;
     final occurrence = playbackOccurrenceRevision;
     final queue = playlistGeneration;
-    final recommendations = _musicMixRecommendations;
+    final recommendations = _recommendations;
     final generation = recommendations.generation(RecommendationDomain.music);
     final playbackService = service;
     final serviceRevision = playbackService.sessionRevision;
@@ -14056,11 +14094,11 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
 
   MusicMixFamiliarity get musicMixFamiliarity => _musicMixFamiliarity;
 
-  RecommendationService get _musicMixRecommendations =>
+  RecommendationService get _recommendations =>
       RecommendationService.forProfile(db, _profileDatabase.profileId);
 
   bool get musicMixLearningEnabled =>
-      _musicMixRecommendations.learningEnabled(RecommendationDomain.music);
+      _recommendations.learningEnabled(RecommendationDomain.music);
 
   bool steerMusicMix(MusicMixSteering steering) =>
       _updateMusicMix(steering, _musicMixFamiliarity);
@@ -14120,7 +14158,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
       for (final entry in state.videos)
         if (!replaceableIds.contains(playbackQueueId(entry))) entry.videoId,
     };
-    final recommendations = _musicMixRecommendations;
+    final recommendations = _recommendations;
     final candidates = recommendations.eligibleMusic(mix.candidates.where(
         (track) =>
             !excluded.contains(track.videoId) && source.canQueue(track)));

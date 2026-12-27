@@ -110,6 +110,37 @@ void main() {
     expect(db.getDeArrowCache('available')?.url, isNull);
   });
 
+  test('DeArrow skips restricted recordings in a mixed video list', () async {
+    final previous = service;
+    final owner = db = await SembastSqfDb.createInMemory();
+    final requested = <String?>[];
+    final client = MockClient((request) async {
+      requested.add(request.url.queryParameters['videoID']);
+      return http.Response(
+          '{"titles":[{"title":"Updated"}],"thumbnails":[]}', 200);
+    });
+    service = Service(httpClient: client);
+    addTearDown(() async {
+      service = previous;
+      client.close();
+      await owner.close();
+    });
+    await db.saveSetting(SettingsValue(dearrowSettingName, 'true'));
+    const restricted = [
+      Video(videoId: 'unlisted001', isListed: false),
+      Video(videoId: 'premium0001', premium: true),
+      Video(videoId: 'paid0000001', paid: true),
+      Video(videoId: 'private0001', title: Video.privatePlaceholderTitle),
+    ];
+    final result = await DeArrow.processVideos(const [
+      ...restricted,
+      Video(videoId: 'public00001', isListed: true),
+    ]);
+    expect(requested, ['public00001']);
+    expect(result.take(restricted.length), restricted);
+    expect(result.last.title, 'Updated');
+  });
+
   test('a slow DeArrow thumbnail cannot undo ready browsing titles', () async {
     final previous = service;
     db = await SembastSqfDb.createInMemory();

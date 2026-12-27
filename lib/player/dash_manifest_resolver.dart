@@ -7,6 +7,7 @@ import 'package:html/parser.dart' as html;
 import 'package:http/http.dart' as http;
 
 import '../network/gateway_http_client.dart';
+import '../network/http_request_cancellation.dart';
 import '../network/media_companion.dart';
 import '../network/nerdvpn_access.dart';
 import '../network/tor_browser.dart';
@@ -289,6 +290,11 @@ class DashManifestResolver {
       void Function()? onMediaOriginBlocked,
       void Function(String content)? onManifest,
       bool Function()? isCurrent}) async {
+    final useRouteCache = isCurrent == null;
+    if (HttpRequestCancellation.current case final request?) {
+      final admitted = isCurrent;
+      isCurrent = () => !request.isCancelled && admitted?.call() != false;
+    }
     if (isCurrent?.call() == false) return null;
     bool? provideManifest(http.Response response, Uri requested) {
       if (onManifest == null) return null;
@@ -394,12 +400,11 @@ class DashManifestResolver {
 
     // Remember route behavior, never signed URLs or manifest bodies. Android
     // VOD can share one fresh body between native playback and track discovery.
-    if (isCurrent == null) {
+    if (useRouteCache) {
       _routes.removeWhere((_, entry) => !entry.expires.isAfter(_now()));
     }
     final route = _route(manifest, server);
-    final cached =
-        isCurrent == null && !recoverUnsigned ? _routes[route] : null;
+    final cached = useRouteCache && !recoverUnsigned ? _routes[route] : null;
     final warmUnsigned = cached?.needsCheck == false;
     var probingWarmUnsigned = warmUnsigned;
     if (!requireManifest &&
@@ -408,7 +413,7 @@ class DashManifestResolver {
       return url;
     }
     void remember(bool needsCheck, {String? nativeManifestPath}) {
-      if (isCurrent != null) return;
+      if (!useRouteCache || isCurrent?.call() == false) return;
       // A confirmed signature can replace an unsigned hint. A warm probe
       // cannot replace newer signed evidence or recreate an invalidated route.
       final current = _routes[route];

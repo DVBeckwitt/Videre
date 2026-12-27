@@ -15,6 +15,7 @@ import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy.FallbackOption
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy.LoadErrorInfo
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import java.net.SocketTimeoutException
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -244,6 +245,32 @@ class NerdVpnTransportDeviceTest {
                 assertEquals(C.TIME_UNSET, policy.getRetryDelayMsFor(key))
             }
         }
+    }
+
+    @Test fun mediaLoaderSkipsRetriesOnlyForBlockedMediaDestinations() {
+        val policy = NerdVpnMediaLoadErrorPolicy()
+        val target = "https://unapproved.example/segment".toHttpUrl()
+        val blocked = assertThrows(SelectedOriginBlocked::class.java) {
+            requireSelectedOrigin(origin, target, media = true)
+        }
+        val spec = DataSpec(Uri.parse(target.toString()))
+        val event = LoadEventInfo(1L, spec, 0L)
+        val wrapped = HttpDataSourceException(blocked, spec, PlaybackException.ERROR_CODE_IO_UNSPECIFIED,
+            HttpDataSourceException.TYPE_OPEN)
+        for (type in listOf(C.DATA_TYPE_MANIFEST, C.DATA_TYPE_MEDIA, C.DATA_TYPE_MEDIA_INITIALIZATION)) {
+            val info = LoadErrorInfo(event, MediaLoadData(type), wrapped, 1)
+            assertEquals(C.TIME_UNSET, policy.getRetryDelayMsFor(info))
+        }
+
+        val media = MediaLoadData(C.DATA_TYPE_MEDIA)
+        val timeout = SocketTimeoutException().apply { initCause(blocked) }
+        for (error in listOf(timeout, SelectedOriginBlocked())) {
+            assertEquals(0L, policy.getRetryDelayMsFor(LoadErrorInfo(event, media, error, 1)))
+        }
+        val forbidden = InvalidResponseCodeException(403, "Forbidden", null, emptyMap(), spec, byteArrayOf())
+        val refusal = LoadErrorInfo(event, media, forbidden, 1)
+        assertEquals(0L, policy.getRetryDelayMsFor(refusal))
+        assertNotNull(policy.getFallbackSelectionFor(FallbackOptions(2, 0, 2, 0), refusal))
     }
 
     @Test fun shortRangeResponseCanResumeOnceFromTheSameOffset() {

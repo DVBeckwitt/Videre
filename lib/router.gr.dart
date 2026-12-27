@@ -557,10 +557,15 @@ class ManageSingleServerRoute
   ManageSingleServerRoute({
     Key? key,
     required Server server,
+    bool showMediaHostsFirst = false,
     List<PageRouteInfo>? children,
   }) : super(
           ManageSingleServerRoute.name,
-          args: ManageSingleServerRouteArgs(key: key, server: server),
+          args: ManageSingleServerRouteArgs(
+            key: key,
+            server: server,
+            showMediaHostsFirst: showMediaHostsFirst,
+          ),
           initialChildren: children,
           argsEquality: false,
         );
@@ -571,21 +576,31 @@ class ManageSingleServerRoute
     name,
     builder: (data) {
       final args = data.argsAs<ManageSingleServerRouteArgs>();
-      return ManageSingleServerScreen(key: args.key, server: args.server);
+      return ManageSingleServerScreen(
+        key: args.key,
+        server: args.server,
+        showMediaHostsFirst: args.showMediaHostsFirst,
+      );
     },
   );
 }
 
 class ManageSingleServerRouteArgs {
-  const ManageSingleServerRouteArgs({this.key, required this.server});
+  const ManageSingleServerRouteArgs({
+    this.key,
+    required this.server,
+    this.showMediaHostsFirst = false,
+  });
 
   final Key? key;
 
   final Server server;
 
+  final bool showMediaHostsFirst;
+
   @override
   String toString() {
-    return 'ManageSingleServerRouteArgs{key: $key, server: $server}';
+    return 'ManageSingleServerRouteArgs{key: $key, server: $server, showMediaHostsFirst: $showMediaHostsFirst}';
   }
 }
 
@@ -1511,10 +1526,15 @@ class TvManageSingleServerRoute
   TvManageSingleServerRoute({
     Key? key,
     required Server server,
+    bool showMediaHostsFirst = false,
     List<PageRouteInfo>? children,
   }) : super(
           TvManageSingleServerRoute.name,
-          args: TvManageSingleServerRouteArgs(key: key, server: server),
+          args: TvManageSingleServerRouteArgs(
+            key: key,
+            server: server,
+            showMediaHostsFirst: showMediaHostsFirst,
+          ),
           initialChildren: children,
           argsEquality: false,
         );
@@ -1525,21 +1545,31 @@ class TvManageSingleServerRoute
     name,
     builder: (data) {
       final args = data.argsAs<TvManageSingleServerRouteArgs>();
-      return TvManageSingleServerScreen(key: args.key, server: args.server);
+      return TvManageSingleServerScreen(
+        key: args.key,
+        server: args.server,
+        showMediaHostsFirst: args.showMediaHostsFirst,
+      );
     },
   );
 }
 
 class TvManageSingleServerRouteArgs {
-  const TvManageSingleServerRouteArgs({this.key, required this.server});
+  const TvManageSingleServerRouteArgs({
+    this.key,
+    required this.server,
+    this.showMediaHostsFirst = false,
+  });
 
   final Key? key;
 
   final Server server;
 
+  final bool showMediaHostsFirst;
+
   @override
   String toString() {
-    return 'TvManageSingleServerRouteArgs{key: $key, server: $server}';
+    return 'TvManageSingleServerRouteArgs{key: $key, server: $server, showMediaHostsFirst: $showMediaHostsFirst}';
   }
 }
 

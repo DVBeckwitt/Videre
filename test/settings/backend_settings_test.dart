@@ -7,6 +7,11 @@ import 'package:clipious/app/states/app.dart';
 import 'package:clipious/globals.dart';
 import 'package:clipious/home/models/db/home_layout.dart';
 import 'package:clipious/l10n/generated/app_localizations.dart';
+import 'package:clipious/main.dart' as app_main;
+import 'package:clipious/player/models/media_event.dart';
+import 'package:clipious/player/models/playback_recovery.dart';
+import 'package:clipious/player/models/recording_playback_failure.dart';
+import 'package:clipious/player/views/components/backend_recovery_notice.dart';
 import 'package:clipious/service.dart';
 import 'package:clipious/router.dart';
 import 'package:clipious/settings/models/db/server.dart';
@@ -127,6 +132,68 @@ void main() {
   }
 
   for (final tv in [false, true]) {
+    testWidgets(
+        '${tv ? 'TV' : 'phone'} media host recovery opens the companion controls',
+        (tester) async {
+      mockMediaCompanionTransport();
+      final previous = service;
+      final previousTv = app_main.isTv;
+      final check = _CompanionCheck();
+      service = check;
+      app_main.isTv = tv;
+      addTearDown(() {
+        app_main.isTv = previousTv;
+        service = previous;
+        check.httpClient.close();
+      });
+      await tester.binding
+          .setSurfaceSize(tv ? const Size(960, 540) : const Size(390, 720));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      const account = Server(url: 'https://eu.yt.chocolatemoo53.com');
+      await tester.runAsync(() => db.upsertServer(account));
+      final router = RootStackRouter.build(routes: [
+        NamedRouteDef(
+            name: 'RecoveryRoute',
+            path: '/',
+            builder: (_, __) => const Scaffold(
+                body: RecordingMediaHostButton(
+                    failure: RecordingPlaybackFailure(
+                        error: PlaybackFailureReason.separateMediaHost,
+                        reason: PlaybackFailureReason.separateMediaHost,
+                        stage: RecordingFailureStage.video,
+                        instance: account)))),
+        AutoRoute(
+            page: tv
+                ? TvManageSingleServerRoute.page
+                : ManageSingleServerRoute.page),
+      ]);
+      addTearDown(router.dispose);
+      await tester.pumpWidget(BlocProvider<AppCubit>.value(
+        value: app,
+        child: MaterialApp.router(
+          routerConfig: router.config(),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+        ),
+      ));
+      await tester.pumpAndSettle();
+      final heading = find.text('Media companion hosts');
+      await tester.tap(heading);
+      await tester.pumpAndSettle();
+      expect(find.byType(RecordingMediaHostButton), findsNothing);
+      expect(heading.hitTestable(), findsOneWidget);
+      final help = find.text('How do I find this address?');
+      expect(help.hitTestable(), findsOneWidget);
+      if (tv) {
+        final tile = find.ancestor(of: help, matching: find.byType(ListTile));
+        expect(Focus.of(tester.element(tile)).hasFocus, isTrue);
+      }
+      expect(check.requests, isEmpty);
+      expect(db.getServer(account.accountId)!.mediaCompanionOrigins, isEmpty);
+      expect(allowsMediaCompanionDownloads(db, account), isFalse);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+
     testWidgets(
         '${tv ? 'TV' : 'phone'} explicitly allows and removes a companion on one account',
         (tester) async {

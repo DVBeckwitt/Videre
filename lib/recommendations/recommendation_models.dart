@@ -100,7 +100,8 @@ class RecommendationCandidate {
   }
 
   static final _id = RegExp(r'^[A-Za-z0-9_-]{11}$');
-  bool get valid => _id.hasMatch(id) && (data['title'] as String).isNotEmpty;
+  bool get validId => _id.hasMatch(id);
+  bool get valid => validId && (data['title'] as String).isNotEmpty;
 
   String get creatorKey =>
       (data['artistKey'] ?? data['authorId'] ?? '') as String;

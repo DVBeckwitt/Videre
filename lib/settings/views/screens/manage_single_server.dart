@@ -22,8 +22,10 @@ import 'settings.dart';
 @RoutePage()
 class ManageSingleServerScreen extends StatelessWidget {
   final Server server;
+  final bool showMediaHostsFirst;
 
-  const ManageSingleServerScreen({super.key, required this.server});
+  const ManageSingleServerScreen(
+      {super.key, required this.server, this.showMediaHostsFirst = false});
 
   void showAddHeaderDialog(BuildContext context) =>
       showServerHeaderDialog(context);
@@ -53,6 +55,60 @@ class ManageSingleServerScreen extends StatelessWidget {
           bool isLoggedIn =
               (server.authToken != null && server.authToken!.isNotEmpty) ||
                   (server.sidCookie != null && server.sidCookie!.isNotEmpty);
+          final hostActions = [
+            SettingsTile.navigation(
+              title: Text(locals.mediaCompanionHelpTitle),
+              leading: const Icon(Icons.help_outline),
+              onPressed: showMediaCompanionHelp,
+            ),
+            if (supportsMediaCompanionDiscovery)
+              SettingsTile.navigation(
+                title: Text(locals.mediaCompanionFind),
+                leading: const Icon(Icons.search),
+                enabled: companions.length < maxMediaCompanionOrigins,
+                onPressed: (context) => runServerAccountAction(
+                    context, () => findMediaCompanionHosts(context, server)),
+              ),
+            SettingsTile.navigation(
+              title: Text(locals.mediaCompanionAdd),
+              leading: const Icon(Icons.add_link),
+              enabled: companions.length < maxMediaCompanionOrigins,
+              onPressed: (context) => showMediaCompanionDialog(context, server),
+            ),
+          ];
+          final mediaHosts = [
+            if (mediaCompanionInstanceAddress(server)
+                case final String instance)
+              SettingsSection(
+                title: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(locals.mediaCompanionHosts),
+                    Text(
+                      locals.mediaCompanionSettingsScope(instance),
+                      style: TextStyle(color: theme.tileDescriptionTextColor),
+                    ),
+                  ],
+                ),
+                tiles: [
+                  if (showMediaHostsFirst) ...hostActions,
+                  CustomSettingsTile(child: MediaCompanionDownloadTile(server)),
+                  for (final origin in companions)
+                    SettingsTile(
+                      title: Text(origin),
+                      trailing: IconButton(
+                        tooltip: locals.mediaCompanionRemove(origin),
+                        icon: const Icon(Icons.delete_outline),
+                        onPressed: () => runServerAccountAction(
+                            context,
+                            () => cubit.setMediaCompanionOrigin(server, origin,
+                                enabled: false)),
+                      ),
+                    ),
+                  if (!showMediaHostsFirst) ...hostActions,
+                ],
+              ),
+          ];
           return Scaffold(
               appBar: AppBar(
                 title: Text(server.name.isEmpty ? server.url : server.name),
@@ -64,6 +120,7 @@ class ManageSingleServerScreen extends StatelessWidget {
                     lightTheme: theme,
                     darkTheme: theme,
                     sections: [
+                      if (showMediaHostsFirst) ...mediaHosts,
                       SettingsSection(tiles: [
                         SettingsTile.navigation(
                           title: Text(locals.accountName),
@@ -216,62 +273,7 @@ class ManageSingleServerScreen extends StatelessWidget {
                               onPressed: showAddHeaderDialog,
                             )
                           ]),
-                      if (mediaCompanionInstanceAddress(server)
-                          case final String instance)
-                        SettingsSection(
-                          title: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(locals.mediaCompanionHosts),
-                              Text(
-                                locals.mediaCompanionSettingsScope(instance),
-                                style: TextStyle(
-                                    color: theme.tileDescriptionTextColor),
-                              ),
-                            ],
-                          ),
-                          tiles: [
-                            CustomSettingsTile(
-                                child: MediaCompanionDownloadTile(server)),
-                            for (final origin in companions)
-                              SettingsTile(
-                                title: Text(origin),
-                                trailing: IconButton(
-                                  tooltip: locals.mediaCompanionRemove(origin),
-                                  icon: const Icon(Icons.delete_outline),
-                                  onPressed: () => runServerAccountAction(
-                                      context,
-                                      () => cubit.setMediaCompanionOrigin(
-                                          server, origin,
-                                          enabled: false)),
-                                ),
-                              ),
-                            SettingsTile.navigation(
-                              title: Text(locals.mediaCompanionHelpTitle),
-                              leading: const Icon(Icons.help_outline),
-                              onPressed: showMediaCompanionHelp,
-                            ),
-                            if (supportsMediaCompanionDiscovery)
-                              SettingsTile.navigation(
-                                title: Text(locals.mediaCompanionFind),
-                                leading: const Icon(Icons.search),
-                                enabled: companions.length <
-                                    maxMediaCompanionOrigins,
-                                onPressed: (context) => runServerAccountAction(
-                                    context,
-                                    () => findMediaCompanionHosts(
-                                        context, server)),
-                              ),
-                            SettingsTile.navigation(
-                              title: Text(locals.mediaCompanionAdd),
-                              leading: const Icon(Icons.add_link),
-                              enabled:
-                                  companions.length < maxMediaCompanionOrigins,
-                              onPressed: (context) =>
-                                  showMediaCompanionDialog(context, server),
-                            ),
-                          ],
-                        ),
+                      if (!showMediaHostsFirst) ...mediaHosts,
                       SettingsSection(title: const Text(''), tiles: [
                         SettingsTile(
                           enabled: state.canDelete,

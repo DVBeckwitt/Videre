@@ -843,8 +843,10 @@ Future<AudioPlaybackSources?> resolveAudioPlaybackSources({
             resolved: true);
       }
 
-      final chocolateMooIndexed = supportsWatchIndexedDash(video, server, dash);
-      final avoidPublishedDash = chocolateMooIndexed && video.canRoutePublicly;
+      final chocolateSource = chocolateMooWatchIndexes(video, server, dash,
+          allowStandardAudio: knownId == null && playback?.server == server);
+      final avoidPublishedDash =
+          chocolateSource != null && video.canRoutePublicly;
       final dashFirst = preferWatchDash &&
           video.canRoutePublicly &&
           video.liveNow != true &&
@@ -870,14 +872,14 @@ Future<AudioPlaybackSources?> resolveAudioPlaybackSources({
             knownId == null &&
             video.adaptiveFormats?.any((f) => f.audioTrack != null) == false &&
             video.formatStreams?.any((f) => f.audioTrack != null) != true;
-        final chocolateIndexes = chocolateMooIndexed &&
+        final chocolateIndexes = chocolateSource != null &&
             playback?.server == server &&
             (avoidPublishedDash ||
                 selectedChocolateMooCompanion(server) != null);
         final onionIndexes = isNerdVpnOnionUrl(server.url);
         final indexes =
             canGenerate && (ordinaryIndexes || chocolateIndexes || onionIndexes)
-                ? buildWatchDashManifest(video, server, uri,
+                ? buildWatchDashManifest(chocolateSource ?? video, server, uri,
                     allowCompanionTracks:
                         chocolateIndexes && manifestCompanions != null,
                     instanceIndexesOnly: ordinaryIndexes,

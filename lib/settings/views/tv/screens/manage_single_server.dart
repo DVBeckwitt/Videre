@@ -23,8 +23,10 @@ import '../../../states/server_settings.dart';
 @RoutePage()
 class TvManageSingleServerScreen extends StatelessWidget {
   final Server server;
+  final bool showMediaHostsFirst;
 
-  const TvManageSingleServerScreen({super.key, required this.server});
+  const TvManageSingleServerScreen(
+      {super.key, required this.server, this.showMediaHostsFirst = false});
 
   void showAddHeaderDialog(BuildContext context) =>
       showServerHeaderDialog(context, television: true);
@@ -58,10 +60,58 @@ class TvManageSingleServerScreen extends StatelessWidget {
                 (server.authToken != null && server.authToken!.isNotEmpty) ||
                     (server.sidCookie != null && server.sidCookie!.isNotEmpty);
 
+            final hostActions = [
+              SettingsTile(
+                title: locals.mediaCompanionHelpTitle,
+                leading: const Icon(Icons.help_outline),
+                autofocus: showMediaHostsFirst,
+                onSelected: showMediaCompanionHelp,
+              ),
+              if (supportsMediaCompanionDiscovery)
+                SettingsTile(
+                  title: locals.mediaCompanionFind,
+                  leading: const Icon(Icons.search),
+                  enabled: companions.length < maxMediaCompanionOrigins,
+                  onSelected: (context) => _accountAction(
+                      context, () => findMediaCompanionHosts(context, server)),
+                ),
+              SettingsTile(
+                title: locals.mediaCompanionAdd,
+                leading: const Icon(Icons.add_link),
+                enabled: companions.length < maxMediaCompanionOrigins,
+                onSelected: (context) =>
+                    showMediaCompanionDialog(context, server, television: true),
+              ),
+            ];
+            final mediaHosts = [
+              if (mediaCompanionInstanceAddress(server)
+                  case final String instance) ...[
+                SettingsTitle(title: locals.mediaCompanionHosts),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  child: Text(locals.mediaCompanionSettingsScope(instance)),
+                ),
+                if (showMediaHostsFirst) ...hostActions,
+                MediaCompanionDownloadTile(server, television: true),
+                for (final origin in companions)
+                  SettingsTile(
+                    title: origin,
+                    description: locals.mediaCompanionRemove(origin),
+                    trailing: const Icon(Icons.delete_outline),
+                    onSelected: (context) => _accountAction(
+                        context,
+                        () => cubit.setMediaCompanionOrigin(server, origin,
+                            enabled: false)),
+                  ),
+                if (!showMediaHostsFirst) ...hostActions,
+              ],
+            ];
+
             return ListView(
               children: [
                 SettingsTitle(
                     title: server.name.isEmpty ? server.url : server.name),
+                if (showMediaHostsFirst) ...mediaHosts,
                 SettingsTile(
                   title: locals.accountName,
                   description: server.name.isEmpty ? server.url : server.name,
@@ -82,7 +132,7 @@ class TvManageSingleServerScreen extends StatelessWidget {
                   title: locals.useThisServer,
                   onSelected: (context) =>
                       _accountAction(context, () => cubit.useServer(true)),
-                  autofocus: true,
+                  autofocus: !showMediaHostsFirst || mediaHosts.isEmpty,
                   trailing: Switch(
                       onChanged: server.inUse ? null : (value) {},
                       value: server.inUse),
@@ -161,46 +211,7 @@ class TvManageSingleServerScreen extends StatelessWidget {
                   leading: const Icon(Icons.add),
                   onSelected: showAddHeaderDialog,
                 ),
-                if (mediaCompanionInstanceAddress(server)
-                    case final String instance) ...[
-                  SettingsTitle(title: locals.mediaCompanionHosts),
-                  Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 16),
-                    child: Text(locals.mediaCompanionSettingsScope(instance)),
-                  ),
-                  MediaCompanionDownloadTile(server, television: true),
-                  for (final origin in companions)
-                    SettingsTile(
-                      title: origin,
-                      description: locals.mediaCompanionRemove(origin),
-                      trailing: const Icon(Icons.delete_outline),
-                      onSelected: (context) => _accountAction(
-                          context,
-                          () => cubit.setMediaCompanionOrigin(server, origin,
-                              enabled: false)),
-                    ),
-                  SettingsTile(
-                    title: locals.mediaCompanionHelpTitle,
-                    leading: const Icon(Icons.help_outline),
-                    onSelected: showMediaCompanionHelp,
-                  ),
-                  if (supportsMediaCompanionDiscovery)
-                    SettingsTile(
-                      title: locals.mediaCompanionFind,
-                      leading: const Icon(Icons.search),
-                      enabled: companions.length < maxMediaCompanionOrigins,
-                      onSelected: (context) => _accountAction(context,
-                          () => findMediaCompanionHosts(context, server)),
-                    ),
-                  SettingsTile(
-                    title: locals.mediaCompanionAdd,
-                    leading: const Icon(Icons.add_link),
-                    enabled: companions.length < maxMediaCompanionOrigins,
-                    onSelected: (context) => showMediaCompanionDialog(
-                        context, server,
-                        television: true),
-                  ),
-                ],
+                if (!showMediaHostsFirst) ...mediaHosts,
                 const Gap(20),
                 SettingsTile(
                   title: locals.delete,

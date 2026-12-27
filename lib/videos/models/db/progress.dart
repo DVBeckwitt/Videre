@@ -76,6 +76,15 @@ class Progress {
   bool get hasStarted => progress > 0 || (positionSeconds ?? 0) > 0;
   bool get isPartial => progress > 0 && progress < watchedProgressThreshold;
 
+  Duration? automaticStart(int? lengthSeconds) {
+    if (!isPartial) return null;
+    if (lengthSeconds != null && lengthSeconds > 0) {
+      return Duration(seconds: (lengthSeconds * progress).floor());
+    }
+    final saved = resumePosition();
+    return saved > Duration.zero ? saved : null;
+  }
+
   /// Old records only contain a fraction; completed fractions have no useful
   /// seek position. Precise records retain time even after the watched badge
   /// appears, and a changed video duration bounds the saved position.

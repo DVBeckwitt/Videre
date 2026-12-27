@@ -1199,6 +1199,79 @@ void main() {
     expect(hosts, ['watch.example']);
   });
 
+  test('Watch accepts a ChocolateMoo DRC backup only with usable indexes',
+      () async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    final db = globals.db = await SembastSqfDb.createInMemory();
+    addTearDown(db.close);
+    const primary = Server(id: 'primary', url: 'https://watch.example');
+    const backup =
+        Server(id: 'backup', url: 'https://eu.yt.chocolatemoo53.com');
+    const last = Server(id: 'last', url: 'https://last.example');
+    for (final server in [primary, backup, last]) {
+      await db.upsertServer(server);
+    }
+    await InstanceActivityPreferences.save(
+        db,
+        InstanceActivity.video,
+        InstanceActivityPreference(
+            primaryChoice: InstanceActivityPreferences.choiceId(primary),
+            backups: [
+              InstanceActivityPreferences.choiceId(backup),
+              InstanceActivityPreferences.choiceId(last),
+            ]));
+    final media = '${backup.url}/videoplayback?id=clip&sig=x%2By&itag=';
+    for (final indexed in [true, false]) {
+      final id = indexed ? 'ABCDEFGHIJ1' : 'ABCDEFGHIJ2';
+      final origins = <String>[];
+      final client = MockClient((request) async {
+        final origin = request.url.origin;
+        origins.add(origin);
+        if (origin == last.url) return recording(request);
+        return http.Response(
+            jsonEncode({
+              'videoId': id,
+              'title': 'Recording',
+              'isListed': true,
+              'lengthSeconds': 60,
+              'formatStreams': [],
+              if (origin == backup.url)
+                'dashUrl': '$origin/api/manifest/dash/id/$id',
+              'adaptiveFormats': [
+                if (origin == backup.url)
+                  for (final suffix in ['134', '140', '140&xtags=drc%3D1'])
+                    {
+                      'url': '$media$suffix',
+                      'itag': suffix == '134' ? 134 : 140,
+                      'type': suffix == '134'
+                          ? 'video/mp4; codecs="avc1.4d401e"'
+                          : 'audio/mp4; codecs="mp4a.40.2"',
+                      if (suffix == '134') 'size': '640x360',
+                      'init': '0-499',
+                      if (indexed || suffix != '134') 'index': '500-999',
+                      'bitrate': 128000,
+                      'clen': 500000,
+                    },
+              ],
+            }),
+            200,
+            request: request);
+      });
+      addTearDown(client.close);
+      final api = Service(httpClient: client, now: () => now);
+      final plan = await ActivityInstanceRoute.resolve(
+          db, InstanceActivity.video,
+          publicContent: true);
+      final video = await api.getActivityVideo(id, plan,
+          loadObserver: VideoLoadObserver(
+              isCurrent: _current, onRetry: _noRetry, onWatchDetails: (_) {}));
+      expect(video.playbackConnection?.server.url,
+          indexed ? backup.url : last.url);
+      expect(origins, [primary.url, backup.url, if (!indexed) last.url]);
+    }
+  });
+
   test('unplayable ChocolateMoo Watch DASH never trains metadata latency',
       () async {
     debugDefaultTargetPlatformOverride = TargetPlatform.android;

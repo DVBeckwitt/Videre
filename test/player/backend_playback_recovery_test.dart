@@ -1381,6 +1381,42 @@ void main() {
     }
   });
 
+  test('returning to saved quality retires the pending DASH lookup', () async {
+    final saved = await savedVideo(metadataFree: true);
+    final video = savedCubit(saved.current);
+    final response = Completer<http.Response>();
+    final paths = <String>[];
+    retryService.httpClient.close();
+    service = retryService = _RetryService(httpClient: MockClient((req) async {
+      paths.add(req.url.path);
+      if (paths.length == 1) return response.future;
+      return http.Response(_staticDashManifest, 200, request: req);
+    }))
+      ..qualityMetadata = onlineQualities(saved.remote);
+    try {
+      await video.playVideo(false);
+      await _flush();
+      expect(await video.prepareVideoTracks(), isTrue);
+      await video.selectVideoTrack(video.getVideoTracks().indexOf('1440p'));
+      await _flush();
+      expect(paths, ['/manifest.mpd']);
+      expect(sources.single['uri'], saved.uri);
+
+      await video.selectVideoTrack(video.getVideoTracks().indexOf('1080p'));
+      await _flush();
+      expect(video.getVideoTracks(), contains('1440p'));
+      response.complete(http.Response('No check ID.', 400));
+      await _flush();
+      expect(paths, ['/manifest.mpd'],
+          reason: 'The abandoned quality must not request a signed Watch URL.');
+      expect(sources.map((source) => source['uri']), [saved.uri, saved.uri]);
+      expect(player.state.mediaEvent.state, isNot(MediaState.error));
+    } finally {
+      if (!response.isCompleted) response.complete(http.Response('', 200));
+      await video.close();
+    }
+  });
+
   for (final change in ['generation', 'credentials']) {
     test(
         'late DASH refusal cannot restore saved playback after $change changes',

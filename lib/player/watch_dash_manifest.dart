@@ -3,6 +3,7 @@ import 'package:flutter/foundation.dart';
 import '../network/media_companion.dart';
 import '../network/nerdvpn_access.dart';
 import '../settings/models/db/server.dart';
+import '../videos/models/adaptive_format.dart';
 import '../videos/models/video.dart';
 import 'adaptive_dash_manifest.dart';
 import 'media_source.dart';
@@ -80,56 +81,141 @@ import 'models/watch_audio_track.dart';
 
 /// ChocolateMoo's published Android VOD slots may overlap. Its indexed
 /// manifest is eligible only for a single audio track on the instance.
-bool supportsWatchIndexedDash(Video video, Server server, String? dash) {
-  final manifest = dash == null ? null : Uri.tryParse(dash);
-  return manifest != null &&
-      !kIsWeb &&
-      defaultTargetPlatform == TargetPlatform.android &&
-      isChocolateMooInstance(server) &&
-      video.liveNow != true &&
-      video.isUpcoming != true &&
-      !hasRepeatedAudioItag(video.adaptiveFormats ?? const []) &&
-      (video.adaptiveFormats
-                  ?.where((format) =>
-                      format.type.trim().toLowerCase().startsWith('audio/'))
-                  .map((format) => watchAudioTrackId(format.audioTrack))
-                  .toSet()
-                  .length ??
-              0) <=
-          1 &&
-      validatedMediaUrl(dash, server) != null &&
-      manifest.path == '/api/manifest/dash/id/${video.videoId}';
+Video? chocolateMooWatchIndexes(Video video, Server server, String? dash,
+    {bool allowStandardAudio = false}) {
+  if (kIsWeb ||
+      defaultTargetPlatform != TargetPlatform.android ||
+      video.liveNow == true ||
+      video.isUpcoming == true ||
+      dash == null ||
+      !isChocolateMooInstance(server) ||
+      validatedMediaUrl(dash, server) == null ||
+      Uri.parse(dash).path != '/api/manifest/dash/id/${video.videoId}') {
+    return null;
+  }
+  final formats = video.adaptiveFormats ?? const <AdaptiveFormat>[];
+  if (!hasRepeatedAudioItag(formats)) {
+    final ids =
+        formats.where(_audio).map((f) => watchAudioTrackId(f.audioTrack));
+    return ids.toSet().length <= 1 ? video : null;
+  }
+  return allowStandardAudio &&
+          video.canRoutePublicly &&
+          !formats.any((f) => f.audioTrack != null) &&
+          video.formatStreams?.any((f) => f.audioTrack != null) != true
+      ? _watchIndexSource(video, server)
+      : null;
+}
+
+bool _audio(AdaptiveFormat format) =>
+    format.type.trim().toLowerCase().startsWith('audio/');
+
+// A DRC twin changes loudness. Keep the original signed URL only when every
+// compressed rendition has an unambiguous match and no language is encoded.
+Video? _watchIndexSource(Video video, Server server, {bool fallback = false}) {
+  const selectors = {
+    'lang',
+    'language',
+    'track',
+    'track_id',
+    'audiotrack',
+    'audiotrackid',
+    'audio_track_id',
+    'audio_track',
+    'vlang',
+    'drc'
+  };
+  final formats = video.adaptiveFormats ?? const <AdaptiveFormat>[];
+  final requireVideoIdentity = NerdVpnAccess.supports(server);
+  final standard = <String, AdaptiveFormat>{};
+  final compressed = <String, AdaptiveFormat>{};
+  String? recording;
+  for (final format in formats) {
+    final uri = Uri.tryParse(format.url);
+    if (uri == null ||
+        !fallback && (uri.hasFragment || uri.path != '/videoplayback')) {
+      return null;
+    }
+    final Map<String, List<String>> query;
+    try {
+      query = uri.queryParametersAll;
+    } on FormatException {
+      return null;
+    }
+    if (!fallback && query.keys.any(isMediaSliceParameter)) return null;
+    final audio = _audio(format);
+    if (!audio && !requireVideoIdentity) continue;
+    final id = query['id']?.singleOrNull;
+    // Legacy fallback URLs may omit identity, but cannot contradict it.
+    if ((!fallback || query.containsKey('id')) &&
+        (id == null || id.isEmpty || recording != null && id != recording)) {
+      return null;
+    }
+    if ((!fallback || query.containsKey('itag')) &&
+        query['itag']?.singleOrNull != format.itag) {
+      return null;
+    }
+    recording ??= id;
+    if (fallback) continue;
+    if (validatedMediaUrl(format.url, server) == null) return null;
+    if (!audio) continue;
+    final tags = query['xtags'];
+    if (query.keys.any((key) =>
+            selectors.contains(key.toLowerCase()) ||
+            key != 'xtags' && key.toLowerCase() == 'xtags') ||
+        tags != null && tags.singleOrNull != 'drc=1') {
+      return null;
+    }
+    final group = tags == null ? standard : compressed;
+    if (group.containsKey(format.itag)) return null;
+    group[format.itag] = format;
+  }
+  if (compressed.isEmpty) return video;
+  if (compressed.values.any((f) => standard[f.itag]?.type != f.type)) {
+    return null;
+  }
+  return video.copyWith(adaptiveFormats: [
+    for (final format in formats)
+      if (compressed[format.itag] != format) format,
+  ]);
 }
 
 String? buildWatchDashManifest(Video video, Server server, Uri manifestUri,
-        {bool allowCompanionTracks = false,
-        bool instanceIndexesOnly = false,
-        VoidCallback? onBlockedMediaOrigin}) =>
-    buildAdaptiveDashManifest(
-      formats: video.adaptiveFormats ?? const [],
-      duration: Duration(seconds: video.lengthSeconds ?? 0),
-      requireConsecutiveRanges: instanceIndexesOnly,
-      requireAllVideoFormats: instanceIndexesOnly,
-      resolveMediaUrl: (value) {
-        final url = resolveMediaReference(value, server);
-        if (url == null) return null;
-        final track = Uri.parse(url);
-        if (isMediaCompanionAccountRoute(track)) return null;
-        if (instanceIndexesOnly &&
-            (!sameMediaOrigin(track, manifestUri) ||
-                track.path != '/videoplayback')) {
-          return null;
-        }
-        if (allowCompanionTracks && allowsMediaCompanion(server, track)) {
-          return url;
-        }
-        final target = proxiedPlaybackMediaUrl(url, server,
-            onBlockedMediaOrigin: onBlockedMediaOrigin);
-        return target != null && sameMediaOrigin(Uri.parse(target), manifestUri)
-            ? target
-            : null;
-      },
-    );
+    {bool allowCompanionTracks = false,
+    bool instanceIndexesOnly = false,
+    VoidCallback? onBlockedMediaOrigin}) {
+  if (isNerdVpnPublicUrl(server.url) && NerdVpnAccess.supports(server)) {
+    final source =
+        _watchIndexSource(video, server, fallback: !instanceIndexesOnly);
+    if (source == null) return null;
+    video = source;
+  }
+  return buildAdaptiveDashManifest(
+    formats: video.adaptiveFormats ?? const [],
+    duration: Duration(seconds: video.lengthSeconds ?? 0),
+    requireConsecutiveRanges: instanceIndexesOnly,
+    requireAllVideoFormats: instanceIndexesOnly,
+    resolveMediaUrl: (value) {
+      final url = resolveMediaReference(value, server);
+      if (url == null) return null;
+      final track = Uri.parse(url);
+      if (isMediaCompanionAccountRoute(track)) return null;
+      if (instanceIndexesOnly &&
+          (!sameMediaOrigin(track, manifestUri) ||
+              track.path != '/videoplayback')) {
+        return null;
+      }
+      if (allowCompanionTracks && allowsMediaCompanion(server, track)) {
+        return url;
+      }
+      final target = proxiedPlaybackMediaUrl(url, server,
+          onBlockedMediaOrigin: onBlockedMediaOrigin);
+      return target != null && sameMediaOrigin(Uri.parse(target), manifestUri)
+          ? target
+          : null;
+    },
+  );
+}
 
 /// ChocolateMoo can advertise a playable HLS soundtrack alongside broken
 /// progressive renditions. The published VOD DASH endpoint may select another
@@ -168,7 +254,7 @@ String? buildWatchDashManifest(Video video, Server server, Uri manifestUri,
       ? hls
       : null;
   final dash = admit(video.dashUrl);
-  final manifest = supportsWatchIndexedDash(video, server, dash)
+  final manifest = chocolateMooWatchIndexes(video, server, dash) != null
       ? buildWatchDashManifest(video, server, Uri.parse(dash!),
           allowCompanionTracks: !selectedOriginOnly,
           onBlockedMediaOrigin: onBlockedMediaOrigin)

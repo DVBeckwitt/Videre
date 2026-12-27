@@ -21,6 +21,7 @@ import java.io.IOException
 import java.math.BigInteger
 import java.nio.ByteBuffer
 import java.security.MessageDigest
+import okio.ByteString.Companion.toByteString
 
 /** A local candidate may be skipped, but its bytes must never become remote cache spans. */
 class LocalDownloadUnavailable : IOException("The saved rendition is unavailable.")
@@ -325,7 +326,7 @@ private fun hashDownload(handle: OpenDownload, blockHashes: MutableList<ByteArra
         position += count
     }
     handle.checkCurrent()
-    return digest.digest().joinToString("") { "%02x".format(it) }
+    return digest.digest().toByteString().hex()
 }
 
 /** Opaque handle identity for local comparisons. Contains no file paths or account information. */

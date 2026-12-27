@@ -17,7 +17,8 @@ const _watchOptionalMetadataFields = {
 enum _PlaybackMetadataProjection {
   playbackOnly,
   watch,
-  music;
+  music,
+  musicBrowse;
 
   String get fields {
     if (this == playbackOnly) {
@@ -26,7 +27,8 @@ enum _PlaybackMetadataProjection {
     const common = '${Service._playbackMetadataFields},author,authorId,'
         'authorUrl,videoThumbnails,isShort,chapters,musicMetadata,authorVerified,'
         'genre,viewCount,published';
-    return this == music
+    if (this == music) return '$common,description,authorThumbnails';
+    return this == musicBrowse
         ? '$common,description,descriptionHtml,authorThumbnails'
         : '$common,viewCountText,publishedText,likeCount,dislikeCount,'
             'isFamilyFriendly,allowedRegions,genreUrl,subCountText,'

@@ -496,6 +496,7 @@ class RecommendationService extends ChangeNotifier {
       bool includeCommunityHidden = false,
       Iterable<String> hiddenArtists = const [],
       bool includeMasked = false,
+      bool allowUntitled = false,
       int limit = recommendationMaximumCandidates}) sync* {
     if (!_current || limit <= 0) return;
     final music = domain == RecommendationDomain.music;
@@ -515,7 +516,7 @@ class RecommendationService extends ChangeNotifier {
       final candidate = music
           ? RecommendationCandidate.fromMusicVideo(video)
           : RecommendationCandidate.video(video);
-      if (!candidate.valid ||
+      if (!(allowUntitled ? candidate.validId : candidate.valid) ||
           _isBlockedId(domain, state, candidate.id) ||
           _isBlockedCreator(domain, state, blockedCreators, candidate.data) ||
           !_allowed(video,
@@ -543,6 +544,16 @@ class RecommendationService extends ChangeNotifier {
               limit: limit)
           .map((entry) => entry.$1)
           .toList();
+
+  List<Video> eligibleWatchQueue(Video current) => _admitted(
+          RecommendationDomain.video,
+          current.recommendedVideos.where((video) =>
+              video.videoId != current.videoId && video.isUpcoming != true),
+          (video) => video,
+          allowUntitled: true,
+          limit: current.recommendedVideos.length)
+      .map((entry) => entry.$1)
+      .toList();
 
   List<MusicTrack> eligibleMusic(Iterable<MusicTrack> tracks,
           {bool includeCommunityHidden = false,

@@ -36,6 +36,7 @@ import 'package:clipious/settings/states/settings.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
 import 'package:clipious/videos/models/adaptive_format.dart';
 import 'package:clipious/videos/models/caption.dart';
+import 'package:clipious/videos/models/db/progress.dart';
 import 'package:clipious/videos/models/format_stream.dart';
 import 'package:clipious/videos/models/sponsor_segment.dart';
 import 'package:clipious/videos/models/sponsor_segment_types.dart';
@@ -133,6 +134,7 @@ void main() {
   late TestPlayerCubit player;
   late List<String> sources;
   late int nativeDurationMs;
+  Map<dynamic, dynamic>? createOptions;
   Completer<int>? pendingPosition;
   Completer<void>? pendingSeek;
   late List<Map<dynamic, dynamic>> nativeSources;
@@ -169,6 +171,7 @@ void main() {
     player = TestPlayerCubit(PlayerState.init(null), settings);
     sources = [];
     nativeDurationMs = 60000;
+    createOptions = null;
     pendingPosition = null;
     pendingSeek = null;
     nativeSources = [];
@@ -192,7 +195,10 @@ void main() {
             const StandardMessageCodec().encodeMessage(<Object?>[null]));
     messenger.setMockMethodCallHandler(events, (_) async => null);
     messenger.setMockMethodCallHandler(channel, (call) async {
-      if (call.method == 'create') return {'textureId': 1};
+      if (call.method == 'create') {
+        createOptions = call.arguments;
+        return {'textureId': 1};
+      }
       if (call.method == 'position') {
         final position = pendingPosition;
         pendingPosition = null;
@@ -685,6 +691,15 @@ void main() {
         expect(await pending, isNull);
       });
     }
+  });
+
+  test('Watch sends the Android player bounded buffering durations', () async {
+    final video = await createWatch(_video('buffer', heights: [360]));
+    await video.playVideo(false);
+    expect(createOptions?['minBufferMs'], 25000);
+    expect(createOptions?['maxBufferMs'], 50000);
+    expect(createOptions?['bufferForPlaybackMs'], 3000);
+    expect(createOptions?['bufferForPlaybackAfterRebufferMs'], 6000);
   });
 
   test('Watch startup exposes the native duration for a video with no length',
@@ -2654,6 +2669,82 @@ void main() {
         return video;
       }
 
+      const plain =
+          '$origin/videoplayback?id=one&itag=140&sig=x%2By&part=1&part=2';
+      const compressed = '$plain&xtags=drc%3D1';
+
+      for (final first in [true, false]) {
+        test('uses standard audio for a DRC pair (compressed first $first)',
+            () async {
+          final video = await open([
+            adaptive(picture, '134', height: 360),
+            adaptive(first ? compressed : plain, '140'),
+            adaptive(first ? plain : compressed, '140'),
+          ], serverDefault: !first, retry: first, advertiseHls: true);
+
+          expect(manifestRequests, isEmpty);
+          expect(sources, ['$origin$dashQuery']);
+          final body =
+              video.videoController!.betterPlayerDataSource!.inlineDashManifest;
+          expect(body, contains(plain.replaceAll('&', '&amp;')));
+          expect(body, isNot(contains('xtags')));
+          if (first) {
+            expect(
+                nativeSources.single['playbackCache']['networkOnly'], isTrue);
+          }
+        });
+      }
+
+      for (final (reason, variant) in [
+        ('other language', '$plain&xtags=lang%3Dfr'),
+        ('other ID', compressed.replaceFirst('id=one', 'id=two')),
+        ('other itag', compressed.replaceFirst('itag=140', 'itag=139')),
+        ('duplicate hint', '$compressed&xtags=drc%3D1'),
+        ('extra language', '$compressed&language=fr'),
+        ('partial segment', '$compressed&range=5000-5999'),
+        ('invalid encoding', '$compressed&other=%FF'),
+        ('third rendition', compressed),
+        ('declared track', compressed),
+        ('saved language', compressed),
+        ('live', compressed),
+        ('restricted', compressed),
+      ]) {
+        test('keeps published DASH for ambiguous DRC audio ($reason)',
+            () async {
+          await open([
+            adaptive(picture, '134', height: 360),
+            adaptive(plain, '140'),
+            adaptive(variant, '140')
+              ..audioTrack = reason == 'declared track'
+                  ? const AudioTrack(id: 'fr.1', displayName: 'French')
+                  : null,
+            if (reason == 'third rendition')
+              adaptive('$plain&xtags=lang%3Den', '140'),
+          ],
+              watchAudioTrack: reason == 'saved language' ? 'fr.1' : null,
+              live: reason == 'live',
+              listed: reason != 'restricted');
+
+          expect(manifestRequests, [Uri.parse('$origin$dashQuery')]);
+          expect(sources, [signedManifest]);
+        });
+      }
+
+      test('a DRC pair never grants an unapproved picture host', () async {
+        await open([
+          adaptive(picture, '134', height: 360),
+          adaptive(plain, '140'),
+          adaptive(compressed, '140'),
+        ], grant: false);
+
+        expect(manifestRequests, isEmpty);
+        expect(nativeSources, isEmpty);
+        expect(
+            player.state.mediaEvent.value,
+            isA<RecordingPlaybackFailure>().having((failure) => failure.reason,
+                'reason', PlaybackFailureReason.separateMediaHost));
+      });
+
       test('uses byte-indexed metadata on ordinary server-default Watch',
           () async {
         await settings.setLastVideoQuality(360);
@@ -3222,6 +3313,185 @@ void main() {
       });
     }
 
+    test('restores the saved Watch position if NerdVPN returns zero length',
+        () async {
+      await db.saveProgress(
+          Progress(0.35, 'startup', positionSeconds: 21, durationSeconds: 60));
+      const server = Server(url: nerdVpn);
+      await db.upsertServer(server);
+      await db.useServer(server);
+      final entry = Video(
+          videoId: 'startup',
+          lengthSeconds: 0,
+          isListed: true,
+          adaptiveFormats: [],
+          formatStreams: [],
+          dashUrl: '$nerdVpn$dashPath',
+          playbackConnection:
+              BackendPlayback(await db.getCurrentlySelectedServer()));
+      final watch = await createWatch(entry);
+      await watch.playVideo(false);
+      await _flush();
+      expect(nativeSources.single['initialPositionMs'], 21000);
+      expect(player.duration, const Duration(seconds: 60));
+      await player.saveProgress(30);
+      final saved = db.getVideoPlaybackProgress('startup');
+      expect(saved.positionSeconds, 30);
+      expect(saved.durationSeconds, 60);
+    });
+
+    group('NerdVPN indexed startup', () {
+      const dash = '$nerdVpn$dashQuery';
+      const picture = '$nerdVpn/videoplayback?id=clip&itag=134&sig=b%2Fo';
+      const audio = '$nerdVpn/videoplayback?id=clip&itag=140&sig=a%2Fb';
+      Future<_VideoPlayer> open(
+          {bool automatic = false,
+          List<int> heights = const [360],
+          bool selector = false,
+          bool drc = false,
+          bool urlLanguage = false,
+          String videoUrl = picture,
+          bool label = false,
+          bool incomplete = false,
+          bool retry = false}) async {
+        final server = selector || retry
+            ? BackendSelector('COMPANION_ID', const [
+                BackendOption('1', 'First'),
+                BackendOption('2', 'Second')
+              ]).withSelection(const Server(url: nerdVpn), '1')
+            : const Server(url: nerdVpn);
+        await db.upsertServer(server);
+        await db.useServer(server);
+        if (!automatic) await settings.setUseDash(true);
+        final saved = await db.getCurrentlySelectedServer();
+        final route = retry
+            ? BackendPlayback(saved, backendRetries: 1).next()!
+            : BackendPlayback(saved);
+        final entry = _video('startup', heights: heights, serverUrl: nerdVpn)
+            .copyWith(
+                isListed: true,
+                liveNow: false,
+                lengthSeconds: 60,
+                dashUrl: '$nerdVpn$dashPath',
+                playbackConnection: route,
+                adaptiveFormats: [
+              adaptive(videoUrl, '134', height: 360)
+                ..index = incomplete ? '700-999' : '500-999',
+              adaptive(audio, '140')
+                ..audioTrack = label
+                    ? const AudioTrack(id: 'fr.1', displayName: 'French')
+                    : null,
+              if (urlLanguage)
+                adaptive(
+                    '$nerdVpn/videoplayback?id=clip&itag=251&xtags=lang%3Dfr',
+                    '251'),
+              if (drc) adaptive('$audio&xtags=drc%3D1', '140')
+            ]);
+        final cubit = await createWatch(entry);
+        await cubit.playVideo(false);
+        await _flush();
+        return cubit;
+      }
+
+      for (final selected in [true, false]) {
+        test(
+            'uses the signed API ranges on an initial tap (selector $selected)',
+            () async {
+          final cubit = await open(selector: selected, drc: selected);
+          expect(sources, [dash]);
+          expect(manifestRequests, isEmpty);
+          final source = cubit.videoController!.betterPlayerDataSource!;
+          expect(source.inlineDashManifest,
+              contains(picture.replaceAll('&', '&amp;')));
+          expect(source.inlineDashManifest,
+              contains(audio.replaceAll('&', '&amp;')));
+          expect(source.inlineDashManifest, isNot(contains('xtags')));
+          if (selected) expect(source.headers?['Cookie'], 'COMPANION_ID=1');
+        });
+      }
+
+      test('reserves both DASH slots before advertising progressive qualities',
+          () async {
+        final cubit = await open(
+            automatic: true,
+            heights: const [2160, 1440, 1080, 960, 720, 480, 360, 240, 144]);
+        final streams =
+            cubit.videoController!.betterPlayerDataSource!.resolutions!;
+        expect(streams, hasLength(8));
+        expect(streams.values, contains(sources.single));
+      });
+
+      test('keeps progressive first with no explicit DASH preference',
+          () async {
+        await open(automatic: true, drc: true);
+        expect(sources, ['$nerdVpn/startup-360.mp4']);
+        expect(manifestRequests, isEmpty);
+      });
+
+      for (final kind in [
+        'language',
+        'URL language',
+        'missing index',
+        'retry'
+      ]) {
+        test('keeps the signed manifest for $kind', () async {
+          await open(
+              label: kind == 'language',
+              urlLanguage: kind == 'URL language',
+              incomplete: kind == 'missing index',
+              retry: kind == 'retry');
+          expect(manifestRequests, [Uri.parse(dash)]);
+          expect(sources, [dash]);
+        });
+      }
+
+      for (final url in [
+        picture.replaceFirst('id=clip', 'id=other'),
+        picture.replaceFirst('itag=134', 'itag=137')
+      ]) {
+        test('keeps the signed manifest for inconsistent video identity $url',
+            () async {
+          await open(videoUrl: url);
+          expect(manifestRequests, [Uri.parse(dash)]);
+          expect(sources, [dash]);
+        });
+
+        test('skips mixed indexes after a missing signature for $url',
+            () async {
+          service.httpClient.close();
+          service = Service(httpClient: MockClient((request) async {
+            manifestRequests.add(request.url);
+            return request.url.path == '/watch'
+                ? http.Response('<html></html>', 200, request: request)
+                : http.Response('No check ID.', 400, request: request);
+          }));
+          await open(videoUrl: url);
+          expect(manifestRequests.map((uri) => uri.path), [dashPath, '/watch']);
+          expect(sources, ['$nerdVpn/startup-360.mp4']);
+        });
+      }
+
+      test('keeps the published MPD behind a failed generated source',
+          () async {
+        failedSources.add(dash);
+        await open();
+        expect(manifestRequests, [Uri.parse(dash)]);
+        expect(sources, [dash, dash, '$nerdVpn/startup-360.mp4']);
+        expect(
+            nativeSources.first['inlineDashManifest'], contains('indexRange'));
+      });
+
+      test('a rate limit ends playback before the signed MPD fallback',
+          () async {
+        rateLimitedSources.add(dash);
+        await open();
+        expect(manifestRequests, isEmpty);
+        expect(sources, [dash]);
+        expect(
+            nativeSources.single['inlineDashManifest'], contains('indexRange'));
+      });
+    });
+
     test('onion API tracks provide HD without the protected browser manifest',
         () async {
       const onion = 'http://$nerdVpnOnionHost';
@@ -3284,6 +3554,50 @@ void main() {
             enabled ? [Uri.parse('$onion$dashQuery')] : isEmpty);
         expect(
             sources, [enabled ? '$onion$dashQuery' : '$onion/startup-360.mp4']);
+      });
+    }
+
+    for (final redirect in [false, true]) {
+      test(
+          'closing Watch retires the pending DASH request (redirect: $redirect)',
+          () async {
+        await settings.setUseDash(true);
+        final started = Completer<void>();
+        final release = Completer<void>();
+        service.httpClient.close();
+        service = Service(httpClient: MockClient((request) async {
+          manifestRequests.add(request.url);
+          if (manifestRequests.length == 1) {
+            started.complete();
+            await release.future;
+            return redirect
+                ? http.Response('', 302,
+                    headers: {'location': '/moved.mpd'}, request: request)
+                : http.Response('No check ID.', 400, request: request);
+          }
+          return http.Response('<MPD type="static"/>', 200, request: request);
+        }));
+        final video = await createStartupVideo();
+        final playback = video.playVideo(false);
+        try {
+          await started.future;
+          await video.close();
+          await playback;
+        } finally {
+          release.complete();
+        }
+        await pumpEventQueue();
+        final original = Uri.parse('$nerdVpn$dashQuery');
+        expect(manifestRequests, [original]);
+        expect(sources, isEmpty);
+
+        final next = original.replace(path: '/api/manifest/dash/id/next');
+        final server = await db.getCurrentlySelectedServer();
+        expect(
+            await service.dashManifestResolver
+                .resolve(next.toString(), 'next', server),
+            next.toString());
+        expect(manifestRequests, [original, next]);
       });
     }
 

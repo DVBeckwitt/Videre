@@ -388,8 +388,10 @@ void main() {
         'TV Watch observes related-video settings ($autoplay, $distractionFree, $hideSuggested)',
         (tester) async {
       service = _Service(recommendations: const [
-        Video(videoId: 'next', title: 'Recommended video'),
-        Video(videoId: 'filtered', title: 'Filtered video', filterHide: true),
+        Video(videoId: 'nextVideo01', title: 'Recommended video'),
+        Video(
+            videoId: 'filtered001', title: 'Filtered video', filterHide: true),
+        Video(videoId: 'short', title: 'Invalid recording ID'),
       ]);
       final router = _Router();
       addTearDown(router.dispose);
@@ -424,7 +426,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(router.playback?.startAt, const Duration(seconds: 12));
       expect(router.playback?.videos.map((video) => video.videoId),
-          ['video', if (autoplay && visible) 'next']);
+          ['video', if (autoplay && visible) 'nextVideo01']);
       expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox.shrink());
     });

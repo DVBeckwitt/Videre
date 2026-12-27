@@ -16,7 +16,8 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 open class NerdVpnMediaLoadErrorPolicy : DefaultLoadErrorHandlingPolicy() {
     override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorInfo): Long {
         if (isRateLimited(loadErrorInfo.exception) ||
-            NadekoMediaRefusal.isPresent(loadErrorInfo.exception)) return C.TIME_UNSET
+            NadekoMediaRefusal.isPresent(loadErrorInfo.exception) ||
+            MediaOriginFailure.isBlocked(loadErrorInfo.exception)) return C.TIME_UNSET
         // The guard already revalidated the bytes, or the response requested a cooldown.
         if (generateSequence<Throwable>(loadErrorInfo.exception) { it.cause }.take(16)
                 .any { it is InvalidMediaRangeResponse || it is UnexpectedMediaDocument ||

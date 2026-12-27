@@ -145,6 +145,7 @@ import androidx.media3.common.TrackSelectionParameters
 
 // import com.google.android.exoplayer2.upstream.DataSource
 import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.PlaceholderDataSource
 
 //import com.google.android.exoplayer2.upstream.DefaultDataSource
 
@@ -935,7 +936,7 @@ internal class RiverPlayer(
 
             C.TYPE_DASH -> DashMediaSource.Factory(
                 DefaultDashChunkSource.Factory(sourceFactory(PlaybackCacheRequest.ADAPTIVE_MEDIA)),
-                manifestFactory()
+                if (inlineDashManifest == null) manifestFactory() else PlaceholderDataSource.FACTORY
             )
 
             C.TYPE_HLS -> {

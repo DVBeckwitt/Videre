@@ -294,14 +294,7 @@ String? _representationKey({
   if (query == null) return null;
   // A partial URL has a different byte-zero from the complete representation.
   // Treat it conservatively until a segment-aware identity is explicitly given.
-  if (query.keys.any((name) => const {
-        'range',
-        'sq',
-        'segment',
-        'segment_index',
-        'start',
-        'end',
-      }.contains(name.toLowerCase()))) {
+  if (query.keys.any(isMediaSliceParameter)) {
     return null;
   }
   for (final field in [

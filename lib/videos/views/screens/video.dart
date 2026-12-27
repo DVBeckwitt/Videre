@@ -83,12 +83,15 @@ class _VideoScreenState extends State<VideoScreen> {
     _scheduleAutoplay();
   }
 
+  bool _shouldAutoplay(SettingsCubit settings) =>
+      widget.playNow ?? settings.state.autoplayVideoOnLoad;
+
   VideoCubit _openVideoCubit() {
     final downloads = context.read<DownloadManagerCubit>();
     final player = context.read<PlayerCubit>();
     final settings = context.read<SettingsCubit>();
     final selection = widget.selection;
-    final prepare = widget.playNow == true &&
+    final prepare = _shouldAutoplay(settings) &&
         widget.startAt == null &&
         selection?.publicContent == true;
     if (prepare) {
@@ -124,7 +127,7 @@ class _VideoScreenState extends State<VideoScreen> {
         cubit.state.error.isNotEmpty) {
       return;
     }
-    if (!(widget.playNow ?? cubit.settings.state.autoplayVideoOnLoad)) {
+    if (!_shouldAutoplay(cubit.settings)) {
       await cubit.showDeferredDetails();
       return;
     }
@@ -298,8 +301,7 @@ class _VideoScreenState extends State<VideoScreen> {
 
     final deviceType = getDeviceType();
 
-    final autoplay = widget.playNow ??
-        context.read<SettingsCubit>().state.autoplayVideoOnLoad;
+    final autoplay = _shouldAutoplay(context.read<SettingsCubit>());
     final (distractionFreeMode, hideComments, showSuggestedVideos) =
         context.select((SettingsCubit cubit) => (
               cubit.state.distractionFreeMode,

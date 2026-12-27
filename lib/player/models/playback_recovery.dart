@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:just_audio/just_audio.dart' show PlayerException;
 
 import '../../l10n/generated/app_localizations.dart';
@@ -35,6 +36,16 @@ bool canOfferRecordingBackupFor(Object error) =>
     (error.responseWasHtml ||
         const {null, '', 'not found', '404', '404 not found'}
             .contains(error.errorCode?.trim().toLowerCase()));
+
+bool hasWatchStreams(Video source, {required bool audio}) =>
+    source.formatStreams?.any((stream) => !stream.isLegacyHd720) == true ||
+    (!audio || !kIsWeb && defaultTargetPlatform == TargetPlatform.android) &&
+        (source.dashUrl?.trim().isNotEmpty == true ||
+            source.hlsUrl?.trim().isNotEmpty == true) ||
+    audio &&
+        source.adaptiveFormats?.any((format) =>
+                format.type.trim().toLowerCase().startsWith('audio/')) ==
+            true;
 
 bool isKnownPublicRecording(Video video) =>
     video.canRoutePublicly &&

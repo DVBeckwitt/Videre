@@ -92,6 +92,7 @@ class DeArrow {
       IDbClient library,
       _EnrichmentDeadline? deadline,
       bool Function() current) async {
+    if (video.hasRestrictedWatchVisibility) return video;
     final cache = cachedMetadata(library, video.videoId);
     var result = video;
     if (cache != null) {

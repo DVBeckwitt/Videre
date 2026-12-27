@@ -17,6 +17,7 @@ import '../../globals.dart';
 import '../../downloads/services/download_playback_source.dart';
 import '../../main.dart';
 import '../../network/gateway_session_bridge.dart';
+import '../../network/http_request_cancellation.dart';
 import '../../network/media_companion.dart';
 import '../../network/nerdvpn_access.dart';
 import '../../network/network_proxy.dart';
@@ -206,18 +207,19 @@ List<BetterPlayerDataSource> _buildPlaybackDataSources(
           .map((format) => watchAudioTrackId(format.audioTrack))
           .toSet() ??
       const <String?>{};
-  final canUseChocolateMooIndexes =
-      supportsWatchIndexedDash(video, server, dash);
+  final chocolateIndexes = chocolateMooWatchIndexes(video, server, dash,
+      allowStandardAudio:
+          preferredAudioTrack == null && route?.server == server);
   final avoidPublishedChocolateMooDash =
-      canUseChocolateMooIndexes && video.canRoutePublicly;
+      chocolateIndexes != null && video.canRoutePublicly;
   var indexedOriginBlocked = false;
-  final indexedManifest = canUseChocolateMooIndexes &&
+  final indexedManifest = chocolateIndexes != null &&
           (preferredAudioTrack == null ||
               audioTrackIds.contains(preferredAudioTrack)) &&
           route?.server == server &&
           (avoidPublishedChocolateMooDash ||
               selectedChocolateMooCompanion(server) != null)
-      ? buildWatchDashManifest(video, server, manifestUri!,
+      ? buildWatchDashManifest(chocolateIndexes, server, manifestUri!,
           allowCompanionTracks: mediaCompanions != null,
           onBlockedMediaOrigin: () => indexedOriginBlocked = true)
       : null;
@@ -286,6 +288,13 @@ List<BetterPlayerDataSource> _buildPlaybackDataSources(
   final streams = [...matchingStreams, ...ordinaryStreams];
   // ChocolateMoo's published VOD slots can return overlapping segments.
   // Without usable indexes, try a combined stream, HLS or an admitted backup.
+  final nerdVpn = NerdVpnAccess.supports(server);
+  final nerdVpnIndexes = nerdVpn &&
+      isNerdVpnPublicUrl(server.url) &&
+      hls == null &&
+      route != null &&
+      !route.manualSelection &&
+      route.retryIndex == 0;
   final preferDashBeforeHls = preferDash &&
       dash != null &&
       !kIsWeb &&
@@ -295,7 +304,7 @@ List<BetterPlayerDataSource> _buildPlaybackDataSources(
       video.isUpcoming != true &&
       (preferredAudioTrack == null || indexedManifest != null) &&
       !server.gatewayEnabled &&
-      !NerdVpnAccess.supports(server) &&
+      (!nerdVpn || nerdVpnIndexes) &&
       !TorBrowser.isOnionAddress(Uri.parse(server.url)) &&
       crossProfileIsCurrent == null &&
       (indexedManifest != null ||
@@ -318,7 +327,7 @@ List<BetterPlayerDataSource> _buildPlaybackDataSources(
           !route.requiresFreshMedia &&
           !isChocolateMooInstance(server) &&
           !isNadekoPlaybackOrigin(server) &&
-          server.backendSelector == null &&
+          (server.backendSelector == null || nerdVpnIndexes) &&
           preferredAudioTrack == null &&
           video.musicMetadata == null &&
           video.adaptiveFormats?.any((f) => f.audioTrack != null) == false &&
@@ -375,7 +384,11 @@ List<BetterPlayerDataSource> _buildPlaybackDataSources(
   final startupStream = selectedStartupStream;
 
   void addProgressive() {
-    final reservedDash = startupStream == null ? 0 : 1;
+    final reservedDash = startupStream == null
+        ? 0
+        : instanceManifest == null
+            ? 1
+            : 2;
     final accepted = streams
         .where((stream) => !seen.contains(_sourceKey(stream.url)))
         .take(_maxPlaybackSources - sources.length - reservedDash)
@@ -1052,8 +1065,7 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
     player.unregisterWatchPositionReader(_watchPositionReader);
     // Retire native callbacks before awaiting teardown. A new Watch decoder
     // can mount for the same queue occurrence after a quick mode round trip.
-    _playbackGeneration++;
-    videoController?.videoPlayerController?.cancelPendingStartupPlay();
+    _nextPlaybackGeneration();
     PlaybackInstanceFallback.revision.removeListener(_revalidateBackupConsent);
     await _subtitleSizeSubscription.cancel();
     await stopForProxyChange();
@@ -1084,7 +1096,7 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
     _localSubtitleSource = null;
     _localSubtitleSelected = false;
     dismissSubtitleFailure();
-    _playbackGeneration++;
+    _nextPlaybackGeneration();
     _clearDiscoveredAudio();
     _subtitleTimingPlayback = null;
     _clearQualityPreparation();
@@ -1096,7 +1108,6 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
     _playbackVideoId = null;
     _backendRecoveryPending = false;
     _requestedPlaying = false;
-    _cancelSetup();
     _controllerSetup = null;
     _controllerSetupAttempt = null;
     final controller = videoController;
@@ -1778,7 +1789,7 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
     };
     // Retire callbacks and in-flight seeks from the failed decoder. The
     // existing source list advances once and retains the latest user intent.
-    _playbackGeneration++;
+    _nextPlaybackGeneration();
     _playbackStartAt = _resumePosition;
     _waitingForInitialSeek = _playbackStartAt > Duration.zero;
     _playbackInitialized = false;
@@ -1827,11 +1838,12 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
     }
   }
 
-  void _cancelSetup() {
+  int _nextPlaybackGeneration() {
+    final generation = ++_playbackGeneration;
+    _setupCancellation.complete();
+    _setupCancellation = Completer<void>();
     videoController?.videoPlayerController?.cancelPendingStartupPlay();
-    if (!_setupCancellation.isCompleted) {
-      _setupCancellation.complete();
-    }
+    return generation;
   }
 
   // Both direct API links and frontend redirects can hand Android an
@@ -2179,9 +2191,11 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
       var missingCheck = false;
       var blockedRedirect = false;
       if (!generatedManifest) {
+        final lookup = HttpRequestCancellation();
         try {
           resolved = await Future.any([
-            service.dashManifestResolver.resolve(source.url, videoId, server,
+            lookup.run(() => service.dashManifestResolver.resolve(
+                source.url, videoId, server,
                 hasNativeCompanionContext: hasNativeCompanionContext,
                 recoverUnsigned: recoverUnsigned,
                 onRecoverableHttpFailure: (failure) {
@@ -2202,7 +2216,7 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
                     androidMedia ? () => blockedRedirect = true : null,
                 onManifest: canUseInlineManifest
                     ? (content) => downloadedManifest = content
-                    : null),
+                    : null)),
             cancelled.then<String?>((_) => null),
           ]);
         } on BackendPlaybackFailure {
@@ -2229,6 +2243,8 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
             }
           }
           return;
+        } finally {
+          lookup.cancel();
         }
         inlineManifest = resolved == null ? null : downloadedManifest;
       }
@@ -2296,16 +2312,23 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
     log.info('Playing $format source from ${Uri.parse(source.url).host}');
     final startPosition = _pendingSeek ?? _playbackStartAt;
     final startSeekRevision = _seekRevision;
-    final length = Duration(seconds: state.video?.lengthSeconds ?? 0);
     final androidNetworkVod = !kIsWeb &&
         defaultTargetPlatform == TargetPlatform.android &&
         !_playbackOffline &&
         source.type == BetterPlayerDataSourceType.network &&
         state.video?.liveNow != true;
+    var length = state.video?.lengthSeconds ?? 0;
+    if (length <= 0 &&
+        androidNetworkVod &&
+        startPosition > Duration.zero &&
+        videoId != null &&
+        !player.state.hasEditedDownloadTimeline) {
+      length = db.getVideoPlaybackProgress(videoId).durationSeconds ?? 0;
+    }
     final nativeStart = androidNetworkVod &&
             source.videoFormat != BetterPlayerVideoFormat.hls &&
             startPosition >= Duration.zero &&
-            startPosition < length
+            startPosition.inSeconds < length
         ? startPosition
         : null;
     final initialDashHeight =
@@ -2755,9 +2778,7 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
       _downloadReuseFailed = false;
       _requestedPlaying = player.shouldStartPlayback;
     }
-    _cancelSetup();
-    _setupCancellation = Completer<void>();
-    final generation = ++_playbackGeneration;
+    final generation = _nextPlaybackGeneration();
     if (generation > 1 && _pendingPlaybackSpeed != null) {
       // A selection on the previous load cannot become the next video's rate.
       _pendingPlaybackSpeed = null;
@@ -2828,16 +2849,13 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
       }
       newState = newState.copyWith(bufferPosition: Duration.zero);
 
-      if (startAt == null && !player.state.hasEditedDownloadTimeline) {
-        final progress = db.getVideoProgress(idedVideo.videoId);
-        if (progress > 0 && progress < 0.90) {
-          startAt = Duration(
-              seconds: ((newState.video?.lengthSeconds ??
-                          newState.offlineVideo?.lengthSeconds ??
-                          0) *
-                      progress)
-                  .floor());
-        }
+      if (startAt == null &&
+          !player.state.hasEditedDownloadTimeline &&
+          newState.video?.liveNow != true &&
+          newState.video?.isUpcoming != true) {
+        startAt = db.getVideoPlaybackProgress(idedVideo.videoId).automaticStart(
+            newState.video?.lengthSeconds ??
+                newState.offlineVideo?.lengthSeconds);
       }
 
       WatchPausedDecoder? preparedWatch;
@@ -3416,7 +3434,7 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
           .toSet()
           .where((other) => other.url != source.url)
     ];
-    _playbackGeneration++;
+    _nextPlaybackGeneration();
     _playbackSourceIndex = 0;
     _playbackInitialized = false;
     _terminalErrorSent = false;
@@ -3455,7 +3473,7 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
     // The chosen online source has already failed. Do not revisit it after a
     // failed rollback; a real local failure follows normal bounded recovery.
     _playbackSources = [saved];
-    _playbackGeneration++;
+    _nextPlaybackGeneration();
     _playbackSourceIndex = 0;
     _playbackInitialized = false;
     _sourceFailurePending = false;
@@ -4116,7 +4134,7 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
       final previousMediaFailure = _lastMediaHttpFailure;
       _playbackStartAt = resumeAt;
       _waitingForInitialSeek = resumeAt > Duration.zero;
-      final trialGeneration = ++_playbackGeneration;
+      final trialGeneration = _nextPlaybackGeneration();
       _audioSourceTrialGeneration = trialGeneration;
       _audioSourceTrialTarget = selected;
       _audioSourceTrialFailed = false;
@@ -4160,7 +4178,7 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
         _waitingForInitialSeek = _playbackStartAt > Duration.zero;
         _playbackSources = oldSources;
         _playbackSourceIndex = oldIndex;
-        _playbackGeneration++;
+        _nextPlaybackGeneration();
         _playbackInitialized = false;
         _terminalErrorSent = false;
         _sourceFailurePending = false;
@@ -4394,7 +4412,7 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
     // new source. Use our setup path so a later pause or focus loss wins.
     _playbackStartAt = _resumePosition;
     _waitingForInitialSeek = _playbackStartAt > Duration.zero;
-    _playbackGeneration++;
+    _nextPlaybackGeneration();
     _playbackSourceIndex = sourceIndex;
     _playbackInitialized = false;
     _terminalErrorSent = false;

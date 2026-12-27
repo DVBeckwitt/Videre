@@ -40,6 +40,7 @@ import 'package:clipious/network/playback_network_handoff.dart';
 import 'package:clipious/settings/models/instance_activity_preferences.dart'
     show InstanceActivityPreferences;
 import 'package:clipious/player/models/playback_recovery.dart';
+import 'package:clipious/player/models/watch_audio_track.dart';
 import 'package:clipious/utils/video_post_processing.dart';
 import 'package:clipious/videos/models/db/history_video_cache.dart';
 import 'package:clipious/videos/models/db/progress.dart';
@@ -150,6 +151,7 @@ class VideoLoadObserver {
   /// another admitted observer still needs it.
   final Listenable? admissionChanges;
   final bool playbackOnly;
+  final bool restrictedWatch;
 
   /// Opts initial Watch playback into an independent, deferred details load.
   /// The caller can start it once playback progresses or settles.
@@ -172,6 +174,7 @@ class VideoLoadObserver {
       {required this.isCurrent,
       required this.onRetry,
       this.playbackOnly = false,
+      this.restrictedWatch = false,
       this.onWatchDetails,
       this.preparedWatch,
       this.usePreparedMusic = false,
@@ -2516,9 +2519,11 @@ class Service {
         playbackSourceId: video.playbackSourceId is PreparedMusicSource
             ? video.playbackSourceId
             : Object());
+    final restricted = observer?.restrictedWatch == true;
     final processed = playbackOnly || projection != null
         ? admitted
-        : await _processVideo(admitted, enrichResults: enrichResults);
+        : await _processVideo(admitted,
+            enrichResults: enrichResults && !restricted);
     final admittedRoute = instanceFallback ?? initialRequest;
     if (admittedRoute != null &&
         !await _playbackRouteIsCurrent(admittedRoute, originalDb)) {
@@ -2527,10 +2532,10 @@ class Service {
     }
     if (!active()) throw StateError('The video load was cancelled.');
     (instanceFallback ?? playback ?? initialRequest)
-        ?.setPublicRecordingForDecoder(
+        ?.setPublicRecordingForDecoder(!restricted &&
             !processed.hasRestrictedWatchVisibility &&
-                (enrichResults || !originalDb.musicHistoryRecordingPaused) &&
-                (confirmedPublicPlayback || isKnownPublicRecording(processed)));
+            (enrichResults || !originalDb.musicHistoryRecordingPaused) &&
+            (confirmedPublicPlayback || isKnownPublicRecording(processed)));
     // Prepared metadata can win after foreground dispatch. A change to
     // history between dispatch and admission also invalidates the timing.
     _recordPlayableBackend(
@@ -2683,13 +2688,22 @@ class Service {
       final dash = admit(video.dashUrl, adaptive: true);
       // The Watch player deliberately omits ChocolateMoo's published VOD
       // DASH when its required byte-range indexes cannot be built.
-      if (dash != null &&
-          (!supportsWatchIndexedDash(video, server, dash) ||
-              buildWatchDashManifest(video, server, Uri.parse(dash),
-                      allowCompanionTracks:
-                          mediaCompanionContext(server) != null) !=
-                  null)) {
-        return _WatchPlaybackAvailability.playable;
+      if (dash != null) {
+        final source = chocolateMooWatchIndexes(video, server, dash,
+            allowStandardAudio: isChocolateMooInstance(server) &&
+                db
+                        .getSettings(watchAudioTrackSetting)
+                        ?.value
+                        .trim()
+                        .isNotEmpty !=
+                    true);
+        if (source == null ||
+            buildWatchDashManifest(source, server, Uri.parse(dash),
+                    allowCompanionTracks: mediaCompanionContext(server) != null,
+                    onBlockedMediaOrigin: () => blockedOrigin = true) !=
+                null) {
+          return _WatchPlaybackAvailability.playable;
+        }
       }
       if (!blockedOrigin &&
           server.profileId == db.profileId &&
@@ -2786,7 +2800,7 @@ class Service {
             playbackOnly: playbackOnly,
             projection: projection ??
                 (preparingMusic?.browse?.recommendation == false
-                    ? _PlaybackMetadataProjection.music
+                    ? _PlaybackMetadataProjection.musicBrowse
                     : null),
             metadataFailover: afterHandoff ? null : metadataFailover,
             metadataRetry: afterHandoff ? _MetadataRetry.none : metadataRetry);
@@ -2969,7 +2983,9 @@ class Service {
         _PlaybackMetadataProjection.watch ||
         _PlaybackMetadataProjection.playbackOnly =>
           _watchOptionalMetadataFields,
-        _PlaybackMetadataProjection.music => const {'recommendedVideos'},
+        _PlaybackMetadataProjection.music ||
+        _PlaybackMetadataProjection.musicBrowse =>
+          const {'recommendedVideos'},
         null => const <String>{},
       };
       if (projection == _PlaybackMetadataProjection.watch &&
