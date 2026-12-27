@@ -122,8 +122,7 @@ class _PlayerControlsState extends State<PlayerControls> {
     );
   }
 
-  Future<void> showPlayerTrackSelection(
-      BuildContext context, PlayerControlsState _,
+  Future<void> showPlayerTrackSelection(BuildContext context,
       {required List<String> tracks,
       required int selected,
       required Function(int index) onSelected,
@@ -181,7 +180,7 @@ class _PlayerControlsState extends State<PlayerControls> {
     );
   }
 
-  void showOptionMenu(BuildContext context, PlayerControlsState controls) {
+  void showOptionMenu(BuildContext context) {
     late MediaPlayerCubit pc;
     var player = context.read<PlayerCubit>();
     if (mediaPlayerCubit != null) {
@@ -279,7 +278,6 @@ class _PlayerControlsState extends State<PlayerControls> {
                     }
                     showPlayerTrackSelection(
                       context,
-                      controls,
                       tracks: subtitles,
                       selected: pc.selectedSubtitle(),
                       onSelected: (index) {
@@ -357,7 +355,6 @@ class _PlayerControlsState extends State<PlayerControls> {
                     }
                     showPlayerTrackSelection(
                       context,
-                      controls,
                       tracks: tracks,
                       selected: pc.selectedVideoTrack(),
                       unavailableMessage: ready &&
@@ -504,58 +501,77 @@ class _PlayerControlsState extends State<PlayerControls> {
             PlayerControlsCubit(const PlayerControlsState(), player),
         child: LayoutBuilder(
           builder: (context, constraints) {
-            final playerState = context.watch<PlayerControlsCubit>().state;
+            final playerState = context.select((PlayerControlsCubit controls) {
+              final state = controls.state;
+              return (
+                fullScreenState: state.fullScreenState,
+                displayControls: state.displayControls,
+                duration: state.duration,
+                scrubPosition:
+                    state.draggingPositionSlider ? state.position : null,
+                buffering: state.buffering,
+                errored: state.errored,
+                muted: state.muted,
+                justDoubleTappedSkip: state.justDoubleTappedSkip,
+                doubleTapRewindedOpacity: state.doubleTapRewindedOpacity,
+                doubleTapFastForwardedOpacity:
+                    state.doubleTapFastForwardedOpacity,
+                showBrightnessSlider: state.showBrightnessSlider,
+                systemBrightness: state.systemBrightness,
+                showVolumeSlider: state.showVolumeSlider,
+                systemVolume: state.systemVolume,
+              );
+            });
+            final scrubPosition = playerState.scrubPosition;
 
-            bool isMini =
-                context.select((PlayerCubit cubit) => cubit.state.isMini);
-            final isDragging =
-                context.select((PlayerCubit cubit) => cubit.state.isDragging);
-            bool isPlaying =
-                context.select((PlayerCubit cubit) => cubit.state.isPlaying);
-            final canCycleVideoDisplay = context.select((PlayerCubit cubit) =>
-                cubit.state.hasVideo && !cubit.state.isAudio);
-            final flowWatch = !isTv &&
-                currentlyPlaying != null &&
-                !context.select((PlayerCubit cubit) => cubit.state.isAudio) &&
-                playerState.fullScreenState != FullScreenState.fullScreen;
-            bool hasQueue =
-                context.select((PlayerCubit cubit) => cubit.state.hasQueue);
-            bool isPip =
-                context.select((PlayerCubit cubit) => cubit.state.isPip);
-            final recovery = context
-                .select((PlayerCubit cubit) => cubit.state.backendRecovery);
+            final fullscreen =
+                playerState.fullScreenState == FullScreenState.fullScreen;
+            final (isMini, isDragging, isPlaying, isAudio, hasQueue, isPip) =
+                context.select((PlayerCubit player) {
+              final state = player.state;
+              return (
+                state.isMini,
+                state.isDragging,
+                state.isPlaying,
+                state.isAudio,
+                state.hasQueue,
+                state.isPip
+              );
+            });
+            final canCycleVideoDisplay =
+                !isAudio && (currentlyPlaying != null || download != null);
+            final flowWatch =
+                !isTv && currentlyPlaying != null && !isAudio && !fullscreen;
+            final (
+              recovery,
+              requestedBackend
+            ) = context.select((PlayerCubit player) =>
+                (player.state.backendRecovery, player.state.requestedBackend));
             final retryingBackend =
                 recovery?.phase == BackendRecoveryPhase.trying;
             final failedRecovery =
                 recovery?.phase == BackendRecoveryPhase.failed;
-            final failureReason = context
-                .select((PlayerCubit cubit) => cubit.playbackFailureReason);
-            final recordingFailure = context
-                .select((PlayerCubit cubit) => cubit.recordingPlaybackFailure);
+            final (failureReason, recordingFailure) = context.select(
+                (PlayerCubit player) => (
+                      player.playbackFailureReason,
+                      player.recordingPlaybackFailure
+                    ));
             final canChooseBackend = context.select(
                 (PlayerCubit cubit) => canChoosePlayerBackend(cubit.state));
             final canChooseInstance = context
                 .select((PlayerCubit cubit) => cubit.canChangePlaybackInstance);
-            final requestedBackend = context
-                .select((PlayerCubit cubit) => cubit.state.requestedBackend);
             final retryingMetadata = context.select((PlayerCubit cubit) =>
                 PlayerRetryIndicator.visibleFor(cubit.state));
-            int totalFastForward = context
-                .select((PlayerCubit cubit) => cubit.state.totalFastForward);
-            int totalRewind =
-                context.select((PlayerCubit cubit) => cubit.state.totalRewind);
-
-            bool screenControlsEnabled = context.select(
-                (SettingsCubit settings) => settings.state.screenControls);
-            final leftHold = context.select(
-                (SettingsCubit settings) => settings.state.videoLeftHold);
-
-            String videoTitle = context.select((PlayerCubit cubit) =>
-                cubit.state.currentlyPlaying?.title ??
-                cubit.state.offlineCurrentlyPlaying?.title ??
-                '');
-
-            bool hasTimer =
+            final (totalFastForward, totalRewind) = context.select(
+                (PlayerCubit player) =>
+                    (player.state.totalFastForward, player.state.totalRewind));
+            final (
+              screenControlsEnabled,
+              leftHold
+            ) = context.select((SettingsCubit settings) =>
+                (settings.state.screenControls, settings.state.videoLeftHold));
+            final videoTitle = currentlyPlaying?.title ?? download?.title ?? '';
+            final hasTimer =
                 context.select((PlayerCubit cubit) => cubit.state.hasTimer);
 
             final isPausedAndDone =
@@ -563,7 +579,7 @@ class _PlayerControlsState extends State<PlayerControls> {
                     context.select((SettingsCubit value) =>
                         value.state.playerRepeatMode == PlayerRepeat.noRepeat);
 
-            var cubit = context.read<PlayerControlsCubit>();
+            final cubit = context.read<PlayerControlsCubit>();
             final videoPlayer = mediaPlayerCubit;
             final flowGestures = !kIsWeb &&
                 defaultTargetPlatform == TargetPlatform.android &&
@@ -598,8 +614,8 @@ class _PlayerControlsState extends State<PlayerControls> {
                 : const <VideoChapter>[];
             final activeIndex = chapters.isEmpty
                 ? -1
-                : playerState.draggingPositionSlider
-                    ? VideoChapter.activeIndexAt(chapters, playerState.position)
+                : scrubPosition != null
+                    ? VideoChapter.activeIndexAt(chapters, scrubPosition)
                     : context.select((PlayerCubit cubit) =>
                         VideoChapter.activeIndexAt(
                             chapters, cubit.state.position));
@@ -626,22 +642,60 @@ class _PlayerControlsState extends State<PlayerControls> {
             final indicatorLineHeight = MediaQuery.textScalerOf(context)
                     .scale(indicatorStyle?.fontSize ?? 12) *
                 (indicatorStyle?.height ?? 1.33);
-            final requestIndicatorTop =
-                playerState.fullScreenState == FullScreenState.fullScreen
-                    ? 52.0
-                    : 8.0;
+            final requestIndicatorTop = fullscreen ? 52.0 : 8.0;
             final showRequestedBackend =
                 requestedBackend != null && !isMini && !isPip;
             final retryTop = showRequestedBackend && playerState.displayControls
                 ? requestIndicatorTop + indicatorLineHeight + 16
                 : 0.0;
 
-            // to allow or not dragging to adjust brightness and volume
-            var canDragToAdjustDeviceSettings = screenControlsEnabled &&
-                playerState.fullScreenState == FullScreenState.fullScreen &&
-                !playerState.displayControls;
-            final canAdjustBrightness =
-                canDragToAdjustDeviceSettings && fullscreenVideo;
+            Widget seekSide({required bool forward}) {
+              final adjust = screenControlsEnabled &&
+                  fullscreen &&
+                  !playerState.displayControls &&
+                  (forward || fullscreenVideo);
+              final start = forward
+                  ? cubit.startVolumeAdjustments
+                  : cubit.startBrightnessAdjustments;
+              final update =
+                  forward ? cubit.updateVolume : cubit.updateBrightness;
+              final stop = forward
+                  ? cubit.stopVolumeAdjustments
+                  : cubit.stopBrightnessAdjustments;
+              final skip =
+                  forward ? cubit.doubleTapFastForward : cubit.doubleTapRewind;
+              final toggle = playerState.displayControls
+                  ? cubit.hideControls
+                  : cubit.showControls;
+              final step = forward ? '+$totalFastForward' : '-$totalRewind';
+              return Expanded(
+                child: GestureDetector(
+                  behavior: HitTestBehavior.translucent,
+                  onVerticalDragStart: adjust ? start : null,
+                  onVerticalDragUpdate:
+                      adjust ? (details) => update(details, constraints) : null,
+                  onVerticalDragEnd: fullscreen ? (_) => stop() : null,
+                  onVerticalDragCancel:
+                      (forward ? fullscreen : adjust) ? stop : null,
+                  onTap: flowGestures
+                      ? null
+                      : playerState.justDoubleTappedSkip
+                          ? skip
+                          : toggle,
+                  onDoubleTap: flowGestures || playerState.justDoubleTappedSkip
+                      ? null
+                      : skip,
+                  child: DoubleTapButton(
+                    stepText: '$step ${locals.secondsShortForm}',
+                    opacity: forward
+                        ? playerState.doubleTapFastForwardedOpacity
+                        : playerState.doubleTapRewindedOpacity,
+                    icon: forward ? Icons.fast_forward : Icons.fast_rewind,
+                  ),
+                ),
+              );
+            }
+
             // The expanded surface follows the finger until release. Its
             // legacy drag changes isMini mid-gesture, so only use its callbacks
             // for standalone/compact surfaces or a drag that began there and
@@ -652,21 +706,20 @@ class _PlayerControlsState extends State<PlayerControls> {
                         .findAncestorWidgetOfExactType<MinimizeOnSwipeDown>()
                         ?.enabled ??
                     false);
-            final canDragPlayer =
-                playerState.fullScreenState != FullScreenState.fullScreen &&
-                    !playerState.displayControls &&
-                    (!scopedMinimize || isDragging);
+            final canDragPlayer = !fullscreen &&
+                !playerState.displayControls &&
+                (!scopedMinimize || isDragging);
             final watchVideo =
                 videoPlayer is VideoPlayerCubit ? videoPlayer : null;
             final showLegacyActions = !flowWatch &&
                 !isMini &&
                 !isPip &&
                 playerState.displayControls &&
-                !playerState.draggingPositionSlider;
+                scrubPosition == null;
             final showLegacyTimeline = !flowWatch &&
                 !isPip &&
                 (playerState.displayControls ||
-                    playerState.draggingPositionSlider ||
+                    scrubPosition != null ||
                     playerState.justDoubleTappedSkip) &&
                 !(currentlyPlaying?.liveNow ?? false);
             final captionInsets = fullscreenVideo
@@ -750,7 +803,7 @@ class _PlayerControlsState extends State<PlayerControls> {
                           canSeek: playerState.duration > Duration.zero &&
                               currentlyPlaying?.liveNow != true &&
                               !playerState.errored &&
-                              !playerState.draggingPositionSlider &&
+                              scrubPosition == null &&
                               !retryingBackend,
                           toggleControls: () {
                             if (cubit.state.displayControls) {
@@ -761,7 +814,7 @@ class _PlayerControlsState extends State<PlayerControls> {
                           },
                           togglePlayback: player.toggleFromControls,
                           skipChapter: hasChapterActions &&
-                                  !playerState.draggingPositionSlider
+                                  scrubPosition == null
                               ? (forward) =>
                                   player.skipFullscreenChapter(forward: forward)
                               : null,
@@ -788,7 +841,7 @@ class _PlayerControlsState extends State<PlayerControls> {
                 holdPlayer: !touchLocked &&
                         !isMini &&
                         !isPip &&
-                        !playerState.draggingPositionSlider &&
+                        scrubPosition == null &&
                         isPlaying &&
                         !playerState.errored &&
                         videoPlayer is VideoPlayerCubit
@@ -814,127 +867,28 @@ class _PlayerControlsState extends State<PlayerControls> {
                     ? player.videoDragCancelled
                     : null,
                 child: SafeArea(
-                  top:
-                      playerState.fullScreenState == FullScreenState.fullScreen,
-                  bottom:
-                      playerState.fullScreenState == FullScreenState.fullScreen,
-                  left:
-                      playerState.fullScreenState == FullScreenState.fullScreen,
-                  right:
-                      playerState.fullScreenState == FullScreenState.fullScreen,
+                  top: fullscreen,
+                  bottom: fullscreen,
+                  left: fullscreen,
+                  right: fullscreen,
                   child: Stack(
                     fit: StackFit.expand,
                     alignment: Alignment.topCenter,
                     children: [
                       if (!isMini && !isPip)
-                        Positioned(
-                            left: 0,
-                            right: 0,
-                            top: 0,
-                            bottom: 0,
-                            child: Row(
-                              textDirection: centerExitsFullscreen
-                                  ? TextDirection.ltr
-                                  : null,
-                              children: [
-                                Expanded(
-                                    child: GestureDetector(
-                                        behavior: HitTestBehavior.translucent,
-                                        onVerticalDragStart: canAdjustBrightness
-                                            ? cubit.startBrightnessAdjustments
-                                            : null,
-                                        onVerticalDragUpdate:
-                                            canAdjustBrightness
-                                                ? (details) {
-                                                    cubit.updateBrightness(
-                                                        details, constraints);
-                                                  }
-                                                : null,
-                                        // Outside fullscreen, let the outer
-                                        // player drag recognizer own this drag.
-                                        onVerticalDragEnd: playerState
-                                                    .fullScreenState ==
-                                                FullScreenState.fullScreen
-                                            ? (_) => cubit
-                                                .stopBrightnessAdjustments()
-                                            : null,
-                                        onVerticalDragCancel:
-                                            canAdjustBrightness
-                                                ? cubit
-                                                    .stopBrightnessAdjustments
-                                                : null,
-                                        onTap: flowGestures
-                                            ? null
-                                            : playerState.justDoubleTappedSkip
-                                                ? cubit.doubleTapRewind
-                                                : playerState.displayControls
-                                                    ? cubit.hideControls
-                                                    : cubit.showControls,
-                                        onDoubleTap: flowGestures ||
-                                                playerState.justDoubleTappedSkip
-                                            ? null
-                                            : cubit.doubleTapRewind,
-                                        child: DoubleTapButton(
-                                            stepText:
-                                                '-$totalRewind ${locals.secondsShortForm}',
-                                            opacity: playerState
-                                                .doubleTapRewindedOpacity,
-                                            icon: Icons.fast_rewind))),
-                                if (centerExitsFullscreen) const Spacer(),
-                                Expanded(
-                                    child: GestureDetector(
-                                        onVerticalDragStart:
-                                            canDragToAdjustDeviceSettings
-                                                ? (details) {
-                                                    cubit
-                                                        .startVolumeAdjustments(
-                                                            details);
-                                                  }
-                                                : null,
-                                        onVerticalDragUpdate:
-                                            canDragToAdjustDeviceSettings
-                                                ? (details) {
-                                                    cubit.updateVolume(
-                                                        details, constraints);
-                                                  }
-                                                : null,
-                                        onVerticalDragEnd: playerState
-                                                    .fullScreenState ==
-                                                FullScreenState.fullScreen
-                                            ? (_) =>
-                                                cubit.stopVolumeAdjustments()
-                                            : null,
-                                        onVerticalDragCancel:
-                                            playerState.fullScreenState ==
-                                                    FullScreenState.fullScreen
-                                                ? cubit.stopVolumeAdjustments
-                                                : null,
-                                        onTap: flowGestures
-                                            ? null
-                                            : playerState.justDoubleTappedSkip
-                                                ? cubit.doubleTapFastForward
-                                                : playerState.displayControls
-                                                    ? cubit.hideControls
-                                                    : cubit.showControls,
-                                        behavior: HitTestBehavior.translucent,
-                                        onDoubleTap: flowGestures ||
-                                                playerState.justDoubleTappedSkip
-                                            ? null
-                                            : cubit.doubleTapFastForward,
-                                        child: DoubleTapButton(
-                                          stepText:
-                                              '+$totalFastForward ${locals.secondsShortForm}',
-                                          opacity: playerState
-                                              .doubleTapFastForwardedOpacity,
-                                          icon: Icons.fast_forward,
-                                        ))),
-                              ],
-                            )),
-                      Positioned(
-                        left: 0,
-                        right: 0,
-                        bottom: 0,
-                        top: 0,
+                        Positioned.fill(
+                          child: Row(
+                            textDirection: centerExitsFullscreen
+                                ? TextDirection.ltr
+                                : null,
+                            children: [
+                              seekSide(forward: false),
+                              if (centerExitsFullscreen) const Spacer(),
+                              seekSide(forward: true),
+                            ],
+                          ),
+                        ),
+                      Positioned.fill(
                         child: isMini || isPip
                             ? const SizedBox.shrink()
                             : playerState.displayControls
@@ -1009,8 +963,7 @@ class _PlayerControlsState extends State<PlayerControls> {
                                           ),
                                           const Spacer(),
                                         ],
-                                        if (playerState.fullScreenState ==
-                                            FullScreenState.fullScreen)
+                                        if (fullscreen)
                                           Expanded(
                                               child: Container(
                                             height: kMinInteractiveDimension,
@@ -1057,8 +1010,8 @@ class _PlayerControlsState extends State<PlayerControls> {
                                                 IconButton(
                                                   tooltip: locals
                                                       .playerLockTouchControls,
-                                                  onPressed: playerState
-                                                          .draggingPositionSlider
+                                                  onPressed: scrubPosition !=
+                                                          null
                                                       ? null
                                                       : () =>
                                                           _lockTouchControls(
@@ -1102,8 +1055,7 @@ class _PlayerControlsState extends State<PlayerControls> {
                                                               context)
                                                           .showMenuTooltip,
                                                   onPressed: () =>
-                                                      showOptionMenu(
-                                                          context, playerState),
+                                                      showOptionMenu(context),
                                                   icon: const Icon(
                                                       Icons.more_vert)),
                                             ],
@@ -1117,7 +1069,7 @@ class _PlayerControlsState extends State<PlayerControls> {
                             if (!isMini &&
                                 !isPip &&
                                 playerState.displayControls &&
-                                !playerState.draggingPositionSlider)
+                                scrubPosition == null)
                               LayoutId(
                                 id: _WatchTransportSlot.center,
                                 child: Row(
@@ -1199,35 +1151,43 @@ class _PlayerControlsState extends State<PlayerControls> {
                                         player: watchVideo,
                                         compact: compactCaptionControls),
                                   if (flowWatch && !isMini && !isPip)
-                                    FlowWatchTransport(
-                                      position: playerState.position,
-                                      duration: playerState.duration,
-                                      buffer: playerState.buffer,
-                                      sponsorIntervals: context.select(
-                                        (PlayerCubit cubit) =>
-                                            cubit.state.sponsorSegments,
-                                      ),
-                                      chapters: chapters,
-                                      chapterAction: chapterAction,
-                                      showActions: playerState.displayControls,
-                                      showTime:
-                                          playerState.justDoubleTappedSkip,
-                                      scrubbing:
-                                          playerState.draggingPositionSlider,
-                                      isLive: currentlyPlaying.liveNow == true,
-                                      muted: playerState.muted,
-                                      onToggleMute: () {
-                                        player.setMuted(!playerState.muted);
-                                        cubit.hideControlsDebounce();
-                                      },
-                                      onFullscreen: () => player.setFullScreen(
-                                          FullScreenState.fullScreen),
-                                      onInteract: cubit.hideControlsDebounce,
-                                      onScrubStart: cubit.onScrubStart,
-                                      onScrubCancel: cubit.cancelScrub,
-                                      onScrub: cubit.onScrubDrag,
-                                      onScrubFinished: cubit.onScrubEnd,
-                                    ),
+                                    Builder(builder: (context) {
+                                      final timeline = context
+                                          .watch<PlayerControlsCubit>()
+                                          .state;
+                                      return FlowWatchTransport(
+                                        position: timeline.position,
+                                        duration: timeline.duration,
+                                        buffer: timeline.buffer,
+                                        sponsorIntervals: context.select(
+                                          (PlayerCubit cubit) =>
+                                              cubit.state.sponsorSegments,
+                                        ),
+                                        chapters: chapters,
+                                        chapterAction: chapterAction,
+                                        showActions:
+                                            playerState.displayControls,
+                                        showTime:
+                                            playerState.justDoubleTappedSkip,
+                                        scrubbing:
+                                            timeline.draggingPositionSlider,
+                                        isLive:
+                                            currentlyPlaying.liveNow == true,
+                                        muted: playerState.muted,
+                                        onToggleMute: () {
+                                          player.setMuted(!playerState.muted);
+                                          cubit.hideControlsDebounce();
+                                        },
+                                        onFullscreen: () =>
+                                            player.setFullScreen(
+                                                FullScreenState.fullScreen),
+                                        onInteract: cubit.hideControlsDebounce,
+                                        onScrubStart: cubit.onScrubStart,
+                                        onScrubCancel: cubit.cancelScrub,
+                                        onScrub: cubit.onScrubDrag,
+                                        onScrubFinished: cubit.onScrubEnd,
+                                      );
+                                    }),
                                   if (showLegacyActions || showLegacyTimeline)
                                     Stack(
                                       alignment: Alignment.bottomCenter,
@@ -1320,35 +1280,13 @@ class _PlayerControlsState extends State<PlayerControls> {
                                             Padding(
                                                 padding: const EdgeInsets.only(
                                                     top: 16.0, right: 8),
-                                                child: Row(
-                                                  children: [
-                                                    Expanded(
-                                                      child: SizedBox(
-                                                          height: 25,
-                                                          child: _WatchSeekbar(
-                                                              controls: cubit,
-                                                              chapters:
-                                                                  chapters)),
-                                                    ),
-                                                    ConstrainedBox(
-                                                      constraints: BoxConstraints(
-                                                          maxWidth: constraints
-                                                                  .maxWidth *
-                                                              .45),
-                                                      child: Text(
-                                                        '${prettyDurationCustom(playerState.position)} / ${prettyDurationCustom(playerState.duration)}',
-                                                        maxLines: 1,
-                                                        overflow: TextOverflow
-                                                            .ellipsis,
-                                                        style: textTheme
-                                                            .bodySmall
-                                                            ?.copyWith(
-                                                                color: Colors
-                                                                    .white),
-                                                      ),
-                                                    ),
-                                                  ],
-                                                )),
+                                                child: _WatchSeekbar(
+                                                    chapters: chapters,
+                                                    timeWidth:
+                                                        constraints.maxWidth *
+                                                            .45,
+                                                    timeStyle:
+                                                        textTheme.bodySmall)),
                                           ]),
                                       ],
                                     ),
@@ -1360,7 +1298,7 @@ class _PlayerControlsState extends State<PlayerControls> {
                       ),
                       if (!isMini &&
                           !isPip &&
-                          playerState.draggingPositionSlider &&
+                          scrubPosition != null &&
                           !(currentlyPlaying?.liveNow ?? false))
                         Positioned(
                           bottom: 48,
@@ -1369,7 +1307,7 @@ class _PlayerControlsState extends State<PlayerControls> {
                           child: Center(
                               child: SeekPreview(
                             video: currentlyPlaying,
-                            position: playerState.position,
+                            position: scrubPosition,
                             duration: playerState.duration,
                             width: min(320, constraints.maxWidth * 0.8),
                             chapterTitle: activeChapter?.title,
@@ -1702,13 +1640,18 @@ class _TransportChapterButton extends StatelessWidget {
 }
 
 class _WatchSeekbar extends StatelessWidget {
-  const _WatchSeekbar({required this.controls, required this.chapters});
+  const _WatchSeekbar(
+      {required this.chapters,
+      required this.timeWidth,
+      required this.timeStyle});
 
-  final PlayerControlsCubit controls;
   final List<VideoChapter> chapters;
+  final double timeWidth;
+  final TextStyle? timeStyle;
 
   @override
   Widget build(BuildContext context) {
+    final controls = context.watch<PlayerControlsCubit>();
     final state = controls.state;
     final duration = max(0, state.duration.inMilliseconds).toDouble();
     final theme = SliderTheme.of(context);
@@ -1726,7 +1669,7 @@ class _WatchSeekbar extends StatelessWidget {
       onChanged: controls.onScrubDrag,
       onChangeEnd: controls.onScrubEnd,
     );
-    return SliderTheme(
+    final seekbar = SliderTheme(
       data: chapters.isEmpty
           ? theme
           : theme.copyWith(
@@ -1734,6 +1677,18 @@ class _WatchSeekbar extends StatelessWidget {
             ),
       child: WatchTimeline(slider: slider, onCancel: controls.cancelScrub),
     );
+    return Row(children: [
+      Expanded(child: SizedBox(height: 25, child: seekbar)),
+      ConstrainedBox(
+        constraints: BoxConstraints(maxWidth: timeWidth),
+        child: Text(
+          '${prettyDurationCustom(state.position)} / ${prettyDurationCustom(state.duration)}',
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: timeStyle?.copyWith(color: Colors.white),
+        ),
+      ),
+    ]);
   }
 }
 

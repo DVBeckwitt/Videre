@@ -24,30 +24,35 @@ class WatchPlaybackActions extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final player = context.read<PlayerCubit>();
-    final state = context.watch<PlayerCubit>().state;
-    final settings = context.watch<SettingsCubit>();
+    bool canControl(PlayerCubit player) =>
+        !player.isClosed &&
+        !player.state.isHidden &&
+        !player.state.isClosing &&
+        player.state.currentlyPlaying?.videoId == video.videoId;
+    final (player, generation, queueId, audio, speed, enabled) =
+        context.select((PlayerCubit player) => (
+              player,
+              player.backendPlaybackGeneration,
+              player.state.currentQueueId,
+              player.state.isAudio,
+              player.state.speed,
+              canControl(player),
+            ));
+    final repeat =
+        context.select((SettingsCubit s) => s.state.playerRepeatMode);
     final locals = AppLocalizations.of(context)!;
     final colors = Theme.of(context).colorScheme;
     final profile = db.profileId;
-    final generation = player.backendPlaybackGeneration;
-    final queueId = state.currentQueueId;
-    final audio = state.isAudio;
 
     bool current() =>
-        !player.isClosed &&
+        canControl(player) &&
         db.profileId == profile &&
         player.backendPlaybackGeneration == generation &&
         player.state.currentQueueId == queueId &&
-        player.state.currentlyPlaying?.videoId == video.videoId &&
-        player.state.isAudio == audio &&
-        !player.state.isHidden &&
-        !player.state.isClosing;
+        player.state.isAudio == audio;
 
-    final enabled = current();
     final pitchSupported =
         !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
-    final repeat = settings.state.playerRepeatMode;
 
     void openRate() => showPlaybackSpeedSheet(
           context,
@@ -75,7 +80,7 @@ class WatchPlaybackActions extends StatelessWidget {
       IconButton(
         key: const ValueKey('watch-speed-open'),
         tooltip:
-            '${pitchSupported ? locals.playbackSpeedAndPitch : locals.playbackSpeed} · ${state.speed}×',
+            '${pitchSupported ? locals.playbackSpeedAndPitch : locals.playbackSpeed} · $speed×',
         icon: const Icon(Icons.speed),
         onPressed: enabled
             ? () {
@@ -98,7 +103,9 @@ class WatchPlaybackActions extends StatelessWidget {
             repeat == PlayerRepeat.repeatOne ? Icons.repeat_one : Icons.repeat),
         onPressed: enabled
             ? () {
-                if (current()) settings.setNextRepeatMode();
+                if (current()) {
+                  context.read<SettingsCubit>().setNextRepeatMode();
+                }
               }
             : null,
       ),

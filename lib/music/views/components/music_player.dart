@@ -101,6 +101,36 @@ class MusicPlayer extends StatefulWidget {
 
 const _canvas = Color(0xff121212);
 
+PlayerCubit watchMusicTransport(BuildContext context) {
+  context.select((PlayerCubit player) {
+    final state = player.state;
+    return (
+      player,
+      player.playlistGeneration,
+      player.playbackOccurrenceRevision,
+      player.backendPlaybackGeneration,
+      player.musicQueueRevision,
+      player.openingMusicEntry,
+      player.observedMusicDuration,
+      player.playbackStatus,
+      player.isMusicPlaybackLoading,
+      state.currentlyPlaying,
+      state.offlineCurrentlyPlaying,
+      state.isPlaying,
+      state.isAudio,
+      state.isMini,
+      state.isHidden,
+      state.isClosing,
+      state.hasTimer,
+      state.sleepTracksRemaining,
+      state.backendRecovery,
+      state.requestedBackend,
+      state.mediaEvent.state == MediaState.error ? state.mediaEvent : null,
+    );
+  });
+  return context.read<PlayerCubit>();
+}
+
 /// Rebuilds playback labels when the active profile's library changes.
 class MusicPlaybackTitles extends StatelessWidget {
   const MusicPlaybackTitles({super.key, required this.builder});
@@ -456,7 +486,6 @@ class _MusicPlayerState extends State<MusicPlayer>
   final _queueButtonFocus = FocusNode(debugLabel: 'Music queue');
   final _closeQueueFocus = FocusNode(debugLabel: 'Close music queue');
   final _queueScope = FocusScopeNode(debugLabel: 'Music queue overlay');
-  // The surrounding player also rebuilds for every position update.
   late final _touchQueue =
       MusicQueue(onSwipeDown: () => _setQueueVisible(false));
   late final _wideQueue =
@@ -568,8 +597,8 @@ class _MusicPlayerState extends State<MusicPlayer>
     final scrubber = activeProfile
         ? MusicScrubberStyle.forDatabase(database)
         : MusicScrubberStyle.gapped;
-    final player = context.read<PlayerCubit>();
-    final state = context.watch<PlayerCubit>().state;
+    final player = watchMusicTransport(context);
+    final state = player.state;
     final pending = player.openingMusicEntry;
     final entry =
         pending ?? state.currentlyPlaying ?? state.offlineCurrentlyPlaying;
@@ -590,9 +619,10 @@ class _MusicPlayerState extends State<MusicPlayer>
         ? queueId
         : null;
     final showSongShortcuts = advisoryQueueId != null;
+    final canSeek = context.select((PlayerCubit p) => p.canSeekCurrentMedia);
     final showPassageShortcut = showSongShortcuts &&
-        player.canSeekCurrentMedia &&
-        player.captureMusicPassage() != null;
+        canSeek &&
+        context.select((PlayerCubit p) => p.canCaptureMusicPassage);
     final metadataOccurrence = (
       session.profileId,
       session.sessionRevision,
@@ -1564,10 +1594,12 @@ class _MusicPlayerState extends State<MusicPlayer>
         playbackGeneration == player.backendPlaybackGeneration &&
         queueId == player.state.currentQueueId &&
         layoutRevision == _layoutRevision;
-    final preparer = player.manualMusicPreparer;
+    final preparer = style == MusicScrubberStyle.wave
+        ? context.select((PlayerCubit p) => p.manualMusicPreparer)
+        : null;
     final audio = preparer is AudioPlayerCubit ? preparer : null;
 
-    Widget progress({MountedMusicWaveform? recording}) {
+    Widget progress(BuildContext context, {MountedMusicWaveform? recording}) {
       final decodedLength = recording?.duration;
       final duration =
           math.max(0, decodedLength?.inMilliseconds ?? timelineLength());
@@ -1580,13 +1612,16 @@ class _MusicPlayerState extends State<MusicPlayer>
         queueId,
         playlistGeneration,
         playbackGeneration,
+        preparer,
         session.profileId,
         session.sessionRevision,
         recording,
       );
       final owner = (recordingOwner, layoutRevision, style, canSeek, duration);
       final maxPosition = math.max(1, duration).toDouble();
-      final elapsed = opening ? 0 : state.position.inMilliseconds;
+      final elapsed = opening
+          ? 0
+          : context.select((PlayerCubit p) => p.state.position.inMilliseconds);
       final position = elapsed.toDouble().clamp(0.0, maxPosition);
       bool recordingIsCurrent() =>
           isCurrent() &&
@@ -1676,13 +1711,14 @@ class _MusicPlayerState extends State<MusicPlayer>
         state.isMini ||
         style != MusicScrubberStyle.wave ||
         audio == null) {
-      return progress();
+      return Builder(builder: progress);
     }
     return StreamBuilder<AudioPlayerState>(
       stream: audio.stream,
       builder: (context, _) => ListenableBuilder(
         listenable: LocalMusicLibrary.instance,
         builder: (context, _) => progress(
+          context,
           recording: isCurrent() ? audio.mountedMusicWaveform : null,
         ),
       ),

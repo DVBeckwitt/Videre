@@ -1452,6 +1452,74 @@ void main() {
     await controls.close();
   });
 
+  testWidgets(
+      'Watch actions stay mounted during ticks and follow speed changes',
+      (tester) async {
+    await createPlayingVideo(tester);
+    await tester.pumpWidget(
+        hostControls(const MiniPlayerControls(directActions: true)));
+    final speed = find.byKey(const ValueKey('watch-speed-open'));
+    var replacements = 0;
+    var previous = tester.widget<IconButton>(speed);
+    for (var second = 1; second <= 6; second++) {
+      player.reportPosition(Duration(seconds: second));
+      await tester.pump();
+      await tester.pump();
+      final current = tester.widget<IconButton>(speed);
+      if (!identical(previous, current)) replacements++;
+      previous = current;
+    }
+    expect(replacements, 0);
+    player.setEvent(const MediaEvent<double>(
+        state: MediaState.ready,
+        type: MediaEventType.speedChanged,
+        value: 1.5));
+    await tester.pump();
+    await tester.pump();
+    expect(tester.widget<IconButton>(speed).tooltip, contains('1.5'));
+  });
+
+  testWidgets('a paused retry clears the previous Watch error when ready',
+      (tester) async {
+    final controls = PlayerControlsCubit(const PlayerControlsState(), player);
+    controls.onStreamEvent(const MediaEvent(state: MediaState.loading));
+    controls.onStreamEvent(const MediaEvent(state: MediaState.error));
+    expect(controls.state.errored, isTrue);
+    expect(controls.state.buffering, isFalse);
+    controls.onStreamEvent(const MediaEvent(state: MediaState.loading));
+    expect(controls.state.errored, isFalse);
+    expect(controls.state.buffering, isTrue);
+    controls.onStreamEvent(const MediaEvent(state: MediaState.ready));
+    expect(controls.state.buffering, isFalse);
+    expect(controls.state.errored, isFalse);
+    expect(player.state.isPlaying, isFalse);
+    await controls.close();
+  });
+
+  testWidgets(
+      'Watch tracks buffering across mounting, range updates and recovery',
+      (tester) async {
+    await createPlayingVideo(tester, playing: false);
+    const waiting = MediaEvent(state: MediaState.buffering);
+    player.setEvent(waiting);
+    final controls = PlayerControlsCubit(const PlayerControlsState(), player);
+    expect(controls.state.buffering, isTrue);
+    controls.onStreamEvent(const MediaEvent(
+        state: MediaState.playing,
+        type: MediaEventType.bufferChanged,
+        value: Duration(seconds: 20)));
+    expect(controls.state.buffering, isTrue);
+    expect(controls.state.buffer, const Duration(seconds: 20));
+    controls.onStreamEvent(const MediaEvent(state: MediaState.playing));
+    expect(controls.state.buffering, isFalse);
+    controls.onStreamEvent(waiting);
+    expect(controls.state.buffering, isTrue);
+    controls.onStreamEvent(const MediaEvent(state: MediaState.completed));
+    expect(controls.state.buffering, isFalse);
+    expect(controls.state.buffer, Duration.zero);
+    await controls.close();
+  });
+
   testWidgets('paused decoder readiness clears the loading overlay',
       (tester) async {
     final controls = PlayerControlsCubit(const PlayerControlsState(), player);
@@ -2337,6 +2405,24 @@ void main() {
     )));
     await tester.pumpAndSettle();
     return tester.element(find.byType(Slider)).read<PlayerControlsCubit>();
+  }
+
+  for (final fullscreen in [false, true]) {
+    testWidgets(
+        'Watch updates the timeline without rebuilding controls (fullscreen: $fullscreen)',
+        (tester) async {
+      await mountSeekbar(tester, fullscreen: fullscreen);
+      final rewind = find.widgetWithIcon(IconButton, Icons.fast_rewind);
+      final before = tester.widget<IconButton>(rewind);
+      for (var second = 1; second <= 6; second++) {
+        player.reportPosition(Duration(seconds: second));
+        await tester.pump();
+        await tester.pump();
+        expect(
+            tester.widget<Slider>(find.byType(Slider)).value, second * 1000.0);
+        expect(tester.widget<IconButton>(rewind), same(before));
+      }
+    });
   }
 
   testWidgets(

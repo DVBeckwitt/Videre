@@ -362,6 +362,8 @@ abstract class IDbClient {
 
   DownloadedVideo? getDownloadByVideoId(String videoId);
 
+  Stream<void> downloadChanges(String videoId) => const Stream.empty();
+
   HistoryVideoCache? getHistoryVideoByVideoId(String videoId);
 
   Future<void> upsertHistoryVideo(HistoryVideoCache vid);

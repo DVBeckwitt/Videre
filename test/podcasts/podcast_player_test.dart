@@ -257,6 +257,19 @@ void main() {
           profileId: profile,
           localPath: localPath);
 
+  test('episode listeners follow the bar while transport updates stay local',
+      () async {
+    final visibility = <bool>[];
+    player.episodeChanges.addListener(() => visibility.add(player.active));
+    await start();
+    await player.pause();
+    await player.seek(const Duration(seconds: 12));
+    expect(player.position, const Duration(seconds: 12));
+    expect(visibility, [true]);
+    await player.stop();
+    expect(visibility, [true, false]);
+  });
+
   test('publisher source is explicit, credential-free, and owns media controls',
       () async {
     await start();

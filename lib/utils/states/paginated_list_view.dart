@@ -1,17 +1,18 @@
 import 'dart:async';
 
 import 'package:bloc/bloc.dart';
-import 'package:flutter/material.dart';
 import 'package:freezed_annotation/freezed_annotation.dart';
 import 'package:clipious/utils/models/paginated_list.dart';
 import 'package:logging/logging.dart';
 
+import 'pagination_scroll_controller.dart';
+
 part 'paginated_list_view.freezed.dart';
 
 class PaginatedListCubit<T> extends Cubit<PaginatedListViewController<T>> {
-  final ScrollController scrollController = ScrollController();
+  final scrollController =
+      PaginationScrollController(delay: const Duration(milliseconds: 250));
   final _log = Logger('PaginatedListCubit');
-  Timer? _loadMoreTimer;
   bool _loading = false;
   int _sourceRevision = 0;
   bool _reloadPending = false;
@@ -37,7 +38,7 @@ class PaginatedListCubit<T> extends Cubit<PaginatedListViewController<T>> {
   void _sourceChanged() {
     if (isClosed) return;
     _sourceRevision++;
-    _loadMoreTimer?.cancel();
+    scrollController.cancelPage();
     _failedLoad = null;
     _items = [];
     _partial = null;
@@ -58,7 +59,6 @@ class PaginatedListCubit<T> extends Cubit<PaginatedListViewController<T>> {
   Future<void> close() {
     state.paginatedList.changes?.removeListener(_visibilityChanged);
     state.paginatedList.sourceChanges?.removeListener(_sourceChanged);
-    _loadMoreTimer?.cancel();
     _failedLoad = null;
     scrollController.dispose();
     return super.close();
@@ -78,27 +78,21 @@ class PaginatedListCubit<T> extends Cubit<PaginatedListViewController<T>> {
   }
 
   void getMore() {
-    _loadMoreTimer?.cancel();
-    if (isClosed ||
-        _loading ||
-        _failedLoad != null ||
-        !scrollController.hasClients ||
-        (state.paginatedList is SubscriptionVideoList &&
-            (state.paginatedList as SubscriptionVideoList).isNamedGroup) ||
-        !state.paginatedList.getHasMore()) {
-      return;
-    }
-    if (scrollController.offset >=
-        scrollController.position.maxScrollExtent * 0.9) {
-      _loadMoreTimer = Timer(const Duration(milliseconds: 250), getMoreItems);
-    }
+    final list = state.paginatedList;
+    final enabled = !isClosed &&
+        !_loading &&
+        _failedLoad == null &&
+        !(list is SubscriptionVideoList &&
+            (list as SubscriptionVideoList).isNamedGroup) &&
+        list.getHasMore();
+    scrollController.schedulePage(enabled ? getMoreItems : null);
   }
 
   Future<void> _loadItems(Future<List<T>> Function() load,
       {bool append = false}) async {
     if (_loading || isClosed) return;
     _loading = true;
-    _loadMoreTimer?.cancel();
+    scrollController.cancelPage();
     _failedLoad = null;
     final revision = _sourceRevision;
     bool current() => !isClosed && revision == _sourceRevision;

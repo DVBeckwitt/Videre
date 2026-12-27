@@ -141,6 +141,18 @@ void main() {
     });
   }
 
+  testWidgets('a fresh shuffle tap works after a session refresh',
+      (tester) async {
+    await show(tester);
+    final previous = tester.widget<IconButton>(find.byKey(compact)).onPressed!;
+    app.switchSession();
+    await tester.pumpAndSettle();
+    previous();
+    expect(player.shuffleToggles, isEmpty);
+    await tester.tap(find.byKey(compact));
+    expect(player.shuffleToggles, [true]);
+  });
+
   testWidgets('queue popup exposes three ways to shuffle upcoming songs',
       (tester) async {
     await show(tester, showQueueOptions: true);

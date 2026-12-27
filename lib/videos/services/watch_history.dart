@@ -98,15 +98,13 @@ class WatchRepository {
   WatchStatus status(String videoId) =>
       WatchStatus.fromJson(states.record(videoId).getSync(database.db));
 
-  // Share one membership scan across the visible cards. Keep only the most
-  // recent profile per database. Local history deletion has its own revision.
-  static final _remote =
-      Expando<({(Object, int, int) scope, Set<String> ids})>();
+  // Local position changes update cards without changing server membership.
+  static final _remote = Expando<({(Object, int) scope, Set<String> ids})>();
 
   Set<String> get _serverWatchedIds {
     final db = database.db;
     final owner = PlaybackSessionPersistence.forProfile(db, database.profileId);
-    final scope = (owner, owner.resetRevision, playbackHistoryRevision.value);
+    final scope = (owner, owner.resetRevision);
     final cached = _remote[db];
     if (cached != null && cached.scope == scope) return cached.ids;
     final ids = {
@@ -115,6 +113,11 @@ class WatchRepository {
     };
     _remote[db] = (scope: scope, ids: ids);
     return ids;
+  }
+
+  void _membershipsChanged() {
+    _remote[database.db] = null;
+    playbackHistoryRevision.value++;
   }
 
   bool isWatched(String videoId, {double? progress}) =>
@@ -270,14 +273,16 @@ class WatchRepository {
           positionSeconds: positionSeconds,
           durationSeconds: durationSeconds);
       await progressRecord.put(txn, current.toJson());
-      await record.put(
-          txn,
-          WatchStatus(
-                  manualWatched: old.manualWatched,
-                  localPlayback: true,
-                  completed: completed,
-                  revision: old.revision)
-              .toJson());
+      if (!old.localPlayback || old.completed != completed) {
+        await record.put(
+            txn,
+            WatchStatus(
+              manualWatched: old.manualWatched,
+              localPlayback: true,
+              completed: completed,
+              revision: old.revision,
+            ).toJson());
+      }
       if (progress > 0.1 &&
           account != null &&
           account.profileId == database.profileId &&
@@ -298,6 +303,11 @@ class WatchRepository {
     if (result.changed) playbackHistoryRevision.value++;
     return result.accepted;
   }
+
+  bool hasPending(String accountId) =>
+      outbox.findFirstSync(database.db,
+          finder: Finder(filter: Filter.equals('accountId', accountId))) !=
+      null;
 
   List<PendingWatchChange> pending(String accountId) => outbox
       .findSync(database.db,
@@ -323,7 +333,7 @@ class WatchRepository {
       }
       await record.delete(txn);
     });
-    playbackHistoryRevision.value++;
+    _membershipsChanged();
   }
 
   Future<void> mergeRemote(String accountId, Set<String> ids,
@@ -350,7 +360,7 @@ class WatchRepository {
             .put(txn, {'accountId': accountId, 'videoId': id});
       }
     });
-    playbackHistoryRevision.value++;
+    _membershipsChanged();
   }
 
   Future<int> historyEditRevision() => database.db.transaction((txn) async {
@@ -387,7 +397,7 @@ class WatchRepository {
         }
       }
     });
-    playbackHistoryRevision.value++;
+    _membershipsChanged();
   }
 
   Map<String, dynamic>? syncStatus(String accountId) =>
@@ -457,7 +467,7 @@ class WatchHistorySync {
       return running.future.then((_) => run(account, force: force, pull: pull));
     }
     if (running != null) {
-      if (repository.pending(account.accountId).isNotEmpty) {
+      if (repository.hasPending(account.accountId)) {
         _queuedFlushes[account.accountId] = account;
       }
       return running.future;
@@ -515,7 +525,7 @@ class WatchHistorySync {
         _historyEdits.remove(id);
         if (succeeded &&
             repository.database.isProfileAvailable &&
-            repository.pending(id).isNotEmpty) {
+            repository.hasPending(id)) {
           unawaited(_settled(run(account, pull: false)));
         }
       }
@@ -644,8 +654,7 @@ class WatchHistorySync {
             complete: complete);
         needsPull = overlap;
       }
-      final pending =
-          needsPull || repository.pending(account.accountId).isNotEmpty;
+      final pending = needsPull || repository.hasPending(account.accountId);
       await repository.setSyncStatus(
           account.accountId, pending ? 'pending' : 'synced',
           needsPull: needsPull);

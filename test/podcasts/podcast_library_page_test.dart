@@ -127,6 +127,8 @@ class _Podcasts extends ChangeNotifier implements PodcastPlayer {
   final calls = <(String, String?, String)>[];
   PodcastEpisode? lastPlayed;
   @override
+  Listenable get episodeChanges => this;
+  @override
   bool get active => false;
   @override
   Future<void> playEpisode(

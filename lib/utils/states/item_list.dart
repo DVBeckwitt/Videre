@@ -8,6 +8,7 @@ import 'package:clipious/settings/models/errors/invidious_service_error.dart';
 import 'package:clipious/network/nerdvpn_access.dart';
 
 import '../models/paginated_list.dart';
+import 'pagination_scroll_controller.dart';
 
 part 'item_list.freezed.dart';
 
@@ -53,8 +54,7 @@ class ItemListCubit<T> extends Cubit<ItemListState<T>> {
   // A channel group may be absent from several account-feed pages. Bound the
   // search per action; the explicit Load more control remains available.
   static const _additionalGroupPages = 3;
-  final ScrollController scrollController = ScrollController();
-  Timer? _loadMoreTimer;
+  final scrollController = PaginationScrollController();
   bool _loading = false;
   bool _sourceReloadPending = false;
   int _sourceRevision = 0;
@@ -105,7 +105,7 @@ class ItemListCubit<T> extends Cubit<ItemListState<T>> {
     if (isClosed) return;
     final revision = ++_sourceRevision;
     _sourceReloadPending = true;
-    _loadMoreTimer?.cancel();
+    scrollController.cancelPage();
     _items = [];
     _partial = null;
     _failedLoad = null;
@@ -125,7 +125,6 @@ class ItemListCubit<T> extends Cubit<ItemListState<T>> {
   Future<void> close() {
     state.itemList.changes?.removeListener(_visibilityChanged);
     state.itemList.sourceChanges?.removeListener(_sourceChanged);
-    _loadMoreTimer?.cancel();
     _failedLoad = null;
     scrollController.dispose();
     return super.close();
@@ -137,20 +136,13 @@ class ItemListCubit<T> extends Cubit<ItemListState<T>> {
   }
 
   void onScrollEvent([ScrollMetrics? metrics]) {
-    _loadMoreTimer?.cancel();
-    if (!isClosed &&
+    final enabled = !isClosed &&
         !_loading &&
         _failedLoad == null &&
         !_sourceReloadPending &&
         _subscriptionList?.isNamedGroup != true &&
-        state.itemList.getHasMore()) {
-      final position = metrics ??
-          (scrollController.hasClients ? scrollController.position : null);
-      if (position == null) return;
-      if (position.maxScrollExtent * 0.9 < position.pixels) {
-        _loadMoreTimer = Timer(const Duration(milliseconds: 500), getMoreItems);
-      }
-    }
+        state.itemList.getHasMore();
+    scrollController.schedulePage(enabled ? getMoreItems : null, metrics);
   }
 
   Future<void> getMoreItems() async {
@@ -183,7 +175,7 @@ class ItemListCubit<T> extends Cubit<ItemListState<T>> {
       {bool appends = false,
       int additionalGroupPages = _additionalGroupPages}) async {
     if (isClosed || _loading || _sourceReloadPending) return;
-    _loadMoreTimer?.cancel();
+    scrollController.cancelPage();
     _loading = true;
     _failedLoad = null;
     final completion = _loadComplete = Completer<void>();

@@ -1,7 +1,6 @@
 import 'package:clipious/utils/motion.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
-import 'package:clipious/videos/models/video.dart';
 
 import '../../states/player.dart';
 
@@ -10,42 +9,29 @@ class MiniPlayerProgress extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    ColorScheme colors = Theme.of(context).colorScheme;
-    return Builder(
-      builder: (context) {
-        Video? currentlyPlaying =
-            context.select((PlayerCubit cubit) => cubit.state.currentlyPlaying);
-        Duration duration =
-            context.select((PlayerCubit cubit) => cubit.duration);
-        Duration position =
-            context.select((PlayerCubit cubit) => cubit.state.position);
+    final progress = context.select((PlayerCubit player) =>
+        player.state.currentlyPlaying?.liveNow == true ||
+                player.duration <= Duration.zero
+            ? null
+            : player.progress);
+    if (progress == null) return const SizedBox.shrink();
 
-        return !(currentlyPlaying?.liveNow ?? false) && duration > Duration.zero
-            ? Container(
-                alignment: Alignment.centerLeft,
-                constraints: const BoxConstraints(maxWidth: 300),
-                height: 2,
-                decoration: BoxDecoration(
-                  color: colors.primary.withValues(alpha: 0.2),
-                  borderRadius: BorderRadius.circular(20),
-                ),
-                child: AnimatedFractionallySizedBox(
-                    widthFactor:
-                        (position.inMilliseconds / duration.inMilliseconds)
-                            .clamp(0.0, 1.0)
-                            .toDouble(),
-                    heightFactor: 1,
-                    duration: AppMotion.duration(
-                        context, const Duration(milliseconds: 750)),
-                    curve: Curves.easeInOutQuad,
-                    child: Container(
-                      decoration: BoxDecoration(
-                        color: colors.primary,
-                        borderRadius: BorderRadius.circular(20),
-                      ),
-                    )))
-            : const SizedBox.shrink();
-      },
+    final color = Theme.of(context).colorScheme.primary;
+    final bar =
+        BoxDecoration(color: color, borderRadius: BorderRadius.circular(20));
+    return Container(
+      alignment: Alignment.centerLeft,
+      constraints: const BoxConstraints(maxWidth: 300),
+      height: 2,
+      decoration: bar.copyWith(color: color.withValues(alpha: 0.2)),
+      child: AnimatedFractionallySizedBox(
+        widthFactor: progress,
+        heightFactor: 1,
+        duration:
+            AppMotion.duration(context, const Duration(milliseconds: 750)),
+        curve: Curves.easeInOutQuad,
+        child: DecoratedBox(decoration: bar),
+      ),
     );
   }
 }

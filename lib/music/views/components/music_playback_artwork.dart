@@ -54,16 +54,19 @@ class MusicPlaybackArtwork extends StatelessWidget {
     final fingerprint = videoPin ?? offline?.explicitMusicDownload;
     if (fingerprint != null) {
       final id = videoPin != null ? video!.videoId : offline!.videoId;
-      final download = readyMusicDownload(db, id, fingerprint: fingerprint);
-      return download == null
-          ? placeholder
-          : _LocalSongCover(
-              // The database reconstructs the record on each playback tick.
-              // The pin identifies its owner and file, and the URL its cover.
-              key: ValueKey((fingerprint, download.songCoverUrl)),
-              download: download,
-              placeholder: placeholder,
-              artworkImageBuilder: artworkImageBuilder);
+      return StreamBuilder<void>(
+        stream: db.downloadChanges(id),
+        builder: (context, _) {
+          final download = readyMusicDownload(db, id, fingerprint: fingerprint);
+          return download == null
+              ? placeholder
+              : _LocalSongCover(
+                  key: ValueKey((fingerprint, download.songCoverUrl)),
+                  download: download,
+                  placeholder: placeholder,
+                  artworkImageBuilder: artworkImageBuilder);
+        },
+      );
     }
     final deviceId = isLocalMusicPlaybackId(offlineId) ? offlineId : videoId;
     if (isLocalMusicPlaybackId(deviceId)) {

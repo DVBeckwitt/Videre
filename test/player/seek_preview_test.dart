@@ -692,7 +692,12 @@ void main() {
     await tester.runAsync(() async {
       player.changeVideo(video.copyWith(videoId: 'next', lengthSeconds: 5));
     });
+    await tester.pump();
+    expect(find.byType(SeekPreview), findsNothing);
+    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+    player.setEvent(const MediaEvent(state: MediaState.ready));
     await settleImage(tester);
+    expect(find.byType(CircularProgressIndicator), findsNothing);
     expect(find.byType(SeekPreview), findsNothing);
     await drag.moveTo(slider.centerRight - Offset(30, 0));
     await drag.up();

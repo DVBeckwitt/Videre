@@ -86,6 +86,7 @@ import 'package:clipious/player/states/audio_player.dart';
 import 'package:clipious/player/states/player.dart';
 import 'package:clipious/player/views/components/expanded_player.dart';
 import 'package:clipious/player/views/components/player.dart';
+import 'package:clipious/player/views/components/player_controls.dart';
 import 'package:clipious/player/models/sleep_timer.dart';
 import 'package:clipious/player/views/tablet/expanded_player.dart';
 import 'package:clipious/playlists/models/playlist.dart';
@@ -729,6 +730,75 @@ void main() {
     await tester.pump();
   }
 
+  for (final mini in [false, true]) {
+    testWidgets('Music progress updates only the timeline (mini: $mini)',
+        (tester) async {
+      final queue = CountingVideoQueue([
+        song,
+        next,
+        for (var i = 0; i < 600; i++) next.copyWith(videoId: 'extra-$i'),
+      ]);
+      Future<void> progress(int seconds) => player.seed(player.state.copyWith(
+            position: Duration(seconds: seconds),
+            mediaEvent: MediaEvent(
+                state: MediaState.playing,
+                type: MediaEventType.progress,
+                value: Duration(seconds: seconds)),
+          ));
+      await player.seed(
+          player.state.copyWith(isMini: mini, isPlaying: true, videos: queue));
+      await progress(30);
+      await pump(tester,
+          child: mini ? const MusicMiniPlayer() : const MusicPlayer());
+      await tester.pumpAndSettle();
+      final title = mini
+          ? find.text('Song')
+          : find.byKey(const ValueKey('music-player-title'));
+      final controls = [
+        title,
+        if (!mini) ...[
+          find.byKey(const ValueKey('music-player-shuffle')),
+          find
+              .descendant(
+                  of: find.byKey(const ValueKey('music-instance-quick')),
+                  matching: find.byType(Shortcuts))
+              .first,
+        ],
+      ];
+      final originals = [
+        for (final control in controls) tester.widget(control)
+      ];
+      queue.visits = 0;
+      for (var second = 31; second <= 36; second++) {
+        await progress(second);
+        await tester.pump();
+        for (final (index, control) in controls.indexed) {
+          expect(tester.widget(control), same(originals[index]),
+              reason: control.toString());
+        }
+        if (mini) {
+          expect(
+              tester
+                  .widget<LinearProgressIndicator>(
+                      find.byKey(const ValueKey('music-mini-progress')))
+                  .value,
+              closeTo(second / 180, 1e-6));
+        } else {
+          expect(
+              tester
+                  .widget<MusicPlayerScrubber>(find.byType(MusicPlayerScrubber))
+                  .position,
+              second * 1000);
+        }
+      }
+      expect(queue.visits, 0);
+      await player.seed(player.state.copyWith(currentlyPlaying: next));
+      await tester.pump();
+      expect(find.text('Next'), findsWidgets);
+      expect(find.text('Song'), findsNothing);
+    });
+  }
+
   testWidgets('the first engine-owned song defers controls until source load',
       (tester) async {
     player.engineOwned = true;
@@ -933,7 +1003,24 @@ void main() {
     await tester.pumpAndSettle();
     expect(displayedPeaks(), secondPeaks);
 
-    audio.mountedMusicWaveform = third;
+    await player
+        .seed(player.state.copyWith(position: const Duration(seconds: 31)));
+    await tester.pumpAndSettle();
+    expect(displayedPeaks(), secondPeaks);
+    final replacement = fixture('replacement', 1);
+    final decoder = _MountedWaveformAudio()..mountedMusicWaveform = replacement;
+    player.manualMusicPreparer = decoder;
+    await player
+        .seed(player.state.copyWith(position: const Duration(seconds: 32)));
+    await tester.pumpAndSettle();
+    expect(displayedPeaks(), isNull);
+    final newPeaks = List.filled(256, 0.25);
+    expect(extracts, contains(replacement.source.uri.toString()));
+    extracts[replacement.source.uri.toString()]!.complete(newPeaks);
+    await tester.pumpAndSettle();
+    expect(displayedPeaks(), newPeaks);
+
+    decoder.mountedMusicWaveform = third;
     await player.seed(player.state.copyWith(currentlyPlaying: song));
     await tester.pumpAndSettle();
     expect(displayedPeaks(), isNull);
@@ -944,7 +1031,7 @@ void main() {
     extracts[thirdUri]!.complete(List.filled(256, 0.5));
     await tester.pumpAndSettle();
     expect(displayedPeaks(), isNull);
-    expect(extracts, hasLength(3));
+    expect(extracts, hasLength(4));
   });
 
   testWidgets('Music players start with Classic purple and update live',
@@ -6491,6 +6578,7 @@ void main() {
       final files = find.byWidgetPredicate(
           (widget) => widget is Image && widget.image is FileImage);
       Future<void> finishLocalCoverReads() async {
+        if (pin != null) await tester.pumpAndSettle();
         final lookups = tester
             .widgetList<FutureBuilder<File?>>(find.byType(FutureBuilder<File?>))
             .map((widget) => widget.future!)
@@ -6602,6 +6690,8 @@ void main() {
           coverFile = await coverFile!.copy(path);
           await db.upsertDownload(replacement);
         });
+        await finishLocalCoverReads();
+        verifyArtwork('music-mini-artwork', Icons.music_note_rounded);
         await player.seed(
             player.state.copyWith(position: const Duration(seconds: 147)));
         await tester.pump();
@@ -9366,6 +9456,7 @@ void main() {
     expect(missing, findsNothing);
     expect(row(pinnedId).onTap, isNotNull);
     expect(row(next.videoId).onTap, isNotNull);
+    await tester.pumpAndSettle();
   });
 
   testWidgets('Retry selects the failed occurrence among duplicate songs',
@@ -10423,6 +10514,9 @@ void main() {
           tester.element(audioBuilder).read<AudioPlayerCubit>(), same(decoder));
       expect(decoder.audioPlayer, same(native));
       expect(decoder.isClosed, isFalse);
+      expect(find.byType(PlayerControls, skipOffstage: false), findsNothing,
+          reason:
+              'Music owns the visible controls while the decoder is offstage');
       expect(
           find.descendant(
               of: audioBuilder,

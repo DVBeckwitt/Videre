@@ -954,6 +954,20 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  testWidgets('changing repeat leaves the phone navigation bar intact',
+      (tester) async {
+    await _pumpHomepage(tester, const Size(390, 844));
+    final bar = find.byType(NavigationBar);
+    final before = tester.widget<NavigationBar>(bar);
+    final settings = tester.element(bar).read<SettingsCubit>();
+    final repeat = settings.state.playerRepeatMode;
+    await tester.runAsync(settings.setNextRepeatMode);
+    await tester.pumpAndSettle();
+    expect(settings.state.playerRepeatMode, isNot(repeat));
+    expect(tester.widget<NavigationBar>(bar), same(before));
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('phone navigation preserves a saved History startup tab',
       (tester) async {
     await _pumpHomepage(tester, const Size(390, 844), firstIndex: 3);

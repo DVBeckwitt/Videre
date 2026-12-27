@@ -35,13 +35,13 @@ class PlayerControlsCubit extends Cubit<PlayerControlsState>
   }
 
   void onReady() {
-    log.fine("Controls ready!");
-
+    final status = player.playbackStatus;
     emit(state.copyWith(
         duration: player.duration,
         position: player.state.position,
         buffer: player.state.bufferedPosition,
-        errored: player.playbackStatus == MediaState.error,
+        buffering: status.isWaiting,
+        errored: status == MediaState.error,
         muted: player.state.muted,
         fullScreenState: player.state.fullScreenState));
     showControls();
@@ -49,26 +49,16 @@ class PlayerControlsCubit extends Cubit<PlayerControlsState>
 
   void onStreamEvent(MediaEvent event) {
     if (_scrubOwner != null && _scrubOwner != _currentOwner) cancelScrub();
-    log.fine('Event: ${event.state}, ${event.type}');
     final buffer = event.bufferedPositionAfter(state.buffer);
-    switch (event.state) {
-      case MediaState.loading:
-        emit(state.copyWith(buffering: true, buffer: buffer));
-        break;
-      case MediaState.ready:
-        // A paused decoder need not emit progress after loading completes.
-        // Metadata events also use ready, before the decoder itself is ready.
-        if (event.type == null) emit(state.copyWith(buffering: false));
-        break;
-      case MediaState.error:
-        hideControls();
-        emit(state.copyWith(errored: true, buffer: buffer));
-        break;
-      default:
-        break;
+    if (event.reportsPlaybackStatus) {
+      final failed = event.state == MediaState.error;
+      if (failed) hideControls();
+      emit(state.copyWith(
+          buffering: event.state.isWaiting, errored: failed, buffer: buffer));
+    } else if (buffer != state.buffer) {
+      emit(state.copyWith(buffer: buffer));
     }
 
-    if (buffer != state.buffer) emit(state.copyWith(buffer: buffer));
     switch (event.type) {
       case MediaEventType.miniDisplayChanged:
         cancelScrub();
@@ -94,10 +84,6 @@ class PlayerControlsCubit extends Cubit<PlayerControlsState>
         break;
       case MediaEventType.durationChanged:
         setDuration(event.value);
-        break;
-      case MediaEventType.pause:
-      case MediaEventType.play:
-        emit(state.copyWith());
         break;
       default:
         break;

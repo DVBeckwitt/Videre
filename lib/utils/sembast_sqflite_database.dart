@@ -793,6 +793,10 @@ class SembastSqfDb extends IDbClient {
   }
 
   @override
+  Stream<void> downloadChanges(String videoId) =>
+      downloadedVideosStore.record(videoId).onSnapshot(db).map((_) {});
+
+  @override
   HistoryVideoCache? getHistoryVideoByVideoId(String videoId) {
     final entries = [
       if (historyVideoCacheStore.record(videoId).getSync(db) case final row?)

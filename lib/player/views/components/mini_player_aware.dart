@@ -116,7 +116,7 @@ class _MiniPlayerInsetState extends State<MiniPlayerInset> {
         !usesFlowFloatingVideo(cubit.state));
     final podcasts = context.read<PlayerCubit>().podcasts;
     return ListenableBuilder(
-      listenable: podcasts,
+      listenable: podcasts.episodeChanges,
       child: widget.child,
       builder: (context, child) => AnimatedContainer(
         padding: EdgeInsets.only(

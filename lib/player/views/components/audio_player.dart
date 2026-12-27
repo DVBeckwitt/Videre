@@ -16,9 +16,14 @@ class AudioPlayer extends StatelessWidget {
   final Video? video;
   final DownloadedVideo? offlineVideo;
   final bool miniPlayer;
+  final bool decoderOnly;
 
   const AudioPlayer(
-      {super.key, this.video, required this.miniPlayer, this.offlineVideo})
+      {super.key,
+      this.video,
+      required this.miniPlayer,
+      this.offlineVideo,
+      this.decoderOnly = false})
       : assert(video == null || offlineVideo == null,
             'cannot provide both video and offline video\n');
 
@@ -26,41 +31,48 @@ class AudioPlayer extends StatelessWidget {
   Widget build(BuildContext context) {
     final player = context.read<PlayerCubit>();
     final controls = BlocBuilder<AudioPlayerCubit, AudioPlayerState>(
-      builder: (context, _) => Padding(
-        padding: EdgeInsets.all(miniPlayer ? 8 : 0.0),
-        child: Stack(
-          alignment: Alignment.topCenter,
-          children: [
-            if ((video?.musicMetadata ?? offlineVideo?.musicMetadata)
-                case final music?)
-              if (context.select((PlayerCubit cubit) =>
-                  cubit.state.isPip ||
-                  cubit.state.fullScreenState == FullScreenState.fullScreen))
-                AspectRatio(
-                    aspectRatio: 16 / 9,
-                    child: MusicPlaybackArtwork(
-                        music: music, video: video, offline: offlineVideo))
-              else
-                // Music has its own visible artwork outside fullscreen or
-                // picture-in-picture.
-                const SizedBox.shrink()
-            else if (video case final source?)
-              VideoThumbnailView(
-                playbackSource: source.playbackConnection,
-                images: source.videoThumbnails,
-                deArrowThumbnail: source.deArrowThumbnailUrl,
-                decoration: const BoxDecoration(),
-                videoId: source.videoId,
-              )
-            else if (offlineVideo case final source?)
-              OfflineVideoThumbnail(
-                  borderRadius: 0,
-                  key: ValueKey(source.videoId),
-                  video: source),
-            PlayerControls(mediaPlayerCubit: context.read<AudioPlayerCubit>())
-          ],
-        ),
-      ),
+      buildWhen: (before, after) =>
+          before.video != after.video ||
+          before.offlineVideo != after.offlineVideo ||
+          before.audioLength != after.audioLength,
+      builder: (context, _) {
+        if (decoderOnly) return const SizedBox.shrink();
+        return Padding(
+          padding: EdgeInsets.all(miniPlayer ? 8 : 0.0),
+          child: Stack(
+            alignment: Alignment.topCenter,
+            children: [
+              if ((video?.musicMetadata ?? offlineVideo?.musicMetadata)
+                  case final music?)
+                if (context.select((PlayerCubit cubit) =>
+                    cubit.state.isPip ||
+                    cubit.state.fullScreenState == FullScreenState.fullScreen))
+                  AspectRatio(
+                      aspectRatio: 16 / 9,
+                      child: MusicPlaybackArtwork(
+                          music: music, video: video, offline: offlineVideo))
+                else
+                  // Music has its own visible artwork outside fullscreen or
+                  // picture-in-picture.
+                  const SizedBox.shrink()
+              else if (video case final source?)
+                VideoThumbnailView(
+                  playbackSource: source.playbackConnection,
+                  images: source.videoThumbnails,
+                  deArrowThumbnail: source.deArrowThumbnailUrl,
+                  decoration: const BoxDecoration(),
+                  videoId: source.videoId,
+                )
+              else if (offlineVideo case final source?)
+                OfflineVideoThumbnail(
+                    borderRadius: 0,
+                    key: ValueKey(source.videoId),
+                    video: source),
+              PlayerControls(mediaPlayerCubit: context.read<AudioPlayerCubit>())
+            ],
+          ),
+        );
+      },
     );
     if (player.ownsAudioDecoder) {
       final decoder = context.select((PlayerCubit p) => p.runtimeAudioDecoder);

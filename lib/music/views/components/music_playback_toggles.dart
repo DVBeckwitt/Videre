@@ -69,14 +69,26 @@ class MusicShuffleButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final player = context.watch<PlayerCubit>();
-    final generation = player.playlistGeneration;
-    final occurrence = player.playbackOccurrenceRevision;
-    final selectionRequest = player.musicSelectionRequestRevision;
-    final app = context.read<AppCubit>();
+    final (
+      player,
+      generation,
+      occurrence,
+      selectionRequest,
+      shuffled,
+      canToggle,
+      canOpen
+    ) = context.select((PlayerCubit player) => (
+          player,
+          player.playlistGeneration,
+          player.playbackOccurrenceRevision,
+          player.musicSelectionRequestRevision,
+          player.musicQueueShuffled,
+          enabled && player.canToggleMusicQueueShuffle,
+          enabled && player.state.hasQueue,
+        ));
+    final app = context.watch<AppCubit>();
     final session = app.state;
     final settings = context.watch<SettingsCubit>();
-    final shuffled = player.musicQueueShuffled;
     final locals = AppLocalizations.of(context)!;
     bool current() =>
         !player.isClosed &&
@@ -100,8 +112,6 @@ class MusicShuffleButton extends StatelessWidget {
       await player.toggleMusicQueueShuffle(expectedShuffled: shuffled);
     }
 
-    final canToggle = enabled && player.canToggleMusicQueueShuffle;
-    final canOpen = enabled && player.state.hasQueue;
     final buttonStyle =
         _toggleStyle(context, shuffled, style, selectedBackgroundColor);
     if (showQueueOptions) {

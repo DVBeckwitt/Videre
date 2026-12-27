@@ -2143,7 +2143,7 @@ class MusicLibraryActions extends StatefulWidget {
               value: _PlayingSongAction.localVideo,
               child: Text(locals.localMusicPairedVideo)),
       ],
-      if (player.captureMusicPassage() != null)
+      if (player.canCaptureMusicPassage)
         PopupMenuItem(
           key: const ValueKey('music-player-passage-bookmarks'),
           value: _PlayingSongAction.passageBookmarks,

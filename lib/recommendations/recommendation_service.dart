@@ -93,6 +93,7 @@ class RecommendationService extends ChangeNotifier {
   Future<void>? _pending;
   final _generations = <RecommendationDomain, int>{};
   final _sessionContexts = <RecommendationDomain, Map<String, dynamic>>{};
+  final _decoded = <RecommendationDomain, (String, RecommendationSnapshot)>{};
   bool _disposed = false;
   bool _restoring = false;
   int? _recoveredSession;
@@ -126,8 +127,13 @@ class RecommendationService extends ChangeNotifier {
   static void invalidateSession() {
     _sessionGeneration++;
     for (final service in _live) {
-      service._sessionContexts.clear();
+      service._clearSession();
     }
+  }
+
+  void _clearSession() {
+    _sessionContexts.clear();
+    _decoded.clear();
   }
 
   static Future<void> flushPending() =>
@@ -171,6 +177,7 @@ class RecommendationService extends ChangeNotifier {
           if (next.encode() == snapshot.encode()) return;
           await _database.saveSetting(SettingsValue(
               name, next.copyWith(revision: snapshot.revision + 1).encode()));
+          _decoded.remove(domain);
           if (_current) {
             _interestsRevisions[domain] = interestsRevision(domain) + 1;
             notifyListeners();
@@ -198,9 +205,24 @@ class RecommendationService extends ChangeNotifier {
   RecommendationSnapshot _read(RecommendationDomain domain) {
     if (!_current) return const RecommendationSnapshot(enabled: false);
     final raw = _database.getSettings(recommendationSettingName(domain))?.value;
+    // A restore or another writer can replace the data at the same revision.
+    final cached = _decoded[domain];
+    if (cached != null && cached.$1 == raw) return cached.$2;
+    final snapshot = RecommendationSnapshot.tryParse(raw, domain: domain);
+    if (snapshot == null || raw == null) {
+      _decoded.remove(domain);
+    } else {
+      _decoded[domain] = (raw, snapshot);
+    }
     // A damaged snapshot must not silently re-enable learning.
-    return RecommendationSnapshot.tryParse(raw, domain: domain) ??
-        const RecommendationSnapshot(enabled: false);
+    return snapshot ?? const RecommendationSnapshot(enabled: false);
+  }
+
+  bool _unchanged(
+      RecommendationDomain domain, RecommendationSnapshot expected) {
+    final current = _read(domain);
+    return identical(current, expected) ||
+        current.encode() == expected.encode();
   }
 
   bool learningEnabled(RecommendationDomain domain) => _read(domain).enabled;
@@ -428,10 +450,7 @@ class RecommendationService extends ChangeNotifier {
                 _sessionContexts.containsKey(domain),
                 {'type': 'unblockArtist', 'artistKey': creatorKey}),
             token);
-        if (!_valid(domain, token) ||
-            _read(domain).encode() != snapshot.encode()) {
-          return;
-        }
+        if (!_valid(domain, token) || !_unchanged(domain, snapshot)) return;
       }
       await _write(domain, next, token);
       if (_valid(domain, token)) {
@@ -462,42 +481,48 @@ class RecommendationService extends ChangeNotifier {
                 .any((match) => match.action == CommunityAction.hide));
   }
 
-  List<T> _eligible<T>(RecommendationDomain domain, Iterable<T> values,
-      RecommendationCandidate Function(T) metadata, Video Function(T) toVideo,
-      {bool includeCommunityHidden = false,
+  Iterable<(T, RecommendationCandidate)> _admitted<T>(
+      RecommendationDomain domain,
+      Iterable<T> values,
+      Video Function(T) toVideo,
+      {RecommendationSnapshot? snapshot,
+      List<VideoFilter>? filters,
+      bool includeCommunityHidden = false,
       Iterable<String> hiddenArtists = const [],
       bool includeMasked = false,
-      int limit = recommendationMaximumCandidates}) {
-    if (!_current || limit <= 0) return const [];
-    final snapshot = _read(domain);
-    late final filters = _database.getAllFilters();
+      int limit = recommendationMaximumCandidates}) sync* {
+    if (!_current || limit <= 0) return;
+    final music = domain == RecommendationDomain.music;
+    late final state = snapshot ?? _read(domain);
+    late final rules = filters ?? _database.getAllFilters();
     // MusicBrain can escalate repeated dislikes without a host-side block.
     // Local shelves and fallback results must honor that exclusion too.
-    final blockedCreators = {
-      ...snapshot.blockedCreators,
-      ..._nativeCreatorBlocks(domain, snapshot),
+    late final blockedCreators = {
+      ...state.blockedCreators,
+      ..._nativeCreatorBlocks(domain, state),
       ...hiddenArtists,
     };
     final ids = <String>{};
-    final result = <T>[];
     for (final value in values) {
-      final candidate = metadata(value);
+      final video = toVideo(value);
+      if (ids.contains(video.videoId)) continue;
+      final candidate = music
+          ? RecommendationCandidate.fromMusicVideo(video)
+          : RecommendationCandidate.video(video);
       if (!candidate.valid ||
-          _isBlockedId(domain, snapshot, candidate.id) ||
-          _isBlockedCreator(
-              domain, snapshot, blockedCreators, candidate.data) ||
-          !_allowed(toVideo(value),
-              music: domain == RecommendationDomain.music,
-              filters: filters,
+          _isBlockedId(domain, state, candidate.id) ||
+          _isBlockedCreator(domain, state, blockedCreators, candidate.data) ||
+          !_allowed(video,
+              music: music,
+              filters: rules,
               includeMasked: includeMasked,
-              includeCommunityHidden: includeCommunityHidden) ||
-          !ids.add(candidate.id)) {
+              includeCommunityHidden: includeCommunityHidden)) {
         continue;
       }
-      result.add(value);
-      if (result.length == limit) break;
+      ids.add(candidate.id);
+      yield (value, candidate);
+      if (ids.length == limit) break;
     }
-    return result;
   }
 
   /// Admission is useful even when native ranking is unavailable. Callers can
@@ -506,27 +531,28 @@ class RecommendationService extends ChangeNotifier {
           {bool includeCommunityHidden = false,
           bool includeMasked = false,
           int limit = recommendationMaximumCandidates}) =>
-      _eligible(RecommendationDomain.video, videos,
-          RecommendationCandidate.video, (video) => video,
-          includeCommunityHidden: includeCommunityHidden,
-          includeMasked: includeMasked,
-          limit: limit);
+      _admitted(RecommendationDomain.video, videos, (video) => video,
+              includeCommunityHidden: includeCommunityHidden,
+              includeMasked: includeMasked,
+              limit: limit)
+          .map((entry) => entry.$1)
+          .toList();
 
   List<MusicTrack> eligibleMusic(Iterable<MusicTrack> tracks,
           {bool includeCommunityHidden = false,
           int limit = recommendationMaximumCandidates,
           Iterable<String> hiddenArtists = const []}) =>
-      _eligible(RecommendationDomain.music, tracks,
-          RecommendationCandidate.music, (track) => track.toVideo(),
-          limit: limit,
-          hiddenArtists: hiddenArtists,
-          includeCommunityHidden: includeCommunityHidden);
+      _admitted(RecommendationDomain.music, tracks, (track) => track.toVideo(),
+              limit: limit,
+              hiddenArtists: hiddenArtists,
+              includeCommunityHidden: includeCommunityHidden)
+          .map((entry) => entry.$1)
+          .toList();
 
-  List<Video> eligibleMusicVideos(Iterable<Video> videos) => _eligible(
-      RecommendationDomain.music,
-      videos,
-      RecommendationCandidate.fromMusicVideo,
-      (video) => video);
+  List<Video> eligibleMusicVideos(Iterable<Video> videos) =>
+      _admitted(RecommendationDomain.music, videos, (video) => video)
+          .map((entry) => entry.$1)
+          .toList();
 
   Future<T> _serialized<T>(Future<T> Function() action) {
     final completer = Completer<T>();
@@ -592,8 +618,7 @@ class RecommendationService extends ChangeNotifier {
         ...videos.where((v) => !visibleIds.contains(v.videoId))
       ];
     }
-    return _rank(RecommendationDomain.video, inputs,
-        RecommendationCandidate.video, (v) => v.videoId,
+    return _rank(RecommendationDomain.video, inputs, (v) => v.videoId,
         surface: surface,
         recentIds: recentIds,
         discoverySubjects: surface == 'home' ? discoverySubjects : const {},
@@ -607,8 +632,7 @@ class RecommendationService extends ChangeNotifier {
           {String surface = 'quick_picks',
           Set<String> recentIds = const {},
           Map<String, String> subscriptionChannels = const {}}) =>
-      _rank(RecommendationDomain.music, tracks, RecommendationCandidate.music,
-          (track) => track.videoId,
+      _rank(RecommendationDomain.music, tracks, (track) => track.videoId,
           surface: surface,
           recentIds: recentIds,
           subscriptionChannels: subscriptionChannels,
@@ -656,10 +680,7 @@ class RecommendationService extends ChangeNotifier {
   }
 
   Future<RecommendationResult<T>> _rank<T>(
-      RecommendationDomain domain,
-      List<T> values,
-      RecommendationCandidate Function(T) metadata,
-      String Function(T) id,
+      RecommendationDomain domain, List<T> values, String Function(T) id,
       {required String surface,
       required Set<String> recentIds,
       required Map<String, String> subscriptionChannels,
@@ -673,29 +694,17 @@ class RecommendationService extends ChangeNotifier {
         return RecommendationResult<T>.cancelled();
       }
       final snapshot = _read(domain);
-      late final filters = _database.getAllFilters();
-      final subscriptions = snapshot.enabled && subscriptionChannels.isNotEmpty
-          ? _subscriptionInput(domain, snapshot, subscriptionChannels, filters)
-          : const <String, String>{};
-      final blockedCreators = {
-        ...snapshot.blockedCreators,
-        ..._nativeCreatorBlocks(domain, snapshot),
-      };
+      final filters = snapshot.enabled && subscriptionChannels.isNotEmpty
+          ? _database.getAllFilters()
+          : null;
+      final subscriptions = filters == null
+          ? const <String, String>{}
+          : _subscriptionInput(domain, snapshot, subscriptionChannels, filters);
       final items = <String, T>{};
       final candidates = <Map<String, Object?>>[];
-      for (final item in values) {
-        final candidate = metadata(item);
-        if (!candidate.valid ||
-            items.containsKey(id(item)) ||
-            _isBlockedId(domain, snapshot, candidate.id) ||
-            _isBlockedCreator(
-                domain, snapshot, blockedCreators, candidate.data) ||
-            !_allowed(toVideo(item),
-                music: domain == RecommendationDomain.music,
-                filters: filters)) {
-          continue;
-        }
-        items[id(item)] = item;
+      for (final (item, candidate) in _admitted(domain, values, toVideo,
+          snapshot: snapshot, filters: filters)) {
+        items[candidate.id] = item;
         final subject = discoverySubjects[candidate.id];
         candidates.add({
           ...candidate.data,
@@ -705,7 +714,6 @@ class RecommendationService extends ChangeNotifier {
             'isSubscribed':
                 subscriptions.containsKey(candidate.data['authorId']),
         });
-        if (items.length == recommendationMaximumCandidates) break;
       }
       try {
         final state = _nativeState(domain, snapshot);
@@ -752,8 +760,8 @@ class RecommendationService extends ChangeNotifier {
         // Settings can change while the native ranker is working.
         final visible = rows.isEmpty
             ? const <String>{}
-            : _eligible(domain, items.values, metadata, toVideo)
-                .map(id)
+            : _admitted(domain, items.values, toVideo)
+                .map((entry) => entry.$2.id)
                 .toSet();
         final seen = <String>{};
         final ranked = <RecommendedItem<T>>[];
@@ -816,7 +824,7 @@ class RecommendationService extends ChangeNotifier {
         (masses.isEmpty && previous == null) ||
         !validNativeSnapshot(nextState) ||
         jsonEncode(chips) == jsonEncode(previous) ||
-        _read(domain).encode() != snapshot.encode()) {
+        !_unchanged(domain, snapshot)) {
       return null;
     }
     return _write(domain,
@@ -1028,7 +1036,7 @@ class RecommendationService extends ChangeNotifier {
     for (final domain in RecommendationDomain.values) {
       _generations[domain] = (_generations[domain] ?? 0) + 1;
     }
-    _sessionContexts.clear();
+    _clearSession();
     try {
       await _pending;
       await restore();
@@ -1235,9 +1243,7 @@ class RecommendationService extends ChangeNotifier {
             },
         ]);
         // The native Flow window rejects a repeated sighting within 30 minutes.
-        if (!active() ||
-            result.applied == 0 ||
-            _read(domain).encode() != snapshot.encode()) {
+        if (!active() || result.applied == 0 || !_unchanged(domain, snapshot)) {
           return;
         }
         await _write(
@@ -1327,8 +1333,7 @@ class RecommendationService extends ChangeNotifier {
                     restored, _clock().millisecondsSinceEpoch);
               }
             }
-            if (!_valid(domain, token) ||
-                _read(domain).encode() != snapshot.encode()) {
+            if (!_valid(domain, token) || !_unchanged(domain, snapshot)) {
               return false;
             }
             await _write(domain, restored, token);
@@ -1599,7 +1604,7 @@ class RecommendationService extends ChangeNotifier {
       if (!_valid(domain, token) || !learningAllowed()) return;
       // An import/restore can replace settings without using this service.
       // Never overwrite that newer choice with a late native snapshot.
-      if (_read(domain).encode() != snapshot.encode()) return;
+      if (!_unchanged(domain, snapshot)) return;
       if (playback != null &&
           !_admittedPlayback(domain, snapshot, playback, event)) {
         await _retirePlaybackCheckpoint(domain, snapshot, eventId, token);
@@ -1678,6 +1683,7 @@ class RecommendationService extends ChangeNotifier {
     }
     await _database
         .saveSetting(SettingsValue(recommendationSettingName(domain), text));
+    _decoded.remove(domain);
   }
 
   Future<void> setLearningEnabled(RecommendationDomain domain, bool value) =>
@@ -1733,6 +1739,7 @@ class RecommendationService extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _clearSession();
     _live.remove(this);
     super.dispose();
   }

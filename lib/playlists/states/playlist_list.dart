@@ -4,6 +4,7 @@ import 'package:bloc/bloc.dart';
 import 'package:flutter/material.dart';
 import 'package:freezed_annotation/freezed_annotation.dart';
 import 'package:clipious/utils/models/paginated_list.dart';
+import 'package:clipious/utils/states/pagination_scroll_controller.dart';
 
 import '../models/playlist.dart';
 
@@ -12,8 +13,7 @@ part 'playlist_list.freezed.dart';
 const couldNotGetPlaylits = 'could-not-get-playlists';
 
 class PlaylistListCubit extends Cubit<PlaylistListState> {
-  final ScrollController scrollController = ScrollController();
-  Timer? _loadMoreTimer;
+  final scrollController = PaginationScrollController();
   final Listenable? accountChanges;
   Completer<bool>? _loadComplete;
   bool get _loading => _loadComplete != null;
@@ -43,20 +43,11 @@ class PlaylistListCubit extends Cubit<PlaylistListState> {
   }
 
   void onScrollEvent([ScrollMetrics? metrics]) {
-    _loadMoreTimer?.cancel();
-    if (isClosed ||
-        _loading ||
-        _failedLoad != null ||
-        !state.paginatedList.getHasMore()) {
-      return;
-    }
-    final position = metrics ??
-        (scrollController.hasClients ? scrollController.position : null);
-    if (position == null) return;
-    if (position.pixels >= position.maxScrollExtent * 0.9) {
-      _loadMoreTimer =
-          Timer(const Duration(milliseconds: 500), getMorePlaylists);
-    }
+    final enabled = !isClosed &&
+        !_loading &&
+        _failedLoad == null &&
+        state.paginatedList.getHasMore();
+    scrollController.schedulePage(enabled ? getMorePlaylists : null, metrics);
   }
 
   Future<void> getMorePlaylists() async {
@@ -87,7 +78,7 @@ class PlaylistListCubit extends Cubit<PlaylistListState> {
     if (_loading || isClosed) return Future.value();
     _failedLoad = null;
     final completed = _loadComplete = Completer<bool>();
-    _loadMoreTimer?.cancel();
+    scrollController.cancelPage();
     emit(state.copyWith(error: '', loading: true));
     unawaited(_readPlaylists(refreshFunction, completed));
     return completed.future;
@@ -146,7 +137,6 @@ class PlaylistListCubit extends Cubit<PlaylistListState> {
   Future<void> close() {
     accountChanges?.removeListener(_accountChanged);
     _retireLoad();
-    _loadMoreTimer?.cancel();
     _failedLoad = null;
     scrollController.dispose();
     return super.close();

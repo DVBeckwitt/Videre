@@ -938,18 +938,21 @@ class _ProfileMusicShelvesState extends State<_ProfileMusicShelves>
   }
 
   List<MusicTrack> _eligible(Iterable<MusicTrack> tracks,
-          {bool applySnooze = true, bool requirePlayability = true}) =>
-      _current
-          ? _recommendations
-              .eligibleMusic(tracks)
-              .where((track) =>
-                  !_hiddenArtists.contains(
-                      RecommendationCandidate.music(track).creatorKey) &&
-                  (!requirePlayability ||
-                      _playability.isKnownPlayable(track.toVideo())) &&
-                  (!applySnooze || !_visibility.isSnoozed(track.videoId)))
-              .toList()
-          : const [];
+      {bool applySnooze = true, bool requirePlayability = true}) {
+    if (!_current) return const [];
+    final eligible = _recommendations.eligibleMusic(tracks);
+    if (eligible.isEmpty) return eligible;
+    final visible = requirePlayability
+        ? _playability.knownPlayable(eligible,
+            toVideo: (track) => track.toVideo())
+        : eligible;
+    visible.removeWhere((track) =>
+        _hiddenArtists.isNotEmpty &&
+            _hiddenArtists
+                .contains(RecommendationCandidate.music(track).creatorKey) ||
+        applySnooze && _visibility.isSnoozed(track.videoId));
+    return visible;
+  }
 
   bool _openingRandomPick = false;
 

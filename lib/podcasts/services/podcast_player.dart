@@ -31,7 +31,7 @@ class PodcastPlayer extends ChangeNotifier {
   bool _hasCheckpointPosition = false;
   bool _completed = false;
   int _seekRevision = 0;
-  PodcastEpisode? _episode;
+  final _episode = ValueNotifier<PodcastEpisode?>(null);
   String _feedTitle = '';
   String? _owner;
   String? _localPath;
@@ -63,7 +63,8 @@ class PodcastPlayer extends ChangeNotifier {
         _createAudioPlayer = createAudioPlayer ??
             (() => audio.AudioPlayer(useProxyForRequestHeaders: false));
 
-  bool get active => _episode != null;
+  bool get active => episode != null;
+  Listenable get episodeChanges => _episode;
   bool get playing => _playing;
   // A pending Play is cancellable even before the first decoder sample.
   bool get canPause =>
@@ -75,7 +76,7 @@ class PodcastPlayer extends ChangeNotifier {
   double get speed => _speed;
   String? get error => _error;
   int get generation => _generation;
-  PodcastEpisode? get episode => _episode;
+  PodcastEpisode? get episode => _episode.value;
   String get feedTitle => _feedTitle;
 
   bool _current(int generation) =>
@@ -98,7 +99,6 @@ class PodcastPlayer extends ChangeNotifier {
     final saving = saveProgress();
     final generation = ++_generation;
     final stopping = _detachAudio();
-    _episode = episode;
     _feedTitle = feedTitle;
     _owner = owner;
     _localPath = localPath;
@@ -118,6 +118,7 @@ class PodcastPlayer extends ChangeNotifier {
     _interrupted = false;
     _sourceReady = false;
     _processing = audio.ProcessingState.loading;
+    _episode.value = episode;
     _publish(metadata: true);
     try {
       // Capture the fixed profile immediately so an explicit seek followed by
@@ -320,7 +321,7 @@ class PodcastPlayer extends ChangeNotifier {
   Future<void> resume() async {
     if (!active || !_current(_generation)) return;
     if (_error != null) {
-      await _start(_episode!, _feedTitle, _owner!, _localPath, _position);
+      await _start(episode!, _feedTitle, _owner!, _localPath, _position);
       return;
     }
     _wantsToPlay = true;
@@ -404,7 +405,7 @@ class PodcastPlayer extends ChangeNotifier {
   /// The final profile-switch save must work after admission has been closed.
   Future<void> saveProgress({bool useNativePosition = true}) {
     final store = _progressStore;
-    final currentEpisode = _episode;
+    final currentEpisode = episode;
     if (store == null || currentEpisode == null || !_hasCheckpointPosition) {
       return _checkpointWrite;
     }
@@ -452,8 +453,8 @@ class PodcastPlayer extends ChangeNotifier {
     if (handler != null) {
       if (metadata) {
         final item = MediaItem(
-            id: 'podcast:${_episode!.id}',
-            title: _episode!.title,
+            id: 'podcast:${episode!.id}',
+            title: episode!.title,
             artist: _feedTitle,
             album: _feedTitle,
             duration: _duration);
@@ -512,7 +513,6 @@ class PodcastPlayer extends ChangeNotifier {
     final saving = saveProgress();
     final wasActive = active;
     _generation++;
-    _episode = null;
     _owner = null;
     _localPath = null;
     _feedTitle = '';
@@ -526,6 +526,7 @@ class PodcastPlayer extends ChangeNotifier {
     _pendingSeek = null;
     _hasCheckpointPosition = false;
     _progressStore = null;
+    _episode.value = null;
     final stopping = _detachAudio();
     if (wasActive) {
       final handler = clearMediaSession ? mediaHandler() : null;
@@ -555,6 +556,7 @@ class PodcastPlayer extends ChangeNotifier {
     _disposed = true;
     _generation++;
     unawaited(_detachAudio().catchError((Object _) {}));
+    _episode.dispose();
     super.dispose();
   }
 }

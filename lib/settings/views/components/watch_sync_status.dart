@@ -48,7 +48,7 @@ class _WatchSyncStatusState extends State<WatchSyncStatus> {
         final status =
             repository?.syncStatus(widget.account.accountId)?['state'];
         final pending =
-            repository?.pending(widget.account.accountId).isNotEmpty ?? false;
+            repository?.hasPending(widget.account.accountId) ?? false;
         if (!_retrying &&
             !_failed &&
             !pending &&

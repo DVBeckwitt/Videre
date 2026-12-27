@@ -2010,11 +2010,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
             changedOwner &&
                 (change.currentState.currentQueueId == null ||
                     event.state == MediaState.loading))) {
-      if (event.type == null ||
-          event.state == MediaState.loading ||
-          event.state == MediaState.buffering ||
-          event.state == MediaState.error ||
-          event.state == MediaState.completed) {
+      if (event.reportsPlaybackStatus) {
         _lastPlaybackEvent = event;
       } else if (event.type == MediaEventType.progress &&
           _lastPlaybackEvent.state != MediaState.error &&
@@ -3149,14 +3145,13 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
   Future<void> _savePlaylistCheckpoint(Video entry,
       {required int generation,
       required int? watchRevision,
-      required List<Video> entries,
       required bool audio,
       bool completed = false}) async {
     final reference = _playlistReference;
     if (reference == null ||
         !_playlistEntries.containsKey(playbackQueueId(entry))) return;
     final signature =
-        '${playbackQueueId(entry)}:${entry.videoId}:$completed:$audio:${entries.length}:$watchRevision';
+        '${playbackQueueId(entry)}:${entry.videoId}:$completed:$audio:${_playlistEntries.length}:$watchRevision';
     if (_playlistCheckpointSignature == signature) return;
     final repository = _watchRepository;
     bool active() =>
@@ -3176,7 +3171,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
       final accepted = await PlaylistProgressService.forProfile(
               _profileDatabase, _profileDatabase.profileId)
           .save(reference, entry,
-              entries: entries,
+              entries: _playlistEntries.values.toList(),
               audio: audio,
               completed: completed,
               watchRevision: watchRevision,
@@ -3215,9 +3210,10 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
         cancelPendingMusicSelection();
       }
     }
-    final occurrenceChanged = before.currentQueueId != after.currentQueueId ||
-        before.isAudio != after.isAudio ||
-        before.isClosing != after.isClosing;
+    final idChanged = before.currentQueueId != after.currentQueueId;
+    final modeChanged = before.isAudio != after.isAudio;
+    final occurrenceChanged =
+        idChanged || modeChanged || before.isClosing != after.isClosing;
     if (!_isDisposing &&
         (occurrenceChanged ||
             !identical(before.offlineCurrentlyPlaying,
@@ -3255,8 +3251,9 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
     if (autoplay != null && !_videoAutoplayIsCurrent(autoplay, after)) {
       _clearVideoAutoplayCountdown();
     }
-    if (before.currentQueueId != after.currentQueueId) {
+    if (idChanged) {
       _musicRequests.observe(after);
+      _musicMixGenerated.remove(after.currentQueueId);
     }
     if ((_musicShuffleAnchors.isNotEmpty ||
             _unavailableMusicOccurrences.isNotEmpty) &&
@@ -3267,13 +3264,9 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
       _musicShuffleAnchors.removeWhere((id) => !ids.contains(id));
       _unavailableMusicOccurrences.removeWhere((id) => !ids.contains(id));
     }
-    if (before.currentQueueId != after.currentQueueId) {
-      _musicMixGenerated.remove(after.currentQueueId);
-    }
-    if (before.mediaCommand != after.mediaCommand &&
-        after.mediaCommand?.type == MediaCommandType.seek) {
-      _musicLyricDecoderPosition = null;
-    }
+    final seeking = before.mediaCommand != after.mediaCommand &&
+        after.mediaCommand?.type == MediaCommandType.seek;
+    if (seeking) _musicLyricDecoderPosition = null;
     _updateMusicLyric(after);
     final handoff = _musicHandoff;
     if (handoff != null &&
@@ -3289,73 +3282,50 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
                 _nextPlayableQueueId(after, automatic: true) != handoff.to))) {
       _clearMusicHandoff(endAudioWait: true);
     }
-    if (before.currentQueueId != after.currentQueueId && after.isAudio) {
+    if (idChanged && after.isAudio) {
       _adjacentMusic.recentlyPlayed = before.currentlyPlaying;
     }
-    final queueChanged = entriesChanged ||
+    final sequenceChanged = entriesChanged ||
         before.playQueue != after.playQueue ||
-        before.playedVideos != after.playedVideos ||
         before.musicQueueShuffled != after.musicQueueShuffled;
+    final queueChanged =
+        sequenceChanged || before.playedVideos != after.playedVideos;
     if (queueChanged) {
       _musicQueueRevision++;
       // Cancel speculative reads even on edits beyond the visible window.
       // The decoder may still claim an already prepared adjacent source.
       _adjacentMusic.rolling.reset();
     }
-    if (queueChanged ||
-        before.currentQueueId != after.currentQueueId ||
+    final controlsChanged = queueChanged ||
+        modeChanged ||
         before.isHidden != after.isHidden ||
-        before.isClosing != after.isClosing ||
-        before.isAudio != after.isAudio) {
-      _rollingMusicQueue?.observe(after);
-    }
-    if (queueChanged ||
-        before.currentQueueId != after.currentQueueId ||
-        after.isClosing ||
-        after.isHidden) {
+        before.isClosing != after.isClosing;
+    if (controlsChanged || idChanged) _rollingMusicQueue?.observe(after);
+    if (queueChanged || idChanged || after.isClosing || after.isHidden) {
       _invalidatePreviousMusicQueue();
     }
-    if ((queueChanged ||
-            before.isHidden != after.isHidden ||
-            before.isClosing != after.isClosing ||
-            before.isAudio != after.isAudio) &&
-        before.currentQueueId == after.currentQueueId) {
+    if (controlsChanged && !idChanged) {
       _publishMediaQueueModes(after);
       _publishQueueNavigation(after);
     }
-    if (before.currentlyPlaying != after.currentlyPlaying ||
-        before.offlineCurrentlyPlaying != after.offlineCurrentlyPlaying ||
-        queueChanged ||
-        before.isAudio != after.isAudio ||
-        before.isHidden != after.isHidden ||
-        before.isClosing != after.isClosing) {
-      _adjacentMusic.schedule();
-    }
+    final sourceChanged = before.currentlyPlaying != after.currentlyPlaying ||
+        before.offlineCurrentlyPlaying != after.offlineCurrentlyPlaying;
+    if (sourceChanged || controlsChanged) _adjacentMusic.schedule();
     if (_autoPipEnabled(before) != _autoPipEnabled(after) ||
         before.aspectRatio != after.aspectRatio) {
       unawaited(_updateAutoPip(after));
     }
-    if (after.hasVideo &&
-        (before.currentlyPlaying != after.currentlyPlaying ||
-            before.offlineCurrentlyPlaying != after.offlineCurrentlyPlaying)) {
-      _claimPlaybackSession();
-    }
-    if (entriesChanged ||
-        before.currentlyPlaying != after.currentlyPlaying ||
-        before.offlineCurrentlyPlaying != after.offlineCurrentlyPlaying ||
-        before.playQueue != after.playQueue ||
-        before.isAudio != after.isAudio ||
-        (before.mediaCommand != after.mediaCommand &&
-            after.mediaCommand?.type == MediaCommandType.seek &&
+    if (after.hasVideo && sourceChanged) _claimPlaybackSession();
+    if (sequenceChanged ||
+        sourceChanged ||
+        modeChanged ||
+        (seeking &&
             localMusicTrackForPlayback(after.currentlyPlaying?.videoId ??
                         after.offlineCurrentlyPlaying?.videoId)
                     ?.isCueTrack ==
                 true) ||
         ((_activeNamedMusicQueueId != null || _androidResumeSource != null) &&
-            ((before.isPlaying && !after.isPlaying) ||
-                (before.mediaCommand != after.mediaCommand &&
-                    after.mediaCommand?.type == MediaCommandType.seek))) ||
-        before.musicQueueShuffled != after.musicQueueShuffled ||
+            ((before.isPlaying && !after.isPlaying) || seeking)) ||
         before.position.inSeconds ~/ 5 != after.position.inSeconds ~/ 5) {
       unawaited(_saveSession(after));
     }
@@ -5364,6 +5334,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
       }
     }
     handleMediaEvent(event);
+    if (event.type == MediaEventType.progress) return;
     mapMediaEventToMediaHandler(event);
 
     // A control acknowledgement can arrive after the decoder failed. Keep
@@ -6245,7 +6216,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
 
     switch (event.type) {
       case MediaEventType.progress:
-        onProgress(event.value);
+        unawaited(onProgress(event.value, event: event));
         break;
       case MediaEventType.play:
         if (event.state == MediaState.playing && intendsPlayback) {
@@ -6934,90 +6905,61 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
     final videoId = matchedRecording?.videoId ??
         current?.videoId ??
         state.offlineCurrentlyPlaying?.videoId;
-    if (isLocalMusicPlaybackId(videoId)) return;
-    final length = state.currentlyPlaying?.lengthSeconds ??
+    if (videoId == null || isLocalMusicPlaybackId(videoId)) return;
+    final length = current?.lengthSeconds ??
         state.offlineCurrentlyPlaying?.lengthSeconds ??
         0;
+    if (length <= 0) return;
     final playlistGeneration = _playlistGeneration;
     final audio = state.isAudio;
-    final entries = _playlistEntries.values.toList();
-    final entry = matchedRecording ??
-        state.videos
-            .where((video) => playbackQueueId(video) == state.currentQueueId)
-            .firstOrNull ??
-        state.currentlyPlaying;
+    final entry = reference == null || member == null
+        ? null
+        : matchedRecording ?? _queueEntry(playbackQueueId(member)) ?? current;
+    Future<void> checkpoint(Video video, int? revision) =>
+        _savePlaylistCheckpoint(video,
+            generation: playlistGeneration,
+            watchRevision: revision,
+            audio: audio,
+            completed: timeInSeconds >= length);
+
     // The session pins this position to the edited file. Shared Watch progress
     // belongs to the original recording and uses its original timestamps.
     if (state.hasEditedDownloadTimeline) {
-      if (entry != null && length > 0) {
-        await _savePlaylistCheckpoint(entry,
-            generation: playlistGeneration,
-            watchRevision: _watchRevision,
-            entries: entries,
-            audio: audio,
-            completed: timeInSeconds >= length);
-      }
+      if (entry is Video) await checkpoint(entry, _watchRevision);
       return;
     }
-    if (videoId != null && length > 0) {
-      int currentPosition = timeInSeconds;
-      // saving progress
-      var currentProgress = (currentPosition / length).clamp(0.0, 1.0);
-      if (currentProgress >= db_progress.watchedProgressThreshold) {
-        currentProgress =
-            1; // we consider a video with 90%+ progress as watched
-      }
-      var progress = db_progress.Progress.named(
-          progress: currentProgress,
-          videoId: videoId,
-          positionSeconds: currentPosition.clamp(0, length),
-          durationSeconds: length);
-
-      final generation = _progressGeneration;
-      await _bindWatchSession(videoId,
-          source: (matchedRecording ?? current)?.watchSource,
-          localOnly: matchedRecording != null ||
-              _localWatchHistory(
-                  state.currentlyPlaying, state.offlineCurrentlyPlaying));
-      if (_switchingProfile ||
-          generation != _progressGeneration ||
-          _watchVideoId != videoId) return;
-      final repository = _watchRepository;
-      final revision = _watchRevision;
-      final database = _profileDatabase;
-      final account = _watchAccount;
-      if (repository != null && revision != null) {
-        final accepted = await repository.recordPlayback(
-            videoId, currentProgress, revision,
-            account: account,
-            positionSeconds: progress.positionSeconds,
-            durationSeconds: length);
-        if (accepted && entry != null) {
-          await _savePlaylistCheckpoint(entry,
-              generation: playlistGeneration,
-              watchRevision: revision,
-              entries: entries,
-              audio: audio,
-              completed: currentPosition >= length);
-        }
-        if (accepted &&
-            account != null &&
-            progress.progress > 0.1 &&
-            repository.pending(account.accountId).isNotEmpty) {
-          unawaited(service.syncAccountHistory(account,
-              database: database, pull: false));
-        }
-      } else {
-        await database.saveProgress(progress);
-        if (entry != null) {
-          await _savePlaylistCheckpoint(entry,
-              generation: playlistGeneration,
-              watchRevision: null,
-              entries: entries,
-              audio: audio,
-              completed: currentPosition >= length);
-        }
-      }
+    final position = timeInSeconds.clamp(0, length);
+    final fraction = position / length;
+    final progress =
+        fraction >= db_progress.watchedProgressThreshold ? 1.0 : fraction;
+    final generation = _progressGeneration;
+    await _bindWatchSession(videoId,
+        source: (matchedRecording ?? current)?.watchSource,
+        localOnly: matchedRecording != null ||
+            _localWatchHistory(current, state.offlineCurrentlyPlaying));
+    if (_switchingProfile ||
+        generation != _progressGeneration ||
+        _watchVideoId != videoId) return;
+    final repository = _watchRepository;
+    final revision = _watchRevision;
+    final database = _profileDatabase;
+    final account = _watchAccount;
+    if (repository == null || revision == null) {
+      await database.saveProgress(db_progress.Progress(progress, videoId,
+          positionSeconds: position, durationSeconds: length));
+      if (entry is Video) await checkpoint(entry, null);
+      return;
+    }
+    final accepted = await repository.recordPlayback(
+        videoId, progress, revision,
+        account: account, positionSeconds: position, durationSeconds: length);
+    if (!accepted) return;
+    if (entry is Video) await checkpoint(entry, revision);
+    if (account != null &&
+        progress > 0.1 &&
+        repository.hasPending(account.accountId)) {
+      unawaited(
+          service.syncAccountHistory(account, database: database, pull: false));
     }
   }
 
@@ -8116,18 +8058,22 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
     return true;
   }
 
-  Future<void> onProgress(Duration? position) async {
+  Future<void> onProgress(Duration? position, {MediaEvent? event}) async {
     if (isClosed || _switchingProfile) return;
     _latestDecoderPosition = null;
     final generation = _progressGeneration;
     final sponsorRevision = _sponsorTransportRevision;
     final videoId = state.currentlyPlaying?.videoId ??
         state.offlineCurrentlyPlaying?.videoId;
-    var newPosition = position ?? Duration.zero;
-    int currentPosition = newPosition.inSeconds;
+    final newPosition = position ?? Duration.zero;
     // Pause/background must see the latest position even while storage is busy.
-    emit(state.copyWith(position: newPosition));
-    await saveProgress(currentPosition);
+    emit(state.copyWith(
+        position: newPosition,
+        mediaEvent: event ?? state.mediaEvent,
+        bufferedPosition:
+            event?.bufferedPositionAfter(state.bufferedPosition) ??
+                state.bufferedPosition));
+    await saveProgress(newPosition.inSeconds);
     if (isClosed ||
         generation != _progressGeneration ||
         state.position != newPosition ||
@@ -14344,8 +14290,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
     ));
   }
 
-  ({String recordingId, String occurrenceId, Duration position})?
-      captureMusicPassage() {
+  (IdedVideo, Duration)? get _musicPassageTarget {
     final entry = state.currentlyPlaying ?? state.offlineCurrentlyPlaying;
     final position = Duration(milliseconds: state.position.inMilliseconds);
     if (entry == null ||
@@ -14353,6 +14298,16 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
         !_canSeekMusicPassage(entry, position)) {
       return null;
     }
+    return (entry, position);
+  }
+
+  bool get canCaptureMusicPassage => _musicPassageTarget != null;
+
+  ({String recordingId, String occurrenceId, Duration position})?
+      captureMusicPassage() {
+    final target = _musicPassageTarget;
+    if (target == null) return null;
+    final (entry, position) = target;
     return (
       recordingId: musicPassageRecordingId(entry),
       occurrenceId: _musicPassageOccurrence(entry),

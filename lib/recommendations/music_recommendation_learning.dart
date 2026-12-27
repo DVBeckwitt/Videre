@@ -4,7 +4,7 @@ const _music = RecommendationDomain.music;
 
 extension MusicRecommendationLearning on RecommendationService {
   List<IgnoredMusicSong> get ignoredMusicSongs =>
-      _read(_music).ignoredMusicSongs;
+      _read(_music).ignoredMusicSongs.toList();
 
   DateTime? get exactMusicUndoSince {
     final earliest = _read(_music).musicReplay?.earliestMs;
@@ -13,12 +13,12 @@ extension MusicRecommendationLearning on RecommendationService {
         : DateTime.fromMillisecondsSinceEpoch(earliest);
   }
 
-  bool isMusicSongIgnored(Video video) => _matchesIgnored(
-      _read(_music).ignoredMusicSongs, MusicLearningRecording.of(video));
+  bool isMusicSongIgnored(Video video) => ignoredMusicSong(video) != null;
 
   IgnoredMusicSong? ignoredMusicSong(Video video) {
     final recording = MusicLearningRecording.of(video);
-    return ignoredMusicSongs
+    return _read(_music)
+        .ignoredMusicSongs
         .where((song) => song.recording.matches(recording))
         .firstOrNull;
   }
@@ -77,7 +77,7 @@ extension MusicRecommendationLearning on RecommendationService {
     final state = rebuild
         ? await _replayMusic(replay.baseline, replay.steps, songs, token)
         : snapshot.state;
-    if (!_valid(_music, token) || _read(_music).encode() != snapshot.encode()) {
+    if (!_valid(_music, token) || !_unchanged(_music, snapshot)) {
       return false;
     }
     final durable = {...state};

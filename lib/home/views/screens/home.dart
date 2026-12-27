@@ -11,6 +11,7 @@ import 'package:clipious/downloads/views/components/download_app_bar_button.dart
 import 'package:clipious/globals.dart';
 import 'package:clipious/home/models/db/home_layout.dart';
 import 'package:clipious/router.dart';
+import 'package:clipious/settings/models/db/settings.dart';
 import 'package:clipious/settings/states/settings.dart';
 import 'package:clipious/settings/views/components/app_updates.dart';
 import 'package:clipious/settings/views/components/profile_picker.dart';
@@ -291,7 +292,14 @@ class _MainScreenState extends State<MainContentScreen> {
           previous.profileId != current.profileId ||
           previous.sessionRevision != current.sessionRevision;
     }, builder: (context, appState) {
-      var settings = context.watch<SettingsCubit>().state;
+      context.select((SettingsCubit cubit) => (
+            cubit.state.settings[appLayoutSettingName]?.value,
+            cubit.state.settings[tvAppLayoutSettingName]?.value,
+            cubit.state.settings[phoneNavigationSettingName]?.value,
+            cubit.state.useSearchHistory,
+            cubit.state.refreshOnActiveTabTap,
+          ));
+      final settings = context.read<SettingsCubit>().state;
 
       final deviceType = getDeviceType();
       final phone = deviceType == DeviceType.phone;

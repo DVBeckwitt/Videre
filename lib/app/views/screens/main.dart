@@ -116,7 +116,8 @@ class _MainScreenState extends State<MainScreen> {
                 statusBarColor: colors.surface,
                 systemNavigationBarColor: colors.surface),
         child: ListenableBuilder(
-          listenable: Listenable.merge([podcasts, _musicDock, musicSelection]),
+          listenable: Listenable.merge(
+              [podcasts.episodeChanges, _musicDock, musicSelection]),
           builder: (context, _) {
             final openingMusic =
                 musicSelection.value?.showOpeningPlayer == true;

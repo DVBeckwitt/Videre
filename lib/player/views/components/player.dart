@@ -173,6 +173,7 @@ class _PlayerState extends State<Player> {
             context.select((PlayerCubit value) => value.state.fullScreenState);
         final bool isFullScreen =
             isPip || fullScreen == FullScreenState.fullScreen;
+        final musicOwnsControls = isMusic && !isFullScreen;
         // Between songs the mounted Music surface can already display and
         // swipe its pending queue entry, before the decoder finishes opening.
         final openingEntry =
@@ -445,20 +446,15 @@ class _PlayerState extends State<Player> {
                     child: state.isAudio
                         ? AudioPlayer(
                             key: const ValueKey('audio-player'),
-                            video:
-                                state.isAudio ? state.currentlyPlaying : null,
-                            offlineVideo: state.isAudio
-                                ? state.offlineCurrentlyPlaying
-                                : null,
+                            decoderOnly: musicOwnsControls,
+                            video: state.currentlyPlaying,
+                            offlineVideo: state.offlineCurrentlyPlaying,
                             miniPlayer: false,
                           )
                         : VideoPlayer(
                             key: const ValueKey('player'),
-                            video:
-                                !state.isAudio ? state.currentlyPlaying : null,
-                            offlineVideo: !state.isAudio
-                                ? state.offlineCurrentlyPlaying
-                                : null,
+                            video: state.currentlyPlaying,
+                            offlineVideo: state.offlineCurrentlyPlaying,
                             miniPlayer: false,
                             startAt: state.startAt,
                           ),
@@ -791,9 +787,9 @@ class _PlayerState extends State<Player> {
                                                                                       // Keep the audio decoder at the same location
                                                                                       // while the artwork view expands or minimizes.
                                                                                       child: Offstage(
-                                                                                        offstage: isMusic && !isFullScreen,
+                                                                                        offstage: musicOwnsControls,
                                                                                         child: ExcludeFocus(
-                                                                                          excluding: (isMusic && !isFullScreen) || tuckedSide != null,
+                                                                                          excluding: musicOwnsControls || tuckedSide != null,
                                                                                           child: Stack(
                                                                                             fit: StackFit.passthrough,
                                                                                             children: [

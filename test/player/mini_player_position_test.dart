@@ -382,7 +382,7 @@ void main() {
   for (final music in [true, false]) {
     testPosition(
         music
-            ? 'hidden Music decoder controls cannot receive keyboard focus'
+            ? 'the hidden Music decoder mounts no keyboard focus targets'
             : 'visible ordinary audio decoder controls retain keyboard focus',
         (tester) async {
       await player.seed(player.state.copyWith(
@@ -397,6 +397,11 @@ void main() {
           matching: find.byWidgetPredicate((widget) => widget is Focus,
               skipOffstage: false),
           skipOffstage: false);
+      if (music) {
+        expect(audioBuilder, findsOneWidget);
+        expect(controls, findsNothing);
+        return;
+      }
       expect(controls, findsWidgets);
       late FocusNode node;
       tester.element(controls.first).visitChildElements((child) {
@@ -404,8 +409,8 @@ void main() {
       });
       node.requestFocus();
       await tester.pump();
-      expect(node.hasFocus, !music);
-      expect(node.canRequestFocus, !music);
+      expect(node.hasFocus, isTrue);
+      expect(node.canRequestFocus, isTrue);
       node.unfocus();
       await tester.pump(const Duration(milliseconds: 500));
       await tester.pump();

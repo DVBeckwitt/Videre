@@ -27,7 +27,8 @@ import 'package:flutter/semantics.dart' show CustomSemanticsAction;
 import 'package:flutter_bloc/flutter_bloc.dart';
 
 import 'music_library_actions.dart';
-import 'music_player.dart' show MusicPlaybackLabels, MusicPlaybackTitles;
+import 'music_player.dart'
+    show MusicPlaybackLabels, MusicPlaybackTitles, watchMusicTransport;
 import 'music_playback_artwork.dart';
 import 'music_playback_toggles.dart';
 import 'music_player_colors.dart';
@@ -58,6 +59,8 @@ class MusicMiniPlayer extends StatelessWidget {
             listenable: Listenable.merge([
               player.musicSelectionFeedback,
               player.musicAlternateUploadReady,
+              player.musicRequestRevision,
+              player.playlistLoadingRevision,
             ]),
             builder: (context, _) => _buildMiniPlayer(
                 context,
@@ -77,8 +80,10 @@ class MusicMiniPlayer extends StatelessWidget {
 
   Widget _buildMiniPlayer(BuildContext context, MusicPlaybackLabels labels,
       String? lyric, MusicSelectionStatus? selection, bool alternateReady) {
-    final player = context.read<PlayerCubit>();
-    final state = context.watch<PlayerCubit>().state;
+    context.select(
+        (AppCubit? app) => (app?.state.server, app?.state.sessionRevision));
+    final player = watchMusicTransport(context);
+    final state = player.state;
     final pending = player.openingMusicEntry;
     final entry = _displayedEntry(player);
     final video = entry is Video ? entry : null;
@@ -166,9 +171,6 @@ class MusicMiniPlayer extends StatelessWidget {
     // and completion event have moved off the previous queue occurrence.
     final clockMatchesEntry =
         pending == null || playbackQueueId(pending) == state.currentQueueId;
-    final progress = !clockMatchesEntry || duration <= 0
-        ? 0.0
-        : (state.position.inMilliseconds / duration).clamp(0.0, 1.0);
     final completed = clockMatchesEntry &&
         !state.isPlaying &&
         duration > 0 &&
@@ -361,15 +363,12 @@ class MusicMiniPlayer extends StatelessWidget {
                       ),
                     ),
                     if (compact)
-                      ValueListenableBuilder<int>(
-                        valueListenable: player.playlistLoadingRevision,
-                        builder: (context, _, __) => customControls ||
-                                state.hasQueue ||
-                                player.hasMusicRequestSuccessor ||
-                                !player.playlistComplete
-                            ? menu
-                            : close,
-                      ),
+                      customControls ||
+                              state.hasQueue ||
+                              player.hasMusicRequestSuccessor ||
+                              !player.playlistComplete
+                          ? menu
+                          : close,
                     if (inlineSave)
                       MusicBookmarkButton(
                         key: ValueKey(('music-mini-bookmark', bookmark.id)),
@@ -429,14 +428,21 @@ class MusicMiniPlayer extends StatelessWidget {
                   ]);
                 }),
               ),
-              LinearProgressIndicator(
-                key: const ValueKey('music-mini-progress'),
-                value: busy ? null : progress,
-                minHeight: 3,
-                color: failed ? error : foreground,
-                backgroundColor: foreground.withValues(alpha: 0.15),
-                semanticsLabel: selectionLabel ?? locals.musicPosition,
-              ),
+              Builder(
+                  builder: (context) => LinearProgressIndicator(
+                        key: const ValueKey('music-mini-progress'),
+                        value: busy
+                            ? null
+                            : !clockMatchesEntry || duration <= 0
+                                ? 0.0
+                                : context.select((PlayerCubit p) =>
+                                    (p.state.position.inMilliseconds / duration)
+                                        .clamp(0.0, 1.0)),
+                        minHeight: 3,
+                        color: failed ? error : foreground,
+                        backgroundColor: foreground.withValues(alpha: 0.15),
+                        semanticsLabel: selectionLabel ?? locals.musicPosition,
+                      )),
             ]),
           ),
         ));
@@ -603,19 +609,16 @@ class _MiniNextButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final player = context.watch<PlayerCubit>();
+    final player = context.read<PlayerCubit>();
     final repeat =
         context.select((SettingsCubit cubit) => cubit.state.playerRepeatMode);
     final locals = AppLocalizations.of(context)!;
-    return ValueListenableBuilder<int>(
-      valueListenable: player.playlistLoadingRevision,
-      builder: (context, _, __) => IconButton(
-        key: const ValueKey('music-mini-next'),
-        tooltip: locals.musicNext,
-        onPressed: _canAdvance(player, repeat) ? player.playNext : null,
-        style: style,
-        icon: const Icon(Icons.skip_next_rounded),
-      ),
+    return IconButton(
+      key: const ValueKey('music-mini-next'),
+      tooltip: locals.musicNext,
+      onPressed: _canAdvance(player, repeat) ? player.playNext : null,
+      style: style,
+      icon: const Icon(Icons.skip_next_rounded),
     );
   }
 }
@@ -668,7 +671,7 @@ class _CompactQueueMenuState extends State<_CompactQueueMenu> {
 
   @override
   Widget build(BuildContext context) {
-    final player = context.watch<PlayerCubit>();
+    final player = context.read<PlayerCubit>();
     final state = player.state;
     final app = context.read<AppCubit>();
     final session = app.state;

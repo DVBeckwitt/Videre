@@ -651,6 +651,30 @@ void main() {
     }
   });
 
+  test('progress publishes the event and position in one state', () async {
+    const buffered = Duration(seconds: 24);
+    player.setEvent(const MediaEvent(
+        state: MediaState.playing,
+        type: MediaEventType.bufferChanged,
+        value: buffered));
+    final updates = <PlayerState>[];
+    final subscription = player.stream.listen(updates.add);
+    addTearDown(subscription.cancel);
+    for (var second = 1; second <= 6; second++) {
+      player.setEvent(MediaEvent(
+          state: MediaState.playing,
+          type: MediaEventType.progress,
+          value: Duration(seconds: second)));
+    }
+    await Future<void>.delayed(Duration.zero);
+    expect(updates, hasLength(6));
+    for (final (index, state) in updates.indexed) {
+      expect(state.position, Duration(seconds: index + 1));
+      expect(state.mediaEvent.value, state.position);
+      expect(state.bufferedPosition, buffered);
+    }
+  });
+
   test('Android publishes the current buffer across pause and source changes',
       () async {
     final playing = _SessionPlayer(PlayerState.init(null), settings);
@@ -830,6 +854,29 @@ void main() {
     await next.timeout(const Duration(seconds: 2));
     expect(player.state.playQueue.toList(), ['c']);
   });
+
+  for (final audio in [true, false]) {
+    test('progress writes skip unrelated queue entries (audio: $audio)',
+        () async {
+      final rows = List.generate(1000,
+          (index) => Video(videoId: 'recording-$index', lengthSeconds: 100));
+      final queue = CountingVideoQueue(rows);
+      final fixture = TestPlayerCubit(
+          PlayerState.init(null).copyWith(
+              videos: queue,
+              currentlyPlaying: rows.last,
+              isAudio: audio,
+              isHidden: false),
+          settings);
+      addTearDown(fixture.close);
+      queue.visits = 0;
+      for (var second = 1; second <= 6; second++) {
+        await fixture.saveProgress(second);
+      }
+      expect(db.getVideoPlaybackProgress(rows.last.videoId).positionSeconds, 6);
+      expect(queue.visits, 0);
+    });
+  }
 
   group('Next occurrence lookup', () {
     const labels = MusicMetadata(title: 'Song', artist: 'Artist');

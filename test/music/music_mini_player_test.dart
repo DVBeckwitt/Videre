@@ -973,6 +973,20 @@ void main() {
     });
   }
 
+  testWidgets('a fresh compact action works after the server is renamed',
+      (tester) async {
+    const server = Server(url: 'https://instance.example');
+    app.setServer(server);
+    await pump(tester);
+    app.setServer(server.copyWith(name: 'Renamed'));
+    await tester.pumpAndSettle();
+    await tester.tap(key('music-mini-more'));
+    await tester.pumpAndSettle();
+    await tester.tap(key('music-mini-next'));
+    await tester.pumpAndSettle();
+    expect(player.nextCalls, 1);
+  });
+
   testWidgets('deferred Next does not skip after the queue changes',
       (tester) async {
     await pump(tester);

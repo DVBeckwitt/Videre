@@ -221,6 +221,21 @@ void main() {
       expect(repository.isWatched('two'), isFalse);
     });
 
+    test('remote badges refresh across repositories and local playback',
+        () async {
+      final other = WatchRepository(database);
+      expect(repository.isWatched('remote'), isFalse);
+      await other.mergeRemote(account.accountId, {'remote'}, complete: true);
+      expect(repository.isWatched('remote'), isTrue);
+      final revision = await repository.beginPlayback('playing');
+      await repository.recordPlayback('playing', 0.25, revision);
+      expect(other.isWatched('remote'), isTrue);
+      await other.acknowledgeHistoryDeletion(account.accountId, 0,
+          videoId: 'remote');
+      expect(repository.isWatched('remote'), isFalse);
+      expect(database.getVideoProgress('playing'), 0.25);
+    });
+
     test('completion survives replay until explicitly reset', () async {
       final first = await repository.beginPlayback('video');
       await repository.recordPlayback('video', 0.95, first);
@@ -256,6 +271,8 @@ void main() {
       await repository.mark('video', true, account: account);
 
       final restarted = WatchRepository(database);
+      expect(restarted.hasPending(account.accountId), isTrue);
+      expect(restarted.hasPending(otherAccount.accountId), isFalse);
       final pending = restarted.pending(account.accountId);
       expect(pending, hasLength(1));
       expect(pending.single.present, isTrue);
@@ -278,6 +295,7 @@ void main() {
       await repository.acknowledge(oldWrite);
       await repository.acknowledge(newWrite);
       expect(repository.pending(account.accountId), isEmpty);
+      expect(repository.hasPending(account.accountId), isFalse);
       expect(repository.isWatched('video'), isFalse);
     });
 

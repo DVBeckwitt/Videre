@@ -430,43 +430,54 @@ void main() {
     });
   }
 
-  testWidgets('scrolling away cancels pending pagination across list types',
-      (tester) async {
-    final videos = _DeferredList<int>();
-    final items = _DeferredList<int>();
-    final playlists = _DeferredList<Playlist>();
-    final video = ItemListCubit<int>(ItemListState(itemList: videos));
-    final generic = PaginatedListCubit<int>(
-        PaginatedListViewController.init(paginatedList: items));
-    final playlist =
-        PlaylistListCubit(PlaylistListState(paginatedList: playlists));
-    addTearDown(video.close);
-    addTearDown(generic.close);
-    addTearDown(playlist.close);
-    videos.requests.single.complete([1]);
-    items.requests.single.complete([1]);
-    playlists.requests.single.complete([_first]);
-    final controllers = [
-      video.scrollController,
-      generic.scrollController,
-      playlist.scrollController
-    ];
-    await tester.pumpWidget(_scrollViews(controllers));
-    for (final controller in controllers) {
-      controller.jumpTo(controller.position.maxScrollExtent);
-      controller.jumpTo(0);
-    }
-    await tester.pump(const Duration(milliseconds: 501));
-    expect([
-      videos.requests.length,
-      items.requests.length,
-      playlists.requests.length
-    ], [
-      1,
-      1,
-      1
-    ]);
-  });
+  for (final reverse in [true, false]) {
+    testWidgets(
+        reverse
+            ? 'scrolling away cancels pending pagination across list types'
+            : 'continuous scrolling near the end starts one page without waiting for a stop',
+        (tester) async {
+      final videos = _DeferredList<int>();
+      final items = _DeferredList<int>();
+      final playlists = _DeferredList<Playlist>();
+      final video = ItemListCubit<int>(ItemListState(itemList: videos));
+      final generic = PaginatedListCubit<int>(
+          PaginatedListViewController.init(paginatedList: items));
+      final playlist =
+          PlaylistListCubit(PlaylistListState(paginatedList: playlists));
+      addTearDown(video.close);
+      addTearDown(generic.close);
+      addTearDown(playlist.close);
+      videos.requests.single.complete([1]);
+      items.requests.single.complete([1]);
+      playlists.requests.single.complete([_first]);
+      final controllers = [
+        video.scrollController,
+        generic.scrollController,
+        playlist.scrollController
+      ];
+      await tester.pumpWidget(_scrollViews(controllers));
+      if (reverse) {
+        for (final controller in controllers) {
+          controller.jumpTo(controller.position.maxScrollExtent);
+          controller.jumpTo(0);
+        }
+        await tester.pump(const Duration(milliseconds: 501));
+      } else {
+        for (var step = 0; step < 8; step++) {
+          for (final controller in controllers) {
+            controller.jumpTo(
+                controller.position.maxScrollExtent * (0.92 + step * 0.01));
+          }
+          await tester.pump(const Duration(milliseconds: 100));
+        }
+      }
+      expect([
+        videos.requests.length,
+        items.requests.length,
+        playlists.requests.length
+      ], everyElement(reverse ? 1 : 2));
+    });
+  }
 
   testWidgets('scrolling after a failed refresh preserves replacement retry',
       (tester) async {

@@ -297,6 +297,12 @@ void main() {
     podcasts.start();
     await tester.pumpAndSettle();
     expect(padding(), const EdgeInsets.only(bottom: podcastBarHeight));
+    final inset =
+        tester.widget<AnimatedContainer>(find.byType(AnimatedContainer));
+    await podcasts.seek(const Duration(seconds: 30));
+    await tester.pump();
+    expect(tester.widget<AnimatedContainer>(find.byType(AnimatedContainer)),
+        same(inset));
     await podcasts.stop();
     await tester.pumpAndSettle();
     expect(padding(), const EdgeInsets.only(bottom: targetHeight));

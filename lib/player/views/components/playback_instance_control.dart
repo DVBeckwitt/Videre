@@ -305,7 +305,18 @@ class PlaybackInstanceButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final player = context.watch<PlayerCubit>();
+    final player = context.read<PlayerCubit>();
+    context.select((PlayerCubit p) => (
+          p,
+          p.playbackInstanceChoiceGeneration,
+          p.state.currentlyPlaying,
+          p.state.offlineCurrentlyPlaying,
+          p.state.requestedBackend,
+          p.recordingPlaybackFailure?.instance,
+          p.openingMusicEntry,
+          p.activePodcast,
+          p.canChangePlaybackInstance,
+        ));
     final locals = AppLocalizations.of(context)!;
     return ValueListenableBuilder<int>(
       valueListenable: PlaybackInstanceFallback.revision,

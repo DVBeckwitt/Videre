@@ -5,6 +5,13 @@ class MediaEvent<T> {
 
   const MediaEvent({this.type, required this.state, this.value});
 
+  // Range and metadata updates can report playing or ready while buffering.
+  bool get reportsPlaybackStatus =>
+      type == null ||
+      state.isWaiting ||
+      state == MediaState.error ||
+      state == MediaState.completed;
+
   Duration bufferedPositionAfter(Duration previous) {
     if (state == MediaState.loading ||
         state == MediaState.idle ||
@@ -67,4 +74,6 @@ enum MediaState {
   ready,
   error,
   completed;
+
+  bool get isWaiting => this == loading || this == buffering;
 }

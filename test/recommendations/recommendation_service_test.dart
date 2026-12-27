@@ -23,6 +23,19 @@ const sample = Video(
     authorId: 'UCabcdefghijklmnopqrstuv',
     lengthSeconds: 200);
 
+class _CountedTrack extends MusicTrack {
+  _CountedTrack()
+      : super(videoId: 'abcdefghijk', title: 'Song', artists: ['Artist']);
+
+  int conversions = 0;
+
+  @override
+  Video toVideo() {
+    conversions++;
+    return super.toVideo();
+  }
+}
+
 class _RecommendationDatabase extends Fake implements IDbClient {
   _RecommendationDatabase(this.database, {this.failFirstWrite = false});
 
@@ -118,6 +131,51 @@ void main() {
     await RecommendationService.flushPending();
     service.dispose();
     await database.close();
+  });
+
+  test(
+      'reuses validated interests only for the same stored snapshot and session',
+      () async {
+    const video = RecommendationDomain.video;
+    const music = RecommendationDomain.music;
+    final name = recommendationSettingName(video);
+    final original = const RecommendationSnapshot(
+        explicitInterests: ['Space'], blockedIds: {'abcdefghijk'}).encode();
+    await database.saveSetting(SettingsValue(name, original));
+    final interests = service.explicitInterests(video);
+    expect(interests, ['Space']);
+    expect(() => interests.clear(), throwsUnsupportedError);
+    expect(() => interests[0] = 'Edited', throwsUnsupportedError);
+    expect(service.eligibleVideos([sample]), isEmpty);
+    expect(service.explicitInterests(music), isEmpty);
+    expect(service.explicitInterests(video), same(interests));
+
+    await database.saveSetting(SettingsValue(name,
+        const RecommendationSnapshot(explicitInterests: ['Art']).encode()));
+    expect(service.explicitInterests(video), ['Art']);
+    expect(service.eligibleVideos([sample]), [sample]);
+    await database.saveSetting(SettingsValue(name, '{'));
+    expect(service.learningEnabled(video), isFalse);
+    expect(service.explicitInterests(video), isEmpty);
+    await database.saveSetting(SettingsValue(name, original));
+    final restored = service.explicitInterests(video);
+    RecommendationService.invalidateSession();
+    expect(service.explicitInterests(video), isNot(same(restored)));
+    await database.deleteSetting(name);
+    expect(service.learningEnabled(video), isTrue);
+    expect(service.eligibleVideos([sample]), [sample]);
+  });
+
+  test('editing the returned ignored list cannot change Music eligibility',
+      () async {
+    await database.saveSetting(SettingsValue(
+        recommendationSettingName(RecommendationDomain.music),
+        RecommendationSnapshot(
+            ignoredMusicSongs: [IgnoredMusicSong.of(sample, 1)]).encode()));
+    expect(service.ignoredMusicSongs, hasLength(1));
+    service.ignoredMusicSongs.clear();
+    expect(service.isMusicSongIgnored(sample), isTrue);
+    expect(service.ignoredMusicSongs, hasLength(1));
   });
 
   test('a creator block covers an incomplete copy of its exact recording',
@@ -527,6 +585,30 @@ void main() {
         throwsStateError);
     expect(service.explicitInterests(RecommendationDomain.video), isEmpty);
     expect(snapshot(RecommendationDomain.video).explicitInterests, isEmpty);
+  });
+
+  test('only the first eligible copy takes a slot before and after ranking',
+      () async {
+    final videos = [
+      sample.copyWith(filterHide: true),
+      sample,
+      sample.copyWith(title: 'Later copy'),
+      sample.copyWith(videoId: 'lmnopqrstuv')
+    ];
+    expect(service.eligibleVideos(videos, limit: 1), [sample]);
+    expect(service.eligibleVideos(videos, limit: 0), isEmpty);
+    final result = await service.rankVideos(videos);
+    expect(result.items.map((entry) => entry.item), [sample, videos.last]);
+  });
+
+  test('Music converts each candidate once per admission pass', () async {
+    final track = _CountedTrack();
+    expect(service.eligibleMusic([track]), [track]);
+    expect(track.conversions, 1);
+    track.conversions = 0;
+    final result = await service.rankMusic([track]);
+    expect(result.items.single.item, same(track));
+    expect(track.conversions, 2);
   });
 
   test('ranking rechecks filters before returning and reads once per pass',

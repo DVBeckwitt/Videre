@@ -218,7 +218,8 @@ class MusicPlayingSource extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final player = context.watch<PlayerCubit>();
+    final (player, _, _) = context.select((PlayerCubit player) =>
+        (player, player.playlistReference, player.musicQueueTitle));
     final app = context.watch<AppCubit>();
     final locals = AppLocalizations.of(context)!;
     return ListenableBuilder(

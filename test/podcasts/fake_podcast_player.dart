@@ -10,7 +10,17 @@ class FakePodcastPlayer extends ChangeNotifier implements PodcastPlayer {
       mimeType: 'audio/mpeg');
 
   @override
-  PodcastEpisode? episode;
+  final ValueNotifier<PodcastEpisode?> episodeChanges = ValueNotifier(null);
+  @override
+  PodcastEpisode? get episode => episodeChanges.value;
+  set episode(PodcastEpisode? value) => episodeChanges.value = value;
+
+  @override
+  void dispose() {
+    episodeChanges.dispose();
+    super.dispose();
+  }
+
   @override
   String feedTitle = 'Independent podcast';
   @override
