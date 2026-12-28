@@ -1813,8 +1813,9 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
                         onInstanceFailure: (error) => throw error);
                 detailFailed = false;
                 if (unfinished.contains(index)) {
-                  if (metadataFailures.exhausted)
+                  if (metadataFailures.exhausted) {
                     throw MusicDiscoveryIncomplete();
+                  }
                   continue;
                 }
               } on MusicCatalogException catch (error) {

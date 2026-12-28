@@ -672,7 +672,7 @@ void main() {
         (301, usHome, true, true, true),
         (302, usHome, true, true, false),
         (301, '${usHome}login', true, true, false),
-        (301, '${usHome}?reason=access', true, true, false),
+        (301, '$usHome?reason=access', true, true, false),
         (301, 'https://other.example/', true, true, false),
       ]) {
         test(
