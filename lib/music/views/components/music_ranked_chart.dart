@@ -21,6 +21,7 @@ import '../../services/music_chart_playback.dart';
 import '../../services/music_chart_providers.dart';
 import '../../services/music_video_match.dart';
 import '../screens/music.dart';
+import 'music_browse_preload.dart';
 import 'music_card_playback.dart';
 import 'music_top_chart.dart';
 
@@ -317,12 +318,13 @@ class _MusicRankedChartRowsState extends State<MusicRankedChartRows> {
       collectionId: widget.chartId,
       entryId: '${entry.rank}:${entry.id ?? musicChartCatalogQuery(entry)}',
     );
-    final direct = widget.catalogRecordings.containsKey(entry.id);
+    final recording = widget.catalogRecordings[entry.id];
+    final direct = recording != null;
     final playing = watchMusicCardPlaying(context, origin);
     final rowId = _rowId(entry);
     final opening = _opening == rowId;
     final locals = AppLocalizations.of(context)!;
-    final preparation = _preparation;
+    late final preparation = _preparation;
     final route = ModalRoute.of(context);
     final subtitle = ListTileTheme.of(context).subtitleTextStyle ??
         Theme.of(context).textTheme.bodyMedium!;
@@ -420,7 +422,21 @@ class _MusicRankedChartRowsState extends State<MusicRankedChartRows> {
 
     // Two playlist positions can share a reported rank. Each recording
     // still owns its row and must open its own video.
-    if (direct) return KeyedSubtree(key: ValueKey(entry.id), child: row());
+    if (direct) {
+      return MusicBrowsePreload(
+        key: ValueKey(entry.id),
+        song: recording,
+        index: index,
+        occurrence: musicCardOccurrence(origin, entry.title),
+        isCurrent: () =>
+            mounted &&
+            widget.isCurrent() &&
+            widget.chartId == origin.collectionId &&
+            widget.entries.elementAtOrNull(index) == entry &&
+            widget.catalogRecordings[entry.id] == recording,
+        child: row(),
+      );
+    }
     return _VisibleChartRow(
       key: ValueKey(rowId),
       canWarm: () =>

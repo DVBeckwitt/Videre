@@ -450,10 +450,12 @@ void main() {
                     backups.map(InstanceActivityPreferences.choiceId).toList(),
               ));
 
-      Future<VideoState> open({WatchVideoSelection? selection}) async {
+      Future<VideoState> open(
+          {WatchVideoSelection? selection,
+          bool prepareAutoplay = false}) async {
         final screen = VideoCubit(
             VideoState.init(videoId: recording), downloads, player, settings,
-            selection: selection);
+            selection: selection, prepareAutoplay: prepareAutoplay);
         screens.add(screen);
         if (!screen.state.loadingVideo) return screen.state;
         return screen.stream.firstWhere((state) => !state.loadingVideo);
@@ -658,6 +660,70 @@ void main() {
         expect(
             (await db.getCurrentlySelectedServer()).url, 'https://inv.example');
       });
+
+      const eu = Server(url: 'https://eu.yt.chocolatemoo53.com', id: 'eu');
+      const usOrigin = 'https://yt.chocolatemoo53.com';
+      const usHome = '$usOrigin/';
+      for (final (status, location, listed, saved, cooldown) in [
+        (301, usHome, true, true, false),
+        (301, usOrigin, true, true, false),
+        (301, usHome, false, true, false),
+        (301, usHome, true, false, false),
+        (301, usHome, true, true, true),
+        (302, usHome, true, true, false),
+        (301, '${usHome}login', true, true, false),
+        (301, '${usHome}?reason=access', true, true, false),
+        (301, 'https://other.example/', true, true, false),
+      ]) {
+        test(
+            'ChocolateMoo EU Watch redirect $status $location '
+            '(listed $listed, saved $saved, cooldown $cooldown)', () async {
+          await db.upsertServer(eu);
+          await saveVideoRoute(first: eu, backups: [if (saved) firstBackup]);
+          service.httpClient.close();
+          service = Service(httpClient: MockClient((request) async {
+            requests.add(request.url);
+            if (request.url.host == 'eu.yt.chocolatemoo53.com') {
+              return http.Response('', status, request: request, headers: {
+                'location': location,
+                if (cooldown) 'retry-after': '120',
+              });
+            }
+            return http.Response(
+                jsonEncode({
+                  'videoId': recording,
+                  'title': 'Recording',
+                  'isListed': true,
+                  'formatStreams': [
+                    _stream('${firstBackup.url}/watch.mp4', '360p', itag: '18')
+                  ],
+                }),
+                200,
+                request: request,
+                headers: {'content-type': 'application/json'});
+          }));
+          final state = await open(
+              prepareAutoplay: location != usHome || cooldown,
+              selection: WatchVideoSelection.fromVideo(
+                  Video(videoId: recording, isListed: listed)));
+          final allowed = status == 301 &&
+              (location == usHome || location == usOrigin) &&
+              listed &&
+              saved &&
+              !cooldown;
+          expect(requests.map((r) => r.host),
+              isNot(contains(Uri.parse(location).host)));
+          expect(getWatchRequests().map((r) => r.host),
+              ['eu.yt.chocolatemoo53.com', if (allowed) 'watch-b.example']);
+          expect(state.error.isEmpty, allowed);
+          if (allowed) {
+            expect(state.video?.playbackConnection?.server.accountId,
+                firstBackup.accountId);
+          }
+          expect((await db.getCurrentlySelectedServer()).url,
+              'https://inv.example');
+        });
+      }
 
       test('Watch advances past metadata 500 and 408 failures', () async {
         await saveVideoRoute(

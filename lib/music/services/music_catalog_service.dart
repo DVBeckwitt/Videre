@@ -15,6 +15,7 @@ import 'package:clipious/music/services/invidious_music_catalog_service.dart';
 import 'package:clipious/music/services/cached_music.dart';
 import 'package:clipious/music/services/music_video_match.dart';
 import 'package:clipious/network/gateway_session_bridge.dart';
+import 'package:clipious/network/native_proxy_http_client.dart';
 import 'package:clipious/network/nerdvpn_access.dart';
 import 'package:clipious/player/models/playback_recovery.dart';
 import 'package:clipious/service.dart' show VideoLoadObserver;
@@ -95,6 +96,7 @@ bool isMusicGatewayAccessFailure(Object error) =>
 
 bool isMusicBrowseConnectionFailure(Object? error) =>
     error is MusicCatalogConnectionFailure ||
+    error is NativeConnectionFailure ||
     error is SocketException ||
     error is TimeoutException ||
     error is TlsException ||

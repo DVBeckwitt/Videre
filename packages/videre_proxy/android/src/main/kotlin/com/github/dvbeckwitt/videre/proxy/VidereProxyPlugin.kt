@@ -77,9 +77,11 @@ object ProxyDataSource {
     }
 
     @Synchronized
-    internal fun configuration(): Map<String, Any> = checkNotNull(policy) {
+    internal fun requireConfiguration(): ProxyPolicy = checkNotNull(policy) {
         "Saved SOCKS5 proxy settings are invalid."
-    }.toMap()
+    }
+
+    internal fun configuration(): Map<String, Any> = requireConfiguration().toMap()
 
     @Synchronized
     fun mayOpenInstancePlayer(url: HttpUrl): Boolean = policy.permitsInstancePlayer(url)
@@ -492,7 +494,7 @@ class VidereProxyPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
                         result.error("NERDVPN_ACCESS", "NerdVPN API access requires attention.", mapOf("state" to error.state))
                     } else if (error is GatewayAuthenticationRequired) {
                         result.error("GATEWAY_AUTH_REQUIRED", "Sign in again to the protected server.", null)
-                    } else result.error("NATIVE_HTTP_ERROR", "The network request failed or was cancelled.", null)
+                    } else result.error(apiFailureCode(error, call), "The network request failed or was cancelled.", null)
                 }
             }
 
@@ -504,9 +506,9 @@ class VidereProxyPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
                     finish(httpCall, epoch) {
                         result.error("NATIVE_HTTP_BODY_TOO_LARGE", "Network response exceeds 4 MiB.", null)
                     }
-                } catch (_: IOException) {
+                } catch (error: IOException) {
                     finish(httpCall, epoch) {
-                        result.error("NATIVE_HTTP_ERROR", "The network response failed or was cancelled.", null)
+                        result.error(apiFailureCode(error), "The network response failed or was cancelled.", null)
                     }
                 }
             }

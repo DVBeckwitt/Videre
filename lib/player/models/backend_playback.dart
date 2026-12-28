@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart';
 
 import '../../network/activity_instance_route.dart';
 import '../../network/media_companion.dart';
+import '../../network/native_proxy_http_client.dart';
 import '../../network/network_proxy.dart';
 import '../../settings/models/db/server.dart';
 import '../../settings/models/errors/invidious_service_error.dart';
@@ -36,10 +37,14 @@ bool isUnavailableBackend(InvidiousServiceError error) {
   }.contains(code);
 }
 
+bool isRetryablePlaybackConnectionFailure(Object error) =>
+    error is TimeoutException ||
+    error is NativeConnectionFailure ||
+    error is SocketException && error.osError != null;
+
 bool isBackendRetryable(Object error) =>
     error is BackendPlaybackFailure ||
-    error is TimeoutException ||
-    (error is SocketException && error.osError != null) ||
+    isRetryablePlaybackConnectionFailure(error) ||
     (error is InvidiousServiceError &&
         !error.isGatewayAccessFailure &&
         // A cooldown belongs to the instance, including its other backends.
@@ -378,6 +383,7 @@ class BackendPlayback {
 
   /// The attempt represented by this snapshot, independent of later retries.
   final int retryIndex;
+  final bool isFirstPlaybackAttempt;
 
   factory BackendPlayback(Server server,
       {BackendHealth? health,
@@ -431,6 +437,7 @@ class BackendPlayback {
   BackendPlayback._(
       this.preferredServer, this.server, this._budget, this._proxyConfiguration,
       {this.manualSelection = false,
+      this.isFirstPlaybackAttempt = true,
       this.isInstanceFallback = false,
       this.activityRoute,
       bool freshMedia = false,
@@ -497,6 +504,7 @@ class BackendPlayback {
         isInstanceFallback: isInstanceFallback,
         activityRoute: activityRoute,
         freshMedia: true,
+        isFirstPlaybackAttempt: isFirstPlaybackAttempt,
         attemptIndex: retryIndex);
   }
 
@@ -551,13 +559,10 @@ class BackendPlayback {
       ? _budget.health!._metadataSoftDeadline(_metadataRoute)
       : null;
 
-  /// Only the first foreground Music attempt can use a cold deadline. Even
-  /// one recent timing is enough to leave that route its normal request budget
-  /// until there are enough samples for an adaptive deadline.
-  Duration? get coldMusicHeaderDeadline {
-    if (!observesMetadataLatency ||
-        retryIndex != 0 ||
-        _budget.metadataActivity != InstanceActivity.music) return null;
+  /// One recent timing leaves the first request its normal budget until
+  /// there are enough samples for an adaptive deadline.
+  Duration? get coldMetadataHeaderDeadline {
+    if (!observesMetadataLatency || retryIndex != 0) return null;
     final health = _budget.health!;
     if (health._byProxy == null) return null;
     health._metadataLatencyBand(_metadataRoute);
@@ -634,7 +639,7 @@ class BackendPlayback {
 
   BackendPlayback? nextAfterMetadataFailure(Object error) {
     recordFailure(error);
-    final attempt = next();
+    final attempt = next(beforePlayback: true);
     if (attempt != null) _budget.hadMetadataOutage = true;
     return attempt;
   }
@@ -804,7 +809,7 @@ class BackendPlayback {
       expected.backendSelector == current.backendSelector &&
       mapEquals(expected.customHeaders, current.customHeaders);
 
-  BackendPlayback? next() {
+  BackendPlayback? next({bool beforePlayback = false}) {
     final value = _nextValue;
     if (value == null) return null;
     if (activityRoute?.reserveSameInstanceRetry() == false) return null;
@@ -815,7 +820,9 @@ class BackendPlayback {
     final nextServer = server.backendSelector!.withSelection(server, value);
     return BackendPlayback._(
         preferredServer, nextServer, _budget, _proxyConfiguration,
-        manualSelection: manualSelection, activityRoute: activityRoute);
+        isFirstPlaybackAttempt: beforePlayback && isFirstPlaybackAttempt,
+        manualSelection: manualSelection,
+        activityRoute: activityRoute);
   }
 
   String get label {

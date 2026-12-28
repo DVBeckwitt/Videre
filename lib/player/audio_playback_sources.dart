@@ -672,12 +672,7 @@ Future<AudioPlaybackSources?> resolveAudioPlaybackSources({
           : explicitChoice
               ? label ?? preferredWatchLabel
               : null;
-      final adaptiveTrackIds = video.adaptiveFormats
-              ?.where((format) =>
-                  format.type.trim().toLowerCase().startsWith('audio/'))
-              .map((format) => watchAudioTrackId(format.audioTrack))
-              .toSet() ??
-          const <String?>{};
+      final adaptiveTrackIds = watchAdaptiveAudioIds(video);
       final canGenerate = adaptiveTrackIds.length <= 1 &&
           (knownId == null || adaptiveTrackIds.contains(knownId)) &&
           video.liveNow != true;

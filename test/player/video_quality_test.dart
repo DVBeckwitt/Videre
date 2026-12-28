@@ -3168,6 +3168,7 @@ void main() {
       'no signed source',
       'access denied',
       'metadata denied',
+      'first complete indexes',
       'playable stream'
     ]) {
       test('Watch DASH recovery handles an alternate backend with $outcome',
@@ -3180,9 +3181,12 @@ void main() {
         await db.upsertServer(server);
         await db.useServer(server);
         final selected = await db.getCurrentlySelectedServer();
+        final firstIndexes = outcome == 'first complete indexes';
         final entry = Video(
           videoId: 'startup',
           dashUrl: '$nerdVpn$dashPath',
+          isListed: firstIndexes ? true : null,
+          lengthSeconds: firstIndexes ? 0 : null,
           formatStreams: [],
           adaptiveFormats: [],
           backendPlayback: BackendPlayback(selected, backendRetries: 1),
@@ -3200,9 +3204,23 @@ void main() {
             if (outcome == 'metadata denied') {
               return http.Response('', 403, request: request);
             }
-            final replacement = outcome == 'playable stream'
-                ? _video('startup', heights: [360], serverUrl: nerdVpn)
-                : entry;
+            final replacement = switch (outcome) {
+              'playable stream' =>
+                _video('startup', heights: [360], serverUrl: nerdVpn),
+              'first complete indexes' => entry.copyWith(
+                    lengthSeconds: 635,
+                    liveNow: false,
+                    adaptiveFormats: [
+                      adaptive(
+                          '$nerdVpn/videoplayback?id=clip&itag=134&sig=b%2Fo',
+                          '134',
+                          height: 360),
+                      adaptive(
+                          '$nerdVpn/videoplayback?id=clip&itag=140&sig=a%2Fb',
+                          '140'),
+                    ]),
+              _ => entry,
+            };
             return http.Response(jsonEncode(replacement.toJson()), 200,
                 request: request,
                 headers: {'content-type': 'application/json'});
@@ -3228,6 +3246,14 @@ void main() {
             '/watch COMPANION_ID=2',
           ],
         ]);
+        if (firstIndexes) {
+          expect(sources, ['$nerdVpn$dashQuery']);
+          final source = video.videoController!.betterPlayerDataSource!;
+          expect(source.inlineDashManifest, contains('indexRange'));
+          expect(source.headers?['Cookie'], 'COMPANION_ID=2');
+          expect(player.state.mediaEvent.state, isNot(MediaState.error));
+          return;
+        }
         if (outcome == 'playable stream') {
           expect(sources, ['$nerdVpn/startup-360.mp4']);
           expect(player.state.mediaEvent.state, isNot(MediaState.error));
@@ -3353,8 +3379,9 @@ void main() {
           String videoUrl = picture,
           bool label = false,
           bool incomplete = false,
+          bool metadataRetry = false,
           bool retry = false}) async {
-        final server = selector || retry
+        final server = selector || retry || metadataRetry
             ? BackendSelector('COMPANION_ID', const [
                 BackendOption('1', 'First'),
                 BackendOption('2', 'Second')
@@ -3364,9 +3391,12 @@ void main() {
         await db.useServer(server);
         if (!automatic) await settings.setUseDash(true);
         final saved = await db.getCurrentlySelectedServer();
-        final route = retry
-            ? BackendPlayback(saved, backendRetries: 1).next()!
-            : BackendPlayback(saved);
+        final initial = BackendPlayback(saved, backendRetries: 1);
+        final route = metadataRetry
+            ? initial.nextAfterMetadataFailure(TimeoutException('video'))!
+            : retry
+                ? initial.next()!
+                : initial;
         final entry = _video('startup', heights: heights, serverUrl: nerdVpn)
             .copyWith(
                 isListed: true,
@@ -3410,6 +3440,15 @@ void main() {
         });
       }
 
+      test('starts from the first indexes after a metadata timeout', () async {
+        final cubit = await open(metadataRetry: true);
+        expect(sources, [dash]);
+        expect(manifestRequests, isEmpty);
+        final source = cubit.videoController!.betterPlayerDataSource!;
+        expect(source.inlineDashManifest, contains('indexRange="500-999"'));
+        expect(source.headers?['Cookie'], 'COMPANION_ID=2');
+      });
+
       test('reserves both DASH slots before advertising progressive qualities',
           () async {
         final cubit = await open(
@@ -3447,6 +3486,10 @@ void main() {
 
       for (final url in [
         picture.replaceFirst('id=clip', 'id=other'),
+        '$nerdVpn/videoplayback/id/other/itag/134',
+        '$nerdVpn/videoplayback/itag/137?id=clip',
+        '$nerdVpn/videoplayback/id/clip/itag/134/range/5000-5999',
+        '$picture&range=5000-5999',
         picture.replaceFirst('itag=134', 'itag=137')
       ]) {
         test('keeps the signed manifest for inconsistent video identity $url',
@@ -3470,6 +3513,54 @@ void main() {
           expect(sources, ['$nerdVpn/startup-360.mp4']);
         });
       }
+
+      for (final height in [360, 720]) {
+        test('indexed DASH keeps the matching fast fallback at ${height}p',
+            () async {
+          await settings.setLastVideoQuality(height);
+          await open();
+          expect(sources, [dash]);
+          expect(manifestRequests, isEmpty);
+          expect(nativeSources.single['fastDashStartupFallback'],
+              height == 360 ? true : null);
+        });
+      }
+
+      test('a failed indexed source preserves the signed manifest route',
+          () async {
+        await db.useServer(const Server(url: nerdVpn));
+        final server = await db.getCurrentlySelectedServer();
+        service.httpClient.close();
+        service = Service(httpClient: MockClient((request) async {
+          final url = request.url;
+          manifestRequests.add(url);
+          if (url.path == '/watch') {
+            final id = url.queryParameters['v']!;
+            return http.Response(
+                '<video id="player"><source type="application/dash+xml" '
+                'src="/api/manifest/dash/id/$id?local=true&amp;check=$id">'
+                '</video>',
+                200,
+                request: request);
+          }
+          return url.queryParameters.containsKey('check')
+              ? http.Response('<MPD type="static"/>', 200, request: request)
+              : http.Response('No check ID.', 400, request: request);
+        }));
+        final earlier = dash.replaceFirst('startup', 'earlier');
+        final previous = await service.dashManifestResolver
+            .resolve(earlier, 'earlier', server);
+        expect(previous, '$earlier&check=earlier');
+        manifestRequests.clear();
+
+        failedSources.add(dash);
+        await open();
+        expect(manifestRequests, [
+          Uri.parse('$nerdVpn/watch?v=startup&quality=dash&local=true'),
+          Uri.parse('$dash&check=startup'),
+        ]);
+        expect(sources, [dash, '$dash&check=startup']);
+      });
 
       test('keeps the published MPD behind a failed generated source',
           () async {

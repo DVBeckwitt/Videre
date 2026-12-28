@@ -653,7 +653,7 @@ object PlaybackMediaCache {
 
         fun requireCurrent() {
             // A cache hit must not evade failed startup/configuration admission.
-            ProxyDataSource.configuration()
+            ProxyDataSource.requireConfiguration()
             gateway?.let {
                 if (GatewaySessions.cacheAdmissionRevision(it) != gatewayRevision)
                     throw GatewayAuthenticationRequired()

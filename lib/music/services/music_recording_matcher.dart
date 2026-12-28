@@ -122,15 +122,18 @@ String _title(String text) => text.replaceFirst(_uploadSuffix, '').trim();
   return (title, artist);
 }
 
+const _creditSeparators = [', ', ' & ', ' and ', ' x '];
+const _featureSeparators = [' feat. ', ' featuring '];
+
 bool _sameCredits(List<String> artists, String expected) {
   final credit = _label(expected);
-  if (const [', ', ' & ', ' and ', ' x ']
+  if (_creditSeparators
       .any((separator) => _label(artists.join(separator)) == credit)) {
     return true;
   }
   if (artists.length >= 2) {
     final guests = artists.skip(1).join(', ');
-    if ([' feat. ', ' featuring ']
+    if (_featureSeparators
         .any((marker) => _label('${artists.first}$marker$guests') == credit)) {
       return true;
     }
@@ -167,7 +170,16 @@ bool likelyChartRelease(MusicTrack track, String artist, int? durationSeconds) {
   if (track.isArtTrack) return _sameCredits(track.artists, artist);
   final uploader = track.uploaderName ?? track.artists.singleOrNull ?? '';
   final (_, prefix) = musicRecordingIdentity(track.title, uploader);
-  if (!_matchesUploader(uploader, artist, prefix)) return false;
+  if (!_matchesUploader(uploader, artist, prefix)) {
+    // A Topic snippet may name only the lead. Require all credits in details.
+    if (!_topic.hasMatch(uploader)) return false;
+    final lead = _label(prefix);
+    final credit = _label(artist);
+    return lead.isNotEmpty &&
+        lead == _label(uploader.replaceFirst(_topic, '')) &&
+        const [..._creditSeparators, ..._featureSeparators]
+            .any((separator) => credit.startsWith('$lead$separator'));
+  }
   // Without a chart duration an official video cannot establish the
   // requested audio edition. A bare artist listing can resolve to a Topic
   // recording even when the search row doesn't mention Topic.

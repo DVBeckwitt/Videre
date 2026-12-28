@@ -58,28 +58,28 @@ object GatewaySessions : GatewayCookieAccess {
     }
 
     private fun store(): SharedPreferences = preferences ?: throw GatewaySessionUnavailable()
-    private fun enabled(context: GatewayContext) = store().getString("origin_${context.key}", null) == context.origin.toString()
-    private fun revision(context: GatewayContext) = store().getLong("revision_${context.key}", 0)
+    private fun enabled(context: GatewayContext) = store().getString(context.originPreference, null) == context.origin.toString()
+    private fun revision(context: GatewayContext) = store().getLong(context.revisionPreference, 0)
 
     /** Local-only cache admission: never loads cookies or starts a WebView. */
     internal fun cacheAdmissionRevision(context: GatewayContext): Long {
-        if (store().getBoolean("pending_${context.key}", false) ||
-            (enabled(context) && store().getBoolean("expired_${context.key}", false))) {
+        if (store().getBoolean(context.pendingPreference, false) ||
+            (enabled(context) && store().getBoolean(context.expiredPreference, false))) {
             throw GatewayAuthenticationRequired()
         }
         return revision(context)
     }
 
     internal fun allowsAnonymousMediaOpening(context: GatewayContext): Boolean =
-        !enabled(context) && !store().getBoolean("pending_${context.key}", false)
+        !enabled(context) && !store().getBoolean(context.pendingPreference, false)
 
     fun status(context: GatewayContext): Map<String, Any> = onMain {
         val available = supported()
-        val pending = store().getBoolean("pending_${context.key}", false)
+        val pending = store().getBoolean(context.pendingPreference, false)
         val active = enabled(context) || pending
         mapOf("supported" to available, "enabled" to active,
             "revision" to revision(context),
-            "needsSignIn" to (active && (!available || pending || store().getBoolean("expired_${context.key}", false))))
+            "needsSignIn" to (active && (!available || pending || store().getBoolean(context.expiredPreference, false))))
     }
 
     /** Called on the UI thread before attaching a WebView to this profile. */
@@ -87,16 +87,16 @@ object GatewaySessions : GatewayCookieAccess {
         if (!supported()) throw GatewaySessionUnavailable()
         val next = revision(context) + 1
         val profileName = "${context.profileName}_$next"
-        check(store().edit().putLong("revision_${context.key}", next)
+        check(store().edit().putLong(context.revisionPreference, next)
             .remove("cancelledRevision_${context.key}")
-            .putBoolean("pending_${context.key}", true)
+            .putBoolean(context.pendingPreference, true)
             .putString("pendingProfile_${context.key}", profileName).commit())
         protectedProfile(profileName)
         next
     }
 
     fun signInProfileName(context: GatewayContext, expectedRevision: Long): String = onMain {
-        check(revision(context) == expectedRevision && store().getBoolean("pending_${context.key}", false))
+        check(revision(context) == expectedRevision && store().getBoolean(context.pendingPreference, false))
         store().getString("pendingProfile_${context.key}", null) ?: throw GatewaySessionUnavailable()
     }
 
@@ -106,11 +106,11 @@ object GatewaySessions : GatewayCookieAccess {
         val previous = store().getString("profile_${context.key}", null)
         val manager = protectedProfile(profileName).cookieManager
         manager.flush()
-        val saved = store().edit().putString("origin_${context.key}", context.origin.toString())
+        val saved = store().edit().putString(context.originPreference, context.origin.toString())
             .remove("cancelledRevision_${context.key}")
             .putString("profile_${context.key}", profileName)
-            .remove("pending_${context.key}").remove("pendingProfile_${context.key}")
-            .putBoolean("expired_${context.key}", false).commit()
+            .remove(context.pendingPreference).remove("pendingProfile_${context.key}")
+            .putBoolean(context.expiredPreference, false).commit()
         if (saved && previous != null && previous != profileName) clearProfile(previous)
         saved
     }
@@ -118,10 +118,10 @@ object GatewaySessions : GatewayCookieAccess {
     fun cancelSignIn(context: GatewayContext, expectedRevision: Long) = onMain {
         if (revision(context) == expectedRevision) {
             val pendingProfile = store().getString("pendingProfile_${context.key}", null)
-            check(store().edit().remove("pending_${context.key}")
+            check(store().edit().remove(context.pendingPreference)
                 .remove("pendingProfile_${context.key}")
                 .putLong("cancelledRevision_${context.key}", expectedRevision)
-                .putLong("revision_${context.key}", expectedRevision + 1).commit())
+                .putLong(context.revisionPreference, expectedRevision + 1).commit())
             if (pendingProfile != null) clearProfile(pendingProfile)
         }
         Unit
@@ -136,11 +136,11 @@ object GatewaySessions : GatewayCookieAccess {
             }
             val names = listOfNotNull(store().getString("profile_${context.key}", null),
                 store().getString("pendingProfile_${context.key}", null)).distinct()
-            check(store().edit().remove("origin_${context.key}")
-                .remove("expired_${context.key}").remove("profile_${context.key}")
+            check(store().edit().remove(context.originPreference)
+                .remove(context.expiredPreference).remove("profile_${context.key}")
                 .remove("cancelledRevision_${context.key}")
-                .remove("pending_${context.key}").remove("pendingProfile_${context.key}")
-                .putLong("revision_${context.key}", revision(context) + 1).commit())
+                .remove(context.pendingPreference).remove("pendingProfile_${context.key}")
+                .putLong(context.revisionPreference, revision(context) + 1).commit())
             if (supported()) names.map { clearProfile(it) } else emptyList()
         }
         // Never block the UI thread on a CookieManager callback to that thread.
@@ -152,8 +152,8 @@ object GatewaySessions : GatewayCookieAccess {
     // Only the completed, account-owned profile can contribute to a backup.
     // Chromium exposes cookies by URL, so query the instance and its API paths.
     fun exportBackup(context: GatewayContext, serverUrl: String): List<String> = onMain {
-        if (!enabled(context) || store().getBoolean("pending_${context.key}", false) ||
-            store().getBoolean("expired_${context.key}", false) || !supported() ||
+        if (!enabled(context) || store().getBoolean(context.pendingPreference, false) ||
+            store().getBoolean(context.expiredPreference, false) || !supported() ||
             !WebViewFeature.isFeatureSupported(WebViewFeature.GET_COOKIE_INFO)) return@onMain emptyList()
         val url = serverUrl.toHttpUrlOrNull()?.takeIf(context::allows) ?: return@onMain emptyList()
         val instance = url.newBuilder().query(null).fragment(null).build()
@@ -188,11 +188,11 @@ object GatewaySessions : GatewayCookieAccess {
         val settled = CountDownLatch(1)
         val installed = AtomicBoolean(false)
         val stagedRevision = onMain {
-            if (!supported() || enabled(context) || store().getBoolean("pending_${context.key}", false)) {
+            if (!supported() || enabled(context) || store().getBoolean(context.pendingPreference, false)) {
                 return@onMain null
             }
             val next = revision(context) + 1
-            fun current() = revision(context) == next && store().getBoolean("pending_${context.key}", false)
+            fun current() = revision(context) == next && store().getBoolean(context.pendingPreference, false)
             fun finish(accepted: Boolean) {
                 try {
                     if (current() && accepted) {
@@ -220,7 +220,7 @@ object GatewaySessions : GatewayCookieAccess {
             next
         } ?: return false
         if (!runCatching { settled.await(10, TimeUnit.SECONDS) }.getOrDefault(false)) onMain {
-            if (revision(context) == stagedRevision && store().getBoolean("pending_${context.key}", false)) {
+            if (revision(context) == stagedRevision && store().getBoolean(context.pendingPreference, false)) {
                 cancelSignIn(context, stagedRevision)
             }
         }
@@ -228,11 +228,12 @@ object GatewaySessions : GatewayCookieAccess {
     }
 
     override fun resolve(context: GatewayContext, url: HttpUrl): GatewayCookies = onMain {
-        if (context.allows(url) && store().getBoolean("pending_${context.key}", false)) {
+        if (!context.allows(url)) return@onMain GatewayCookies(false, false)
+        if (store().getBoolean(context.pendingPreference, false)) {
             return@onMain GatewayCookies(true, true, revision = revision(context))
         }
-        if (!context.allows(url) || !enabled(context)) return@onMain GatewayCookies(false, false)
-        if (!supported() || store().getBoolean("expired_${context.key}", false)) {
+        if (!enabled(context)) return@onMain GatewayCookies(false, false)
+        if (!supported() || store().getBoolean(context.expiredPreference, false)) {
             return@onMain GatewayCookies(true, true, revision = revision(context))
         }
         GatewayCookies(true, false, cookieManager(context).getCookie(url.toString()), revision(context))
@@ -248,7 +249,7 @@ object GatewaySessions : GatewayCookieAccess {
         cookies.forEach { manager.setCookie(url.toString(), it) }
         if (cookies.isNotEmpty()) manager.flush()
         val required = gatewayRequiresSignIn(url, statusCode, contentType, location)
-        if (required) check(store().edit().putBoolean("expired_${context.key}", true).commit())
+        if (required) check(store().edit().putBoolean(context.expiredPreference, true).commit())
         required
     }
 

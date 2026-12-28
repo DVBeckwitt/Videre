@@ -171,6 +171,25 @@ void main() {
     expect(calls, 1);
   });
 
+  test('a native connection failure stays redacted and cancellation wins',
+      () async {
+    final cancellation = HttpRequestCancellation();
+    var cancel = false;
+    final uri = Uri.parse('https://api.invalid/api/v1/videos/id?private=1');
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method == 'cancelRequest') return null;
+      if (cancel) cancellation.cancel();
+      throw PlatformException(code: 'NATIVE_HTTP_CONNECT', message: 'private');
+    });
+    await expectLater(
+        client.get(uri),
+        throwsA(isA<http.ClientException>().having((error) => error.toString(),
+            'redacted', isNot(contains('private')))));
+    cancel = true;
+    await expectLater(cancellation.run(() => client.get(uri)),
+        throwsA(isA<HttpRequestCancelled>()));
+  });
+
   test('missing native transport fails without any IO fallback', () async {
     messenger.setMockMethodCallHandler(
         channel, (_) async => throw MissingPluginException());

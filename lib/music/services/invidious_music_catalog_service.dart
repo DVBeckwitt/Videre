@@ -720,6 +720,11 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
       final hits = <String, MusicCatalogSearchHit?>{};
       final rawKeys = <String>[];
       final toVerify = <(String, String, String?)>[];
+      final progressiveSongs = verifySongs &&
+          type == MusicCatalogSearchType.songs &&
+          onProgress != null;
+      final requestedSong = progressiveSongs ? _songSearchKey(text) : '';
+      final exactSongs = <(String, String, String?)>[];
       final chartSnippets = <String, MusicTrack>{};
       final preview =
           type == MusicCatalogSearchType.artists ? onArtistPreview : null;
@@ -776,6 +781,13 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
                   if (rankChartCandidates != null) chartSnippets[key] = track;
                 }
                 hits[key] = null;
+                if (progressiveSongs &&
+                    chartCandidate == null &&
+                    _exactSongQuery(
+                        requestedSong, snippet.title, row['author'])) {
+                  exactSongs.add((key, id, null));
+                  break;
+                }
                 toVerify.add((
                   key,
                   id,
@@ -845,6 +857,9 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
           continue;
         }
       }
+      // Only dispatch order changes. The result map retains wire order, and
+      // even exact snippets require full Music category verification.
+      if (exactSongs.isNotEmpty) toVerify.insertAll(0, exactSongs);
       if (chartCandidate != null &&
           rankChartCandidates == null &&
           toVerify.length > 8) {
@@ -891,6 +906,16 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
         // result is ready before an earlier recording or channel.
         final snapshot = List<MusicCatalogSearchHit>.unmodifiable(
             hits.values.whereType<MusicCatalogSearchHit>());
+        if (progressiveSongs &&
+            publicSearchBackup == null &&
+            snapshot.isNotEmpty) {
+          // Even rejected details use a cache slot. Keep the leading row and
+          // the first verified matches in lookup order warm through the tail.
+          final first = snapshot.first.id;
+          api.prioritizePreparedMusic([first].followedBy(toVerify
+              .where((row) => row.$2 != first && hits[row.$1] != null)
+              .map((row) => row.$2)));
+        }
         if (snapshot.length <= publishedHits) return;
         publishedHits = snapshot.length;
         rememberBackupOrigin(snapshot);
@@ -910,10 +935,8 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
           HttpRequestCancellation.current?.onCancel(transport.cancel);
       // Ranked charts and progressive Music-only searches can use a verified
       // peer even if another detail request fails. Bound the wait for it.
-      final canUsePartialSongs = rankChartCandidates != null ||
-          (verifySongs &&
-              type == MusicCatalogSearchType.songs &&
-              onProgress != null);
+      final canUsePartialSongs =
+          rankChartCandidates != null || progressiveSongs;
       final finishVerification = Completer<void>();
       Timer? verificationTimer;
       void finishSoon() {
@@ -1101,15 +1124,13 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
       final title = video.title?.trim();
       final music = _hasMusicGenre(video);
       if (!music && video.genre?.trim().isNotEmpty == true ||
-          chartRecording && isGenreRecordingCollection(video)) {
+          chartRecording && isGenreRecordingCollection(video) ||
+          !automaticMusicCandidate(video) ||
+          db.getAllFilters().any((filter) => filter.filterVideo(video))) {
         if (ranked && isCurrent()) checks?.rejected.add(id);
         return null;
       }
-      if (!music && !verifiedRecording ||
-          title == null ||
-          title.isEmpty ||
-          !automaticMusicCandidate(video) ||
-          db.getAllFilters().any((filter) => filter.filterVideo(video))) {
+      if (!music && !verifiedRecording || title == null || title.isEmpty) {
         return null;
       }
       return MusicCatalogSongHit(_track(video, covers, server,
@@ -1162,6 +1183,25 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
 
   static int _verificationConcurrency(Server server) =>
       MusicRecommendationPlayability.verificationConcurrency(server.url);
+
+  static final _songSeparator = RegExp(r' [-–—] ');
+  static String _songSearchKey(String value) =>
+      normalizeMusicSearchText(musicRecordingLabel(value))
+          .replaceAll(_songSeparator, ' ');
+
+  static bool _exactSongQuery(String query, String? title, Object? author) {
+    if (title == null) return false;
+    final (recording, credit) =
+        musicRecordingIdentity(title, author is String ? author : '');
+    final song = _songSearchKey(recording);
+    if (song.isEmpty) return false;
+    if (query == song) return true;
+    final artist = _songSearchKey(credit);
+    return artist.isNotEmpty &&
+        (query == '$artist $song' ||
+            query == '$song $artist' ||
+            query == '$song by $artist');
+  }
 
   static (MusicCatalogSearchType, String)? _searchIdentity(
       Map<String, Object?> row) {
@@ -1260,7 +1300,10 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
     if (!musicExploreGenres.contains(genre)) return const [];
     return _verifiedSongSearch(
         genre: genre,
-        onInstanceFailure: onInstanceFailure ?? (failure) => throw failure,
+        onInstanceFailure: onInstanceFailure ??
+            (failure) {
+              if (failure is! MusicDiscoveryIncomplete) throw failure;
+            },
         isCurrent: isCurrent);
   }
 
@@ -1636,11 +1679,19 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
       // One useful song per page should still fill the collection. Leave room
       // for overlaps, while bounding work even if playable slots keep expiring.
       const maximumPages = musicGenreCollectionLimit + 10;
-      while (sources.isNotEmpty && accepted < musicGenreCollectionLimit) {
+      final choco = isChocolateMooInstance(server);
+      final metadataFailures = MusicMetadataFailures();
+      // Retry an unfinished streak before its next cursor, without repeating
+      // searches or admitting the same row twice during this attempt.
+      final replay = progress.replay;
+      replay.insertAll(0, progress.unfinished);
+      progress.unfinished.clear();
+      while ((replay.isNotEmpty || sources.isNotEmpty) &&
+          accepted < musicGenreCollectionLimit) {
         await check();
-        final source = sources.first;
+        final source = replay.isEmpty ? sources.first : null;
         List<Video> previewListings = const [];
-        if (source.page == null) {
+        if (source != null && source.page == null) {
           if (progress.pagesRead >= maximumPages) {
             // Another phrase may still have rows from a page already read.
             sources.removeAt(0);
@@ -1670,7 +1721,7 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
             previewListings = candidates.listings;
           }
         }
-        final page = source.page!;
+        final page = source?.page ?? replay.first;
         List<MusicTrack>? verifiedPreview(int index) {
           if (index >= previewListings.length) return null;
           final listing = previewListings[index];
@@ -1703,25 +1754,41 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
         final ready = page.ready;
         var next = page.offset;
         var inFlight = 0;
-        var detailFailures = 0;
+        var detailFailed = false;
         // Give a sparse response one ordinary search page's worth of ranked
         // candidates per turn. Don't split a run of detail errors or leave a
         // previously started admission behind on retry.
         const turnSize = 20;
         bool yieldTurn() =>
+            source != null &&
             sources.length > 1 &&
             next - page.offset >= turnSize &&
             next >= page.started &&
-            detailFailures == 0 &&
+            !detailFailed &&
             (page.gained + inFlight) * 4 <= next;
         (Object, StackTrace)? failure;
         Object? recoverableFailure;
         bool current() => failure == null && active();
+        final unfinished = <int>[];
+        void recordMetadata(int index, bool failed) {
+          metadataFailures.record(failed);
+          if (failed) {
+            unfinished.add(index);
+          } else if (current()) {
+            for (final skipped in unfinished) {
+              page.pending[skipped] = null;
+            }
+            unfinished.clear();
+            progress.commitUnfinished();
+          }
+        }
+
         Future<void> checkWorker() => _checkDiscovery(checkSession, current);
         Future<void> loadRecordings() async {
           while (next < page.pending.length &&
               current() &&
               recoverableFailure == null &&
+              inFlight < metadataFailures.remaining &&
               !yieldTurn() &&
               accepted + inFlight < musicGenreCollectionLimit) {
             final index = next++;
@@ -1741,17 +1808,21 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
                         requireRecording: true,
                         discoveryPublishers: page.publishers,
                         hasMusicEvidence: page.musicEvidence,
+                        onMetadata: (incomplete) =>
+                            recordMetadata(index, !choco && incomplete),
                         onInstanceFailure: (error) => throw error);
-                detailFailures = 0;
+                detailFailed = false;
+                if (unfinished.contains(index)) {
+                  if (metadataFailures.exhausted)
+                    throw MusicDiscoveryIncomplete();
+                  continue;
+                }
               } on MusicCatalogException catch (error) {
                 await checkWorker();
-                // One malformed or unavailable detail can be skipped. Stop on
-                // a connection failure or when the route repeatedly fails.
-                if (error is MusicCatalogConnectionFailure ||
-                    ++detailFailures >= 3) {
-                  rethrow;
-                }
-                page.pending[index] = null;
+                if (error is MusicCatalogConnectionFailure) rethrow;
+                detailFailed = true;
+                recordMetadata(index, true);
+                if (metadataFailures.exhausted) rethrow;
                 continue;
               }
               await checkWorker();
@@ -1811,7 +1882,19 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
         await check();
         if (recoverableFailure case final error?) throw error;
         if (accepted >= musicGenreCollectionLimit) break;
-        songs.addAll(ready.getRange(page.offset, next).nonNulls);
+        // A later recording may have finished first. Keep it visible in its
+        // original slot until the missing detail is retried or skipped.
+        final end = progress.unfinished.isEmpty
+            ? unfinished.fold<int>(next, min)
+            : page.offset;
+        songs.addAll(ready.getRange(page.offset, end).nonNulls);
+        if (end < next) {
+          progress.unfinished.add(_GenrePage.tail(page, end, next));
+        }
+        if (source == null) {
+          replay.removeAt(0);
+          continue;
+        }
         if (next < page.pending.length) {
           ready.fillRange(page.offset, next, null);
           page.offset = next;
@@ -1821,7 +1904,8 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
         source.page = null;
         source.nextPage++;
         final gained = page.gained;
-        source.stalledPages = gained > 0 ? 0 : source.stalledPages + 1;
+        source.stalledPages =
+            gained > 0 || unfinished.isNotEmpty ? 0 : source.stalledPages + 1;
         if (source.stalledPages >= 2) {
           sources.removeAt(0);
         } else if (sources.length > 1 &&
@@ -1833,6 +1917,7 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
         }
       }
       await check();
+      progress.commitUnfinished();
       return progress.retained.toList();
     });
   }
@@ -2047,8 +2132,7 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
             resultLimit: resultLimit,
             knownPublic: true,
             allowIsolatedFailures: choco,
-            incompleteMetadata:
-                genre == null && !choco ? MusicMetadataFailures() : null,
+            incompleteMetadata: choco ? null : MusicMetadataFailures(),
             accept: genre == null
                 ? (video) => !isGenreRecordingCollection(video)
                 : null,
@@ -2534,6 +2618,7 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
       bool publishEachRecording = false,
       bool allowIsolatedFailures = false,
       MusicMetadataFailures? incompleteMetadata,
+      void Function(bool incomplete)? onMetadata,
       void Function(Video)? onVerified,
       bool knownPublic = false,
       void Function(List<MusicTrack>)? onPartialResults,
@@ -2549,6 +2634,7 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
       var failed = false;
       var connectionFailed = false;
       var timedOut = false;
+      var incomplete = false;
       Object? rejection;
       final observation = availability.beginCheck();
       try {
@@ -2562,10 +2648,10 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
                 hasMusicEvidence == null && discoveryPublishers == null
                     ? null
                     : (verified) => authorVerified = verified);
-        if (incompleteMetadata != null) {
-          final incomplete = hasIncompleteMusicMetadata(video);
-          incompleteMetadata.record(incomplete);
-          if (incomplete && incompleteMetadata.exhausted) {
+        if (incompleteMetadata != null || onMetadata != null) {
+          incomplete = hasIncompleteMusicMetadata(video);
+          incompleteMetadata?.record(incomplete);
+          if (incomplete && incompleteMetadata?.exhausted == true) {
             rejection = MusicDiscoveryIncomplete();
           }
         }
@@ -2615,6 +2701,7 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
         }
       }
       await check();
+      if (!failed) onMetadata?.call(incomplete);
       return (
         verified: verified,
         failed: failed,
@@ -4521,18 +4608,34 @@ class _GenreProgress {
   int attempt = 0;
   List<_GenreSearch>? sources;
   int pagesRead = 0;
-  _GenrePage? get page => sources?.firstOrNull?.page;
+  final unfinished = <_GenrePage>[];
+  final replay = <_GenrePage>[];
+
+  void commitUnfinished() {
+    for (final page in unfinished) {
+      songs.addAll(page.ready.nonNulls);
+    }
+    unfinished.clear();
+  }
+
+  Iterable<_GenrePage> get pages sync* {
+    yield* unfinished;
+    yield* replay;
+    if (sources?.firstOrNull?.page case final page?) yield page;
+  }
 
   Iterable<MusicTrack> get rows =>
-      songs.followedBy(page?.ready.nonNulls ?? const []);
+      songs.followedBy(pages.expand((page) => page.ready.nonNulls));
   Iterable<MusicTrack> get retained => inconclusive.isEmpty
       ? rows
       : rows.where((track) => !inconclusive.contains(track));
 
   void remove(MusicTrack track) {
     if (songs.remove(track)) return;
-    final index = page?.ready.indexOf(track) ?? -1;
-    if (index >= 0) page!.ready[index] = null;
+    for (final page in pages) {
+      final index = page.ready.indexOf(track);
+      if (index >= 0) page.ready[index] = null;
+    }
   }
 }
 
@@ -4550,6 +4653,13 @@ class _GenrePage {
       List<String> ids, this.musicEvidence, this.publishers, this.rowCount)
       : pending = List<String?>.of(ids),
         ready = List<MusicTrack?>.filled(ids.length, null);
+
+  _GenrePage.tail(_GenrePage page, int start, int end)
+      : pending = page.pending.sublist(start, end),
+        ready = page.ready.sublist(start, end),
+        musicEvidence = page.musicEvidence,
+        publishers = page.publishers,
+        rowCount = end - start;
 
   // Workers can finish out of order. Clear a slot only after verification and
   // admission, so suspended and failed requests leave their IDs for retry.

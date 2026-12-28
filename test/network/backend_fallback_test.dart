@@ -3,6 +3,8 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:clipious/globals.dart';
+import 'package:clipious/network/gateway_session_bridge.dart';
+import 'package:clipious/network/native_proxy_http_client.dart';
 import 'package:clipious/network/network_proxy.dart';
 import 'package:clipious/player/dash_manifest_resolver.dart';
 import 'package:clipious/player/models/backend_playback.dart';
@@ -14,6 +16,7 @@ import 'package:clipious/settings/models/errors/invidious_service_error.dart';
 import 'package:clipious/utils/request_cookies.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
 import 'package:clipious/videos/models/music_metadata.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -714,6 +717,61 @@ void main() {
     expect(calls, 2);
     expect(video.backendPlayback!.retries, 1);
   });
+
+  for (final (code, failures) in [
+    ('NATIVE_HTTP_CONNECT', 1),
+    ('NATIVE_HTTP_CONNECT', 2),
+    ('NATIVE_HTTP_ERROR', 1),
+    ('GATEWAY_AUTH_REQUIRED', 1),
+  ]) {
+    test('native metadata recovery for $code after $failures failures',
+        () async {
+      final selector = configured(preferences: true).backendSelector!;
+      final account = selector.withSelection(
+          const Server(url: 'https://eu.yt.chocolatemoo53.com'), '0');
+      await db.upsertServer(account);
+      await db.useServer(account);
+      const channel = MethodChannel('videre/proxy');
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      final companions = <String?>[];
+      final waits = <Duration>[];
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        expect(call.method, 'request');
+        final uri = Uri.parse((call.arguments as Map)['url'] as String);
+        companions.add(uri.queryParameters['companion']);
+        if (companions.length <= failures) throw PlatformException(code: code);
+        return {
+          'statusCode': 200,
+          'headers': {'content-type': 'application/json'},
+          'body': Uint8List.fromList(utf8.encode(_videoJson)),
+        };
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      final native = NativeProxyHttpClient();
+      addTearDown(native.close);
+      api =
+          Service(httpClient: native, wait: (delay) async => waits.add(delay));
+      final result = api.getVideo('test-video',
+          loadObserver: VideoLoadObserver(
+              isCurrent: () => true, onRetry: () {}, playbackOnly: true));
+      if (code == 'NATIVE_HTTP_CONNECT') {
+        expect((await result).backendPlayback!.retryIndex, failures - 1);
+        expect(companions, ['1', '1', if (failures == 2) '2']);
+        expect(waits, [const Duration(seconds: 1)]);
+      } else {
+        await expectLater(
+            result,
+            throwsA(code == 'GATEWAY_AUTH_REQUIRED'
+                ? isA<GatewayAuthenticationRequired>()
+                : isA<http.ClientException>()));
+        expect(companions, ['1']);
+        expect(waits, isEmpty);
+      }
+      expect((await db.getCurrentlySelectedServer()).customHeaders,
+          account.customHeaders);
+    });
+  }
 
   test(
       'transport classification excludes TLS, malformed data and unknown errors',

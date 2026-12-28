@@ -331,7 +331,7 @@ class _WatchMetadataHedge {
     }
   }
 
-  void monitorPrimaryError(bool blocked) {
+  void holdBackup(bool blocked) {
     _primaryBlockedBackup = blocked;
     _settle();
   }
@@ -2287,7 +2287,9 @@ class Service {
         if (selectedWatch &&
             !watchHedgeStarted &&
             attempt != null &&
-            attempt.metadataSoftDeadline != null &&
+            (attempt.metadataSoftDeadline ??
+                    attempt.coldMetadataHeaderDeadline) !=
+                null &&
             backupAvailable()) {
           late final _WatchMetadataHedge hedge;
           hedge = _WatchMetadataHedge(
@@ -2345,7 +2347,9 @@ class Service {
                         ? null
                         : attempt.metadataSoftDeadline,
                     coldHeaderDeadline: () =>
-                        selectedMusic ? attempt.coldMusicHeaderDeadline : null,
+                        selectedMusic || watchHedge != null
+                            ? attempt.coldMetadataHeaderDeadline
+                            : null,
                     recordOutage: attempt.recordMetadataOutage,
                     monitorWithoutSoftTimeout: selectedMusic,
                     watchHedge: watchHedge,
@@ -3479,14 +3483,15 @@ class Service {
       if (success) {
         musicBodyIdle?.reset();
         musicBodyIdle?.start();
-      } else if (coldHeaderDeadline != null) {
+      }
+      final coldWatch = coldHeaderDeadline != null && watchHedge != null;
+      if (coldWatch || !success && coldHeaderDeadline != null) {
         softTimer?.cancel();
         softTimer = null;
       }
       verifyingErrorReply = status >= 400;
-      // An access response may arrive after the hedge begins. Preserve the
-      // primary's refusal until its status, headers and body are classified.
-      watchHedge?.monitorPrimaryError(verifyingErrorReply);
+      // A late primary may still return a refusal or a private placeholder.
+      watchHedge?.holdBackup(verifyingErrorReply || coldWatch);
       receivingSuccessBody = success;
       provisionalGatewayReply = provisional && verifyingErrorReply;
       if (!provisional &&
@@ -3878,10 +3883,7 @@ class Service {
   Duration? _videoRetryDelay(Object error, Response? response,
       ServerRequest request, _MetadataRetry retry) {
     const defaultDelay = Duration(seconds: 1);
-    if (error is TimeoutException ||
-        (error is SocketException && error.osError != null)) {
-      return defaultDelay;
-    }
+    if (isRetryablePlaybackConnectionFailure(error)) return defaultDelay;
     if (error is! InvidiousServiceError ||
         error.isGatewayAccessFailure ||
         response == null ||
@@ -4060,7 +4062,8 @@ class Service {
     try {
       while (active() && await _playbackRouteIsCurrent(playback!, database)) {
         if (!active()) return null;
-        final next = playback.next();
+        final next =
+            playback.next(beforePlayback: video.hasIncompletePlaybackMetadata);
         if (next == null) return null;
         playback = next;
         Video loaded;
@@ -4483,7 +4486,10 @@ class Service {
             if (singleWatchHedge) return null;
             continue;
           }
-          if (!isPlaybackMetadataRetryable(error)) rethrow;
+          if (!isPlaybackMetadataRetryable(error)) {
+            if (singleWatchHedge) plan.stopWatchBackups();
+            rethrow;
+          }
           backendHealth.recordInstanceStartupFailure(target);
           route.recordDecoderOutcome(owner, success: false);
           if (expectedTarget != null) rethrow;
@@ -4497,6 +4503,7 @@ class Service {
         }
         if (loaded.hasRestrictedDownloadVisibility ||
             loaded.title == privateVideoString) {
+          if (singleWatchHedge) plan.stopWatchBackups();
           return null;
         }
         if (loaded.isUpcoming == true) {
@@ -4508,10 +4515,11 @@ class Service {
         if (requireWatchPlaybackSource) {
           final availability = _watchPlaybackAvailability(loaded, server);
           if (availability != _WatchPlaybackAvailability.playable) {
-            if (singleWatchHedge ||
-                availability == _WatchPlaybackAvailability.blockedOrigin) {
+            if (availability == _WatchPlaybackAvailability.blockedOrigin) {
+              if (singleWatchHedge) plan.stopWatchBackups();
               return null;
             }
+            if (singleWatchHedge) return null;
             continue;
           }
         }
@@ -9071,16 +9079,37 @@ class ServerRequest {
         account.gatewayEnabled ||
         account.authToken != null ||
         account.sidCookie != null ||
-        account.customHeaders.isNotEmpty ||
         uri.scheme != 'https' ||
         uri.userInfo.isNotEmpty ||
         uri.host.isEmpty ||
         !uri.path.contains('/api/v1/videos/') ||
         uri.host.endsWith('.onion') ||
         isNerdVpnUrl(account.url) ||
-        uri.queryParameters['local'] != 'true' ||
-        !headers.keys
-            .every((key) => key == 'Accept' || key == gatewayContextHeader)) {
+        uri.queryParametersAll['local']?.singleOrNull != 'true') {
+      return false;
+    }
+    // The selector's canonical PREFS cookie carries only the route number.
+    // Extra cookies, preferences or request headers retain their own client.
+    final companion = selectedChocolateMooCompanion(account);
+    if (companion != null) {
+      if (uri.queryParametersAll['companion']?.singleOrNull != '$companion') {
+        return false;
+      }
+      final route = account.backendSelector!.withSelection(
+          account.copyWith(customHeaders: const {}),
+          (companion - 1).toString());
+      if (!mapEquals(account.customHeaders, route.customHeaders) ||
+          headers['Cookie'] != route.customHeaders['Cookie']) {
+        return false;
+      }
+    } else if (account.customHeaders.isNotEmpty ||
+        uri.queryParameters.containsKey('companion')) {
+      return false;
+    }
+    if (!headers.keys.every((key) =>
+        key == 'Accept' ||
+        key == gatewayContextHeader ||
+        companion != null && key == 'Cookie')) {
       return false;
     }
     final scope = GatewayRequestContext.forAccount(

@@ -173,7 +173,8 @@ Map<String, Object?>? playbackCacheIdentity({
               (url != admittedSource || format.isLegacyHd720)) {
         continue;
       }
-      final query = _query(url) ?? const <String, List<String>>{};
+      final query = mediaPlaybackParameters(Uri.tryParse(url)) ??
+          const <String, List<String>>{};
       add(
           url,
           _representationKey(
@@ -290,7 +291,8 @@ String? _representationKey({
       type.length > 256) {
     return null;
   }
-  final query = _query(url, includePlaybackPath: true);
+  final query =
+      mediaPlaybackParameters(Uri.tryParse(url), includePlaybackPath: true);
   if (query == null) return null;
   // A partial URL has a different byte-zero from the complete representation.
   // Treat it conservatively until a segment-aware identity is explicitly given.
@@ -342,37 +344,6 @@ String? _representationKey({
 String? _single(Map<String, List<String>> query, String name) {
   final values = query[name];
   return values?.length == 1 ? values!.single : null;
-}
-
-final _rawMimePair = RegExp(r'/mime/(\w+)/(\w+)');
-
-Map<String, List<String>>? _query(String value,
-    {bool includePlaybackPath = false}) {
-  try {
-    final uri = Uri.parse(value);
-    final query = uri.queryParametersAll;
-    if (!includePlaybackPath || !uri.pathSegments.contains('videoplayback')) {
-      return query;
-    }
-    // Invidious also accepts /videoplayback/key/value. It pairs a raw
-    // mime/audio/mp4 as one value, just like mime/audio%2Fmp4.
-    final path = uri.path.replaceAllMapped(
-        _rawMimePair, (match) => '/mime/${match[1]}%2F${match[2]}');
-    final fields = path.split('/').map(Uri.decodeComponent).toList();
-    final start = fields.indexOf('videoplayback') + 1;
-    if (start == 0 || start >= fields.length) return query;
-    final parameters =
-        query.map((key, values) => MapEntry(key, values.toList()));
-    for (int index = start; index < fields.length; index += 2) {
-      final key = fields[index];
-      parameters
-          .putIfAbsent(key, () => [])
-          .add(index + 1 < fields.length ? fields[index + 1] : '');
-    }
-    return parameters;
-  } on FormatException {
-    return null;
-  }
 }
 
 String? _positiveInteger(String? value) {

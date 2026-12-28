@@ -3,11 +3,14 @@ import 'dart:async';
 import 'package:clipious/app/states/app.dart';
 import 'package:clipious/globals.dart';
 import 'package:clipious/home/models/db/home_layout.dart';
+import 'package:clipious/l10n/generated/app_localizations.dart';
 import 'package:clipious/main.dart' show isTv;
+import 'package:clipious/music/models/ranked_music_chart.dart';
 import 'package:clipious/music/services/browse_music_opening.dart';
 import 'package:clipious/music/services/music_prefetch_network_policy.dart';
 import 'package:clipious/music/services/music_queue_preparation.dart';
 import 'package:clipious/music/views/components/music_browse_preload.dart';
+import 'package:clipious/music/views/components/music_ranked_chart.dart';
 import 'package:clipious/network/activity_instance_route.dart';
 import 'package:clipious/player/models/backend_playback.dart';
 import 'package:clipious/player/models/music_selection_feedback.dart';
@@ -160,6 +163,50 @@ void main() {
     ], child: MaterialApp(home: Scaffold(body: body))));
     await tester.pump();
   }
+
+  testWidgets('ranked genre rows only preload opted-in public songs',
+      (tester) async {
+    final public = _song(1);
+    final restricted = _song(2).copyWith(isListed: false);
+    final songs = [public, restricted];
+    var current = true;
+    await show(tester, Builder(builder: (context) {
+      return Localizations.override(
+        context: context,
+        delegates: AppLocalizations.localizationsDelegates,
+        child: MusicRankedChartRows(
+          entries: [
+            for (final (index, song) in songs.indexed)
+              MusicChartEntry(
+                  title: song.title!,
+                  artist: 'Artist',
+                  rank: index + 1,
+                  id: song.videoId)
+          ],
+          database: db,
+          profileId: db.profileId,
+          chartId: 'youtube:jazz',
+          title: 'Jazz',
+          isCurrent: () => current,
+          catalogRecordings: {for (final song in songs) song.videoId: song},
+        ),
+      );
+    }));
+    await tester.pump(dwell);
+    expect(api.requested, isEmpty);
+    api.hold = Completer<void>();
+    await tester.runAsync(() => settings.setPreloadMusicWhileBrowsing(true));
+    await tester.pumpAndSettle();
+    await tester.pump(dwell);
+    expect(api.requested, [public.videoId]);
+    current = false;
+    api.hold!.complete();
+    await tester.pump();
+    await tester.pump(dwell);
+    expect(api.requested, [public.videoId]);
+    expect(api.completed, isEmpty);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
 
   testWidgets('only two visible rows and one request in flight',
       (tester) async {

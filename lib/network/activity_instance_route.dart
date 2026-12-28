@@ -362,6 +362,13 @@ final class ActivityInstanceRoute {
     if (_allowRankedBackup && !_multipleRanked) _backupIndex = 0;
   }
 
+  void stopWatchBackups() {
+    assert(activity == InstanceActivity.video &&
+        _recoveringInstances &&
+        _backupIndex > 0);
+    _backupIndex = backups.length;
+  }
+
   /// A canceled speculative Watch read did not establish whether the backup
   /// can play the recording. Keep it eligible, but charge the spent attempt.
   void restoreCancelledBackup() {

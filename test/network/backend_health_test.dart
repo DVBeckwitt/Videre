@@ -777,13 +777,16 @@ void main() {
     expect(loaded.backendPlayback?.label, 'B');
   });
 
-  for (final (scenario, listed, useBackup, receivingBody) in [
-    ('public with a backup', true, true, false),
-    ('unverified visibility', false, true, false),
-    ('only primary saved', true, false, false),
-    ('successful headers received', true, true, true),
+  for (final (scenario, listed, useBackup, receivingBody, revoked, cold) in [
+    for (final cold in [false, true]) ...[
+      ('public with a backup', true, true, false, false, cold),
+      ('unverified visibility', false, true, false, false, cold),
+      ('only primary saved', true, false, false, false, cold),
+      ('successful headers received', true, true, true, false, cold),
+      ('removed backup', true, true, false, true, cold),
+    ]
   ]) {
-    test('Watch adaptive metadata with $scenario', () async {
+    test('Watch adaptive metadata with $scenario (cold: $cold)', () async {
       final db = globals.db = await SembastSqfDb.createInMemory();
       addTearDown(db.close);
       const videoId = 'ABCDEFGHIJK';
@@ -809,7 +812,7 @@ void main() {
           ? StreamController<List<int>>(onListen: bodyStarted.complete)
           : null;
       final hosts = <String>[];
-      final hitDeadline = listed && useBackup && !receivingBody;
+      final hitDeadline = listed && useBackup && !receivingBody && !revoked;
       var aborted = false;
       final client = MockClient.streaming((incoming, _) async {
         final request = incoming as http.Request;
@@ -831,14 +834,16 @@ void main() {
       });
       addTearDown(client.close);
       final api = Service(httpClient: client, now: () => now);
-      for (var i = 0; i < 3; i++) {
+      for (var i = 0; !cold && i < 3; i++) {
         BackendPlayback(route.primary,
                 reliabilityOwner: db,
                 health: api.backendHealth,
                 metadataActivity: InstanceActivity.video)
             .recordSuccess(metadataLatency: const Duration(milliseconds: 350));
       }
-      const softDeadline = Duration(milliseconds: 1100);
+      final softDeadline = cold
+          ? const Duration(seconds: 6)
+          : const Duration(milliseconds: 1100);
       const bodyGrace = Duration(milliseconds: 400);
       final timers = <Duration, void Function()>{};
       final graceScheduled = Completer<void>();
@@ -865,13 +870,19 @@ void main() {
       final request = await started.future;
       expect(timers.containsKey(softDeadline), listed && useBackup);
       if (receivingBody) await bodyStarted.future;
+      if (revoked) await db.deleteServerById(backup);
       timers[softDeadline]?.call();
       if (hitDeadline) {
         expect((await load).playbackConnection?.isInstanceFallback, isTrue);
         expect(aborted, isTrue);
       } else {
         if (receivingBody) {
-          await graceScheduled.future;
+          if (cold) {
+            await Future<void>.delayed(Duration.zero);
+            expect(graceScheduled.isCompleted, isFalse);
+          } else {
+            await graceScheduled.future;
+          }
           body!.add(recording(request).bodyBytes);
           await body.close();
         } else {
@@ -881,6 +892,105 @@ void main() {
         expect(aborted, isFalse);
       }
       expect(hosts, ['watch.example', if (hitDeadline) 'watch-backup.example']);
+    });
+  }
+
+  for (final outcome in [
+    'refusal',
+    'cooldown',
+    'private',
+    'outage',
+    'upcoming',
+    'valid primary'
+  ]) {
+    test('a speculative Watch backup respects $outcome', () async {
+      final db = globals.db = await SembastSqfDb.createInMemory();
+      addTearDown(db.close);
+      const primary = Server(id: 'a', url: 'https://a.example');
+      const first = Server(id: 'b', url: 'https://b.example');
+      const last = Server(id: 'c', url: 'https://c.example');
+      for (final server in [primary, first, last]) {
+        await db.upsertServer(server);
+      }
+      await InstanceActivityPreferences.save(
+          db,
+          InstanceActivity.video,
+          InstanceActivityPreference(
+            primaryChoice: InstanceActivityPreferences.choiceId(primary),
+            backups: [first, last]
+                .map(InstanceActivityPreferences.choiceId)
+                .toList(),
+          ));
+      final plan = await ActivityInstanceRoute.resolve(
+          db, InstanceActivity.video,
+          publicContent: true);
+      final primaryStarted = Completer<void>();
+      final firstStarted = Completer<void>();
+      final finishPrimary = Completer<void>();
+      final visits = <String>[];
+      final client = MockClient((request) async {
+        visits.add(request.url.host);
+        if (request.url.origin == primary.url) {
+          primaryStarted.complete();
+          await finishPrimary.future;
+          if (outcome == 'valid primary') return recording(request);
+          return http.Response('{"error":"Outage"}', 503, request: request);
+        }
+        firstStarted.complete();
+        if (outcome == 'private' || outcome == 'upcoming') {
+          return http.Response(
+              jsonEncode({
+                'videoId': request.url.pathSegments.last,
+                'title': 'Recording',
+                'isListed': outcome != 'private',
+                'isUpcoming': outcome == 'upcoming',
+              }),
+              200,
+              request: request,
+              headers: {'content-type': 'application/json'});
+        }
+        return http.Response('{"error":"Unavailable"}',
+            outcome == 'refusal' || outcome == 'valid primary' ? 403 : 503,
+            request: request,
+            headers: {if (outcome == 'cooldown') 'retry-after': '60'});
+      });
+      addTearDown(client.close);
+      final api = Service(httpClient: client, now: () => now);
+      void Function()? startBackup;
+      final load = runZoned(
+          () => api.getActivityVideo('ABCDEFGHIJK', plan,
+              loadObserver: VideoLoadObserver(
+                  isCurrent: _current,
+                  onRetry: _noRetry,
+                  onWatchDetails: (_) {})), zoneSpecification:
+              ZoneSpecification(
+                  createTimer: (self, parent, zone, duration, callback) {
+        final timer = parent.createTimer(zone, duration, callback);
+        if (duration == const Duration(seconds: 6)) {
+          startBackup = () {
+            timer.cancel();
+            zone.run(callback);
+          };
+        }
+        return timer;
+      }));
+      await primaryStarted.future;
+      startBackup!();
+      await firstStarted.future;
+      await pumpEventQueue();
+      finishPrimary.complete();
+      if (outcome == 'valid primary') {
+        expect((await load).playbackConnection?.server.accountId,
+            primary.accountId);
+      } else {
+        await expectLater(load, throwsA(isA<InvidiousServiceError>()));
+      }
+      expect(visits, ['a.example', 'b.example']);
+      final canContinue = outcome == 'outage' || outcome == 'upcoming';
+      expect(plan.hasBackups, canContinue);
+      expect(plan.peekNextBackup()?.accountId,
+          canContinue ? last.accountId : null);
+      expect(plan.restart().hasBackups, isTrue);
     });
   }
 
@@ -1446,9 +1556,14 @@ void main() {
     expect(companions.last, isNull); // No guessed selector when undiscovered.
   });
 
-  for (final status in [403, 404, 429, 503]) {
+  for (final (status, cold) in [
+    for (final status in [403, 404, 429, 503]) (status, false),
+    (200, true),
+    (403, true),
+    (429, true),
+  ]) {
     test(
-        'Watch HTTP $status arriving after the hedge protects the primary refusal',
+        'Watch HTTP $status arriving after the ${cold ? "cold " : ""}hedge protects the primary refusal',
         () async {
       final db = globals.db = await SembastSqfDb.createInMemory();
       addTearDown(db.close);
@@ -1496,7 +1611,7 @@ void main() {
       });
       addTearDown(client.close);
       final api = Service(httpClient: client, now: () => now);
-      for (var i = 0; i < 3; i++) {
+      for (var i = 0; !cold && i < 3; i++) {
         BackendPlayback(plan.primary,
                 reliabilityOwner: db,
                 health: api.backendHealth,
@@ -1514,7 +1629,10 @@ void main() {
                   onWatchDetails: (_) {})), zoneSpecification:
               ZoneSpecification(
                   createTimer: (self, parent, zone, duration, callback) {
-        if (duration != const Duration(milliseconds: 1100)) {
+        if (duration !=
+            (cold
+                ? const Duration(seconds: 6)
+                : const Duration(milliseconds: 1100))) {
           return parent.createTimer(zone, duration, callback);
         }
         final timer =
@@ -1532,6 +1650,7 @@ void main() {
               .having((error) => error.retryAfter, 'retry time',
                   status < 429 ? null : const Duration(seconds: 120))));
       await primarySent.future;
+      expect(soft, isNotNull);
       soft!();
       await backupSent.future;
       releaseHeaders.complete();
@@ -1540,9 +1659,12 @@ void main() {
       await backupDelivered.future;
       // Even a usable backup may not mask a refusal already received on A.
       await Future<void>.delayed(Duration.zero);
-      body.add(utf8.encode(status == 404
-          ? '{"error":"Not found"}'
-          : '{"error":"Request refused"}'));
+      body.add(utf8.encode(switch (status) {
+        200 => jsonEncode(
+            {'videoId': videoId, 'title': Video.privatePlaceholderTitle}),
+        404 => '{"error":"Not found"}',
+        _ => '{"error":"Request refused"}',
+      }));
       await body.close();
       await failure;
       expect(hosts, ['watch.example', 'watch-backup.example']);
@@ -1574,7 +1696,7 @@ void main() {
         reliabilityOwner: db,
         metadataActivity: InstanceActivity.music);
     expect(start().metadataSoftDeadline, isNull);
-    expect(start().coldMusicHeaderDeadline, const Duration(seconds: 6));
+    expect(start().coldMetadataHeaderDeadline, const Duration(seconds: 6));
     start().recordMetadataOutage();
     expect(start().metadataSoftDeadline, isNull);
     start().recordMetadataOutage();
@@ -1589,10 +1711,10 @@ void main() {
     final savedProxy = jsonEncode(NetworkProxy.instance.config.toJson());
     await NetworkProxy.instance
         .initialize(saved: savedProxy, configureNative: false);
-    expect(old.coldMusicHeaderDeadline, isNull);
-    expect(start().coldMusicHeaderDeadline, const Duration(seconds: 6));
+    expect(old.coldMetadataHeaderDeadline, isNull);
+    expect(start().coldMetadataHeaderDeadline, const Duration(seconds: 6));
     start().recordSuccess(metadataLatency: const Duration(seconds: 4));
-    expect(start().coldMusicHeaderDeadline, isNull);
+    expect(start().coldMetadataHeaderDeadline, isNull);
     expect(old.metadataSoftDeadline, isNull);
     expect(start().metadataSoftDeadline, isNull);
   });

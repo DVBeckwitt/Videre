@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:clipious/network/native_proxy_http_client.dart';
 import 'package:clipious/network/origin_scoped_http_client.dart';
+import 'package:clipious/player/models/playback_recovery.dart';
 import 'package:clipious/service.dart';
 import 'package:clipious/settings/models/errors/cannot_add_server_error.dart';
 import 'package:clipious/settings/models/errors/invidious_service_error.dart';
@@ -217,6 +218,42 @@ void main() {
             scoped.get(Uri.parse('https://instance.invalid/api/v1/stats')),
             throwsA(isA<http.ClientException>()));
         expect(received, hasLength(1));
+      });
+    }
+
+    for (final (location, cooldown, canUseBackup) in [
+      ('https://yt.chocolatemoo53.com', false, true),
+      ('https://yt.chocolatemoo53.com/', true, false),
+      ('https://yt.chocolatemoo53.com/login', false, false),
+      ('https://[invalid', false, false),
+    ]) {
+      test('refuses $location without waiting for the redirect body', () async {
+        final opened = Completer<void>();
+        final body = StreamController<List<int>>(onListen: opened.complete);
+        addTearDown(body.close);
+        final inner = MockClient.streaming((request, _) async =>
+            http.StreamedResponse(body.stream, 301, request: request, headers: {
+              'location': location,
+              if (cooldown) 'retry-after': '120',
+            }));
+        addTearDown(inner.close);
+        final scoped = OriginScopedHttpClient(inner, sameOriginOnly: true);
+        final failed = expectLater(
+            scoped.get(Uri.parse(
+                'https://eu.yt.chocolatemoo53.com/api/v1/videos/ABCDEFGHIJK')),
+            throwsA(isA<InstanceRedirectRefused>()
+                .having(
+                    isPlaybackMetadataRetryable, 'saved backup', canUseBackup)
+                .having(
+                    (e) => isPlaybackRefreshRetryable(e, hasAlternate: true),
+                    'same origin retry',
+                    false)));
+        await opened.future;
+        await pumpEventQueue();
+        final waitedForBody = body.hasListener;
+        await body.close();
+        await failed;
+        expect(waitedForBody, isFalse);
       });
     }
 

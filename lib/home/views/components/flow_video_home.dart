@@ -746,6 +746,14 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
     } else if (!_coolingDown) {
       _preparationStopped = false;
     }
+    if (discoveryVisible && _current && (!_tabActivated || _topicTab)) {
+      // History can replace a public source without a revision notification.
+      // Recheck displayed IDs before any card can request branding.
+      _videos = _sources.bindWatchSources(_videos);
+      if (_pendingDiscoveryRevision == _revision) {
+        _boundBatches[_pendingDiscovery] = null;
+      }
+    }
     if (discoveryVisible &&
         !_tabActivated &&
         _selectedTab == HomeTabsLayout.forYou &&

@@ -200,13 +200,6 @@ List<BetterPlayerDataSource> _buildPlaybackDataSources(
   final dash = admit(video.dashUrl, adaptive: true);
   final hls = admit(video.hlsUrl, adaptive: true);
   final manifestUri = dash == null ? null : Uri.parse(dash);
-  // The indexed manifest currently represents one audio track. Preserve
-  // instance-provided audio labels when the metadata lists several languages.
-  final audioTrackIds = video.adaptiveFormats
-          ?.where((format) => format.type.toLowerCase().startsWith('audio/'))
-          .map((format) => watchAudioTrackId(format.audioTrack))
-          .toSet() ??
-      const <String?>{};
   final chocolateIndexes = chocolateMooWatchIndexes(video, server, dash,
       allowStandardAudio:
           preferredAudioTrack == null && route?.server == server);
@@ -215,7 +208,11 @@ List<BetterPlayerDataSource> _buildPlaybackDataSources(
   var indexedOriginBlocked = false;
   final indexedManifest = chocolateIndexes != null &&
           (preferredAudioTrack == null ||
-              audioTrackIds.contains(preferredAudioTrack)) &&
+              video.adaptiveFormats?.any((format) =>
+                      format.type.toLowerCase().startsWith('audio/') &&
+                      watchAudioTrackId(format.audioTrack) ==
+                          preferredAudioTrack) ==
+                  true) &&
           route?.server == server &&
           (avoidPublishedChocolateMooDash ||
               selectedChocolateMooCompanion(server) != null)
@@ -294,7 +291,7 @@ List<BetterPlayerDataSource> _buildPlaybackDataSources(
       hls == null &&
       route != null &&
       !route.manualSelection &&
-      route.retryIndex == 0;
+      route.isFirstPlaybackAttempt;
   final preferDashBeforeHls = preferDash &&
       dash != null &&
       !kIsWeb &&
@@ -330,8 +327,8 @@ List<BetterPlayerDataSource> _buildPlaybackDataSources(
           (server.backendSelector == null || nerdVpnIndexes) &&
           preferredAudioTrack == null &&
           video.musicMetadata == null &&
-          video.adaptiveFormats?.any((f) => f.audioTrack != null) == false &&
-          video.formatStreams?.any((f) => f.audioTrack != null) != true
+          video.adaptiveFormats != null &&
+          availableAudio.isEmpty
       ? buildWatchDashManifest(video, server, manifestUri,
           instanceIndexesOnly: true)
       : null;
@@ -1874,6 +1871,17 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
         url: url, headers: mediaHeaders(server, url) ?? const {});
   }
 
+  bool _hasPublishedDashFallback(int sourceIndex) {
+    final source = _playbackSources[sourceIndex];
+    final next = _playbackSources.elementAtOrNull(sourceIndex + 1);
+    return source.videoFormat == BetterPlayerVideoFormat.dash &&
+        source.inlineDashManifest != null &&
+        source.useAsmsAudioTracks == false &&
+        next?.url == source.url &&
+        next?.videoFormat == BetterPlayerVideoFormat.dash &&
+        next?.inlineDashManifest == null;
+  }
+
   Future<void> _handleSourceFailure(int generation, int sourceIndex) async {
     if (!_isCurrentAttempt(generation, sourceIndex) ||
         _playbackInitialized ||
@@ -1917,7 +1925,8 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
       }
     }
     final server = _playbackServer;
-    if (server != null) {
+    // An indexed source never requested the published MPD.
+    if (server != null && !_hasPublishedDashFallback(sourceIndex)) {
       service.dashManifestResolver.invalidate(source.url, server);
     }
     // Only a failed unsigned handoff needs a signed player source. Use a
@@ -2337,7 +2346,8 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
             : null;
     var setupFailed = false;
     var setup = Future<void>.value();
-    final nextSource = _playbackSources.skip(sourceIndex + 1).firstOrNull;
+    final nextSource = _playbackSources.elementAtOrNull(
+        sourceIndex + (_hasPublishedDashFallback(sourceIndex) ? 2 : 1));
     final nextHeight = nextSource == null
         ? null
         : videoQualityHeight(_selectedResolution(nextSource) ?? '');

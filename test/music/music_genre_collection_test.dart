@@ -995,6 +995,19 @@ void main() {
     }
   }
 
+  testWidgets('incomplete genre details explain why checking stopped',
+      (tester) async {
+    catalog.failure = MusicDiscoveryIncomplete();
+    await show(tester);
+    expect(find.textContaining('incomplete song details'), findsOneWidget);
+    expect(tester.widget<TextButton>(retry).onPressed, isNotNull);
+    catalog.failure = null;
+    await tester.tap(retry);
+    await tester.pumpAndSettle();
+    expect(catalog.completed, 1);
+    expect(find.textContaining('incomplete song details'), findsNothing);
+  });
+
   testWidgets('a denied probe waits for Retry and rechecks the same song',
       (tester) async {
     api.status = 403;

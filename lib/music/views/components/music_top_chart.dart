@@ -34,6 +34,7 @@ String musicChartTypeLabel(AppLocalizations locals, MusicChart chart) =>
 class MusicTopChartHeader extends StatelessWidget {
   final MusicChart? chart;
   final MusicChartProvider provider;
+  final Map<MusicChartProvider, FocusNode> sourceFocusNodes;
   final String market;
   final String? edition;
   final String? genre;
@@ -52,6 +53,7 @@ class MusicTopChartHeader extends StatelessWidget {
     super.key,
     this.chart,
     required this.provider,
+    this.sourceFocusNodes = const {},
     required this.market,
     this.edition,
     this.genre,
@@ -147,6 +149,7 @@ class MusicTopChartHeader extends StatelessWidget {
                       _ChartSourceButton(
                         key: ValueKey('music-chart-source-${source.name}'),
                         source: source,
+                        focusNode: sourceFocusNodes[source],
                         selected: provider == source,
                         onPressed: () {
                           if (source != provider) onChooseProvider(source);
@@ -231,11 +234,13 @@ class _ChartSourceButton extends StatelessWidget {
   const _ChartSourceButton({
     super.key,
     required this.source,
+    required this.focusNode,
     required this.selected,
     required this.onPressed,
   });
 
   final MusicChartProvider source;
+  final FocusNode? focusNode;
   final bool selected;
   final VoidCallback onPressed;
 
@@ -253,6 +258,7 @@ class _ChartSourceButton extends StatelessWidget {
       message: name,
       excludeFromSemantics: true,
       child: IconButton.outlined(
+        focusNode: focusNode,
         isSelected: selected,
         onPressed: onPressed,
         style: IconButton.styleFrom(

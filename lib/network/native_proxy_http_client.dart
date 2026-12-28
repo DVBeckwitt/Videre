@@ -9,6 +9,10 @@ import 'http_request_cancellation.dart';
 import 'nerdvpn_access.dart';
 import 'youtube_privacy.dart';
 
+final class NativeConnectionFailure extends http.ClientException {
+  NativeConnectionFailure() : super('Could not connect to the instance.');
+}
+
 /// Bounded JSON/API transport for background engines. Android owns its routing
 /// policy, so a stale worker cannot reset or bypass the foreground proxy.
 class NativeProxyHttpClient extends http.BaseClient {
@@ -98,6 +102,9 @@ class NativeProxyHttpClient extends http.BaseClient {
       value = await pending;
     } on PlatformException catch (error) {
       cancellation?.throwIfCancelled();
+      if (!_publisherFeed && error.code == 'NATIVE_HTTP_CONNECT') {
+        throw NativeConnectionFailure();
+      }
       if (error.code == 'GATEWAY_AUTH_REQUIRED') {
         throw const GatewayAuthenticationRequired();
       }

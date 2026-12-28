@@ -3,7 +3,10 @@ package com.github.dvbeckwitt.videre.proxy
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.InputStream
+import java.net.ConnectException
+import java.net.NoRouteToHostException
 import java.util.Locale
+import okhttp3.Call
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -12,6 +15,14 @@ import okhttp3.Response
 internal const val MAX_API_BODY_BYTES = 4 * 1024 * 1024
 
 internal class ApiBodyTooLarge : IOException("Network response exceeds 4 MiB.")
+
+internal fun apiFailureCode(error: IOException, awaitingResponse: Call? = null): String =
+    if ((error is ConnectException || error is NoRouteToHostException) &&
+        awaitingResponse != null && !awaitingResponse.isCanceled() &&
+        awaitingResponse.request().method == "GET" &&
+        awaitingResponse.request().url.encodedPath.contains("/api/v1/videos/")) {
+        "NATIVE_HTTP_CONNECT"
+    } else "NATIVE_HTTP_ERROR"
 
 internal data class ApiRedirectOptions(
     val followRedirects: Boolean = true,

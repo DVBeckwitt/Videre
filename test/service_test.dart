@@ -24,6 +24,7 @@ import 'package:clipious/playlists/states/playlist_in_list.dart';
 import 'package:clipious/search/models/search_type.dart';
 import 'package:clipious/service.dart';
 import 'package:clipious/subscription_management/services/subscription_account.dart';
+import 'package:clipious/settings/models/backend_selector.dart';
 import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/settings/models/db/settings.dart';
 import 'package:clipious/settings/models/db/video_filter.dart';
@@ -649,6 +650,76 @@ void main() {
             server: account),
       ]) {
         expect(other.canShareMediaConnection, isFalse);
+      }
+    });
+
+    test('only the exact ChocolateMoo route preference can share media sockets',
+        () async {
+      final api = Service();
+      addTearDown(api.httpClient.close);
+      final selector = BackendSelector(
+          'PREFS', const [BackendOption('0', 'One'), BackendOption('1', 'Two')],
+          preferenceField: 'current_companion');
+      Future<ServerRequest> request(Server server) =>
+          api.buildRequest(urlGetVideo,
+              pathParams: {':id': 'sample'}, serverOverride: server);
+      for (final host in [
+        'yt.chocolatemoo53.com',
+        'eu.yt.chocolatemoo53.com'
+      ]) {
+        final account =
+            selector.withSelection(Server(url: 'https://$host'), '0');
+        final detail = await request(account);
+        expect(detail.uri.queryParameters['companion'], '1');
+        expect(detail.canShareMediaConnection, isTrue);
+        expect(
+            (await request(selector.withSelection(account, '1')))
+                .canShareMediaConnection,
+            isTrue);
+        final cookie = account.customHeaders['Cookie']!;
+        for (final other in [
+          account.copyWith(url: 'https://different.example'),
+          account.copyWith(gatewayEnabled: true),
+          account.copyWith(authToken: 'test'),
+          account.copyWith(sidCookie: 'test'),
+          for (final custom in [
+            {'Cookie': '$cookie; extra=1'},
+            {
+              'Cookie':
+                  'PREFS=%7B%22current_companion%22%3A0%2C%22other%22%3A1%7D'
+            },
+            {'Cookie': cookie, 'X-Instance': 'extra'},
+            {'cookie': cookie},
+          ])
+            account.copyWith(customHeaders: custom)
+        ]) {
+          expect((await request(other)).canShareMediaConnection, isFalse);
+        }
+        for (final query in [
+          'local=true',
+          'local=true&companion=2',
+          'local=true&companion=2&companion=1',
+          'local=false&local=true&companion=1',
+        ]) {
+          expect(
+              ServerRequest(
+                      uri: detail.uri.replace(query: query),
+                      server: account,
+                      headers: detail.headers)
+                  .canShareMediaConnection,
+              isFalse);
+        }
+        for (final headers in [
+          {...detail.headers}..remove('Cookie'),
+          {...detail.headers, 'Cookie': 'other'},
+          {...detail.headers, 'cookie': cookie},
+          {...detail.headers, 'X-Custom': 'extra'},
+        ]) {
+          expect(
+              ServerRequest(uri: detail.uri, server: account, headers: headers)
+                  .canShareMediaConnection,
+              isFalse);
+        }
       }
     });
 

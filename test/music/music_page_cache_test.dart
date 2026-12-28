@@ -5,6 +5,7 @@ import 'package:clipious/globals.dart';
 import 'package:clipious/music/models/music_catalog_search.dart';
 import 'package:clipious/music/models/music_track.dart';
 import 'package:clipious/music/services/invidious_music_catalog_service.dart';
+import 'package:clipious/player/models/music_startup_budget.dart';
 import 'package:clipious/search/models/search_type.dart';
 import 'package:clipious/service.dart';
 import 'package:clipious/settings/models/db/server.dart';
@@ -121,6 +122,52 @@ void main() {
       await search();
       expect(previews, isEmpty);
       expect(requests, hasLength(2));
+    });
+  }
+
+  for (final sparse in [false, true]) {
+    test('verified song taps survive a full search page (sparse: $sparse)',
+        () async {
+      final ids = [
+        for (var i = 1; i <= 20; i++) 'topicSong${i.toString().padLeft(2, '0')}'
+      ];
+      final exact = sparse ? [id] : ids.skip(15);
+      Map<String, Object?> row(String key) => {
+            'type': 'video',
+            'videoId': key,
+            'title': exact.contains(key) ? 'Target' : 'Recording $key',
+            'isListed': true,
+          };
+      responder = (request) async {
+        final key = request.url.pathSegments.last;
+        final body = key == 'search'
+            ? ids.map(row).toList()
+            : {
+                ...row(key),
+                'genre': sparse && key != id ? 'Entertainment' : 'Music',
+                'adaptiveFormats': [
+                  {
+                    'itag': 140,
+                    'type': 'audio/mp4',
+                    'url': '/videoplayback?id=$key'
+                  }
+                ],
+              };
+        return http.Response(jsonEncode(body), 200, request: request);
+      };
+      final page = await search(text: 'Target', verify: true);
+      expect(page.hits.map((hit) => hit.id), sparse ? [id] : ids);
+      expect(requests, hasLength(21));
+      final tap = VideoLoadObserver(
+          isCurrent: () => true, onRetry: () {}, usePreparedMusic: true);
+      for (final key in [id, if (!sparse) exact.first]) {
+        final video = await api.getMusicVideo(key, loadObserver: tap);
+        expect(video.playbackSourceId, isA<PreparedMusicSource>());
+      }
+      expect(requests, hasLength(21));
+      await api.getMusicVideo(id, loadObserver: tap);
+      expect(requests, hasLength(22));
+      expect(requests.last.pathSegments.last, id);
     });
   }
 

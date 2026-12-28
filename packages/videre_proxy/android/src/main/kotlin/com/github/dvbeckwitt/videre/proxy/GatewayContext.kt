@@ -14,6 +14,10 @@ private fun isSupportedGatewayOrigin(url: HttpUrl): Boolean = url.username.isEmp
 /** Non-secret account identity, consumed locally and never sent over HTTP. */
 data class GatewayContext(val key: String, val origin: HttpUrl) {
     val profileName: String get() = "videre_gateway_$key"
+    internal val pendingPreference = "pending_$key"
+    internal val originPreference = "origin_$key"
+    internal val expiredPreference = "expired_$key"
+    internal val revisionPreference = "revision_$key"
 
     fun allows(url: HttpUrl): Boolean = isSupportedGatewayOrigin(url) && origin.scheme == url.scheme &&
         origin.host == url.host && origin.port == url.port

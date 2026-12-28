@@ -8052,6 +8052,79 @@ void main() {
   ScrollPosition homePosition(WidgetTester tester) =>
       tester.widget<SingleChildScrollView>(homeScroll).controller!.position;
 
+  testWidgets('TV Home shortcuts focus the selected filter and chart source',
+      (tester) async {
+    final previousTv = isTv;
+    isTv = true;
+    addTearDown(() => isTv = previousTv);
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(1080, 540);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    await tester.runAsync(() =>
+        const MusicChartPreferences(provider: MusicChartProvider.spotify)
+            .save(db));
+    final spotify =
+        _RankedChartFixture(MusicChartProvider.spotify, {'US'}, const []);
+    await show(tester,
+        chartProviders: MusicChartProviders(providers: [spotify]));
+
+    Finder label(String name) => find.descendant(
+        of: find.byKey(ValueKey('music-home-$name')),
+        matching: find.byType(Text));
+    Finder logo(String name) => find.descendant(
+        of: find.byKey(ValueKey('music-chart-source-$name')),
+        matching: find.byType(Image));
+    void expectFocused(Finder target) {
+      expect(Focus.of(tester.element(target)).hasPrimaryFocus, isTrue,
+          reason: target.toString());
+      expect(tester.getRect(homeScroll).contains(tester.getCenter(target)),
+          isTrue);
+    }
+
+    Future<void> open(String shortcut) async {
+      Focus.of(tester.element(label(shortcut))).requestFocus();
+      await tester.pumpAndSettle();
+      expectFocused(label(shortcut));
+      await tester.sendKeyEvent(LogicalKeyboardKey.select);
+      await tester.pumpAndSettle();
+    }
+
+    await open('discover');
+    expectFocused(label('filter-forYou'));
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    await tester.pumpAndSettle();
+    expectFocused(label('filter-genres'));
+    await open('charts');
+    expectFocused(logo('spotify'));
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    await tester.pumpAndSettle();
+    expectFocused(logo('appleMusic'));
+    await open('discover');
+    expectFocused(label('filter-charts'));
+    await open('charts');
+    expectFocused(logo('spotify'));
+    expect(spotify.requests, ['US']);
+  });
+
+  testWidgets('TV chart shortcut respects a newer focus request',
+      (tester) async {
+    final previousTv = isTv;
+    isTv = true;
+    addTearDown(() => isTv = previousTv);
+    await show(tester);
+    FocusNode shortcut(String name) => Focus.of(tester.element(find.descendant(
+        of: find.byKey(ValueKey('music-home-$name')),
+        matching: find.byType(Text))));
+    shortcut('charts').requestFocus();
+    await tester.pumpAndSettle();
+    await tester.sendKeyEvent(LogicalKeyboardKey.select);
+    shortcut('discover').requestFocus();
+    await tester.pumpAndSettle();
+    expect(find.byType(MusicTopChartHeader), findsOneWidget);
+    expect(shortcut('discover').hasPrimaryFocus, isTrue);
+  });
+
   Future<void> pullHome(WidgetTester tester) async {
     final home = tester.getRect(homeScroll);
     await tester.dragFrom(

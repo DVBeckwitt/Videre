@@ -36,14 +36,7 @@ import 'models/watch_audio_track.dart';
     return null;
   }
   final instance = mediaCompanionInstanceAddress(server);
-  if (instance == null ||
-      formats
-              .where((track) =>
-                  track.type.trim().toLowerCase().startsWith('audio/'))
-              .map((track) => watchAudioTrackId(track.audioTrack))
-              .toSet()
-              .length !=
-          1) {
+  if (instance == null || watchAdaptiveAudioIds(video).length != 1) {
     return null;
   }
   final base = Uri.parse(instance);
@@ -95,9 +88,7 @@ Video? chocolateMooWatchIndexes(Video video, Server server, String? dash,
   }
   final formats = video.adaptiveFormats ?? const <AdaptiveFormat>[];
   if (!hasRepeatedAudioItag(formats)) {
-    final ids =
-        formats.where(_audio).map((f) => watchAudioTrackId(f.audioTrack));
-    return ids.toSet().length <= 1 ? video : null;
+    return watchAdaptiveAudioIds(video).length <= 1 ? video : null;
   }
   return allowStandardAudio &&
           video.canRoutePublicly &&
@@ -106,6 +97,11 @@ Video? chocolateMooWatchIndexes(Video video, Server server, String? dash,
       ? _watchIndexSource(video, server)
       : null;
 }
+
+Set<String?> watchAdaptiveAudioIds(Video video) => {
+      for (final format in video.adaptiveFormats ?? const <AdaptiveFormat>[])
+        if (_audio(format)) watchAudioTrackId(format.audioTrack)
+    };
 
 bool _audio(AdaptiveFormat format) =>
     format.type.trim().toLowerCase().startsWith('audio/');
@@ -136,13 +132,8 @@ Video? _watchIndexSource(Video video, Server server, {bool fallback = false}) {
         !fallback && (uri.hasFragment || uri.path != '/videoplayback')) {
       return null;
     }
-    final Map<String, List<String>> query;
-    try {
-      query = uri.queryParametersAll;
-    } on FormatException {
-      return null;
-    }
-    if (!fallback && query.keys.any(isMediaSliceParameter)) return null;
+    final query = mediaPlaybackParameters(uri, includePlaybackPath: fallback);
+    if (query == null || query.keys.any(isMediaSliceParameter)) return null;
     final audio = _audio(format);
     if (!audio && !requireVideoIdentity) continue;
     final id = query['id']?.singleOrNull;
@@ -190,6 +181,7 @@ String? buildWatchDashManifest(Video video, Server server, Uri manifestUri,
     if (source == null) return null;
     video = source;
   }
+  final instance = Uri.tryParse(server.url);
   return buildAdaptiveDashManifest(
     formats: video.adaptiveFormats ?? const [],
     duration: Duration(seconds: video.lengthSeconds ?? 0),
@@ -204,6 +196,11 @@ String? buildWatchDashManifest(Video video, Server server, Uri manifestUri,
           (!sameMediaOrigin(track, manifestUri) ||
               track.path != '/videoplayback')) {
         return null;
+      }
+      if (instance != null &&
+          sameMediaOrigin(track, instance) &&
+          sameMediaOrigin(track, manifestUri)) {
+        return url;
       }
       if (allowCompanionTracks && allowsMediaCompanion(server, track)) {
         return url;

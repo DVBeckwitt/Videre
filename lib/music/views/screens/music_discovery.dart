@@ -111,7 +111,10 @@ class MusicHomePageState extends State<MusicHomePage> {
   final _songs = GlobalKey<_DiscoverySongsState>();
   final _discovery = GlobalKey();
   final _genres = GlobalKey<_MusicExploreState>();
-  final _charts = GlobalKey();
+  final _filterFocus = {
+    if (isTv)
+      for (final filter in _DiscoverFilter.values) filter: FocusNode(),
+  };
   final _podcasts = GlobalKey();
   _DiscoverFilter _filter = _DiscoverFilter.forYou;
   final _loading = _DiscoveryLoading();
@@ -129,12 +132,23 @@ class MusicHomePageState extends State<MusicHomePage> {
       ?._refreshHome(_DiscoverySession(context.read<AppCubit>().state));
 
   void _showDiscovery([_DiscoverFilter? filter]) {
+    final shortcut = isTv ? FocusManager.instance.primaryFocus : null;
     void reveal() {
-      if (!mounted) return;
-      final target = filter == _DiscoverFilter.charts
-          ? _charts.currentContext ?? _discovery.currentContext
-          : _discovery.currentContext;
-      if (target != null) Scrollable.ensureVisible(target);
+      if (!mounted || filter != null && filter != _filter) return;
+      final songs = _songs.currentState;
+      if (shortcut != null &&
+          (!shortcut.hasPrimaryFocus || songs?._homeVisible != true)) {
+        return;
+      }
+      final chart = filter == _DiscoverFilter.charts
+          ? songs?._freshSelection.currentState
+          : null;
+      final target = chart?.context ?? _discovery.currentContext;
+      if (target == null) return;
+      Scrollable.ensureVisible(target);
+      if (shortcut != null) {
+        (chart?._selectedSourceFocus ?? _filterFocus[_filter])?.requestFocus();
+      }
     }
 
     if (filter != null && filter != _filter) {
@@ -148,6 +162,9 @@ class MusicHomePageState extends State<MusicHomePage> {
   @override
   void dispose() {
     InstanceActivityPreferences.revision.removeListener(_instanceChanged);
+    for (final node in _filterFocus.values) {
+      node.dispose();
+    }
     _scroll.dispose();
     _loading.dispose();
     _songSelection.dispose();
@@ -233,7 +250,7 @@ class MusicHomePageState extends State<MusicHomePage> {
                     KeyedSubtree(key: ValueKey(section), child: fresh),
                 ] else if (section.kind == MusicHomeSectionKind.charts) ...[
                   if (hasDiscover && _filter == _DiscoverFilter.charts)
-                    KeyedSubtree(key: _charts, child: fresh),
+                    KeyedSubtree(key: ValueKey(section), child: fresh),
                 ] else if (section.playlistRef case final reference?)
                   MusicHomePlaylistSection(
                       key: ValueKey(section), reference: reference)
@@ -265,6 +282,7 @@ class MusicHomePageState extends State<MusicHomePage> {
                               ChoiceChip(
                                 key: ValueKey(
                                     'music-home-filter-${filter.name}'),
+                                focusNode: _filterFocus[filter],
                                 label: Text(label),
                                 selected: _filter == filter,
                                 onSelected: (_) {
@@ -1183,12 +1201,14 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
       session.eligible &&
       session.matches(_DiscoverySession(context.read<AppCubit>().state));
 
-  bool get _pageVisible =>
+  bool get _homeVisible =>
       mounted &&
-      widget.filter == _DiscoverFilter.forYou &&
       _foreground &&
       TickerMode.of(context) &&
       (ModalRoute.of(context)?.isCurrent ?? true);
+
+  bool get _pageVisible =>
+      _homeVisible && widget.filter == _DiscoverFilter.forYou;
 
   bool _current(_DiscoverySession session, String? artist) =>
       _pageVisible &&
@@ -3127,6 +3147,11 @@ class _FreshSelection extends StatefulWidget {
 class _FreshSelectionState extends State<_FreshSelection>
     with WidgetsBindingObserver {
   static const _shelfSize = 6;
+  final _sourceFocus = {
+    if (isTv)
+      for (final source in MusicChartProvider.values) source: FocusNode(),
+  };
+  FocusNode? get _selectedSourceFocus => _sourceFocus[_chartProvider];
   final _defaultChartProviders = MusicChartProviders();
   MusicChartProviders get _chartProviders =>
       widget.chartProviders ?? _defaultChartProviders;
@@ -3269,6 +3294,9 @@ class _FreshSelectionState extends State<_FreshSelection>
 
   @override
   void dispose() {
+    for (final node in _sourceFocus.values) {
+      node.dispose();
+    }
     _cooldown?.cancel();
     _chartCooldown?.cancel();
     _chartProviders.clearCache();
@@ -4293,6 +4321,7 @@ class _FreshSelectionState extends State<_FreshSelection>
         MusicTopChartHeader(
           chart: stock ? chart : null,
           provider: provider,
+          sourceFocusNodes: _sourceFocus,
           market: marketName,
           edition: edition,
           genre: genre,

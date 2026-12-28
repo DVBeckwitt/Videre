@@ -37,7 +37,11 @@ class RecommendationCandidate {
       'id': id,
       'title': _text(video.title, 1000),
       'author': _text(video.author, 300),
-      'authorId': _text(video.authorId, 128),
+      'authorId': _text(
+          normalizeChannelId(video.authorId) ??
+              channelIdFromAuthorUrl(video.authorUrl) ??
+              video.authorId,
+          128),
       'durationSeconds': _seconds(video.lengthSeconds),
       'keywords': video.keywords.take(64).map((s) => _text(s, 100)).toList(),
       'description': _text(video.description, 4000),

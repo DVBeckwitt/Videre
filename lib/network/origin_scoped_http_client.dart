@@ -1,10 +1,14 @@
 import 'package:http/http.dart' as http;
 
+import 'media_companion.dart';
 import 'native_proxy_http_client.dart';
 
 /// No request was dispatched to the proposed redirect target.
 class InstanceRedirectRefused extends http.ClientException {
-  InstanceRedirectRefused(super.message);
+  final bool videoEndpointUnavailable;
+
+  InstanceRedirectRefused(super.message,
+      {this.videoEndpointUnavailable = false});
 }
 
 /// Instance access controls may use arbitrary header names. Keep all supplied
@@ -45,22 +49,40 @@ class OriginScopedHttpClient extends http.BaseClient {
           location == null) {
         return response;
       }
-      // Finish each response before reusing the connection. Never replay the
-      // original request body, including credentials posted to a login form.
-      await response.stream.drain<void>();
+      // A refused hop must reach the caller even if its body never ends.
+      void discard() => response.stream.listen(null).cancel().ignore();
       if (redirects >= maxRedirects) {
+        discard();
         throw http.ClientException('Maximum HTTP redirects exceeded.');
       }
-      final target = current.url.resolve(location);
-      if (!const {'http', 'https'}.contains(target.scheme) ||
+      final parsed = Uri.tryParse(location);
+      final target = parsed == null ? null : current.url.resolveUri(parsed);
+      if (target == null ||
+          !const {'http', 'https'}.contains(target.scheme) ||
           target.host.isEmpty ||
           target.userInfo.isNotEmpty) {
+        discard();
         throw InstanceRedirectRefused('Invalid HTTP redirect.');
       }
       if (sameOriginOnly && target.origin != request.url.origin) {
+        discard();
+        // ChocolateMoo EU can permanently redirect the entire API to its main
+        // homepage. Keep rejecting the hop. Only a saved playback route may
+        // make a fresh request for the original public video ID.
         throw InstanceRedirectRefused(
-            'Redirects must stay on the selected Invidious instance.');
+            'Redirects must stay on the selected Invidious instance.',
+            videoEndpointUnavailable: redirects == 0 &&
+                status == 301 &&
+                !response.headers.containsKey('retry-after') &&
+                request.method == 'GET' &&
+                request.url.origin == chocolateMooEuInstanceUrl &&
+                request.url.path.startsWith('/api/v1/videos/') &&
+                target.origin == chocolateMooInstanceUrl &&
+                (target.path.isEmpty || target.path == '/') &&
+                !target.hasQuery &&
+                !target.hasFragment);
       }
+      await response.stream.drain<void>();
       final next = http.Request(
           current.method == 'POST' ? 'GET' : current.method, target)
         ..persistentConnection = current.persistentConnection;

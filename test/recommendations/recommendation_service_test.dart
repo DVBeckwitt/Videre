@@ -983,6 +983,27 @@ void main() {
     expect(service.blockedCount(video), 0);
   });
 
+  test('channel blocks follow canonical URLs when an ID is missing', () async {
+    await service.feedback(
+        sample, RecommendationDomain.video, RecommendationFeedback.block);
+    final related = sample.copyWith(
+        videoId: 'zyxwvutsrqp',
+        authorId: null,
+        authorUrl: '/channel/${sample.authorId}');
+    final unrelated = related.copyWith(
+        videoId: 'abcdefghij2',
+        authorUrl: 'https://other.example/channel/${sample.authorId}');
+    final entries = [related, unrelated];
+    expect(service.eligibleVideos(entries), [unrelated]);
+    expect(
+        service.eligibleWatchQueue(sample.copyWith(recommendedVideos: entries)),
+        [unrelated]);
+    expect((await service.rankVideos(entries)).items.single.item, unrelated);
+    await service.feedback(
+        sample, RecommendationDomain.video, RecommendationFeedback.unblock);
+    expect(service.eligibleVideos(entries), entries);
+  });
+
   test('blocked creator applies to other videos and supports unblock',
       () async {
     await service.feedback(

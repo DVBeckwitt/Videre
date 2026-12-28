@@ -1293,6 +1293,51 @@ void main() {
       .items
       .singleWhere((v) => v.videoId == publicVideo.videoId);
 
+  for (final resume in [true, false]) {
+    testWidgets(
+        resume
+            ? 'Resuming Home refreshes public cards before the first frame'
+            : 'Uncovering Home refreshes public cards before the first frame',
+        (tester) async {
+      reportVisibilityEachFrame();
+      final binding = tester.binding;
+      final lifecycle = binding.lifecycleState;
+      addTearDown(() => binding.handleAppLifecycleStateChanged(
+          lifecycle ?? AppLifecycleState.detached));
+      binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.runAsync(rememberPublicVideo);
+      await show(tester);
+      final card = find.byKey(const ValueKey('flow-video-public00001'));
+      expect(
+          tester.widget<VideoListItem>(card).video!.canRoutePublicly, isTrue);
+      final navigator = Navigator.of(tester.element(card));
+      if (resume) {
+        binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      } else {
+        unawaited(navigator.push(MaterialPageRoute<void>(
+            builder: (_) => const Scaffold(body: Text('Cover')))));
+      }
+      await tester.pumpAndSettle();
+      await tester.runAsync(() async {
+        await linkAccount();
+        await settings.setDearrow(true);
+      });
+      if (resume) {
+        binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      } else {
+        navigator.pop();
+      }
+      await tester.pump();
+      final video = tester.widget<VideoListItem>(card).video!;
+      expect(video.watchSource, account);
+      expect(video.canRoutePublicly, isFalse);
+      expect(video.title, 'Account title');
+      await tester.pumpAndSettle();
+      expect(api.brandedIds, isEmpty);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
   testWidgets('For You respects a restricted Watch Later duplicate offline',
       (tester) async {
     await tester.runAsync(rememberPublicVideo);
@@ -1474,6 +1519,55 @@ void main() {
     expect(listedSource(tester).title, publicVideo.title);
     expect(listedSource(tester).canRoutePublicly, isTrue);
     expect(api.queries, ['science query']);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('Home rechecks a failed partial topic before resume branding',
+      (tester) async {
+    reportVisibilityEachFrame();
+    final binding = tester.binding;
+    final lifecycle = binding.lifecycleState;
+    addTearDown(() => binding.handleAppLifecycleStateChanged(
+        lifecycle ?? AppLifecycleState.detached));
+    binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.runAsync(connect);
+    discoveryQueries = ['slow topic', 'ready topic'];
+    final slow = Completer<List<Video>>();
+    api.discoveryResults = (query) async =>
+        query == 'slow topic' ? await slow.future : const [publicVideo];
+    await show(tester);
+    final refresh = tester
+        .widget<RefreshIndicator>(find.byType(RefreshIndicator))
+        .onRefresh();
+    await tester.pump();
+    await tester.pump();
+    slow.completeError(StateError('Other topic unavailable'));
+    await tester.pumpAndSettle();
+    await refresh;
+    expect(
+        find.text('Could not fetch videos. Tap to try again.'), findsOneWidget);
+    expect(listedSource(tester).canRoutePublicly, isTrue);
+    binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    await tester.pump();
+    await tester.runAsync(() async {
+      await linkAccount();
+      await settings.setDearrow(true);
+    });
+    binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pump();
+    final entry = listedSource(tester);
+    await tester.pumpAndSettle();
+    expect([
+      entry.watchSource,
+      entry.canRoutePublicly,
+      entry.title,
+      api.brandedIds
+    ], [
+      account,
+      false,
+      'Account title',
+      isEmpty
+    ]);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 

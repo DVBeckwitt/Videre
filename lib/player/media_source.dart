@@ -19,6 +19,37 @@ bool isMediaSliceParameter(String name) => const {
       'end',
     }.contains(name.toLowerCase());
 
+final _rawMimePair = RegExp(r'/mime/(\w+)/(\w+)');
+
+Map<String, List<String>>? mediaPlaybackParameters(Uri? uri,
+    {bool includePlaybackPath = false}) {
+  if (uri == null) return null;
+  try {
+    final query = uri.queryParametersAll;
+    if (!includePlaybackPath || !uri.pathSegments.contains('videoplayback')) {
+      return query;
+    }
+    // Invidious also accepts /videoplayback/key/value. It pairs a raw
+    // mime/audio/mp4 as one value, just like mime/audio%2Fmp4.
+    final path = uri.path.replaceAllMapped(
+        _rawMimePair, (match) => '/mime/${match[1]}%2F${match[2]}');
+    final fields = path.split('/').map(Uri.decodeComponent).toList();
+    final start = fields.indexOf('videoplayback') + 1;
+    if (start == 0 || start >= fields.length) return query;
+    final parameters =
+        query.map((key, values) => MapEntry(key, values.toList()));
+    for (int index = start; index < fields.length; index += 2) {
+      final key = fields[index];
+      parameters
+          .putIfAbsent(key, () => [])
+          .add(index + 1 < fields.length ? fields[index + 1] : '');
+    }
+    return parameters;
+  } on FormatException {
+    return null;
+  }
+}
+
 String? parseMediaUrl(String? value) {
   final url = value?.trim();
   final uri = url == null ? null : Uri.tryParse(url);

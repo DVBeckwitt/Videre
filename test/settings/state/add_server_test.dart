@@ -403,6 +403,8 @@ void main() {
       expect(find.text('Allow separate playback hosts?'), findsOneWidget);
       expect(find.textContaining('token=secret'), findsNothing);
       final checkboxes = find.byType(CheckboxListTile);
+      expect(tester.getBottomLeft(find.textContaining('IP address')).dy,
+          lessThanOrEqualTo(tester.getTopLeft(checkboxes.first).dy));
       expect(checkboxes, findsNWidgets(2));
       expect(
           tester

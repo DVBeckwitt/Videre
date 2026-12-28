@@ -2472,6 +2472,104 @@ void main() {
         ['search', exact, impostor]);
   });
 
+  for (final serial in [false, true]) {
+    test(
+        'Music-only prioritizes an exact song past a failed row (serial: $serial)',
+        () async {
+      if (serial) {
+        await NetworkProxy.instance
+            .initialize(saved: '{"enabled":true}', configureNative: false);
+      }
+      final ids = List.generate(8, _discoveryId);
+      final exact = _musicVideo(ids.last,
+          title: 'Test artist – Blue Lantern (Official Audio)');
+      final previews = <MusicCatalogSearchPage>[];
+      final recovery = Completer<void>();
+      respond = (request) async {
+        final id = request.url.pathSegments.last;
+        if (id == 'search') {
+          return _json([
+            for (var i = 0; i < 6; i++) _discoveryVideo(i),
+            {...exact, 'videoId': ids[6], 'liveNow': true},
+            exact,
+            exact,
+          ], request);
+        }
+        if (id == ids.first) {
+          return http.Response('{"error":"Extractor failure"}', 500,
+              request: request, headers: {'content-type': 'application/json'});
+        }
+        if (id == ids[1]) recovery.complete();
+        if (id == ids.last && !serial) {
+          await recovery.future.timeout(const Duration(seconds: 5));
+        }
+        return _json(
+            id == ids.last ? exact : _discoveryVideo(ids.indexOf(id)), request);
+      };
+
+      await expectLater(
+          catalog.searchPageProgressively(
+              'Blue Lantern', MusicCatalogSearchType.songs, 1,
+              verifySongs: true, onProgress: previews.add),
+          throwsA(isA<InvidiousServiceError>().having(
+              (error) => error.errorCode, 'error', 'Extractor failure')));
+      expect(requests.map((request) => request.url.pathSegments.last),
+          ['search', ids.last, ...ids.take(3)]);
+      expect(
+          previews.last.hits.map((hit) => hit.id), [ids[1], ids[2], ids.last]);
+      expect(previews.last.rawKeys, [
+        for (final id in [...ids, ids.last]) 'songs:$id'
+      ]);
+    });
+  }
+
+  for (final query in [
+    "deja vu — don't stay",
+    "Don't Stay by Déjà Vu",
+    "don't stay deja vu"
+  ]) {
+    test('Music-only prioritizes exact credits in wire order for $query',
+        () async {
+      await NetworkProxy.instance
+          .initialize(saved: '{"enabled":true}', configureNative: false);
+      final ids = List.generate(7, _discoveryId);
+      final previews = <MusicCatalogSearchPage>[];
+      respond = (request) async {
+        final id = request.url.pathSegments.last;
+        if (id == 'search') {
+          expect(request.url.queryParameters['q'], query);
+          Map<String, Object?> topic(int i) => _musicVideo(ids[i],
+              title: 'Don’t Stay', author: 'Déjà Vu - Topic');
+          return _json([
+            {...topic(0), 'title': 'Don’t Stay (Live)'},
+            {...topic(1), 'author': 'Another artist - Topic'},
+            topic(2),
+            {...topic(3), 'isListed': false},
+            {...topic(4), 'author': 42},
+            _musicVideo(ids[5],
+                title: 'Déjà Vu - Don’t Stay (Official Audio)',
+                author: 'Déjà Vu'),
+            topic(6),
+          ], request);
+        }
+        return _json(
+            _discoveryVideo(ids.indexOf(id),
+                genre: id == ids.last ? 'Entertainment' : 'Music'),
+            request);
+      };
+
+      final page = await catalog.searchPageProgressively(
+          query, MusicCatalogSearchType.songs, 1,
+          verifySongs: true, onProgress: previews.add);
+      expect(requests.skip(1).map((request) => request.url.pathSegments.last),
+          [ids[2], ids[5], ids[6], ids[0], ids[1], ids[4]]);
+      expect(previews[1].hits.map((hit) => hit.id), [ids[2], ids[5]]);
+      expect(page.hits.map((hit) => hit.id),
+          [ids[0], ids[1], ids[2], ids[4], ids[5]]);
+      expect(page.rawKeys, [for (final id in ids) 'songs:$id']);
+    });
+  }
+
   test('Music-only previews show ready songs past a slow verification',
       () async {
     final ids = List.generate(3, (index) => _discoveryId(index + 1));
@@ -7591,6 +7689,336 @@ void main() {
           expect(details.length, grid ? equals(3) : inInclusiveRange(3, 4));
           expect(details.toSet(), hasLength(details.length));
         }
+      });
+    }
+
+    test('selected genre retries unfinished details after incomplete metadata',
+        () async {
+      final continuation = MusicGenreContinuation();
+      final inspected = <int>[];
+      final snapshots = <List<MusicTrack>>[];
+      var healthy = false;
+      respond = (request) async {
+        if (request.url.path == '/api/v1/search') {
+          return _json(List.generate(55, (i) => _genreVideo(i)), request);
+        }
+        final i = indexOf(request);
+        inspected.add(i);
+        return _json(healthy ? _genreVideo(i) : incomplete(i), request);
+      };
+      Future<List<MusicTrack>> load() => catalog.getGenreCollection('jazz',
+          isCurrent: () => true,
+          continuation: continuation,
+          filterBatch: (songs) async => songs,
+          onPartialResults: snapshots.add);
+
+      await expectLater(load(), throwsA(isA<MusicDiscoveryIncomplete>()));
+      expect(inspected, [0, 1, 2]);
+      expect(snapshots, isEmpty);
+
+      healthy = true;
+      final rows = await load();
+      expect(rows.map((row) => row.videoId), List.generate(50, _discoveryId));
+      expect(inspected.skip(3), List.generate(50, (i) => i));
+      expect(
+          requests.where((r) => r.url.path == '/api/v1/search'), hasLength(1));
+    });
+
+    test('selected genre retries short pages with incomplete tracks', () async {
+      final continuation = MusicGenreContinuation();
+      final inspected = <int>[];
+      final searches = <String>[];
+      var healthy = false;
+      respond = (request) async {
+        if (request.url.path == '/api/v1/search') {
+          final params = request.url.queryParameters;
+          if (params['q'] != 'jazz music') return _json([], request);
+          final page = params['page']!;
+          searches.add(page);
+          final ids = switch (page) {
+            '1' || '2' || '3' => [int.parse(page) - 1],
+            '4' => [for (var i = 3; i < 50; i++) i],
+            _ => <int>[],
+          };
+          return _json([for (final i in ids) _genreVideo(i)], request);
+        }
+        final i = indexOf(request);
+        inspected.add(i);
+        return _json(healthy ? _genreVideo(i) : incomplete(i), request);
+      };
+      Future<List<MusicTrack>> load() => catalog.getGenreCollection('jazz',
+          isCurrent: () => true, continuation: continuation);
+
+      await expectLater(load(), throwsA(isA<MusicDiscoveryIncomplete>()));
+      expect(inspected, [0, 1, 2]);
+      healthy = true;
+      final tracks = await load();
+      expect(tracks.map((row) => row.videoId), List.generate(50, _discoveryId));
+      expect(inspected.skip(3), List.generate(50, (i) => i));
+      expect(searches, ['1', '2', '3', '4']);
+    });
+
+    for (final boundary in ['page', 'sparse turn', 'suspended page']) {
+      test('selected genre retries incomplete details across a $boundary',
+          () async {
+        final continuation = MusicGenreContinuation();
+        final inspected = <int>[];
+        final searches = <(String, String)>[];
+        final sparse = boundary == 'sparse turn';
+        final suspended = boundary == 'suspended page';
+        var healthy = false;
+        var current = true;
+        respond = (request) async {
+          if (request.url.path == '/api/v1/search') {
+            final params = request.url.queryParameters;
+            final key = (params['q']!, params['page']!);
+            searches.add(key);
+            if (suspended && !healthy && key == ('jazz music', '2')) {
+              current = false;
+            }
+            final ids = switch (key) {
+              ('jazz music', '1') => [
+                  for (var i = 0; i < 20; i++) i,
+                  if (sparse)
+                    for (var i = 21; i < 71; i++) i,
+                ],
+              ('jazz music', '2') when !sparse => [
+                  for (var i = 18; i < 55; i++) i
+                ],
+              ('jazz songs', '1') when sparse => [20],
+              _ => <int>[],
+            };
+            return _json([for (final i in ids) _genreVideo(i)], request);
+          }
+          final i = indexOf(request);
+          inspected.add(i);
+          if (!healthy && i >= 18) return _json(incomplete(i), request);
+          final miss = sparse && i > 0 && i < 18;
+          return _json(
+              _genreVideo(i, genre: miss ? 'Sports' : 'Music'), request);
+        };
+        Future<List<MusicTrack>> load() => catalog.getGenreCollection('jazz',
+            isCurrent: () => current, continuation: continuation);
+
+        await expectLater(
+            load(),
+            throwsA(suspended
+                ? isA<MusicCatalogException>()
+                : isA<MusicDiscoveryIncomplete>()));
+        expect(inspected, List.generate(suspended ? 20 : 21, (i) => i));
+        expect(searches, [
+          ('jazz music', '1'),
+          sparse ? ('jazz songs', '1') : ('jazz music', '2'),
+        ]);
+
+        healthy = current = true;
+        final tracks = await load();
+        final end = sparse ? 67 : 50;
+        expect(tracks.map((row) => row.videoId), [
+          for (var i = 0; i < end; i++)
+            if (!sparse || i == 0 || i >= 18) _discoveryId(i),
+        ]);
+        expect(inspected.skip(suspended ? 20 : 21),
+            [for (var i = 18; i < end; i++) i]);
+        expect(searches.skip(2), [
+          if (suspended) ('jazz music', '2'),
+          if (sparse) ...[
+            ('jazz songs', '2'),
+            ('jazz official music video', '1'),
+          ]
+        ]);
+      });
+    }
+
+    for (final blankLast in [true, false]) {
+      test(
+          'selected genre stops on mixed detail failures (blank last: $blankLast)',
+          () async {
+        await NetworkProxy.instance
+            .initialize(saved: '{"enabled":true}', configureNative: false);
+        final continuation = MusicGenreContinuation();
+        final inspected = <int>[];
+        var retry = false;
+        respond = (request) async {
+          if (request.url.path == '/api/v1/search') {
+            return _json(List.generate(55, (i) => _genreVideo(i)), request);
+          }
+          final i = indexOf(request);
+          inspected.add(i);
+          if (!retry) {
+            if (i == 1) return _json(incomplete(i), request);
+            if (i == 2) {
+              return http.Response('{"error":"Video unavailable"}', 410,
+                  headers: {'content-type': 'application/json'},
+                  request: request);
+            }
+            if (i >= 3 && i <= 5) {
+              if (i.isOdd == blankLast) return _json(incomplete(i), request);
+              return http.Response('{"error":"Extractor failure"}', 500,
+                  headers: {'content-type': 'application/json'},
+                  request: request);
+            }
+          }
+          return _json(_genreVideo(i), request);
+        };
+        Future<List<MusicTrack>> load() => catalog.getGenreCollection('jazz',
+            isCurrent: () => true, continuation: continuation);
+
+        await expectLater(
+            load(),
+            throwsA(blankLast
+                ? isA<MusicDiscoveryIncomplete>()
+                : isA<MusicCatalogException>()));
+        expect(inspected, [0, 1, 2, 3, 4, 5]);
+        retry = true;
+        final tracks = await load();
+        expect(inspected.skip(6), [for (var i = 3; i < 52; i++) i]);
+        expect(tracks.map((track) => track.videoId), [
+          _discoveryId(0),
+          for (var i = 3; i < 52; i++) _discoveryId(i),
+        ]);
+        expect(requests.where((r) => r.url.path == '/api/v1/search'),
+            hasLength(1));
+      });
+    }
+
+    test('selected genre retries only the uninterrupted run of incomplete IDs',
+        () async {
+      await NetworkProxy.instance
+          .initialize(saved: '{"enabled":true}', configureNative: false);
+      final continuation = MusicGenreContinuation();
+      final inspected = <int>[];
+      var retry = false;
+      respond = (request) async {
+        if (request.url.path == '/api/v1/search') {
+          return _json(List.generate(53, (i) => _genreVideo(i)), request);
+        }
+        final i = indexOf(request);
+        inspected.add(i);
+        final missing = i == 0 || i == 2 || i == 3 || !retry && i == 4;
+        return _json(missing ? incomplete(i) : _genreVideo(i), request);
+      };
+      Future<List<MusicTrack>> load() => catalog.getGenreCollection('jazz',
+          isCurrent: () => true, continuation: continuation);
+
+      await expectLater(load(), throwsA(isA<MusicDiscoveryIncomplete>()));
+      expect(inspected, [0, 1, 2, 3, 4]);
+      retry = true;
+      final tracks = await load();
+      expect(inspected.skip(5), [for (var i = 2; i < 53; i++) i]);
+      expect(tracks.map((track) => track.videoId), [
+        _discoveryId(1),
+        for (var i = 4; i < 53; i++) _discoveryId(i),
+      ]);
+    });
+
+    for (final interrupted in [true, false]) {
+      test(
+          'selected genre keeps a faster peer in rank across pages '
+          '(interrupted: $interrupted)', () async {
+        final continuation = MusicGenreContinuation();
+        final inspected = <int>[];
+        final peer = Completer<void>();
+        final snapshots = <List<MusicTrack>>[];
+        var retry = false;
+        respond = (request) async {
+          if (request.url.path == '/api/v1/search') {
+            final ids = request.url.queryParameters['page'] == '1'
+                ? [0, 1]
+                : [for (var i = 2; i < 51; i++) i];
+            return _json([for (final i in ids) _genreVideo(i)], request);
+          }
+          final i = indexOf(request);
+          inspected.add(i);
+          if (!retry && i == 0) {
+            await peer.future.timeout(const Duration(seconds: 5));
+          }
+          final missing = !retry && (i == 0 || interrupted && i > 1);
+          return _json(missing ? incomplete(i) : _genreVideo(i), request);
+        };
+        Future<List<MusicTrack>> load() => catalog.getGenreCollection('jazz',
+            isCurrent: () => true,
+            continuation: continuation,
+            onPartialResults: (rows) {
+              snapshots.add(rows);
+              if (!peer.isCompleted) peer.complete();
+            });
+
+        if (interrupted) {
+          await expectLater(load(), throwsA(isA<MusicDiscoveryIncomplete>()));
+          expect(inspected, [0, 1, 2, 3]);
+          retry = true;
+        }
+        final tracks = await load();
+        final start = interrupted ? 0 : 1;
+        expect(tracks.map((track) => track.videoId),
+            List.generate(50, (i) => _discoveryId(i + start)));
+        expect(snapshots.first.single.videoId, _discoveryId(1));
+        expect(snapshots.map((rows) => rows.map((track) => track.videoId)),
+            everyElement(contains(_discoveryId(1))));
+        expect(inspected, [
+          0,
+          1,
+          if (interrupted) ...[2, 3, 0],
+          for (var i = 2; i < 50 + start; i++) i,
+        ]);
+        expect(requests.where((r) => r.url.path == '/api/v1/search'),
+            hasLength(2));
+      });
+    }
+
+    test('genre preview retains songs before repeated incomplete metadata',
+        () async {
+      await NetworkProxy.instance
+          .initialize(saved: '{"enabled":true}', configureNative: false);
+      final failures = <InvidiousServiceError>[];
+      respond = (request) async {
+        if (request.url.path == '/api/v1/search') {
+          return _json(List.generate(8, (i) => _genreVideo(i)), request);
+        }
+        final i = indexOf(request);
+        return _json(i == 0 ? _genreVideo(i) : incomplete(i), request);
+      };
+      final tracks =
+          await catalog.getGenreSongs('jazz', onInstanceFailure: failures.add);
+      expect(tracks.single.videoId, _discoveryId(0));
+      expect(failures.single, isA<MusicDiscoveryIncomplete>());
+      expect(requests, hasLength(5));
+      expect((await catalog.getGenreSongs('jazz')).single.videoId,
+          _discoveryId(0));
+    });
+
+    for (final choco in [false, true]) {
+      test('genre incomplete metadata respects normal misses (Choco: $choco)',
+          () async {
+        await NetworkProxy.instance
+            .initialize(saved: '{"enabled":true}', configureNative: false);
+        if (choco) {
+          const server = Server(url: 'https://yt.chocolatemoo53.com');
+          await db.upsertServer(server);
+          await db.useServer(server);
+        }
+        respond = (request) async {
+          if (request.url.path == '/api/v1/search') {
+            final first = request.url.queryParameters['q'] == 'jazz music' &&
+                request.url.queryParameters['page'] == '1';
+            return _json(
+                first ? List.generate(6, (i) => _genreVideo(i)) : [], request);
+          }
+          final i = indexOf(request);
+          return _json(
+              switch (i) {
+                2 when !choco => _genreVideo(i, genre: 'Sports'),
+                5 => _genreVideo(i),
+                _ => incomplete(i),
+              },
+              request);
+        };
+        final preview = await catalog.getGenreSongs('jazz');
+        expect(preview.single.videoId, _discoveryId(5));
+        final collection =
+            await catalog.getGenreCollection('jazz', isCurrent: () => true);
+        expect(collection.single.videoId, _discoveryId(5));
       });
     }
 

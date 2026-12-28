@@ -3,11 +3,16 @@ package com.github.dvbeckwitt.videre.proxy
 import java.io.ByteArrayInputStream
 import java.io.IOException
 import java.io.InputStream
+import java.net.ConnectException
 import java.net.InetAddress
+import java.net.NoRouteToHostException
 import java.net.ServerSocket
 import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import javax.net.ssl.SSLHandshakeException
+import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.Response
@@ -64,6 +69,31 @@ class NativeHttpRequestTest {
             override fun read(): Int = throw IOException("Test read error")
         }
         assertThrows(IOException::class.java) { readLimitedApiBody(broken, -1) }
+    }
+
+    @Test
+    fun `only an uncancelled metadata GET can report a connection failure before a response`() {
+        val client = OkHttpClient()
+        val request = Request.Builder().url("https://instance.example/api/v1/videos/test").build()
+        val pending = client.newCall(request)
+        val cancelled = client.newCall(request).apply { cancel() }
+        val other = client.newCall(request.newBuilder().url("https://instance.example/api/v1/search").build())
+        val head = client.newCall(request.newBuilder().head().build())
+        for (error in listOf(ConnectException(), NoRouteToHostException())) {
+            assertEquals("NATIVE_HTTP_CONNECT", apiFailureCode(error, pending))
+            assertEquals("NATIVE_HTTP_ERROR", apiFailureCode(error))
+            for (ineligible in listOf(cancelled, other, head)) {
+                assertEquals("NATIVE_HTTP_ERROR", apiFailureCode(error, ineligible))
+            }
+        }
+        for (error in listOf(
+            SSLHandshakeException("TLS").apply { initCause(ConnectException()) },
+            UnknownHostException(), SelectedOriginBlocked(), YoutubeConnectionBlocked(),
+            GatewayAuthenticationRequired(), GatewaySessionUnavailable(), NerdVpnAccessRequired("expired"),
+            IOException("Interrupted body", ConnectException())
+        )) {
+            assertEquals("NATIVE_HTTP_ERROR", apiFailureCode(error, pending))
+        }
     }
 
     @Test

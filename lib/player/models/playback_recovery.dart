@@ -6,6 +6,8 @@ import '../../music/models/music_alternate_upload.dart';
 import '../../music/services/cached_music.dart';
 import '../../network/gateway_session_bridge.dart';
 import '../../network/nerdvpn_access.dart';
+import '../../network/origin_scoped_http_client.dart'
+    show InstanceRedirectRefused;
 import '../../settings/models/db/server.dart';
 import '../../settings/models/errors/invidious_service_error.dart';
 import '../../videos/models/video.dart';
@@ -226,6 +228,7 @@ class PlaybackRecoveryBudget {
 /// ordinary request timeouts and server failures as recoverable.
 bool isPlaybackMetadataRetryable(Object error) =>
     isBackendRetryable(error) ||
+    error is InstanceRedirectRefused && error.videoEndpointUnavailable ||
     (error is InvidiousServiceError &&
         !error.isGatewayAccessFailure &&
         !error.responseWasHtml &&
@@ -234,6 +237,7 @@ bool isPlaybackMetadataRetryable(Object error) =>
         const {408, 500}.contains(error.statusCode));
 
 bool isPlaybackRefreshRetryable(Object error, {required bool hasAlternate}) =>
+    error is! InstanceRedirectRefused &&
     !(hasAlternate &&
         error is InvidiousServiceError &&
         isUnavailableBackend(error)) &&

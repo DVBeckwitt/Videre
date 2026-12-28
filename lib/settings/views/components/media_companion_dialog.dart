@@ -183,6 +183,8 @@ class _MediaCompanionChoiceState extends State<_MediaCompanionChoice> {
                 : locals.mediaCompanionSetupHelp(
                     widget.instance, origins.length)),
             const SizedBox(height: 12),
+            Text(locals.mediaCompanionSetupPrivacy(widget.instance)),
+            const SizedBox(height: 12),
             if (single)
               Text(origins.single,
                   textDirection: TextDirection.ltr,
@@ -205,8 +207,6 @@ class _MediaCompanionChoiceState extends State<_MediaCompanionChoice> {
                             }
                           }),
                 ),
-            const SizedBox(height: 12),
-            Text(locals.mediaCompanionSetupPrivacy(widget.instance)),
             const SizedBox(height: 8),
             Text(widget.setup
                 ? locals.mediaCompanionSetupScope

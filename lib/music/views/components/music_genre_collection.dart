@@ -65,7 +65,7 @@ class MusicGenreCollection extends StatefulWidget {
   State<MusicGenreCollection> createState() => _MusicGenreCollectionState();
 }
 
-enum _GenreLoad { pending, loading, finished, failed }
+enum _GenreLoad { pending, loading, finished, failed, rateLimited, incomplete }
 
 // Retain the first playable copy, but remember any release evidence from a
 // matching copy. An unlabelled video cannot bridge two different albums.
@@ -123,7 +123,6 @@ class _MusicGenreCollectionState extends State<MusicGenreCollection>
   Timer? _cooldown;
   Timer? _resume;
   ({int route, Set<String>? ids})? _retry;
-  bool _rateLimited = false;
 
   @override
   void initState() {
@@ -573,13 +572,17 @@ class _MusicGenreCollectionState extends State<MusicGenreCollection>
       });
     } catch (error) {
       if (!current()) return;
-      _rateLimited = isMusicRateLimit(error) ||
+      final rateLimited = isMusicRateLimit(error) ||
           !sameRoute() && proof.routeFailureRateLimited;
       // A cancelled page may hide a sibling's refusal and Retry-After delay.
       _recover(error is MusicCatalogException && !sameRoute()
           ? routeFailure()
           : error);
-      setState(() => _load = _GenreLoad.failed);
+      setState(() => _load = rateLimited
+          ? _GenreLoad.rateLimited
+          : error is MusicDiscoveryIncomplete
+              ? _GenreLoad.incomplete
+              : _GenreLoad.failed);
     }
   }
 
@@ -594,14 +597,18 @@ class _MusicGenreCollectionState extends State<MusicGenreCollection>
       final request = ++_request;
       WidgetsBinding.instance.addPostFrameCallback((_) => _fetch(request));
     }
+    final message = switch (_load) {
+      _GenreLoad.rateLimited => locals.instanceRateLimitedHelp,
+      _GenreLoad.incomplete => locals.musicDiscoverIncomplete,
+      _GenreLoad.failed => locals.musicLoadError,
+      _ => null,
+    };
     final Widget? status;
     if (!widget.isCurrent()) {
       status = Text(locals.musicSourceUnavailable);
-    } else if (_load == _GenreLoad.failed || _cooldown != null) {
+    } else if (message != null || _cooldown != null) {
       status = Column(children: [
-        Text(_rateLimited
-            ? locals.instanceRateLimitedHelp
-            : locals.musicLoadError),
+        Text(message ?? locals.musicLoadError),
         TextButton(
             key: const ValueKey('music-genre-collection-retry'),
             onPressed: _cooldown != null
