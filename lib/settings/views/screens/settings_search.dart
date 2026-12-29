@@ -4,6 +4,7 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import '../../../l10n/generated/app_localizations.dart';
 import '../../../music/models/song_transition.dart';
 import '../../../player/states/player.dart';
+import '../../../search/views/components/voice_search_field.dart';
 import '../../../utils.dart' show selectKeyShortcuts;
 import '../../../utils/views/tv/components/tv_overscan.dart';
 import '../../../utils/views/tv/components/tv_text_field.dart';
@@ -112,13 +113,18 @@ class _SettingsSearchScreenState extends State<SettingsSearchScreen> {
                       InputDecoration(label: Text(locals.settingsSearch)),
                 ),
               ),
+              VoiceSearchInput(
+                controller: _query,
+                focusNode: _inputFocus,
+                builder: (_, mic) => mic ?? const SizedBox.shrink(),
+              ),
               if (clear != null) clear,
             ],
           )
         : Padding(
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-            child: TextField(
-              key: const ValueKey('settings-search-input'),
+            child: VoiceSearchField(
+              fieldKey: const ValueKey('settings-search-input'),
               autofocus: true,
               focusNode: _inputFocus,
               controller: _query,

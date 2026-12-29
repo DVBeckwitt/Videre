@@ -85,6 +85,7 @@ class _MusicCollectionSelectionBarState
         )
       else
         PopupMenuButton<Future<void> Function()>(
+          useRootNavigator: true,
           key: const ValueKey('music-collection-selection-actions'),
           tooltip: locals.musicCollectionSelectionActions,
           enabled: widget.selectedCount > 0,

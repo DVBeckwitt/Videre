@@ -1,3 +1,4 @@
+import 'package:clipious/search/views/components/voice_search_field.dart';
 import 'package:clipious/utils/motion.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
@@ -74,7 +75,10 @@ class SelectList<T> extends StatelessWidget {
             return Column(
               children: [
                 if (searchFilter != null || asyncSearch != null)
-                  TextField(
+                  VoiceSearchField(
+                    mode: asyncSearch == null
+                        ? VoiceSearchMode.filter
+                        : VoiceSearchMode.liveOnline,
                     decoration: InputDecoration(hintText: locals.search),
                     onChanged: searchItems,
                     onSubmitted: searchItems,

@@ -1243,6 +1243,10 @@ void main() {
         expect(native.sources, hasLength(2));
         expect((native.sources.last as UriAudioSource).uri.toString(),
             second.storageUri);
+        final notification = await app_main.mediaHandler.mediaItem
+            .firstWhere((item) => item?.id == playbackQueueId(second))
+            .timeout(const Duration(seconds: 5));
+        expect(notification?.artist, second.musicMetadata!.artist);
       }
       expect(player.state.hasTimer, sleepAtEnd);
       expect(audio.state.error, isNull);

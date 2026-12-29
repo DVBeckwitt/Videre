@@ -1,3 +1,4 @@
+import 'package:clipious/search/views/components/voice_search_field.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
@@ -287,7 +288,7 @@ class _M3uTrackPickerState extends State<_M3uTrackPicker> {
         width: 480,
         height: 340,
         child: Column(children: [
-          TextField(
+          VoiceSearchField(
             decoration: InputDecoration(labelText: locals.search),
             onChanged: (value) =>
                 setState(() => _terms = musicSearchTerms(value)),

@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:clipious/music/models/music_artist.dart';
+import 'package:clipious/music/models/music_library_entry.dart';
 import 'package:clipious/utils/models/image_object.dart';
 import 'package:clipious/videos/models/music_metadata.dart';
 import 'package:clipious/videos/models/video.dart';
@@ -74,6 +75,53 @@ void main() {
     expect(catalog.artistNavigationCredits.map((credit) => credit.name),
         ['Band, Inc.', 'Guest']);
     expect(catalog.artistNavigationCredits.last.id, 'UC1234567890123456789012');
+  });
+
+  test('playback keeps a matching Topic link when replacing the upload label',
+      () {
+    const id = 'UC1234567890123456789012';
+    const response =
+        Video(videoId: 'song', author: 'Singer - Topic', authorId: id);
+    const queued = Video(
+        videoId: 'song',
+        musicMetadata: MusicMetadata(title: 'Song', artist: 'Singer'));
+    final resolved = response.preservingMusicMetadataFrom(queued);
+    expect(resolved.author, 'Singer');
+    final credit = resolved.musicMetadata!.artistCredits.single;
+    expect(credit.name, 'Singer');
+    expect(credit.id, id);
+    expect(credit.inferredFromUploader, isTrue);
+    for (final author in ['Other - Topic', 'Singer Fan']) {
+      final other =
+          response.copyWith(author: author).preservingMusicMetadataFrom(queued);
+      expect(other.musicMetadata!.artistCredits, isEmpty);
+    }
+    const original = 'UCabcdefghijklmnopqrstuv';
+    const explicit = MusicArtistCredit(name: 'Singer', id: original);
+    const guest = MusicArtistCredit(name: 'Singer');
+    for (final credits in [
+      [explicit],
+      [guest, guest]
+    ]) {
+      final metadata = MusicMetadata(
+          title: 'Song', artist: 'Singer', artistCredits: credits);
+      expect(
+          response.resolveMusicMetadata(metadata).artistCredits, same(credits));
+    }
+  });
+
+  test('a saved Topic label cannot redirect an artist to another uploader', () {
+    const queued = Video(
+        videoId: 'song',
+        musicMetadata: MusicMetadata(title: 'Song', artist: 'Singer - Topic'));
+    const response = Video(
+        videoId: 'song', author: 'Other', authorId: 'UC1234567890123456789012');
+    final resolved = response.preservingMusicMetadataFrom(queued);
+    expect(resolved.author, 'Singer - Topic');
+    expect(playingArtistCredits(resolved.musicMetadata!, resolved).single.id,
+        isNull);
+    expect(resolved.resolveMusicMetadata(resolved.musicMetadata!).artistCredits,
+        isEmpty);
   });
 
   test('playback fills a saved song ID and missing artist with upload details',

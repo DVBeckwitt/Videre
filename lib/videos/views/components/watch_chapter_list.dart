@@ -1,3 +1,4 @@
+import 'package:clipious/search/views/components/voice_search_field.dart';
 import 'package:clipious/app/states/app.dart';
 import 'package:clipious/globals.dart';
 import 'package:clipious/l10n/generated/app_localizations.dart';
@@ -340,8 +341,9 @@ class _WatchChapterRowsState extends State<WatchChapterRows> {
     ]);
     final field = Padding(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-      child: TextField(
-        key: const ValueKey('watch-chapter-search'),
+      child: VoiceSearchField(
+        scope: widget.chapters,
+        fieldKey: const ValueKey('watch-chapter-search'),
         controller: _search,
         focusNode: _searchFocus,
         scrollPadding: EdgeInsets.fromLTRB(

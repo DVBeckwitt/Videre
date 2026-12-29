@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:clipious/search/views/components/voice_search_field.dart';
 import 'package:clipious/app/states/app.dart';
 import 'package:clipious/content_filter/community_filter.dart';
 import 'package:clipious/l10n/generated/app_localizations.dart';
@@ -88,8 +89,12 @@ class _MusicArtistSearchScaffoldState extends State<MusicArtistSearchScaffold> {
                   child: Row(children: [
                     if (compact) const BackButton(),
                     Expanded(
-                      child: TextField(
-                        key: const ValueKey('music-artist-search-query'),
+                      child: VoiceSearchField(
+                        mode: online
+                            ? VoiceSearchMode.online
+                            : VoiceSearchMode.filter,
+                        scope: widget.artistName,
+                        fieldKey: const ValueKey('music-artist-search-query'),
                         controller: _query,
                         autofocus: true,
                         enableIMEPersonalizedLearning: online,

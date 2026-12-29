@@ -1,3 +1,4 @@
+import 'package:clipious/search/views/components/voice_search_field.dart';
 import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
 
@@ -275,7 +276,7 @@ class _AlbumEditionsDialogState extends State<_AlbumEditionsDialog> {
       );
     }).toList();
     return Column(mainAxisSize: MainAxisSize.min, children: [
-      TextField(
+      VoiceSearchField(
         decoration: InputDecoration(
           labelText: locals.localMusicFindEdition,
           prefixIcon: const Icon(Icons.search),

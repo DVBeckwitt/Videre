@@ -1,3 +1,4 @@
+import 'package:clipious/search/views/components/voice_search_field.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
@@ -206,7 +207,8 @@ class _AddPodcastDialogState extends State<AddPodcastDialog> {
 
   List<Widget> _directory(AppLocalizations locals) => [
         Text(locals.podcastDirectoryDisclosure),
-        TextField(
+        VoiceSearchField(
+          mode: VoiceSearchMode.online,
           controller: _input,
           autofocus: true,
           enabled: !_loading,

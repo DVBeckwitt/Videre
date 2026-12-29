@@ -34,6 +34,7 @@ class SearchCubit<T extends SearchState> extends Cubit<SearchState> {
   Object _resultScope = Object();
   String? _resultCountry;
   int _queryRevision = 0;
+  bool _voiceDraft = false;
 
   String get submittedQuery => _submittedQuery;
   Object resultScopeFor(String country) {
@@ -126,10 +127,18 @@ class SearchCubit<T extends SearchState> extends Cubit<SearchState> {
     if (state.showResults) emit(state.copyWith(showResults: false));
   }
 
+  void fillVoiceDraft(String query) {
+    if (isClosed) return;
+    _voiceDraft = true;
+    _setQueryWithoutSuggestions(query);
+    emit(state.copyWith(showResults: false, suggestions: const []));
+  }
+
   // Flow SearchScreen.kt's BackHandler restores the submitted query and its
   // results when Back is pressed during an edit. No search is submitted here.
   bool restoreResults() {
     if (!canRestoreResults) return false;
+    _voiceDraft = false;
     _setQueryWithoutSuggestions(_submittedQuery);
     emit(state.copyWith(showResults: true, suggestions: const []));
     return true;
@@ -162,7 +171,9 @@ class SearchCubit<T extends SearchState> extends Cubit<SearchState> {
     final showing = edited ? !hideResult : state.showResults;
     emit(state.copyWith(showResults: showing, suggestions: const []));
     final query = draft.text.trim();
-    if (draft.composing ||
+    if (query.isEmpty) _voiceDraft = false;
+    if (_voiceDraft ||
+        draft.composing ||
         query.isEmpty ||
         (showing && !showSuggestionsWithResults) ||
         settings.state.distractionFreeMode ||
@@ -222,6 +233,7 @@ class SearchCubit<T extends SearchState> extends Cubit<SearchState> {
     if (query != _submittedQuery || !state.showResults) {
       _resultScope = Object();
     }
+    _voiceDraft = false;
     _submittedQuery = query;
     if (!showSuggestionsWithResults) {
       _setQueryWithoutSuggestions(query);

@@ -212,6 +212,13 @@ abstract class IDbClient {
   List<MusicListeningEvent> getMusicListeningEvents({String? trackId}) =>
       const [];
 
+  List<MusicListeningEvent> recentCatalogListens(int limit) =>
+      getMusicListeningEvents()
+          .where((event) =>
+              !event.isLegacy && event.source == MusicListeningSource.catalog)
+          .take(limit)
+          .toList();
+
   Future<void> removeMusicListeningTracks(Set<String>? trackIds) async =>
       throw UnsupportedError('Music history requires the app database');
 

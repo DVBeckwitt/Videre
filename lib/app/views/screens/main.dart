@@ -15,7 +15,6 @@ import 'package:clipious/player/views/components/player.dart';
 import 'package:clipious/podcasts/views/podcast_player_controls.dart';
 
 import '../../../player/states/player.dart';
-import '../../../settings/states/settings.dart';
 import '../../../music/views/components/music_selection_feedback.dart';
 import '../../../player/views/components/mini_player_aware.dart';
 import '../../../utils.dart';
@@ -103,8 +102,6 @@ class _MainScreenState extends State<MainScreen> {
       final keyboardInset = MediaQuery.viewInsetsOf(context).bottom;
       final music = deviceType == DeviceType.phone &&
           context.select(hasVisibleMusicPlayer);
-      final slimMusicNavigation = context.select((SettingsCubit? cubit) =>
-          cubit?.state.musicLayout.slimNavigation ?? false);
       // Routed pages sit inside MiniPlayerAware's SafeArea. Their AppBars do
       // not cover the status inset, so give that inset a theme-owned fallback
       // when the expanded Music AppBar (with light icons) leaves the viewport.
@@ -137,17 +134,13 @@ class _MainScreenState extends State<MainScreen> {
                     ? 52.0
                     : targetHeight;
             final stackHeight = miniHeight + 2 * phoneNavigationHeight(context);
-            // Two navigation rows plus playback can consume over a quarter
-            // of a small phone. Use the existing icon-only layout there.
             final compact = usesCompactMusicNavigation(context) ||
                 docked &&
                     musicBar &&
                     stackHeight >
                         (constraints.maxHeight - padding.vertical) / 4;
             final navigationInset = docked && keyboardInset == 0
-                ? phoneNavigationHeight(context, compact: compact) +
-                    phoneNavigationHeight(context,
-                        compact: compact || slimMusicNavigation)
+                ? phoneNavigationHeight(context, compact: compact)
                 : 0.0;
             return MiniPlayerDock(
               controller: _musicDock,

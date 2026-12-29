@@ -3,6 +3,7 @@ import 'package:clipious/globals.dart';
 import 'package:clipious/l10n/generated/app_localizations.dart';
 import 'package:clipious/music/services/music_online_recents.dart';
 import 'package:clipious/recommendations/recommendation_service.dart';
+import 'package:clipious/search/views/components/voice_search_field.dart';
 import 'package:clipious/utils/motion.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
@@ -89,8 +90,16 @@ class _MusicOnlineRecentsDialog extends StatefulWidget {
 
 class _MusicOnlineRecentsDialogState extends State<_MusicOnlineRecentsDialog> {
   String? _editing;
-  String _draft = '';
+  final _draft = TextEditingController();
   bool _saveFailed = false;
+
+  @override
+  void dispose() {
+    _draft.dispose();
+    super.dispose();
+  }
+
+  void _changed(String text) => setState(() => _saveFailed = false);
 
   Future<bool> _update(Future<void> Function() operation) async {
     if (!widget.isCurrent()) return false;
@@ -106,7 +115,7 @@ class _MusicOnlineRecentsDialogState extends State<_MusicOnlineRecentsDialog> {
   void _edit(String query) {
     setState(() {
       _editing = query;
-      _draft = query;
+      _draft.text = query;
       _saveFailed = false;
     });
   }
@@ -125,17 +134,22 @@ class _MusicOnlineRecentsDialogState extends State<_MusicOnlineRecentsDialog> {
           return AlertDialog(
             scrollable: true,
             title: Text(locals.musicSearchRecentEdit),
-            content: TextFormField(
-              autofocus: true,
-              initialValue: editing,
+            content: VoiceSearchInput(
+              controller: _draft,
+              scope: editing,
+              mode: VoiceSearchMode.online,
               maxLength: MusicOnlineRecents.maxQueryLength,
-              decoration: InputDecoration(
-                  labelText: locals.search,
-                  errorText: _saveFailed ? locals.error : null),
-              onChanged: (text) => setState(() {
-                _draft = text;
-                _saveFailed = false;
-              }),
+              onChanged: _changed,
+              builder: (input, microphone) => TextFormField(
+                autofocus: true,
+                controller: input,
+                maxLength: MusicOnlineRecents.maxQueryLength,
+                decoration: InputDecoration(
+                    prefixIcon: microphone,
+                    labelText: locals.search,
+                    errorText: _saveFailed ? locals.error : null),
+                onChanged: _changed,
+              ),
             ),
             actions: [
               TextButton(
@@ -146,10 +160,10 @@ class _MusicOnlineRecentsDialogState extends State<_MusicOnlineRecentsDialog> {
                 child: Text(locals.cancel),
               ),
               TextButton(
-                onPressed: MusicOnlineRecents.canSaveQuery(_draft)
+                onPressed: MusicOnlineRecents.canSaveQuery(_draft.text)
                     ? () async {
                         final saved = await _update(() => recents.rename(
-                            editing, _draft,
+                            editing, _draft.text,
                             isCurrent: widget.isCurrent));
                         if (mounted && saved) setState(() => _editing = null);
                       }

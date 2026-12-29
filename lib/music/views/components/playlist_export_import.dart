@@ -355,6 +355,7 @@ class _ImportScreenState extends State<_ImportScreen> {
       trailing: match == null
           ? null
           : PopupMenuButton<VoidCallback>(
+              useRootNavigator: true,
               enabled: !_busy && _current && _progress == _rows!.length,
               onSelected: (action) {
                 if (!_busy && _current) action();

@@ -22,6 +22,7 @@ Widget musicSortPopup<T extends Enum>(
 }) {
   final locals = AppLocalizations.of(context)!;
   return PopupMenuButton<Future<void> Function()>(
+    useRootNavigator: true,
     key: key,
     enabled: enabled,
     tooltip: locals.searchSortBy,

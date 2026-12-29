@@ -1006,7 +1006,7 @@ class SembastSqfDb extends IDbClient {
             : (elapsed, current) async {
                 final stored = await owner._writeProfile((owner, txn) =>
                     writeListeningTime(owner, txn, elapsed, current));
-                if (stored) playbackHistoryRevision.value++;
+                if (stored) playbackHistoryRevision.listeningTimeChanged();
               },
         onFinish: _pendingHistory.remove);
     _pendingHistory.add(pending);
@@ -1082,6 +1082,22 @@ class SembastSqfDb extends IDbClient {
           await record.update(txn, {'elapsedMicroseconds': microseconds});
           return true;
         });
+  }
+
+  @override
+  List<MusicListeningEvent> recentCatalogListens(int limit) {
+    if (limit <= 0) return const [];
+    final finder = Finder(
+        filter: Filter.and([
+          Filter.equals('source', MusicListeningSource.catalog.name),
+          Filter.notEquals('isLegacy', true),
+        ]),
+        sortOrders: [SortOrder('playedAt', false), SortOrder(Field.key, false)],
+        limit: limit);
+    return [
+      for (final row in _musicListeningStore.findSync(db, finder: finder))
+        MusicListeningEvent.fromJson(row.value)
+    ];
   }
 
   @override

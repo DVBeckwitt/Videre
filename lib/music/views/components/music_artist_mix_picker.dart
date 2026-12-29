@@ -1,3 +1,4 @@
+import 'package:clipious/search/views/components/voice_search_field.dart';
 import 'package:clipious/content_filter/community_models.dart';
 import 'package:clipious/l10n/generated/app_localizations.dart';
 import 'package:clipious/music/models/music_artist.dart';
@@ -129,7 +130,9 @@ class _ArtistMixPickerState extends State<_ArtistMixPicker> {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            TextField(
+            VoiceSearchField(
+              mode: VoiceSearchMode.online,
+              scope: widget.initialArtist.id,
               controller: _query,
               textInputAction: TextInputAction.search,
               onSubmitted: (_) => _search(),

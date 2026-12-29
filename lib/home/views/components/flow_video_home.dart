@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:clipious/search/views/components/voice_search_field.dart';
 import 'package:auto_route/auto_route.dart';
 import 'package:freezed_annotation/freezed_annotation.dart'
     show DeepCollectionEquality;
@@ -1677,8 +1678,9 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
         content: Column(mainAxisSize: MainAxisSize.min, children: [
           Text(locals.flowDiscoveryHint),
           const SizedBox(height: 16),
-          TextField(
-            key: const ValueKey('video-discovery-query'),
+          VoiceSearchField(
+            mode: VoiceSearchMode.online,
+            fieldKey: const ValueKey('video-discovery-query'),
             onChanged: (value) => query = value,
             autofocus: true,
             maxLength: 120,

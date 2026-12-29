@@ -10,6 +10,8 @@ import '../../../downloads/services/explicit_music_download.dart';
 import '../../../downloads/states/download_manager.dart';
 import '../../../globals.dart' show db;
 import '../../../l10n/generated/app_localizations.dart';
+import '../../../main.dart' show isTv;
+import '../../../player/states/player.dart';
 import '../../../playlists/models/playlist.dart';
 import '../../../playlists/models/playlist_reference.dart';
 import '../../../settings/models/db/server.dart';
@@ -35,6 +37,7 @@ import 'music_library_actions.dart';
 import 'music_playlist_cover.dart';
 import 'music_saved_song_removal.dart';
 import 'music_selection_row.dart';
+import 'music_song_artists.dart';
 import 'music_song_selection_bar.dart';
 import 'music_song_hold.dart';
 import 'music_status_title.dart';
@@ -576,6 +579,7 @@ class _MusicLibrarySearchResultsState extends State<MusicLibrarySearchResults>
       String query,
       Set<MusicLibrarySearchType> types,
       MusicLibrarySearchHit hit,
+      MusicArtistAliases aliases,
       AppLocalizations locals) {
     final ownsSearch = widget.isCurrent;
     final (title, kind, icon, plays) = switch (hit) {
@@ -667,6 +671,33 @@ class _MusicLibrarySearchResultsState extends State<MusicLibrarySearchResults>
         : _activate(owner, query, types, hit, ownsSearch);
     final catalogSong =
         plays && hit is! MusicLibrarySearchFile ? _selectionVideo(hit) : null;
+    final metadata = catalogSong?.musicMetadata;
+    final artists = !isTv &&
+            hit is MusicLibrarySearchBookmark &&
+            lyricLine == null &&
+            metadata != null
+        ? playingArtistCredits(metadata, catalogSong)
+        : null;
+    final artistLink = artists == null || artists.isEmpty
+        ? null
+        : MusicSongArtists(
+            credits: artists,
+            aliases: aliases,
+            interactive: widget.active && !selection.active,
+            style: Theme.of(context).textTheme.bodyMedium,
+            isCurrent: () =>
+                _current(owner) &&
+                _visible &&
+                !selection.active &&
+                widget.query == query &&
+                setEquals(widget.types, types) &&
+                (ownsSearch?.call() ?? true),
+            onNavigate: () {
+              _activationRevision++;
+              widget.searchFocusNode?.unfocus();
+              context.read<PlayerCubit?>()?.cancelPendingMusicSelection();
+            },
+          );
     Future<void> openSongMenu() async {
       if (!_current(owner) || widget.query != query || !widget.active) return;
       if (hit case MusicLibrarySearchFile(:final entry)) {
@@ -722,18 +753,21 @@ class _MusicLibrarySearchResultsState extends State<MusicLibrarySearchResults>
               file: file, fileProof: downloadFileProof, child: titleLabel),
         _ => titleLabel,
       },
-      subtitle: lyricLine == null
+      subtitle: lyricLine == null && artistLink == null
           ? Text(detail)
           : Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(detail, maxLines: 1, overflow: TextOverflow.ellipsis),
-                Text(locals.musicSearchLyricLine(lyricLine),
-                    maxLines: 2, overflow: TextOverflow.ellipsis),
+                if (artistLink != null) artistLink,
+                Text(artistLink == null ? detail : kind,
+                    maxLines: 1, overflow: TextOverflow.ellipsis),
+                if (lyricLine != null)
+                  Text(locals.musicSearchLyricLine(lyricLine),
+                      maxLines: 2, overflow: TextOverflow.ellipsis),
               ],
             ),
-      isThreeLine: lyricLine != null,
+      isThreeLine: lyricLine != null || artistLink != null,
       trailing: plays
           ? Row(mainAxisSize: MainAxisSize.min, children: [
               MusicSongSelectButton(
@@ -833,6 +867,7 @@ class _MusicLibrarySearchResultsState extends State<MusicLibrarySearchResults>
                       ? locals.musicSearchLyricsEmpty
                       : locals.musicNoResults));
         }
+        late final aliases = library.artistAliases;
         final view = ListView.builder(
           key: widget.scrollKey ??
               const PageStorageKey('music-search-library-results'),
@@ -846,7 +881,7 @@ class _MusicLibrarySearchResultsState extends State<MusicLibrarySearchResults>
                   child: LinearProgressIndicator(
                       semanticsLabel: locals.musicSearchLyricsLoading),
                 )
-              : _row(owner, query, types, hits[index], locals),
+              : _row(owner, query, types, hits[index], aliases, locals),
         );
         return Column(children: [
           if (widget.songSelection.active) _selectionBar(owner, hits, locals),

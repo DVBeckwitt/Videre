@@ -2,6 +2,7 @@
 // ChannelContent.kt, ChannelViewModel.kt and ChannelSearchResults.kt at
 // 565d1f7a. Submit and pagination use Videre's admitted Invidious route.
 
+import 'package:clipious/search/views/components/voice_search_field.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 
@@ -248,8 +249,10 @@ class _ChannelSearchPaneState extends State<_ChannelSearchPane> {
           icon: const Icon(Icons.close_rounded),
         ),
         titleSpacing: 0,
-        title: TextField(
-          key: const ValueKey('channel-search-query'),
+        title: VoiceSearchField(
+          mode: VoiceSearchMode.online,
+          scope: widget.channelId,
+          fieldKey: const ValueKey('channel-search-query'),
           autofocus: true,
           focusNode: _focus,
           controller: _field,

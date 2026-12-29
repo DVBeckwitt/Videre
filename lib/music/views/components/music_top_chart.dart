@@ -14,6 +14,7 @@ import 'package:flutter/services.dart';
 import 'community_music_artwork.dart';
 import 'music_card_playback.dart';
 import 'music_selection_row.dart';
+import 'music_song_artists.dart';
 import 'music_song_hold.dart';
 
 String musicChartMarketLabel(AppLocalizations locals, MusicChart chart) =>
@@ -33,6 +34,7 @@ String musicChartTypeLabel(AppLocalizations locals, MusicChart chart) =>
 
 class MusicTopChartHeader extends StatelessWidget {
   final MusicChart? chart;
+  final bool compact;
   final MusicChartProvider provider;
   final Map<MusicChartProvider, FocusNode> sourceFocusNodes;
   final String market;
@@ -52,6 +54,7 @@ class MusicTopChartHeader extends StatelessWidget {
   const MusicTopChartHeader({
     super.key,
     this.chart,
+    this.compact = false,
     required this.provider,
     this.sourceFocusNodes = const {},
     required this.market,
@@ -99,11 +102,148 @@ class MusicTopChartHeader extends StatelessWidget {
     }
   }
 
+  Widget _phoneHeader(BuildContext context, AppLocalizations locals) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final openLabel = chart == null || genre != null
+        ? locals.musicOpenChart
+        : locals.musicOpenPlaylist;
+    final sourceName = musicChartProviderLabel(provider);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(children: [
+          Expanded(
+              child: Semantics(
+                  header: true,
+                  child: Text(locals.musicTopCharts,
+                      style: theme.textTheme.titleLarge))),
+          Flexible(
+            child: TextButton(
+              key: const ValueKey('music-home-open-chart'),
+              onPressed: onOpenChart,
+              child: Text(openLabel, textAlign: TextAlign.center),
+            ),
+          ),
+          IconButton(
+            key: const ValueKey('music-home-fresh-refresh'),
+            tooltip: locals.refresh,
+            onPressed: onRefresh,
+            icon: const Icon(Icons.refresh_rounded),
+          ),
+        ]),
+        Row(children: [
+          Flexible(
+            child: PopupMenuButton<MusicChartProvider>(
+              key: const ValueKey('music-home-choose-source'),
+              useRootNavigator: true,
+              tooltip: locals.musicChartSource,
+              initialValue: provider,
+              position: PopupMenuPosition.under,
+              onSelected: (value) {
+                if (provider != value) onChooseProvider(value);
+              },
+              itemBuilder: (context) => [
+                for (final source in MusicChartProvider.values)
+                  CheckedPopupMenuItem(
+                    key: ValueKey('music-chart-source-${source.name}'),
+                    value: source,
+                    checked: provider == source,
+                    child: Text(musicChartProviderLabel(source)),
+                  ),
+              ],
+              child: ConstrainedBox(
+                constraints:
+                    const BoxConstraints(minHeight: kMinInteractiveDimension),
+                child: Center(
+                    widthFactor: 1,
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                          color: colors.secondaryContainer,
+                          borderRadius: BorderRadius.circular(24)),
+                      child: Padding(
+                        padding:
+                            const EdgeInsetsDirectional.fromSTEB(12, 8, 6, 8),
+                        child: Row(mainAxisSize: MainAxisSize.min, children: [
+                          Flexible(
+                              child: Text(sourceName,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: theme.textTheme.labelLarge?.copyWith(
+                                      color: colors.onSecondaryContainer))),
+                          Icon(Icons.expand_more,
+                              color: colors.onSecondaryContainer, size: 20),
+                        ]),
+                      ),
+                    )),
+              ),
+            ),
+          ),
+          Expanded(
+            child: TextButton(
+              key: const ValueKey('music-home-choose-chart'),
+              onPressed: onChooseChart,
+              child: Text(market,
+                  textAlign: TextAlign.center,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis),
+            ),
+          ),
+          IconButton(
+            key: const ValueKey('music-home-chart-genres'),
+            tooltip: genre == null
+                ? locals.musicChartAllGenres
+                : musicChartGenreLabel(genre!),
+            onPressed:
+                genres.isEmpty ? null : () => _pickGenre(context, locals),
+            icon: Icon(
+                genre == null ? Icons.filter_list : Icons.filter_list_alt,
+                color: genre != null ? colors.primary : null),
+          ),
+        ]),
+        if (chart != null || edition != null)
+          Text(edition ?? musicChartTypeLabel(locals, chart!),
+              style: theme.textTheme.bodyMedium
+                  ?.copyWith(color: colors.onSurfaceVariant)),
+        ..._genreDetails(theme, locals),
+        const SizedBox(height: 8),
+      ],
+    );
+  }
+
+  List<Widget> _genreDetails(ThemeData theme, AppLocalizations locals) => [
+        if (genre != null) ...[
+          const SizedBox(height: 6),
+          Text(
+              locals.musicChartFilteredTitle(musicChartGenreLabel(genre!),
+                  musicChartProviderLabel(provider)),
+              style: theme.textTheme.titleSmall),
+          Text(
+              publishedGenre
+                  ? locals.musicChartPublishedGenre
+                  : locals.musicChartGenreFilter,
+              style: theme.textTheme.bodySmall),
+          if (appleGenreMarket case final storefront? when !publishedGenre)
+            Text(locals.musicChartAppleGenres(storefront),
+                style: theme.textTheme.bodySmall),
+          if (genreLoading) const LinearProgressIndicator(),
+          if (onExploreGenre != null)
+            TextButton.icon(
+              key: const ValueKey('music-chart-explore-genre'),
+              onPressed: onExploreGenre,
+              icon: const Icon(Icons.explore_outlined, size: 18),
+              label: Text(locals.musicChartExploreGenre(
+                  musicGenreCollectionLimit, musicChartGenreLabel(genre!))),
+            ),
+        ],
+      ];
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
     final locals = AppLocalizations.of(context)!;
+    if (compact) return _phoneHeader(context, locals);
     return Shortcuts(
       shortcuts: const {
         SingleActivator(LogicalKeyboardKey.select): ActivateIntent(),
@@ -196,32 +336,7 @@ class MusicTopChartHeader extends StatelessWidget {
                   ),
                 ],
               ),
-              if (genre != null) ...[
-                const SizedBox(height: 6),
-                Text(
-                    locals.musicChartFilteredTitle(musicChartGenreLabel(genre!),
-                        musicChartProviderLabel(provider)),
-                    style: theme.textTheme.titleSmall),
-                Text(
-                    publishedGenre
-                        ? locals.musicChartPublishedGenre
-                        : locals.musicChartGenreFilter,
-                    style: theme.textTheme.bodySmall),
-                if (appleGenreMarket case final storefront?
-                    when !publishedGenre)
-                  Text(locals.musicChartAppleGenres(storefront),
-                      style: theme.textTheme.bodySmall),
-                if (genreLoading) const LinearProgressIndicator(),
-                if (onExploreGenre != null)
-                  TextButton.icon(
-                    key: const ValueKey('music-chart-explore-genre'),
-                    onPressed: onExploreGenre,
-                    icon: const Icon(Icons.explore_outlined, size: 18),
-                    label: Text(locals.musicChartExploreGenre(
-                        musicGenreCollectionLimit,
-                        musicChartGenreLabel(genre!))),
-                  ),
-              ],
+              ..._genreDetails(theme, locals),
             ],
           ),
         ),
@@ -335,6 +450,7 @@ class MusicTopChartTrack extends StatefulWidget {
   final Widget trailing;
   final bool? selected;
   final int? rank;
+  final bool Function()? canOpenArtists;
 
   const MusicTopChartTrack({
     super.key,
@@ -346,6 +462,7 @@ class MusicTopChartTrack extends StatefulWidget {
     required this.trailing,
     this.selected,
     this.rank,
+    this.canOpenArtists,
   });
 
   @override
@@ -458,11 +575,21 @@ class _MusicTopChartTrackState extends State<MusicTopChartTrack> {
                                     fontWeight: FontWeight.w600)),
                             if (artists.isNotEmpty) ...[
                               const SizedBox(height: 2),
-                              Text(artists,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
+                              if (selected == null &&
+                                  widget.canOpenArtists != null &&
+                                  track.artistCredits.isNotEmpty)
+                                MusicSongArtists(
+                                  credits: track.artistCredits,
                                   style: theme.textTheme.bodySmall
-                                      ?.copyWith(color: secondary)),
+                                      ?.copyWith(color: secondary),
+                                  isCurrent: widget.canOpenArtists!,
+                                )
+                              else
+                                Text(artists,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: theme.textTheme.bodySmall
+                                        ?.copyWith(color: secondary)),
                             ],
                           ],
                         ),

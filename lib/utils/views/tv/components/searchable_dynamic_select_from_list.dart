@@ -1,3 +1,4 @@
+import 'package:clipious/search/views/components/voice_search_field.dart';
 import 'package:clipious/utils/motion.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
@@ -50,11 +51,21 @@ class _SearchableSelectFromListScreenState<T>
           return Column(
             children: [
               SettingsTitle(title: widget.title),
-              TvTextField(
-                decoration: InputDecoration(label: Text(widget.title)),
+              VoiceSearchInput(
                 controller: _controller,
-                onSubmitted: (value) =>
+                mode: VoiceSearchMode.liveOnline,
+                onChanged: (value) =>
                     cubit.filterItems(widget.fetchItems, null, null, value),
+                builder: (controller, microphone) => Row(children: [
+                  Expanded(
+                      child: TvTextField(
+                    decoration: InputDecoration(label: Text(widget.title)),
+                    controller: controller,
+                    onSubmitted: (value) =>
+                        cubit.filterItems(widget.fetchItems, null, null, value),
+                  )),
+                  if (microphone != null) microphone,
+                ]),
               ),
               if (state.loading)
                 const MotionLoadingIndicator(child: LinearProgressIndicator()),

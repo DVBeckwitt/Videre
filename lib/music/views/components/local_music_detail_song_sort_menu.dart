@@ -28,6 +28,7 @@ class LocalMusicDetailSongSortMenu extends StatelessWidget {
           LocalMusicDetailSongSort.duration => locals.searchDuration,
         };
     return PopupMenuButton<LocalMusicDetailSongOrder>(
+      useRootNavigator: true,
       tooltip: locals.searchSortBy,
       icon: const Icon(Icons.sort),
       onSelected: onChanged,

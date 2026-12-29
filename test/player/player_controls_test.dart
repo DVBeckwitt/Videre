@@ -1247,10 +1247,10 @@ void main() {
         onSwipeDown: () => minimizes++,
         child: Column(children: [
           GestureDetector(
+            key: body,
             behavior: HitTestBehavior.opaque,
             onHorizontalDragUpdate: (_) => horizontalMoves++,
-            child:
-                const SizedBox(key: body, width: double.infinity, height: 200),
+            child: const SizedBox(width: double.infinity, height: 200),
           ),
           SizedBox(
             height: 150,
@@ -1277,6 +1277,7 @@ void main() {
 
     outer.jumpTo(80);
     await tester.pump();
+    expect(find.byKey(body).hitTestable(), findsOneWidget);
     await tester.fling(find.byKey(body), const Offset(0, 56), 1200);
     await tester.pumpAndSettle();
     expect(outer.pixels, lessThan(80));

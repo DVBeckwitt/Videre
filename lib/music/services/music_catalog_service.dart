@@ -85,6 +85,14 @@ bool isMissingMusicPlaylist(InvidiousServiceError error) =>
     !error.responseWasHtml &&
     error.retryAfter == null;
 
+bool isUnavailableArtistProfile(InvidiousServiceError error) =>
+    !error.responseWasHtml &&
+    error.errorCode?.trim().isNotEmpty == true &&
+    error.retryAfter == null &&
+    !error.blocksFurtherFeedRequests &&
+    error is! MusicDiscoveryIncomplete &&
+    const {404, 410, 500}.contains(error.statusCode);
+
 bool isMusicRateLimit(Object error) =>
     error is InvidiousServiceError && error.isRateLimited ||
     error is NerdVpnAccessRequired && error.state == 'rateLimited';
@@ -362,6 +370,11 @@ abstract class MusicCatalogService {
   Future<List<MusicTrack>> getTrendingSongs() async =>
       throw const MusicCatalogUnsupported();
 
+  /// Revalidate a public listening-history ID under the current chart rules.
+  Future<MusicTrack?> recheckChartRecording(
+          String videoId, bool Function() isCurrent) async =>
+      null;
+
   /// Rank before requesting details. Once [isPreferred] accepts a verified
   /// recording, slow additional copies need not delay opening it.
   Future<List<MusicTrack>> searchRankedChartCandidates(
@@ -605,6 +618,7 @@ abstract class MusicCatalogService {
   /// May show an admitted public overview while the network verifies it.
   Future<MusicArtistPage> getArtistOverviewWithPreview(String id,
           {String? artistName,
+          bool fromSong = false,
           Server? expectedServer,
           required bool Function() isCurrent,
           required void Function(MusicArtistPage, Duration validFor)
@@ -622,6 +636,7 @@ abstract class MusicCatalogService {
           {String? continuation,
           Server? expectedServer,
           List<MusicTrack>? topicRecentUploads,
+          String? songArtist,
           bool Function()? isCurrent}) async =>
       continuation == null
           ? MusicArtistUploads(

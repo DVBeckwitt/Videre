@@ -19,6 +19,7 @@ class DeviceMusicCollectionQueueMenu extends StatelessWidget {
   Widget build(BuildContext context) {
     final locals = AppLocalizations.of(context)!;
     return PopupMenuButton<Future<void> Function()>(
+      useRootNavigator: true,
       tooltip: locals.musicLibraryActions,
       onSelected: (enqueue) => unawaited(enqueue()),
       itemBuilder: (_) {

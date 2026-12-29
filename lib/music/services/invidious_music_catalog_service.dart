@@ -627,6 +627,42 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
         .toList();
   }
 
+  bool _canSkipChartUpload(
+          InvidiousServiceError error, Service api, Server server) =>
+      error.statusCode == 500 &&
+      !error.responseWasHtml &&
+      !error.isGatewayResponse &&
+      !error.blocksFurtherFeedRequests &&
+      error.retryAfter == null &&
+      error.errorCode?.trim().isNotEmpty == true &&
+      !isUnavailableBackend(error) &&
+      api.musicSpeculationCooldown(server) == null;
+
+  @override
+  Future<MusicTrack?> recheckChartRecording(
+      String videoId, bool Function() isCurrent) async {
+    if (_videoId.stringMatch(videoId) != videoId || !isCurrent()) return null;
+    return _inSession((api, server, checkSession) async {
+      Future<void> check() => _checkDiscovery(checkSession, isCurrent);
+      await check();
+      try {
+        final hit = await MusicStartupPriority.runBackground(
+            checkCurrent: check,
+            read: () => _verifySearchSong(
+                api, server, videoId, _savedCovers(server), isCurrent, check,
+                chartRecording: true,
+                ranked: true,
+                checks: MusicChartChecks()));
+        await check();
+        return hit?.track;
+      } on InvidiousServiceError catch (error) {
+        if (!_canSkipChartUpload(error, api, server)) rethrow;
+        await check();
+        return null;
+      }
+    });
+  }
+
   @override
   Future<List<MusicTrack>> searchRankedChartCandidates(
       String query, bool Function() isCurrent,
@@ -938,10 +974,14 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
       final canUsePartialSongs =
           rankChartCandidates != null || progressiveSongs;
       final finishVerification = Completer<void>();
-      Timer? verificationTimer;
+      void Function()? cancelVerificationTimer;
+      var preferredFound = false;
       void finishSoon() {
-        verificationTimer ??= Timer(
-            const Duration(milliseconds: 650), finishVerification.complete);
+        const grace = Duration(milliseconds: 650);
+        cancelVerificationTimer ??= rankChartCandidates == null
+            ? Timer(grace, finishVerification.complete).cancel
+            : MusicStartupPriority.scheduleBackgroundTimeout(
+                grace, finishVerification.complete);
       }
 
       Future<void> verify((String, String, String?) candidate) async {
@@ -967,6 +1007,7 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
         hits[key] = result;
         if (result is MusicCatalogSongHit &&
             preferredChartCandidate?.call(result.track) == true) {
+          preferredFound = true;
           finishSoon();
         }
         publishProgress();
@@ -992,24 +1033,18 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
             try {
               await verify(row);
               checks?.failures.record(checks.incomplete.contains(row.$2));
+              if (preferredFound && incompleteVerification != null) {
+                dispatchLimit = next;
+              }
             } on InvidiousServiceError catch (error, trace) {
               if (!verifying ||
                   !canUsePartialSongs ||
-                  error.statusCode != 500 ||
-                  error.responseWasHtml ||
-                  error.isGatewayResponse ||
-                  error.blocksFurtherFeedRequests ||
-                  error.retryAfter != null ||
-                  error.errorCode?.trim().isNotEmpty != true ||
-                  isUnavailableBackend(error) ||
-                  api.musicSpeculationCooldown(server) != null) {
+                  !_canSkipChartUpload(error, api, server)) {
                 rethrow;
               }
-              // A single broken item can precede valid Music-only hits.
-              // Share two further lookups across workers. A second failure
-              // or an incomplete ranked chart stops new dispatch immediately.
-              if (incompleteVerification != null ||
-                  rankChartCandidates != null) {
+              // A broken upload can precede a good copy on the same page.
+              // Share at most two more checks within the existing grace period.
+              if (incompleteVerification != null || preferredFound) {
                 dispatchLimit = next;
               } else if (dispatchLimit > next + 2) {
                 dispatchLimit = next + 2;
@@ -1046,7 +1081,7 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
           await Future.any<void>([workers, finishVerification.future]);
         }
       } finally {
-        verificationTimer?.cancel();
+        cancelVerificationTimer?.call();
         // A fatal response ends the page immediately and forbids any remaining
         // verification from retrying or following redirects.
         verifying = false;
@@ -1113,16 +1148,17 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
         return null;
       }
       final author = normalizeChannelId(video.authorId);
+      final title = video.title?.trim();
+      final music = _hasMusicGenre(video);
       final verifiedRecording = chartRecording &&
           author != null &&
           (detailsVerifiedPublisher || author == verifiedPublisher) &&
           (hasMusicVideoLabel(video, allowPublisherName: false) ||
+              ranked && music && hasChartAudioLabel(title ?? '') ||
               RegExp(r'\bofficial audio\b', caseSensitive: false)
                   .hasMatch(video.title ?? '') ||
               video.author?.trim().toLowerCase().endsWith(_topicSuffix) ==
                   true);
-      final title = video.title?.trim();
-      final music = _hasMusicGenre(video);
       if (!music && video.genre?.trim().isNotEmpty == true ||
           chartRecording && isGenreRecordingCollection(video) ||
           !automaticMusicCandidate(video) ||
@@ -3200,6 +3236,7 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
   @override
   Future<MusicArtistPage> getArtistOverviewWithPreview(String id,
           {String? artistName,
+          bool fromSong = false,
           Server? expectedServer,
           required bool Function() isCurrent,
           required void Function(MusicArtistPage, Duration validFor)
@@ -3207,12 +3244,14 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
       _getArtist(id,
           deferUploads: true,
           artistName: artistName,
+          fromSong: fromSong,
           expectedServer: expectedServer,
           isCurrent: isCurrent,
           onPreview: onPreview);
 
   Future<MusicArtistPage> _getArtist(String id,
       {required bool deferUploads,
+      bool fromSong = false,
       String? artistName,
       Server? expectedServer,
       bool Function()? isCurrent,
@@ -3233,11 +3272,30 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
         return channel;
       }
 
+      Future<Channel?> loadOfficialArtist(
+          String officialId, String topicName) async {
+        final Channel? official;
+        try {
+          official = await api.getMusicArtistChannel(officialId, server, check);
+        } on FormatException {
+          throw const MusicCatalogException('Invalid music artist response.');
+        }
+        await check();
+        if (official == null ||
+            official.autoGenerated ||
+            '${_artistLabel(official.author)}$_topicSuffix' !=
+                _artistLabel(topicName)) {
+          return null;
+        }
+        return official;
+      }
+
       var requestedTopic = false;
       Future<MusicArtistPage> page(MusicArtist artist,
           {String? description, List<Video>? latest}) async {
         final recent = requestedTopic
-            ? _ownedUploads(artist.id, latest ?? const [], server)
+            ? _ownedUploads(artist.id, latest ?? const [], server,
+                songsOnly: fromSong)
             : null;
         final uploads = deferUploads
             ? null
@@ -3257,7 +3315,7 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
         try {
           channel = await loadChannel(id);
         } on InvidiousServiceError catch (error) {
-          if (!_unavailableArtistProfile(error)) rethrow;
+          if (!isUnavailableArtistProfile(error)) rethrow;
           final match =
               await _findTopicArtist(id, artistName, api, server, check);
           if (match == null) rethrow;
@@ -3265,9 +3323,12 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
           final officialId = match.officialId;
           if (officialId == null) return page(match.topic);
           try {
-            channel = await loadChannel(officialId);
+            final official =
+                await loadOfficialArtist(officialId, match.topic.name);
+            if (official == null) return page(match.topic);
+            channel = official;
           } on InvidiousServiceError catch (officialError) {
-            if (!_unavailableArtistProfile(officialError)) rethrow;
+            if (!isUnavailableArtistProfile(officialError)) rethrow;
             return page(match.topic);
           }
         }
@@ -3275,14 +3336,20 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
             channel.author.trim().toLowerCase().endsWith(_topicSuffix)) {
           requestedTopic = true;
           try {
-            final match =
-                await _findTopicArtist(id, channel.author, api, server, check);
+            final match = await _findTopicArtist(
+                id, channel.author, api, server, check,
+                confirmedTopic:
+                    channel.autoGenerated ? _searchArtist(channel) : null);
             final officialId = match?.officialId;
-            if (officialId != null) channel = await loadChannel(officialId);
-          } on MusicArtistChoiceRequired {
-            rethrow;
-          } catch (_) {
-            // Keep the provider's Topic profile if it cannot establish a match.
+            if (officialId != null) {
+              channel = await loadOfficialArtist(officialId, channel.author) ??
+                  channel;
+            }
+          } on InvidiousServiceError catch (error) {
+            if (error.blocksFurtherFeedRequests ||
+                musicDiscoveryMustStop(error)) {
+              rethrow;
+            }
             await check();
           }
         }
@@ -3302,14 +3369,10 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
     }, expectedServer: expectedServer);
   }
 
-  static bool _unavailableArtistProfile(InvidiousServiceError error) =>
-      !error.responseWasHtml &&
-      error.errorCode?.trim().isNotEmpty == true &&
-      error.retryAfter == null &&
-      !musicDiscoveryMustStop(error) &&
-      const {404, 410, 500}.contains(error.statusCode);
-
   static const _topicSuffix = ' - topic';
+
+  static String _artistLabel(String name) =>
+      name.trim().replaceAll(RegExp(r'\s+'), ' ').toLowerCase();
 
   static MusicArtist _searchRowArtist(
           String id, String name, Object? thumbnails, Server server) =>
@@ -3338,8 +3401,9 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
     String? artistName,
     Service api,
     Server server,
-    Future<void> Function() check,
-  ) async {
+    Future<void> Function() check, {
+    MusicArtist? confirmedTopic,
+  }) async {
     String normalizeName(String name) =>
         name.trim().replaceAll(RegExp(r'\s+'), ' ');
     MusicArtist? indexedTopic(List<Object?> rows, {String? expectedLabel}) {
@@ -3351,7 +3415,7 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
               'author': final String author,
               'autoGenerated': true,
             } when id == topicId) {
-          final label = normalizeName(author).toLowerCase();
+          final label = _artistLabel(author);
           if (label.endsWith(_topicSuffix) &&
               (expectedLabel == null || label == expectedLabel)) {
             return _searchRowArtist(
@@ -3393,7 +3457,7 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
             'author': final String author,
             'autoGenerated': final bool autoGenerated,
           }) {
-        final label = normalizeName(author).toLowerCase();
+        final label = _artistLabel(author);
         if (id != topicId &&
             label == name &&
             !autoGenerated &&
@@ -3417,6 +3481,7 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
     topic ??= indexedTopic(rows, expectedLabel: topicLabel);
     topic ??=
         indexedTopic(await search('$query - Topic'), expectedLabel: topicLabel);
+    topic ??= confirmedTopic;
     if (topic == null) return null;
     // A display name alone cannot resolve two verified channel identities.
     if (matches.length > 1) {
@@ -3438,6 +3503,7 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
     String? continuation,
     Server? expectedServer,
     List<MusicTrack>? topicRecentUploads,
+    String? songArtist,
     bool Function()? isCurrent,
   }) {
     if (!_channelId.hasMatch(id)) {
@@ -3448,15 +3514,52 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
     }
     _requireCurrentDiscovery(isCurrent);
     return _inSession(
-      (api, server, check) => _artistUploadsPage(
-        id,
-        api,
-        server,
-        check,
-        continuation: continuation,
-        topicRecentUploads: topicRecentUploads,
-        isCurrent: isCurrent,
-      ),
+      (api, server, check) async {
+        final query = songArtist?.trim();
+        MusicArtistUploads page;
+        try {
+          page = await _artistUploadsPage(
+            id,
+            api,
+            server,
+            check,
+            continuation: continuation,
+            topicRecentUploads: topicRecentUploads,
+            fromSong: songArtist != null,
+            isCurrent: isCurrent,
+          );
+        } on InvidiousServiceError catch (error) {
+          if (continuation != null ||
+              query == null ||
+              !isUnavailableArtistProfile(error)) {
+            rethrow;
+          }
+          page = const MusicArtistUploads(topicUploadsUnavailable: true);
+        }
+        if (continuation != null ||
+            page.songs.isNotEmpty ||
+            page.continuation != null ||
+            page.loadMorePlaylist != null ||
+            query == null ||
+            query.isEmpty ||
+            query.length > 1024 ||
+            ContentLink.completeWebAddress(query) != null) {
+          return page;
+        }
+        Future<void> current() => _checkDiscovery(check, isCurrent);
+        await current();
+        // A Topic can be absent from channel listings while its recordings
+        // are still indexed. A matching display name alone is not enough.
+        final results = await _artistUploadsCooldown.request(
+            server,
+            _now,
+            current,
+            () => api.searchMusic(query, SearchType.video, server, current));
+        await current();
+        final songs =
+            _ownedUploads(id, results.videos, server, songsOnly: true);
+        return songs.isEmpty ? page : MusicArtistUploads(songs: songs);
+      },
       expectedServer: expectedServer,
     );
   }
@@ -3473,6 +3576,7 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
     Future<void> Function() checkSession, {
     String? continuation,
     List<MusicTrack>? topicRecentUploads,
+    bool fromSong = false,
     bool Function()? isCurrent,
   }) async {
     Future<void> check() => _checkDiscovery(checkSession, isCurrent);
@@ -3492,11 +3596,13 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
       final covers = _savedCovers(server);
       final next = videos.continuation;
       final page = MusicArtistUploads(
-        songs: [
-          for (final video in videos.videos)
-            _track(video, covers, server,
-                knownPublic: _belongsToArtist(video, id))
-        ],
+        songs: fromSong
+            ? _ownedUploads(id, videos.videos, server, songsOnly: true)
+            : [
+                for (final video in videos.videos)
+                  _track(video, covers, server,
+                      knownPublic: _belongsToArtist(video, id))
+              ],
         sourceSignature:
             _artistPageSignature(source.map((video) => video.videoId)),
         continuation: source.isNotEmpty &&
@@ -3511,7 +3617,15 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
       }
       emptyPopularPage = true;
     } on InvidiousServiceError catch (error) {
-      if (!canRecover || !_unavailableArtistProfile(error)) rethrow;
+      final missingTab = fromSong &&
+          error.statusCode == 404 &&
+          error.responseWasHtml &&
+          !error.isGatewayResponse &&
+          !error.blocksFurtherFeedRequests &&
+          error.retryAfter == null;
+      if (!canRecover || !(missingTab || isUnavailableArtistProfile(error))) {
+        rethrow;
+      }
     }
     await check();
     if (topicRecentUploads.isNotEmpty) {
@@ -3521,10 +3635,10 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
     // their standard uploads playlist still contains playable recordings.
     try {
       return await _topicUploadsPlaylistPage(id, api, server, checkSession, 1,
-          isCurrent: isCurrent);
+          songsOnly: fromSong, isCurrent: isCurrent);
     } on InvidiousServiceError catch (error) {
       await check();
-      if (_unavailableArtistProfile(error) &&
+      if (isUnavailableArtistProfile(error) &&
           const {404, 410}.contains(error.statusCode)) {
         return MusicArtistUploads(topicUploadsUnavailable: !emptyPopularPage);
       }
@@ -3534,7 +3648,8 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
 
   Future<MusicArtistUploads> _topicUploadsPlaylistPage(String id, Service api,
       Server server, Future<void> Function() check, int page,
-      {int? expectedCount,
+      {required bool songsOnly,
+      int? expectedCount,
       Set<String> seenVideos = const {},
       Set<String> seenPages = const {},
       bool Function()? isCurrent}) async {
@@ -3578,6 +3693,7 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
         page >= _maximumPlaylistPages;
     return MusicArtistUploads(
       songs: _ownedUploads(id, playlist.videos, server,
+          songsOnly: songsOnly,
           sourceBound:
               playlist.isListed == false || playlist.type == invidiousPlaylist),
       sourceSignature: signature,
@@ -3590,6 +3706,7 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
                 server,
                 check,
                 page + 1,
+                songsOnly: songsOnly,
                 expectedCount: count,
                 seenVideos: videos,
                 seenPages: {...seenPages, signature},
@@ -3604,7 +3721,7 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
   }
 
   List<MusicTrack> _ownedUploads(String id, List<Video> videos, Server server,
-      {bool sourceBound = false}) {
+      {bool sourceBound = false, bool songsOnly = false}) {
     final seen = <String>{};
     final covers = _savedCovers(server);
     return [
@@ -3612,6 +3729,10 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
         if (_videoId.hasMatch(video.videoId) &&
             video.title?.trim().isNotEmpty == true &&
             _belongsToArtist(video, id) &&
+            (!songsOnly ||
+                automaticMusicCandidate(video) &&
+                    (video.genre?.trim().isNotEmpty != true ||
+                        _hasMusicGenre(video))) &&
             musicVideoAllowed(video) &&
             seen.add(video.videoId))
           _track(video, covers, server,

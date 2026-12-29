@@ -220,6 +220,65 @@ void main() {
     }
   }
 
+  for (final television in [false, true]) {
+    testWidgets('settings voice search filters and clears (TV $television)',
+        (tester) async {
+      const channel = MethodChannel('videre/music_voice_search');
+      final messenger = tester.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        if (call.method == 'isAvailable') return true;
+        expect(call.method, 'recognize');
+        return query;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      await mountSettings(tester, television: television);
+      if (television) {
+        await tester.sendKeyEvent(LogicalKeyboardKey.select);
+      } else {
+        await tester.tap(entry);
+      }
+      await tester.pumpAndSettle();
+      final mic = find.byTooltip('Search by voice');
+      Future<void> select() async {
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.select);
+        await tester.pumpAndSettle();
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.select);
+        await tester.pumpAndSettle();
+      }
+
+      if (television) {
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+        await tester.pumpAndSettle();
+        expect(hasPrimaryFocus(tester, mic), isTrue);
+        await select();
+        final cancel = find.widgetWithText(TextButton, 'Cancel');
+        expect(hasPrimaryFocus(tester, cancel), isTrue);
+        await select();
+        expect(cancel, findsNothing);
+        expect(hasPrimaryFocus(tester, mic), isTrue);
+        expect(find.byType(TextField), findsNothing);
+        await select();
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+        await tester.pumpAndSettle();
+        final start = find.widgetWithText(FilledButton, 'Use microphone');
+        expect(hasPrimaryFocus(tester, start), isTrue);
+        await select();
+        expect(find.byType(TextField), findsNothing);
+      } else {
+        await tester.tap(mic);
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Use microphone'));
+      }
+      await tester.pumpAndSettle();
+      expect(result, findsOneWidget);
+      expect(find.text(query), findsOneWidget);
+      await tester.tap(find.byIcon(Icons.clear));
+      await tester.pumpAndSettle();
+      expect(result, findsNothing);
+      expect(tester.takeException(), isNull);
+    });
+  }
+
   for (final (size, scale) in [
     (const Size(360, 640), 1.0),
     (const Size(640, 320), 1.6)

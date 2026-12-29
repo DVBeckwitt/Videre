@@ -7114,7 +7114,7 @@ class Service {
         handleResponse(await _get(request, beforeRequest: beforeRequest));
     await beforeRequest();
     if (data is! Map<String, dynamic> || data['authorId'] != channelId) {
-      return null;
+      throw const FormatException('Unexpected artist channel response.');
     }
     final author = data['author'];
     if (author is! String || author.trim().isEmpty) return null;

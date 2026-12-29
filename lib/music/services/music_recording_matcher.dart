@@ -13,6 +13,10 @@ final _artistSeparator = RegExp(r'\s+[-–—]\s+');
 final _topic = RegExp(r'\s+[-–—]\s+Topic$', caseSensitive: false);
 final _vevo = RegExp(r'vevo$', caseSensitive: false);
 final _officialAudio = RegExp(r'\bofficial audio\b', caseSensitive: false);
+final _chartAudioLabel = RegExp(
+    r'[\[(]\s*(?:audio|(?:official )?lyrics?(?: video)?)\s*[\])]\s*$',
+    caseSensitive: false);
+final _soundtrackLabel = RegExp(r'\s+\(from [^()]+\)$', caseSensitive: false);
 final _terminalPunctuation = RegExp(r'[.!]+$');
 final _editionSuffix = RegExp(r'\s*(?:[-–—]\s*|[\[(])' + _qualifier + r'\b.*$',
     caseSensitive: false);
@@ -148,10 +152,55 @@ bool _sameCredits(List<String> artists, String expected) {
 
 String musicRecordingLabel(String value) => _label(value);
 
-bool plausibleMusicRecordingTitle(MusicTrack track, String expected) {
+bool hasChartAudioLabel(String title) => _chartAudioLabel.hasMatch(title);
+
+bool matchesMusicArtistUploader(String uploader, String artist) =>
+    _matchesUploader(uploader, artist, artist);
+
+/// Publisher uploads can be offered for review without establishing that
+/// they are the chart edition. Require the full credited title on the upload.
+bool isCreditedChartAlternative(
+    MusicTrack track, String title, String artist, int? durationSeconds,
+    {required bool fullMetadata}) {
+  if (track.isArtTrack) return false;
+  final label = _label(track.title);
+  final prefix = _artistSeparator.firstMatch(label);
+  final credit = _label(artist);
+  if (prefix == null || label.substring(0, prefix.start) != credit) {
+    return false;
+  }
+  final song = label.substring(prefix.end);
+  final expected = _label(title);
+  if (_soundtrackLabel.hasMatch(song) &&
+      song.replaceFirst(_soundtrackLabel, '') == expected) {
+    final publisher = track.uploaderName ?? '';
+    final uploader = _uploaderKey(publisher);
+    return _matchesUploader(publisher, artist, credit) ||
+        uploader.endsWith(' and $credit') ||
+        uploader.endsWith(' & $credit');
+  }
+  final length = track.durationSeconds;
+  return (!fullMetadata || track.verifiedRecordingPublisher) &&
+      durationSeconds != null &&
+      length != null &&
+      (length - durationSeconds).abs() <= 3 &&
+      hasChartAudioLabel(song) &&
+      song.replaceFirst(_chartAudioLabel, '').trimRight() == expected;
+}
+
+String chartUploadTitleLabel(String title) =>
+    _label(title.replaceFirst(_chartAudioLabel, ''));
+
+String _recordingLabel(MusicTrack track, String title, bool rankedChart) =>
+    rankedChart && !track.isArtTrack
+        ? chartUploadTitleLabel(title)
+        : _label(title);
+
+bool plausibleMusicRecordingTitle(MusicTrack track, String expected,
+    {bool rankedChart = false}) {
   final uploader = track.uploaderName ?? track.artists.singleOrNull ?? '';
   final (title, _) = musicRecordingIdentity(track.title, uploader);
-  final actual = _label(title);
+  final actual = _recordingLabel(track, title, rankedChart);
   final target = _label(_title(expected));
   final edition = _titledEdition(target);
   return actual == target ||
@@ -186,6 +235,7 @@ bool likelyChartRelease(MusicTrack track, String artist, int? durationSeconds) {
   return durationSeconds != null ||
       !_uploadSuffix.hasMatch(track.title) ||
       _officialAudio.hasMatch(track.title) ||
+      hasChartAudioLabel(track.title) ||
       _topic.hasMatch(uploader);
 }
 
@@ -210,6 +260,7 @@ bool matchesMusicRecording(
   String? album,
   int? durationSeconds,
   bool requireAlbumEditionProof = false,
+  bool rankedChart = false,
 }) {
   final uploader = track.uploaderName ?? track.artists.singleOrNull ?? '';
   final (uploadTitle, prefix) = musicRecordingIdentity(track.title, uploader);
@@ -218,7 +269,7 @@ bool matchesMusicRecording(
   final durationMatches = duration != null &&
       expectedDuration != null &&
       (duration - expectedDuration).abs() <= 3;
-  final actualTitle = _label(uploadTitle);
+  final actualTitle = _recordingLabel(track, uploadTitle, rankedChart);
   final expectedTitle = _label(_title(title));
   final edition = _titledEdition(expectedTitle);
   final expectedAlbum = _label(album ?? '');
@@ -258,8 +309,9 @@ bool matchesMusicRecording(
   }
   // A verified uploader can establish the artist on instances that omit
   // the Music category. Video editions still need corroborating duration.
-  final audio =
-      _topic.hasMatch(uploader) || _officialAudio.hasMatch(track.title);
+  final audio = _topic.hasMatch(uploader) ||
+      _officialAudio.hasMatch(track.title) ||
+      rankedChart && hasChartAudioLabel(track.title);
   return track.verifiedRecordingPublisher &&
       _matchesUploader(uploader, artist, prefix) &&
       (audio || durationMatches && _uploadSuffix.hasMatch(track.title));

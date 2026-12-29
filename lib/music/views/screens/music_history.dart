@@ -23,7 +23,7 @@ import 'package:clipious/music/views/components/music_library_actions.dart';
 import 'package:clipious/videos/models/music_metadata.dart';
 import 'package:clipious/music/views/components/music_song_hold.dart';
 import 'package:clipious/music/views/components/music_song_selection_bar.dart';
-import 'package:clipious/music/views/components/music_voice_filter.dart';
+import 'package:clipious/search/views/components/voice_search_field.dart';
 import 'package:clipious/player/models/local_music_playback.dart';
 import 'package:clipious/player/views/components/player_instance_picker.dart';
 import 'package:clipious/utils/interfaces/db.dart';
@@ -449,34 +449,28 @@ class _MusicHistoryScreenState extends State<MusicHistoryScreen> {
 
   Widget _queryField(AppLocalizations locals) => Padding(
         padding: const EdgeInsetsDirectional.fromSTEB(16, 4, 16, 4),
-        child: MusicVoiceFilter(
+        child: VoiceSearchField(
+          scope: _everyListen,
+          fieldKey: const ValueKey('music-history-query'),
           controller: _query,
           focusNode: _queryFocus,
-          onQueryChanged: _queryChanged,
-          scope: _everyListen,
-          builder: (microphone) => TextField(
-            key: const ValueKey('music-history-query'),
-            controller: _query,
-            focusNode: _queryFocus,
-            onChanged: (_) => _queryChanged(),
-            textInputAction: TextInputAction.search,
-            decoration: InputDecoration(
-              labelText: locals.musicHistoryFind,
-              isDense: true,
-              prefixIcon: microphone,
-              suffixIcon: _query.text.isEmpty
-                  ? null
-                  : IconButton(
-                      tooltip:
-                          MaterialLocalizations.of(context).clearButtonTooltip,
-                      icon: const Icon(Icons.clear),
-                      onPressed: () {
-                        _query.clear();
-                        _queryChanged();
-                        _queryFocus.requestFocus();
-                      },
-                    ),
-            ),
+          onChanged: (_) => _queryChanged(),
+          textInputAction: TextInputAction.search,
+          decoration: InputDecoration(
+            labelText: locals.musicHistoryFind,
+            isDense: true,
+            suffixIcon: _query.text.isEmpty
+                ? null
+                : IconButton(
+                    tooltip:
+                        MaterialLocalizations.of(context).clearButtonTooltip,
+                    icon: const Icon(Icons.clear),
+                    onPressed: () {
+                      _query.clear();
+                      _queryChanged();
+                      _queryFocus.requestFocus();
+                    },
+                  ),
           ),
         ),
       );
@@ -723,6 +717,7 @@ class _MusicHistoryScreenState extends State<MusicHistoryScreen> {
       trailing: _selection.active
           ? null
           : PopupMenuButton<_HistoryAction>(
+              useRootNavigator: true,
               key: actions,
               onSelected: (action) {
                 if (!_current ||
@@ -872,6 +867,7 @@ class _MusicHistoryScreenState extends State<MusicHistoryScreen> {
               ),
             if (valid && !_selection.active)
               PopupMenuButton<_HistoryAction>(
+                useRootNavigator: true,
                 key: const ValueKey('music-history-more'),
                 onSelected: (action) {
                   if (!_current) return;

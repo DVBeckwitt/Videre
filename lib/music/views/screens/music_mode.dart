@@ -161,6 +161,7 @@ class _MusicModeScreenState extends State<MusicModeScreen> {
       destination: GlobalKey<_RetainedMusicPageState>(),
   };
   late MusicDestination _page;
+  MusicHomeFilter _filter = MusicHomeFilter.forYou;
   Object? _pendingSearchFocus;
   Object? _searchTransition;
 
@@ -185,12 +186,30 @@ class _MusicModeScreenState extends State<MusicModeScreen> {
     _pages.jumpToPage(order.indexOf(_page));
   }
 
-  void _openSearch() => _show(MusicDestination.search, focusSearch: true);
+  void _openSearch({MusicSearchSource? source}) =>
+      _show(MusicDestination.search, focusSearch: true, searchSource: source);
+
+  void _browse(MusicHomeFilter filter) {
+    if (_page == MusicDestination.home && _filter == filter) {
+      _select(MusicDestination.home);
+      return;
+    }
+    setState(() => _filter = filter);
+    if (_page != MusicDestination.home ||
+        _pages.position.isScrollingNotifier.value) {
+      _show(MusicDestination.home);
+    }
+  }
 
   void _select(MusicDestination page) {
     if (_pages.positions.length != 1) return;
     if (page == _page && !_pages.position.isScrollingNotifier.value) {
-      _refreshActiveDestination();
+      if (page == MusicDestination.search &&
+          !context.read<SettingsCubit>().state.refreshOnActiveTabTap) {
+        _openSearch();
+      } else {
+        _refreshActiveDestination();
+      }
       return;
     }
     if (page == MusicDestination.search) {
@@ -222,7 +241,8 @@ class _MusicModeScreenState extends State<MusicModeScreen> {
     if (refresh != null) unawaited(refresh);
   }
 
-  Future<void> _show(MusicDestination page, {bool focusSearch = false}) async {
+  Future<void> _show(MusicDestination page,
+      {bool focusSearch = false, MusicSearchSource? searchSource}) async {
     if (focusSearch && _pendingSearchFocus != null) return;
     final request = focusSearch ? Object() : null;
     _pendingSearchFocus = request;
@@ -232,7 +252,8 @@ class _MusicModeScreenState extends State<MusicModeScreen> {
         MusicHomeWarmHost.prepareForNavigation(context);
       }
       final index = _order.indexOf(page);
-      if (AppMotion.allowsMovement(context)) {
+      if (!(widget.inMainPager && getDeviceType() == DeviceType.phone) &&
+          AppMotion.allowsMovement(context)) {
         if (request != null) setState(() => _searchTransition = request);
         try {
           await _pages.animateToPage(index,
@@ -259,6 +280,7 @@ class _MusicModeScreenState extends State<MusicModeScreen> {
         TickerMode.of(context) &&
         ModalRoute.isCurrentOf(context) != false) {
       _search.currentState?.focusSearch(
+          source: searchSource,
           onBack: from == MusicDestination.search ? null : () => _show(from));
     }
   }
@@ -296,17 +318,14 @@ class _MusicModeScreenState extends State<MusicModeScreen> {
     super.dispose();
   }
 
-  Widget _navigationBar(BuildContext context,
-      {required bool embedded, required bool compact}) {
+  Widget _navigationBar(BuildContext context, {required bool compact}) {
     final locals = AppLocalizations.of(context)!;
     final colors = Theme.of(context).colorScheme;
     return NavigationBar(
-      key: embedded ? const ValueKey('music-destination-bar') : null,
       height: phoneNavigationHeight(context, compact: compact),
       backgroundColor: colors.surfaceContainer,
       surfaceTintColor: Colors.transparent,
-      indicatorColor:
-          embedded ? colors.secondaryContainer : colors.surfaceContainerHighest,
+      indicatorColor: colors.surfaceContainerHighest,
       labelBehavior:
           compact ? NavigationDestinationLabelBehavior.alwaysHide : null,
       selectedIndex: _order.indexOf(_page),
@@ -314,11 +333,7 @@ class _MusicModeScreenState extends State<MusicModeScreen> {
       destinations: [
         for (final destination in _order)
           NavigationDestination(
-              key: embedded
-                  ? ValueKey('music-section-${destination.name}')
-                  : null,
-              icon: Icon(destination.icon),
-              label: destination.label(locals)),
+              icon: Icon(destination.icon), label: destination.label(locals)),
       ],
     );
   }
@@ -335,20 +350,52 @@ class _MusicModeScreenState extends State<MusicModeScreen> {
     final dock = embeddedPhone ? MiniPlayerDock.maybeOf(context) : null;
     final keyboardVisible =
         dock?.keyboardVisible ?? MediaQuery.viewInsetsOf(context).bottom > 0;
+    final showSuspended =
+        !keyboardVisible && !context.select(hasVisibleMusicPlayer);
     final slimNavigation = context.select(
         (SettingsCubit cubit) => cubit.state.musicLayout.slimNavigation);
-    final phoneBar = phone && !(embeddedPhone && keyboardVisible)
-        ? _navigationBar(context,
-            embedded: embeddedPhone,
-            compact: slimNavigation ||
-                embeddedPhone && usesCompactMusicNavigation(context))
+    final phoneBar = phone && !embeddedPhone
+        ? _navigationBar(context, compact: slimNavigation)
         : null;
+    final discover = context.select((SettingsCubit cubit) => cubit
+        .state.musicLayout.homeSections
+        .contains(const MusicHomeSection.discover()));
+    final homeFilter = discover ? _filter : MusicHomeFilter.forYou;
+    MusicSectionTabs? phoneSections(MusicDestination destination) {
+      if (!embeddedPhone || keyboardVisible) return null;
+      return MusicSectionTabs(
+          count: discover ? MusicHomeFilter.values.length + 1 : 2,
+          below: showSuspended && destination == _page
+              ? const SuspendedMusicControls()
+              : null,
+          bar: _MusicPhoneSections(
+            destination: destination,
+            filter: homeFilter,
+            discover: discover,
+            libraryFirst: _order.indexOf(MusicDestination.library) <
+                _order.indexOf(MusicDestination.home),
+            compact: slimNavigation || usesCompactMusicNavigation(context),
+            onBrowse: _browse,
+            onSelect: _select,
+          ));
+    }
+
     List<Widget> headerActions(MusicDestination destination) => [
           if (_page == destination) ...[
-            if (widget.showSearchShortcut)
+            if (embeddedPhone ||
+                widget.showSearchShortcut ||
+                destination == MusicDestination.library)
               IconButton(
-                tooltip: locals.search,
-                onPressed: _openSearch,
+                key: embeddedPhone
+                    ? const ValueKey('music-section-search')
+                    : null,
+                tooltip: destination == MusicDestination.library
+                    ? locals.musicSearchLibraryHint
+                    : locals.search,
+                onPressed: () => _openSearch(
+                    source: destination == MusicDestination.library
+                        ? MusicSearchSource.library
+                        : MusicSearchSource.online),
                 icon: const Icon(Icons.search),
               ),
             if (destination == MusicDestination.home)
@@ -405,8 +452,7 @@ class _MusicModeScreenState extends State<MusicModeScreen> {
                         ]),
                       ),
                     ),
-                  if (!keyboardVisible &&
-                      !context.select(hasVisibleMusicPlayer))
+                  if (showSuspended && !embeddedPhone)
                     const SuspendedMusicControls(),
                   Expanded(
                     child: _musicBody(
@@ -437,6 +483,12 @@ class _MusicModeScreenState extends State<MusicModeScreen> {
                                     child: switch (destination) {
                                       MusicDestination.home => MusicHomePage(
                                           key: _home,
+                                          sectionTabs:
+                                              phoneSections(destination),
+                                          phoneFilter:
+                                              embeddedPhone ? homeFilter : null,
+                                          onBrowse:
+                                              embeddedPhone ? _browse : null,
                                           headerActions:
                                               headerActions(destination),
                                           showHeaderBack: !widget.inMainPager,
@@ -445,11 +497,20 @@ class _MusicModeScreenState extends State<MusicModeScreen> {
                                               _show(MusicDestination.search),
                                           onLibrary: () =>
                                               _show(MusicDestination.library)),
-                                      MusicDestination.search => MusicScreen(
-                                          key: _search, embedded: true),
+                                      MusicDestination.search =>
+                                        Column(children: [
+                                          if (phoneSections(destination)
+                                              case final tabs?)
+                                            tabs,
+                                          Expanded(
+                                              child: MusicScreen(
+                                                  key: _search, embedded: true))
+                                        ]),
                                       MusicDestination.library =>
                                         MusicLibraryPage(
                                           key: _library,
+                                          sectionTabs:
+                                              phoneSections(destination),
                                           headerActions:
                                               headerActions(destination),
                                           showHeaderBack: !widget.inMainPager,
@@ -487,6 +548,106 @@ class _MusicModeScreenState extends State<MusicModeScreen> {
           ),
         ),
     ]);
+  }
+}
+
+class _MusicPhoneSections extends StatelessWidget {
+  final MusicDestination destination;
+  final MusicHomeFilter filter;
+  final bool discover;
+  final bool libraryFirst;
+  final bool compact;
+  final ValueChanged<MusicHomeFilter> onBrowse;
+  final ValueChanged<MusicDestination> onSelect;
+
+  const _MusicPhoneSections({
+    required this.destination,
+    required this.filter,
+    required this.discover,
+    required this.libraryFirst,
+    required this.compact,
+    required this.onBrowse,
+    required this.onSelect,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final locals = AppLocalizations.of(context)!;
+    final browsing = destination == MusicDestination.home;
+    final singleLine =
+        compact && MediaQuery.orientationOf(context) == Orientation.landscape;
+    final refresh = context
+        .select((SettingsCubit cubit) => cubit.state.refreshOnActiveTabTap);
+    Widget tab(String key, String label, bool selected, VoidCallback select) =>
+        Expanded(
+            child: Semantics(
+          key: ValueKey(key),
+          selected: selected,
+          button: true,
+          child: InkWell(
+            onTap: select,
+            child: Container(
+              constraints: BoxConstraints(
+                  minHeight: compact ? kMinInteractiveDimension : 52),
+              padding: const EdgeInsets.fromLTRB(2, 3, 2, 2),
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                  border: Border(
+                      bottom: BorderSide(
+                width: 3,
+                color: selected ? colors.primary : Colors.transparent,
+              ))),
+              child: Text(
+                label,
+                textAlign: TextAlign.center,
+                maxLines: singleLine ? 1 : 2,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.labelLarge?.copyWith(
+                  color: selected ? colors.primary : colors.onSurfaceVariant,
+                  fontWeight: selected ? FontWeight.bold : null,
+                ),
+              ),
+            ),
+          ),
+        ));
+    final library = tab(
+        'music-section-library',
+        locals.musicLibrary,
+        destination == MusicDestination.library,
+        () => onSelect(MusicDestination.library));
+    return Material(
+      key: const ValueKey('music-destination-bar'),
+      color: colors.surface,
+      child: Row(children: [
+        if (libraryFirst) library,
+        tab(
+            'music-section-home',
+            discover ? locals.musicHomeForYou : locals.home,
+            browsing && filter == MusicHomeFilter.forYou,
+            () => onBrowse(MusicHomeFilter.forYou)),
+        if (discover) ...[
+          tab(
+              'music-home-filter-charts',
+              locals.musicHomeCharts,
+              browsing && filter == MusicHomeFilter.charts,
+              () => onBrowse(MusicHomeFilter.charts)),
+          tab(
+              'music-home-filter-genres',
+              locals.musicHomeGenres,
+              browsing && filter == MusicHomeFilter.genres,
+              () => onBrowse(MusicHomeFilter.genres)),
+        ],
+        if (!libraryFirst) library,
+        if (destination == MusicDestination.search)
+          IconButton(
+              key: const ValueKey('music-section-search'),
+              tooltip: refresh ? locals.refresh : locals.search,
+              icon: Icon(refresh ? Icons.refresh : Icons.search),
+              onPressed: () => onSelect(MusicDestination.search)),
+      ]),
+    );
   }
 }
 

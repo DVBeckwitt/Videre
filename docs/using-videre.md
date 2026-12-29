@@ -35,7 +35,7 @@ Switching tabs keeps eligible **For You** videos in place. Videre can also resto
 
 To shape your feed, open **For You → Recommendation interests**. Enter one keyword or phrase per line, such as “backyard astronomy.” Choose **Use my subscriptions** to preview topics from the channels you already follow. Edit or remove any suggestions, then choose **Save**. Saved suggestions stay in your list until you edit, clear, or reset them.
 
-Music has its own **Recommendation interests** under **Music → Discover → For you**. Try an artist or genre there. Each profile keeps its Video and Music interests separately. With learning enabled, saved interests influence local ranking and can be used as searches through your selected instance.
+On a phone, open **Music → Edit Home → Recommendation interests**. On larger screens, look under **Music → Discover → For you**. Try an artist or genre there. Each profile keeps its Video and Music interests separately. With learning enabled, saved interests influence local ranking and can be used as searches through your selected instance.
 
 Add or switch instances in **Settings → Instances → Manage saved accounts**. Saved logins stay with their original instance. Open **Profiles** from Home or Settings to manage people. Profiles organize a shared device without a PIN.
 
@@ -90,6 +90,7 @@ An approved host can see the media it serves and the IP address used to reach it
 
 ## Useful tips
 
+- **Search by voice.** Tap the microphone in a search field, then choose **Use microphone**. Android’s speech provider handles the audio and may send it over the internet. Local filters such as Settings and chapters update immediately. For online searches, review the text and choose **Search**. Cancelling leaves your draft intact. If your device has no speech provider, you can still type.
 - **YouTube link defaults.** In Android's **Settings → Apps → Videre → Open by default**, enable opening supported links and select the YouTube domains, including `youtu.be` and `music.youtube.com`. This is an Android app default; there is no separate Videre toggle. Android 12 and later require this choice for automatic opening from other apps. If an address is unavailable, turn off supported-link handling for the app that currently owns it first. Another app's **Share → Videre** action also accepts links. Videre interprets incoming links and timestamps locally and uses the Invidious selection for the activity or saved account. Shared or pasted content links from that instance also open inside Videre.
 - **Paste a link into Search.** A watch, channel, or playlist link from a saved Invidious instance opens through your current server. Use Music Search to open a song or artist in Music. For an unfamiliar site with a recognizable content ID, you can choose **Open on current instance**.
 - **Player.** Pull down from the description or comments to minimize. Press Home for picture-in-picture where supported. Closing that window keeps audio playing, which you can stop from the notification.

@@ -27,6 +27,7 @@ import 'package:clipious/music/models/device_playlist_track.dart';
 import 'package:clipious/music/models/local_music_track.dart';
 import 'package:clipious/music/models/music_artist.dart';
 import 'package:clipious/music/models/music_artist_page.dart';
+import 'package:clipious/music/models/music_catalog_search.dart';
 import 'package:clipious/music/models/music_content_advisory.dart';
 import 'package:clipious/music/models/music_collection.dart';
 import 'package:clipious/music/models/music_cover_corners.dart';
@@ -34,6 +35,7 @@ import 'package:clipious/music/models/music_library_entry.dart';
 import 'package:clipious/music/models/music_lyrics.dart';
 import 'package:clipious/music/models/music_lyrics_match.dart';
 import 'package:clipious/music/services/cached_music.dart';
+import 'package:clipious/music/services/music_artwork_cache.dart';
 import 'package:clipious/music/services/lrc_lyrics.dart';
 import 'package:clipious/music/services/music_lyrics_corrections.dart';
 import 'package:clipious/music/models/music_player_appearance.dart';
@@ -125,6 +127,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:flutter_cache_manager/flutter_cache_manager.dart' as cache;
 import 'package:flutter_test/flutter_test.dart';
 
 import '../player/held_music_preparer.dart';
@@ -132,6 +135,22 @@ import '../test_app_cubit.dart';
 import '../test_player_cubit.dart';
 import '../test_settings_cubit.dart';
 import 'music_recommendation_playability_fixture.dart';
+
+class _OfflineArtworkCache extends Fake
+    implements MusicArtworkCache, cache.BaseCacheManager {
+  @override
+  void trackProfile(String profile) => expect(profile, db.profileId);
+
+  @override
+  cache.BaseCacheManager catalogManager(String profileId) => this;
+
+  @override
+  Stream<cache.FileResponse> getFileStream(String url,
+          {String? key,
+          Map<String, String>? headers,
+          bool withProgress = false}) =>
+      const Stream.empty();
+}
 
 class _CountingQueueMetadata extends MusicMetadata {
   _CountingQueueMetadata() : super(title: 'Song', artist: 'Singer');
@@ -146,8 +165,21 @@ class _CountingQueueMetadata extends MusicMetadata {
 }
 
 class _ArtistCatalog extends MusicCatalogService {
+  _ArtistCatalog({this.topic, this.overviewError});
+
+  final Object? overviewError;
+
+  final MusicArtistPage? topic;
   final searches = <String>[];
   final opened = <String>[];
+  final songSearches = <String>[];
+
+  @override
+  Future<MusicCatalogSearchPage> searchVerifiedSongsPage(String query, int page,
+      {bool Function()? isCurrent}) async {
+    songSearches.add(query);
+    return const MusicCatalogSearchPage(hits: [], rawKeys: []);
+  }
 
   @override
   Future<List<MusicArtist>> searchArtists(String query) async {
@@ -160,6 +192,8 @@ class _ArtistCatalog extends MusicCatalogService {
   @override
   Future<MusicArtistPage> getArtist(String id) async {
     opened.add(id);
+    if (overviewError case final error?) throw error;
+    if (topic?.artist.id == id) return topic!;
     return MusicArtistPage(
         artist: MusicArtist(name: 'Featured artist', id: id),
         description: 'Channel $id',
@@ -3601,7 +3635,7 @@ void main() {
     });
   }
 
-  RootStackRouter playingArtistRouter(bool tv) =>
+  RootStackRouter playingArtistRouter(bool tv, {bool withMini = false}) =>
       RootStackRouter.build(routes: [
         if (tv)
           NamedRouteDef(
@@ -3624,7 +3658,11 @@ void main() {
                       body: Stack(children: [
                     const AutoRouter(),
                     if (!context.watch<PlayerCubit>().state.isMini)
-                      const MusicPlayer(),
+                      const MusicPlayer()
+                    else if (withMini)
+                      const Align(
+                          alignment: Alignment.bottomCenter,
+                          child: MusicMiniPlayer()),
                   ]))),
       ]);
 
@@ -3679,6 +3717,8 @@ void main() {
         await tester.pumpAndSettle();
       }
       expect(find.text('Channel $id'), findsOneWidget);
+      expect(find.text('Songs'), findsOneWidget);
+      expect(find.text('View channel'), findsNothing);
       expect(requests.opened, [id]);
       expect(requests.searches, isEmpty);
       expect(player.state.currentlyPlaying?.videoId, 'song');
@@ -3793,6 +3833,327 @@ void main() {
       expect(tester.takeException(), isNull);
     });
   }
+
+  for (final (tv, source) in [
+    (false, 'linked'),
+    (true, 'linked'),
+    (false, 'legacy'),
+    (false, 'download'),
+  ]) {
+    testWidgets('Now Playing opens songs for a $source Topic credit (TV: $tv)',
+        (tester) async {
+      const id = 'UC0123456789012345678901';
+      const topic = 'Singer - Topic';
+      final catalog = musicCatalogService;
+      final previousTv = app_main.isTv;
+      final requests = _ArtistCatalog(
+          topic: const MusicArtistPage(
+              artist: MusicArtist(name: topic, id: id),
+              description: 'Auto-generated channel',
+              songs: [
+            MusicTrack(videoId: 'recording01', title: 'Artist recording')
+          ],
+              topicRecentUploads: []));
+      musicCatalogService = requests;
+      app_main.isTv = tv;
+      addTearDown(() {
+        musicCatalogService = catalog;
+        app_main.isTv = previousTv;
+      });
+      final recording = song.copyWith(
+        author: topic,
+        authorId: id,
+        musicMetadata: source == 'linked'
+            ? const MusicMetadata(title: 'Song', artist: topic, artistCredits: [
+                MusicArtistCredit(
+                    name: topic, id: id, inferredFromUploader: true),
+              ])
+            : song.musicMetadata,
+      );
+      if (source == 'download') {
+        final offline = DownloadedVideo(
+            videoId: song.videoId,
+            title: 'Song',
+            lengthSeconds: 180,
+            quality: 'audio',
+            audioOnly: true,
+            downloadComplete: true,
+            author: topic,
+            authorUrl: '/channel/$id',
+            musicMetadata: song.musicMetadata);
+        await player.seed(player.state.copyWith(
+            videos: [],
+            currentlyPlaying: null,
+            offlineVideos: [offline],
+            offlineCurrentlyPlaying: offline));
+      } else {
+        await player.seed(player.state
+            .copyWith(videos: [recording, next], currentlyPlaying: recording));
+      }
+      final before = player.state;
+      final router = playingArtistRouter(tv);
+      addTearDown(router.dispose);
+      await pump(tester,
+          size: tv ? const Size(960, 640) : const Size(390, 844),
+          child: Router.withConfig(config: router.config()));
+      await tester.pumpAndSettle();
+      final button = find.widgetWithText(TextButton, 'Singer');
+      expect(button.hitTestable(), findsOneWidget);
+      if (tv) {
+        Focus.of(tester.element(find.text('Singer'))).requestFocus();
+        await tester.pump();
+        await tester.sendKeyEvent(LogicalKeyboardKey.select);
+      } else {
+        await tester.tap(button);
+      }
+      await tester.pumpAndSettle();
+      expect(requests.opened, [id]);
+      expect(requests.searches, isEmpty);
+      expect(requests.songSearches, isEmpty);
+      expect(find.text('Singer'), findsOneWidget);
+      expect(find.text(topic), findsNothing);
+      expect(find.text('Auto-generated channel'), findsNothing);
+      expect(find.text('View channel'), findsNothing);
+      expect(find.text('Artist recording'), findsOneWidget);
+      expect(find.byKey(const ValueKey('music-play-artist-songs')),
+          findsOneWidget);
+      expect(player.state.isMini, !tv);
+      expect(player.state.currentQueueId, before.currentQueueId);
+      expect(player.state.playQueue, ['next']);
+      expect(player.state.position, const Duration(seconds: 30));
+      expect(player.musicPlayRequests, isEmpty);
+    });
+  }
+
+  testWidgets(
+      'mini player artist opens Music without expanding or replacing the queue',
+      (tester) async {
+    const id = 'UC0123456789012345678901';
+    final before = musicCatalogService;
+    final catalog = _ArtistCatalog();
+    musicCatalogService = catalog;
+    addTearDown(() => musicCatalogService = before);
+    final recording = const MusicTrack(
+        videoId: 'song',
+        title: 'Song',
+        artists: ['Singer - Topic'],
+        artistLinks: [MusicArtist(id: id, name: 'Singer - Topic')]).toVideo();
+    await player.seed(player.state.copyWith(
+        videos: [recording, next], currentlyPlaying: recording, isMini: true));
+    final router = playingArtistRouter(false, withMini: true);
+    addTearDown(router.dispose);
+    await pump(tester, child: Router.withConfig(config: router.config()));
+    await tester.pumpAndSettle();
+    final mini = find.byKey(const ValueKey('music-mini-expand'));
+    await tester.tap(find.descendant(of: mini, matching: find.text('Singer')));
+    await tester.pumpAndSettle();
+    expect(catalog.opened, [id]);
+    expect(find.text('Channel $id'), findsOneWidget);
+    expect(find.text('Songs'), findsOneWidget);
+    expect(find.text('View channel'), findsNothing);
+    expect(player.state.isMini, isTrue);
+    expect(player.state.currentlyPlaying, recording);
+    expect(player.state.playQueue, ['next']);
+    await tester.tap(find.descendant(of: mini, matching: find.text('Song')));
+    await tester.pumpAndSettle();
+    expect(player.state.isMini, isFalse);
+    expect(catalog.opened, [id]);
+  });
+
+  for (final (linked, error) in [
+    (true, null),
+    (false, null),
+    (true, TimeoutException('Offline')),
+    (false, TimeoutException('Offline')),
+    (
+      true,
+      const MusicArtistChoiceRequired([
+        MusicArtistMatch(
+            artist: MusicArtist(
+                id: 'UCabcdefghijklmnopqrstuv', name: 'Matching artist')),
+        MusicArtistMatch(
+            artist: MusicArtist(
+                id: 'UCzyxwvutsrqponmlkjihgfe', name: 'Matching artist')),
+      ])
+    ),
+  ]) {
+    testWidgets(
+        'repeat mini artist tap keeps a single Back step (linked: $linked, error: ${error.runtimeType})',
+        (tester) async {
+      const id = 'UC0123456789012345678901';
+      const artist = 'Matching artist';
+      final before = musicCatalogService;
+      final catalog = _ArtistCatalog(overviewError: error);
+      musicCatalogService = catalog;
+      addTearDown(() => musicCatalogService = before);
+      final recording = song.copyWith(
+          musicMetadata: MusicMetadata(
+              title: 'Song',
+              artist: artist,
+              artistCredits: [
+            MusicArtistCredit(name: artist, id: linked ? id : null)
+          ]));
+      await player.seed(player.state.copyWith(
+          videos: [recording, next],
+          currentlyPlaying: recording,
+          isMini: true));
+      final router = playingArtistRouter(false, withMini: true);
+      addTearDown(router.dispose);
+      await pump(tester, child: Router.withConfig(config: router.config()));
+      await tester.pumpAndSettle();
+      final credit = find.descendant(
+          of: find.byKey(const ValueKey('music-mini-expand')),
+          matching: find.text(artist));
+      await tester.tap(credit);
+      await tester.pumpAndSettle();
+      expect(catalog.opened, [id]);
+      if (error is MusicArtistChoiceRequired) {
+        await tester.tap(find.text('Cancel'));
+      } else {
+        if (error != null) expect(find.text('Retry'), findsOneWidget);
+        await tester.tap(credit);
+        await tester.pumpAndSettle();
+        expect(catalog.opened, [id]);
+        await tester.binding.handlePopRoute();
+      }
+      await tester.pumpAndSettle();
+      expect(catalog.searches, linked ? isEmpty : equals([artist]));
+      expect(find.text('Previous page'), findsOneWidget);
+      expect(player.state.isMini, isTrue);
+      expect(player.state.currentlyPlaying, recording);
+    });
+  }
+
+  testWidgets('mini player artist chooser follows the current queue item',
+      (tester) async {
+    const lead = MusicArtist(name: 'Lead', id: 'UCabcdefghijklmnopqrstuv');
+    const guest = MusicArtist(name: 'Guest', id: 'UC0123456789012345678901');
+    final before = musicCatalogService;
+    final catalog = _ArtistCatalog();
+    musicCatalogService = catalog;
+    addTearDown(() => musicCatalogService = before);
+    final recording = const MusicTrack(
+        videoId: 'duetSong001',
+        title: 'Duet',
+        artists: ['Lead', 'Guest'],
+        artistLinks: [lead, guest]).toVideo();
+    await player.seed(player.state.copyWith(
+        videos: [recording, next], currentlyPlaying: recording, isMini: true));
+    final router = playingArtistRouter(false, withMini: true);
+    addTearDown(router.dispose);
+    await pump(tester, child: Router.withConfig(config: router.config()));
+    await tester.pumpAndSettle();
+    Future<void> choose(MusicArtist artist, {bool advance = false}) async {
+      await tester.tap(find.byKey(const ValueKey('music-mini-artist')));
+      await tester.pumpAndSettle();
+      if (advance) {
+        await player.seed(player.state.copyWith(currentlyPlaying: next));
+        await tester.pumpAndSettle();
+      }
+      await tester.tap(find.widgetWithText(SimpleDialogOption, artist.name));
+      await tester.pumpAndSettle();
+    }
+
+    await choose(guest);
+    expect(catalog.opened, [guest.id]);
+    await choose(lead);
+    expect(catalog.opened, [guest.id, lead.id]);
+    expect(find.text('Channel ${lead.id}'), findsOneWidget);
+    await choose(guest, advance: true);
+    expect(catalog.opened, [guest.id, lead.id]);
+    expect(player.state.currentlyPlaying, next);
+    expect(player.state.isMini, isTrue);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.text('Channel ${guest.id}'), findsOneWidget);
+  });
+
+  for (final mini in [true, false]) {
+    testWidgets(
+        'player starts with the song and keeps the edition (mini: $mini)',
+        (tester) async {
+      const raw = 'Lena Shore - Canyon Sky (Lyrics)';
+      const artist = 'Lena Shore';
+      final recording = song.copyWith(
+          author: 'Music publisher',
+          title: raw,
+          musicMetadata: const MusicMetadata(title: raw, artist: artist));
+      await player.seed(player.state.copyWith(
+          videos: [recording, next],
+          currentlyPlaying: recording,
+          isMini: mini));
+      await pump(tester,
+          child: mini ? const MusicMiniPlayer() : const MusicPlayer());
+      await tester.pumpAndSettle();
+      expect(find.text('Canyon Sky (Lyrics)'), findsOneWidget);
+      expect(find.text(artist), findsOneWidget);
+      expect(player.state.currentlyPlaying!.musicMetadata!.title, raw);
+      final library = MusicLibraryService.forProfile(db, app.state.profileId);
+      await tester
+          .runAsync(() => library.save(MusicLibraryEntry.song(recording)));
+      const custom = 'Lena Shore - Personal title';
+      await tester.runAsync(() => library
+          .setSavedSongTitle(recording.videoId, custom, isCurrent: () => true));
+      await tester.pumpAndSettle();
+      expect(find.text(custom), findsOneWidget);
+      expect(find.text('Canyon Sky (Lyrics)'), findsNothing);
+    });
+  }
+
+  testWidgets('mini player preserves album titles and unrelated prefixes',
+      (tester) async {
+    for (final metadata in const [
+      MusicMetadata(
+          title: 'Singer - Intro', artist: 'Singer', isArtTrack: true),
+      MusicMetadata(title: 'Another - Intro', artist: 'Singer'),
+      MusicMetadata(title: 'Singer - ', artist: 'Singer'),
+    ]) {
+      final recording = song.copyWith(musicMetadata: metadata);
+      await player.seed(player.state.copyWith(
+          videos: [recording, next],
+          currentlyPlaying: recording,
+          isMini: true));
+      await pump(tester, child: const MusicMiniPlayer());
+      await tester.pumpAndSettle();
+      expect(find.text(metadata.title), findsOneWidget);
+    }
+  });
+
+  testWidgets('a minimized song keeps the clean artist name', (tester) async {
+    final recording = song.copyWith(
+        musicMetadata:
+            const MusicMetadata(title: 'Song', artist: 'Singer - Topic'));
+    await player.seed(player.state.copyWith(
+        videos: [recording, next], currentlyPlaying: recording, isMini: true));
+    await pump(tester, child: const MusicMiniPlayer());
+    expect(find.text('Singer'), findsOneWidget);
+    expect(find.text('Singer - Topic'), findsNothing);
+  });
+
+  testWidgets('an old Topic byline without a channel ID searches Music only',
+      (tester) async {
+    final catalog = musicCatalogService;
+    final requests = _ArtistCatalog();
+    musicCatalogService = requests;
+    addTearDown(() => musicCatalogService = catalog);
+    final recording = song.copyWith(
+        musicMetadata:
+            const MusicMetadata(title: 'Song', artist: 'Singer - Topic'));
+    await player.seed(player.state
+        .copyWith(videos: [recording, next], currentlyPlaying: recording));
+    final router = playingArtistRouter(false);
+    addTearDown(router.dispose);
+    await pump(tester, child: Router.withConfig(config: router.config()));
+    await tester.pumpAndSettle();
+    expect(find.text('Singer - Topic'), findsNothing);
+    await tester.tap(find.widgetWithText(TextButton, 'Singer'));
+    await tester.pumpAndSettle();
+    expect(requests.songSearches, ['Singer']);
+    expect(requests.searches, isEmpty);
+    expect(requests.opened, isEmpty);
+    expect(player.state.currentlyPlaying, recording);
+    expect(player.state.playQueue, ['next']);
+  });
 
   testWidgets('device Song actions keep local queue and rename controls',
       (tester) async {
@@ -5860,7 +6221,7 @@ void main() {
       expect(sound.hitTestable(), findsOneWidget);
       expect(versions.hitTestable(), findsOneWidget);
       expect(find.text('Fixture Audio Loop').hitTestable(), findsOneWidget);
-      final byline = find.widgetWithText(TextButton, artist);
+      final byline = find.widgetWithText(TextButton, 'Fixture Ensemble');
       final marker = find.text(loop ? 'A 1:00:00 – B 1:10:00' : 'A–B repeat');
       final progress = find.byKey(const ValueKey('music-player-progress'));
       final elapsed = tester.getRect(find.text(loop ? '1:04:56' : '00:56'));
@@ -6622,10 +6983,15 @@ void main() {
                       ? DownloadPlaybackSource('file:///song', null, saved, {})
                       : null,
                   downloadPlaybackOnly: admitted)));
-      // Exercise fallback selection without starting the image cache client.
+      // A playback route can supply a thumbnail server even without a selected
+      // server. Keep the catalog cache out of these local file checks.
+      final catalog = _OfflineArtworkCache();
+      Widget offlineArtwork(Widget child) =>
+          RepositoryProvider<MusicArtworkCache>.value(
+              value: catalog, child: ServerScope(server: null, child: child));
       await pump(tester,
           size: const Size(1024, 720),
-          child: const ServerScope(server: null, child: MusicPlayer()));
+          child: offlineArtwork(const MusicPlayer()));
 
       final showsLocal = source != 'stream' &&
           !source.startsWith('replaced') &&
@@ -6726,8 +7092,7 @@ void main() {
       }
       expect(queue, findsOneWidget);
       verifyArtwork(queueKey, Icons.music_note);
-      await pump(tester,
-          child: const ServerScope(server: null, child: MusicMiniPlayer()));
+      await pump(tester, child: offlineArtwork(const MusicMiniPlayer()));
       await finishLocalCoverReads();
       verifyArtwork('music-mini-artwork', Icons.music_note_rounded);
       if (source == 'pinned download') {
@@ -9078,7 +9443,9 @@ void main() {
           offlineVideos: entries,
           offlineCurrentlyPlaying: entries.first,
           playQueue: ListQueue.of([playbackQueueId(entries.last)])));
-      await pump(tester, child: const MusicQueue());
+      await pump(tester,
+          child: RepositoryProvider<MusicArtworkCache>.value(
+              value: _OfflineArtworkCache(), child: const MusicQueue()));
       Future<void> openMenu() async {
         await startQueueSelection(
             tester,

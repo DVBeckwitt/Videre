@@ -1,3 +1,4 @@
+import 'package:clipious/search/views/components/voice_search_field.dart';
 import 'package:clipious/l10n/generated/app_localizations.dart';
 import 'package:clipious/music/models/music_lyrics.dart';
 import 'package:clipious/music/models/music_lyrics_match.dart';
@@ -321,23 +322,31 @@ class _MusicLyricsMatchDialogState extends State<MusicLyricsMatchDialog> {
     final locals = AppLocalizations.of(context)!;
     return Padding(
       padding: const EdgeInsets.only(bottom: 8),
-      child: TextFormField(
+      child: VoiceSearchInput(
         controller: controller,
         enabled: !_searching && !_saving,
+        mode: VoiceSearchMode.online,
         maxLength: _maxSearchLength,
-        decoration: InputDecoration(labelText: label, counterText: ''),
-        textInputAction: required ? TextInputAction.next : TextInputAction.done,
-        onFieldSubmitted: required ? null : (_) => _search(),
-        validator: (value) {
-          final text = cleanLyricsText(value);
-          if (required && text.isEmpty) {
-            return locals.musicLyricsTrackTitleRequired;
-          }
-          if ((value?.length ?? 0) > _maxSearchLength) {
-            return locals.musicLyricsSearchFieldTooLong;
-          }
-          return null;
-        },
+        builder: (input, microphone) => TextFormField(
+          controller: input,
+          enabled: !_searching && !_saving,
+          maxLength: _maxSearchLength,
+          decoration: InputDecoration(
+              labelText: label, counterText: '', prefixIcon: microphone),
+          textInputAction:
+              required ? TextInputAction.next : TextInputAction.done,
+          onFieldSubmitted: required ? null : (_) => _search(),
+          validator: (value) {
+            final text = cleanLyricsText(value);
+            if (required && text.isEmpty) {
+              return locals.musicLyricsTrackTitleRequired;
+            }
+            if ((value?.length ?? 0) > _maxSearchLength) {
+              return locals.musicLyricsSearchFieldTooLong;
+            }
+            return null;
+          },
+        ),
       ),
     );
   }

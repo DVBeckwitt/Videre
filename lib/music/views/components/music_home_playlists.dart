@@ -147,6 +147,7 @@ class MusicHomePlaylistMenu extends StatelessWidget {
     final added = layout.homeSections.contains(section);
     final locals = AppLocalizations.of(context)!;
     return PopupMenuButton<bool>(
+      useRootNavigator: true,
       key: ValueKey(('music-home-playlist-menu', reference.key)),
       tooltip: locals.musicHomeEdit,
       icon: const Icon(Icons.add_to_home_screen),

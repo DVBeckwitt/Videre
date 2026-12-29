@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:clipious/search/views/components/voice_search_field.dart';
 import 'package:clipious/app/states/app.dart';
 import 'package:clipious/downloads/models/downloaded_video.dart';
 import 'package:clipious/downloads/services/explicit_music_download.dart';
@@ -159,6 +160,57 @@ class MusicPlaybackTitles extends StatelessWidget {
   }
 }
 
+void openCurrentMusicArtist(BuildContext context, MusicArtistCredit selected,
+    (String, int, int, String?) occurrence,
+    {required bool television, required bool mini}) {
+  if (!context.mounted || !TickerMode.of(context)) return;
+  final app = context.read<AppCubit>();
+  final player = context.read<PlayerCubit>();
+  if (app.isClosed || player.isClosed) return;
+  final session = app.state;
+  final state = player.state;
+  final currentEntry = player.openingMusicEntry ??
+      state.currentlyPlaying ??
+      state.offlineCurrentlyPlaying;
+  if (session.globalLoading ||
+      session.sessionRecoveryRequired ||
+      session.profileId != db.profileId ||
+      !state.isAudio ||
+      state.isHidden ||
+      state.isMini != mini ||
+      state.isClosing ||
+      currentEntry == null ||
+      isLocalMusicPlaybackId(currentEntry.videoId) ||
+      occurrence !=
+          (
+            session.profileId,
+            session.sessionRevision,
+            player.playlistGeneration,
+            playbackQueueId(currentEntry)
+          )) {
+    return;
+  }
+  final source =
+      currentEntry is Video ? currentEntry.soundingMusicVersion : currentEntry;
+  final current = switch (source) {
+    Video() => source.musicMetadata,
+    DownloadedVideo() => source.musicMetadata,
+    _ => null,
+  };
+  if (current == null ||
+      !playingArtistCredits(current, source).any((credit) =>
+          credit.id == selected.id && credit.name == selected.name)) {
+    return;
+  }
+  if (selected.id case final id?) {
+    MusicScreen.openPlayingArtist(context, id,
+        television: television, artistName: selected.name);
+  } else {
+    MusicScreen.openPlayingArtistSearch(context, selected.name,
+        television: television, fromSong: true);
+  }
+}
+
 /// Projects local labels for each occurrence without changing queue metadata.
 class MusicPlaybackLabels {
   const MusicPlaybackLabels._(this._library);
@@ -189,9 +241,22 @@ class MusicPlaybackLabels {
     return metadata == null ? null : (library: library, metadata: metadata);
   }
 
-  String? savedTitle(IdedVideo? entry) {
+  static final _bylineSeparator = RegExp(r'\s+[-–—]\s+');
+
+  String? titleOverride(IdedVideo? entry) {
     if (entry == null || isLocalMusicPlaybackId(entry.videoId)) return null;
-    return _ownedMusic(entry)?.library.savedSong(entry.videoId)?.savedTitle;
+    final owned = _ownedMusic(entry);
+    if (owned == null) return null;
+    final saved = owned.library.savedSong(entry.videoId)?.savedTitle;
+    final music = owned.metadata;
+    if (saved != null || music.isArtTrack) return saved;
+    final artist = musicTopicArtistName(music.artist) ?? music.artist.trim();
+    if (artist.isEmpty || !music.title.startsWith(artist)) return null;
+    final separator =
+        _bylineSeparator.matchAsPrefix(music.title, artist.length);
+    if (separator == null) return null;
+    final song = music.title.substring(separator.end).trim();
+    return song.isEmpty ? null : song;
   }
 
   String artistName(
@@ -209,10 +274,18 @@ class MusicPlaybackLabels {
           ? fallback
           : owned.library.deviceArtistByline(track) ?? fallback;
     }
-    return owned.library.catalogArtistByline(
-      fallback,
-      owned.metadata.artistCredits,
-    );
+    final credits = playingArtistCredits(owned.metadata, entry);
+    if (credits.any((credit) => credit.songArtistName != credit.name) &&
+        credits.artistNames.join(', ') == fallback) {
+      return credits.map((credit) {
+        final id = credit.id;
+        return id == null
+            ? credit.songArtistName
+            : owned.library.artistDisplayName(
+                MusicArtistIdentity.catalog(id), credit.songArtistName);
+      }).join(', ');
+    }
+    return owned.library.catalogArtistByline(fallback, credits);
   }
 }
 
@@ -327,7 +400,7 @@ class MusicPlayerOpening extends StatelessWidget {
           listenable: Listenable.merge(
               [MusicPlayerAppearance.revision, MusicCoverCorners.revision]),
           builder: (_, __) => MusicPlaybackTitles(builder: (context, labels) {
-            final displayTitle = labels.savedTitle(displayEntry) ??
+            final displayTitle = labels.titleOverride(displayEntry) ??
                 displayMusic?.title ??
                 title ??
                 video?.title ??
@@ -634,7 +707,8 @@ class _MusicPlayerState extends State<MusicPlayer>
     final rendition = video?.soundingMusicVersion;
     final displayEntry = rendition ?? offline;
     final displayMusic = rendition?.musicMetadata ?? music;
-    final displayTitle = labels.savedTitle(displayEntry) ?? displayMusic.title;
+    final displayTitle =
+        labels.titleOverride(displayEntry) ?? displayMusic.title;
     final locals = AppLocalizations.of(context)!;
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
@@ -1462,55 +1536,8 @@ class _MusicPlayerState extends State<MusicPlayer>
     final theme = Theme.of(context);
     final style = theme.textTheme.titleMedium
         ?.copyWith(color: theme.colorScheme.onSurfaceVariant);
-    final credits = music.artistNavigationCredits;
+    final credits = playingArtistCredits(music, entry);
     if (credits.isEmpty) return Text(music.artist, style: style);
-
-    void openArtist(MusicArtistCredit selected) {
-      if (!context.mounted || !mounted || !TickerMode.of(context)) return;
-      final app = context.read<AppCubit>();
-      final player = context.read<PlayerCubit>();
-      if (app.isClosed || player.isClosed) return;
-      final session = app.state;
-      final state = player.state;
-      final currentEntry = player.openingMusicEntry ??
-          state.currentlyPlaying ??
-          state.offlineCurrentlyPlaying;
-      if (session.globalLoading ||
-          session.sessionRecoveryRequired ||
-          session.profileId != db.profileId ||
-          !state.isAudio ||
-          state.isHidden ||
-          state.isMini ||
-          state.isClosing ||
-          currentEntry == null ||
-          isLocalMusicPlaybackId(currentEntry.videoId) ||
-          occurrence !=
-              (
-                session.profileId,
-                session.sessionRevision,
-                player.playlistGeneration,
-                playbackQueueId(currentEntry)
-              )) {
-        return;
-      }
-      final current = switch (currentEntry) {
-        Video() => currentEntry.soundingMusicVersion.musicMetadata,
-        DownloadedVideo() => currentEntry.musicMetadata,
-        _ => null,
-      };
-      if (current?.artistNavigationCredits.any((credit) =>
-              credit.id == selected.id && credit.name == selected.name) !=
-          true) {
-        return;
-      }
-      if (selected.id case final id?) {
-        MusicScreen.openPlayingArtist(context, id,
-            television: widget.television, artistName: selected.name);
-      } else {
-        MusicScreen.openPlayingArtistSearch(context, selected.name,
-            television: widget.television);
-      }
-    }
 
     final buttonStyle = TextButton.styleFrom(
         padding: const EdgeInsets.symmetric(horizontal: 2),
@@ -1524,12 +1551,13 @@ class _MusicPlayerState extends State<MusicPlayer>
             key: ValueKey(
                 ('music-player-artist', credit.id ?? credit.name, index)),
             style: buttonStyle,
-            onPressed: () => openArtist(credit),
+            onPressed: () => openCurrentMusicArtist(context, credit, occurrence,
+                television: widget.television, mini: false),
             child: Text(
               switch (credit.id) {
-                final id? => labels.artistName(
-                    entry, MusicArtistIdentity.catalog(id), credit.name),
-                null => credit.name,
+                final id? => labels.artistName(entry,
+                    MusicArtistIdentity.catalog(id), credit.songArtistName),
+                null => credit.songArtistName,
               },
               style: style?.copyWith(decoration: TextDecoration.underline),
             ),
@@ -2380,7 +2408,7 @@ class _MusicQueueFooterLabel extends StatelessWidget {
             ),
           _ => ('', ''),
         };
-        final title = labels.savedTitle(next) ?? catalogTitle;
+        final title = labels.titleOverride(next) ?? catalogTitle;
         final artist = labels.artistByline(next, originalArtist);
         const overflow = TextOverflow.ellipsis;
         final queue = Text(locals.musicQueue, maxLines: 1, overflow: overflow);
@@ -2633,7 +2661,7 @@ typedef _QueueOwner = ({
     IdedVideo entry, MusicPlaybackLabels labels) {
   final raw = musicQueueLabels(entry);
   return (
-    title: labels.savedTitle(entry) ?? raw.title,
+    title: labels.titleOverride(entry) ?? raw.title,
     artist: labels.artistByline(entry, raw.artist),
   );
 }
@@ -4293,8 +4321,8 @@ class _MusicQueueFindDialogState extends State<_MusicQueueFindDialog> {
             padding: const EdgeInsetsDirectional.fromSTEB(16, 8, 8, 0),
             child: Row(children: [
               Expanded(
-                child: TextField(
-                  key: const ValueKey('music-queue-find-query'),
+                child: VoiceSearchField(
+                  fieldKey: const ValueKey('music-queue-find-query'),
                   controller: _query,
                   autofocus: true,
                   textInputAction: TextInputAction.search,

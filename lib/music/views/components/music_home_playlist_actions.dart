@@ -1,3 +1,4 @@
+import 'package:clipious/search/views/components/voice_search_field.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 
@@ -47,7 +48,7 @@ Future<PlaylistReference?> pickMusicHomePlaylist(BuildContext context,
                     width: 420,
                     child: Column(mainAxisSize: MainAxisSize.min, children: [
                       if (available.length > 6)
-                        TextField(
+                        VoiceSearchField(
                           decoration: InputDecoration(
                               labelText: locals.search,
                               prefixIcon: const Icon(Icons.search)),

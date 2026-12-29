@@ -437,6 +437,10 @@ sealed class Video with _$Video implements ShareLinks, IdedVideo {
         if (credit != null) artistCredits = [credit];
       }
     }
+    if (!downloadPlaybackOnly && musicMetadata?.artist != author) {
+      artistCredits = artistCredits
+          .withTopicUploader(author, authorId, authorUrl, fallback: songArtist);
+    }
     return songTitle == music.title &&
             songArtist == music.artist &&
             identical(artistCredits, music.artistCredits) &&

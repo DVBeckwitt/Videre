@@ -38,6 +38,7 @@ abstract final class MusicPlaylistFolderActions {
   }) {
     final locals = AppLocalizations.of(context)!;
     return PopupMenuButton<_FolderCommand>(
+      useRootNavigator: true,
       key: ValueKey('music-playlist-folder-actions-${folder.id}'),
       tooltip: locals.musicPlaylistFolderActions,
       onSelected: (command) => command(),

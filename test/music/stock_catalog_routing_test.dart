@@ -389,6 +389,114 @@ void main() {
     ]);
   });
 
+  test('a confirmed Topic can resolve even if both searches omit its ID',
+      () async {
+    final success = respond;
+    respond = (request) async => switch (request.url.path) {
+          '/api/v1/channels/$topicId' => json(request, emptyTopic),
+          '/api/v1/search' => json(request, [
+              {...topic, 'authorId': otherChannelId},
+              verifiedArtist,
+            ]),
+          _ => await success(request),
+        };
+    final music = InvidiousMusicCatalogService(api: api);
+    final page = await music.getArtistOverview(topicId, artistName: 'Artist');
+    expect(page.artist.id, channelId);
+    expect(page.artist.name, 'Artist');
+    expect(calls.last.path, '/api/v1/channels/$channelId');
+  });
+
+  for (final indexed in [true, false]) {
+    test('a general verified channel cannot replace a Topic (indexed $indexed)',
+        () async {
+      respond = (request) async => switch (request.url.path) {
+            '/api/v1/channels/$topicId' => indexed
+                ? json(request, {'error': 'Topic unavailable'}, status: 404)
+                : json(request, emptyTopic),
+            '/api/v1/search' =>
+              json(request, [if (indexed) topic, verifiedArtist]),
+            '/api/v1/channels/$channelId' => json(request, {
+                ...verifiedArtist,
+                'tabs': ['videos'],
+              }),
+            _ => throw StateError('Unexpected request'),
+          };
+      final music = InvidiousMusicCatalogService(api: api);
+      final page = await music.getArtistOverview(topicId, artistName: 'Artist');
+      expect(page.artist.id, topicId);
+    });
+  }
+
+  test('an access refusal stops the artist song lookup', () async {
+    respond = (request) async =>
+        json(request, {'error': 'Invalid scope'}, status: 500);
+    final music = InvidiousMusicCatalogService(api: api);
+    await expectLater(
+        music.getArtistUploadsPage(topicId,
+            topicRecentUploads: const [], songArtist: 'Artist'),
+        throwsA(isA<InvidiousServiceError>()));
+    expect(calls.single.path, '/api/v1/channels/$topicId/videos');
+  });
+
+  test('song artist keeps paged recordings and skips foreign and nonmusic rows',
+      () async {
+    respond = (request) async => json(request, {
+          'videos': [
+            {...song, 'authorId': channelId},
+            {...song, 'authorId': otherChannelId, 'videoId': 'another0001'},
+            {
+              ...song,
+              'authorId': channelId,
+              'videoId': 'talkvideo01',
+              'genre': 'News'
+            },
+            {
+              ...song,
+              'authorId': channelId,
+              'videoId': 'livevid0001',
+              'liveNow': true
+            },
+          ],
+          'continuation': 'next',
+        });
+    final music = InvidiousMusicCatalogService(api: api);
+    final page =
+        await music.getArtistUploadsPage(channelId, songArtist: 'Artist');
+    expect(page.songs.map((track) => track.videoId), [videoId]);
+    expect(page.continuation, 'next');
+    expect(calls.single.path, '/api/v1/channels/$channelId/videos');
+  });
+
+  test('missing Topic listings use indexed recordings from the same ID only',
+      () async {
+    respond = (request) async => request.url.path == '/api/v1/search'
+        ? json(request, [
+            {...song, 'authorId': otherChannelId, 'videoId': 'another0001'},
+            {...song, 'authorId': topicId, 'author': 'Artist - Topic'},
+            {...song, 'authorId': topicId, 'author': 'Artist - Topic'},
+            {
+              ...song,
+              'authorId': topicId,
+              'videoId': 'hidden00001',
+              'isListed': false
+            },
+          ])
+        : json(request, {'error': 'Unavailable'}, status: 500);
+    final music = InvidiousMusicCatalogService(api: api);
+    final page = await music.getArtistUploadsPage(topicId,
+        topicRecentUploads: const [], songArtist: 'Artist');
+    expect(page.songs.map((track) => track.videoId), [videoId]);
+    expect(page.songs.single.toVideo().authorId, topicId);
+    expect(calls.map((uri) => uri.path), [
+      '/api/v1/channels/$topicId/videos',
+      '/api/v1/playlists/UU${topicId.substring(2)}',
+      '/api/v1/search',
+    ]);
+    expect(calls.last.queryParameters, containsPair('q', 'Artist'));
+    expect(calls.last.queryParameters, containsPair('type', 'video'));
+  });
+
   test('an empty Topic stays available if artist recovery cannot complete',
       () async {
     respond = (request) async => request.url.path == '/api/v1/search'
@@ -548,6 +656,43 @@ void main() {
     expect(calls.every((uri) => uri.origin == instance), isTrue);
   });
 
+  test('a missing Videos tab keeps only public songs from the Topic preview',
+      () async {
+    respond = (request) async => switch (request.url.path) {
+          '/api/v1/channels/$topicId' => json(request, {
+              ...emptyTopic,
+              'latestVideos': [
+                {...song, 'authorId': topicId},
+                {
+                  ...song,
+                  'authorId': topicId,
+                  'videoId': 'talkvideo01',
+                  'genre': 'News'
+                },
+                {
+                  ...song,
+                  'authorId': topicId,
+                  'videoId': 'hidden00001',
+                  'isListed': false
+                },
+              ],
+            }),
+          '/api/v1/search' => json(request, [topic]),
+          '/api/v1/channels/$topicId/videos' => http.Response(
+              '<html>Not found</html>', 404,
+              request: request, headers: {'content-type': 'text/html'}),
+          _ => throw StateError('Unexpected URL'),
+        };
+    final music = InvidiousMusicCatalogService(api: api);
+    final overview = await music.getArtistOverviewWithPreview(topicId,
+        fromSong: true, isCurrent: () => true, onPreview: (_, __) {});
+    expect(
+        overview.topicRecentUploads!.map((track) => track.videoId), [videoId]);
+    final page = await music.getArtistUploadsPage(topicId,
+        topicRecentUploads: overview.topicRecentUploads, songArtist: 'Artist');
+    expect(page.songs.map((track) => track.videoId), [videoId]);
+  });
+
   test('an HTML Topic listing 404 does not prevent loading recording streams',
       () async {
     const restrictedId = 'unlisted001';
@@ -690,6 +835,44 @@ void main() {
       ]);
     });
   }
+
+  test('song artist filters every page of the fallback uploads playlist',
+      () async {
+    respond = (request) async {
+      if (request.url.path.endsWith('/videos')) {
+        return json(request, {'videos': []});
+      }
+      final second = request.url.queryParameters['page'] == '2';
+      return json(request, {
+        ...playlist,
+        'playlistId': 'UU${topicId.substring(2)}',
+        'authorId': topicId,
+        'videoCount': 4,
+        'videos': [
+          {
+            ...song,
+            'authorId': topicId,
+            'index': second ? 2 : 0,
+            'videoId': second ? 'nextSong000' : videoId
+          },
+          {
+            ...song,
+            'authorId': topicId,
+            'index': second ? 3 : 1,
+            'videoId': second ? 'hidden00001' : 'talkvideo01',
+            if (second) 'isListed': false else 'genre': 'News'
+          },
+        ],
+      });
+    };
+    final music = InvidiousMusicCatalogService(api: api);
+    final first = await music.getArtistUploadsPage(topicId,
+        topicRecentUploads: const [], songArtist: 'Artist');
+    expect(first.songs.map((item) => item.videoId), [videoId]);
+    final second = await first.loadMorePlaylist!(() => true);
+    expect(second.songs.map((item) => item.videoId), ['nextSong000']);
+    expect(second.loadMorePlaylist, isNull);
+  });
 
   test('a Topic cannot use a different channel uploads playlist', () async {
     respond = (request) async => request.url.path.endsWith('/videos')

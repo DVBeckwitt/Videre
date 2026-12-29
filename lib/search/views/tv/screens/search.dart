@@ -24,6 +24,7 @@ import '../../../../settings/states/settings.dart';
 import '../../../states/search.dart';
 import '../../../states/tv_search.dart';
 import '../../components/pasted_link_dialog.dart';
+import '../../components/voice_search_field.dart';
 import '../../screens/search.dart';
 
 @RoutePage()
@@ -133,30 +134,40 @@ class TvSearchScreen extends StatelessWidget {
                         locals.search,
                         style: textTheme.titleLarge,
                       ),
-                      TvTextField(
-                        leading: Icon(
-                          Icons.search,
-                          color: colors.secondary,
-                        ),
+                      VoiceSearchInput(
                         controller: search.queryController,
-                        autofocus: true,
-                        autocorrect: true,
                         focusNode: tvCubit.searchFocus,
-                        onSubmitted: (value) async {
-                          // The full-screen TV keyboard calls this immediately
-                          // before popping. Let its search route regain focus.
-                          if (ModalRoute.of(context)?.isCurrent == false) {
-                            await WidgetsBinding.instance.endOfFrame;
-                            if (!context.mounted || searchCubit.isClosed) {
-                              return;
-                            }
-                          }
-                          await searchCubit.search(value);
-                          if (!searchCubit.isClosed) {
-                            searchCubit.getSuggestions(hideResult: false);
-                          }
-                        },
-                        textInputAction: TextInputAction.search,
+                        mode: VoiceSearchMode.online,
+                        onVoiceInput: searchCubit.fillVoiceDraft,
+                        builder: (controller, microphone) => Row(children: [
+                          Expanded(
+                              child: TvTextField(
+                            leading: Icon(
+                              Icons.search,
+                              color: colors.secondary,
+                            ),
+                            controller: controller,
+                            autofocus: true,
+                            autocorrect: true,
+                            focusNode: tvCubit.searchFocus,
+                            onSubmitted: (value) async {
+                              // The full-screen TV keyboard calls this immediately
+                              // before popping. Let its search route regain focus.
+                              if (ModalRoute.of(context)?.isCurrent == false) {
+                                await WidgetsBinding.instance.endOfFrame;
+                                if (!context.mounted || searchCubit.isClosed) {
+                                  return;
+                                }
+                              }
+                              await searchCubit.search(value);
+                              if (!searchCubit.isClosed) {
+                                searchCubit.getSuggestions(hideResult: false);
+                              }
+                            },
+                            textInputAction: TextInputAction.search,
+                          )),
+                          if (microphone != null) microphone,
+                        ]),
                       ),
                       Expanded(
                         child: Padding(

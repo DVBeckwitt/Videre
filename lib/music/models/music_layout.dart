@@ -278,6 +278,22 @@ class MusicLayout {
         .toList();
   }
 
+  List<MusicHomeSection> get phoneHomeSections {
+    final sections = orderedHomeSections;
+    if (homeContentOrder.isNotEmpty ||
+        !listEquals(homeSections, _defaultHome)) {
+      return sections;
+    }
+    return <MusicHomeSection>{
+      const MusicHomeSection.listenNow(),
+      const MusicHomeSection.familiar(),
+      const MusicHomeSection.discover(),
+      const MusicHomeSection.quickPicks(),
+      const MusicHomeSection.forYou(),
+      ...sections,
+    }.toList();
+  }
+
   MusicLayout reorderHomeSections(List<MusicHomeSection> ordered) {
     // Keep temporarily hidden sections in their saved slots.
     final visible = ordered.toSet();

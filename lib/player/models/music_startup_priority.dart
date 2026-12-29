@@ -53,6 +53,38 @@ abstract final class MusicStartupPriority {
     scheduleMicrotask(() => _active.value = _windows.isNotEmpty);
   }
 
+  /// Counts only time when background work is admitted. The returned callback
+  /// cancels the timeout even while it is paused.
+  static VoidCallback scheduleBackgroundTimeout(
+      Duration limit, VoidCallback onTimeout,
+      {DateTime Function()? now}) {
+    final clock = now ?? DateTime.now;
+    var remaining = limit;
+    DateTime? deadline;
+    Timer? timer;
+    late final VoidCallback cancel;
+    void updateTimer() {
+      if (_active.value) {
+        timer?.cancel();
+        remaining = deadline?.difference(clock()) ?? remaining;
+        return;
+      }
+      deadline = clock().add(remaining);
+      timer = Timer(remaining, () {
+        cancel();
+        onTimeout();
+      });
+    }
+
+    cancel = () {
+      timer?.cancel();
+      _active.removeListener(updateTimer);
+    };
+    _active.addListener(updateTimer);
+    updateTimer();
+    return cancel;
+  }
+
   static Future<void> waitForBackground(
       {required Future<void> Function() checkCurrent,
       bool Function()? hasForegroundOwner}) async {

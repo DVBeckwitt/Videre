@@ -5,12 +5,29 @@ metadata, together with Videre's queues, local library, and download engine.
 Opening Music does not contact `music.youtube.com`. It does not sign in to a
 Google account or synchronize a Google library.
 
-Music has its own **Home**, **Search**, and **Library** destinations. On a
-phone, open **Music** from the main navigation. The three Music buttons sit
-above the app-wide row, with the mini player above both rows. Tap **Search**
-to focus Music Search. The keyboard temporarily hides the rows, which return
-when it closes. From a video tab, the app-wide **Search** opens video search.
-In phone Music Search, choose **Online** or **Library** above the results.
+On a phone, **Music** has its own tab in the main navigation. Choose **For you**,
+**Charts**, **Genres**, or **Library** at the top. Each list remembers where
+you left it. **For you** puts familiar songs and quick picks first when
+available. On your first visit you can start with **Discover**. The mini player
+sits above the main navigation. In landscape on short screens, use the filter
+button in **Library** to switch categories. Choose **All** to see the full
+library again.
+
+Tap the magnifying glass in **Library** to search your whole music library,
+even when you have a category open. Results update as you type. Tap **Clear**
+to start another search or use **Back** to return to the category you left.
+On a phone or tablet, tap a saved song’s title to play it or tap the artist
+to browse their music online. You can pick a performer for a collaboration.
+The magnifying glass on **For you**, **Charts**, and **Genres** opens online
+Music search. The keyboard hides the navigation rows until it closes.
+From a video tab, the app-wide **Search** opens video search.
+
+On devices with Android speech recognition, tap the microphone and choose
+**Use microphone** to dictate a query. Your speech provider may use the
+internet. **Library** filters results as soon as the text arrives. In
+**Online**, review the words and press **Search** to submit them.
+
+In Music Search, choose **Online** or **Library** above the results.
 Choose **Songs**, **Albums**, **Artists**, or **Playlists** to narrow either
 source. Online searches Invidious. Under **Songs**,
 turn on **Music only** to show results the instance categorizes as Music.
@@ -69,21 +86,23 @@ own lookup.
 When you select a different song, Videre cancels the earlier request if nothing
 else still needs it.
 
-Tap the selected Music destination again to return to the top. Search keeps
-its query, and Library keeps its current filter and selection.
+When refresh on a second tap is enabled, tap the selected Music section to
+refresh it and return to the top. Search keeps its query, and Library keeps
+its current filter and selection.
 
 To move **Music** or **Search** in the main phone navigation, open **Settings →
 Browsing → Customize app sections**. You can also choose Music as your startup tab.
 To change the buttons inside Music, open **Customize Music layout** in Browsing
-settings. Reorder **Home**, **Search**, and **Library**, and choose which Music
-Home shortcuts appear and in what order. Each profile keeps its own layout.
+settings. Choose which Home shortcuts appear and in what order. On the phone
+tab, moving **Library** before **Home** puts it before **For you**. Search
+stays in the header. Each profile keeps its own layout.
 On TV, open the same editor from **Settings** and use a button’s menu to move
 it earlier or later with the remote.
 
-To move whole sections, open **Music → Home** and select the sliders icon
-beside Settings (**Edit Home**). Under **Home sections**, drag the handle
-beside **Podcasts**, **Top charts** or another section. You can also open a
-section’s menu to move it up or down. Each profile remembers its own order.
+To move whole sections, select the sliders icon (**Edit Home**) in Music.
+Under **Home sections**, drag a section’s handle or use its menu to move
+it up or down. On phones, hiding **Discover** also hides **Charts** and
+**Genres** from the top row. Use **Add section** to bring it back.
 
 Paste a song, artist channel, or public Music playlist link from a saved
 Invidious instance into Music Search to open it in Music. A timestamped watch
@@ -133,7 +152,8 @@ In Music recommendation settings, **Discovery variety** lets you favor
 Videre can give other songs a turn when you have recently seen a suggestion,
 including on a previous visit. Songs remain eligible when choices are limited.
 
-Open **Music → Discover → Genres** to browse the full genre list. Choose
+Open **Music → Genres** on a phone or **Genres** in **Discover** on larger
+screens to browse the full genre list. Choose
 **Manage genres** to show, hide or reorder genres for your profile, then select
 **Save**. Open a genre to find up to 50 individual songs. In the US, supported
 genres start with the published YouTube Music genre chart. Verified songs
@@ -144,8 +164,9 @@ If loading is interrupted, **Retry** keeps the verified songs and continues
 checking the remaining results.
 Changing the Music instance, region or filters starts a fresh lookup.
 
-Open **Music → Discover → For you → Recommendation interests** to add an
-artist, genre, or phrase. Choose **Use my subscriptions** to preview verified
+On the phone Music tab, open **Edit Home** to find **Starter artists** and
+**Recommendation interests**. On larger screens, open **Discover → For you**.
+Use **Recommendation interests** to add an artist, genre, or phrase. Choose **Use my subscriptions** to preview verified
 music creators and credited artists from channels you follow. Review and edit
 the suggestions before choosing **Save**. Each profile keeps its own Music
 interests. With recommendation learning on, saved interests influence local
@@ -207,8 +228,9 @@ When your listening history suggests a **Daily mix**, Home looks up related
 songs. A mix appears once it has at least four eligible tracks. Tap its cover
 to see the track list, play an individual song, or choose **Play all**.
 
-Open **Top charts** from Music Home or choose **Charts** in Discover. Tap a
-service’s logo to change the chart source, or hold it to see the service name.
+On a phone, open **Music → Charts** and tap the source name to switch services.
+Use **Open chart** or **Open playlist** for the full list. On larger screens,
+choose **Charts** in Discover and select a service’s logo.
 Each profile remembers the source and the market and genre choices for each
 source. The four logos come from the services’ app listings.
 [YouTube Music](https://apps.apple.com/us/app/youtube-music/id1017492454) ·
@@ -251,13 +273,27 @@ all 100 positions as the playlist loads.
 As you browse a Spotify, Apple Music or Amazon Music chart, Videre starts
 looking for matching recordings through your Music instance. It compares the
 title, artist, edition, album and duration when available, then checks the
-closest matches for playable audio. Tap a song to play the prepared match or
-finish checking it. If a studio match is ready, Videre gives slower alternatives
-only a short time to respond. Open **Versions** to look for a different recording.
+closest matches for playable audio. This includes audio and lyric videos from
+the verified artist. Tap a song to play the prepared match or finish checking
+it. If a studio match is ready, Videre gives slower alternatives only a short
+time to respond. Open **Versions** to compare uploaders and track lengths.
+If only a soundtrack edition or another publisher’s matching lyric upload
+is available, Videre asks you to choose before playback. When the chart and
+upload title agree on the performer, the player can show that artist’s name
+even if the upload belongs to a publisher. Tapping the name looks up the
+performer on your Music instance.
 
-If Videre can’t find a playable match, **Search Music catalog** opens results
-for that title and artist. If a temporary connection problem interrupts a
-check, use **Retry** when available. The song keeps its original chart rank.
+With Music history enabled, Videre can check a public recording you recently
+played before searching again. It verifies the recording against the current
+chart entry and instance. Pausing history or removing the listen stops reuse
+of that history entry.
+
+Tap the search icon beside an unresolved song to search its title and artist.
+If you tap a song and the lookup fails, the available actions appear below
+its row on touch screens or in a dialog on TV. Use **Retry** to check again,
+**Other versions** to look for another recording, or **Search Music catalog**
+to choose a result yourself. An instance cooldown can temporarily limit these
+actions. The song keeps its original chart rank.
 In the full chart, **View chart source** lets you view or copy the source
 address when available.
 
@@ -478,10 +514,23 @@ For Gruvbox Light, choose **Gruvbox** in the same palette menu and set
 **Theme** to **Light**. Choose **Follow system** to switch between the light
 and dark palettes with the device.
 
-In the expanded Music player, tap a linked artist name to open that artist’s
-Music page while the song continues. Songs with only an artist name display it
-as plain text.
+Tap an artist name in Music Search, on a song card, in Charts, or in Now
+Playing to browse the artist’s songs and releases without changing your
+queue. On phones you can also tap the artist in the mini player. Choose a
+performer if a song has several credits. For a Topic credit, Videre looks
+for a matching artist on your Music instance. If several
+verified artists match, you can choose one. If there’s no confirmed match,
+Videre looks for recordings from the original credit’s channel.
 
+In Now Playing, Videre can recover a missing artist link from a matching
+Topic uploader if exactly one artist matches. If only a name is available,
+Videre opens the artist’s music when the search returns one exact match.
+Otherwise you can choose a result or edit the search. For an older name
+ending in “- Topic” without a channel ID, Videre searches **Music only**
+using the artist’s name.
+
+When an upload title starts with the artist’s name and a dash, the player
+can show the song title first. Edition labels and custom titles stay intact.
 Long song titles wrap across lines. At large text sizes, scroll Now Playing to
 read the complete title and reach the controls. The displayed title, artist
 and known source follow the selected song when you skip. Reduced or disabled
@@ -507,7 +556,8 @@ the song’s audio, playback position and queue. Videre can use the playing
 upload itself or find an official video for the same recording on your
 selected instance. Local songs and audio-only downloads keep their artwork.
 
-On a phone, tap the mini player or swipe up on it to open **Now Playing**.
+On a phone, tap the mini player’s title or cover, or swipe up on it, to open
+**Now Playing**.
 **Sound** and **Versions** (when available) stay within reach as you scroll.
 Drag along the timeline to see the lyric at that point if the song has synced
 lyrics. Release to seek.

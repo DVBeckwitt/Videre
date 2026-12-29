@@ -7,12 +7,16 @@ import '../../../globals.dart';
 import '../../../l10n/generated/app_localizations.dart';
 import '../../../main.dart' show isTv;
 import '../../../playlists/models/playlist_reference.dart';
+import '../../../recommendations/recommendation_service.dart';
+import '../../../recommendations/views/recommendation_interests_editor.dart';
 import '../../../settings/states/settings.dart';
+import '../../../utils.dart' show DeviceType, getDeviceType;
 import '../../models/music_layout.dart';
 import '../components/local_music_folder.dart';
 import '../components/music_button_order.dart';
 import '../components/music_home_playlist_actions.dart';
 import '../components/music_home_playlists.dart';
+import '../components/music_starter_artists.dart';
 
 class MusicHomeEditButton extends StatelessWidget {
   const MusicHomeEditButton({super.key});
@@ -140,6 +144,9 @@ class _MusicLayoutEditorState extends State<MusicLayoutEditor> {
   Widget _homeEditor(MusicLayout layout, bool enabled) {
     final locals = AppLocalizations.of(context)!;
     final heading = Theme.of(context).textTheme.titleMedium;
+    final phone = getDeviceType() == DeviceType.phone;
+    List<MusicHomeSection> sections(MusicLayout layout) =>
+        phone ? layout.phoneHomeSections : layout.orderedHomeSections;
     const listenNow = MusicHomeSection.listenNow();
     const discover = MusicHomeSection.discover();
     final titles = {
@@ -159,7 +166,7 @@ class _MusicLayoutEditorState extends State<MusicLayoutEditor> {
                 padding: const EdgeInsets.all(16),
                 scrollable: true,
                 keyPrefix: 'music-home-section',
-                items: layout.orderedHomeSections,
+                items: sections(layout),
                 itemKey: (item) => item.playlistRef?.key ?? item.kind.name,
                 label: (item) => switch (item.kind) {
                   MusicHomeSectionKind.listenNow => locals.musicHomeListenNow,
@@ -181,7 +188,7 @@ class _MusicLayoutEditorState extends State<MusicLayoutEditor> {
                 onToggle: (item, _) => _save((layout) => layout.copyWith(
                     homeContentOrder: <MusicHomeSection>{
                       ...layout.homeContentOrder,
-                      ...layout.orderedHomeSections,
+                      ...sections(layout),
                     }.toList(),
                     homeSections: [...layout.homeSections]..remove(item))),
                 onChanged: (items) =>
@@ -225,6 +232,20 @@ class _MusicLayoutEditorState extends State<MusicLayoutEditor> {
                         ),
                       ),
                     ),
+                    if (phone && layout.homeSections.contains(discover)) ...[
+                      const Divider(),
+                      ListTile(
+                        key: const ValueKey('music-home-edit-interests'),
+                        contentPadding: EdgeInsets.zero,
+                        leading: const Icon(Icons.tune),
+                        title: Text(locals.recommendationInterests),
+                        onTap: () => showRecommendationInterestsEditor(context,
+                            service:
+                                RecommendationService.forProfile(db, _profile),
+                            domain: RecommendationDomain.music),
+                      ),
+                      const MusicStarterArtistsSection.settings(),
+                    ],
                     const Divider(),
                     Text(locals.musicHomePinnedPlaylists, style: heading),
                     MusicButtonOrder<PlaylistReference>(

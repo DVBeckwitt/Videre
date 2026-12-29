@@ -15,6 +15,7 @@ import '../../models/search_type.dart';
 import '../components/search_filters.dart';
 import '../components/pasted_link_dialog.dart';
 import '../components/search_suggestions_panel.dart';
+import '../components/voice_search_field.dart';
 import '../../states/search.dart';
 
 //Do not change, invidious doesn't allow any specific value, it's to make the paginated lists work as expected
@@ -136,7 +137,12 @@ class _SearchScreenState extends State<SearchScreen> {
                     if (!restore()) context.router.maybePop();
                   }),
                   titleSpacing: 0,
-                  title: TextField(
+                  title: VoiceSearchField(
+                    mode: VoiceSearchMode.online,
+                    onVoiceInput: (query) {
+                      search.fillVoiceDraft(query);
+                      _queryFocus.requestFocus();
+                    },
                     decoration: InputDecoration(
                       hintText: locals.search,
                       filled: true,

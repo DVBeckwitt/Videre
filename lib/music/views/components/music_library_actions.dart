@@ -708,6 +708,7 @@ class _MusicPlaylistSelectionActionsState
     final locals = AppLocalizations.of(context)!;
     final wholePlaylist = widget._wholePlaylist;
     return PopupMenuButton<Future<void> Function()>(
+      useRootNavigator: true,
       key: ValueKey(wholePlaylist
           ? 'music-whole-playlist-actions'
           : 'music-playlist-selection-actions'),
@@ -2058,7 +2059,7 @@ class MusicLibraryActions extends StatefulWidget {
         : normalizedQueueTitle(playlist?.title);
     final artists = <(String?, String?), _OpenPlayingArtist>{};
     if (!onDevice) {
-      for (final credit in music.artistNavigationCredits) {
+      for (final credit in playingArtistCredits(music, entry)) {
         final id = normalizeChannelId(credit.id);
         artists[(id, id == null ? credit.name : null)] =
             _OpenPlayingArtist(id, credit.name);
@@ -2424,7 +2425,10 @@ class MusicLibraryActions extends StatefulWidget {
   static Future<T?> showSongPopup<T>(
       BuildContext context, List<PopupMenuEntry<T>> items,
       {BoxConstraints? constraints}) async {
-    final overlay = Navigator.of(context).overlay?.context.findRenderObject();
+    final overlay = Navigator.of(context, rootNavigator: true)
+        .overlay
+        ?.context
+        .findRenderObject();
     if (overlay is! RenderBox || !overlay.hasSize) return null;
     final anchor = context.findRenderObject();
     // A sliver builder may supply its list's context instead of the row's box.
@@ -2434,6 +2438,7 @@ class MusicLibraryActions extends StatefulWidget {
         : overlay.size.center(Offset.zero);
     return showMenu<T>(
         context: context,
+        useRootNavigator: true,
         constraints: constraints ?? _songMenuConstraints(context),
         shape: _songMenuShape,
         menuPadding: _songMenuPadding,
@@ -2996,6 +3001,7 @@ class _MusicLibraryActionsState extends State<MusicLibraryActions> {
             onPressed: enabled ? () => widget.openSongMenu(context) : null);
       }
       return PopupMenuButton<_LibraryAction>(
+        useRootNavigator: true,
         tooltip: locals.musicLibraryActions,
         style: widget.iconStyle,
         constraints: MusicLibraryActions._songMenuConstraints(context),

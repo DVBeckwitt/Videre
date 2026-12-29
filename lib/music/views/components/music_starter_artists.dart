@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:clipious/search/views/components/voice_search_field.dart';
 import 'package:auto_route/auto_route.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
@@ -411,8 +412,9 @@ class _StarterArtistDialogState extends State<_StarterArtistDialog> {
                 ],
                 const SizedBox(height: 12),
                 if (canSearch)
-                  TextField(
-                    key: const ValueKey('music-starter-artist-input'),
+                  VoiceSearchField(
+                    mode: VoiceSearchMode.liveOnline,
+                    fieldKey: const ValueKey('music-starter-artist-input'),
                     controller: _name,
                     enabled: _hasSpace,
                     maxLength: MusicStarterArtists.maxNameLength,

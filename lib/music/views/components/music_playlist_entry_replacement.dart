@@ -1,3 +1,4 @@
+import 'package:clipious/search/views/components/voice_search_field.dart';
 import 'package:clipious/app/states/app.dart';
 import 'package:clipious/l10n/generated/app_localizations.dart';
 import 'package:clipious/music/models/music_catalog_search.dart';
@@ -229,8 +230,10 @@ class _ReplacementDialogState extends State<_ReplacementDialog> {
               ),
             if (missing && candidate == null) ...[
               Text(locals.musicPlaylistEntryMissing),
-              TextField(
-                key: const ValueKey('music-playlist-replacement-search'),
+              VoiceSearchField(
+                mode: VoiceSearchMode.online,
+                scope: widget.original.videoId,
+                fieldKey: const ValueKey('music-playlist-replacement-search'),
                 controller: _query,
                 enabled: !_busy,
                 textInputAction: TextInputAction.search,

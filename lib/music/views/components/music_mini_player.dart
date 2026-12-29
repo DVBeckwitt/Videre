@@ -6,6 +6,7 @@ import 'package:clipious/globals.dart';
 import 'package:clipious/l10n/generated/app_localizations.dart';
 import 'package:clipious/main.dart' show isTv;
 import 'package:clipious/music/models/music_alternate_upload.dart';
+import 'package:clipious/music/models/music_artist_identity.dart';
 import 'package:clipious/music/models/music_library_entry.dart';
 import 'package:clipious/music/models/music_mini_player_preferences.dart';
 import 'package:clipious/music/services/music_library_service.dart';
@@ -28,7 +29,12 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 
 import 'music_library_actions.dart';
 import 'music_player.dart'
-    show MusicPlaybackLabels, MusicPlaybackTitles, watchMusicTransport;
+    show
+        MusicPlaybackLabels,
+        MusicPlaybackTitles,
+        watchMusicTransport,
+        openCurrentMusicArtist;
+import 'music_song_artists.dart';
 import 'music_playback_artwork.dart';
 import 'music_playback_toggles.dart';
 import 'music_player_colors.dart';
@@ -93,7 +99,8 @@ class MusicMiniPlayer extends StatelessWidget {
     final rendition = video?.soundingMusicVersion;
     final displayEntry = rendition ?? offline;
     final displayMusic = rendition?.musicMetadata ?? music;
-    final displayTitle = labels.savedTitle(displayEntry) ?? displayMusic.title;
+    final displayTitle =
+        labels.titleOverride(displayEntry) ?? displayMusic.title;
     final artworkSize = height < targetHeight ? 40.0 : 48.0;
     final locals = AppLocalizations.of(context)!;
     final colors = musicPlayerColors(context);
@@ -178,6 +185,45 @@ class MusicMiniPlayer extends StatelessWidget {
     final largeText = MediaQuery.textScalerOf(context).scale(14) > 22;
     final visibleLyric = pending == null && !largeText ? lyric : null;
     final subtitle = statusLabel ?? visibleLyric ?? artist;
+    final app = context.read<AppCubit?>()?.state;
+    VoidCallback? openArtist;
+    if (!isTv &&
+        !onDevice &&
+        !largeText &&
+        statusLabel == null &&
+        visibleLyric == null &&
+        pending == null &&
+        artist.isNotEmpty &&
+        entry != null &&
+        app != null &&
+        state.isMini) {
+      final credits = playingArtistCredits(displayMusic, displayEntry);
+      final occurrence = (
+        app.profileId,
+        app.sessionRevision,
+        player.playlistGeneration,
+        playbackQueueId(entry)
+      );
+      if (credits.isNotEmpty) {
+        openArtist = () async {
+          final selected = credits.length == 1
+              ? credits.single
+              : await chooseMusicSongArtist(
+                  context,
+                  credits,
+                  (credit) => switch (credit.id) {
+                        final id? => labels.artistName(
+                            displayEntry,
+                            MusicArtistIdentity.catalog(id),
+                            credit.songArtistName),
+                        null => credit.songArtistName,
+                      });
+          if (!context.mounted || selected == null) return;
+          openCurrentMusicArtist(context, selected, occurrence,
+              television: false, mini: true);
+        };
+      }
+    }
     Icon errorIcon(Color color) => Icon(Icons.error_outline,
         key: const ValueKey('music-mini-error'),
         size: _errorIconSize,
@@ -186,6 +232,15 @@ class MusicMiniPlayer extends StatelessWidget {
         colors?.brightness == Brightness.light ? colors!.error : error;
     final supportingStyle =
         text.bodySmall?.copyWith(fontSize: 12, color: supporting);
+    final artistLine = Text(subtitle,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: openArtist == null
+            ? supportingStyle
+            : supportingStyle?.copyWith(
+                decoration: TextDecoration.underline,
+                decorationColor: supporting.withValues(alpha: 0.55),
+              ));
     final title = Text(
         largeText && selectionLabel != null ? selectionLabel : displayTitle,
         maxLines: 1,
@@ -285,12 +340,14 @@ class MusicMiniPlayer extends StatelessWidget {
                           ].join(', '),
                           onTap: player.showBigPlayer,
                           onLongPress: openAlbum,
-                          customSemanticsActions: openAlbum == null
-                              ? null
-                              : {
-                                  CustomSemanticsAction(
-                                      label: locals.musicOpenAlbum): openAlbum,
-                                },
+                          customSemanticsActions: {
+                            if (openAlbum != null)
+                              CustomSemanticsAction(
+                                  label: locals.musicOpenAlbum): openAlbum,
+                            if (openArtist != null)
+                              CustomSemanticsAction(
+                                  label: locals.musicOpenArtist): openArtist,
+                          },
                           excludeSemantics: true,
                           child: InkWell(
                             key: const ValueKey('music-mini-expand'),
@@ -354,10 +411,15 @@ class MusicMiniPlayer extends StatelessWidget {
                                         else
                                           title,
                                         if (!largeText && subtitle.isNotEmpty)
-                                          Text(subtitle,
-                                              maxLines: 1,
-                                              overflow: TextOverflow.ellipsis,
-                                              style: supportingStyle),
+                                          if (openArtist == null)
+                                            artistLine
+                                          else
+                                            InkWell(
+                                              key: const ValueKey(
+                                                  'music-mini-artist'),
+                                              onTap: openArtist,
+                                              child: artistLine,
+                                            ),
                                       ],
                                     ),
                                   ),

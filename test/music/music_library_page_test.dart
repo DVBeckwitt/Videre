@@ -834,6 +834,33 @@ void main() {
     await tester.pump(const Duration(milliseconds: 300));
   }
 
+  testWidgets('a narrow Saved songs voice search keeps space for its query',
+      (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(320, 640);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    mockVoiceRecognizer(() async => 'missing');
+    await tester.runAsync(() => library.save(MusicLibraryEntry.song(song)));
+    await show(tester);
+    await tapAndSettle(tester, find.text('Songs'));
+    await tapAndSettle(tester, find.byTooltip('Search saved songs'));
+    await openVoiceConsent(tester);
+    await confirmVoiceConsent(tester);
+    await tester.pumpAndSettle();
+    final field = find.byKey(const ValueKey('music-saved-songs-query'));
+    expect(tester.widget<TextField>(field).controller!.text, 'missing');
+    final editable =
+        find.descendant(of: field, matching: find.byType(EditableText));
+    expect(tester.getSize(editable).width, greaterThanOrEqualTo(96));
+    expect(find.text('No results found.'), findsOneWidget);
+    await tester
+        .tap(find.descendant(of: field, matching: find.byIcon(Icons.clear)));
+    await tester.pumpAndSettle();
+    expect(find.text('Saved song'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('History voice Find keeps Every listen and rejects old profiles',
       (tester) async {
     final pending = Completer<String?>();
@@ -3430,9 +3457,8 @@ void main() {
         lessThan(tester.getTopLeft(row(zulu)).dy));
 
     await tapAndSettle(tester, find.text('Playlists'));
-    await tapAndSettle(
-        tester, find.byKey(const ValueKey('music-library-sort')));
-    await tapAndSettle(tester, find.text('Title'));
+    await chooseOrder(tester, 'music-library-sort', 'Title',
+        () => savedLibraryOrder('playlists') == 'title:ascending');
     expectOrder([alpha, zulu, middle]);
     expect(find.byIcon(Icons.push_pin), findsNWidgets(2));
 
@@ -4034,9 +4060,8 @@ void main() {
     await show(tester);
     await tapAndSettle(
         tester, find.byKey(const ValueKey('music-library-tab-songs')));
-    await tapAndSettle(
-        tester, find.byKey(const ValueKey('music-library-sort')));
-    await tapAndSettle(tester, find.text('Title'));
+    await chooseOrder(tester, 'music-library-sort', 'Title',
+        () => savedLibraryOrder('songs') == 'title:ascending');
     await tapAndSettle(tester, find.byTooltip('Search saved songs'));
     await tester.enterText(
         find.byKey(const ValueKey('music-saved-songs-query')), 'choir');

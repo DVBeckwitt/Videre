@@ -109,6 +109,50 @@ void main() {
     await tester.pump();
   }
 
+  testWidgets('channel voice search waits for submit and preserves typed edits',
+      (tester) async {
+    const channel = MethodChannel('videre/music_voice_search');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    final responses = <Object?>[
+      null,
+      PlatformException(code: 'VOICE_SEARCH_UNAVAILABLE'),
+      '  sea\nbirds  ',
+    ];
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method == 'isAvailable') return true;
+      expect(call.method, 'recognize');
+      final response = responses.removeAt(0);
+      if (response is PlatformException) throw response;
+      return response;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    final requests = <Uri>[];
+    service = Service(httpClient: MockClient((request) async {
+      requests.add(request.url);
+      return _page([_video('Matching video')]);
+    }));
+    final uploads = ScrollController();
+    addTearDown(uploads.dispose);
+    await open(tester, uploads);
+    final input = find.byKey(_queryField);
+    await tester.enterText(input, 'draft');
+    for (final expected in ['draft', 'draft', 'sea birds']) {
+      await tester.tap(find.byTooltip('Search by voice'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Use microphone'));
+      await tester.pumpAndSettle();
+      expect(tester.widget<TextField>(input).controller!.text, expected);
+      if (responses.length == 1) {
+        expect(find.textContaining('Voice input failed'), findsOneWidget);
+      }
+      expect(requests, isEmpty);
+    }
+    await tester.tap(find.byIcon(Icons.search_rounded));
+    await tester.pumpAndSettle();
+    expect(requests.single.queryParameters['q'], 'sea birds');
+    expect(find.text('Matching video'), findsOneWidget);
+  });
+
   testWidgets('search is explicit and continues past a playlist-only page',
       (tester) async {
     final requests = <Uri>[];

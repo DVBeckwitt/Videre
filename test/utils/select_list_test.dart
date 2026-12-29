@@ -134,6 +134,62 @@ void main() {
   });
 
   for (final isTv in [false, true]) {
+    testWidgets('live selector voice search needs confirmation (TV $isTv)',
+        (tester) async {
+      const channel = MethodChannel('videre/music_voice_search');
+      final messenger = tester.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        if (call.method == 'isAvailable') return true;
+        expect(call.method, 'recognize');
+        return 'coastal trail';
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      final requests = <String>[];
+      Future<List<String>> search(String query) async {
+        requests.add(query);
+        return ['Channel for $query'];
+      }
+
+      await tester.pumpWidget(MaterialApp(
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: isTv
+            ? SearchableSelectFromListScreen<String>(
+                title: 'Channel',
+                fetchItems: search,
+                onSelect: (_) {},
+                titleBuilder: (item) => item,
+                descriptionBuilder: (_) => null,
+              )
+            : SelectList<String>(
+                title: 'Channel',
+                values: null,
+                asyncSearch: search,
+                itemBuilder: (item, _) => Text(item),
+                onSelect: (_) {},
+              ),
+      ));
+      await tester.pumpAndSettle();
+      for (final action in ['Cancel', 'Search']) {
+        await tester.tap(find.byTooltip('Search by voice'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Use microphone'));
+        await tester.pumpAndSettle();
+        expect(find.text('coastal trail'), findsOneWidget);
+        expect(requests, isEmpty);
+        await tester.tap(find.widgetWithText(
+            action == 'Cancel' ? TextButton : FilledButton, action));
+        await tester.pumpAndSettle();
+        if (action == 'Cancel') {
+          expect(requests, isEmpty);
+          expect(find.text('coastal trail'), findsNothing);
+        }
+      }
+      expect(requests, ['coastal trail']);
+      expect(find.text('Channel for coastal trail'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+
     testWidgets('${isTv ? 'TV' : 'phone'} selector shows recoverable failures',
         (tester) async {
       var fail = true;

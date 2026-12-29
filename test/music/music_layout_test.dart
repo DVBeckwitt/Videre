@@ -41,6 +41,38 @@ void main() {
     expect(MusicLayout.decode(hidden.encode()).homeSections, isEmpty);
   });
 
+  test('phone defaults prioritize songs and respect saved home layouts', () {
+    const defaults = MusicLayout.defaults();
+    const shortcut = MusicHomeSection.shortcuts();
+    const songs = MusicHomeSection.forYou();
+    const listen = MusicHomeSection.listenNow();
+    const discover = MusicHomeSection.discover();
+    expect(defaults.phoneHomeSections.take(5), const [
+      listen,
+      MusicHomeSection.familiar(),
+      discover,
+      MusicHomeSection.quickPicks(),
+      songs,
+    ]);
+    expect(defaults.phoneHomeSections,
+        unorderedEquals(defaults.orderedHomeSections));
+    final reordered = defaults.reorderHomeSections([
+      shortcut,
+      ...defaults.phoneHomeSections.where((section) => section != shortcut)
+    ]);
+    expect(MusicLayout.decode(reordered.encode()).phoneHomeSections.first,
+        shortcut);
+    for (final sections in [
+      [discover, listen],
+      [listen],
+      [discover],
+      [const MusicHomeSection.playlist(public), listen],
+    ]) {
+      final saved = defaults.copyWith(homeSections: sections);
+      expect(saved.phoneHomeSections, saved.orderedHomeSections);
+    }
+  });
+
   test('actual Home order migrates defaults and retains unavailable sections',
       () {
     const listen = MusicHomeSection.listenNow();

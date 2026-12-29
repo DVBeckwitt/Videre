@@ -1,6 +1,14 @@
 import 'package:clipious/content_filter/community_models.dart';
 import 'package:clipious/utils/models/image_object.dart';
 
+final _topicLabel = RegExp(r'^(.*?)\s+-\s+topic$', caseSensitive: false);
+
+String? musicTopicArtistName(String? name) {
+  if (name == null) return null;
+  final artist = _topicLabel.firstMatch(name.trim())?.group(1)?.trim();
+  return artist == null || artist.isEmpty ? null : artist;
+}
+
 String? musicUploaderChannelId(String? authorId, String? authorUrl) =>
     normalizeChannelId(authorId) ??
     normalizeChannelId(authorUrl) ??
@@ -28,6 +36,8 @@ class MusicArtistCredit {
 
   const MusicArtistCredit(
       {required this.name, this.id, this.inferredFromUploader = false});
+
+  String get songArtistName => musicTopicArtistName(name) ?? name;
 
   /// Catalog responses may supply fewer channel links than artist names.
   /// A link belongs to a single occurrence, even when names are repeated.
@@ -102,6 +112,30 @@ bool mergeMusicPerformerIds(
 }
 
 extension MusicCreditList on List<MusicArtistCredit> {
+  List<MusicArtistCredit> withTopicUploader(
+      String? author, String? authorId, String? authorUrl,
+      {String? fallback}) {
+    final topic = musicTopicArtistName(author);
+    if (topic == null) return this;
+    final id = musicUploaderChannelId(authorId, authorUrl);
+    if (id == null || any((credit) => credit.id == id)) return this;
+    final credits = isEmpty && fallback != null
+        ? [MusicArtistCredit(name: fallback)]
+        : this;
+    final match = credits
+        .where((credit) => credit.songArtistName.trim() == topic)
+        .singleOrNull;
+    if (match == null || match.id != null) return this;
+    return [
+      for (final credit in credits)
+        if (credit == match)
+          MusicArtistCredit(
+              name: credit.name, id: id, inferredFromUploader: true)
+        else
+          credit,
+    ];
+  }
+
   List<String> get artistNames => [for (final credit in this) credit.name];
 
   List<MusicArtist> get artistLinks => [

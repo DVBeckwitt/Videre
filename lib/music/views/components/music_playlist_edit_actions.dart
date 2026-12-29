@@ -183,6 +183,7 @@ class MusicPlaylistEditActions extends StatelessWidget {
                 .length ==
             2;
     return PopupMenuButton<_EditAction>(
+      useRootNavigator: true,
       key: const ValueKey('music-playlist-edit'),
       tooltip:
           locked ? locals.musicPlaylistLocked : locals.musicPlaylistEditing,

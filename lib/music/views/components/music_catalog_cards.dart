@@ -2,6 +2,7 @@ import 'package:clipious/music/models/music_card_origin.dart';
 import 'package:clipious/music/models/music_track.dart';
 import 'package:clipious/music/views/components/music_card_playback.dart';
 import 'package:clipious/music/views/components/music_selection_row.dart';
+import 'package:clipious/music/views/components/music_song_artists.dart';
 import 'package:clipious/music/views/components/music_song_hold.dart';
 import 'package:clipious/music/views/components/community_music_artwork.dart';
 import 'package:clipious/utils/models/image_object.dart';
@@ -15,6 +16,7 @@ class MusicCatalogCard extends StatefulWidget {
   final String? subtitle;
   final List<ImageObject> thumbnails;
   final MusicTrack? song;
+  final bool Function()? canOpenArtists;
   final VoidCallback onOpen;
   final VoidCallback? onLongPress;
   final VoidCallback? onSelect;
@@ -30,6 +32,7 @@ class MusicCatalogCard extends StatefulWidget {
     required this.title,
     this.thumbnails = const [],
     this.song,
+    this.canOpenArtists,
     required this.onOpen,
     this.onLongPress,
     this.onSelect,
@@ -181,13 +184,24 @@ class _MusicCatalogCardState extends State<MusicCatalogCard> {
                 ),
                 if (widget.subtitle?.isNotEmpty == true) ...[
                   const SizedBox(height: 2),
-                  Text(
-                    widget.subtitle!,
-                    style: subtitle?.copyWith(
-                        color: colors.onSurfaceVariant, height: 1.3),
-                    maxLines: compact ? 1 : 2,
-                    overflow: TextOverflow.ellipsis,
-                  ),
+                  if (song != null &&
+                      widget.selected == null &&
+                      widget.canOpenArtists != null &&
+                      song.artistCredits.isNotEmpty)
+                    MusicSongArtists(
+                      credits: song.artistCredits,
+                      isCurrent: widget.canOpenArtists!,
+                      style: subtitle?.copyWith(
+                          color: colors.onSurfaceVariant, height: 1.3),
+                    )
+                  else
+                    Text(
+                      widget.subtitle!,
+                      style: subtitle?.copyWith(
+                          color: colors.onSurfaceVariant, height: 1.3),
+                      maxLines: compact ? 1 : 2,
+                      overflow: TextOverflow.ellipsis,
+                    ),
                 ],
               ],
             ),
@@ -229,8 +243,13 @@ class MusicCatalogShelf extends StatelessWidget {
   final int itemCount;
   final IndexedWidgetBuilder itemBuilder;
 
+  final bool compact;
+
   const MusicCatalogShelf(
-      {super.key, required this.itemCount, required this.itemBuilder});
+      {super.key,
+      required this.itemCount,
+      required this.itemBuilder,
+      this.compact = false});
 
   @override
   Widget build(BuildContext context) {
@@ -238,10 +257,12 @@ class MusicCatalogShelf extends StatelessWidget {
       final width = constraints.maxWidth < 600 ? 128.0 : 160.0;
       final scaler = MediaQuery.textScalerOf(context);
       final text = Theme.of(context).textTheme;
-      final height = width +
-          16 +
-          scaler.scale(text.bodyLarge!.fontSize!) * 1.3 * 2 +
-          scaler.scale(text.bodyMedium!.fontSize!) * 1.3 * 2;
+      final height = compact
+          ? MusicCatalogCard.compactHeight(context, width)
+          : width +
+              16 +
+              scaler.scale(text.bodyLarge!.fontSize!) * 1.3 * 2 +
+              scaler.scale(text.bodyMedium!.fontSize!) * 1.3 * 2;
       // A real nested horizontal scrollable owns shelf drags, including at its
       // ends, so a gesture on artwork cannot switch the enclosing app page.
       return SizedBox(
@@ -251,7 +272,7 @@ class MusicCatalogShelf extends StatelessWidget {
           scrollDirection: Axis.horizontal,
           physics: const AlwaysScrollableScrollPhysics(),
           itemCount: itemCount,
-          separatorBuilder: (_, __) => const SizedBox(width: 24),
+          separatorBuilder: (_, __) => SizedBox(width: compact ? 12 : 24),
           itemBuilder: (context, index) => SizedBox(
             width: width,
             child: itemBuilder(context, index),

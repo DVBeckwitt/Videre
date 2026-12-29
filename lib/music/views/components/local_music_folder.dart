@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:clipious/search/views/components/voice_search_field.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
@@ -1587,7 +1588,7 @@ class _LocalTrackBrowserState extends State<_LocalTrackBrowser> {
               child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    TextField(
+                    VoiceSearchField(
                       controller: _search,
                       enabled: selected == null,
                       textInputAction: TextInputAction.search,

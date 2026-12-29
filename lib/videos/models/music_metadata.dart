@@ -72,6 +72,16 @@ class MusicMetadata {
         'thumbnails': thumbnails.map((image) => image.toJson()).toList(),
       };
 
+  MusicMetadata withUnlinkedArtist(String name) => MusicMetadata(
+      title: title,
+      artist: name,
+      artistCredits: [MusicArtistCredit(name: name)],
+      album: album,
+      albumPlaylistId: albumPlaylistId,
+      thumbnails: thumbnails,
+      isArtTrack: isArtTrack,
+      versionOrigin: versionOrigin);
+
   MusicMetadata withVersionOrigin(MusicVersionOrigin? origin) => MusicMetadata(
       title: title,
       artist: artist,

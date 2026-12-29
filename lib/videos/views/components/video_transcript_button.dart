@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:clipious/search/views/components/voice_search_field.dart';
 import 'package:clipious/utils/motion.dart';
 import 'package:clipious/globals.dart';
 import 'package:clipious/l10n/generated/app_localizations.dart';
@@ -571,8 +572,9 @@ class _VideoTranscriptSheetState extends State<_VideoTranscriptSheet> {
                   },
           ),
           const SizedBox(height: 12),
-          TextField(
-            key: const ValueKey('video-transcript-search'),
+          VoiceSearchField(
+            scope: (widget.video.videoId, _selectedCaptionIndex),
+            fieldKey: const ValueKey('video-transcript-search'),
             controller: _searchController,
             focusNode: _searchFocus,
             onTap: _pauseFollowing,

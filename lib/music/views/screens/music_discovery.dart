@@ -88,10 +88,17 @@ class MusicHomePage extends StatefulWidget {
   final bool showHeaderBack;
   final MusicChartProviders? chartProviders;
 
+  final MusicSectionTabs? sectionTabs;
+  final MusicHomeFilter? phoneFilter;
+  final ValueChanged<MusicHomeFilter>? onBrowse;
+
   const MusicHomePage({
     super.key,
     required this.onSearch,
     required this.onLibrary,
+    this.sectionTabs,
+    this.phoneFilter,
+    this.onBrowse,
     this.showSearchShortcut = true,
     this.headerActions,
     this.showHeaderBack = false,
@@ -104,7 +111,7 @@ class MusicHomePage extends StatefulWidget {
 
 /// Local bookmarks and a bounded, category-checked Invidious selection. The
 /// upstream trending endpoint no longer provides a Music category.
-enum _DiscoverFilter { forYou, genres, charts }
+enum MusicHomeFilter { forYou, genres, charts }
 
 class MusicHomePageState extends State<MusicHomePage> {
   final _scroll = ScrollController();
@@ -113,10 +120,11 @@ class MusicHomePageState extends State<MusicHomePage> {
   final _genres = GlobalKey<_MusicExploreState>();
   final _filterFocus = {
     if (isTv)
-      for (final filter in _DiscoverFilter.values) filter: FocusNode(),
+      for (final filter in MusicHomeFilter.values) filter: FocusNode(),
   };
   final _podcasts = GlobalKey();
-  _DiscoverFilter _filter = _DiscoverFilter.forYou;
+  MusicHomeFilter _localFilter = MusicHomeFilter.forYou;
+  MusicHomeFilter get _filter => widget.phoneFilter ?? _localFilter;
   final _loading = _DiscoveryLoading();
   final _songSelection = MusicDiscoverySelectionOwner();
 
@@ -131,7 +139,11 @@ class MusicHomePageState extends State<MusicHomePage> {
   Future<void>? refresh() => _songs.currentState
       ?._refreshHome(_DiscoverySession(context.read<AppCubit>().state));
 
-  void _showDiscovery([_DiscoverFilter? filter]) {
+  void _showDiscovery([MusicHomeFilter? filter]) {
+    if (filter != null && widget.onBrowse != null) {
+      widget.onBrowse!(filter);
+      return;
+    }
     final shortcut = isTv ? FocusManager.instance.primaryFocus : null;
     void reveal() {
       if (!mounted || filter != null && filter != _filter) return;
@@ -140,7 +152,7 @@ class MusicHomePageState extends State<MusicHomePage> {
           (!shortcut.hasPrimaryFocus || songs?._homeVisible != true)) {
         return;
       }
-      final chart = filter == _DiscoverFilter.charts
+      final chart = filter == MusicHomeFilter.charts
           ? songs?._freshSelection.currentState
           : null;
       final target = chart?.context ?? _discovery.currentContext;
@@ -152,7 +164,7 @@ class MusicHomePageState extends State<MusicHomePage> {
     }
 
     if (filter != null && filter != _filter) {
-      setState(() => _filter = filter);
+      setState(() => _localFilter = filter);
       WidgetsBinding.instance.addPostFrameCallback((_) => reveal());
     } else {
       reveal();
@@ -186,9 +198,23 @@ class MusicHomePageState extends State<MusicHomePage> {
     final locals = AppLocalizations.of(context)!;
     final layout = context.select((SettingsCubit? settings) =>
         settings?.state.musicLayout ?? const MusicLayout.defaults());
-    final ordered = layout.orderedHomeSections;
+    final phone = widget.phoneFilter != null;
+    final forYou = _filter == MusicHomeFilter.forYou;
+    final ordered =
+        phone ? layout.phoneHomeSections : layout.orderedHomeSections;
     final firstSection =
         ordered.where(layout.homeSections.contains).firstOrNull;
+    final visible = phone
+        ? ordered.where((section) => switch (section.kind) {
+              MusicHomeSectionKind.listenNow => false,
+              MusicHomeSectionKind.discover ||
+              MusicHomeSectionKind.genres ||
+              MusicHomeSectionKind.charts ||
+              MusicHomeSectionKind.releases =>
+                true,
+              _ => forYou,
+            })
+        : ordered;
     final headerActions = widget.headerActions;
     bool showSectionHeading(MusicHomeSection section) =>
         headerActions == null || section != firstSection;
@@ -200,6 +226,7 @@ class MusicHomePageState extends State<MusicHomePage> {
             Set<String> displayedIds, List<MusicTrack> familiarTracks) =>
         _DiscoverySongs(
           key: _songs,
+          phone: phone,
           displayedIds: displayedIds,
           familiarTracks: familiarTracks,
           listenNowVisible: hasListenNow,
@@ -208,11 +235,18 @@ class MusicHomePageState extends State<MusicHomePage> {
           refreshGenres: () =>
               _genres.currentState?.refresh() ?? Future.value(),
           builder: (fresh, songs, preloadGenres) => _DiscoveryScroll(
-            storageKey: 'music-home',
+            storageKey:
+                phone && !forYou ? 'music-home-${_filter.name}' : 'music-home',
             controller: _scroll,
             children: [
-              for (final section in ordered)
-                if (section.kind == MusicHomeSectionKind.podcasts)
+              for (final section in visible)
+                if (phone && section == const MusicHomeSection.discover()) ...[
+                  if (source == null && !forYou && !session.globalLoading)
+                    const Align(
+                        alignment: AlignmentDirectional.centerStart,
+                        child: BrowseOfflineMusicButton()),
+                  if (forYou) const _SnoozedSongs(),
+                ] else if (section.kind == MusicHomeSectionKind.podcasts)
                   _MusicHomePodcasts(key: _podcasts)
                 else if (section.kind == MusicHomeSectionKind.pins) ...[
                   if (hasListenNow)
@@ -226,30 +260,32 @@ class MusicHomePageState extends State<MusicHomePage> {
                       onLibrary: widget.onLibrary,
                       onDiscover: hasDiscover ? _showDiscovery : null,
                       onCharts: hasDiscover
-                          ? () => _showDiscovery(_DiscoverFilter.charts)
+                          ? () => _showDiscovery(MusicHomeFilter.charts)
                           : null,
                     ),
                 ] else if (section.kind == MusicHomeSectionKind.familiar) ...[
                   if (hasListenNow)
                     KeyedSubtree(key: ValueKey(section), child: familiar),
                 ] else if (section.kind == MusicHomeSectionKind.quickPicks) ...[
-                  if (hasDiscover && _filter == _DiscoverFilter.forYou)
+                  if (hasDiscover && _filter == MusicHomeFilter.forYou)
                     KeyedSubtree(key: ValueKey(section), child: picks),
                 ] else if (section.kind == MusicHomeSectionKind.forYou) ...[
-                  if (hasDiscover && _filter == _DiscoverFilter.forYou)
-                    KeyedSubtree(key: ValueKey(section), child: songs),
+                  if (hasDiscover && _filter == MusicHomeFilter.forYou)
+                    KeyedSubtree(
+                        key: phone ? _discovery : ValueKey(section),
+                        child: songs),
                 ] else if (section.kind == MusicHomeSectionKind.genres) ...[
                   if (hasDiscover)
                     _MusicExplore(
                       key: _genres,
-                      selected: _filter == _DiscoverFilter.genres,
+                      selected: _filter == MusicHomeFilter.genres,
                       preload: preloadGenres,
                     ),
                 ] else if (section.kind == MusicHomeSectionKind.releases) ...[
-                  if (hasDiscover && _filter != _DiscoverFilter.charts)
+                  if (hasDiscover && _filter != MusicHomeFilter.charts)
                     KeyedSubtree(key: ValueKey(section), child: fresh),
                 ] else if (section.kind == MusicHomeSectionKind.charts) ...[
-                  if (hasDiscover && _filter == _DiscoverFilter.charts)
+                  if (hasDiscover && _filter == MusicHomeFilter.charts)
                     KeyedSubtree(key: ValueKey(section), child: fresh),
                 ] else if (section.playlistRef case final reference?)
                   MusicHomePlaylistSection(
@@ -275,9 +311,9 @@ class MusicHomePageState extends State<MusicHomePage> {
                           runSpacing: 4,
                           children: [
                             for (final (filter, label) in [
-                              (_DiscoverFilter.forYou, locals.musicHomeForYou),
-                              (_DiscoverFilter.genres, locals.musicHomeGenres),
-                              (_DiscoverFilter.charts, locals.musicHomeCharts),
+                              (MusicHomeFilter.forYou, locals.musicHomeForYou),
+                              (MusicHomeFilter.genres, locals.musicHomeGenres),
+                              (MusicHomeFilter.charts, locals.musicHomeCharts),
                             ])
                               ChoiceChip(
                                 key: ValueKey(
@@ -286,16 +322,16 @@ class MusicHomePageState extends State<MusicHomePage> {
                                 label: Text(label),
                                 selected: _filter == filter,
                                 onSelected: (_) {
-                                  if (filter == _DiscoverFilter.charts &&
+                                  if (filter == MusicHomeFilter.charts &&
                                       !isTv &&
                                       layout.homeContentOrder.isNotEmpty) {
                                     _showDiscovery(filter);
                                   } else {
-                                    setState(() => _filter = filter);
+                                    setState(() => _localFilter = filter);
                                   }
                                 },
                               ),
-                            if (_filter == _DiscoverFilter.forYou)
+                            if (_filter == MusicHomeFilter.forYou)
                               ActionChip(
                                 key:
                                     const ValueKey('music-home-edit-interests'),
@@ -311,13 +347,13 @@ class MusicHomePageState extends State<MusicHomePage> {
                           ],
                         ),
                         if (source == null &&
-                            _filter != _DiscoverFilter.forYou &&
+                            _filter != MusicHomeFilter.forYou &&
                             !session.globalLoading)
                           const Align(
                             alignment: AlignmentDirectional.centerStart,
                             child: BrowseOfflineMusicButton(),
                           ),
-                        if (_filter == _DiscoverFilter.forYou) ...[
+                        if (_filter == MusicHomeFilter.forYou) ...[
                           const MusicStarterArtistsSection(),
                           const _SnoozedSongs(),
                         ],
@@ -334,9 +370,9 @@ class MusicHomePageState extends State<MusicHomePage> {
         child: hasListenNow || hasDiscover
             ? MusicRecommendationShelves(
                 key: ValueKey(('recommendations', source?.hashCode)),
-                listenNowVisible: hasListenNow,
-                discoverVisible:
-                    hasDiscover && _filter == _DiscoverFilter.forYou,
+                phone: phone,
+                listenNowVisible: hasListenNow && (!phone || forYou),
+                discoverVisible: hasDiscover && forYou,
                 builder: content,
               )
             : content(context, const SizedBox.shrink(), const SizedBox.shrink(),
@@ -367,8 +403,9 @@ class MusicHomePageState extends State<MusicHomePage> {
     };
     return Column(children: [
       MusicTabHeader(
-        title: title,
+        title: phone ? locals.music : title,
         actions: headerActions,
+        sectionTabs: widget.sectionTabs,
         showBack: widget.showHeaderBack,
       ),
       Expanded(child: contentWithStatus),
@@ -849,7 +886,8 @@ class _DiscoveryPages {
 }
 
 class _DiscoverySongs extends StatefulWidget {
-  final _DiscoverFilter? filter;
+  final bool phone;
+  final MusicHomeFilter? filter;
   final Set<String> displayedIds;
   final List<MusicTrack> familiarTracks;
   final bool listenNowVisible;
@@ -858,6 +896,7 @@ class _DiscoverySongs extends StatefulWidget {
   final Widget Function(Widget fresh, Widget songs, bool preloadGenres) builder;
   const _DiscoverySongs({
     super.key,
+    required this.phone,
     required this.filter,
     required this.displayedIds,
     required this.familiarTracks,
@@ -1208,7 +1247,7 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
       (ModalRoute.of(context)?.isCurrent ?? true);
 
   bool get _pageVisible =>
-      _homeVisible && widget.filter == _DiscoverFilter.forYou;
+      _homeVisible && widget.filter == MusicHomeFilter.forYou;
 
   bool _current(_DiscoverySession session, String? artist) =>
       _pageVisible &&
@@ -1774,8 +1813,8 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
   }
 
   Future<void> _refreshHome(_DiscoverySession session) async {
-    if (widget.filter == _DiscoverFilter.genres) return widget.refreshGenres();
-    if (widget.filter == _DiscoverFilter.charts) {
+    if (widget.filter == MusicHomeFilter.genres) return widget.refreshGenres();
+    if (widget.filter == MusicHomeFilter.charts) {
       await _freshSelection.currentState?.refreshShelves();
       return;
     }
@@ -2279,7 +2318,7 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
     // A partial grid is still competing for the instance. Yield as soon as
     // the visible page fills, runs out of candidates or fails. Explicit
     // navigation to Charts and Genres never waits for this background work.
-    final fillingPage = widget.filter == _DiscoverFilter.forYou &&
+    final fillingPage = widget.filter == MusicHomeFilter.forYou &&
         songs.length < display.visibleSlots &&
         !failed &&
         (needsMore ||
@@ -2296,6 +2335,7 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
     return widget.builder(
         _FreshSelection(
           key: _freshSelection,
+          phone: widget.phone,
           session: session,
           filter: widget.filter,
           preload: preload,
@@ -2321,10 +2361,17 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
             if (!_paused)
               Row(children: [
                 Expanded(
-                  child: Text(locals.musicDiscoverHint,
-                      style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                          color:
-                              Theme.of(context).colorScheme.onSurfaceVariant)),
+                  child: widget.phone
+                      ? Text(locals.musicHomeDiscover,
+                          style: Theme.of(context).textTheme.titleLarge)
+                      : Text(locals.musicDiscoverHint,
+                          style: Theme.of(context)
+                              .textTheme
+                              .bodyMedium
+                              ?.copyWith(
+                                  color: Theme.of(context)
+                                      .colorScheme
+                                      .onSurfaceVariant)),
                 ),
                 if (songs.isNotEmpty ||
                     (batch != null &&
@@ -2484,7 +2531,8 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
                       key: ValueKey('music-discovery-${song.videoId}'),
                       compact: true,
                       title: song.title,
-                      subtitle: song.artists.join(', '),
+                      subtitle: song.musicMetadata.artist,
+                      canOpenArtists: widget.phone ? currentSong : null,
                       song: song,
                       showPlayIndicator: true,
                       cardOrigin: cardOrigin,
@@ -3124,7 +3172,8 @@ bool _sameSession(AppState initial, AppState current) =>
     initial.server == current.server;
 
 class _FreshSelection extends StatefulWidget {
-  final _DiscoverFilter? filter;
+  final bool phone;
+  final MusicHomeFilter? filter;
   final _DiscoverySession session;
   final List<String> artists;
   final bool preload;
@@ -3133,6 +3182,7 @@ class _FreshSelection extends StatefulWidget {
 
   const _FreshSelection(
       {super.key,
+      required this.phone,
       required this.session,
       required this.artists,
       required this.filter,
@@ -3244,7 +3294,7 @@ class _FreshSelectionState extends State<_FreshSelection>
     } else if (widget.filter != oldWidget.filter ||
         !listEquals(widget.artists, oldWidget.artists)) {
       if (oldWidget.filter != widget.filter) {
-        if (widget.filter != _DiscoverFilter.charts) {
+        if (widget.filter != MusicHomeFilter.charts) {
           if (_chartProvider != MusicChartProvider.youtubeMusic) {
             _cancelChart();
             // Keep the preview, but let the registry check its expiry and
@@ -3254,7 +3304,7 @@ class _FreshSelectionState extends State<_FreshSelection>
           _suspendGenreRequests();
           _storePrepared = false;
         }
-        if (oldWidget.filter == _DiscoverFilter.charts &&
+        if (oldWidget.filter == MusicHomeFilter.charts &&
             _chartFailure != null) {
           _retryChartOnVisit = true;
         }
@@ -3264,7 +3314,7 @@ class _FreshSelectionState extends State<_FreshSelection>
             _chartCooldown == null &&
             !musicDiscoveryMustStop(chartError) &&
             isMusicBrowseConnectionFailure(chartError);
-        if (widget.filter == _DiscoverFilter.charts &&
+        if (widget.filter == MusicHomeFilter.charts &&
             (_retryChartOnVisit || failedPreload)) {
           _retryChartOnVisit = false;
           _chartPrepared = false;
@@ -3387,7 +3437,7 @@ class _FreshSelectionState extends State<_FreshSelection>
 
   bool get _wantsChart =>
       _visible &&
-      (widget.filter == _DiscoverFilter.charts ||
+      (widget.filter == MusicHomeFilter.charts ||
           _chartProvider == MusicChartProvider.youtubeMusic &&
               widget.filter != null &&
               (widget.preload || _chartRequest != null));
@@ -3506,7 +3556,7 @@ class _FreshSelectionState extends State<_FreshSelection>
 
   void _setChartPreferences(MusicChartPreferences preferences,
       {required bool reload}) {
-    if (!_current(widget.session) || widget.filter != _DiscoverFilter.charts) {
+    if (!_current(widget.session) || widget.filter != MusicHomeFilter.charts) {
       return;
     }
     final owner = _chartOwner;
@@ -3585,7 +3635,7 @@ class _FreshSelectionState extends State<_FreshSelection>
             : !supplementOnly && _rankedChart.isEmpty) ||
         !_sameScope(session) ||
         !_supplementVisible ||
-        widget.filter != _DiscoverFilter.charts ||
+        widget.filter != MusicHomeFilter.charts ||
         !refresh &&
             (_genreLoading ||
                 _genreFailed ||
@@ -3597,7 +3647,7 @@ class _FreshSelectionState extends State<_FreshSelection>
     // started for that chart finish while the picker is open.
     bool current() =>
         revision == _genreRevision &&
-        widget.filter == _DiscoverFilter.charts &&
+        widget.filter == MusicHomeFilter.charts &&
         _sameScope(session);
     setState(() {
       _genreLoading = true;
@@ -3645,7 +3695,7 @@ class _FreshSelectionState extends State<_FreshSelection>
     if (widget.filter != null) widget.onChartSettled(true);
   }
 
-  Future<void> refreshShelves() => widget.filter == _DiscoverFilter.charts
+  Future<void> refreshShelves() => widget.filter == MusicHomeFilter.charts
       ? _loadChart(refresh: true)
       : _loadReleases(refresh: true);
 
@@ -3891,7 +3941,7 @@ class _FreshSelectionState extends State<_FreshSelection>
     if (_wantsChart) {
       _prepareChart(session);
     }
-    if (filter == _DiscoverFilter.charts) {
+    if (filter == MusicHomeFilter.charts) {
       if (_chartProvider != MusicChartProvider.youtubeMusic) {
         return _buildChart(context, session);
       }
@@ -3899,7 +3949,7 @@ class _FreshSelectionState extends State<_FreshSelection>
           listenable: session.playability.changes,
           builder: (context, _) => _buildChart(context, session));
     }
-    if (filter != _DiscoverFilter.forYou) return const SizedBox.shrink();
+    if (filter != MusicHomeFilter.forYou) return const SizedBox.shrink();
 
     if (visible) {
       final cache = session.cache;
@@ -4104,7 +4154,7 @@ class _FreshSelectionState extends State<_FreshSelection>
     final preferencesRevision = _preferencesRevision;
     bool sameEdition() =>
         mounted &&
-        widget.filter == _DiscoverFilter.charts &&
+        widget.filter == MusicHomeFilter.charts &&
         generation == _chartGeneration &&
         preferencesRevision == _preferencesRevision &&
         _chartProvider == provider &&
@@ -4169,7 +4219,7 @@ class _FreshSelectionState extends State<_FreshSelection>
         (!stock || !_partialChartTracks) &&
         !_storePrepared &&
         !_storeLoading &&
-        widget.filter == _DiscoverFilter.charts &&
+        widget.filter == MusicHomeFilter.charts &&
         _supplementVisible;
     if (startStore) {
       WidgetsBinding.instance.addPostFrameCallback((_) async {
@@ -4319,6 +4369,7 @@ class _FreshSelectionState extends State<_FreshSelection>
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         MusicTopChartHeader(
+          compact: widget.phone,
           chart: stock ? chart : null,
           provider: provider,
           sourceFocusNodes: _sourceFocus,
@@ -4350,7 +4401,7 @@ class _FreshSelectionState extends State<_FreshSelection>
                       genre,
                       () =>
                           _sameScope(session) &&
-                          widget.filter == _DiscoverFilter.charts &&
+                          widget.filter == MusicHomeFilter.charts &&
                           _chartProvider == provider &&
                           _chartGenre == genre);
                 },
@@ -4424,6 +4475,7 @@ class _FreshSelectionState extends State<_FreshSelection>
                   key: ValueKey((chart.playlistId, index, track.videoId)),
                   track: track,
                   rank: stockRanks[track.videoId],
+                  canOpenArtists: widget.phone ? current : null,
                   cardOrigin: cardOrigin,
                   selected: selected,
                   onSelect: select,

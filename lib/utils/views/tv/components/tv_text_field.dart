@@ -1,12 +1,13 @@
 import 'package:clipious/utils/motion.dart';
 import 'package:auto_route/auto_route.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:clipious/globals.dart';
 import 'package:clipious/router.dart';
 import 'package:clipious/utils.dart';
 import 'package:clipious/utils/views/tv/components/tv_overscan.dart';
 
-class TvTextField extends StatelessWidget {
+class TvTextField extends StatefulWidget {
   final TextEditingController controller;
   final bool? autofocus;
   final bool? autocorrect;
@@ -51,20 +52,48 @@ class TvTextField extends StatelessWidget {
   }
 
   @override
+  State<TvTextField> createState() => _TvTextFieldState();
+}
+
+class _TvTextFieldState extends State<TvTextField> {
+  LogicalKeyboardKey? _pressed;
+
+  KeyEventResult _handleSelect(FocusNode node, KeyEvent event) {
+    final key = event.logicalKey;
+    if (!node.hasPrimaryFocus ||
+        !isOk(key, physicalKeyboardKey: event.physicalKey)) {
+      return KeyEventResult.ignored;
+    }
+    if (event is KeyDownEvent) _pressed = key;
+    // A dialog can return focus between the press and release of Select.
+    if (_pressed != key) return KeyEventResult.ignored;
+    if (event is KeyUpEvent) {
+      _pressed = null;
+      if (ModalRoute.isCurrentOf(context) != false) {
+        widget.openTextField(context);
+      }
+    }
+    return KeyEventResult.handled;
+  }
+
+  @override
   Widget build(BuildContext context) {
     ColorScheme colors = Theme.of(context).colorScheme;
     var textTheme = Theme.of(context).textTheme;
 
     return Focus(
-      autofocus: autofocus ?? false,
-      onFocusChange: onFocusChanged,
-      focusNode: focusNode,
-      onKeyEvent: (node, event) =>
-          onTvSelect(event, context, (context) => openTextField(context)),
+      autofocus: widget.autofocus ?? false,
+      onFocusChange: (focused) {
+        if (!focused) _pressed = null;
+        widget.onFocusChanged?.call(focused);
+      },
+      focusNode: widget.focusNode,
+      onKeyEvent: _handleSelect,
       child: Builder(builder: (ctx) {
         bool hasFocus = Focus.of(ctx).hasFocus;
 
-        bool showLabel = controller.text.isEmpty && decoration?.label != null;
+        bool showLabel =
+            widget.controller.text.isEmpty && widget.decoration?.label != null;
 
         return Padding(
           padding: const EdgeInsets.all(8.0),
@@ -77,7 +106,7 @@ class TvTextField extends StatelessWidget {
               padding: const EdgeInsets.all(8.0),
               child: Row(
                 children: [
-                  leading ?? const SizedBox.shrink(),
+                  widget.leading ?? const SizedBox.shrink(),
                   Expanded(
                     child: Container(
                         decoration: BoxDecoration(
@@ -88,16 +117,16 @@ class TvTextField extends StatelessWidget {
                         child: Padding(
                           padding: const EdgeInsets.all(8.0),
                           child: showLabel
-                              ? decoration!.label!
+                              ? widget.decoration!.label!
                               : Text(
-                                  (obscureText ?? false)
+                                  (widget.obscureText ?? false)
                                       ? "************"
-                                      : controller.text,
+                                      : widget.controller.text,
                                   style: textTheme.bodyLarge,
                                 ),
                         )),
                   ),
-                  trailing ?? const SizedBox.shrink()
+                  widget.trailing ?? const SizedBox.shrink()
                 ],
               ),
             ),

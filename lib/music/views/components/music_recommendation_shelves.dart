@@ -32,6 +32,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 
 import 'music_card_playback.dart';
+import 'music_catalog_cards.dart';
+import 'music_song_artists.dart';
 import 'music_browse_preload.dart';
 import 'community_music_artwork.dart';
 import 'music_discovery_snooze.dart';
@@ -210,12 +212,14 @@ class MusicRecommendationShelves extends StatelessWidget {
   final MusicHomeRecommendationsBuilder builder;
   final bool listenNowVisible;
   final bool discoverVisible;
+  final bool phone;
 
   const MusicRecommendationShelves({
     super.key,
     required this.builder,
     this.listenNowVisible = true,
     this.discoverVisible = true,
+    this.phone = false,
   });
 
   @override
@@ -1238,6 +1242,7 @@ class _ProfileMusicShelvesState extends State<_ProfileMusicShelves>
       isCurrent: () => _current,
       builder: (context, selection) => _QuickPickRows(
         familiar: familiar,
+        phone: widget.options.phone,
         picks: picks,
         selection: selection,
         focusForSlot: isTv
@@ -1289,14 +1294,32 @@ class _ProfileMusicShelvesState extends State<_ProfileMusicShelves>
       if (_eligible(_rediscover).length >= 3)
         (id: 'rediscover', title: locals.musicRediscover, tracks: _rediscover),
     ];
+    final phone = widget.options.phone;
     final listenNow = Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
+        if (phone && tracks.listenNow.isNotEmpty)
+          Row(children: [
+            Expanded(
+                child: Text(
+                    showRecent && _history.isNotEmpty
+                        ? locals.musicKeepListening
+                        : locals.musicHomeFamiliar,
+                    style: Theme.of(context).textTheme.titleLarge)),
+            IconButton(
+              key: const ValueKey('music-random-pick'),
+              tooltip: locals.musicRandomPick,
+              onPressed: _randomPick,
+              icon: const Icon(Icons.casino_outlined),
+            ),
+            if (tracks.listenNow.length > 1)
+              refreshPicks(tracks.listenNow, familiar: true),
+          ]),
         _songRows(tracks.listenNow, familiar: true),
         Wrap(crossAxisAlignment: WrapCrossAlignment.center, children: [
-          if (tracks.listenNow.length > 1)
+          if (!phone && tracks.listenNow.length > 1)
             refreshPicks(tracks.listenNow, familiar: true),
-          if (tracks.listenNow.isNotEmpty)
+          if (!phone && tracks.listenNow.isNotEmpty)
             TextButton.icon(
               key: const ValueKey('music-random-pick'),
               onPressed: _randomPick,
@@ -1321,7 +1344,9 @@ class _ProfileMusicShelvesState extends State<_ProfileMusicShelves>
           Row(children: [
             Expanded(
                 child: Text(locals.musicQuickPicks,
-                    style: Theme.of(context).textTheme.titleMedium)),
+                    style: phone
+                        ? Theme.of(context).textTheme.titleLarge
+                        : Theme.of(context).textTheme.titleMedium)),
             refreshPicks(tracks.discover, familiar: false),
           ]),
         _songRows(tracks.discover, familiar: false),
@@ -1435,6 +1460,7 @@ class _QuickPickScrollPhysics extends PageScrollPhysics {
 class _QuickPickRows extends StatefulWidget {
   final List<MusicHomeSong> picks;
   final bool familiar;
+  final bool phone;
   final MusicDiscoverySelectionRows selection;
   final FocusNode Function(int)? focusForSlot;
   final Future<void> Function(MusicTrack) onOpen;
@@ -1445,6 +1471,7 @@ class _QuickPickRows extends StatefulWidget {
   const _QuickPickRows(
       {required this.picks,
       required this.familiar,
+      required this.phone,
       required this.selection,
       required this.focusForSlot,
       required this.onOpen,
@@ -1475,6 +1502,32 @@ class _QuickPickRowsState extends State<_QuickPickRows> {
             titleLines * scaler.scale(title.fontSize!) * (title.height ?? 1.4) +
             scaler.scale(subtitle.fontSize!) * (subtitle.height ?? 1.4));
     final picks = widget.picks;
+    Widget item(int slot, MusicHomeSong pick) => _QuickPickRow(
+          key: ValueKey(widget.familiar
+              ? 'music-listen-now-${pick.track.videoId}'
+              : 'music-quick-pick-${pick.track.videoId}'),
+          familiar: widget.familiar,
+          phone: widget.phone,
+          pick: pick,
+          slot: slot,
+          compact: compact,
+          titleLines: titleLines,
+          focusNode: widget.focusForSlot?.call(slot),
+          selected: widget.selection.selected(slot),
+          onSelect: widget.selection.toggle(slot),
+          onOpen: () => widget.onOpen(pick.track),
+          onFeedback: (feedback) => widget.onFeedback(pick.track, feedback),
+          onSnooze: () => widget.onSnooze(pick.track),
+          isCurrent: widget.isCurrent,
+        );
+    if (widget.phone && widget.familiar) {
+      return MusicCatalogShelf(
+        key: const ValueKey('music-listen-now-tracks'),
+        compact: true,
+        itemCount: picks.length,
+        itemBuilder: (context, slot) => item(slot, picks[slot]),
+      );
+    }
     final rows = math.min(4, picks.length);
     final columns = (picks.length / rows).ceil();
     return LayoutBuilder(builder: (context, bounds) {
@@ -1517,26 +1570,7 @@ class _QuickPickRowsState extends State<_QuickPickRows> {
                 child: Column(children: [
                   for (final (slot, pick)
                       in picks.indexed.skip(lane * rows).take(rows))
-                    SizedBox(
-                        height: rowHeight,
-                        child: _QuickPickRow(
-                          key: ValueKey(widget.familiar
-                              ? 'music-listen-now-${pick.track.videoId}'
-                              : 'music-quick-pick-${pick.track.videoId}'),
-                          familiar: widget.familiar,
-                          pick: pick,
-                          slot: slot,
-                          compact: compact,
-                          titleLines: titleLines,
-                          focusNode: widget.focusForSlot?.call(slot),
-                          selected: widget.selection.selected(slot),
-                          onSelect: widget.selection.toggle(slot),
-                          onOpen: () => widget.onOpen(pick.track),
-                          onFeedback: (feedback) =>
-                              widget.onFeedback(pick.track, feedback),
-                          onSnooze: () => widget.onSnooze(pick.track),
-                          isCurrent: widget.isCurrent,
-                        )),
+                    SizedBox(height: rowHeight, child: item(slot, pick)),
                 ]),
               ),
             ),
@@ -1556,6 +1590,7 @@ class _QuickPickRow extends StatelessWidget {
   final MusicHomeSong pick;
   final int slot;
   final bool familiar;
+  final bool phone;
   final bool compact;
   final int titleLines;
   final FocusNode? focusNode;
@@ -1570,6 +1605,7 @@ class _QuickPickRow extends StatelessWidget {
       required this.pick,
       required this.slot,
       required this.familiar,
+      required this.phone,
       required this.compact,
       required this.titleLines,
       required this.focusNode,
@@ -1591,9 +1627,6 @@ class _QuickPickRow extends StatelessWidget {
         onSnooze: onSnooze,
         isCurrent: isCurrent);
     final origin = _pickOrigin(track, familiar);
-    final playing = watchMusicCardPlaying(context, origin);
-    final playbackIcon = musicCardPlaybackIcon(playing);
-    void activate() => activateMusicCard(context, origin, onOpen);
     final video = track.toVideo();
     final actions = MusicLibraryActions(
       videos: [video],
@@ -1602,6 +1635,33 @@ class _QuickPickRow extends StatelessWidget {
       onSelectSong: onSelect,
     );
     final hold = selected == null ? () => actions.openSongMenu(context) : null;
+    if (phone && familiar) {
+      return MusicBrowsePreload(
+        song: video,
+        index: slot,
+        occurrence: musicCardOccurrence(origin, track.title),
+        isCurrent: () => selected == null && isCurrent(),
+        child: MusicCatalogCard(
+          compact: true,
+          title: track.title,
+          subtitle: track.musicMetadata.artist,
+          canOpenArtists: isCurrent,
+          song: track,
+          showPlayIndicator: true,
+          cardOrigin: origin,
+          badge: selected == null
+              ? actions
+              : MusicSongSelectButton(selected: selected, onPressed: onSelect),
+          selected: selected,
+          onSelect: onSelect,
+          onLongPress: hold,
+          onOpen: onOpen,
+        ),
+      );
+    }
+    final playing = watchMusicCardPlaying(context, origin);
+    final playbackIcon = musicCardPlaybackIcon(playing);
+    void activate() => activateMusicCard(context, origin, onOpen);
     final row = Semantics(
       onTapHint:
           selected == null ? musicCardPlaybackHint(context, playing) : null,
@@ -1643,11 +1703,17 @@ class _QuickPickRow extends StatelessWidget {
             overflow: TextOverflow.ellipsis,
             style: theme.textTheme.titleSmall
                 ?.copyWith(fontWeight: FontWeight.w700)),
-        subtitle: Text(pick.track.artists.join(', '),
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: theme.textTheme.bodyMedium
-                ?.copyWith(color: theme.colorScheme.onSurfaceVariant)),
+        subtitle: phone && selected == null && track.artistCredits.isNotEmpty
+            ? MusicSongArtists(
+                credits: track.artistCredits,
+                isCurrent: isCurrent,
+                style: theme.textTheme.bodyMedium
+                    ?.copyWith(color: theme.colorScheme.onSurfaceVariant))
+            : Text(pick.track.artists.join(', '),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.bodyMedium
+                    ?.copyWith(color: theme.colorScheme.onSurfaceVariant)),
         trailing: Row(mainAxisSize: MainAxisSize.min, children: [
           if (selected == null) ...[
             if (playbackIcon != null) playbackIcon,

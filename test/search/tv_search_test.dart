@@ -103,6 +103,47 @@ void main() {
     await tester.pump();
   }
 
+  testWidgets('TV voice search presents a draft without online requests',
+      (tester) async {
+    const channel = MethodChannel('videre/music_voice_search');
+    final response = Completer<String?>();
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method == 'isAvailable') return true;
+      expect(call.method, 'recognize');
+      return response.future;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    await mountSearch(tester);
+    await tester.pumpAndSettle();
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    await tester.pumpAndSettle();
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    await tester.pumpAndSettle();
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.select);
+    await tester.pumpAndSettle();
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.select);
+    await tester.pumpAndSettle();
+    expect(find.byType(AlertDialog), findsNothing);
+    expect(find.byType(TextField), findsNothing);
+    expect(tester.takeException(), isNull);
+    response.complete('coastal walks');
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(seconds: 1));
+    expect(find.text('coastal walks'), findsOneWidget);
+    expect(fakeService.suggestions, isEmpty);
+    expect(fakeService.requests, isEmpty);
+    final field = tester.widget<TvTextField>(find.byType(TvTextField));
+    field.onSubmitted!(field.controller.text);
+    await tester.pumpAndSettle();
+    expect(fakeService.requests, isNotEmpty);
+    expect(fakeService.requests.map((r) => r.query),
+        everyElement('coastal walks'));
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   for (final searchNow in [false, true]) {
     testWidgets('TV initial query respects searchNow=$searchNow',
         (tester) async {

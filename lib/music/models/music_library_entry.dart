@@ -19,6 +19,19 @@ const musicLibraryMaximumBytes = 5 * 1024 * 1024;
 const musicLibraryMaximumEntries = 10000;
 const savedSongTitleMaximumLength = 1024;
 
+List<MusicArtistCredit> playingArtistCredits(
+    MusicMetadata music, IdedVideo? entry) {
+  final credits = music.artistNavigationCredits;
+  // Playback can copy the saved byline over a different uploader's name.
+  return switch (entry) {
+    Video() when entry.author != music.artist =>
+      credits.withTopicUploader(entry.author, entry.authorId, entry.authorUrl),
+    DownloadedVideo() when entry.author != music.artist =>
+      credits.withTopicUploader(entry.author, null, entry.authorUrl),
+    _ => credits,
+  };
+}
+
 Video? catalogMusicVideoForPlayback(IdedVideo entry) {
   if (isLocalMusicPlaybackId(entry.videoId)) return null;
   return switch (entry) {

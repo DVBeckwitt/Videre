@@ -141,6 +141,42 @@ void main() {
     expect(recentOrMatchingSearches(history, ' '), history);
   });
 
+  testWidgets('voice draft corrections stay local until submit, clear or Back',
+      (tester) async {
+    await tester.runAsync(() => search.search('cats'));
+    final field = search.state.queryController;
+    field.text = 'typed';
+    search.fillVoiceDraft('river trail');
+    expect(search.state.showResults, isFalse);
+    field.text = 'river trails';
+    await tester.pump(const Duration(seconds: 1));
+    expect(suggestions.requests, isEmpty);
+    expect(search.state.searchHistory, ['cats']);
+    expect(search.restoreResults(), isTrue);
+    expect(field.text, 'cats');
+    field.text = 'dogs';
+    await tester.pump(const Duration(seconds: 1));
+    expect(suggestions.requests.single.query, 'dogs');
+    search.fillVoiceDraft('new river');
+    suggestions.complete(0);
+    await tester.pump();
+    expect(search.state.suggestions, isEmpty);
+    search.searchCleared();
+    field.text = 'owls';
+    await tester.pump(const Duration(seconds: 1));
+    expect(suggestions.requests.last.query, 'owls');
+    suggestions.complete(1);
+    await tester.pump();
+    search.fillVoiceDraft('morning');
+    await tester.runAsync(() => search.search(field.text));
+    expect(search.submittedQuery, 'morning');
+    field.text = 'evening';
+    await tester.pump(const Duration(seconds: 1));
+    expect(suggestions.requests.last.query, 'evening');
+    suggestions.complete(2);
+    await tester.pump();
+  });
+
   testWidgets('moving the caret keeps submitted results visible',
       (tester) async {
     await tester.runAsync(() => search.search('cats'));

@@ -11,6 +11,7 @@ import 'package:clipious/l10n/generated/app_localizations.dart';
 import 'package:clipious/offline_subscriptions/models/offline_subscription.dart';
 import 'package:clipious/player/models/backend_playback.dart';
 import 'package:clipious/player/models/media_command.dart';
+import 'package:clipious/player/models/playback_session_persistence.dart';
 import 'package:clipious/player/states/player.dart';
 import 'package:clipious/player/views/components/expanded_player.dart';
 import 'package:clipious/player/views/components/expanded_player_details.dart';
@@ -157,6 +158,9 @@ void main() {
     await tester.tap(action);
     await tester.pumpAndSettle();
   }
+
+  // Initialize the checkpoint queue outside the widget clock used by the first test.
+  setUpAll(() => PlaybackSessionPersistence.pendingWrites);
 
   setUp(() async {
     db = await createPlayerTestDatabase();

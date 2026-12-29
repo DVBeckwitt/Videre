@@ -96,6 +96,7 @@ class M3uPlaylistActions extends StatelessWidget {
     final canReimport = ids.every((id) => id != null);
     if (!canExport && !canReimport) return const SizedBox.shrink();
     return PopupMenuButton<_M3uAction>(
+      useRootNavigator: true,
       key: const ValueKey('music-playlist-m3u-actions'),
       tooltip: locals.musicM3uActions,
       icon: const Icon(Icons.import_export),

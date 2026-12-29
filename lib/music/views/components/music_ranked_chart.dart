@@ -8,20 +8,28 @@ import 'package:visibility_detector/visibility_detector.dart';
 
 import '../../../app/states/app.dart';
 import '../../../l10n/generated/app_localizations.dart';
+import '../../../main.dart' show isTv;
 import '../../../network/network_proxy.dart';
+import '../../../player/models/music_startup_priority.dart';
 import '../../../player/states/player.dart';
 import '../../../router.dart';
 import '../../../settings/views/components/profile_picker.dart';
 import '../../../utils/interfaces/db.dart';
+import '../../../utils/media_duration.dart' show prettyDurationCustom;
 import '../../../utils/views/components/external_link.dart';
+import '../../../utils/views/components/thumbnail.dart';
 import '../../../videos/models/video.dart';
+import '../../models/music_artist.dart';
+import '../../models/song_artwork.dart';
 import '../../models/music_card_origin.dart';
 import '../../services/music_catalog_service.dart';
 import '../../services/music_chart_playback.dart';
 import '../../services/music_chart_providers.dart';
 import '../../services/music_video_match.dart';
 import '../screens/music.dart';
+import 'community_music_artwork.dart';
 import 'music_browse_preload.dart';
+import 'music_song_artists.dart';
 import 'music_card_playback.dart';
 import 'music_top_chart.dart';
 
@@ -67,6 +75,8 @@ typedef _ChartRowId = (String, int, String?, String, String, String?, int?);
 
 class _MusicRankedChartRowsState extends State<MusicRankedChartRows> {
   _ChartRowId? _opening;
+  (_ChartRowId, MusicChartPreparationResult?, bool Function())? _failure;
+  final _recoveryAnchor = GlobalKey();
   int _revision = 0;
 
   _ChartRowId _rowId(MusicChartEntry entry) => (
@@ -100,6 +110,7 @@ class _MusicRankedChartRowsState extends State<MusicRankedChartRows> {
     final selection = widget.selection;
     final choice = selection == null ? null : ++selection._revision;
     final player = context.read<PlayerCubit?>();
+    if (_failure != null) setState(() => _failure = null);
     if (toggleIfPlaying && player != null && player.toggleMusicCard(origin)) {
       if (player.musicCardPlaying(origin) != null) {
         player.cancelPendingMusicSelection();
@@ -210,7 +221,10 @@ class _MusicRankedChartRowsState extends State<MusicRankedChartRows> {
                     title:
                         Text(video.musicMetadata?.title ?? video.title ?? ''),
                     subtitle: Text([
-                      video.musicMetadata?.artist ?? video.author ?? '',
+                      if (video.lengthSeconds case final seconds?
+                          when seconds > 0)
+                        prettyDurationCustom(Duration(seconds: seconds)),
+                      video.author ?? video.musicMetadata?.artist ?? '',
                       if (video.musicMetadata?.album case final album?) album,
                       if (result.alternatives.contains(video))
                         locals.musicChartAlternateRecording,
@@ -237,67 +251,119 @@ class _MusicRankedChartRowsState extends State<MusicRankedChartRows> {
   Future<void> _recover(MusicChartEntry entry, MusicCardOrigin origin,
       {MusicChartPreparationResult? result,
       required bool Function() isCurrent}) async {
+    if (!isCurrent()) return;
+    setState(() {
+      _opening = null;
+      if (!isTv) _failure = (_rowId(entry), result, isCurrent);
+    });
+    if (!isTv) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        final target = _recoveryAnchor.currentContext;
+        if (target != null && isCurrent()) {
+          Scrollable.ensureVisible(target,
+              alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtEnd);
+        }
+      });
+      return;
+    }
+    final action = await showDialog<_ChartRecoveryAction>(
+      context: context,
+      builder: (context) {
+        final (message, actions) = _recoveryActions(
+            entry, result, (action) => Navigator.of(context).pop(action));
+        return Shortcuts(
+          shortcuts: const {
+            SingleActivator(LogicalKeyboardKey.select): ActivateIntent(),
+          },
+          child: AlertDialog(
+              title: Text(entry.title),
+              content: Text(message),
+              actions: actions),
+        );
+      },
+    );
+    if (mounted && isCurrent() && action != null) {
+      await _runRecovery(entry, origin, action);
+    }
+  }
+
+  (String, List<Widget>) _recoveryActions(
+      MusicChartEntry entry,
+      MusicChartPreparationResult? result,
+      ValueChanged<_ChartRecoveryAction?> select) {
     final locals = AppLocalizations.of(context)!;
     final preparation = _preparation;
     final unavailable =
         result?.instanceUnavailable == true || !preparation.canRetryRoute;
-    final recordingUnavailable =
-        !unavailable && result?.recordingUnavailable == true;
-    final incomplete =
-        recordingUnavailable && result?.incompleteMetadata == true;
-    setState(() => _opening = null);
-    final action = await showDialog<_ChartRecoveryAction>(
-      context: context,
-      builder: (context) => Shortcuts(
-        shortcuts: const {
-          SingleActivator(LogicalKeyboardKey.select): ActivateIntent(),
-        },
-        child: AlertDialog(
-          title: Text(entry.title),
-          content: Text(unavailable
-              ? locals.musicChartInstanceUnavailable
-              : incomplete
-                  ? locals.musicDiscoverIncomplete
-                  : recordingUnavailable
-                      ? locals.musicChartRecordingUnavailable
-                      : locals.musicChartNoMatchingRecording),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(context).pop(),
-              child: Text(MaterialLocalizations.of(context).closeButtonLabel),
-            ),
-            if (!unavailable && preparation.canCheckVersions(entry))
-              TextButton(
-                onPressed: () =>
-                    Navigator.of(context).pop(_ChartRecoveryAction.versions),
-                child: Text(locals.musicChartVersions),
-              ),
-            if (incomplete || unavailable)
-              TextButton(
-                onPressed: () =>
-                    Navigator.of(context).pop(_ChartRecoveryAction.instances),
-                child: Text(locals.instances),
-              ),
-            if (recordingUnavailable)
-              TextButton(
-                onPressed: () =>
-                    Navigator.of(context).pop(_ChartRecoveryAction.retry),
-                child: Text(locals.retry),
-              ),
-            if (!unavailable || preparation.canRetryRoute)
-              FilledButton(
-                onPressed: () => Navigator.of(context).pop(unavailable
-                    ? _ChartRecoveryAction.retry
-                    : _ChartRecoveryAction.search),
-                child: Text(unavailable
-                    ? locals.retry
-                    : locals.musicChartSearchCatalog),
-              ),
-          ],
+    final incomplete = result?.incompleteMetadata == true;
+    final message = unavailable
+        ? locals.musicChartInstanceUnavailable
+        : incomplete
+            ? locals.musicDiscoverIncomplete
+            : result?.recordingUnavailable == true
+                ? locals.musicChartRecordingUnavailable
+                : locals.musicChartNoMatchingRecording;
+    return (
+      message,
+      [
+        if (!unavailable && preparation.canCheckVersions(entry))
+          TextButton(
+              onPressed: () => select(_ChartRecoveryAction.versions),
+              child: Text(isTv
+                  ? locals.musicChartVersions
+                  : locals.musicOtherPerformances)),
+        if (incomplete || unavailable)
+          TextButton(
+              onPressed: () => select(_ChartRecoveryAction.instances),
+              child: Text(locals.instances)),
+        if (result != null && preparation.canRetryRoute)
+          TextButton(
+              onPressed: () => select(_ChartRecoveryAction.retry),
+              child: Text(locals.retry)),
+        if (!unavailable)
+          FilledButton.tonal(
+              onPressed: () => select(_ChartRecoveryAction.search),
+              child: Text(locals.musicChartSearchCatalog)),
+        TextButton(
+            onPressed: () => select(null),
+            child: Text(MaterialLocalizations.of(context).closeButtonLabel)),
+      ]
+    );
+  }
+
+  Widget _inlineRecovery(MusicChartEntry entry, MusicCardOrigin origin,
+      MusicChartPreparationResult? result, bool Function() isCurrent) {
+    final (message, actions) = _recoveryActions(entry, result, (action) {
+      if (!mounted || !isCurrent()) return;
+      setState(() => _failure = null);
+      if (action != null) unawaited(_runRecovery(entry, origin, action));
+    });
+    final theme = Theme.of(context);
+    return Semantics(
+      key: _recoveryAnchor,
+      liveRegion: true,
+      container: true,
+      child: Container(
+        key: ValueKey('music-chart-recovery-${entry.rank}'),
+        margin: const EdgeInsets.fromLTRB(8, 0, 8, 8),
+        padding: const EdgeInsets.fromLTRB(12, 12, 12, 4),
+        decoration: BoxDecoration(
+          color: theme.colorScheme.surfaceContainerHigh,
+          borderRadius: BorderRadius.circular(12),
         ),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text(message, style: theme.textTheme.bodyMedium),
+          Wrap(
+              spacing: 4,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: actions),
+        ]),
       ),
     );
-    if (!mounted || !isCurrent() || action == null) return;
+  }
+
+  Future<void> _runRecovery(MusicChartEntry entry, MusicCardOrigin origin,
+      _ChartRecoveryAction action) async {
     switch (action) {
       case _ChartRecoveryAction.instances:
         await showPlaybackBackupSetting(context);
@@ -306,9 +372,53 @@ class _MusicRankedChartRowsState extends State<MusicRankedChartRows> {
       case _ChartRecoveryAction.versions:
         await _play(entry, origin, versions: true);
       case _ChartRecoveryAction.search:
-        await context.router.push<void>(
-            MusicRoute(initialQuery: musicChartCatalogQuery(entry)));
+        await _searchCatalog(entry);
     }
+  }
+
+  void _cancelOpening() {
+    _revision++;
+    if (widget.selection case final selection?) selection._revision++;
+    setState(() {
+      _opening = null;
+      _failure = null;
+    });
+    _preparation.discardObsoleteRequests();
+  }
+
+  Future<void> _searchCatalog(MusicChartEntry entry) async {
+    if (!widget.isCurrent() || !widget.entries.contains(entry)) return;
+    _cancelOpening();
+    await context.router
+        .push<void>(MusicRoute(initialQuery: musicChartCatalogQuery(entry)));
+  }
+
+  Widget _artwork(Video? song, String? source) {
+    final colors = Theme.of(context).colorScheme;
+    final radius = BorderRadius.circular(8);
+    final placeholder = DecoratedBox(
+      decoration:
+          BoxDecoration(color: colors.secondaryContainer, borderRadius: radius),
+      child: Icon(Icons.music_note_rounded, color: colors.onSecondaryContainer),
+    );
+    if (song == null) return placeholder;
+    final music = song.musicMetadata;
+    final thumbnails = displaySongThumbnails(
+        song.videoId, music?.thumbnails ?? const [], song.videoThumbnails,
+        artTrack: music?.isArtTrack == true);
+    final artwork = CommunityMusicArtwork(
+      videoId: song.videoId,
+      music: music,
+      durationSeconds: song.lengthSeconds,
+      fallback: thumbnails.isEmpty
+          ? placeholder
+          : Thumbnail(
+              musicArtwork: true,
+              instanceOnly: true,
+              images: thumbnails,
+              decoration: BoxDecoration(borderRadius: radius)),
+    );
+    return source == null ? artwork : Tooltip(message: source, child: artwork);
   }
 
   Widget _row(BuildContext context, int index) {
@@ -326,57 +436,108 @@ class _MusicRankedChartRowsState extends State<MusicRankedChartRows> {
     final locals = AppLocalizations.of(context)!;
     late final preparation = _preparation;
     final route = ModalRoute.of(context);
-    final subtitle = ListTileTheme.of(context).subtitleTextStyle ??
-        Theme.of(context).textTheme.bodyMedium!;
-    final statusHeight = 2 *
-        MediaQuery.textScalerOf(context).scale(subtitle.fontSize ?? 14) *
-        (subtitle.height ?? 1);
     Widget row() {
       final result = direct ? null : preparation.resultFor(entry);
       final preferred =
           direct ? null : preparation.selectedFor(entry) ?? result?.preferred;
-      final status = direct
+      final alternate = preferred != null &&
+          result?.alternatives
+                  .any((candidate) => candidate.videoId == preferred.videoId) ==
+              true;
+      final source = preferred == null
           ? null
-          : preferred != null
-              ? [
-                  locals.musicChartPreparedSource,
-                  if (result?.alternatives.any((candidate) =>
-                          candidate.videoId == preferred.videoId) ==
-                      true)
-                    locals.musicChartAlternateRecording
-                  else if (preferred.musicMetadata?.isArtTrack == true)
-                    locals.musicChartOfficialAudio,
-                  if (preferred.musicMetadata?.title case final title?
-                      when title != entry.title)
-                    title,
-                ].join(' · ')
-              : result == null
-                  ? opening || preparation.isPending(entry)
-                      ? locals.musicChartResolvingRecording
-                      : locals.musicChartFindRecording
-                  : result.recordingUnavailable
-                      ? locals.musicPlaylistEntryCheckFailed
-                      : result.instanceUnavailable
-                          ? locals.musicChartInstanceUnavailable
-                          : result.alternatives.isEmpty
-                              ? locals.musicChartNoMatchingRecording
-                              : locals.musicChartVersions;
+          : [
+              locals.musicChartPreparedSource,
+              if (alternate)
+                locals.musicChartAlternateRecording
+              else if (preferred.musicMetadata?.isArtTrack == true)
+                locals.musicChartOfficialAudio,
+              if (preferred.musicMetadata?.title case final title?
+                  when title != entry.title)
+                title,
+            ].join(' · ');
+      String? tvStatus() {
+        if (direct) return null;
+        if (source != null) return source;
+        if (result == null) {
+          return opening || preparation.isPending(entry)
+              ? locals.musicChartResolvingRecording
+              : locals.musicChartFindRecording;
+        }
+        if (result.recordingUnavailable) {
+          return locals.musicPlaylistEntryCheckFailed;
+        }
+        if (result.instanceUnavailable) {
+          return locals.musicChartInstanceUnavailable;
+        }
+        return result.alternatives.isEmpty
+            ? locals.musicChartNoMatchingRecording
+            : locals.musicChartVersions;
+      }
+
       final showVersions = result != null &&
           (result.equivalents.isNotEmpty ||
               result.alternatives.isNotEmpty ||
-              preparation.canCheckVersions(entry));
-      return ListTile(
+              result.probeBudgetExhausted &&
+                  preparation.canCheckVersions(entry));
+      final showSearch = !direct &&
+          !showVersions &&
+          result?.instanceUnavailable != true &&
+          preparation.canRetryRoute;
+      final song = recording ?? preferred;
+      final credits = song?.musicMetadata?.artistNavigationCredits ??
+          const <MusicArtistCredit>[];
+      final matches =
+          credits.map((credit) => credit.songArtistName).join(', ') ==
+              entry.artist;
+      final failure = _failure;
+      final status = isTv
+          ? tvStatus()
+          : alternate
+              ? source
+              : null;
+      final subtitle = ListTileTheme.of(context).subtitleTextStyle ??
+          Theme.of(context).textTheme.bodyMedium!;
+      final tile = ListTile(
         key: ValueKey('music-ranked-chart-${entry.rank}'),
-        leading:
-            SizedBox(width: 36, child: Center(child: Text('${entry.rank}'))),
+        contentPadding: const EdgeInsetsDirectional.only(start: 6, end: 4),
+        horizontalTitleGap: 10,
+        leading: Row(mainAxisSize: MainAxisSize.min, children: [
+          SizedBox(
+              width: 28,
+              child: Center(
+                  child: Text('${entry.rank}',
+                      style: Theme.of(context).textTheme.labelLarge))),
+          if (!isTv)
+            SizedBox.square(dimension: 44, child: _artwork(song, source)),
+        ]),
         title: Text(entry.title, maxLines: 2, overflow: TextOverflow.ellipsis),
         subtitle: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(entry.artist, maxLines: 2, overflow: TextOverflow.ellipsis),
+            if (isTv)
+              Text(entry.artist, maxLines: 2, overflow: TextOverflow.ellipsis)
+            else
+              MusicSongArtists(
+                credits:
+                    matches ? credits : [MusicArtistCredit(name: entry.artist)],
+                style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                    color: Theme.of(context).colorScheme.onSurfaceVariant),
+                isCurrent: () =>
+                    mounted &&
+                    widget.isCurrent() &&
+                    widget.entries.contains(entry),
+                onNavigate: _cancelOpening,
+              ),
             if (status != null)
               ConstrainedBox(
-                constraints: BoxConstraints(minHeight: statusHeight),
+                constraints: BoxConstraints(
+                    minHeight: isTv
+                        ? 2 *
+                            MediaQuery.textScalerOf(context)
+                                .scale(subtitle.fontSize ?? 14) *
+                            (subtitle.height ?? 1)
+                        : 0),
                 child:
                     Text(status, maxLines: 2, overflow: TextOverflow.ellipsis),
               ),
@@ -407,7 +568,13 @@ class _MusicRankedChartRowsState extends State<MusicRankedChartRows> {
                             ? null
                             : () => _play(entry, origin, versions: true),
                       )
-                    : null,
+                    : showSearch
+                        ? IconButton(
+                            tooltip: locals.musicChartSearchCatalog,
+                            icon: const Icon(Icons.search_rounded),
+                            onPressed: () => _searchCatalog(entry),
+                          )
+                        : null,
               ),
           ],
         ),
@@ -418,6 +585,11 @@ class _MusicRankedChartRowsState extends State<MusicRankedChartRows> {
                 retry: result?.routeUnavailable == true ||
                     result == null && preparation.warmRetryDelay != null),
       );
+      if (failure == null || failure.$1 != rowId || !failure.$3()) return tile;
+      return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        tile,
+        _inlineRecovery(entry, origin, failure.$2, failure.$3),
+      ]);
     }
 
     // Two playlist positions can share a reported rank. Each recording
@@ -527,6 +699,13 @@ class _VisibleChartRowState extends State<_VisibleChartRow> {
     _completed = false;
   }
 
+  void _startupChanged() {
+    if (!MusicStartupPriority.active.value && _visible && !_completed) {
+      _scheduleVisibility();
+      WidgetsBinding.instance.ensureVisualUpdate();
+    }
+  }
+
   void _warm() {
     if (!mounted) return;
     final scope = widget.preparation.warmScope;
@@ -539,7 +718,12 @@ class _VisibleChartRowState extends State<_VisibleChartRow> {
         scheduleMicrotask(widget.preparation.discardObsoleteRequests);
       }
     }
-    if (!eligible || _completed || _attempt != null) return;
+    if (!eligible ||
+        _completed ||
+        _attempt != null ||
+        MusicStartupPriority.active.value) {
+      return;
+    }
     if (_retryTimer != null) {
       if (widget.preparation.warmRetryDelay != null) return;
       // A deliberate retry on another row already restored the route.
@@ -587,6 +771,7 @@ class _VisibleChartRowState extends State<_VisibleChartRow> {
   @override
   void initState() {
     super.initState();
+    MusicStartupPriority.active.addListener(_startupChanged);
     widget.preparation.addListener(_scheduleVisibility);
   }
 
@@ -631,6 +816,7 @@ class _VisibleChartRowState extends State<_VisibleChartRow> {
     // while the chart subtree is unmounting. Check them after this frame.
     scheduleMicrotask(widget.preparation.discardObsoleteRequests);
     _position?.removeListener(_scheduleVisibility);
+    MusicStartupPriority.active.removeListener(_startupChanged);
     widget.preparation.removeListener(_scheduleVisibility);
     VisibilityDetectorController.instance.forget(_visibilityKey);
     super.dispose();
