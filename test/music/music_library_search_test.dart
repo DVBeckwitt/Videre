@@ -191,6 +191,47 @@ void main() {
         isEmpty);
   });
 
+  test('keeps exact songs first across a large library and respects renames',
+      () async {
+    final device = LocalMusicLibrary();
+    final reader = MusicLibrarySearch(deviceLibrary: device);
+    addTearDown(device.dispose);
+    addTearDown(reader.dispose);
+    final library =
+        MusicLibraryService.forProfile(database, database.profileId);
+    await library.importSongs([
+      saved,
+      for (var i = 0; i < 500; i++)
+        MusicLibraryEntry(
+          kind: MusicLibraryKind.song,
+          id: 'track-${i.toString().padLeft(5, '0')}',
+          title: 'Track $i',
+          subtitle: 'Orchestra',
+          album: 'Canción',
+        ),
+      const MusicLibraryEntry(
+          kind: MusicLibraryKind.song,
+          id: 'saved-song2',
+          title: 'Canicon',
+          subtitle: 'Ensemble'),
+    ]);
+
+    Iterable<String> keys(String query) =>
+        search(reader, query).map((hit) => hit.key);
+    expect(keys('canicon ensemble'),
+        ['bookmark:song:saved-song2', 'bookmark:song:saved-song1']);
+    expect(keys('ensemble cancion'),
+        ['bookmark:song:saved-song1', 'bookmark:song:saved-song2']);
+    expect(keys('ensmeble canicon'),
+        ['bookmark:song:saved-song1', 'bookmark:song:saved-song2']);
+    expect(keys('canicon orchestra'), isEmpty);
+    expect(keys('canicon missing'), isEmpty);
+    await library.setSavedSongTitle(saved.id, 'Lighthouse',
+        isCurrent: () => true);
+    expect(keys('canicon ensemble'), ['bookmark:song:saved-song2']);
+    expect(keys('ligthhouse'), ['bookmark:song:saved-song1']);
+  });
+
   test('finds distinct saved types offline and reads legacy channel filters',
       () async {
     final reader = MusicLibrarySearch(deviceLibrary: LocalMusicLibrary());
@@ -229,6 +270,8 @@ void main() {
       expect(hit.resultKind, kind);
     }
     expect(search(reader, title), hasLength(4));
+    expect(
+        search(reader, 'same tilte').single.key, 'bookmark:song:saved-song1');
     expect(search(reader, 'missing title'), isEmpty);
   });
 
@@ -264,6 +307,8 @@ void main() {
         search(reader, 'original echo first').single.key, 'bookmark:song:one');
     expect(
         search(reader, 'echo collective').single.subtitle, 'Écho Collective');
+    expect(search(reader, 'echo collecitve first').single.key,
+        'bookmark:song:one');
     await library.setArtistAlias(second, 'Écho Collective',
         isCurrent: () => true);
     expect(search(reader, 'echo collective').map((hit) => hit.key),
@@ -271,6 +316,7 @@ void main() {
 
     await library.setArtistAlias(first, null, isCurrent: () => true);
     expect(search(reader, 'echo collective').single.key, 'bookmark:song:two');
+    expect(search(reader, 'echo collecitve first'), isEmpty);
     final restored =
         search(reader, 'original first').single as MusicLibrarySearchBookmark;
     expect(restored.subtitle, original);
@@ -338,6 +384,9 @@ void main() {
     expect(songs('album alias').single.title, 'Device file');
     expect(
         songs('catalog credit online alias').single.subtitle, 'Online Alias');
+    expect(songs('device locla alias').single.title, 'Device file');
+    expect(songs('onilne alias download').single.title, 'Catalog download');
+    expect(artists('locla alias'), isEmpty);
     expect(artists('local alias'), hasLength(1));
     final hit = artists('device local').single as MusicLibrarySearchArtist;
     expect(hit.title, 'Local Alias');
@@ -355,6 +404,7 @@ void main() {
     expect(artists('album alias').single.key, 'artist:record credit');
     expect(artists('device credit').single.title, 'Device credit');
     expect(songs('local alias'), isEmpty);
+    expect(songs('device locla alias'), isEmpty);
     expect(songs('device credit').single.subtitle, 'Device credit');
     expect(songs('online alias').single.title, 'Catalog download');
   });
@@ -441,6 +491,18 @@ void main() {
           ...songs.map((hit) => hit.key),
         ]));
     expect(search(reader, 'sessions', types: genreTypes), isEmpty);
+    expect(search(reader, 'bosas', types: combinedTypes), isEmpty);
+    expect(scans, scansAfterRefresh);
+
+    final exactKeys = search(reader, 'bossa').map((hit) => hit.key).toList();
+    await MusicLibraryService.forProfile(database, database.profileId)
+        .save(const MusicLibraryEntry(
+      kind: MusicLibraryKind.song,
+      id: 'saved-song1',
+      title: 'Bosas',
+    ));
+    expect(search(reader, 'bossa').map((hit) => hit.key),
+        [...exactKeys, 'bookmark:song:saved-song1']);
     expect(scans, scansAfterRefresh);
 
     final hidden = await device.hideTrack(
@@ -481,6 +543,7 @@ void main() {
     expect(hit.subtitle, metadata.artist);
     expect(hit.lyricLine, 'À la rivière, je chante.');
     expect(search(reader, 'riviere ciel', types: types), isEmpty);
+    expect(search(reader, 'riviree chante', types: types), isEmpty);
     expect(search(reader, metadata.title, types: types), isEmpty);
     expect(search(reader, 'riviere chante'), isEmpty);
     expect(
@@ -762,6 +825,12 @@ void main() {
     expect(files().map((hit) => hit.entry.deviceTrack?.uri),
         unorderedEquals([shared, copy, null]));
     expect(files().map((hit) => hit.key).toSet(), hasLength(3));
+    void checkCloseCopies() {
+      expect(search(reader, 'canicon ensemble').map((hit) => hit.key),
+          search(reader, 'cancion ensemble').map((hit) => hit.key));
+    }
+
+    checkCloseCopies();
     expect(
         search(reader, 'Ensemble canción',
             types: {MusicLibrarySearchType.songs}).map((hit) => hit.key),
@@ -780,10 +849,12 @@ void main() {
         library.visibleTracks.singleWhere((track) => track.uri == copy));
     expect(files().map((hit) => hit.entry.deviceTrack?.uri),
         unorderedEquals([shared, null]));
+    checkCloseCopies();
 
     authorized = false;
     await refresh();
     expect(files().single.entry.download, downloaded);
+    checkCloseCopies();
     expect(pickCalls, 0);
   });
 
@@ -820,10 +891,12 @@ void main() {
     await reader.refreshFiles(
         database: database, profileId: database.profileId, downloads: []);
 
+    expect(search(reader, 'yoaek'), isEmpty);
     final original = search(reader, title).single;
     expect(original, isA<MusicLibrarySearchFile>());
     for (final query in [
       titleAlias.toUpperCase(),
+      'hosih no uta',
       'tsuki gakudan',
       'yoake',
       'sora gasshodan',
@@ -881,6 +954,8 @@ void main() {
     expect(titles(), unorderedEquals(allTitles));
     await library.setHideExplicitTracks(true);
     expect(titles(), unorderedEquals(visibleTitles));
+    expect(search(reader, 'canicon').map((hit) => hit.title),
+        unorderedEquals(visibleTitles));
     await library.setHideExplicitTracks(false);
     expect(titles(), unorderedEquals(allTitles));
   });

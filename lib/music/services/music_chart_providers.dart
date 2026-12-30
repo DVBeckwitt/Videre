@@ -117,9 +117,14 @@ final class MusicChartProviders {
     _charts.removeWhere(
         (key, entry) => key.$4 != revision || !now.isBefore(entry.expires));
     _charts.remove(key);
-    // Keep published genre IDs for excluding duplicates from the Store supplement.
-    final snapshot = List<MusicChartEntry>.unmodifiable(
-        genre == null ? entries.where(isGenreChartRecording) : entries);
+    // Preserve linked Spotify tracks even if a title resembles a set.
+    // Genre views and unlinked listings still need the collection check.
+    final snapshot = List<MusicChartEntry>.unmodifiable(genre != null
+        ? entries
+        : entries.where((entry) =>
+            isGenreChartRecording(entry) ||
+            provider == MusicChartProvider.spotify &&
+                SpotifyMusicChartProvider.isPublishedTrack(entry)));
     if (snapshot.isEmpty) return const [];
     _charts[key] = (entries: snapshot, expires: now.add(_lifetime));
     if (_charts.length > _cacheLimit) _charts.remove(_charts.keys.first);

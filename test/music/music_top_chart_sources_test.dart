@@ -7,9 +7,12 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
-  for (final brightness in Brightness.values) {
+  for (final (brightness, compact) in [
+    for (final theme in Brightness.values)
+      for (final phone in [true, false]) (theme, phone),
+  ]) {
     testWidgets(
-        'four chart source logos support touch and TV (${brightness.name})',
+        'four chart source logos support touch and TV (${brightness.name}, compact: $compact)',
         (tester) async {
       tester.view.devicePixelRatio = 1;
       tester.view.physicalSize = const Size(320, 650);
@@ -25,6 +28,7 @@ void main() {
         home: Scaffold(
             body: StatefulBuilder(
           builder: (context, setState) => MusicTopChartHeader(
+            compact: compact,
             provider: selected,
             market: 'United States',
             onChooseProvider: (source) => setState(() {
@@ -43,6 +47,8 @@ void main() {
           find.byKey(ValueKey('music-chart-source-${source.name}'));
       Finder logo(MusicChartProvider source) =>
           find.descendant(of: button(source), matching: find.byType(Image));
+      expect(
+          find.byKey(const ValueKey('music-home-choose-source')), findsNothing);
       final rowY = tester.getCenter(button(selected)).dy;
       for (final source in MusicChartProvider.values) {
         final name = musicChartProviderLabel(source);

@@ -58,7 +58,7 @@ const _details = Video(
 );
 
 class _Service extends Service {
-  final response = Completer<Video>();
+  late final response = Completer<Video>();
   final requestedIds = <String>[];
   VideoLoadObserver? observer;
   final comments = <Comment>[];
@@ -385,6 +385,15 @@ void main() {
         expect(find.byType(VideoScreen), findsOneWidget);
         expect(find.byType(CommentsContainer), findsNothing);
         metadata.response.complete(_details);
+        await tester.idle();
+        final screen = tester
+            .element(find.byType(BlocConsumer<VideoCubit, VideoState>))
+            .read<VideoCubit>();
+        expect(screen.state.loadingVideo, isFalse);
+        if (!rejectHandoff) {
+          expect(player.playRequests, hasLength(1),
+              reason: 'Ready metadata can start playback before another frame');
+        }
       }
       for (var i = 0; i < 5; i++) {
         await tester.runAsync(() => Future<void>.delayed(Duration.zero));

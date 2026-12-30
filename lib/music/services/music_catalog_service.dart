@@ -190,14 +190,42 @@ class MusicChartRecordingAmbiguous extends MusicCatalogException {
 final class MusicChartSearchPage {
   final String baseQuery;
   final bool retry;
+  final Duration Function()? timeRemaining;
+  final bool Function()? isSelected;
+  final Future<void>? firstSelection;
+  final bool Function(MusicTrack track)? canRecheck;
+  final bool Function(MusicTrack track)? onVerifiedMenuUpload;
+  bool _rechecked = false;
   Object? _scope;
   List<Object?>? _rows;
   MusicChartChecks _checks = MusicChartChecks();
 
-  MusicChartSearchPage(this.baseQuery, {this.retry = false});
+  MusicChartSearchPage(this.baseQuery,
+      {this.retry = false,
+      this.timeRemaining,
+      this.isSelected,
+      this.firstSelection,
+      this.canRecheck,
+      this.onVerifiedMenuUpload});
+
+  Duration? get selectedBudget =>
+      isSelected?.call() == true ? timeRemaining?.call() : null;
 
   bool get hasIncompleteMetadata => _checks.incomplete.isNotEmpty;
   bool get repeatedlyIncomplete => _checks.failures.exhausted;
+
+  String? get incompleteArtistUpload => _rechecked
+      ? null
+      : _checks.incompleteArtistUploads
+          .where((track) => canRecheck?.call(track) == true)
+          .firstOrNull
+          ?.videoId;
+
+  String? claimIncompleteArtistUpload() {
+    final id = incompleteArtistUpload;
+    if (id != null) _rechecked = true;
+    return id;
+  }
 
   Future<({List<Object?> rows, MusicChartChecks checks})> read(
       Object scope, String query, Future<List<Object?>> Function() load) async {
@@ -216,7 +244,9 @@ final class MusicChartSearchPage {
 
 final class MusicChartChecks {
   final rejected = <String>{};
+  final unverified = <(String, String?)>{};
   final incomplete = <String>{};
+  final incompleteArtistUploads = <MusicTrack>[];
   final failures = MusicMetadataFailures();
 
   bool skip(String id) => rejected.contains(id) || incomplete.contains(id);
@@ -337,6 +367,13 @@ abstract class MusicCatalogService {
         isCurrent: isCurrent, onArtistPreview: onArtistPreview);
   }
 
+  /// One non-paginated batch of verified songs for a spelling suggestion.
+  Future<MusicCatalogSearchPage> searchSuggestedSongs(String query,
+          {required bool Function() isCurrent,
+          required void Function(MusicCatalogSearchPage) onProgress}) =>
+      searchPageProgressively(query, MusicCatalogSearchType.songs, 1,
+          verifySongs: true, isCurrent: isCurrent, onProgress: onProgress);
+
   /// Saved same-profile alternatives offered only after a public search fails.
   Future<List<Server>> publicSearchBackups() async => const [];
 
@@ -370,9 +407,11 @@ abstract class MusicCatalogService {
   Future<List<MusicTrack>> getTrendingSongs() async =>
       throw const MusicCatalogUnsupported();
 
-  /// Revalidate a public listening-history ID under the current chart rules.
+  /// Revalidate a history ID or an exact artist upload. A failed batch
+  /// must not send more requests to the same backend.
   Future<MusicTrack?> recheckChartRecording(
-          String videoId, bool Function() isCurrent) async =>
+          String videoId, bool Function() isCurrent,
+          {Duration? refreshBudget, bool alternateOnly = false}) async =>
       null;
 
   /// Rank before requesting details. Once [isPreferred] accepts a verified
@@ -670,6 +709,9 @@ abstract class MusicCatalogService {
 
   /// Published genre playlists supported by this catalog in this market.
   Map<String, String> genreChartsForMarket(String market) => const {};
+
+  bool hasGenreList(String market, String genre) =>
+      genreChartsForMarket(market).containsKey(genre);
 
   /// Reads a known chart, publishing ranked songs as its public pages arrive.
   Future<List<MusicTrack>> getChartSongs(String playlistId,

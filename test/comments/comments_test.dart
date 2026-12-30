@@ -85,6 +85,12 @@ class _CommentsPlayer extends TestPlayerCubit {
         mediaEvent: const MediaEvent(state: MediaState.loading)));
   }
 
+  void presentDuringStartup(MediaEventType type) {
+    emit(state.copyWith(
+        isPlaying: type != MediaEventType.pause,
+        mediaEvent: MediaEvent(state: MediaState.playing, type: type)));
+  }
+
   void showVideo(Video video, Duration position) {
     emit(state.copyWith(
       currentlyPlaying: video,
@@ -121,6 +127,7 @@ Future<_CommentsPlayer> _pumpComments(
   Video? playingVideo,
   List<Video> queue = const [],
   bool opening = false,
+  MediaEventType? presentation,
 }) async {
   final app = TestAppCubit(AppState(0, null, HomeLayout()));
   app.intentDataStreamSubscription = const Stream<void>.empty().listen((_) {});
@@ -129,6 +136,7 @@ Future<_CommentsPlayer> _pumpComments(
       _CommentsPlayer(PlayerState.init(null).copyWith(videos: queue), settings);
   if (playingVideo != null && opening) {
     await tester.runAsync(() async => player.opening(playingVideo));
+    if (presentation != null) player.presentDuringStartup(presentation);
   } else if (playingVideo != null) {
     await tester.runAsync(
       () async => player.showVideo(playingVideo, const Duration(seconds: 6)),
@@ -411,6 +419,61 @@ void main() {
     expect(fakeService.requests, hasLength(1));
   });
 
+  for (final (type, beforeMount) in [
+    (MediaEventType.miniDisplayChanged, true),
+    (MediaEventType.miniDisplayChanged, false),
+    (MediaEventType.speedChanged, false),
+  ]) {
+    testWidgets('$type does not signal decoder play beforeMount=$beforeMount',
+        (tester) async {
+      final player = await _pumpComments(
+        tester,
+        const FlowWatchBody(video: _video, inPlayer: true, showRelated: false),
+        playingVideo: _video,
+        opening: true,
+        presentation: beforeMount ? type : null,
+      );
+      if (!beforeMount) player.presentDuringStartup(type);
+      await tester.pump();
+      await tester.pump();
+      expect(player.playbackStatus, MediaState.loading);
+      expect(fakeService.requests, isEmpty);
+      expect(find.text('Comments'), findsOneWidget);
+      player.advancePlayback(const Duration(milliseconds: 300));
+      await tester.pumpAndSettle();
+      expect(openComments, findsOneWidget);
+      expect(fakeService.requests, hasLength(1));
+      fakeService.responses.single
+          .complete(VideoComments(0, _video.videoId, null, []));
+      await tester.pump();
+    });
+  }
+
+  for (final beforeMount in [false, true]) {
+    testWidgets('native pause reveals Watch extras beforeMount=$beforeMount',
+        (tester) async {
+      final player = await _pumpComments(
+        tester,
+        const FlowWatchBody(video: _video, inPlayer: true, showRelated: false),
+        playingVideo: _video,
+        opening: true,
+        presentation: beforeMount ? MediaEventType.pause : null,
+      );
+      if (!beforeMount) {
+        expect(fakeService.requests, isEmpty);
+        player.presentDuringStartup(MediaEventType.pause);
+      }
+      await tester.pump();
+      await tester.pump();
+      expect(player.state.isPlaying, isFalse);
+      expect(openComments, findsOneWidget);
+      expect(fakeService.requests, hasLength(1));
+      fakeService.responses.single
+          .complete(VideoComments(0, _video.videoId, null, []));
+      await tester.pump();
+    });
+  }
+
   testWidgets('Watch comments remain available if startup stalls',
       (tester) async {
     await _pumpComments(
@@ -429,6 +492,108 @@ void main() {
   });
 
   final commentsPanel = find.byType(CommentsContainer);
+  for (final covered in [false, true]) {
+    testWidgets(
+        'early comments reject a video change before mount (covered=$covered)',
+        (tester) async {
+      final player = await _pumpComments(
+        tester,
+        const FlowWatchBody(video: _video, inPlayer: true, showRelated: false),
+        playingVideo: _video,
+        opening: true,
+      );
+      final action = find.text('Comments');
+      await tester.ensureVisible(action);
+      await tester.tap(action);
+      player.opening(const Video(videoId: 'next-video'));
+      if (covered) {
+        unawaited(showDialog<void>(
+          context: tester.element(action),
+          builder: (_) => const AlertDialog(title: Text('Another dialog')),
+        ));
+      }
+      await tester.pump();
+      expect(find.byType(CommentsContainer, skipOffstage: false), findsNothing);
+      expect(fakeService.requests, isEmpty);
+      await tester.pumpAndSettle();
+      expect(find.byType(BottomSheet, skipOffstage: false), findsNothing);
+      if (covered) {
+        expect(find.text('Another dialog'), findsOneWidget);
+        Navigator.of(tester.element(find.byType(AlertDialog))).pop();
+        await tester.pumpAndSettle();
+      }
+      expect(find.byType(FlowWatchBody), findsOneWidget);
+      expect(player.state.currentlyPlaying?.videoId, 'next-video');
+    });
+  }
+
+  testWidgets('a tap opens comments while the decoder is still loading',
+      (tester) async {
+    const suggestion =
+        Video(videoId: 'related0001', title: 'Suggested fixture');
+    const video =
+        Video(videoId: 'current0001', recommendedVideos: [suggestion]);
+    final player = await _pumpComments(
+      tester,
+      const FlowWatchBody(video: video, inPlayer: true),
+      playingVideo: video,
+      opening: true,
+    );
+    expect(fakeService.requests, isEmpty);
+    expect(find.byType(RecommendedVideos), findsNothing);
+    final action = find.text('Comments');
+    expect(action, findsOneWidget);
+    await tester.ensureVisible(action);
+    await tester.tap(action);
+    await tester.pump();
+    expect(commentsPanel, findsOneWidget);
+    expect(fakeService.requests.single,
+        (continuation: null, sortBy: 'top', source: 'youtube'));
+    fakeService.responses.single.complete(
+        VideoComments(1, video.videoId, null, [_comment('Early comment')]));
+    await tester.pumpAndSettle();
+    expect(find.text('Early comment'), findsOneWidget);
+    expect(find.byType(RecommendedVideos), findsNothing);
+    expect(player.state.mediaEvent.state, MediaState.loading);
+    Navigator.of(tester.element(commentsPanel)).pop();
+    await tester.pumpAndSettle();
+    await tester.runAsync(
+        () async => player.advancePlayback(const Duration(milliseconds: 300)));
+    await tester.pumpAndSettle();
+    expect(find.text('Early comment'), findsOneWidget);
+    expect(find.byType(RecommendedVideos), findsOneWidget);
+    expect(fakeService.requests, hasLength(1));
+  });
+
+  testWidgets('opening Watch during preview loading joins the same Top read',
+      (tester) async {
+    await _pumpComments(
+      tester,
+      const FlowWatchBody(video: _video, inPlayer: true, showRelated: false),
+      playingVideo: _video,
+    );
+    await tester.ensureVisible(openComments);
+    await tester.tap(openComments);
+    await tester.pump();
+    expect(fakeService.requests, hasLength(1));
+    fakeService.responses.single
+        .completeError(InvidiousServiceError('Offline'));
+    await tester.pumpAndSettle();
+    expect(find.text('Offline'), findsOneWidget);
+    await tester.tap(find.text('Retry'));
+    fakeService.responses.last.complete(VideoComments(
+        1, _video.videoId, null, [_comment('Recovered comment')]));
+    await tester.pumpAndSettle();
+    expect(fakeService.requests, hasLength(2));
+    expect(
+        find.descendant(
+            of: commentsPanel, matching: find.text('Recovered comment')),
+        findsOneWidget);
+    Navigator.of(tester.element(commentsPanel)).pop();
+    await tester.pumpAndSettle();
+    expect(find.text('Recovered comment'), findsOneWidget);
+  });
+
   final commentsList = find
       .descendant(
         of: commentsPanel,
@@ -513,6 +678,82 @@ void main() {
 
   const firstAccount = Server(url: 'https://first.example', id: 'first');
   const secondAccount = Server(url: 'https://second.example', id: 'second');
+
+  testWidgets('switching sources keeps visible Watch extras during rebuffering',
+      (tester) async {
+    const related = Video(videoId: 'related0001', title: 'Suggested fixture');
+    final video = _video.copyWith(recommendedVideos: [related]);
+    final player = await _pumpComments(
+      tester,
+      BlocSelector<PlayerCubit, PlayerState, Video>(
+        selector: (state) => state.currentlyPlaying!,
+        builder: (context, video) =>
+            FlowWatchBody(video: video, inPlayer: true),
+      ),
+      playingVideo:
+          video.copyWith(playbackConnection: BackendPlayback(firstAccount)),
+    );
+    fakeService.responses.single.complete(
+        VideoComments(1, video.videoId, null, [_comment('Original preview')]));
+    await tester.pumpAndSettle();
+    expect(find.text('Original preview'), findsOneWidget);
+    expect(find.text(related.title!), findsOneWidget);
+
+    player.opening(
+        video.copyWith(playbackConnection: BackendPlayback(secondAccount)));
+    await tester.pump();
+    await tester.pump();
+    expect(find.text(related.title!), findsOneWidget);
+    expect(openComments, findsOneWidget);
+    expect(find.text('Original preview'), findsNothing);
+    expect(fakeService.scopedRequests, ['first', 'second']);
+    fakeService.responses.last.complete(
+        VideoComments(1, video.videoId, null, [_comment('Updated preview')]));
+    await tester.pumpAndSettle();
+    expect(find.text('Updated preview'), findsOneWidget);
+  });
+
+  testWidgets(
+      'early Watch comments discard a pending page after a source switch',
+      (tester) async {
+    final firstVideo =
+        _video.copyWith(playbackConnection: BackendPlayback(firstAccount));
+    final player = await _pumpComments(
+      tester,
+      BlocSelector<PlayerCubit, PlayerState, Video>(
+        selector: (state) => state.currentlyPlaying!,
+        builder: (context, video) =>
+            FlowWatchBody(video: video, inPlayer: true, showRelated: false),
+      ),
+      playingVideo: firstVideo,
+      opening: true,
+    );
+    await tester.ensureVisible(find.text('Comments'));
+    await tester.tap(find.text('Comments'));
+    await tester.pump();
+    expect(fakeService.scopedRequests, ['first']);
+    player.opening(
+        _video.copyWith(playbackConnection: BackendPlayback(secondAccount)));
+    await tester.pump();
+    await tester.pump();
+    expect(fakeService.scopedRequests, ['first', 'second']);
+    fakeService.responses.last.complete(
+        VideoComments(1, _video.videoId, null, [_comment('Current thread')]));
+    fakeService.responses.first.complete(
+        VideoComments(1, _video.videoId, null, [_comment('Obsolete thread')]));
+    await tester.pumpAndSettle();
+    expect(find.text('Current thread'), findsOneWidget);
+    expect(find.text('Obsolete thread'), findsNothing);
+    player.opening(firstVideo);
+    await tester.pump();
+    await tester.pump();
+    expect(fakeService.scopedRequests, ['first', 'second', 'first']);
+    fakeService.responses.last.complete(
+        VideoComments(1, _video.videoId, null, [_comment('Reopened thread')]));
+    await tester.pumpAndSettle();
+    expect(find.text('Reopened thread'), findsOneWidget);
+    expect(find.text('Obsolete thread'), findsNothing);
+  });
 
   testWidgets(
       'the regular comments tab reloads when the same video changes account',
@@ -618,6 +859,155 @@ void main() {
           'https://second.example/ggpht/author=s88',
           'https://second.example/ggpht/creator=s88',
         ]));
+  });
+
+  testWidgets('Watch New keeps a pending first page across sort changes',
+      (tester) async {
+    await _pumpComments(
+      tester,
+      CommentsContainer(
+        video: _video,
+        watchStyle: true,
+        topPage: VideoComments(1, _video.videoId, null, [_comment('Top row')]),
+      ),
+      scrollable: false,
+    );
+    expect(fakeService.requests, isEmpty);
+    final newest = find.widgetWithText(ChoiceChip, 'New');
+    await tester.tap(newest);
+    await tester.pump();
+    expect(fakeService.requests.single,
+        (continuation: null, sortBy: 'new', source: 'youtube'));
+    await tester.tap(find.widgetWithText(ChoiceChip, 'Top'));
+    await tester.pump();
+    expect(find.text('Top row'), findsOneWidget);
+    await tester.tap(newest);
+    await tester.pump();
+    expect(fakeService.requests, hasLength(1));
+    expect(find.text('Top row', skipOffstage: false), findsNothing);
+    fakeService.responses.single.complete(
+        VideoComments(1, _video.videoId, null, [_comment('Newest row')]));
+    await tester.pumpAndSettle();
+    expect(find.text('Newest row'), findsOneWidget);
+  });
+
+  testWidgets('Watch New keeps loaded pages and cursors only while open',
+      (tester) async {
+    await _pumpComments(
+      tester,
+      const FlowWatchBody(video: _video, inPlayer: true, showRelated: false),
+      playingVideo: _video,
+    );
+    fakeService.responses.single
+        .complete(VideoComments(0, _video.videoId, null, []));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(openComments);
+    await tester.tap(openComments);
+    await tester.pumpAndSettle();
+    final newest = find.widgetWithText(ChoiceChip, 'New');
+    final more = find.text('Load more');
+    final reads =
+        fakeService.requests.where((request) => request.sortBy == 'new');
+    expect(reads, isEmpty);
+    await tester.tap(newest);
+    await tester.pump();
+    fakeService.responses.last.complete(
+        VideoComments(3, _video.videoId, 'second', [_comment('First new')]));
+    await tester.pumpAndSettle();
+    await tester.tap(more);
+    expect(reads.last.continuation, 'second');
+    fakeService.responses.last.complete(
+        VideoComments(3, _video.videoId, 'third', [_comment('Second new')]));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(ChoiceChip, 'Timed'));
+    await tester.pumpAndSettle();
+    expect(find.text('Second new', skipOffstage: false), findsNothing);
+    await tester.tap(newest);
+    await tester.pump();
+    expect(reads, hasLength(2));
+    expect(find.text('First new'), findsOneWidget);
+    expect(find.text('Second new'), findsOneWidget);
+    await tester.ensureVisible(more);
+    await tester.tap(more);
+    expect(reads.last.continuation, 'third');
+    await tester.tap(find.widgetWithText(ChoiceChip, 'Top'));
+    await tester.pump();
+    fakeService.responses.last.completeError(InvidiousServiceError('Offline'));
+    await tester.pumpAndSettle();
+    expect(find.text('Offline'), findsNothing);
+    await tester.tap(newest);
+    await tester.pumpAndSettle();
+    expect(find.text('Second new'), findsOneWidget);
+    expect(find.text('Offline'), findsOneWidget);
+    expect(reads, hasLength(3));
+    final retry = find.widgetWithText(FilledButton, 'Retry');
+    await tester.ensureVisible(retry);
+    await tester.tap(retry);
+    expect(reads.last.continuation, 'third');
+    fakeService.responses.last.complete(
+        VideoComments(3, _video.videoId, 'second', [_comment('Last new')]));
+    await tester.pumpAndSettle();
+    expect(more, findsNothing);
+
+    Navigator.of(tester.element(commentsPanel)).pop();
+    await tester.pumpAndSettle();
+    await tester.tap(openComments);
+    await tester.pumpAndSettle();
+    expect(reads, hasLength(4));
+    await tester.tap(newest);
+    await tester.pump();
+    expect(reads.map((request) => request.continuation),
+        [null, 'second', 'third', 'third', null]);
+    expect(find.text('First new'), findsNothing);
+    fakeService.responses.last.complete(
+        VideoComments(1, _video.videoId, null, [_comment('Reopened')]));
+    await tester.pumpAndSettle();
+    expect(find.text('Reopened'), findsOneWidget);
+  });
+
+  testWidgets('Watch New discards pending pages on an account switch',
+      (tester) async {
+    final first =
+        _video.copyWith(playbackConnection: BackendPlayback(firstAccount));
+    final player = await _pumpComments(
+      tester,
+      CommentsContainer(
+        video: first,
+        watchStyle: true,
+        followPlayingSource: true,
+        topPage: VideoComments(0, first.videoId, null, []),
+      ),
+      playingVideo: first,
+      scrollable: false,
+    );
+    final newest = find.widgetWithText(ChoiceChip, 'New');
+    await tester.tap(newest);
+    await tester.pump();
+    expect(fakeService.scopedRequests, ['first']);
+    await tester.tap(find.widgetWithText(ChoiceChip, 'Top'));
+    await tester.pump();
+    player.showVideo(
+        _video.copyWith(playbackConnection: BackendPlayback(secondAccount)),
+        Duration.zero);
+    await tester.pump();
+    await tester.pump();
+    expect(fakeService.scopedRequests, ['first', 'second']);
+    expect(fakeService.requests.last.sortBy, 'top');
+    fakeService.responses.last
+        .complete(VideoComments(0, first.videoId, null, []));
+    fakeService.responses.first.complete(
+        VideoComments(1, first.videoId, 'old', [_comment('Obsolete')]));
+    await tester.pumpAndSettle();
+    await tester.tap(newest);
+    await tester.pump();
+    expect(fakeService.scopedRequests, ['first', 'second', 'second']);
+    expect(fakeService.requests.last,
+        (continuation: null, sortBy: 'new', source: 'youtube'));
+    fakeService.responses.last
+        .complete(VideoComments(1, first.videoId, null, [_comment('Current')]));
+    await tester.pumpAndSettle();
+    expect(find.text('Current'), findsOneWidget);
+    expect(find.text('Obsolete'), findsNothing);
   });
 
   for (final sort in ['Top', 'New']) {

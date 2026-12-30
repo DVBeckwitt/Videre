@@ -214,6 +214,38 @@ void main() {
     await tester.pump();
   }
 
+  for (final visible in [true, false]) {
+    testWidgets(
+        'video first page releases Music after the initial follow lookup (visible: $visible)',
+        (tester) async {
+      const network = MethodChannel('videre/network');
+      const updates = MethodChannel('videre/network_changes');
+      messenger.setMockMethodCallHandler(network, (_) async => false);
+      messenger.setMockMethodCallHandler(updates, (_) async => null);
+      addTearDown(() {
+        messenger.setMockMethodCallHandler(network, null);
+        messenger.setMockMethodCallHandler(updates, null);
+      });
+      home.value = visible;
+      await show(tester, settle: false);
+      await tester.pump();
+      final element = tester.element(
+          visible ? find.byType(FlowVideoHome) : find.text('Subscriptions'));
+      final pending = ForYouWarmHost.initialPageOf(element);
+      expect(pending, isNotNull);
+      var released = false;
+      unawaited(pending!.then((_) => released = true));
+      await tester.pump(const Duration(seconds: 3));
+      expect(released, isFalse);
+      api.requests.single.complete([Subscription('Followed', _followed)]);
+      await tester.pumpAndSettle();
+      await tester.pump();
+      expect(released, isTrue);
+      expect(candidateRanks(), isNotEmpty);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
   testWidgets('expanded Watch defers a warm rank awaiting subscriptions',
       (tester) async {
     await showWithMiniPlayer(tester);

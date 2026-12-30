@@ -124,6 +124,111 @@ extension PreparedMusicMetadata on Service {
     }
   }
 
+  /// A selected chart row can spend part of its remaining lookup on a
+  /// different backend of the same account. Never cache that reply as primary.
+  Future<Video?> selectedChartMetadata(
+      String id, Server server, Duration remaining,
+      {required bool refresh,
+      required bool Function() isCurrent,
+      required Future<void> Function() check,
+      required void Function(bool) onAuthorVerified,
+      required void Function() onAlternate}) async {
+    if (!isCurrent() || remaining <= Duration.zero) return null;
+    final owner = db;
+    final selector = server.backendSelector;
+    final retries = PlaybackInstanceFallback.backendRetries(owner);
+    BackendPlayback? alternate;
+    if (selector?.automaticFallback == true && retries > 0) {
+      final route = await ActivityInstanceRoute.resolve(
+          owner, InstanceActivity.music,
+          publicContent: true, allowSharedBackups: false);
+      await check();
+      if (!isCurrent() || route.primary != server) return null;
+      final primary = BackendPlayback(server,
+          health: backendHealth,
+          activityRoute: route,
+          backendRetries: retries,
+          reliabilityOwner: route.owner,
+          metadataActivity: route.owner.musicHistoryRecordingPaused
+              ? null
+              : InstanceActivity.music);
+      if (!primary.isAdmitted(owner)) return null;
+      alternate = primary.next(beforePlayback: true);
+    }
+
+    Future<Video> primary() => getDiscoveryVideoMetadata(id,
+        serverOverride: server,
+        isCurrent: isCurrent,
+        beforeRequest: check,
+        onAuthorVerified: onAuthorVerified);
+
+    final next = alternate;
+    if (next == null && !refresh) return primary();
+    if (!isCurrent() || musicSpeculationCooldown(server) != null) return null;
+    if (next == null && (retries == 0 || selector != null)) return null;
+
+    Future<Video?> bounded(
+        Future<Video> Function() read, Duration timeout) async {
+      final cancel = HttpRequestCancellation();
+      final parent = HttpRequestCancellation.current;
+      final detach = parent?.onCancel(cancel.cancel);
+      try {
+        return await cancel.run<Video?>(read).timeout(timeout, onTimeout: () {
+          cancel.cancel();
+          return null;
+        });
+      } finally {
+        detach?.call();
+        parent?.throwIfCancelled();
+      }
+    }
+
+    final perAttempt = remaining ~/ 2;
+    if (next == null) return bounded(primary, perAttempt);
+    if (!refresh) {
+      final first = await bounded(primary, perAttempt);
+      if (first != null) return first;
+    }
+    var backend = next;
+    var attempts = 0;
+    final deadline = _now().add(refresh ? remaining : perAttempt);
+    while (true) {
+      await check();
+      final left = deadline.difference(_now());
+      if (!isCurrent() ||
+          !backend.isAdmitted(owner) ||
+          attempts >= PlaybackInstanceFallback.backendRetries(owner) ||
+          musicSpeculationCooldown(server) != null ||
+          left <= Duration.zero) {
+        return null;
+      }
+      onAlternate();
+      attempts++;
+      final route = backend;
+      final allowance = route.canRetry ? left ~/ 2 : left;
+      final video = await bounded(
+          () => _getVideoMetadata(id, route.server,
+              backendRequest: route,
+              music: true,
+              beforeRequest: check,
+              onAuthorVerified: onAuthorVerified,
+              rejectPrivatePlaceholder: true,
+              metadataRetry: _MetadataRetry.none),
+          allowance < perAttempt ? allowance : perAttempt);
+      await check();
+      if (!isCurrent() || !route.isAdmitted(owner)) return null;
+      if (video != null &&
+          (video.videoId != id ||
+              video.isListed != true ||
+              !hasIncompleteMusicMetadata(video))) {
+        return video;
+      }
+      final fallback = route.next(beforePlayback: true);
+      if (fallback == null) return video;
+      backend = fallback;
+    }
+  }
+
   (Video, bool)? preparedChartRecording(String id, Server server) {
     final detail = _preparedMusic[id];
     final video = detail?.video;

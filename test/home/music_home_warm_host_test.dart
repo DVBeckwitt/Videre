@@ -4,6 +4,7 @@ import 'package:clipious/app/states/app.dart';
 import 'package:clipious/globals.dart';
 import 'package:clipious/home/models/db/home_layout.dart';
 import 'package:clipious/music/models/music_track.dart';
+import 'package:clipious/music/services/music_artwork_cache.dart';
 import 'package:clipious/music/services/music_catalog_service.dart';
 import 'package:clipious/music/services/music_discover_cache.dart';
 import 'package:clipious/music/services/music_prefetch_network_policy.dart';
@@ -20,6 +21,8 @@ import 'package:clipious/service.dart';
 import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/settings/models/errors/invidious_service_error.dart';
 import 'package:clipious/settings/states/settings.dart';
+import 'package:clipious/utils/invidious_image.dart';
+import 'package:clipious/utils/models/image_object.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
 import 'package:clipious/videos/models/db/history_video_cache.dart';
 import 'package:clipious/videos/models/music_metadata.dart';
@@ -27,6 +30,7 @@ import 'package:clipious/videos/models/watch_video_selection.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:flutter_cache_manager/flutter_cache_manager.dart' as cache;
 import 'package:flutter_test/flutter_test.dart';
 
 import '../test_app_cubit.dart';
@@ -66,6 +70,28 @@ class _Player extends Cubit<PlayerState> implements PlayerCubit {
 
   @override
   dynamic noSuchMethod(Invocation invocation) => throw UnimplementedError();
+}
+
+class _ArtCache extends Fake
+    implements MusicArtworkCache, cache.BaseCacheManager {
+  final requests = <String>[];
+  Completer<void>? blocked;
+  @override
+  cache.BaseCacheManager catalogManager(String profile) {
+    expect(profile, db.profileId);
+    return this;
+  }
+
+  @override
+  Stream<cache.FileResponse> getFileStream(String url,
+      {String? key,
+      Map<String, String>? headers,
+      bool withProgress = false}) async* {
+    requests.add(url);
+    expect(headers, invidiousImageHeaders(url, _server));
+    expect(key, 'music-artwork:${invidiousImageCacheKey(url, _server)}');
+    await blocked?.future;
+  }
 }
 
 class _Catalog extends MusicCatalogService {
@@ -154,15 +180,22 @@ void main() {
   });
 
   Future<void> mount(WidgetTester tester,
-          {bool foreground = true, bool enabled = true, _Player? player}) =>
+          {bool foreground = true,
+          bool enabled = true,
+          _Player? player,
+          _ArtCache? cache,
+          List<Future<void>>? initialFeeds}) =>
       tester.pumpWidget(MultiBlocProvider(
           providers: [
+            if (cache != null)
+              RepositoryProvider<MusicArtworkCache>.value(value: cache),
             BlocProvider<AppCubit>.value(value: app),
             BlocProvider<SettingsCubit>.value(value: settings),
             if (player != null) BlocProvider<PlayerCubit>.value(value: player),
           ],
           child: MusicHomeWarmHost(
               enabled: enabled,
+              initialFeeds: initialFeeds,
               foreground: foreground,
               child: Builder(builder: (context) {
                 seed = MusicHomeWarmHost.maybeOf(context);
@@ -173,6 +206,67 @@ void main() {
 
   Future<void> wait(WidgetTester tester) =>
       tester.pump(const Duration(seconds: 3));
+
+  for (final videoFirst in [true, false]) {
+    testWidgets(
+        'idle Discover waits for both initial feeds (video first: $videoFirst)',
+        (tester) async {
+      final videos = Completer<void>();
+      final subs = Completer<void>();
+      final feeds = [videos.future, subs.future];
+      await mount(tester, initialFeeds: feeds);
+      await wait(tester);
+      expect(catalog.requests, isEmpty);
+      (videoFirst ? videos : subs).complete();
+      await wait(tester);
+      expect(catalog.requests, isEmpty);
+      (videoFirst ? subs : videos).complete();
+      await tester.pump(Duration.zero);
+      await tester.pump(Duration.zero);
+      expect(catalog.requests, hasLength(1));
+      final joined = seed!.takeDiscovery();
+      catalog.requests.single.complete([_song]);
+      await tester.pump(Duration.zero);
+      expect(await joined, [_song]);
+      expect(catalog.requests, hasLength(1));
+    });
+  }
+
+  testWidgets(
+      'opening Music bypasses pending video feeds and joins exactly once',
+      (tester) async {
+    final feeds = Completer<void>();
+    await mount(tester, initialFeeds: [feeds.future]);
+    navigate();
+    expect(catalog.requests, hasLength(1));
+    final joined = seed!.takeDiscovery();
+    feeds.complete();
+    await wait(tester);
+    catalog.requests.single.complete([_song]);
+    await tester.pump(Duration.zero);
+    expect(await joined, [_song]);
+    expect(catalog.requests, hasLength(1));
+  });
+
+  testWidgets('retired feeds never start a lookup for the new session',
+      (tester) async {
+    final first = Completer<void>();
+    final current = Completer<void>();
+    await mount(tester, initialFeeds: [first.future]);
+    await mount(tester, initialFeeds: [current.future]);
+    first.complete();
+    await wait(tester);
+    expect(catalog.requests, isEmpty);
+    await mount(tester, initialFeeds: [current.future], foreground: false);
+    current.complete();
+    await wait(tester);
+    expect(catalog.requests, isEmpty);
+    await mount(tester, initialFeeds: [current.future]);
+    await tester.pump(Duration.zero);
+    expect(catalog.requests, hasLength(1));
+    catalog.requests.single.complete([]);
+    await tester.pump(Duration.zero);
+  });
 
   testWidgets('an idle shelf prepares no player until Music navigation',
       (tester) async {
@@ -322,6 +416,71 @@ void main() {
               title: 'Song $i',
               isListed: true),
       ];
+
+  List<MusicTrack> songsWithArt() => [
+        for (final song in publicSongs(14))
+          MusicTrack(
+              videoId: song.videoId,
+              title: song.title,
+              isListed: song.videoId != 'warmsong001',
+              watchSource: song.videoId == 'warmsong002'
+                  ? WatchVideoAccount.fromServer(_server)
+                  : null,
+              videoThumbnails: [
+                ImageObject(
+                    null,
+                    'https://i.ytimg.com/vi/${song.videoId}/hqdefault.jpg',
+                    480,
+                    360),
+                ImageObject(
+                    null,
+                    'https://i.ytimg.com/vi/${song.videoId}/mqdefault.jpg',
+                    320,
+                    180),
+              ]),
+      ];
+
+  testWidgets(
+      'preloads one visible grid of public pictures in the profile cache through the Music instance',
+      (tester) async {
+    final cache = _ArtCache();
+    final songs = songsWithArt();
+    await mount(tester, cache: cache);
+    await wait(tester);
+    catalog.publish!(songs.take(4).toList());
+    await tester.pump();
+    expect(cache.requests, hasLength(2));
+    catalog.requests.single.complete(songs);
+    await tester.pump();
+    expect(cache.requests, [
+      for (final song in songs.skip(2).take(9))
+        'https://music.example/vi/${song.videoId}/hqdefault.jpg'
+    ]);
+    expect(await seed!.takeDiscovery(), songs);
+  });
+
+  for (final change in ['mobile', 'visit', 'background']) {
+    testWidgets('stops queuing pictures on $change and never delays handoff',
+        (tester) async {
+      final cache = _ArtCache()..blocked = Completer<void>();
+      final songs = songsWithArt();
+      await mount(tester, cache: cache);
+      await wait(tester);
+      catalog.requests.single.complete(songs);
+      await tester.pump();
+      expect(cache.requests, hasLength(1));
+      if (change == 'mobile') {
+        network.update((online: true, wifi: false), wifiOnly: false);
+      } else if (change == 'background') {
+        await mount(tester, cache: cache, foreground: false);
+      } else {
+        expect(await seed!.takeDiscovery(), songs);
+      }
+      cache.blocked!.complete();
+      await tester.pump();
+      expect(cache.requests, hasLength(1));
+    });
+  }
 
   testWidgets('Wi-Fi warms one grid of eligible public songs as details arrive',
       (tester) async {

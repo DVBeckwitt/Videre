@@ -40,12 +40,19 @@ offline and match accented words without their accents, such as `cafe`
 for `Café`. Hidden and excluded files stay out of results. Each source
 keeps its query, type filter, and place in the results when you switch.
 
+Song searches can match small spelling mistakes in titles and artist names.
+For example, try “vouge don tolivr” to find **VOGUE** by Don Toliver. On the
+first page of Online **Songs**, exact words come before close spellings.
+If your search returns no entries, Videre can try one close spelling suggested
+by the same Music instance. **Close matches** shows only songs verified as
+Music. Your original query stays in the search box. Library searches stay
+on your device. Finding a song in a playlist keeps the playlist order.
+
 Choose **All** in Online to see songs, albums, artists, and playlists in
 the instance's order. The first visible item appears under **Top result**.
 Results in **All** can appear while Videre verifies artist identities. With
-**Music only**, verified songs can appear in the instance's order while Videre
-checks the remaining results on that page. Loading the next page waits for
-the current page to finish.
+**Music only**, you can choose a verified song while Videre checks the rest
+of the page. Loading the next page waits for the current page to finish.
 Scroll or move D-pad focus toward the end of the results to fetch the next
 page. You can also select **Load more**, including when a short or filtered
 list fits on screen. If a page fails, **Retry** fetches it again once the
@@ -124,24 +131,34 @@ return to the artist page at the same position.
 ## Home and Search
 
 **Home** shows saved music, listening history, and recommendations. On phones
-and tablets with a Music tab, Videre can prepare local picks before you swipe
-to Music. After two quiet seconds in the foreground, it can also prepare one
-general Discover selection and check short samples for up to nine public songs
-on Wi-Fi. If **Download on Wi-Fi only** is off, Videre can check up to two
-public songs on mobile data. Opening Music uses the results and checks already
-in progress. Preparation pauses during playback startup and stays off when
-Music history recording is paused. Searches for saved interests, artists and
-genres wait until you open Music.
+and tablets with a Music tab, Videre gives video discovery and Subscriptions
+the first turn. Once their initial requests finish, even if one failed, Videre
+can prepare local picks and the first general Discover grid in the foreground.
+On Wi-Fi it can cache pictures and check short samples for up to nine public
+songs. If **Download on Wi-Fi only** is off, Videre can check up to two public
+songs on mobile data. Opening Music earlier starts the request immediately
+or picks up work in progress. Preparation pauses during playback startup and
+stays off when Music history recording is paused. Searches for saved
+interests, artists and genres wait until you open Music.
 
-Returning to Music keeps eligible recommendations in place. After six hours,
-Videre can replace a few songs at a time. If an audio link needs checking
-sooner, Videre can check the same songs without fetching a whole new selection.
-Use the refresh button beside a row to change just that selection. Pull down
-to refresh the page. If you open Music during a background lookup, Discover
+On phones, **Keep listening** shows up to 18 recent songs in two rows.
+Swipe sideways to see up to nine columns.
+
+When you reopen Music, **Discover** keeps eligible songs in their saved order.
+After six hours, an automatic refresh fills gaps first and replaces a few of
+the oldest songs. Newer songs stay in place. Videre can recheck audio links
+sooner without changing the list. If you open Music during a background
+lookup, Discover
 can show songs as soon as their details pass your filters. Audio checks
 continue in the background. The **Discover music** shortcut appears when it
 can take you to songs. Saved artist choices appear as their tracks become
 available.
+
+Tap the circular arrow beside **Discover** to request a new selection, or
+pull down to refresh the page. During the current session, these actions
+skip songs previously shown for **All music** or
+the selected artist, including other uploads with matching titles and credits.
+If Videre finds no new songs, it keeps the current list and tells you.
 
 If your instance returns incomplete song details three times in a row,
 **Discover** pauses audio checks and keeps eligible previews visible.
@@ -156,12 +173,15 @@ Open **Music → Genres** on a phone or **Genres** in **Discover** on larger
 screens to browse the full genre list. Choose
 **Manage genres** to show, hide or reorder genres for your profile, then select
 **Save**. Open a genre to find up to 50 individual songs. In the US, supported
-genres start with the published YouTube Music genre chart. Verified songs
-appear while Videre checks the rest of the list for playable audio through
-your Music instance. It skips recognizable DJ sets, continuous mixes and
-full albums. An individual track can still be a remix or an extended mix.
-If loading is interrupted, **Retry** keeps the verified songs and continues
-checking the remaining results.
+genres start with a published YouTube Music chart or a curated playlist.
+Songs from those lists can appear as soon as the list arrives. Playback
+availability can change and is checked when you play a song. Videre skips
+known failures, recognizable DJ sets, continuous mixes and full albums.
+An individual track can still be a remix or an extended mix.
+A progress bar shows how many songs have been found while the list fills.
+Reopening one of the last four genres can show its songs while the new list
+loads. **Retry** keeps available songs after an interruption. **Refresh**
+checks the sources again if the search finished with an empty list.
 Changing the Music instance, region or filters starts a fresh lookup.
 
 On the phone Music tab, open **Edit Home** to find **Starter artists** and
@@ -228,11 +248,22 @@ When your listening history suggests a **Daily mix**, Home looks up related
 songs. A mix appears once it has at least four eligible tracks. Tap its cover
 to see the track list, play an individual song, or choose **Play all**.
 
-On a phone, open **Music → Charts** and tap the source name to switch services.
-Use **Open chart** or **Open playlist** for the full list. On larger screens,
-choose **Charts** in Discover and select a service’s logo.
-Each profile remembers the source and the market and genre choices for each
-source. The four logos come from the services’ app listings.
+Open **Music → Charts** on a phone or **Discover → Charts** on a larger
+screen. Tap a service’s logo to switch charts. Scroll down for the first
+50 songs, or use **Open chart** or **Open playlist** for a separate view.
+Each profile remembers the source and its market. In the main phone Music
+tab, Spotify opens at #1 with **All genres**. Selecting a genre filters that
+visit. Tap the Spotify logo again to restore the Top 50. On the compact
+header you can also tap **×** beside the genre. Other sources keep their
+saved genre choices.
+
+Press and hold a chart song, including its cover, to open the usual song
+actions. Choose **Start a mix** to use that recording as the first song or
+**Select song** to choose several rows. For charts from other services, Videre
+first looks up the recording on your Music instance. If there are several
+possible versions, you can choose one.
+
+The four logos come from the services’ app listings.
 [YouTube Music](https://apps.apple.com/us/app/youtube-music/id1017492454) ·
 [Spotify](https://apps.apple.com/us/app/spotify-music-and-podcasts/id324684580) ·
 [Apple Music](https://apps.apple.com/us/app/apple-music/id1108187390) ·
@@ -245,6 +276,9 @@ source. The four logos come from the services’ app listings.
   Metal, and Country & Americana. Videre loads the playlist through your Invidious
   instance. [YouTube Music Global Charts](https://www.youtube.com/channel/UCrKZcyOJVWnJ60zM1XWllNw)
 - **Spotify** offers its public Top 50 for Global and supported countries.
+  If Spotify sends only part of the list, Videre checks again once and keeps
+  any complete ranking already on screen. If only a partial list is available,
+  scroll to **Retry** at the bottom.
 - **Apple Music** offers Top Songs for supported countries and regions.
 - **Amazon Music** offers its weekly Global chart, published through
   [Soundcharts](https://soundcharts.com/en/charts/amazon/worldwide).
@@ -257,31 +291,44 @@ at their original ranks in the overall chart. For sources without genre tags,
 Videre checks Apple's overall and genre charts where available. In a genre
 view, it skips recognizable sets and collections and keeps each song's rank.
 
-If fewer than 50 songs remain, **Open chart** can show more songs in a separate
-Apple Music section. This also works when the published YouTube Music genre
-chart falls short. If there are still gaps, Videre can check the iTunes Store
-sales chart for the same Apple storefront and genre. These additions appear
-under **iTunes Store** with their own ranks. Each section shows its source and
-count. **Retry** checks failed genre lookups without reloading the ranking.
-To search your Music instance directly, use **Explore** below the genre picker.
+If the selected chart has fewer than 50 matching songs, Videre looks for
+more in the Apple Music and iTunes Store charts for that genre and market.
+Each additional chart has its own heading and ranks. For supported genres,
+Videre fills remaining gaps with unranked songs from your Music instance
+under **Discover**. The list can be shorter if the sources run out of
+eligible songs. **Retry** checks failed genre lookups without reloading
+the ranking.
 
 Videre keeps up to eight recently opened external charts in memory for ten
 minutes while you browse. **Refresh** requests a fresh ranking and any genre
 matches. When filtering a YouTube Music Top 100 chart, genre matching includes
 all 100 positions as the playlist loads.
 
-As you browse a Spotify, Apple Music or Amazon Music chart, Videre starts
-looking for matching recordings through your Music instance. It compares the
-title, artist, edition, album and duration when available, then checks the
-closest matches for playable audio. This includes audio and lyric videos from
-the verified artist. Tap a song to play the prepared match or finish checking
-it. If a studio match is ready, Videre gives slower alternatives only a short
-time to respond. Open **Versions** to compare uploaders and track lengths.
-If only a soundtrack edition or another publisher’s matching lyric upload
-is available, Videre asks you to choose before playback. When the chart and
-upload title agree on the performer, the player can show that artist’s name
-even if the upload belongs to a publisher. Tapping the name looks up the
-performer on your Music instance.
+On Spotify, Apple Music and Amazon Music charts, Videre searches your Music
+instance using the song title and primary artist. Guest credits and track
+length do not affect matching. Videre keeps version labels such as **Live**
+and **Remix** so a different performance does not replace the original.
+
+On phones and tablets, chart rows can show cover art from the chart
+provider before a recording is matched. For Spotify, Videre looks up covers
+as rows come into view. If a cover is unavailable, Videre can use artwork
+from the matched recording through your Music instance.
+
+Videre checks visible rows first. Tap a song to finish the search. When the
+artist's verified release has an audio source, the player can open its
+YouTube video ID directly. Videre prefers studio recordings and official
+audio over music videos. It can reuse a recent match on another chart or try
+a second matching upload if the first one fails.
+
+When you tap a song, Videre can recheck a verified artist’s upload if the
+instance left out its audio details. With automatic backend fallback enabled,
+Videre can check the same recording on other backends of your chosen instance
+within your retry limit. If none returns usable details, choose **Retry** or
+**Instances**. Your saved backend stays the same.
+
+Open **Versions** to compare uploaders and track lengths. Videre asks before
+playing a different performance or another publisher’s lyric upload. Tap the
+performer's name to find more of their music.
 
 With Music history enabled, Videre can check a public recording you recently
 played before searching again. It verifies the recording against the current
@@ -290,9 +337,10 @@ of that history entry.
 
 Tap the search icon beside an unresolved song to search its title and artist.
 If you tap a song and the lookup fails, the available actions appear below
-its row on touch screens or in a dialog on TV. Use **Retry** to check again,
-**Other versions** to look for another recording, or **Search Music catalog**
-to choose a result yourself. An instance cooldown can temporarily limit these
+its row on touch screens or in a dialog on TV. If Videre found the song but
+couldn’t confirm playback, **Retry** checks the audio again. Use **Other
+versions** to look for another recording or **Search Music catalog** to
+choose a result yourself. An instance cooldown can temporarily limit these
 actions. The song keeps its original chart rank.
 In the full chart, **View chart source** lets you view or copy the source
 address when available.
@@ -352,10 +400,10 @@ of charts, genres and other artists. The grid can be shorter if the instance
 asks Videre to wait, two consecutive pages add no eligible songs, or the
 selection reaches 15 search pages.
 
-Explore warms small previews for up to four visible genres, skipping those
-with a dedicated YouTube Music chart. If there is no chart or it has fewer
-than 50 eligible songs, Videre looks for a public genre playlist through your
-Music instance. US sources include YouTube Music lists for House, Lo-Fi,
+Explore prepares small previews for up to four visible genres, skipping
+genres that can open directly from a chart or curated playlist. If there is
+no chart or it has fewer than 50 eligible songs, Videre looks for a public
+genre playlist through your Music instance. US sources include YouTube Music lists for House, Lo-Fi,
 Opera, Trap, Salsa and Bluegrass, The Ambient Zone for Ambient, Vevo for Afrobeats,
 Deutsche Grammophon for Classical and Redlist for Blues. On NerdVPN and
 DVB, Videre tries a regular public playlist first for genres where a mix

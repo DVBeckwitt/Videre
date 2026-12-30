@@ -401,10 +401,8 @@ class _MusicDeviceArtistPageState extends State<MusicDeviceArtistPage> {
                   return const SizedBox.shrink();
                 }
                 final locals = AppLocalizations.of(context)!;
-                final songs = orderedSongs
-                    .where((track) =>
-                        artistSearchMatches(terms, [track.title, track.album]))
-                    .toList();
+                final songs = artistSongSearchResults(
+                    query, orderedSongs, (track) => (track.title, track.album));
                 final releases = albums.where(
                     (album) => artistSearchMatches(terms, [album.title]));
                 if (songs.isEmpty && releases.isEmpty) {

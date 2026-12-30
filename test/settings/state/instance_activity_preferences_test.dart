@@ -25,6 +25,36 @@ const _b = Server(url: 'https://b.example');
 const _c = Server(id: 'c', url: 'https://c.example');
 const _d = Server(id: 'd', url: 'https://d.example');
 
+class _RouteReads extends Fake implements IDbClient {
+  final IDbClient owner;
+  int scans = 0;
+
+  _RouteReads(this.owner);
+
+  @override
+  String get profileId => owner.profileId;
+
+  @override
+  IDbClient forProfile(String id) =>
+      id == profileId ? this : owner.forProfile(id);
+
+  @override
+  SettingsValue? getSettings(String name) => owner.getSettings(name);
+
+  @override
+  Server? getAccount(String accountId) => owner.getAccount(accountId);
+
+  @override
+  Future<Never> upsertServer(Server server) async =>
+      throw StateError('Route resolution must leave saved accounts unchanged.');
+
+  @override
+  Future<List<Server>> getServers() {
+    scans++;
+    return owner.getServers();
+  }
+}
+
 Future<void> _saveAccounts(IDbClient owner, List<Server> accounts) async {
   for (final account in accounts) {
     await owner.upsertServer(account.copyWith(profileId: owner.profileId));
@@ -40,6 +70,26 @@ void main() {
   });
 
   tearDown(() => database.close());
+
+  test('Watch scans saved accounts only for ranked backups', () async {
+    final reads = _RouteReads(database.forProfile(database.profileId));
+    Future<ActivityInstanceRoute> route(List<String> backups) async {
+      await _Preferences.save(
+          database,
+          _video,
+          InstanceActivityPreference(
+              primaryChoice: _Preferences.choiceId(_a), backups: backups));
+      return ActivityInstanceRoute.resolve(reads, _video, publicContent: true);
+    }
+
+    final named =
+        await route([_Preferences.choiceId(_d), _Preferences.choiceId(_b)]);
+    expect(named.backups, [_d, _b]);
+    expect(reads.scans, 0);
+    final ranked = await route([_Preferences.rankedSaved]);
+    expect(ranked.backups, unorderedEquals([_b, _c, _d]));
+    expect(reads.scans, 1);
+  });
 
   test('explicit Music Off cannot fall back to an older playback choice',
       () async {

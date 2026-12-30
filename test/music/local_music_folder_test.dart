@@ -1390,6 +1390,29 @@ void main() {
     expect(calls.where((call) => call == 'listTracks'), hasLength(1));
   });
 
+  testWidgets(
+      'device search tolerates song typos but keeps filenames and albums exact',
+      (tester) async {
+    consent = picked;
+    await show(tester, settings: false);
+    final search = find.byType(TextField);
+    for (final query in ['orginal', 'ablum']) {
+      await tester.enterText(search, query);
+      await tester.pumpAndSettle();
+      expect(find.text('No results found.'), findsOneWidget);
+    }
+    await tester.enterText(search, 'firts aritst');
+    await tester.pumpAndSettle();
+    expect(find.text('First'), findsOneWidget);
+    expect(find.text('Second'), findsNothing);
+    expect(player.queue, isEmpty);
+    await tester.tap(find.text('First'));
+    await tester.pump();
+    expect(player.queue.map((track) => track.title), ['First']);
+    expect(player.index, 0);
+    expect(calls.where((call) => call == 'listTracks'), hasLength(1));
+  });
+
   testWidgets('device search reads aliases once per query across all credits',
       (tester) async {
     consent = picked;
@@ -1426,6 +1449,11 @@ void main() {
     await checkMiss('missing artist');
     counted.aliasReads = 0;
     await tester.enterText(search, 'stage name');
+    await tester.pumpAndSettle();
+    expect(find.text('First'), findsOneWidget);
+    expect(counted.aliasReads, 1);
+    counted.aliasReads = 0;
+    await tester.enterText(search, 'stage nmae');
     await tester.pumpAndSettle();
     expect(find.text('First'), findsOneWidget);
     expect(counted.aliasReads, 1);

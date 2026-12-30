@@ -32,7 +32,7 @@ class HomeFeedWarmHost extends StatefulWidget {
 class _HomeFeedWarmHostState extends State<HomeFeedWarmHost>
     with WidgetsBindingObserver {
   Object? _session;
-  final _scheduled = <HomeDataSource>{};
+  final _scheduled = <HomeDataSource, Completer<void>>{};
   SubscriptionVideoList? _subscriptions;
 
   bool get _foreground =>
@@ -143,7 +143,7 @@ class _HomeFeedWarmHostState extends State<HomeFeedWarmHost>
       HomeDataSource.trending,
       HomeDataSource.popular
     });
-    _scheduled.removeWhere((source) => !candidates.contains(source));
+    _scheduled.removeWhere((source, _) => !candidates.contains(source));
     if (admitted) {
       if (candidates.contains(HomeDataSource.subscription)) {
         if (_subscriptions == null) {
@@ -156,13 +156,14 @@ class _HomeFeedWarmHostState extends State<HomeFeedWarmHost>
         _subscriptions = null;
       }
       for (final source in candidates) {
-        if (!_scheduled.add(source)) continue;
+        if (_scheduled.containsKey(source)) continue;
+        final settled = _scheduled[source] = Completer<void>();
         final subscriptions = _subscriptions;
         // Start after the visible route has had its first frame. Only prepare
         // display metadata; the consumer owns rendering, progress and reads.
         WidgetsBinding.instance.addPostFrameCallback((_) async {
-          if (!current() || !_scheduled.contains(source)) return;
           try {
+            if (!current() || _scheduled[source] != settled) return;
             switch (source) {
               case HomeDataSource.subscription:
                 await subscriptions?.prewarm();
@@ -175,6 +176,8 @@ class _HomeFeedWarmHostState extends State<HomeFeedWarmHost>
             }
           } on Object {
             // Opening or refreshing the actual feed can retry a failed warm-up.
+          } finally {
+            settled.complete();
           }
         });
       }
@@ -184,12 +187,20 @@ class _HomeFeedWarmHostState extends State<HomeFeedWarmHost>
       admitted: admitted,
       child: ForYouWarmHost(
         enabled: forYou,
-        child: MusicHomeWarmHost(
-          enabled: !isTv &&
-              (!phone || navigation.bottom.contains(PhoneNavigationItem.music)),
-          foreground: _foreground,
-          child: widget.child,
-        ),
+        child: Builder(
+            builder: (context) => MusicHomeWarmHost(
+                  enabled: !isTv &&
+                      (!phone ||
+                          navigation.bottom
+                              .contains(PhoneNavigationItem.music)),
+                  foreground: _foreground,
+                  initialFeeds: [
+                    for (final page in _scheduled.values) page.future,
+                    if (ForYouWarmHost.initialPageOf(context) case final page?)
+                      page,
+                  ],
+                  child: widget.child,
+                )),
       ),
     );
   }

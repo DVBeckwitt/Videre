@@ -3135,6 +3135,59 @@ void main() {
   }
 
   onlineHomeTest(
+      'Music waits for the visible For You discovery page even after local ranking',
+      (tester) async {
+    final previous = tester.binding.lifecycleState;
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    addTearDown(() => tester.binding
+        .handleAppLifecycleStateChanged(previous ?? AppLifecycleState.resumed));
+    discoveryQueries = ['space'];
+    interestChips = [
+      for (final id in ['nature', 'science'])
+        {
+          'id': id,
+          'label': id,
+          'queries': [id]
+        },
+    ];
+    final pending = Completer<List<Video>>();
+    final lastTopic = Completer<List<Video>>();
+    api.discoveryResults = (query) {
+      if (query == 'space') return pending.future;
+      if (query == 'nature') {
+        return const [Video(videoId: 'nature00001', title: 'Nature')];
+      }
+      if (query == 'science') return lastTopic.future;
+      return const <Video>[];
+    };
+    await show(tester,
+        settle: false, content: const ForYouWarmHost(child: FlowVideoHome()));
+    final page = ForYouWarmHost.initialPageOf(
+        tester.element(find.byType(FlowVideoHome)));
+    var ready = false;
+    unawaited(page!.then((_) => ready = true));
+    await tester.pump();
+    await tester.pump();
+    final started = List.of(api.queries);
+    final early = ready;
+    pending.complete(
+        const [Video(videoId: 'found000001', title: 'First discovery')]);
+    await tester.pumpAndSettle();
+    await tester.pump();
+    final afterFirstPage = ready;
+    final beforeFinalTopic = List.of(api.queries);
+    lastTopic.complete(const [Video(videoId: 'science0001', title: 'Science')]);
+    await tester.pumpAndSettle();
+    await tester.pump();
+    expect(started, ['space']);
+    expect(early, isFalse);
+    expect(find.text('First discovery'), findsOneWidget);
+    expect(beforeFinalTopic, ['space', 'nature', 'science']);
+    expect(afterFirstPage, isFalse);
+    expect(ready, isTrue);
+  });
+
+  onlineHomeTest(
       'For You shares first online discovery with a matching topic chip',
       (tester) async {
     discoveryQueries = ['space'];

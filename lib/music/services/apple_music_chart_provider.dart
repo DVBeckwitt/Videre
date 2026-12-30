@@ -59,7 +59,7 @@ final class AppleMusicChartProvider
         contentTypes: const {'application/json', 'text/javascript'},
         isCurrent: isCurrent);
     // This RSS endpoint serves JSON with a JavaScript media type. Decode
-    // only strict JSON and never read the preview links or artwork.
+    // only strict JSON and never read the preview links.
     const invalid = MusicChartUnavailable(MusicChartFailure.invalidResponse);
     final Object? data;
     try {
@@ -90,6 +90,15 @@ final class AppleMusicChartProvider
               artist: artist,
               rank: index + 1,
               id: id,
+              artwork: switch (row) {
+                {'im:image': List images} => images.reversed
+                    .take(8)
+                    .whereType<Map>()
+                    .map((image) => MusicChartArtwork.apple(image['label']))
+                    .nonNulls
+                    .firstOrNull,
+                _ => null
+              },
               genres: {genre}));
         }
       }
@@ -308,12 +317,17 @@ final class AppleMusicChartProvider
       return MusicChartEntry(
           title: title,
           artist: artists.join(', '),
+          primaryArtist: artists.first,
           rank: rank,
           id: id,
           durationSeconds:
               duration is int && duration > 0 && duration <= 86400000
                   ? (duration / 1000).round()
                   : null,
+          artwork: switch (value['artwork']) {
+            {'dictionary': {'url': final url}} => MusicChartArtwork.apple(url),
+            _ => null,
+          },
           sourceUrl: _trackPage(details['url'], country),
           genres: {genre});
     }
@@ -380,6 +394,7 @@ final class AppleMusicChartProvider
         rank: rank,
         id: id,
         sourceUrl: _trackPage(value['url'], country),
+        artwork: MusicChartArtwork.apple(value['artworkUrl100']),
         genres: Set.unmodifiable({
           if (tags is List)
             for (final tag in tags.take(32))

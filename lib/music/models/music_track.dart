@@ -37,6 +37,14 @@ class MusicTrack {
   /// Chart-only evidence from a verified publisher and live details.
   final bool verifiedRecordingPublisher;
 
+  /// Full details advertised an admitted audio source for this chart lookup.
+  /// This is not evidence that the player has opened it.
+  final bool hasChartAudioSource;
+
+  /// Current genre metadata from a validated playlist or a full recording
+  /// with an admitted audio source. Confers no playback or portability proof.
+  final bool isGenreListing;
+
   /// A public Discover listing, without independent recording details.
   final bool discoveryPreview;
   final bool? isListed;
@@ -93,6 +101,8 @@ class MusicTrack {
     this.videoThumbnails = const [],
     this.isArtTrack = false,
     this.verifiedRecordingPublisher = false,
+    this.hasChartAudioSource = false,
+    this.isGenreListing = false,
     this.discoveryPreview = false,
     this.isListed,
     this.isUpcoming,

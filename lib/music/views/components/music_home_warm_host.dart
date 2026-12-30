@@ -1,8 +1,10 @@
 import 'dart:async';
 
-import 'package:flutter/foundation.dart' show ValueListenable;
+import 'package:flutter/foundation.dart' show ValueListenable, listEquals;
 import 'package:flutter/widgets.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:flutter_cache_manager/flutter_cache_manager.dart'
+    show HttpExceptionWithStatus;
 import 'package:freezed_annotation/freezed_annotation.dart'
     show DeepCollectionEquality;
 
@@ -26,14 +28,17 @@ import '../../../settings/models/errors/invidious_service_error.dart';
 import '../../../settings/models/instance_activity_preferences.dart';
 import '../../../settings/states/settings.dart';
 import '../../../utils/interfaces/db.dart';
+import '../../../utils/invidious_image.dart';
+import '../../../utils/models/image_object.dart';
 import '../../../videos/models/db/progress.dart';
 import '../../models/music_layout.dart';
 import '../../models/music_track.dart';
+import '../../services/music_artwork_cache.dart';
 import '../../services/music_catalog_service.dart';
 import '../../services/music_discover_cache.dart';
 import '../../services/music_prefetch_network_policy.dart';
 import '../../services/music_recommendation_playability.dart';
-import 'music_discovery_grid.dart' show musicDiscoveryPageSize;
+import 'music_discovery_grid.dart';
 
 /// Idle work prepares only the initial Music shelf. Explicit Music navigation
 /// can also start the empty Android player before Discover lays out.
@@ -42,9 +47,11 @@ class MusicHomeWarmHost extends StatefulWidget {
       {super.key,
       required this.enabled,
       required this.foreground,
+      this.initialFeeds,
       required this.child});
   final bool enabled;
   final bool foreground;
+  final List<Future<void>>? initialFeeds;
   final Widget child;
 
   static MusicHomeSeed? maybeOf(BuildContext context) =>
@@ -72,6 +79,30 @@ class _MusicHomeScope extends InheritedWidget {
 class _MusicHomeWarmHostState extends State<MusicHomeWarmHost> {
   Object? _scope;
   MusicHomeSeed? _seed;
+  bool _feedsReady = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _watchFeeds();
+  }
+
+  @override
+  void didUpdateWidget(MusicHomeWarmHost oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!listEquals(widget.initialFeeds, oldWidget.initialFeeds)) _watchFeeds();
+  }
+
+  void _watchFeeds() {
+    final feeds = widget.initialFeeds;
+    _feedsReady = feeds == null || feeds.isEmpty;
+    if (feeds == null || feeds.isEmpty) return;
+    Future.wait(feeds).then((_) {
+      if (mounted && listEquals(widget.initialFeeds, feeds)) {
+        setState(() => _feedsReady = true);
+      }
+    });
+  }
 
   bool _idle(PlayerCubit? player) =>
       player == null ||
@@ -174,6 +205,11 @@ class _MusicHomeWarmHostState extends State<MusicHomeWarmHost> {
                 owner, current, discover ? primary : null, country, filters);
           }
           final seed = _seed!;
+          seed._artwork =
+              context.read<MusicArtworkCache?>() ?? musicArtworkCache;
+          seed._imageSize = musicDiscoveryArtworkSize(
+              MediaQuery.maybeSizeOf(context)?.width ?? 0,
+              MediaQuery.maybeDevicePixelRatioOf(context) ?? 1);
           bool permitted() =>
               mounted &&
               widget.foreground &&
@@ -186,8 +222,11 @@ class _MusicHomeWarmHostState extends State<MusicHomeWarmHost> {
               !idle ||
               MusicStartupPriority.active.value) {
             seed._stop();
+          } else if (_feedsReady) {
+            seed._schedule(permitted, network.wifiAvailable,
+                afterFeeds: widget.initialFeeds != null);
           } else {
-            seed._schedule(permitted, network.wifiAvailable);
+            seed._cancelIdle();
           }
           return _MusicHomeScope(
               seed: seed,
@@ -223,6 +262,9 @@ class MusicHomeSeed {
   bool _preparedLocal = false;
   // The pre-visit privacy allowance is shared by partial replies and retries.
   final _openingIds = <String>{};
+  final _pictureIds = <String>{};
+  late MusicArtworkCache _artwork;
+  late double _imageSize;
   static const _mobileOpeningLimit = 2;
   HttpRequestCancellation? _request;
   Future<List<MusicTrack>?>? _discovery;
@@ -273,16 +315,19 @@ class MusicHomeSeed {
     pending?.release();
   }
 
-  void visit() {
-    _visited = true;
+  void _cancelIdle() {
     _timer?.cancel();
     _timer = null;
   }
 
+  void visit() {
+    _visited = true;
+    _cancelIdle();
+  }
+
   void _stop() {
     _releaseUnclaimed();
-    _timer?.cancel();
-    _timer = null;
+    _cancelIdle();
     _interrupt();
   }
 
@@ -299,7 +344,8 @@ class MusicHomeSeed {
     request.cancel();
   }
 
-  void _schedule(bool Function() permitted, ValueListenable<bool> wifi) {
+  void _schedule(bool Function() permitted, ValueListenable<bool> wifi,
+      {required bool afterFeeds}) {
     if (!permitted()) {
       _releaseUnclaimed();
       _interrupt();
@@ -310,7 +356,8 @@ class MusicHomeSeed {
         (_preparedLocal && (!permitted() || _server == null))) {
       return;
     }
-    _timer = Timer(const Duration(seconds: 2), () {
+    // Standalone Music hosts lack the Home feed completion signals.
+    _timer = Timer(afterFeeds ? Duration.zero : const Duration(seconds: 2), () {
       _timer = null;
       if (_visited || !_current() || MusicStartupPriority.active.value) return;
       if (!_preparedLocal && _engine.learningEnabled(_music)) {
@@ -423,24 +470,78 @@ class MusicHomeSeed {
       final incompleteMetadata = MusicMetadataFailures();
       var next = 0;
       var running = 0;
+      var pictureIndex = 0;
+      var loadingPictures = false;
+      var picturesFailed = false;
+
       bool canStart() =>
           current() &&
           refusal == null &&
           !incompleteMetadata.exhausted &&
           _showPartial == null &&
+          route == proof.routeFailureRevision &&
+          service.musicSpeculationCooldown(_server!) == null;
+      bool canVerify() =>
           _openingIds.length <
               (extra.isCancelled
                   ? _mobileOpeningLimit
                   : musicDiscoveryPageSize) &&
-          route == proof.routeFailureRevision &&
-          service.musicSpeculationCooldown(_server!) == null;
+          canStart();
+
+      bool canLoadPictures() =>
+          !_visited &&
+          !picturesFailed &&
+          !extra.isCancelled &&
+          _imageSize > 0 &&
+          _pictureIds.length < musicDiscoveryPageSize &&
+          canStart();
+
+      Future<void> loadPictures() async {
+        try {
+          final server = _server!;
+          while (pictureIndex < queue.length && canLoadPictures()) {
+            final song = queue[pictureIndex++];
+            if (proof.isKnownUnplayable(song.toVideo())) continue;
+            final image = ImageObject.getThumbnailUrlsForSize(
+                    song.displayThumbnails,
+                    width: _imageSize,
+                    height: _imageSize)
+                .firstOrNull;
+            if (image == null) continue;
+            final url = invidiousImageUrl(image, server);
+            if (url == null ||
+                !isInvidiousThumbnailUrl(url) ||
+                Uri.parse(url).origin != Uri.parse(server.url).origin ||
+                !_pictureIds.add(song.videoId)) {
+              continue;
+            }
+            try {
+              final key = invidiousImageCacheKey(url, server);
+              await _artwork
+                  .catalogManager(_owner.profileId)
+                  .getFileStream(url,
+                      key: 'music-artwork:$key',
+                      headers: invidiousImageHeaders(url, server))
+                  .drain<void>();
+            } on HttpExceptionWithStatus catch (error) {
+              if (error.statusCode != 404 && error.statusCode != 410) rethrow;
+            }
+          }
+        } on Object {
+          // Stop this batch on a network or cache failure. The visible grid
+          // still owns normal retries and alternate renditions.
+          picturesFailed = true;
+        } finally {
+          loadingPictures = false;
+        }
+      }
 
       // Give each opening its own verification deadline after a slot is
       // available. A single batch is capped at eight and can time out while
       // waiting for its first songs to finish.
       Future<void> drain() async {
         try {
-          while (next < queue.length && canStart()) {
+          while (next < queue.length && canVerify()) {
             final song = queue[next++];
             final video = song.toVideo();
             if (proof.isKnownPlayable(video) ||
@@ -470,9 +571,16 @@ class MusicHomeSeed {
             .where((song) => song.isListed == true && song.watchSource == null)
             .take(musicDiscoveryPageSize)
             .where((song) => queued.add(song.videoId)));
+        if (!loadingPictures &&
+            pictureIndex < queue.length &&
+            canLoadPictures()) {
+          loadingPictures = true;
+          checks.add(Future<void>.microtask(loadPictures)..ignore());
+        }
         // A visible-page handoff in this frame gets first choice. Checks
         // already running can still be joined by the page's filter.
         while (next < queue.length &&
+            canVerify() &&
             running < MusicRecommendationPlayability.maximumConcurrent) {
           running++;
           checks.add(Future<void>.microtask(drain)..ignore());

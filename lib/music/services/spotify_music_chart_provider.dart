@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:html/parser.dart' as html;
@@ -31,6 +32,13 @@ class SpotifyMusicChartProvider implements RankedMusicChartProvider {
   static final _trackUri = RegExp(r'^spotify:track:([A-Za-z0-9]{22})$');
   final MusicChartHttp _transport;
 
+  static bool isPublishedTrack(MusicChartEntry entry) {
+    final id = entry.id;
+    return id != null &&
+        _trackUri.hasMatch('spotify:track:$id') &&
+        entry.sourceUrl == Uri.https(_host, '/track/$id');
+  }
+
   @override
   MusicChartProvider get provider => MusicChartProvider.spotify;
 
@@ -62,18 +70,77 @@ class SpotifyMusicChartProvider implements RankedMusicChartProvider {
 
     // The public Spotify Top 50 embed publishes the ordered track list as
     // page data. Read the metadata already used to render the ranked rows.
-    final page = await _transport.read(
-      Uri.https(_host, '/embed/playlist/$playlistId'),
-      accept: 'text/html',
-      contentTypes: const {'text/html'},
-      isCurrent: isCurrent,
-    );
-    if (!isCurrent()) throw const HttpRequestCancelled();
-    return _readChart(page, playlistId, limit);
+    Future<List<MusicChartEntry>> read() async {
+      final page = await _transport.read(
+        Uri.https(_host, '/embed/playlist/$playlistId'),
+        accept: 'text/html',
+        contentTypes: const {'text/html'},
+        isCurrent: isCurrent,
+      );
+      if (!isCurrent()) throw const HttpRequestCancelled();
+      return _readChart(page, playlistId, limit);
+    }
+
+    final first = await read();
+    if (limit < musicChartMaximumLimit ||
+        first.length == musicChartMaximumLimit) {
+      return first;
+    }
+    // Two editions can disagree on rank. Never splice them or cache a
+    // truncated playlist as a completed Top 50.
+    final List<MusicChartEntry> second;
+    try {
+      second = await read();
+    } on MusicChartUnavailable catch (error) {
+      throw MusicChartUnavailable(error.reason, partial: first);
+    }
+    if (second.length == musicChartMaximumLimit) return second;
+    throw MusicChartUnavailable(MusicChartFailure.unavailable,
+        partial: second.length >= first.length ? second : first);
   }
 
-  static List<MusicChartEntry> _readChart(
-      String page, String playlistId, int limit) {
+  // The Top 50 embed has track IDs but no covers. Only visible rows
+  // request their own public oEmbed metadata, independently of playback.
+  final _loadingCovers = <Future<void>>{};
+  static const _coverConcurrency = 3;
+
+  Future<MusicChartArtwork?> Function(bool Function()) _cover(String id) {
+    MusicChartArtwork? cached;
+    return (current) async {
+      while (current() &&
+          cached == null &&
+          _loadingCovers.length >= _coverConcurrency) {
+        await Future.any(_loadingCovers);
+      }
+      if (!current() || cached != null) return cached;
+      final done = Completer<void>();
+      _loadingCovers.add(done.future);
+      try {
+        final uri = Uri.https(_host, '/oembed', {
+          'url': Uri.https(_host, '/track/$id').toString(),
+        });
+        final raw = await _transport.read(uri,
+            accept: 'application/json',
+            contentTypes: const {'application/json'},
+            isCurrent: current);
+        if (!current()) return null;
+        if (jsonDecode(raw)
+            case {
+              'provider_name': 'Spotify',
+              'type': 'rich',
+              'thumbnail_url': final url,
+            }) {
+          cached = MusicChartArtwork.spotify(url);
+        }
+        return cached;
+      } finally {
+        _loadingCovers.remove(done.future);
+        done.complete();
+      }
+    };
+  }
+
+  List<MusicChartEntry> _readChart(String page, String playlistId, int limit) {
     const invalid = MusicChartUnavailable(MusicChartFailure.invalidResponse);
     final data = html
         .parse(page)
@@ -124,6 +191,7 @@ class SpotifyMusicChartProvider implements RankedMusicChartProvider {
               title: title.trim(),
               artist: artists.trim(),
               sourceUrl: Uri.https(_host, '/track/$id'),
+              lookupArtwork: _cover(id),
               durationSeconds: switch (track) {
                 {'duration': final int milliseconds}
                     when milliseconds >= 1000 =>

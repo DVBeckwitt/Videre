@@ -148,8 +148,8 @@ final class ActivityInstanceRoute {
         InstanceActivityPreferences.isAutomatic(preference.backups.single);
     final shared = allowSharedBackups && activity != InstanceActivity.downloads;
     final backups = allowBackups && preference.backups.isNotEmpty
-        ? InstanceActivityPreferences.resolveBackups(
-            owner, activity, primary, await owner.getServers(),
+        ? InstanceActivityPreferences.resolveBackups(owner, activity, primary,
+            allowRankedBackup ? await owner.getServers() : const <Server>[],
             preference: preference,
             allowSharedPlayback: shared,
             recentlyFailed: allowRankedBackup ? recentlyFailed : null)

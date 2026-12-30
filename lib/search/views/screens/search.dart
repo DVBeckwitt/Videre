@@ -26,21 +26,39 @@ Widget buildSearchTab<T>(
     SearchType type,
     List<T> Function(SearchResults) rows,
     Widget Function(PageBasedPaginatedList<T>) buildList) {
-  final (query, filters) = context.select(
-      (SearchCubit search) => (search.submittedQuery, search.state.filters));
+  final (query, filters, scope) = context.select((SearchCubit search) =>
+      (search.submittedQuery, search.state.filters, search.submittedScope));
+  if (query.isEmpty) return const SizedBox.shrink();
+  final search = context.read<SearchCubit>();
   final country = context.select((SettingsCubit s) => s.state.country.code);
+  final tabs = TabsRouterScope.of(context)?.controller;
+  final tab = tabs == null ? null : context.routeData.name;
+  final route = ModalRoute.of(context);
+  final visible = TickerMode.getNotifier(context);
+  bool canAutoPage() =>
+      context.mounted &&
+      visible.value &&
+      route?.isCurrent != false &&
+      (tabs == null || tabs.current.name == tab) &&
+      !search.isClosed &&
+      search.state.showResults &&
+      search.submittedScope == scope &&
+      search.state.filters == filters &&
+      search.settings.state.country.code == country;
+
   return _SearchTabResults(
-    key: ValueKey((query, filters, country)),
+    key: ValueKey((scope, filters, country)),
     child: buildList(PageBasedPaginatedList<T>.onDemand(
       maxResults: searchPageSize,
+      endPaging: type == SearchType.video
+          ? (
+              canLoad: canAutoPage,
+              visibility: Listenable.merge([visible, tabs])
+            )
+          : null,
       getPage: (page) async {
-        final result = await service.search(query,
-            type: type,
-            page: page,
-            sortBy: filters.sortBy,
-            date: filters.date,
-            duration: filters.duration,
-            enrichResults: false);
+        final result =
+            await search.loadPage(query, type, filters, page, scope: scope);
         return result.pageOf(rows(result));
       },
     )),
@@ -103,12 +121,6 @@ class _SearchScreenState extends State<SearchScreen> {
       child: BlocBuilder<SearchCubit, SearchState>(builder: (context, state) {
         final locals = AppLocalizations.of(context)!;
         final search = context.read<SearchCubit>();
-        void submit(String query) {
-          if (query.trim().isEmpty) return;
-          _queryFocus.unfocus();
-          search.setSearchQuery(query);
-        }
-
         bool restore() {
           if (!search.restoreResults()) return false;
           _queryFocus.unfocus();
@@ -126,6 +138,18 @@ class _SearchScreenState extends State<SearchScreen> {
           builder: (context, child, controller) {
             final tabs = AutoTabsRouter.of(context);
             final hasQuery = search.submittedQuery.isNotEmpty;
+            void submit(String query) {
+              if (query.trim().isEmpty) return;
+              _queryFocus.unfocus();
+              final type = switch (tabs.current.name) {
+                SearchVideoRoute.name => SearchType.video,
+                SearchChannelRoute.name => SearchType.channel,
+                SearchPlaylistRoute.name => SearchType.playlist,
+                _ => null,
+              };
+              search.setSearchQuery(query, selectedTab: type);
+            }
+
             return PopScope(
               canPop: !search.canRestoreResults,
               onPopInvokedWithResult: (didPop, _) {
@@ -238,6 +262,7 @@ class _SearchScreenState extends State<SearchScreen> {
                             valueListenable: state.queryController,
                             builder: (context, value, _) =>
                                 SearchSuggestionsPanel(
+                                  visible: !state.showResults,
                                   query: value.text,
                                   history: state.searchHistory,
                                   suggestions: state.suggestions,

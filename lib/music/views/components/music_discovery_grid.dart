@@ -8,6 +8,20 @@ import 'music_catalog_cards.dart';
 
 const musicDiscoveryPageSize = 9;
 const musicDiscoveryPageCount = 5;
+const _maximumGridWidth = 608.0;
+const _columns = 3;
+
+double musicDiscoveryHorizontalPadding(double width) => width < 600 ? 12 : 24;
+
+({double gap, double width}) _gridLayout(double available) {
+  final gap = available < 420 ? 10.0 : 16.0;
+  return (gap: gap, width: (available - 2 * gap) / _columns);
+}
+
+double musicDiscoveryArtworkSize(double width, double ratio) {
+  final available = width - 2 * musicDiscoveryHorizontalPadding(width);
+  return _gridLayout(math.min(_maximumGridWidth, available)).width * ratio;
+}
 
 /// A horizontal pager of compact catalog cards. Only pages with verified
 /// songs are reachable, even while the next recordings are being checked.
@@ -19,6 +33,7 @@ class MusicDiscoveryGrid extends StatefulWidget {
     required this.onPageChanged,
     required this.loading,
     required this.source,
+    this.initialPage = 0,
   }) : assert(itemCount > 0 &&
             itemCount <= musicDiscoveryPageSize * musicDiscoveryPageCount);
 
@@ -27,22 +42,25 @@ class MusicDiscoveryGrid extends StatefulWidget {
   final ValueChanged<int> onPageChanged;
   final bool loading;
   final Object source;
+  final int initialPage;
 
   @override
   State<MusicDiscoveryGrid> createState() => _MusicDiscoveryGridState();
 }
 
 class _MusicDiscoveryGridState extends State<MusicDiscoveryGrid> {
-  final _controller = PageController(keepPage: false);
-  int _page = 0;
+  late int _page = _initialPage;
+  late final _controller = PageController(initialPage: _page, keepPage: false);
+  int get _initialPage => widget.initialPage.clamp(0, _pages - 1);
   int get _pages => (widget.itemCount - 1) ~/ musicDiscoveryPageSize + 1;
 
   @override
   void didUpdateWidget(MusicDiscoveryGrid oldWidget) {
     super.didUpdateWidget(oldWidget);
-    final next =
-        oldWidget.source != widget.source ? 0 : math.min(_page, _pages - 1);
-    if (_page == next) return;
+    final next = oldWidget.source != widget.source
+        ? _initialPage
+        : math.min(_page, _pages - 1);
+    if (_page == next && oldWidget.source == widget.source) return;
     _page = next;
     final source = widget.source;
     // PageView can correct a shrinking scroll extent during layout without
@@ -74,16 +92,14 @@ class _MusicDiscoveryGridState extends State<MusicDiscoveryGrid> {
   @override
   Widget build(BuildContext context) => Center(
         child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 608),
+          constraints: const BoxConstraints(maxWidth: _maximumGridWidth),
           child: LayoutBuilder(builder: (context, constraints) {
-            const columns = 3;
-            final gap = constraints.maxWidth < 420 ? 10.0 : 16.0;
-            final width = (constraints.maxWidth - 2 * gap) / columns;
+            final (:gap, :width) = _gridLayout(constraints.maxWidth);
             final height = MusicCatalogCard.compactHeight(context, width);
             final rows = (math.min(widget.itemCount, musicDiscoveryPageSize) +
-                    columns -
+                    _columns -
                     1) ~/
-                columns;
+                _columns;
             return Column(
               mainAxisSize: MainAxisSize.min,
               children: [

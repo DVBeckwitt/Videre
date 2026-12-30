@@ -30,6 +30,7 @@ import 'package:clipious/settings/models/errors/instance_connection_probe_failur
 import 'package:clipious/settings/models/errors/invidious_service_error.dart';
 import 'package:clipious/settings/models/errors/missing_software_key.dart';
 import 'package:clipious/utils/request_cookies.dart';
+import 'package:clipious/utils/invidious_image.dart' show isDeArrowThumbnailUrl;
 import 'package:clipious/player/models/backend_playback.dart';
 import 'package:clipious/player/models/audio_stream_sources.dart';
 import 'package:clipious/player/models/music_playback_trace.dart';
@@ -72,7 +73,7 @@ import 'music/services/cached_music.dart'
 import 'music/services/music_availability_history.dart';
 import 'player/models/music_audio_quality.dart';
 import 'music/services/music_video_match.dart'
-    show automaticMusicCandidate, musicVideoAllowed;
+    show automaticMusicCandidate, hasIncompleteMusicMetadata, musicVideoAllowed;
 import 'music/services/music_library_service.dart';
 import 'music/services/music_page_cache.dart';
 import 'music/services/music_playlist_covers.dart';
@@ -152,10 +153,14 @@ class VideoLoadObserver {
   final Listenable? admissionChanges;
   final bool playbackOnly;
   final bool restrictedWatch;
+  final bool directWatch;
 
   /// Opts initial Watch playback into an independent, deferred details load.
   /// The caller can start it once playback progresses or settles.
   final void Function(WatchDetailsLoader)? onWatchDetails;
+
+  /// A direct link has no public listing proof until the full response arrives.
+  final void Function(WatchDetailsLoader)? onDirectWatchBranding;
 
   /// An exact confirmed Watch selection may carry its ready decoder metadata.
   final Video? Function(BackendPlayback request)? preparedWatch;
@@ -175,7 +180,9 @@ class VideoLoadObserver {
       required this.onRetry,
       this.playbackOnly = false,
       this.restrictedWatch = false,
+      this.directWatch = false,
       this.onWatchDetails,
+      this.onDirectWatchBranding,
       this.preparedWatch,
       this.usePreparedMusic = false,
       this.useRecentMusic = false,
@@ -2524,10 +2531,47 @@ class Service {
             ? video.playbackSourceId
             : Object());
     final restricted = observer?.restrictedWatch == true;
+    final directBranding = observer?.onDirectWatchBranding;
+    final needsListing = observer?.directWatch == true ||
+        directBranding != null ||
+        (observer != null &&
+            activityRoute?.activity == InstanceActivity.video &&
+            !activityRoute!.publicContent);
+    final allowBranding = enrichResults &&
+        !restricted &&
+        (!needsListing ||
+            admitted.videoId == videoId &&
+                _recordingId.stringMatch(videoId) == videoId &&
+                isKnownPublicRecording(admitted));
+    final mayDefer = directBranding != null &&
+        allowBranding &&
+        !playbackOnly &&
+        projection == null &&
+        (activityRoute == null ||
+            activityRoute.activity == InstanceActivity.video &&
+                !activityRoute.isPlaybackChoice &&
+                activityRoute.hasCurrentPreference &&
+                activityRoute.isCurrentPrimary()) &&
+        instanceFallback == null &&
+        originalDb.getSettings(dearrowSettingName)?.value == 'true' &&
+        !admitted.hasIncompletePlaybackMetadata &&
+        hasWatchStreams(admitted, audio: false) &&
+        _watchPlaybackAvailability(
+                admitted, admitted.playbackConnection!.server) ==
+            _WatchPlaybackAvailability.playable;
+    final cached =
+        mayDefer ? DeArrow.cachedMetadata(originalDb, videoId) : null;
+    final deferBranding = mayDefer &&
+        (cached == null ||
+            DeArrow.thumbnailsEnabled(originalDb) &&
+                (cached.url == null || !isDeArrowThumbnailUrl(cached.url!)));
+    final initial = deferBranding && cached?.title != null
+        ? admitted.copyWith(title: cached!.title, deArrowed: true)
+        : admitted;
     final processed = playbackOnly || projection != null
         ? admitted
-        : await _processVideo(admitted,
-            enrichResults: enrichResults && !restricted);
+        : await _processVideo(initial,
+            enrichResults: allowBranding && !deferBranding);
     final admittedRoute = instanceFallback ?? initialRequest;
     if (admittedRoute != null &&
         !await _playbackRouteIsCurrent(admittedRoute, originalDb)) {
@@ -2562,6 +2606,33 @@ class Service {
     }
     if (onWatchDetails != null) {
       onWatchDetails(_watchDetailsLoader(admitted, watchDetails));
+    } else if (deferBranding) {
+      final route = processed.playbackConnection!;
+      final preference = InstanceActivityPreferences.revision.value;
+      final proxyRevision = NetworkProxy.instance.revision;
+      directBranding(({required isCurrent}) async {
+        bool current() =>
+            isCurrent() &&
+            connectionCurrent() &&
+            identical(service, this) &&
+            InstanceActivityPreferences.revision.value == preference &&
+            NetworkProxy.instance.revision == proxyRevision &&
+            (activityRoute == null ||
+                activityRoute.publicContent &&
+                    activityRoute.hasCurrentPreference &&
+                    activityRoute.isCurrentPrimary()) &&
+            route.isAdmitted(originalDb);
+        if (!current() ||
+            !await _playbackRouteIsCurrent(route, originalDb) ||
+            !current()) {
+          return null;
+        }
+        final branded = await DeArrow.processVideos([processed],
+            owner: originalDb.forProfile(profileId),
+            timeout: const Duration(seconds: 2),
+            isCurrent: current);
+        return current() ? branded.single : null;
+      });
     }
     return processed;
   }
@@ -5548,6 +5619,10 @@ class Service {
       required bool enrichResults,
       Future<void> Function()? beforeRequest}) async {
     final revision = _sessionRevision;
+    final owner = db;
+    final profile = owner.profileId;
+    final proxy = NetworkProxy.instance;
+    final proxyRevision = proxy.revision;
     final req = await _searchRequest(query,
         type: type,
         page: page,
@@ -5556,7 +5631,36 @@ class Service {
         duration: duration,
         serverOverride: serverOverride,
         region: db.getSettings(browsingCountry)?.value ?? 'US');
-    final response = await _get(req, cache: true, beforeRequest: beforeRequest);
+    final selected = beforeRequest == null && serverOverride?.inUse == true
+        ? req.server
+        : null;
+    Future<void> Function()? checkSelected;
+    if (selected != null) {
+      final connection = BackendPlayback(selected);
+      checkSelected = () async {
+        if (!identical(db, owner) ||
+            owner.profileId != profile ||
+            revision != _sessionRevision ||
+            proxy.isChanging ||
+            proxy.revision != proxyRevision) {
+          throw const HttpRequestCancelled();
+        }
+        final saved = owner.getAccount(selected.accountId);
+        if (saved == null ||
+            !saved.inUse ||
+            saved.gatewayEnabled != selected.gatewayEnabled ||
+            !connection.matchesConnection(saved)) {
+          throw const HttpRequestCancelled();
+        }
+      };
+    }
+
+    final response = await _get(req,
+        cache: true,
+        sharedPlaybackOwner: selected,
+        coalescingScope: selected == null ? null : proxyRevision,
+        beforeRequest: checkSelected ?? beforeRequest);
+    if (checkSelected != null) await checkSelected();
     final rows = _handleResponse(response, logRoute: urlSearch);
     if (rows is! List) throw const FormatException('Expected search results');
     final results = SearchResults(rawCount: rows.length);
@@ -7050,13 +7154,26 @@ class Service {
 
     check();
     final sort = sortBy ?? 'top';
+    Future<Response> fetch() => _get(req,
+        coalesce: pages != null,
+        sharedPlaybackOwner: pages == null ? null : account,
+        coalescingScope: visit,
+        beforeRequest: () async => check());
+    Future<Response>? loading;
     String? generation;
     final savedAccount = owner.getAccount(account.accountId);
     if (pages != null && savedAccount != null) {
       try {
-        generation = await pages.open(savedAccount, account, videoId,
-            isCurrent: currentVisit);
-        if (generation != null && currentVisit()) {
+        final cold = !pages.mayHaveThread(videoId);
+        final opening =
+            pages.open(savedAccount, account, videoId, isCurrent: currentVisit);
+        if (cold) {
+          // Overlap the first GET with retiring the previous thread. The
+          // response can fail before the write finishes, so listen immediately.
+          loading = fetch()..ignore();
+        }
+        generation = await opening;
+        if (!cold && generation != null && currentVisit()) {
           final saved = pages.read(generation, sort, continuation);
           if (saved != null) return saved;
         }
@@ -7066,14 +7183,14 @@ class Service {
       }
     }
     check();
-    final response = await _get(req,
-        coalesce: pages != null,
-        sharedPlaybackOwner: pages == null ? null : account,
-        coalescingScope: visit,
-        beforeRequest: () async => check());
+    final response = await (loading ?? fetch());
     check();
     final data = handleResponse(response);
     final page = VideoComments.fromJson(data);
+    if (page.videoId != null && page.videoId != videoId) {
+      throw const FormatException(
+          'The server returned comments for another video.');
+    }
     if (generation != null &&
         data['comments'] is List &&
         _mayRetainResponse(response) &&

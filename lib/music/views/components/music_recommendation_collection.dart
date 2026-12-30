@@ -10,6 +10,7 @@ import '../screens/music.dart';
 import 'community_music_artwork.dart';
 import 'music_card_playback.dart';
 import 'music_browse_preload.dart';
+import 'music_list_scroll_physics.dart';
 import 'music_collection_panes.dart';
 import 'music_discovery_snooze.dart';
 import 'music_discovery_song_selection.dart';
@@ -31,7 +32,7 @@ class MusicRecommendationCollection extends StatefulWidget {
   final List<MusicTrack> Function(Iterable<MusicTrack>) eligible;
   final Listenable changes;
   final MusicVisibility? snooze;
-  final Widget? status;
+  final Widget? Function(int visibleCount)? statusForCount;
   final Object? selectionSource;
 
   const MusicRecommendationCollection({
@@ -43,7 +44,7 @@ class MusicRecommendationCollection extends StatefulWidget {
     required this.eligible,
     required this.changes,
     this.snooze,
-    this.status,
+    this.statusForCount,
     this.selectionSource,
   });
 
@@ -157,6 +158,7 @@ class _MusicRecommendationCollectionState
               builder: (context, _) {
                 final locals = AppLocalizations.of(context)!;
                 final tracks = _tracks;
+                final status = widget.statusForCount?.call(tracks.length);
                 final counts = <String, int>{};
                 final ordinals = [
                   for (final track in tracks)
@@ -204,9 +206,9 @@ class _MusicRecommendationCollectionState
                             ),
                         ],
                       ),
-                    ] else if (widget.status == null)
+                    ] else if (status == null)
                       Text(locals.musicEmptyCollection),
-                    if (widget.status case final status?) status,
+                    if (status != null) status,
                   ]),
                 );
                 return MusicDiscoverySongSelection(
@@ -329,6 +331,7 @@ class _MusicRecommendationCollectionState
                     return MusicCollectionPanes(
                       details: details,
                       buildTracks: (_, split) => CustomScrollView(
+                        physics: const MusicListScrollPhysics(),
                         slivers: [
                           if (!split) SliverToBoxAdapter(child: details),
                           songs,

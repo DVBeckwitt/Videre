@@ -1,13 +1,18 @@
 import 'dart:async';
 
+import 'package:auto_route/auto_route.dart';
 import 'package:clipious/app/states/app.dart';
 import 'package:clipious/channels/models/channel.dart';
 import 'package:clipious/channels/models/channel_videos.dart';
 import 'package:clipious/globals.dart';
 import 'package:clipious/home/models/db/home_layout.dart';
 import 'package:clipious/l10n/generated/app_localizations.dart';
+import 'package:clipious/network/http_request_cancellation.dart';
+import 'package:clipious/network/network_proxy.dart';
+import 'package:clipious/network/socks_proxy.dart';
 import 'package:clipious/player/states/player.dart';
 import 'package:clipious/playlists/models/playlist.dart';
+import 'package:clipious/router.dart';
 import 'package:clipious/search/models/search_date.dart';
 import 'package:clipious/search/models/search_duration.dart';
 import 'package:clipious/search/models/search_results.dart';
@@ -37,6 +42,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:visibility_detector/visibility_detector.dart';
 
 import '../test_app_cubit.dart';
@@ -236,6 +243,457 @@ void main() {
     expect(find.text('Second title updated'), findsOneWidget);
     expect(find.text('First result'), findsOneWidget);
     fakeService.branding['aaaaaaaaaaa']!.complete(null);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets(
+      'replaced and failed submissions before the first frame retry cleanly',
+      (tester) async {
+    await tester.runAsync(() => settings.setUseSearchHistory(false));
+    fakeService.deferred = true;
+    await search.search('old', selectedTab: SearchType.video);
+    await search.search('new', selectedTab: SearchType.video);
+    final requests = fakeService.requests;
+    requests.first.result.completeError(StateError('Retired'));
+    requests.last.result.completeError(StateError('Offline'));
+    await tester.pump();
+    await showTab(tester, SearchType.video);
+    await tester.pumpAndSettle();
+    expect(requests, hasLength(2));
+    await tester.tap(find.text('Could not fetch videos. Tap to try again.'));
+    await tester.pump();
+    expect(requests.map((r) => r.label), [
+      'old-relevance-any-any',
+      'new-relevance-any-any',
+      'new-relevance-any-any'
+    ]);
+    expect(requests.map((r) => r.page), [1, 1, 1]);
+    fakeService.complete(2, title: 'Recovered');
+    await tester.pumpAndSettle();
+    expect(find.text('Recovered'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('first page handoff discards results from a retired session',
+      (tester) async {
+    await tester.runAsync(() => settings.setUseSearchHistory(false));
+    fakeService.deferred = true;
+    await search.search('dogs', selectedTab: SearchType.video);
+    fakeService.clearSessionCaches();
+    await showTab(tester, SearchType.video);
+    expect(fakeService.requests, hasLength(2));
+    fakeService.complete(1, title: 'Fresh');
+    fakeService.complete(0, title: 'Retired');
+    await tester.pumpAndSettle();
+    expect(find.text('Fresh'), findsOneWidget);
+    expect(find.text('Retired'), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets(
+      'a cache clear after handoff rejects the old page and allows retry',
+      (tester) async {
+    await tester.runAsync(() => settings.setUseSearchHistory(false));
+    fakeService.deferred = true;
+    await search.search('dogs', selectedTab: SearchType.video);
+    await showTab(tester, SearchType.video);
+    fakeService.clearSessionCaches();
+    fakeService.complete(0, title: 'Retired result');
+    await tester.pumpAndSettle();
+    expect(find.text('Retired result'), findsNothing);
+    expect(fakeService.requests, hasLength(1));
+    await tester.tap(find.text('Could not fetch videos. Tap to try again.'));
+    await tester.pump();
+    expect(fakeService.requests.map((request) => request.page), [1, 1]);
+    fakeService.complete(1, title: 'Retried result');
+    await tester.pumpAndSettle();
+    expect(find.text('Retried result'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('a proxy change and return retires an in-flight search',
+      (tester) async {
+    await tester.runAsync(() => settings.setUseSearchHistory(false));
+    fakeService.deferred = true;
+    await search.search('dogs', selectedTab: SearchType.video);
+    await showTab(tester, SearchType.video);
+    final proxy = NetworkProxy.instance;
+    final original = proxy.config;
+    await tester.runAsync(() async {
+      try {
+        await proxy.apply(SocksProxyConfig(enabled: !original.enabled));
+      } finally {
+        await proxy.apply(original);
+      }
+    });
+    fakeService.complete(0, title: 'Obsolete route');
+    await tester.pumpAndSettle();
+    expect(find.text('Obsolete route'), findsNothing);
+    expect(fakeService.requests, hasLength(1));
+    expect(search.state.showResults, isFalse);
+    expect(search.canRestoreResults, isFalse);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  const firstServer = Server(url: 'https://inv.example', inUse: true);
+  const nextServer = Server(url: 'https://next.example', inUse: true);
+  for (final change in ['none', 'rename', 'account', 'proxy']) {
+    test('search retry stays on the submitted connection ($change)', () async {
+      await settings.setUseSearchHistory(false);
+      await db.useServer(firstServer);
+      app.setServer(firstServer);
+      var requests = 0;
+      final client = MockClient((request) async {
+        requests++;
+        return requests == 1
+            ? http.Response('', 429, headers: {'retry-after': '1'})
+            : http.Response('[]', 200);
+      });
+      addTearDown(client.close);
+      service = Service(
+          httpClient: client,
+          wait: (_) async {
+            if (change == 'rename') {
+              await db.upsertServer(firstServer.copyWith(name: 'New label'));
+            }
+            if (change == 'account') await db.useServer(nextServer);
+            if (change == 'proxy') {
+              final proxy = NetworkProxy.instance;
+              final original = proxy.config;
+              try {
+                await proxy.apply(SocksProxyConfig(enabled: !original.enabled));
+              } finally {
+                await proxy.apply(original);
+              }
+            }
+          });
+      await search.search('dogs', selectedTab: SearchType.video);
+      final page =
+          search.loadPage('dogs', SearchType.video, search.state.filters, 1);
+      if (change == 'none' || change == 'rename') {
+        await page;
+        expect(requests, 2);
+      } else {
+        await expectLater(page, throwsA(isA<HttpRequestCancelled>()));
+        expect(requests, 1);
+      }
+    });
+  }
+
+  for (final beforeMount in [true, false]) {
+    for (final databaseOnly in [true, false]) {
+      testWidgets(
+          'an account switch never replays or accepts a pending query (before mount: $beforeMount, database only: $databaseOnly)',
+          (tester) async {
+        await tester.runAsync(() async {
+          await settings.setUseSearchHistory(false);
+          await db.useServer(firstServer);
+          if (!databaseOnly) app.setServer(firstServer);
+        });
+        fakeService.deferred = true;
+        await search.search('dogs', selectedTab: SearchType.video);
+        await tester.idle();
+        if (!beforeMount) await showTab(tester, SearchType.video);
+        expect(fakeService.requests, hasLength(1));
+        await tester.runAsync(() async {
+          await db.useServer(nextServer);
+          if (!databaseOnly) {
+            app.setServer(nextServer);
+            fakeService.clearSessionCaches();
+          }
+        });
+        if (beforeMount) await showTab(tester, SearchType.video);
+        expect(fakeService.requests, hasLength(1),
+            reason: 'The replacement account did not receive a submission.');
+        fakeService.complete(0, title: 'Retired result');
+        await tester.pumpAndSettle();
+        expect(find.text('Retired result'), findsNothing);
+        expect(fakeService.requests, hasLength(1));
+        search.editQuery();
+        await tester.pump();
+        await search.search('dogs', selectedTab: SearchType.video);
+        await tester.idle();
+        await tester.pump();
+        expect(fakeService.requests.map((request) => request.page), [1, 1]);
+        fakeService.complete(1, title: 'Resubmitted result');
+        await tester.pumpAndSettle();
+        expect(find.text('Resubmitted result'), findsOneWidget);
+        await tester.pumpWidget(const SizedBox.shrink());
+      });
+    }
+  }
+
+  testWidgets('late results cannot retire a fresh submission of the same text',
+      (tester) async {
+    await tester.runAsync(() => settings.setUseSearchHistory(false));
+    fakeService.deferred = true;
+    await search.search('dogs', selectedTab: SearchType.video);
+    await tester.idle();
+    await tester.runAsync(() => db.useServer(nextServer));
+    await search.search('cats', selectedTab: SearchType.video);
+    await tester.idle();
+    await search.search('dogs', selectedTab: SearchType.video);
+    await showTab(tester, SearchType.video);
+    expect(fakeService.requests, hasLength(3));
+    fakeService.complete(0, title: 'Retired result');
+    fakeService.complete(1, title: 'Intermediate result');
+    await tester.pump();
+    fakeService.complete(2, title: 'Fresh result');
+    await tester.pumpAndSettle();
+    expect(find.text('Retired result'), findsNothing);
+    expect(find.text('Intermediate result'), findsNothing);
+    expect(find.text('Fresh result'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  Future<ScrollController> completeVideoPage(WidgetTester tester) async {
+    fakeService.requests.single.result.complete(SearchResults()
+      ..videos = [
+        for (var i = 0; i < searchPageSize; i++)
+          Video(videoId: 'video-$i', title: 'Match $i'),
+      ]);
+    await tester.pumpAndSettle();
+    final controller =
+        tester.widget<GridView>(find.byType(GridView)).controller!;
+    expect(controller.position.maxScrollExtent, greaterThan(0));
+    return controller;
+  }
+
+  Future<ScrollController> showFullVideoPage(WidgetTester tester,
+      {Widget? body}) async {
+    fakeService.deferred = true;
+    await showTab(tester, SearchType.video, body: body);
+    return completeVideoPage(tester);
+  }
+
+  for (final editing in [true, false]) {
+    testWidgets(
+        'returning to video results resumes a pending bottom page (edit: $editing)',
+        (tester) async {
+      await tester.runAsync(() => settings.setUseSearchHistory(false));
+      final router = RootStackRouter.build(routes: [
+        AutoRoute(page: SearchRoute.page, path: '/', children: [
+          AutoRoute(page: SearchVideoRoute.page),
+          AutoRoute(page: SearchChannelRoute.page),
+          AutoRoute(page: SearchPlaylistRoute.page),
+        ]),
+      ]);
+      addTearDown(router.dispose);
+      fakeService.deferred = true;
+      await tester.pumpWidget(MultiBlocProvider(
+        providers: [
+          BlocProvider<AppCubit>.value(value: app),
+          BlocProvider<SettingsCubit>.value(value: settings),
+          BlocProvider<PlayerCubit>.value(value: player),
+        ],
+        child: MaterialApp.router(
+          routerConfig: router.config(),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+        ),
+      ));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField), 'cats');
+      await tester.testTextInput.receiveAction(TextInputAction.search);
+      await tester.idle();
+      final controller = await completeVideoPage(tester);
+      final requests = fakeService.requests;
+      controller.jumpTo(controller.position.maxScrollExtent);
+      if (editing) {
+        await tester.tap(find.byType(TextField));
+        await tester.pumpAndSettle();
+        expect(requests, hasLength(1));
+        await tester.tap(find.byType(BackButton));
+      } else {
+        await tester.tap(find.widgetWithText(ChoiceChip, 'Channels'));
+        await tester.pump(Duration.zero);
+        await tester.pump();
+        expect(requests.map((r) => r.page), [1, 1]);
+        fakeService.complete(1);
+        await tester.pumpAndSettle();
+        await tester.tap(find.widgetWithText(ChoiceChip, 'Videos'));
+      }
+      await tester.pump();
+      await tester.pump(Duration.zero);
+      expect(requests.map((r) => r.page), editing ? [1, 2] : [1, 1, 2]);
+      fakeService.complete(requests.length - 1);
+      await tester.pumpAndSettle();
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
+  testWidgets('video search bottom starts one page on the next event turn',
+      (tester) async {
+    final controller = await showFullVideoPage(tester);
+    final requests = fakeService.requests;
+    final end = controller.position.maxScrollExtent;
+    controller.jumpTo(end * .95);
+    controller.jumpTo(end);
+    await tester.pump(Duration.zero);
+    final nextTurn = requests.length;
+    await tester.pump(const Duration(milliseconds: 499));
+    final beforeDeadline = requests.length;
+    await tester.pump(const Duration(milliseconds: 1));
+    expect([nextTurn, beforeDeadline, requests.length], [2, 2, 2]);
+    expect(requests.map((request) => request.page), [1, 2]);
+    requests.last.result.completeError(StateError('Offline'));
+    await tester.pumpAndSettle();
+    controller.jumpTo(0);
+    controller.jumpTo(controller.position.maxScrollExtent);
+    await tester.pump(const Duration(milliseconds: 501));
+    expect(requests, hasLength(2));
+    await tester.tap(find.text('Retry'));
+    await tester.pump();
+    expect(requests.map((request) => request.page), [1, 2, 2]);
+    fakeService.complete(2, title: 'Recovered');
+    await tester.pumpAndSettle();
+    expect(find.text('Recovered'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('video search bottom cancels on reversal and teardown',
+      (tester) async {
+    final controller = await showFullVideoPage(tester);
+    final end = controller.position.maxScrollExtent;
+    controller.jumpTo(end);
+    controller.jumpTo(0);
+    await tester.pump(const Duration(milliseconds: 501));
+    expect(fakeService.requests, hasLength(1));
+    controller.jumpTo(end);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(milliseconds: 501));
+    expect(fakeService.requests, hasLength(1));
+  });
+
+  testWidgets('video search near the bottom still debounces', (tester) async {
+    final controller = await showFullVideoPage(tester);
+    final end = controller.position.maxScrollExtent;
+    controller.jumpTo(end);
+    controller.jumpTo(end * .95);
+    await tester.pump(const Duration(milliseconds: 499));
+    expect(fakeService.requests, hasLength(1));
+    await tester.pump(const Duration(milliseconds: 1));
+    expect(fakeService.requests.map((request) => request.page), [1, 2]);
+    fakeService.complete(1);
+    await tester.pumpAndSettle();
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('video search rechecks the visible range after a resize',
+      (tester) async {
+    final controller = await showFullVideoPage(tester);
+    final position = controller.position;
+    final end = position.maxScrollExtent;
+    controller.jumpTo(end * .95);
+    position.applyContentDimensions(0, end * 2);
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(fakeService.requests, hasLength(1));
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('a new video grid position can replace a pending bottom page',
+      (tester) async {
+    final controller = await showFullVideoPage(tester);
+    final original = controller.position;
+    controller.jumpTo(original.maxScrollExtent);
+    controller.detach(original);
+    final replacement = controller.createScrollPosition(
+        original.physics, original.context, null);
+    try {
+      controller.attach(replacement);
+      replacement.applyViewportDimension(original.viewportDimension);
+      replacement.applyContentDimensions(0, original.maxScrollExtent);
+      replacement.jumpTo(replacement.maxScrollExtent);
+      await tester.pump(Duration.zero);
+      expect(fakeService.requests.map((r) => r.page), [1, 2]);
+      fakeService.complete(1);
+    } finally {
+      controller.detach(replacement);
+      controller.attach(original);
+      replacement.dispose();
+    }
+    await tester.pumpAndSettle();
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  for (final edit in [true, false]) {
+    testWidgets('video search bottom cancels before rebuild (editing: $edit)',
+        (tester) async {
+      final controller = await showFullVideoPage(tester);
+      controller.jumpTo(controller.position.maxScrollExtent);
+      if (edit) {
+        search.editQuery();
+      } else {
+        search.onFiltersChanged(
+            search.state.filters.copyWith(date: SearchDate.week));
+      }
+      await tester.idle();
+      expect(fakeService.requests, hasLength(1));
+      await tester.pump(Duration.zero);
+      final requests = fakeService.requests;
+      expect(requests.map((r) => r.page), edit ? [1] : [1, 1]);
+      if (!edit) {
+        expect(requests.last.label, 'cats-relevance-week-any');
+        fakeService.complete(1);
+        await tester.pumpAndSettle();
+      }
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
+  testWidgets('video search bottom gives way to a refresh', (tester) async {
+    final controller = await showFullVideoPage(tester);
+    controller.jumpTo(controller.position.maxScrollExtent);
+    final refresh = tester
+        .widget<RefreshIndicator>(find.byType(RefreshIndicator))
+        .onRefresh();
+    await tester.pump(Duration.zero);
+    expect(fakeService.requests.map((r) => r.page), [1, 1]);
+    fakeService.complete(1);
+    await tester.pumpAndSettle();
+    await refresh;
+    expect(fakeService.requests, hasLength(2));
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('other on-demand grids keep their delay at the bottom',
+      (tester) async {
+    final list = PageBasedPaginatedList<Video>.onDemand(
+      maxResults: searchPageSize,
+      getPage: (page) async {
+        final result = await fakeService.search('cats', page: page);
+        return result.pageOf(result.videos);
+      },
+    );
+    final controller = await showFullVideoPage(tester,
+        body: VideoList(paginatedVideoList: list));
+    controller.jumpTo(controller.position.maxScrollExtent);
+    await tester.pump(const Duration(milliseconds: 499));
+    expect(fakeService.requests, hasLength(1));
+    await tester.pump(const Duration(milliseconds: 1));
+    expect(fakeService.requests.map((request) => request.page), [1, 2]);
+    fakeService.complete(1);
+    await tester.pumpAndSettle();
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('pagination cannot send a submitted query to a new account',
+      (tester) async {
+    await tester.runAsync(() async {
+      await settings.setUseSearchHistory(false);
+      await db.useServer(firstServer);
+    });
+    fakeService.deferred = true;
+    await search.search('dogs', selectedTab: SearchType.video);
+    await showTab(tester, SearchType.video);
+    fakeService.requests.single.result.complete(
+        SearchResults(rawCount: searchPageSize)
+          ..videos.add(const Video(videoId: 'first', title: 'First page')));
+    await tester.pumpAndSettle();
+    await tester.runAsync(() => db.useServer(nextServer));
+    await tester.tap(find.text('Load more'));
+    await tester.pump();
+    expect(fakeService.requests.map((request) => request.page), [1]);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 

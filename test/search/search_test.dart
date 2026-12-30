@@ -377,6 +377,47 @@ void main() {
     await tester.pumpAndSettle();
   }
 
+  testWidgets('phone dispatches a new search before building results once',
+      (tester) async {
+    await tester.runAsync(() async {
+      await settings.setUseSearchHistory(false);
+      await db
+          .upsertServer(const Server(url: 'https://inv.example', inUse: true));
+    });
+    final requests = <(String, String?, String?, String?)>[];
+    final client = MockClient((request) async {
+      final params = request.url.queryParameters;
+      requests
+          .add((request.url.path, params['q'], params['type'], params['page']));
+      return http.Response('[]', 200);
+    });
+    addTearDown(client.close);
+    service = Service(httpClient: client);
+    await mountSearch(tester);
+    await tester.enterText(find.byType(TextField), 'first');
+    await tester.testTextInput.receiveAction(TextInputAction.search);
+    await tester.idle();
+    expect(requests, [(urlSearch, 'first', 'video', '1')],
+        reason: 'The first page should already be loading before a frame.');
+    await tester.pumpAndSettle();
+    expect(requests, hasLength(1));
+    await tester.tap(find.widgetWithText(ChoiceChip, 'Channels'));
+    await tester.pumpAndSettle();
+    requests.clear();
+
+    await tester.enterText(find.byType(TextField), 'second');
+    await tester.testTextInput.receiveAction(TextInputAction.search);
+    await tester.idle();
+    expect(requests, [(urlSearch, 'second', 'channel', '1')]);
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), 'second');
+    await tester.testTextInput.receiveAction(TextInputAction.search);
+    await tester.pumpAndSettle();
+    expect(requests, [(urlSearch, 'second', 'channel', '1')],
+        reason: 'Submitting unchanged criteria retains the mounted list.');
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('phone search loads new criteria only on the selected tab',
       (tester) async {
     await tester.runAsync(() => settings.setUseSearchHistory(false));
@@ -442,6 +483,24 @@ void main() {
     expect(find.text('dogs suggestion'), findsNothing);
     expect(find.text('dogs history'), findsOneWidget);
     expect(find.widgetWithText(TextField, 'dogs'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('phone builds matching history only while editing',
+      (tester) async {
+    const entry = 'dogs history';
+    await tester
+        .runAsync(() => db.addToSearchHistory(SearchHistoryItem(entry, 1)));
+    await mountSearch(tester);
+    await tester.enterText(find.byType(TextField), 'dogs');
+    await tester.pump();
+    expect(find.text(entry), findsOneWidget);
+    await tester.testTextInput.receiveAction(TextInputAction.search);
+    await tester.pumpAndSettle();
+    expect(find.text(entry, skipOffstage: false), findsNothing);
+    await tester.tap(find.byType(TextField));
+    await tester.pumpAndSettle();
+    expect(find.text(entry), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 

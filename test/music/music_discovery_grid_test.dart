@@ -19,6 +19,7 @@ void main() {
 
   Future<void> show(WidgetTester tester, int count,
       {Object source = 'all',
+      int initialPage = 0,
       bool loading = false,
       double width = 390,
       double textScale = 1,
@@ -32,6 +33,7 @@ void main() {
       padding: const EdgeInsets.symmetric(horizontal: 12),
       child: MusicDiscoveryGrid(
         source: source,
+        initialPage: initialPage,
         itemCount: count,
         loading: loading,
         onPageChanged: pages.add,
@@ -76,6 +78,20 @@ void main() {
     await tester.drag(grid, Offset(right ? 300 : -300, 0));
     await tester.pumpAndSettle();
   }
+
+  testWidgets('switching artists on the same page keeps that page interactive',
+      (tester) async {
+    await show(tester, 27, source: 'Jazz');
+    await swipe(tester);
+    expect(card(9), findsOneWidget);
+    await show(tester, 27, source: 'Blues', initialPage: 1);
+    expect(card(9), findsOneWidget);
+    expect(card(0), findsNothing);
+    await tester.tap(card(9));
+    expect(taps, [9]);
+    await show(tester, 5, source: 'Jazz', initialPage: 1);
+    expect(card(0), findsOneWidget);
+  });
 
   testWidgets('four swipes reach all 45 songs in three rows of three',
       (tester) async {

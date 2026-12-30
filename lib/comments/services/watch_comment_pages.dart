@@ -18,6 +18,12 @@ class WatchCommentPages {
 
   final SembastSqfDb _owner;
 
+  bool mayHaveThread(String videoId) =>
+      _owner.watchCommentPagesStore
+          .record('active')
+          .getSync(_owner.db)?['videoId'] ==
+      videoId;
+
   Future<String?> open(
       Server savedAccount, Server requestAccount, String videoId,
       {required bool Function() isCurrent}) async {

@@ -61,6 +61,7 @@ import androidx.media3.exoplayer.trackselection.TrackSelectionArray;
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy.LoadErrorInfo;
 import androidx.media3.datasource.DataSource;
 import androidx.media3.datasource.DataSpec;
+import androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException;
 import androidx.media3.datasource.TransferListener;
 import com.github.dvbeckwitt.videre.proxy.AudioTimestampRenderersFactory;
 import com.github.dvbeckwitt.videre.proxy.MediaOriginFailure;
@@ -1109,6 +1110,7 @@ public class AudioPlayer implements MethodCallHandler, Player.Listener, Metadata
         final DataSource.Factory dataSource;
         final Map<?, ?> options;
         final MediaItem item;
+        final boolean hasChartBackup;
 
         ProgressiveSource(Map<?, ?> source, String id) {
             this(source, id, buildDataSourceFactory(source, PlaybackCacheRequest.PROGRESSIVE));
@@ -1119,6 +1121,7 @@ public class AudioPlayer implements MethodCallHandler, Player.Listener, Metadata
             options = mapGet(source, "options");
             final Runnable confirmation = PlaybackMediaCache.musicConfirmation(dataSource);
             final Map<?, ?> cache = mapGet(source, "playbackCache");
+            hasChartBackup = cache != null && Boolean.TRUE.equals(cache.get("hasChartBackup"));
             final boolean pausedPreload = cache != null && cache.get("pausedPlaybackToken") instanceof String;
             item = new MediaItem.Builder()
                     .setUri(Uri.parse((String)source.get("uri")))
@@ -1138,7 +1141,17 @@ public class AudioPlayer implements MethodCallHandler, Player.Listener, Metadata
                     ? new NerdVpnMediaLoadErrorPolicy()
                     : new NerdVpnMediaLoadErrorPolicy() {
                         @Override public long getRetryDelayMsFor(LoadErrorInfo info) {
-                            opening.onLoadError();
+                            final boolean beforeFirstByte = opening.onLoadError();
+                            if (beforeFirstByte && hasChartBackup && item.localConfiguration != null
+                                    && info.exception instanceof InvalidResponseCodeException) {
+                                final InvalidResponseCodeException response = (InvalidResponseCodeException) info.exception;
+                                if (response.dataSpec.httpMethod == DataSpec.HTTP_METHOD_GET
+                                        && response.dataSpec.position == 0
+                                        && NativeHttpRetryPolicy.isMissingProgressiveUpload(
+                                                item.localConfiguration.uri, response)) {
+                                    return C.TIME_UNSET;
+                                }
+                            }
                             return super.getRetryDelayMsFor(info);
                         }
                     };
@@ -1201,9 +1214,10 @@ public class AudioPlayer implements MethodCallHandler, Player.Listener, Metadata
             if (network && activeTransfer == source) activeTransfer = null;
         }
 
-        synchronized void onLoadError() {
+        synchronized boolean onLoadError() {
             // An HTTP open that throws before headers may never call transferEnd.
             requestFailed = true;
+            return !receivedBytes;
         }
 
         synchronized Map<String, Object> progress() {

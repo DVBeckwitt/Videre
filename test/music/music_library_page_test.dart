@@ -1624,6 +1624,48 @@ void main() {
   });
 
   testWidgets(
+      'playlist Find keeps close and exact matches in source order and plays the tapped occurrence',
+      (tester) async {
+    const repeated = Video(
+        videoId: 'recording01',
+        musicMetadata: MusicMetadata(title: 'Dream', artist: 'Ensemble'));
+    const playlist = Playlist(
+        playlistId: 'local:night',
+        title: 'Night set',
+        author: '',
+        videoCount: 4,
+        videos: [
+          repeated,
+          Video(
+              videoId: 'interlude01',
+              musicMetadata: MusicMetadata(title: 'Interlude', artist: 'Solo')),
+          Video(
+              videoId: 'recording02',
+              musicMetadata: MusicMetadata(title: 'Dreams', artist: 'Solo')),
+          repeated,
+        ]);
+    await tester.runAsync(() => db.saveSetting(
+        SettingsValue(localPlaylistsSetting, jsonEncode([playlist.toJson()]))));
+    await show(tester);
+    await tapAndSettle(tester, find.text(playlist.title));
+    await tapAndSettle(tester, find.byTooltip('Search playlist'));
+    await tester.enterText(
+        find.byKey(const ValueKey('music-local-playlist-query')), 'dreams');
+    await tester.pumpAndSettle();
+    final close = find.text('Dream');
+    expect(close, findsNWidgets(2));
+    expect(find.text('Interlude'), findsNothing);
+    final exactY = tester.getTopLeft(find.text('Dreams')).dy;
+    expect(tester.getTopLeft(close.first).dy, lessThan(exactY));
+    expect(tester.getTopLeft(close.last).dy, greaterThan(exactY));
+    expect(player.online, isEmpty);
+    await tapAndSettle(tester, close.last);
+    expect(player.start, 3);
+    expect(player.online.map((song) => song.videoId),
+        playlist.videos.map((song) => song.videoId));
+  });
+
+  testWidgets(
       'listening time sorts saved playlist rows without moving occurrences',
       (tester) async {
     tester.view.devicePixelRatio = 1;
@@ -4866,6 +4908,12 @@ void main() {
       await tester.pumpAndSettle();
       await tapAndSettle(tester, find.byKey(ValueKey('music-$source-search')));
       final query = find.byKey(ValueKey('music-$source-query'));
+      await tester.enterText(query, 'snog 0 gropu');
+      await tester.pumpAndSettle();
+      expect(find.text('Song 0'), findsOneWidget);
+      expect(find.text('Song 1'), findsNothing);
+      expect(player.online, isEmpty);
+      expect(player.offline, isEmpty);
       await tester.enterText(query, 'missing');
       await tester.pumpAndSettle();
       counted.aliasReads = 0;
@@ -4879,12 +4927,21 @@ void main() {
       expect(find.text('Song 0'), findsOneWidget);
       expect(find.text('Song 1'), findsNothing);
       counted.aliasReads = 0;
+      await tester.enterText(query, 'song satge');
+      await tester.pumpAndSettle();
+      expect(find.text('Song 0'), findsOneWidget);
+      expect(find.text('Song 1'), findsNothing);
+      expect(counted.aliasReads, 1);
+      counted.aliasReads = 0;
       await tester.enterText(query, 'song stage');
       await tester.pumpAndSettle();
       expect(find.text('Song 0'), findsOneWidget);
       expect(counted.aliasReads, 1);
       await tester.runAsync(
           () => library.setArtistAlias(artist, null, isCurrent: () => true));
+      await tester.pumpAndSettle();
+      expect(find.text('No results found.'), findsOneWidget);
+      await tester.enterText(query, 'song satge');
       await tester.pumpAndSettle();
       expect(find.text('No results found.'), findsOneWidget);
     });

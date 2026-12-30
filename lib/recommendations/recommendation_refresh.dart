@@ -17,6 +17,7 @@ List<T> stableRecommendations<T>({
   required int limit,
   bool rotate = false,
   int rotation = 0,
+  Map<String, int>? generations,
 }) {
   if (limit <= 0) return [];
   final kept = <String, T>{};
@@ -29,7 +30,8 @@ List<T> stableRecommendations<T>({
     ranked.putIfAbsent(id(item), () => item);
   }
   final keys = kept.keys.toList();
-  final additions = ranked.keys.where((key) => !kept.containsKey(key)).iterator;
+  final newcomers = ranked.keys.where((key) => !kept.containsKey(key));
+  final additions = newcomers.iterator;
   while (keys.length < limit && additions.moveNext()) {
     keys.add(additions.current);
   }
@@ -42,12 +44,21 @@ List<T> stableRecommendations<T>({
       for (var i = 0; i < keys.length; i++)
         if (!preferred.contains(keys[i])) i,
     ];
-    // Start at the tail and work back on successive visits. Otherwise a
-    // sequence of disjoint pages would replace only the same last few cards.
     final count = slots.length < budget ? slots.length : budget;
-    final first = slots.length - (rotation + 1) * count;
-    final selected =
-        List.generate(count, (i) => slots[(first + i) % slots.length])..sort();
+    final List<int> selected;
+    if (generations != null) {
+      int age(int slot) => generations[keys[slot]] ?? 0;
+      slots.sort((a, b) {
+        final order = age(a).compareTo(age(b));
+        return order == 0 ? b.compareTo(a) : order;
+      });
+      selected = slots.take(newcomers.take(count).length).toList()..sort();
+    } else {
+      // Shelves without insertion history rotate backwards from the tail.
+      final first = slots.length - (rotation + 1) * count;
+      selected = List.generate(count, (i) => slots[(first + i) % slots.length])
+        ..sort();
+    }
     for (final slot in selected) {
       if (!additions.moveNext()) break;
       keys[slot] = additions.current;

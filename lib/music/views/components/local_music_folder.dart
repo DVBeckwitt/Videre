@@ -1133,6 +1133,7 @@ class _LocalTrackBrowserState extends State<_LocalTrackBrowser> {
   final _search = TextEditingController();
   // Scan updates replace immutable track objects. Updated tags get a fresh key.
   final _searchText = Expando<String>();
+  final _songTokens = Expando<List<String>>();
   bool _savingFilters = false;
   final _selectFocus = FocusNode();
   final _closeSelectionFocus = FocusNode();
@@ -1528,6 +1529,7 @@ class _LocalTrackBrowserState extends State<_LocalTrackBrowser> {
     final locals = AppLocalizations.of(context)!;
     final material = MaterialLocalizations.of(context);
     final terms = musicSearchTerms(_search.text);
+    late final matcher = MusicSongSearchMatcher(_search.text);
     final (artist: artist, album: album) = _activeFilters(widget.tracks);
     final selected = _selected;
     final canFilter =
@@ -1549,11 +1551,25 @@ class _LocalTrackBrowserState extends State<_LocalTrackBrowser> {
               track.deviceTrack?.albumArtist,
               ...fileArtistCreditNames(track),
             ].nonNulls.join(' '));
-            if (aliases == null || aliases.isEmpty) {
-              return terms.every(text.contains);
+            if (terms.every(text.contains)) return true;
+            final names = aliases == null || aliases.isEmpty
+                ? const <String>[]
+                : fileArtistSearchAliases(aliases, track)
+                    .toList(growable: false);
+            if (names.isNotEmpty &&
+                musicSearchMatchesWithArtistAliases(terms, text, names)) {
+              return true;
             }
-            return musicSearchMatchesWithArtistAliases(
-                terms, text, fileArtistSearchAliases(aliases, track));
+            if (!matcher.enabled) return false;
+            final tokens =
+                _songTokens[input] ??= MusicSongSearchMatcher.tokens([
+              track.title,
+              track.artist,
+              ...fileArtistCreditNames(track),
+            ]);
+            if (names.isEmpty) return matcher.matchesTokens(tokens);
+            return matcher.matchesTokens(
+                [...tokens, ...MusicSongSearchMatcher.tokens(names)]);
           }).toList(growable: false);
     final indexes = {
       for (final (index, track) in visible.indexed) ValueKey(track.id): index

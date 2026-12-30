@@ -47,6 +47,7 @@ import 'package:clipious/settings/models/instance_activity_preferences.dart';
 import 'package:clipious/settings/states/settings.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
 import 'package:clipious/videos/models/adaptive_format.dart';
+import 'package:clipious/videos/models/db/dearrow_cache.dart';
 import 'package:clipious/videos/models/dislike.dart';
 import 'package:clipious/videos/models/caption.dart';
 import 'package:clipious/videos/models/format_stream.dart';
@@ -100,6 +101,19 @@ class _PreparationGateService extends Service {
   Future<Server> preparePlaybackServer({Server? serverOverride}) async {
     await onPreparing?.call(serverOverride);
     return super.preparePlaybackServer(serverOverride: serverOverride);
+  }
+}
+
+class _PendingLoginService extends Service {
+  _PendingLoginService({required super.httpClient});
+
+  final checking = Completer<void>();
+  final login = Completer<bool>();
+
+  @override
+  Future<bool> isLoggedIn() {
+    if (!checking.isCompleted) checking.complete();
+    return login.future;
   }
 }
 
@@ -625,6 +639,187 @@ void main() {
           expect(current.recommendedVideos.single.watchSource?.accountId,
               firstBackup.accountId);
           expect(player.state.playQueue, [if (listed) manual.videoId]);
+        });
+      }
+
+      for (final scenario in [
+        'timestamp',
+        'retired session',
+        'cached title',
+        'backup'
+      ]) {
+        test('direct Watch defers branding until decoder progress ($scenario)',
+            () async {
+          final timestamp = scenario == 'timestamp';
+          final retire = scenario == 'retired session';
+          final cached = scenario == 'cached title';
+          if (scenario == 'backup') {
+            await saveVideoRoute(backups: [firstBackup]);
+          }
+          await settings.setDearrow(true);
+          await settings.setDearrowThumbnails(true);
+          if (cached) {
+            await db
+                .upsertDeArrowCache(DeArrowCache(recording)..title = 'Cached');
+          }
+          await settings.setPlayRecommendedNext(true);
+          player.audioSession = await AudioSession.instance;
+          service.httpClient.close();
+          final branding = Completer<void>();
+          final thumbnailChecks = <Uri>[];
+          final release = Completer<void>();
+          final api =
+              _PendingLoginService(httpClient: MockClient((request) async {
+            final url = request.url;
+            if (url.host == 'sponsor.ajay.app') {
+              branding.complete();
+              await release.future;
+              return http.Response(
+                  '{"titles":[{"title":"Community title"}],"thumbnails":[{"timestamp":10}]}',
+                  200,
+                  request: request);
+            }
+            if (url.host == 'dearrow-thumb.ajay.app') {
+              thumbnailChecks.add(url);
+              return http.Response('', 200, request: request);
+            }
+            if (url.path != '/api/v1/videos/$recording') {
+              return http.Response('[]', 200, request: request);
+            }
+            requests.add(url);
+            return http.Response(
+                jsonEncode({
+                  'videoId': recording,
+                  'isListed': true,
+                  'title': 'Original title',
+                  'lengthSeconds': 90,
+                  'dashUrl':
+                      'https://inv.example/api/manifest/dash/id/$recording',
+                  'description': 'Now playing',
+                  'recommendedVideos': [
+                    {'videoId': 'related0001', 'title': 'Next'},
+                    {
+                      'videoId': 'hidden00001',
+                      'title': Video.privatePlaceholderTitle
+                    },
+                  ],
+                }),
+                200,
+                request: request,
+                headers: {'content-type': 'application/json'});
+          }));
+          service = api;
+          addTearDown(() {
+            if (!release.isCompleted) release.complete();
+            if (!api.login.isCompleted) api.login.complete(false);
+          });
+          final start = timestamp ? const Duration(seconds: 12) : null;
+          final screen = VideoCubit(
+              VideoState.init(videoId: recording), downloads, player, settings,
+              startAt: start, prepareAutoplay: true);
+          screens.add(screen);
+          await Future.any([branding.future, api.checking.future])
+              .timeout(const Duration(seconds: 3));
+          await pumpEventQueue();
+          expect(branding.isCompleted, isFalse);
+          expect(screen.state.loadingVideo, isFalse);
+          expect(requests.single.queryParameters['fields'], isNull);
+          final original = screen.state.video!;
+          if (scenario == 'backup') {
+            expect(original.playbackConnection?.activityRoute, isNotNull);
+          }
+          expect(original.recommendedVideos.single.title, 'Next');
+          expect(
+              await screen.startWatchAutoplay(
+                  isCurrent: () => true, selectedByUser: true),
+              isTrue);
+          expect(player.state.mediaCommand, isNotNull);
+          if (timestamp) expect(player.state.startAt, start);
+          expect(player.state.currentlyPlaying?.title,
+              cached ? 'Cached' : 'Original title');
+          expect(branding.isCompleted, isFalse);
+          api.login.complete(true);
+          player.setEvent(const MediaEvent(
+              state: MediaState.playing,
+              type: MediaEventType.playbackSample,
+              value: Duration(seconds: 13)));
+          await branding.future.timeout(const Duration(seconds: 3));
+          if (retire) api.clearSessionCaches();
+          release.complete();
+          await pumpEventQueue();
+          final current = player.state.currentlyPlaying!;
+          expect(current.title, retire ? 'Original title' : 'Community title');
+          expect(thumbnailChecks, hasLength(retire ? 0 : 1));
+          expect(current.deArrowThumbnailUrl,
+              retire ? isNull : thumbnailChecks.single.toString());
+          expect(current.description, 'Now playing');
+          expect(current.playbackSourceId, same(original.playbackSourceId));
+          expect(current.recommendedVideos.single.title, 'Next');
+          expect(player.state.playQueue, ['related0001']);
+          expect(screen.state.isLoggedIn, isTrue);
+          expect(requests, hasLength(1));
+        });
+      }
+
+      for (final (listed, cached, route) in [
+        (false, true, 'autoplay'),
+        (true, true, 'autoplay'),
+        (true, false, 'manual'),
+        for (final cached in [true, false])
+          for (final route in ['autoplay', 'manual', 'primary', 'backup'])
+            (null, cached, route)
+      ]) {
+        test(
+            'direct Watch branding requires a listed recording ($listed, cached $cached, $route)',
+            () async {
+          await settings.setDearrow(true);
+          if (route == 'primary') await saveVideoRoute(first: primary);
+          if (route == 'backup') await saveVideoRoute(backups: [firstBackup]);
+          if (cached) {
+            await db
+                .upsertDeArrowCache(DeArrowCache(recording)..title = 'Cached');
+          }
+          service.httpClient.close();
+          service = Service(httpClient: MockClient((request) async {
+            requests.add(request.url);
+            if (request.url.host == 'sponsor.ajay.app') {
+              return http.Response(
+                  '{"titles":[{"title":"Community title"}],"thumbnails":[]}',
+                  200,
+                  request: request);
+            }
+            return http.Response(
+                jsonEncode({
+                  'videoId': recording,
+                  if (listed != null) 'isListed': listed,
+                  'title': 'Original',
+                  'lengthSeconds': 90,
+                  'dashUrl':
+                      '${request.url.origin}/api/manifest/dash/id/$recording',
+                }),
+                200,
+                request: request);
+          }));
+          final loaded = await open(prepareAutoplay: route != 'manual');
+          final expected = cached ? 'Cached' : 'Community title';
+          expect(loaded.video?.title, listed == true ? expected : 'Original');
+          expect(
+              loaded.video?.watchSource, listed == true ? isNull : isNotNull);
+          await screens.single.showDeferredDetails();
+          final refresh = listed == null && route == 'autoplay';
+          if (refresh) {
+            player.audioSession = await AudioSession.instance;
+            expect(
+                await screens.single.startWatchAutoplay(
+                    isCurrent: () => true, selectedByUser: true),
+                isTrue);
+            expect(player.state.currentlyPlaying?.title, 'Original');
+          }
+          expect(requests.map((url) => url.host), [
+            route == 'primary' ? 'watch-a.example' : 'inv.example',
+            if (refresh) 'inv.example',
+            if (listed == true && !cached) 'sponsor.ajay.app'
+          ]);
         });
       }
 
@@ -1741,6 +1936,32 @@ void main() {
         expect(metadata.backupRequests, hasLength(1));
       });
 
+      for (final listed in [false, null]) {
+        test('direct autoplay does not grant a public handoff (listed $listed)',
+            () async {
+          final screen = VideoCubit(
+              VideoState.init(videoId: recording), downloads, player, settings,
+              prepareAutoplay: true);
+          addTearDown(screen.close);
+          await metadata.waitForRequests(2);
+          final connection =
+              BackendPlayback(await db.getCurrentlySelectedServer());
+          metadata.observers.last!(connection);
+          final loaded =
+              screen.stream.firstWhere((state) => !state.loadingVideo);
+          metadata.responses.last.complete(Video(
+              videoId: recording,
+              isListed: listed,
+              dashUrl: 'https://inv.example/api/manifest/dash/id/$recording',
+              playbackSourceId: Object(),
+              playbackConnection: connection));
+          final admitted = (await loaded).video!;
+          expect(admitted.canRoutePublicly, isFalse);
+          expect(admitted.watchSource, isNotNull);
+          expect(connection.takeInitialPlaybackHandoff(), isFalse);
+        });
+      }
+
       test('publishes each metadata request and retains it on success',
           () async {
         metadata.observers.single!(initialRequest);
@@ -2055,13 +2276,14 @@ void main() {
       });
     });
 
-    for (final (hasManifest, emptyLists) in [
-      (true, false),
-      (false, false),
-      (false, true),
+    for (final (hasManifest, emptyLists, directLink) in [
+      (true, false, false),
+      (false, false, false),
+      (false, true, false),
+      (true, false, true),
     ]) {
       test(
-          'a public Watch tap only reuses a playable first reply (DASH $hasManifest, empty lists $emptyLists)',
+          'a public Watch tap only reuses a playable first reply (DASH $hasManifest, empty lists $emptyLists, direct link $directLink)',
           () async {
         const id = 'watchClip01';
         const manifest = 'https://inv.example/api/manifest/dash/id/$id';
@@ -2109,9 +2331,17 @@ void main() {
         final selection = WatchVideoSelection.fromVideo(
             const Video(videoId: id, isListed: true));
         expect(selection.publicContent, isTrue);
-        WatchCardPreparation.start(selection, id, downloads, player, settings);
-        final screen = WatchCardPreparation.take(
-            selection, id, downloads, player, settings)!;
+        final VideoCubit screen;
+        if (directLink) {
+          screen = VideoCubit(
+              VideoState.init(videoId: id), downloads, player, settings,
+              startAt: const Duration(seconds: 12), prepareAutoplay: true);
+        } else {
+          WatchCardPreparation.start(
+              selection, id, downloads, player, settings);
+          screen = WatchCardPreparation.take(
+              selection, id, downloads, player, settings)!;
+        }
         addTearDown(screen.close);
         final state = await screen.stream.firstWhere((s) => !s.loadingVideo);
         expect(state.error, isEmpty);
@@ -2119,7 +2349,8 @@ void main() {
         expect(admitted.canRoutePublicly, isTrue);
         expect(admitted.playbackConnection!.activityRoute, isNull);
         expect(admitted.dashUrl, hasManifest ? manifest : null);
-        expect(requests.single.queryParameters['fields'], contains('dashUrl'));
+        expect(requests.single.queryParameters['fields'],
+            directLink ? isNull : contains('dashUrl'));
 
         expect(
             await screen.startWatchAutoplay(
@@ -2131,6 +2362,10 @@ void main() {
           expect(requests, hasLength(1));
           expect(player.state.currentlyPlaying?.playbackSourceId,
               same(admitted.playbackSourceId));
+          if (directLink) {
+            expect(player.state.startAt, const Duration(seconds: 12));
+            expect(player.state.currentlyPlaying?.description, 'Earlier');
+          }
           expect(
               await screen.startWatchAutoplay(
                   isCurrent: () => true, selectedByUser: true),

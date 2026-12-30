@@ -108,6 +108,8 @@ class AmazonMusicChartProvider implements RankedMusicChartProvider {
         artist: artist,
         id: id,
         sourceUrl: _global.resolve(path),
+        artwork: MusicChartArtwork.soundcharts(
+            id, row.querySelector('img.rank__image')?.attributes['src']),
       ));
       if (entries.length == count) break;
     }

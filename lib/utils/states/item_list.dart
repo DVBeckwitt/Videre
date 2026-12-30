@@ -54,7 +54,8 @@ class ItemListCubit<T> extends Cubit<ItemListState<T>> {
   // A channel group may be absent from several account-feed pages. Bound the
   // search per action; the explicit Load more control remains available.
   static const _additionalGroupPages = 3;
-  final scrollController = PaginationScrollController();
+  late final scrollController =
+      PaginationScrollController(endPaging: state.itemList.endPaging);
   bool _loading = false;
   bool _sourceReloadPending = false;
   int _sourceRevision = 0;

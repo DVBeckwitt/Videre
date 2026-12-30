@@ -194,6 +194,9 @@ class _MusicModeScreenState extends State<MusicModeScreen> {
       _select(MusicDestination.home);
       return;
     }
+    if (filter == MusicHomeFilter.charts && _filter == filter) {
+      _home.currentState?.revisitCharts();
+    }
     setState(() => _filter = filter);
     if (_page != MusicDestination.home ||
         _pages.position.isScrollingNotifier.value) {

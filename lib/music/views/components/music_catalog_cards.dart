@@ -244,12 +244,15 @@ class MusicCatalogShelf extends StatelessWidget {
   final IndexedWidgetBuilder itemBuilder;
 
   final bool compact;
+  final int maxRows;
 
   const MusicCatalogShelf(
       {super.key,
       required this.itemCount,
       required this.itemBuilder,
-      this.compact = false});
+      this.compact = false,
+      this.maxRows = 1})
+      : assert(maxRows > 0);
 
   @override
   Widget build(BuildContext context) {
@@ -265,6 +268,27 @@ class MusicCatalogShelf extends StatelessWidget {
               scaler.scale(text.bodyMedium!.fontSize!) * 1.3 * 2;
       // A real nested horizontal scrollable owns shelf drags, including at its
       // ends, so a gesture on artwork cannot switch the enclosing app page.
+      if (maxRows > 1) {
+        final rows = itemCount.clamp(1, maxRows);
+        final gap = compact ? 12.0 : 24.0;
+        return SizedBox(
+          height: rows * height + (rows - 1) * gap,
+          child: GridView.builder(
+            primary: false,
+            scrollDirection: Axis.horizontal,
+            padding: EdgeInsets.zero,
+            physics: const AlwaysScrollableScrollPhysics(),
+            gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+              crossAxisCount: rows,
+              mainAxisExtent: width,
+              mainAxisSpacing: gap,
+              crossAxisSpacing: gap,
+            ),
+            itemCount: itemCount,
+            itemBuilder: itemBuilder,
+          ),
+        );
+      }
       return SizedBox(
         height: height,
         child: ListView.separated(

@@ -1,6 +1,6 @@
 import 'dart:convert';
 
-import 'package:clipious/music/models/ranked_music_chart.dart';
+import 'package:clipious/music/services/music_chart_providers.dart';
 import 'package:clipious/music/services/music_chart_http.dart';
 import 'package:clipious/music/services/spotify_music_chart_provider.dart';
 import 'package:clipious/network/http_request_cancellation.dart';
@@ -72,6 +72,136 @@ Matcher _fails(MusicChartFailure reason) => throwsA(isA<MusicChartUnavailable>()
     .having((error) => error.reason, 'reason', reason));
 
 void main() {
+  List<Map<String, Object>> top50() => [
+        for (var rank = 1; rank <= 50; rank++)
+          {
+            'uri': 'spotify:track:${rank.toString().padLeft(22, '0')}',
+            'title': rank == 17 ? 'Full Set' : 'Track $rank',
+            'subtitle': 'Artist',
+          }
+      ];
+
+  test('Spotify Top 50 retries a short listing and keeps all published ranks',
+      () async {
+    var reads = 0;
+    final source = _provider((request) async =>
+        _page(_embed(rows: ++reads == 1 ? _rows : top50()), request));
+    final charts = MusicChartProviders(providers: [source]);
+    Future<List<MusicChartEntry>> load() =>
+        charts.fetchChart(MusicChartProvider.spotify, 'GLOBAL',
+            isCurrent: () => true);
+    final tracks = await load();
+    expect(reads, 2);
+    expect(tracks.map((e) => e.rank), List.generate(50, (i) => i + 1));
+    expect(tracks[16].title, 'Full Set');
+    expect(tracks.first.title, 'Track 1');
+    expect(await load(), same(tracks));
+    expect(reads, 2);
+  });
+
+  test('a short Spotify update never displaces or caches over a complete chart',
+      () async {
+    var reads = 0;
+    final source = _provider((request) async =>
+        _page(_embed(rows: ++reads == 1 ? top50() : _rows), request));
+    final charts = MusicChartProviders(providers: [source]);
+    Future<List<MusicChartEntry>> load({bool refresh = false}) =>
+        charts.fetchChart(MusicChartProvider.spotify, 'GLOBAL',
+            refresh: refresh, isCurrent: () => true);
+    final original = await load();
+    expect(original, hasLength(50));
+    await expectLater(
+        load(refresh: true), throwsA(isA<MusicChartUnavailable>()));
+    expect(await load(), same(original));
+    expect(reads, 3);
+  });
+
+  test('short editions stay retryable and a refused refresh stops immediately',
+      () async {
+    var reads = 0;
+    final source = _provider((request) async {
+      reads++;
+      if (reads == 2 || reads == 3) return _page('Busy', request, status: 429);
+      return _page(_embed(rows: reads == 1 ? _rows : top50()), request);
+    });
+    final charts = MusicChartProviders(providers: [source]);
+    Future<List<MusicChartEntry>> load() =>
+        charts.fetchChart(MusicChartProvider.spotify, 'GLOBAL',
+            isCurrent: () => true);
+    await expectLater(
+        load(),
+        throwsA(isA<MusicChartUnavailable>().having(
+            (e) => e.partial.map((entry) => entry.id),
+            'only published positions',
+            [_first, _second])));
+    expect(reads, 2);
+    await expectLater(
+        load(),
+        throwsA(isA<MusicChartUnavailable>()
+            .having((e) => e.partial, 'no partial', isEmpty)));
+    expect(reads, 3);
+    expect(await load(), hasLength(50));
+    expect(reads, 4);
+  });
+
+  test('only a Spotify track link matching its published ID identifies a track',
+      () {
+    MusicChartEntry row(String? id, String link) => MusicChartEntry(
+        title: 'Full Set',
+        artist: 'Artist',
+        rank: 1,
+        id: id,
+        sourceUrl: Uri.parse(link));
+    const link = 'https://open.spotify.com/track/$_first';
+    expect(
+        SpotifyMusicChartProvider.isPublishedTrack(row(_first, link)), isTrue);
+    for (final entry in [
+      row(null, link),
+      row(_second, link),
+      row('short', 'https://open.spotify.com/track/short'),
+      row(_first, 'https://open.spotify.com/playlist/$_first'),
+      row(_first, 'https://example.invalid/track/$_first'),
+    ]) {
+      expect(SpotifyMusicChartProvider.isPublishedTrack(entry), isFalse);
+    }
+  });
+
+  test('looks up a visible Spotify cover once, by exact public track ID',
+      () async {
+    const url =
+        'https://image-cdn-ak.spotifycdn.com/image/ab67616d00001e028606848da949bbaddf447d87';
+    final requests = <Uri>[];
+    final chart = _provider((request) async {
+      requests.add(request.url);
+      if (request.url.path.startsWith('/embed/')) {
+        return _page(_embed(), request);
+      }
+      expect(request.followRedirects, isFalse);
+      expect(request.url.path, '/oembed');
+      final first = request.url.queryParameters['url'] ==
+          'https://open.spotify.com/track/$_first';
+      return http.Response(
+          jsonEncode({
+            'type': 'rich',
+            'provider_name': 'Spotify',
+            'thumbnail_url':
+                first ? url : 'https://attacker.test/image/something',
+            'html': '<iframe></iframe>'
+          }),
+          200,
+          headers: {'content-type': 'application/json'});
+    });
+    final rows = await chart.fetch('GLOBAL', isCurrent: () => true);
+    expect(requests, hasLength(1));
+    expect(await rows.first.lookupArtwork!(() => false), isNull);
+    expect(requests, hasLength(1));
+    expect((await rows.first.lookupArtwork!(() => true))?.url, url);
+    expect((await rows.first.lookupArtwork!(() => true))?.url, url);
+    expect(requests, hasLength(2));
+    expect(await rows.last.lookupArtwork!(() => true), isNull);
+    expect(requests, hasLength(3));
+  });
+
   test('reads published ranks, artist credits and Spotify links', () async {
     final chart = _provider((request) async {
       expect(request.method, 'GET');

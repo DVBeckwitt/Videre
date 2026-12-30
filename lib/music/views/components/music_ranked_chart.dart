@@ -17,20 +17,23 @@ import '../../../settings/views/components/profile_picker.dart';
 import '../../../utils/interfaces/db.dart';
 import '../../../utils/media_duration.dart' show prettyDurationCustom;
 import '../../../utils/views/components/external_link.dart';
-import '../../../utils/views/components/thumbnail.dart';
+import '../../../utils/views/route_visibility.dart';
 import '../../../videos/models/video.dart';
 import '../../models/music_artist.dart';
-import '../../models/song_artwork.dart';
 import '../../models/music_card_origin.dart';
 import '../../services/music_catalog_service.dart';
 import '../../services/music_chart_playback.dart';
 import '../../services/music_chart_providers.dart';
 import '../../services/music_video_match.dart';
 import '../screens/music.dart';
-import 'community_music_artwork.dart';
 import 'music_browse_preload.dart';
-import 'music_song_artists.dart';
 import 'music_card_playback.dart';
+import 'music_discovery_song_selection.dart';
+import 'music_library_actions.dart';
+import 'music_list_scroll_physics.dart';
+import 'music_song_artists.dart';
+import 'music_song_hold.dart';
+import 'music_song_selection_bar.dart';
 import 'music_top_chart.dart';
 
 /// All ranked sections on one page share the user's most recent choice.
@@ -46,6 +49,7 @@ class MusicRankedChartRows extends StatefulWidget {
   final String chartId;
   final String title;
   final bool Function() isCurrent;
+  final bool Function()? canDisplay;
   final bool scrollable;
   final bool sliver;
   final MusicChartSelection? selection;
@@ -59,6 +63,7 @@ class MusicRankedChartRows extends StatefulWidget {
     required this.chartId,
     required this.title,
     required this.isCurrent,
+    this.canDisplay,
     this.scrollable = false,
     this.sliver = false,
     this.selection,
@@ -71,11 +76,17 @@ class MusicRankedChartRows extends StatefulWidget {
 
 enum _ChartRecoveryAction { retry, versions, search, instances }
 
-typedef _ChartRowId = (String, int, String?, String, String, String?, int?);
+typedef _ChartActionTarget = ({MusicDiscoverySelectionRows rows, int index});
+typedef _ChartRowId = (String, int, String?, (String, String), String?);
 
 class _MusicRankedChartRowsState extends State<MusicRankedChartRows> {
-  _ChartRowId? _opening;
-  (_ChartRowId, MusicChartPreparationResult?, bool Function())? _failure;
+  final _opening = <_ChartRowId, bool Function()>{};
+  ({
+    _ChartRowId id,
+    MusicChartPreparationResult? result,
+    bool Function() isCurrent,
+    _ChartActionTarget? target,
+  })? _failure;
   final _recoveryAnchor = GlobalKey();
   int _revision = 0;
 
@@ -83,59 +94,85 @@ class _MusicRankedChartRowsState extends State<MusicRankedChartRows> {
         widget.chartId,
         entry.rank,
         entry.id,
-        entry.title,
-        entry.artist,
+        rankedChartRecordingIdentity(entry),
         entry.album,
-        entry.durationSeconds,
       );
 
   MusicChartPreparation get _preparation => MusicChartPreparation.forProfile(
       widget.database, widget.profileId, musicCatalogService);
 
-  Future<void> _play(MusicChartEntry entry, MusicCardOrigin origin,
-      {bool toggleIfPlaying = false,
+  Future<void> _open(MusicChartEntry entry, MusicCardOrigin origin,
+      {_ChartActionTarget? target,
+      Video? preferred,
+      bool toggleIfPlaying = false,
       bool versions = false,
       bool retry = false}) async {
     if (!mounted) return;
     final rowId = _rowId(entry);
+    final direct = widget.catalogRecordings[entry.id];
+    final database = widget.database;
+    final profileId = widget.profileId;
     bool listed() =>
-        widget.isCurrent() &&
+        identical(database, widget.database) &&
+        database.profileId == profileId &&
+        widget.profileId == profileId &&
+        widget.catalogRecordings[entry.id]?.videoId == direct?.videoId &&
         widget.entries
             .any((row) => row.rank == entry.rank && _rowId(row) == rowId);
-    if (!listed()) return;
+    final routes =
+        enclosingRoutes(ModalRoute.of(context)).toList(growable: false);
+    bool visible() =>
+        routes.every((route) => route.isCurrent) && widget.isCurrent();
+    if (!visible() || !listed()) return;
     final catalog = musicCatalogService;
     final preparation = _preparation;
-    final route = ModalRoute.of(context);
-    final revision = ++_revision;
+    final scope = target != null ? preparation.warmScope : null;
+    final selecting =
+        target != null && target.rows.selected(target.index) != null;
     final selection = widget.selection;
-    final choice = selection == null ? null : ++selection._revision;
+    if (!selecting) {
+      _revision++;
+      if (selection != null) selection._revision++;
+    }
+    final revision = _revision;
+    final choice = selection?._revision;
     final player = context.read<PlayerCubit?>();
     if (_failure != null) setState(() => _failure = null);
     if (toggleIfPlaying && player != null && player.toggleMusicCard(origin)) {
       if (player.musicCardPlaying(origin) != null) {
         player.cancelPendingMusicSelection();
       }
-      if (_opening != null) setState(() => _opening = null);
+      if (_opening.isNotEmpty) setState(_opening.clear);
       preparation.discardObsoleteRequests();
       return;
     }
     var playbackRevision = player?.musicSelectionRequestRevision;
     void retirePendingSelection() {
+      if (target != null) return;
       player?.cancelPendingMusicSelection();
       playbackRevision = player?.musicSelectionRequestRevision;
     }
 
-    bool current() =>
+    bool ownsRow() =>
         mounted &&
         revision == _revision &&
+        identical(selection, widget.selection) &&
         selection?._revision == choice &&
+        target?.rows.isCurrent() != false &&
+        identical(catalog, musicCatalogService) &&
+        listed();
+    bool current() =>
+        ownsRow() &&
         player?.musicSelectionRequestRevision == playbackRevision &&
-        route?.isCurrent != false &&
-        listed() &&
-        identical(catalog, musicCatalogService);
-    setState(() => _opening = rowId);
+        visible();
+    Future<void> recover([MusicChartPreparationResult? result]) =>
+        _recover(entry, origin,
+            result: result, isCurrent: current, target: target);
+    setState(() {
+      if (!selecting) _opening.clear();
+      _opening[rowId] = ownsRow;
+    });
     try {
-      final direct = widget.catalogRecordings[entry.id];
       Video? song;
       if (direct != null) {
         if (musicVideoAllowed(direct)) song = direct;
@@ -144,36 +181,85 @@ class _MusicRankedChartRowsState extends State<MusicRankedChartRows> {
         final result = versions
             ? await preparation.versions(entry, isCurrent: current)
             : await preparation.prepare(entry,
-                isCurrent: current, retry: retry);
+                isCurrent: current, retry: retry, forMenu: target != null);
         if (!current() || result == null) return;
-        Video? selected = preparation.selectedFor(entry);
-        if (result.equivalents.isEmpty && result.alternatives.isEmpty) {
-          await _recover(entry, origin, result: result, isCurrent: current);
+        Video? selected = preferred ?? preparation.selectedFor(entry);
+        final metadata =
+            target != null && !versions && !result.instanceUnavailable
+                ? result.menuRecording
+                : null;
+        if (metadata == null &&
+            result.equivalents.isEmpty &&
+            result.alternatives.isEmpty) {
+          await recover(result);
           return;
         }
-        if (versions || selected == null && result.preferred == null) {
-          setState(() => _opening = null);
+        final replaced = preferred != null &&
+            !result.equivalents
+                .followedBy(result.alternatives)
+                .any((candidate) => candidate.videoId == preferred.videoId);
+        if (versions ||
+            replaced ||
+            selected == null && result.preferred == null && metadata == null) {
+          setState(() => _opening.remove(rowId));
           selected = await _chooseVersion(result, selected ?? result.preferred);
           if (!current() || selected == null) return;
           preparation.selectVersion(entry, selected);
-          setState(() => _opening = rowId);
+          setState(() => _opening[rowId] = ownsRow);
         }
-        final candidates = await preparation.playbackCandidates(entry,
-            isCurrent: current, preferred: selected);
-        if (!current()) return;
-        song = candidates.firstOrNull;
+        if (target != null) {
+          song = selected ?? result.preferred ?? metadata;
+        } else {
+          final candidates = await preparation.playbackCandidates(entry,
+              isCurrent: current, preferred: selected);
+          if (!current()) return;
+          song = candidates.firstOrNull;
+        }
         if (song == null) {
-          await _recover(entry, origin, result: result, isCurrent: current);
+          await recover(result);
           return;
         }
       }
       if (!current()) return;
       if (song == null || !preparation.allowsRecording(song)) {
         if (direct != null) retirePendingSelection();
-        await _recover(entry, origin, isCurrent: current);
+        await recover();
         return;
       }
       if (!mounted) return;
+      if (target != null) {
+        final recording = song;
+        bool admitted(Video video) =>
+            (direct == null || video.videoId == entry.id) &&
+            preparation.allowsSongMenu(video);
+
+        if (preparation.warmScope != scope) return;
+        if (!admitted(recording)) {
+          await recover();
+          return;
+        }
+        setState(() => _opening.remove(rowId));
+        void select() => target.rows.selectResolved(target.index, recording);
+        if (target.rows.selected(target.index) != null) {
+          select();
+          return;
+        }
+        // Opening a mix can cover the chart and advance the player revision.
+        await MusicLibraryActions.showSongMenu(context, recording,
+            onSelectSong: select,
+            isCurrent: () =>
+                ownsRow() &&
+                routes.every((route) => route.isActive) &&
+                (widget.canDisplay ?? widget.isCurrent)() &&
+                preparation.warmScope == scope &&
+                admitted(widget.catalogRecordings[entry.id] ?? recording),
+            onPlay: () => _open(entry, origin,
+                preferred: recording,
+                retry: direct == null &&
+                    preparation.resultFor(entry)?.recordingUnavailable ==
+                        true));
+        return;
+      }
       await MusicScreen.openSongFromRow(context,
           queue: [song],
           queueTitle: widget.title,
@@ -185,14 +271,14 @@ class _MusicRankedChartRowsState extends State<MusicRankedChartRows> {
         final unavailable = musicDiscoveryMustStop(error) ||
             isMusicGatewayAccessFailure(error) ||
             isMusicBrowseConnectionFailure(error);
-        await _recover(entry, origin,
-            result: unavailable
-                ? MusicChartPreparationResult(routeUnavailable: true)
-                : MusicChartPreparationResult.recordingFailure(),
-            isCurrent: current);
+        await recover(unavailable
+            ? MusicChartPreparationResult(routeUnavailable: true)
+            : MusicChartPreparationResult.recordingFailure());
       }
     } finally {
-      if (mounted && revision == _revision) setState(() => _opening = null);
+      if (mounted && identical(_opening[rowId], ownsRow)) {
+        setState(() => _opening.remove(rowId));
+      }
     }
   }
 
@@ -250,11 +336,19 @@ class _MusicRankedChartRowsState extends State<MusicRankedChartRows> {
 
   Future<void> _recover(MusicChartEntry entry, MusicCardOrigin origin,
       {MusicChartPreparationResult? result,
-      required bool Function() isCurrent}) async {
+      required bool Function() isCurrent,
+      required _ChartActionTarget? target}) async {
     if (!isCurrent()) return;
     setState(() {
-      _opening = null;
-      if (!isTv) _failure = (_rowId(entry), result, isCurrent);
+      _opening.remove(_rowId(entry));
+      if (!isTv) {
+        _failure = (
+          id: _rowId(entry),
+          result: result,
+          isCurrent: isCurrent,
+          target: target
+        );
+      }
     });
     if (!isTv) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -283,7 +377,7 @@ class _MusicRankedChartRowsState extends State<MusicRankedChartRows> {
       },
     );
     if (mounted && isCurrent() && action != null) {
-      await _runRecovery(entry, origin, action);
+      await _runRecovery(entry, origin, action, target: target);
     }
   }
 
@@ -299,10 +393,12 @@ class _MusicRankedChartRowsState extends State<MusicRankedChartRows> {
     final message = unavailable
         ? locals.musicChartInstanceUnavailable
         : incomplete
-            ? locals.musicDiscoverIncomplete
-            : result?.recordingUnavailable == true
-                ? locals.musicChartRecordingUnavailable
-                : locals.musicChartNoMatchingRecording;
+            ? locals.musicChartIncomplete
+            : result?.unconfirmedAudio == true
+                ? locals.musicChartAudioUnconfirmed
+                : result?.recordingUnavailable == true
+                    ? locals.musicChartRecordingUnavailable
+                    : locals.musicChartNoMatchingRecording;
     return (
       message,
       [
@@ -332,11 +428,14 @@ class _MusicRankedChartRowsState extends State<MusicRankedChartRows> {
   }
 
   Widget _inlineRecovery(MusicChartEntry entry, MusicCardOrigin origin,
-      MusicChartPreparationResult? result, bool Function() isCurrent) {
+      MusicChartPreparationResult? result, bool Function() isCurrent,
+      {required _ChartActionTarget? target}) {
     final (message, actions) = _recoveryActions(entry, result, (action) {
       if (!mounted || !isCurrent()) return;
       setState(() => _failure = null);
-      if (action != null) unawaited(_runRecovery(entry, origin, action));
+      if (action != null) {
+        unawaited(_runRecovery(entry, origin, action, target: target));
+      }
     });
     final theme = Theme.of(context);
     return Semantics(
@@ -363,14 +462,15 @@ class _MusicRankedChartRowsState extends State<MusicRankedChartRows> {
   }
 
   Future<void> _runRecovery(MusicChartEntry entry, MusicCardOrigin origin,
-      _ChartRecoveryAction action) async {
+      _ChartRecoveryAction action,
+      {required _ChartActionTarget? target}) async {
     switch (action) {
       case _ChartRecoveryAction.instances:
         await showPlaybackBackupSetting(context);
       case _ChartRecoveryAction.retry:
-        await _play(entry, origin, retry: true);
+        await _open(entry, origin, retry: true, target: target);
       case _ChartRecoveryAction.versions:
-        await _play(entry, origin, versions: true);
+        await _open(entry, origin, versions: true, target: target);
       case _ChartRecoveryAction.search:
         await _searchCatalog(entry);
     }
@@ -380,7 +480,7 @@ class _MusicRankedChartRowsState extends State<MusicRankedChartRows> {
     _revision++;
     if (widget.selection case final selection?) selection._revision++;
     setState(() {
-      _opening = null;
+      _opening.clear();
       _failure = null;
     });
     _preparation.discardObsoleteRequests();
@@ -393,35 +493,8 @@ class _MusicRankedChartRowsState extends State<MusicRankedChartRows> {
         .push<void>(MusicRoute(initialQuery: musicChartCatalogQuery(entry)));
   }
 
-  Widget _artwork(Video? song, String? source) {
-    final colors = Theme.of(context).colorScheme;
-    final radius = BorderRadius.circular(8);
-    final placeholder = DecoratedBox(
-      decoration:
-          BoxDecoration(color: colors.secondaryContainer, borderRadius: radius),
-      child: Icon(Icons.music_note_rounded, color: colors.onSecondaryContainer),
-    );
-    if (song == null) return placeholder;
-    final music = song.musicMetadata;
-    final thumbnails = displaySongThumbnails(
-        song.videoId, music?.thumbnails ?? const [], song.videoThumbnails,
-        artTrack: music?.isArtTrack == true);
-    final artwork = CommunityMusicArtwork(
-      videoId: song.videoId,
-      music: music,
-      durationSeconds: song.lengthSeconds,
-      fallback: thumbnails.isEmpty
-          ? placeholder
-          : Thumbnail(
-              musicArtwork: true,
-              instanceOnly: true,
-              images: thumbnails,
-              decoration: BoxDecoration(borderRadius: radius)),
-    );
-    return source == null ? artwork : Tooltip(message: source, child: artwork);
-  }
-
-  Widget _row(BuildContext context, int index) {
+  Widget _row(
+      BuildContext context, int index, MusicDiscoverySelectionRows selection) {
     final entry = widget.entries[index];
     final origin = (
       surface: MusicCardSurface.chart,
@@ -432,11 +505,12 @@ class _MusicRankedChartRowsState extends State<MusicRankedChartRows> {
     final direct = recording != null;
     final playing = watchMusicCardPlaying(context, origin);
     final rowId = _rowId(entry);
-    final opening = _opening == rowId;
+    final opening = _opening[rowId]?.call() == true;
+    final selected = selection.selected(index);
     final locals = AppLocalizations.of(context)!;
     late final preparation = _preparation;
     final route = ModalRoute.of(context);
-    Widget row() {
+    Widget row([MusicChartArtwork? cover]) {
       final result = direct ? null : preparation.resultFor(entry);
       final preferred =
           direct ? null : preparation.selectedFor(entry) ?? result?.preferred;
@@ -459,11 +533,12 @@ class _MusicRankedChartRowsState extends State<MusicRankedChartRows> {
       String? tvStatus() {
         if (direct) return null;
         if (source != null) return source;
-        if (result == null) {
+        if (result == null || result.needsSelectedLookup) {
           return opening || preparation.isPending(entry)
               ? locals.musicChartResolvingRecording
               : locals.musicChartFindRecording;
         }
+        if (result.unconfirmedAudio) return locals.musicChartAudioUnconfirmed;
         if (result.recordingUnavailable) {
           return locals.musicPlaylistEntryCheckFailed;
         }
@@ -498,6 +573,19 @@ class _MusicRankedChartRowsState extends State<MusicRankedChartRows> {
               : null;
       final subtitle = ListTileTheme.of(context).subtitleTextStyle ??
           Theme.of(context).textTheme.bodyMedium!;
+      bool retry() =>
+          result?.routeUnavailable == true ||
+          !direct && result == null && preparation.warmRetryDelay != null;
+      void choose() {
+        if (selected == true) {
+          selection.toggle(index)();
+          return;
+        }
+        unawaited(_open(entry, origin,
+            target: (rows: selection, index: index), retry: retry()));
+      }
+
+      final hold = opening || selected != null ? null : choose;
       final tile = ListTile(
         key: ValueKey('music-ranked-chart-${entry.rank}'),
         contentPadding: const EdgeInsetsDirectional.only(start: 6, end: 4),
@@ -509,13 +597,19 @@ class _MusicRankedChartRowsState extends State<MusicRankedChartRows> {
                   child: Text('${entry.rank}',
                       style: Theme.of(context).textTheme.labelLarge))),
           if (!isTv)
-            SizedBox.square(dimension: 44, child: _artwork(song, source)),
+            SizedBox.square(
+                dimension: 44,
+                child: MusicChartRowArtwork(
+                    title: entry.title,
+                    cover: cover,
+                    song: song,
+                    source: source)),
         ]),
         title: Text(entry.title, maxLines: 2, overflow: TextOverflow.ellipsis),
         subtitle: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            if (isTv)
+            if (isTv || selected != null)
               Text(entry.artist, maxLines: 2, overflow: TextOverflow.ellipsis)
             else
               MusicSongArtists(
@@ -543,52 +637,61 @@ class _MusicRankedChartRowsState extends State<MusicRankedChartRows> {
               ),
           ],
         ),
-        trailing: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            if (opening)
-              SizedBox.square(
-                dimension: 22,
-                child: CircularProgressIndicator(
-                    strokeWidth: 2,
-                    semanticsLabel: locals.musicChartResolvingRecording),
-              )
-            else if (musicCardPlaybackIcon(playing) case final icon?)
-              icon
-            else
-              const Icon(Icons.play_arrow_rounded),
-            if (!direct)
-              SizedBox(
-                width: kMinInteractiveDimension,
-                child: showVersions
-                    ? IconButton(
-                        tooltip: locals.musicChartVersions,
-                        icon: const Icon(Icons.more_vert),
-                        onPressed: opening
-                            ? null
-                            : () => _play(entry, origin, versions: true),
-                      )
-                    : showSearch
-                        ? IconButton(
-                            tooltip: locals.musicChartSearchCatalog,
-                            icon: const Icon(Icons.search_rounded),
-                            onPressed: () => _searchCatalog(entry),
-                          )
-                        : null,
+        selected: selected == true,
+        trailing: selected != null && !opening
+            ? MusicSongSelectButton(selected: selected, onPressed: choose)
+            : Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (opening)
+                    SizedBox.square(
+                      dimension: 22,
+                      child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          semanticsLabel: locals.musicChartResolvingRecording),
+                    )
+                  else if (musicCardPlaybackIcon(playing) case final icon?)
+                    icon
+                  else
+                    const Icon(Icons.play_arrow_rounded),
+                  if (!direct)
+                    SizedBox(
+                      width: kMinInteractiveDimension,
+                      child: showVersions
+                          ? IconButton(
+                              tooltip: locals.musicChartVersions,
+                              icon: const Icon(Icons.more_vert),
+                              onPressed: opening
+                                  ? null
+                                  : () => _open(entry, origin, versions: true),
+                            )
+                          : showSearch
+                              ? IconButton(
+                                  tooltip: locals.musicChartSearchCatalog,
+                                  icon: const Icon(Icons.search_rounded),
+                                  onPressed: () => _searchCatalog(entry),
+                                )
+                              : null,
+                    ),
+                ],
               ),
-          ],
-        ),
         onTap: opening
             ? null
-            : () => _play(entry, origin,
-                toggleIfPlaying: true,
-                retry: result?.routeUnavailable == true ||
-                    result == null && preparation.warmRetryDelay != null),
+            : selected != null
+                ? choose
+                : () =>
+                    _open(entry, origin, toggleIfPlaying: true, retry: retry()),
+        onLongPress: hold,
       );
-      if (failure == null || failure.$1 != rowId || !failure.$3()) return tile;
+      final interactive =
+          MusicSongHold(key: ValueKey(rowId), onHold: hold, child: tile);
+      if (failure == null || failure.id != rowId || !failure.isCurrent()) {
+        return interactive;
+      }
       return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-        tile,
-        _inlineRecovery(entry, origin, failure.$2, failure.$3),
+        interactive,
+        _inlineRecovery(entry, origin, failure.result, failure.isCurrent,
+            target: failure.target),
       ]);
     }
 
@@ -602,6 +705,7 @@ class _MusicRankedChartRowsState extends State<MusicRankedChartRows> {
         occurrence: musicCardOccurrence(origin, entry.title),
         isCurrent: () =>
             mounted &&
+            selected == null &&
             widget.isCurrent() &&
             widget.chartId == origin.collectionId &&
             widget.entries.elementAtOrNull(index) == entry &&
@@ -613,31 +717,62 @@ class _MusicRankedChartRowsState extends State<MusicRankedChartRows> {
       key: ValueKey(rowId),
       canWarm: () =>
           mounted &&
+          selected == null &&
           widget.isCurrent() &&
           route?.isCurrent != false &&
           widget.entries.contains(entry) &&
           identical(preparation, _preparation),
       warm: (current) => preparation.warm(entry, isCurrent: current),
       preparation: preparation,
-      child: ListenableBuilder(
+      entry: entry,
+      builder: (cover) => ListenableBuilder(
         listenable: preparation,
-        builder: (_, __) => row(),
+        builder: (_, __) => row(cover),
       ),
     );
   }
 
   @override
   Widget build(BuildContext context) {
-    if (!widget.isCurrent()) {
+    if (!(widget.canDisplay ?? widget.isCurrent)()) {
       return widget.sliver
           ? const SliverToBoxAdapter()
           : const SizedBox.shrink();
     }
+    final preparation = _preparation;
+    final scope = preparation.warmScope;
+    return MusicDiscoverySongSelection.withLookup(
+      source: (widget.chartId, widget.profileId, scope),
+      sliver: widget.sliver,
+      fill: widget.scrollable && !widget.sliver,
+      lookup: (
+        keys: widget.entries.map(_rowId).toList(growable: false),
+        direct: (index) => widget.catalogRecordings[widget.entries[index].id],
+        allowed: (index, video) {
+          final id = widget.entries[index].id;
+          final direct = widget.catalogRecordings[id];
+          return (direct == null ||
+                  direct.videoId == video.videoId && id == video.videoId) &&
+              preparation.allowsSongMenu(direct ?? video);
+        },
+      ),
+      isCurrent: () =>
+          widget.database.profileId == widget.profileId &&
+          preparation.warmScope == scope &&
+          (widget.canDisplay ?? widget.isCurrent)(),
+      builder: _buildRows,
+    );
+  }
+
+  Widget _buildRows(
+      BuildContext context, MusicDiscoverySelectionRows selection) {
+    Widget row(BuildContext context, int index) =>
+        _row(context, index, selection);
     if (widget.sliver) {
       return SliverList.builder(
           itemCount: widget.entries.length,
           itemBuilder: (_, index) =>
-              Builder(builder: (context) => _row(context, index)));
+              Builder(builder: (context) => row(context, index)));
     }
     return Shortcuts(
       shortcuts: const {
@@ -647,11 +782,11 @@ class _MusicRankedChartRowsState extends State<MusicRankedChartRows> {
           ? ListView.builder(
               itemCount: widget.entries.length,
               itemBuilder: (_, index) =>
-                  Builder(builder: (context) => _row(context, index)))
+                  Builder(builder: (context) => row(context, index)))
           : MusicTopChartList(
               key: const ValueKey('music-home-ranked-chart'),
               itemCount: widget.entries.length,
-              itemBuilder: _row),
+              itemBuilder: row),
     );
   }
 }
@@ -661,14 +796,16 @@ class _VisibleChartRow extends StatefulWidget {
   final bool Function() canWarm;
   final Future<MusicChartPreparationResult?>? Function(bool Function()) warm;
   final MusicChartPreparation preparation;
-  final Widget child;
+  final MusicChartEntry entry;
+  final Widget Function(MusicChartArtwork?) builder;
 
   const _VisibleChartRow({
     super.key,
     required this.canWarm,
     required this.warm,
     required this.preparation,
-    required this.child,
+    required this.entry,
+    required this.builder,
   });
 
   @override
@@ -682,6 +819,8 @@ class _VisibleChartRowState extends State<_VisibleChartRow> {
   bool _visibilityScheduled = false;
   bool _eligible = false;
   bool _completed = false;
+  MusicChartArtwork? _cover;
+  int? _coverAttempt;
   bool _retried = false;
   Timer? _retryTimer;
   int _visibilityEpoch = 0;
@@ -706,6 +845,22 @@ class _VisibleChartRowState extends State<_VisibleChartRow> {
     }
   }
 
+  Future<void> _loadCover() async {
+    final lookup = widget.entry.lookupArtwork;
+    final epoch = _visibilityEpoch;
+    if (isTv || lookup == null || _cover != null || _coverAttempt == epoch) {
+      return;
+    }
+    _coverAttempt = epoch;
+    bool current() => _current() && epoch == _visibilityEpoch;
+    try {
+      final image = await lookup(current);
+      if (current() && image != null) setState(() => _cover = image);
+    } on Exception {
+      // The matched recording still has its instance artwork.
+    }
+  }
+
   void _warm() {
     if (!mounted) return;
     final scope = widget.preparation.warmScope;
@@ -718,6 +873,7 @@ class _VisibleChartRowState extends State<_VisibleChartRow> {
         scheduleMicrotask(widget.preparation.discardObsoleteRequests);
       }
     }
+    if (eligible && !MusicStartupPriority.active.value) unawaited(_loadCover());
     if (!eligible ||
         _completed ||
         _attempt != null ||
@@ -778,6 +934,10 @@ class _VisibleChartRowState extends State<_VisibleChartRow> {
   @override
   void didUpdateWidget(covariant _VisibleChartRow oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (widget.entry != oldWidget.entry) {
+      _cover = null;
+      _resetAttempt();
+    }
     if (!identical(widget.preparation, oldWidget.preparation)) {
       oldWidget.preparation.removeListener(_scheduleVisibility);
       widget.preparation.addListener(_scheduleVisibility);
@@ -831,22 +991,23 @@ class _VisibleChartRowState extends State<_VisibleChartRow> {
         _visible = info.visibleFraction >= 0.5;
         _warm();
       },
-      child: widget.child,
+      child: widget.builder(widget.entry.artwork ?? _cover),
     );
   }
 }
 
-class MusicRankedChartPage extends StatelessWidget {
+class MusicRankedChartPage extends StatefulWidget {
   final String attribution;
   final String market;
   final String? genre;
-  final bool publishedGenre;
+  final String? partialNotice;
   final String? appleGenreMarket;
   final Uri? sourcePage;
   final MusicRankedChartRows rows;
   final MusicRankedChartRows? appleRows;
   final Uri? appleSourcePage;
   final MusicRankedChartRows? storeRows;
+  final Widget? discovery;
   final Uri? storeSourcePage;
 
   const MusicRankedChartPage({
@@ -854,19 +1015,34 @@ class MusicRankedChartPage extends StatelessWidget {
     required this.attribution,
     required this.market,
     this.genre,
-    this.publishedGenre = false,
+    this.partialNotice,
     this.appleGenreMarket,
     this.sourcePage,
     required this.rows,
     this.appleRows,
     this.appleSourcePage,
     this.storeRows,
+    this.discovery,
     this.storeSourcePage,
   });
 
   @override
+  State<MusicRankedChartPage> createState() => _MusicRankedChartPageState();
+}
+
+class _MusicRankedChartPageState extends State<MusicRankedChartPage> {
+  final _selection = MusicDiscoverySelectionOwner();
+
+  @override
+  void dispose() {
+    _selection.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
     context.watch<AppCubit>();
+    final rows = widget.rows;
     final locals = AppLocalizations.of(context)!;
     Widget sourceLink(Uri source) => IconButton(
         tooltip: locals.musicChartViewSource,
@@ -876,78 +1052,80 @@ class MusicRankedChartPage extends StatelessWidget {
         icon: const Icon(Icons.open_in_new));
     return Scaffold(
       appBar: AppBar(title: Text(locals.musicTopCharts), actions: [
-        if (sourcePage case final source?
+        if (widget.sourcePage case final source?
             when source.scheme == 'https' && source.host.isNotEmpty)
           sourceLink(source),
       ]),
-      body: SafeArea(
-        child: ListenableBuilder(
-          listenable: NetworkProxy.instance.changes,
-          builder: (context, _) => !rows.isCurrent()
-              ? const SizedBox.shrink()
-              : Shortcuts(
-                  shortcuts: const {
-                    SingleActivator(LogicalKeyboardKey.select):
-                        ActivateIntent(),
-                  },
-                  child: CustomScrollView(
-                    key: PageStorageKey(rows.chartId),
-                    slivers: [
-                      SliverToBoxAdapter(
-                          child: ListTile(
-                        title: Text(attribution),
-                        subtitle: Text([
-                          market,
-                          if (genre != null) musicChartGenreLabel(genre!),
-                          locals.musicTrackCount(rows.entries.length),
-                        ].join(' · ')),
-                      )),
-                      if (genre != null)
-                        SliverToBoxAdapter(
-                            child: Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 16),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(publishedGenre
-                                  ? locals.musicChartPublishedGenre
-                                  : locals.musicChartGenreFilter),
-                              if (appleGenreMarket case final storefront?
-                                  when !publishedGenre)
-                                Text(locals.musicChartAppleGenres(storefront)),
-                            ],
-                          ),
-                        )),
-                      rows,
-                      for (final (additional, page, key) in [
-                        if (appleRows case final rows?)
-                          (rows, appleSourcePage, 'music-chart-apple-section'),
-                        if (storeRows case final rows?)
-                          (rows, storeSourcePage, 'music-chart-store-section'),
-                      ]) ...[
-                        SliverToBoxAdapter(
-                            child: ListTile(
-                          key: ValueKey(key),
-                          title: Text(additional.title),
-                          subtitle: Text([
-                            appleGenreMarket ?? market,
-                            locals.musicTrackCount(additional.entries.length),
-                          ].join(' · ')),
-                          trailing: switch (page) {
-                            final source?
-                                when source.scheme == 'https' &&
-                                    source.host.isNotEmpty =>
-                              sourceLink(source),
-                            _ => null,
-                          },
-                        )),
-                        additional,
-                      ],
-                    ],
-                  ),
-                ),
-        ),
-      ),
+      body: MusicDiscoverySelectionScope(
+          owner: _selection,
+          child: SafeArea(
+            child: ListenableBuilder(
+              listenable: NetworkProxy.instance.changes,
+              builder: (context, _) => !rows.isCurrent()
+                  ? const SizedBox.shrink()
+                  : Shortcuts(
+                      shortcuts: const {
+                        SingleActivator(LogicalKeyboardKey.select):
+                            ActivateIntent(),
+                      },
+                      child: CustomScrollView(
+                        physics: const MusicListScrollPhysics(),
+                        key: PageStorageKey(rows.chartId),
+                        slivers: [
+                          SliverToBoxAdapter(
+                              child: ListTile(
+                            title: Text(widget.attribution),
+                            subtitle: Text([
+                              widget.market,
+                              if (widget.genre != null)
+                                musicChartGenreLabel(widget.genre!),
+                              if (widget.genre == null)
+                                locals.musicTrackCount(rows.entries.length),
+                            ].join(' · ')),
+                          )),
+                          if (widget.partialNotice case final notice?)
+                            SliverToBoxAdapter(
+                                child: Padding(
+                              padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                              child: Text(notice),
+                            )),
+                          rows,
+                          for (final (additional, page, key) in [
+                            if (widget.appleRows case final rows?)
+                              (
+                                rows,
+                                widget.appleSourcePage,
+                                'music-chart-apple-section'
+                              ),
+                            if (widget.storeRows case final rows?)
+                              (
+                                rows,
+                                widget.storeSourcePage,
+                                'music-chart-store-section'
+                              ),
+                          ]) ...[
+                            SliverToBoxAdapter(
+                                child: ListTile(
+                              key: ValueKey(key),
+                              title: Text(additional.title),
+                              subtitle: Text(
+                                  widget.appleGenreMarket ?? widget.market),
+                              trailing: switch (page) {
+                                final source?
+                                    when source.scheme == 'https' &&
+                                        source.host.isNotEmpty =>
+                                  sourceLink(source),
+                                _ => null,
+                              },
+                            )),
+                            additional,
+                          ],
+                          if (widget.discovery != null) widget.discovery!,
+                        ],
+                      ),
+                    ),
+            ),
+          )),
     );
   }
 }

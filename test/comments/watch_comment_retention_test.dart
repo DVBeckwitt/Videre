@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:clipious/comments/models/comment.dart';
 import 'package:clipious/comments/models/video_comments.dart';
+import 'package:clipious/comments/states/comments.dart';
 import 'package:clipious/globals.dart';
 import 'package:clipious/network/activity_instance_route.dart';
 import 'package:clipious/player/models/backend_playback.dart';
@@ -106,6 +107,60 @@ void main() {
     expect(reopenedRequests, 0);
   });
 
+  test('a cold comment request starts while the database is busy', () async {
+    final entered = Completer<void>();
+    final release = Completer<void>();
+    final write = (db as SembastSqfDb).db.transaction((_) async {
+      entered.complete();
+      await release.future;
+    });
+    await entered.future;
+    var calls = 0;
+    final api = _api((uri) {
+      calls++;
+      return _page(uri, text: 'Loaded');
+    });
+    final pending = api.getComments(_first);
+    await pumpEventQueue();
+    final whileBusy = calls;
+    release.complete();
+    await write;
+    expect(_texts(await pending), ['Loaded']);
+    expect(whileBusy, 1);
+    expect(_texts(await api.getComments(_first)), ['Loaded']);
+    expect(calls, 1);
+  });
+
+  test('an early transport failure reaches the caller and can be retried',
+      () async {
+    var calls = 0;
+    final api = _api((uri) {
+      if (++calls == 1) throw http.ClientException('Offline');
+      return _page(uri, text: 'Retried');
+    });
+    await expectLater(
+        api.getComments(_first), throwsA(isA<http.ClientException>()));
+    expect(_texts(await api.getComments(_first)), ['Retried']);
+    expect(calls, 2);
+  });
+
+  test('clearing history while a cold response loads prevents retention',
+      () async {
+    final response = Completer<http.Response>();
+    final started = Completer<Uri>();
+    final api = _api((uri) {
+      if (started.isCompleted) return _page(uri, text: 'Fresh');
+      started.complete(uri);
+      return response.future;
+    });
+    final pending = api.getComments(_first);
+    final uri = await started.future;
+    await db.deleteLocalHistory(_first);
+    response.complete(_page(uri, text: 'Retired'));
+    await pending;
+    expect(_texts(await api.getComments(_first)), ['Fresh']);
+  });
+
   test('opening the comments panel while its preview loads shares the request',
       () async {
     final response = Completer<http.Response>();
@@ -128,6 +183,47 @@ void main() {
       expect(_texts(page), ['Shared']);
     }
     expect(calls, 1);
+  });
+
+  test('shared preview and panel reject comments for a different video',
+      () async {
+    var calls = 0;
+    final previous = service;
+    service = _api((uri) {
+      if (++calls == 1) {
+        return _page(uri.resolve(_second), text: 'Wrong', next: 'wrong-page');
+      }
+      final page =
+          jsonDecode(_page(uri, text: 'Retried').body) as Map<String, dynamic>;
+      page.remove('videoId');
+      return http.Response(jsonEncode(page), 200);
+    });
+    addTearDown(() => service = previous);
+    final video = Video(
+        videoId: _first, watchSource: WatchVideoAccount.fromServer(_account));
+    final preview = CommentsCubit.forVideo(video, sortBy: 'top');
+    addTearDown(preview.close);
+    final panel =
+        CommentsCubit.forVideo(video, sortBy: 'top', topPreview: preview);
+    addTearDown(panel.close);
+
+    final results = await Future.wait([
+      for (final cubit in [preview, panel])
+        cubit.stream.firstWhere((state) => !state.loadingComments),
+    ]);
+    expect(calls, 1);
+    for (final state in results) {
+      expect(state.comments.comments, isEmpty);
+      expect(state.continuation, isNull);
+      expect(state.error, isNotEmpty);
+    }
+    await panel.getComments();
+    expect(panel.state.error, isEmpty);
+    expect(panel.state.comments.videoId, _first);
+    expect(_texts(panel.state.comments), ['Retried']);
+    await preview.getComments();
+    expect(_texts(preview.state.comments), ['Retried']);
+    expect(calls, 2);
   });
 
   test('a late response cannot replace the newly reopened video', () async {
@@ -348,7 +444,28 @@ void main() {
         ['Top on 1', 'More on 1']);
     expect(requests, [('1', null), ('1', 'next-on-1')]);
 
+    final previous = service;
+    service = reopened;
+    addTearDown(() => service = previous);
+    final preview =
+        CommentsCubit.forVideo(first, sortBy: 'top', initialPage: top);
+    addTearDown(preview.close);
+    final same = CommentsCubit.forVideo(onBackend('1'),
+        sortBy: 'top', topPreview: preview);
+    addTearDown(same.close);
+    expect(same.state.loadingComments, isFalse);
+    expect(same.state.continuation, 'next-on-1');
+
     final second = onBackend('2');
+    final panel =
+        CommentsCubit.forVideo(second, sortBy: 'top', topPreview: preview);
+    addTearDown(panel.close);
+    expect(panel.state.comments.comments, isEmpty);
+    expect(panel.state.continuation, isNull);
+    final loaded =
+        await panel.stream.firstWhere((state) => !state.loadingComments);
+    expect(_texts(loaded.comments), ['Top on 2']);
+    expect(loaded.continuation, 'next-on-2');
     final secondTop = await reopened.getPlaybackComments(second);
     expect(secondTop.continuation, 'next-on-2');
     expect(_texts(secondTop), ['Top on 2']);

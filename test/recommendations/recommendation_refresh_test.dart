@@ -51,6 +51,22 @@ void main() {
     }
   });
 
+  test('one newcomer replaces only the oldest eligible song', () {
+    const previous = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'];
+    final generations = {for (final id in previous) id: 3, 'b': 2, 'f': 1};
+    List<String> update(List<String> incoming) => stableRecommendations(
+        previous: previous,
+        incoming: incoming,
+        id: (id) => id,
+        limit: previous.length,
+        generations: generations,
+        rotate: true);
+
+    expect(update(['new', 'new']), ['a', 'b', 'c', 'd', 'e', 'new', 'g', 'h']);
+    expect(update(['f', 'new']), ['a', 'new', 'c', 'd', 'e', 'f', 'g', 'h']);
+    expect(update(['f', 'b']), previous);
+  });
+
   test('rotation favors new candidates that displaced a previous item', () {
     expect(
         stableRecommendations(

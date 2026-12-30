@@ -2570,6 +2570,106 @@ void main() {
     });
   }
 
+  for (final (query, title, brokenRow) in [
+    ('Vouge', 'VOGUE', true),
+    ('Bohemien Rapsody', 'Bohemian Rhapsody', false),
+  ]) {
+    test('Music-only prioritizes typo matches after exact hits for $query',
+        () async {
+      await NetworkProxy.instance
+          .initialize(saved: '{"enabled":true}', configureNative: false);
+      final ids = List.generate(9, _discoveryId);
+      final near =
+          _musicVideo(ids[7], title: 'Test artist – $title (Official Audio)');
+      final rows = [
+        for (var i = 0; i < 5; i++) _discoveryVideo(i),
+        {...near, 'videoId': ids[5], 'liveNow': true},
+        {...near, 'videoId': ids[6]},
+        near,
+        _musicVideo(ids[8], title: query),
+        near,
+      ];
+      final previews = <MusicCatalogSearchPage>[];
+      respond = (request) async {
+        final id = request.url.pathSegments.last;
+        if (id == 'search') {
+          expect(request.url.queryParameters['q'], query);
+          return _json(rows, request);
+        }
+        if (brokenRow && id == ids.first) {
+          return http.Response('{"error":"Extractor failure"}', 500,
+              request: request, headers: {'content-type': 'application/json'});
+        }
+        return _json({
+          ...rows[ids.indexOf(id)],
+          if (id == ids[6]) 'genre': 'Entertainment',
+        }, request);
+      };
+
+      final result = catalog.searchPageProgressively(
+          query, MusicCatalogSearchType.songs, 1,
+          verifySongs: true, onProgress: previews.add);
+      final expectedHits = [
+        if (brokenRow) ...ids.skip(1).take(2) else ...ids.take(5),
+        ids[7],
+        ids[8],
+      ];
+      if (brokenRow) {
+        await expectLater(
+            result,
+            throwsA(isA<InvidiousServiceError>().having(
+                (error) => error.errorCode, 'error', 'Extractor failure')));
+      } else {
+        final page = await result;
+        expect(page.hits.map((hit) => hit.id), expectedHits);
+      }
+      expect(requests.map((request) => request.url.pathSegments.last),
+          ['search', ids[8], ids[6], ids[7], ...ids.take(brokenRow ? 3 : 5)]);
+      expect(previews.first.hits.single.id, ids[8]);
+      expect(previews[1].hits.map((hit) => hit.id), [ids[7], ids[8]]);
+      expect(previews.last.hits.map((hit) => hit.id), expectedHits);
+      for (final preview in previews) {
+        expect(preview.rawCount, rows.length);
+        expect(preview.rawKeys, [
+          for (final id in [...ids, ids[7]]) 'songs:$id'
+        ]);
+      }
+    });
+  }
+
+  test(
+      'spelling retry checks a single batch of relevant songs and only admits Music',
+      () async {
+    final ids = List.generate(6, _discoveryId);
+    final rows = [
+      _discoveryVideo(0),
+      {..._musicVideo(ids[1], title: 'Vogue'), 'liveNow': true},
+      _musicVideo(ids[2], title: 'Vogue'),
+      _musicVideo(ids[3], title: 'Vogue'),
+      _musicVideo(ids[4], title: 'Vogue'),
+      _musicVideo(ids[5], title: 'Vogue'),
+    ];
+    respond = (request) async {
+      final id = request.url.pathSegments.last;
+      if (id == 'search') {
+        expect(request.url.queryParameters['q'], 'vogue');
+        return _json(rows, request);
+      }
+      return _json({
+        ...rows[ids.indexOf(id)],
+        'genre': id == ids[2] ? 'Entertainment' : 'Music'
+      }, request);
+    };
+    final previews = <MusicCatalogSearchPage>[];
+    final result = await catalog.searchSuggestedSongs('vogue',
+        isCurrent: () => true, onProgress: previews.add);
+    expect(requests.map((request) => request.url.pathSegments.last),
+        ['search', ids[2], ids[3]]);
+    expect(result.hits.single.id, ids[3]);
+    expect(previews.last.hits.single.id, ids[3]);
+    expect(result.rawCount, rows.length);
+  });
+
   test('Music-only previews show ready songs past a slow verification',
       () async {
     final ids = List.generate(3, (index) => _discoveryId(index + 1));
@@ -7498,6 +7598,56 @@ void main() {
         expect(track.toVideo().adaptiveFormats, isNull);
       }
     });
+
+    for (final interest in [true, false]) {
+      test(
+          '${interest ? 'Interest' : 'Music video fallback'} grid shows trusted previews with artwork before any detail lookup',
+          () async {
+        final partial = <List<MusicTrack>>[];
+        respond = (request) async {
+          if (request.url.path != '/api/v1/search') {
+            return _json(_discoveryVideo(10), request);
+          }
+          final terms = request.url.queryParameters['q'];
+          if (!interest && terms == 'official audio') return _json([], request);
+          expect(terms, interest ? 'jazz music' : 'official music video');
+          return _json([
+            for (var i = 0; i < 9; i++)
+              {
+                ...preview(i),
+                'videoThumbnails': [
+                  {
+                    'quality': 'high',
+                    'url': '/vi/${_discoveryId(i)}/hqdefault.jpg',
+                    'width': 480,
+                    'height': 360
+                  }
+                ]
+              },
+            {...preview(9), 'authorVerified': false},
+            {...preview(10), 'genre': 'Gaming'},
+            {...preview(11), 'liveNow': true},
+          ], request);
+        };
+        int remaining(List<MusicTrack> rows) => 18 - rows.length;
+        final rows = interest
+            ? await catalog.getInterestSongs('jazz',
+                gridSlotsNeeded: remaining, onPartialResults: partial.add)
+            : await catalog.getDiscoverySongs(
+                gridSlotsNeeded: remaining, onPartialResults: partial.add);
+        expect(requests.map((request) => request.url.path),
+            [if (!interest) '/api/v1/search', '/api/v1/search']);
+        expect(rows.map((row) => row.videoId),
+            unorderedEquals(List.generate(9, _discoveryId)));
+        expect(partial.single, rows);
+        expect(
+            rows.every((row) =>
+                row.discoveryPreview &&
+                row.playbackVideo == null &&
+                row.displayThumbnails.isNotEmpty),
+            isTrue);
+      });
+    }
 
     test('eight previews appear before the one missing detail is requested',
         () async {

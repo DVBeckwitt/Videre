@@ -43,6 +43,17 @@ Matcher _fails(MusicChartFailure reason) => throwsA(isA<MusicChartUnavailable>()
     .having((error) => error.reason, 'reason', reason));
 
 void main() {
+  test('Amazon uses only the cover for the ranked Soundcharts song', () async {
+    const url = 'https://assets.soundcharts.com/song/0/3/d/$_id.jpg';
+    String withCover(int n) => _row(n)
+        .replaceFirst('</a>', '<img class="rank__image" src="$url"></a>');
+    final chart = _provider(
+        (request) async => _page(_chart(withCover(1) + withCover(2))));
+    final rows = await chart.fetch('GLOBAL', isCurrent: () => true);
+    expect(rows.first.artwork?.url, url);
+    expect(rows.last.artwork, isNull);
+  });
+
   test(
       'preserves published ranks, distinct editions with identical credits and week',
       () async {

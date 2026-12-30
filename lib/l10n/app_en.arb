@@ -2429,8 +2429,6 @@
   "musicChartGenre": "Chart genre",
   "musicChartMarket": "Chart market",
   "musicChartAllGenres": "All genres",
-  "musicChartGenreFilter": "Filtered from the overall chart. Original ranks are shown.",
-  "musicChartPublishedGenre": "Published genre chart",
   "musicChartFilteredTitle": "{genre} in {provider}",
   "@musicChartFilteredTitle": {
     "placeholders": {
@@ -2438,20 +2436,7 @@
       "provider": {"type": "String"}
     }
   },
-  "musicChartAppleGenres": "Genre matches from Apple Music ({market}). Tracks without a match are omitted.",
-  "@musicChartAppleGenres": {
-    "placeholders": {
-      "market": {"type": "String"}
-    }
-  },
   "musicChartGenreUnavailable": "Couldn’t check all genre matches for this chart.",
-  "musicChartExploreGenre": "Explore up to {count} {genre} songs on your Music instance",
-  "@musicChartExploreGenre": {
-    "placeholders": {
-      "count": {"type": "int"},
-      "genre": {"type": "String"}
-    }
-  },
   "musicOpenChart": "Open chart",
   "musicChartViewSource": "View chart source",
   "musicChartResolvingRecording": "Finding a recording…",
@@ -2461,7 +2446,10 @@
   "musicChartVersions": "Versions",
   "musicChartAlternateRecording": "May differ from the chart version",
   "musicChartInstanceUnavailable": "Music instance unavailable",
+  "musicChartIncomplete": "This instance returned incomplete song details. Retry or choose another Music instance.",
+  "musicChartPartialSpotify": "Spotify returned only part of the Top 50.",
   "musicChartNoMatchingRecording": "No matching recording",
+  "musicChartAudioUnconfirmed": "Found the song, but couldn’t confirm playback.",
   "musicChartRecordingUnavailable": "Couldn’t load a matching recording. You can search your Music instance for another version.",
   "musicChartSearchCatalog": "Search Music catalog",
   "musicChartWorldwide": "Worldwide",
@@ -2470,6 +2458,7 @@
   "musicChartGenreVideos": "Top 50 music videos",
   "musicDiscoverLoading": "Finding music…",
   "musicDiscoverEmpty": "No music found in this selection. Try refreshing later.",
+  "musicDiscoverNoNewSongs": "No new songs found. Keeping your current selection.",
   "musicDiscoverRefreshFailed": "Could not refresh. Showing the previously loaded selection.",
   "musicBrowseLibrary": "Browse library",
   "musicExplore": "Explore music",
@@ -2518,6 +2507,7 @@
   "musicSearchInvidiousSource": "Invidious search",
   "musicSearchNoAlbumsOnPage": "No albums on this page.",
   "musicSearchNoMatchesOnPage": "No matches categorized as Music on this page.",
+  "musicSearchSomeUnverified": "Some songs couldn’t be verified. Retry to check the rest.",
   "musicSearchOnlineSource": "Online",
   "musicSearchLibraryHint": "Search your music library",
   "musicVoiceSearch": "Search by voice",
@@ -2527,6 +2517,8 @@
   "musicVoiceSearchFailed": "Voice input failed. Try again or type your search.",
   "musicSearchAll": "All",
   "musicSearchTopResult": "Top result",
+  "musicSearchCloseMatches": "Close matches for “{query}”",
+  "@musicSearchCloseMatches": {"placeholders": {"query": {"type": "String"}}},
   "musicSearchLoadingMore": "Loading more music results…",
   "musicSearchRecentTitle": "Remember Music searches",
   "musicSearchOnInstance": "Search on {instance}",

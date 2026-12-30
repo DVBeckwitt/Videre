@@ -112,6 +112,34 @@ void main() {
         database: database.forProfile,
       );
 
+  test('player transitions reuse missing frames only for the same artwork key',
+      () async {
+    var requests = 0;
+    var status = HttpStatus.notFound;
+    final cache = create('missing-art', (_) async {
+      requests++;
+      return http.Response('missing', status);
+    });
+    Future<void> miss(String imageKey) => expectLater(
+        cache.manager.getFileStream(url, key: imageKey).toList(),
+        throwsA(isA<HttpExceptionWithStatus>()
+            .having((error) => error.statusCode, 'statusCode', status)));
+    await miss(key);
+    await miss(key);
+    expect(requests, 1);
+    await miss('next-account');
+    expect(requests, 2);
+    await cache.clear();
+    status = HttpStatus.serviceUnavailable;
+    await miss(key);
+    await miss(key);
+    expect(requests, 4);
+    status = HttpStatus.ok;
+    final response = await cache.manager.getFileStream(url, key: key).single;
+    expect(response, isA<FileInfo>());
+    expect(requests, 5);
+  });
+
   test('reports and clears artwork while its HTTP body is still open',
       () async {
     final database = await SembastSqfDb.createInMemory();

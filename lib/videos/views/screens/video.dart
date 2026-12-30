@@ -91,10 +91,8 @@ class _VideoScreenState extends State<VideoScreen> {
     final player = context.read<PlayerCubit>();
     final settings = context.read<SettingsCubit>();
     final selection = widget.selection;
-    final prepare = _shouldAutoplay(settings) &&
-        widget.startAt == null &&
-        selection?.publicContent == true;
-    if (prepare) {
+    final prepare = _shouldAutoplay(settings);
+    if (prepare && widget.startAt == null && selection?.publicContent == true) {
       final prepared = WatchCardPreparation.take(
           selection!, widget.videoId, downloads, player, settings);
       if (prepared != null) return prepared;
@@ -322,7 +320,7 @@ class _VideoScreenState extends State<VideoScreen> {
           if (state.loadingVideo) {
             setState(() => _autoplayStarted = false);
           } else {
-            _scheduleAutoplay();
+            unawaited(_autoplay(_video));
           }
         },
         builder: (context, videoState) {

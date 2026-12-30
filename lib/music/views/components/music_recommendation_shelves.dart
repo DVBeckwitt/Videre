@@ -70,6 +70,7 @@ MusicHomeTracks musicHomeTracks({
   required List<MusicTrack> local,
   required List<RecommendedItem<MusicTrack>> ranked,
   List<String> listenFirst = const [],
+  int listenNowLimit = _maxQuickPicks,
   Iterable<MusicTrack> Function(Iterable<MusicTrack>)? preferFamiliar,
 }) {
   final known = {
@@ -99,7 +100,7 @@ MusicHomeTracks musicHomeTracks({
   }
   final listenNow = [
     for (final track
-        in (preferFamiliar?.call(familiar) ?? familiar).take(_maxQuickPicks))
+        in (preferFamiliar?.call(familiar) ?? familiar).take(listenNowLimit))
       (track: track, reason: reasons[track.videoId]),
   ];
   final discover = <MusicHomeSong>[
@@ -112,6 +113,8 @@ MusicHomeTracks musicHomeTracks({
 
 final _recordingId = RegExp(r'^[A-Za-z0-9_-]{11}$');
 const _maxQuickPicks = 12;
+const _keepListeningRows = 2;
+const _keepListeningColumns = 9;
 
 List<MusicHomeSong> _quickPicks(List<MusicHomeSong> ranked) {
   if (ranked.length <= _maxQuickPicks) return ranked;
@@ -293,12 +296,18 @@ class _ProfileMusicShelvesState extends State<_ProfileMusicShelves>
   List<MusicTrack> _localTracks = const [];
   List<String> _listenFirst = const [];
   final _refreshingPicks = <bool>{};
+
+  int get _listenNowLimit => widget.options.phone
+      ? _keepListeningRows * _keepListeningColumns
+      : _maxQuickPicks;
+
   MusicHomeTracks _tracks(bool showRecent) {
     final visible = _eligible(_picks.map((pick) => pick.item))
         .map((track) => track.videoId)
         .toSet();
     return musicHomeTracks(
       listenFirst: _listenFirst,
+      listenNowLimit: _listenNowLimit,
       recent: showRecent
           ? _eligible(_history, requirePlayability: false)
           : const [],
@@ -391,6 +400,7 @@ class _ProfileMusicShelvesState extends State<_ProfileMusicShelves>
     }
     if (!_active ||
         !discoverChanged &&
+            oldWidget.options.phone == options.phone &&
             oldWidget.options.listenNowVisible == options.listenNowVisible) {
       return;
     }
@@ -585,8 +595,8 @@ class _ProfileMusicShelvesState extends State<_ProfileMusicShelves>
 
   void _historyChanged() {
     if (!_current) return;
-    final current =
-        _recommendations.eligibleMusic(_candidates.listeningHistory(limit: 12));
+    final current = _recommendations
+        .eligibleMusic(_candidates.listeningHistory(limit: _listenNowLimit));
     // Elapsed listening time can change without changing the songs to rank.
     Record identity(MusicTrack t) =>
         (t.videoId, t.title, t.artists.join(', '), t.isListed, t.watchSource);
@@ -613,8 +623,8 @@ class _ProfileMusicShelvesState extends State<_ProfileMusicShelves>
     final generation = ++_generation;
     if (!_current) return;
     bool current() => _active && _current && generation == _generation;
-    final history =
-        _recommendations.eligibleMusic(_candidates.listeningHistory(limit: 12));
+    final history = _recommendations
+        .eligibleMusic(_candidates.listeningHistory(limit: _listenNowLimit));
     final localTracks = _candidates.localMusic();
     final candidates = [..._subscribedMusic, ...localTracks];
     // Keep admitted rows visible while an updated ranking is in flight.
@@ -635,6 +645,7 @@ class _ProfileMusicShelvesState extends State<_ProfileMusicShelves>
       if (current()) setState(() {});
     }
 
+    final routeRevision = _playability.routeFailureRevision;
     final familiarProof = current() && widget.options.listenNowVisible
         ? _playability.filter(
             _eligible([...history, ...localTracks], requirePlayability: false)
@@ -709,6 +720,8 @@ class _ProfileMusicShelvesState extends State<_ProfileMusicShelves>
       _preparedMixes.removeWhere((key, _) => !keys.contains(key));
       _requestedMixes.retainAll(keys);
     });
+    const batch = MusicRecommendationPlayability.maximumBatchProbes;
+    List<MusicTrack> fill = const [];
     if (_active &&
         (widget.options.listenNowVisible || widget.options.discoverVisible)) {
       final familiar = <String, MusicTrack>{
@@ -736,15 +749,41 @@ class _ProfileMusicShelvesState extends State<_ProfileMusicShelves>
           if (i < fresh.length) fresh[i],
         ],
       ];
+      final checked = <String>{};
       await _playability.filter(priority,
           toVideo: (track) => track.toVideo(),
           isCurrent: current,
+          onProbeConsidered: checked.add,
           onProgress: showReady);
       if (!_current || generation != _generation) return;
+      if (widget.options.phone &&
+          widget.options.listenNowVisible &&
+          checked.length == batch) {
+        fill = recent
+            .take(_listenNowLimit)
+            .where((track) =>
+                !checked.contains(track.videoId) &&
+                !_playability.isKnownPlayable(track.toVideo()))
+            .toList();
+      }
     }
     await familiarProof;
     if (!current()) return;
     unawaited(_prepareNextMix());
+
+    // The shared batch also checks Quick Picks. Fill only the remaining phone
+    // slots once the initial songs have had the first opportunity to load.
+    for (var i = 0; i < fill.length; i += batch) {
+      if (!current() ||
+          _playability.waitingForSelectedPlayback ||
+          _playability.routeFailureRevision != routeRevision) {
+        break;
+      }
+      await _playability.filter(fill.skip(i).take(batch),
+          toVideo: (track) => track.toVideo(),
+          isCurrent: current,
+          onProgress: showReady);
+    }
   }
 
   List<RecommendedItem<MusicTrack>> _orderedPicks(
@@ -772,7 +811,7 @@ class _ProfileMusicShelvesState extends State<_ProfileMusicShelves>
               .where((pick) => current.contains(id(pick)) && belongs(pick)),
           incoming: fresh,
           id: id,
-          limit: _maxQuickPicks,
+          limit: local ? _listenNowLimit : _maxQuickPicks,
           rotation: _pickRotation,
           rotate: rotate);
       yield* visible;
@@ -859,7 +898,7 @@ class _ProfileMusicShelvesState extends State<_ProfileMusicShelves>
       setState(() {
         if (familiar) {
           _listenFirst =
-              ready.take(_maxQuickPicks).map((song) => song.videoId).toList();
+              ready.take(_listenNowLimit).map((song) => song.videoId).toList();
         } else {
           _subscriptionChannels = channels;
           _subscribedMusic = admitted;
@@ -1524,6 +1563,7 @@ class _QuickPickRowsState extends State<_QuickPickRows> {
       return MusicCatalogShelf(
         key: const ValueKey('music-listen-now-tracks'),
         compact: true,
+        maxRows: _keepListeningRows,
         itemCount: picks.length,
         itemBuilder: (context, slot) => item(slot, picks[slot]),
       );

@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:clipious/music/services/apple_music_chart_provider.dart';
 import 'package:clipious/music/services/music_chart_http.dart';
+import 'package:clipious/music/services/music_chart_playback.dart';
 import 'package:clipious/music/services/music_chart_providers.dart';
 import 'package:clipious/network/http_request_cancellation.dart';
 import 'package:clipious/network/network_proxy.dart';
@@ -79,6 +80,75 @@ Future<String> _read(MusicChartHttp transport, {bool Function()? isCurrent}) =>
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  test('uses only publisher covers on Apple charts and genre pages', () async {
+    const path =
+        'https://is1-ssl.mzstatic.com/image/thumb/Music221/v4/da/82/42/release/file.jpg';
+    final apple = AppleMusicChartProvider(
+        createClient: () => MockClient((request) async {
+              if (request.url.host == 'music.apple.com') {
+                return _genrePage(request.url, [
+                  _rankedSong('1', 'Song', ['Artist'])
+                    ..['artwork'] = {
+                      'dictionary': {'url': '$path/{w}x{h}bb.{f}'}
+                    },
+                ]);
+              }
+              return _json(_feed('us', [
+                _track('Song', 'Artist')
+                  ..['artworkUrl100'] = '$path/100x100bb.jpg',
+                for (final invalid in [
+                  'https://is1-ssl.mzstatic.com.evil.test',
+                  '$path/..',
+                  '$path/%2e%2e',
+                  '$path?url=',
+                  '$path#',
+                  '$path/https://evil.test'
+                ])
+                  _track('No cover', 'Artist')
+                    ..['artworkUrl100'] = '$invalid/100x100bb.jpg',
+              ]));
+            }));
+    final rows = await apple.fetch('US', isCurrent: () => true);
+    expect(rows.map((row) => row.artwork).nonNulls.single.url,
+        '$path/100x100bb.jpg');
+    final genre = await apple.fetchGenre('US', 'pop', isCurrent: () => true);
+    expect(genre.single.artwork?.url, '$path/160x160bb.jpg');
+  });
+
+  test('chart covers use image-only reads and reject redirects', () async {
+    const url =
+        'https://is1-ssl.mzstatic.com/image/thumb/Music1/v4/album/100x100bb.jpg';
+    for (final status in [200, 302]) {
+      var calls = 0;
+      await expectLater(
+          MusicChartHttp.readCover(url,
+              isCurrent: () => true,
+              createClient: () => MockClient((request) async {
+                    calls++;
+                    expect(request.headers.keys, ['accept']);
+                    expect(request.followRedirects, isFalse);
+                    return http.Response('bad image', status, headers: {
+                      'location': 'https://is1-ssl.mzstatic.com/other',
+                      'content-type': 'text/html',
+                    });
+                  })),
+          _failure(MusicChartFailure.invalidResponse));
+      expect(calls, 1);
+    }
+  });
+
+  test('the first linked Apple artist can be a group with punctuation',
+      () async {
+    final apple = AppleMusicChartProvider(
+        createClient: () =>
+            MockClient((request) async => _genrePage(request.url, [
+                  _rankedSong('1', 'Song', ['North, South & West', 'Guest'])
+                ])));
+    final chart = await apple.fetchGenre('US', 'rock', isCurrent: () => true);
+    expect(chart.single.artist, 'North, South & West, Guest');
+    expect(musicChartCatalogQuery(chart.single), 'Song North, South & West');
+  });
 
   test('external registry leaves YouTube Music with the existing catalog', () {
     final providers = MusicChartProviders();
@@ -250,6 +320,7 @@ void main() {
       expect(chart.first.durationSeconds, 272);
       expect(chart.first.sourceUrl?.host, 'music.apple.com');
       expect(chart.last.artist, 'First Artist, Second Artist');
+      expect(musicChartCatalogQuery(chart.last), 'Other Song First Artist');
       expect(
           chart.every(
               (row) => row.genres.length == 1 && row.genres.contains(genre)),

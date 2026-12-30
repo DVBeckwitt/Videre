@@ -1722,8 +1722,11 @@ void main() {
       expect(tester.widget<Semantics>(destination).properties.selected, isTrue);
     }
 
-    double offset(Finder list) =>
-        tester.widget<SingleChildScrollView>(list).controller!.offset;
+    double offset(Finder list) => tester
+        .state<ScrollableState>(
+            find.descendant(of: list, matching: find.byType(Scrollable)).first)
+        .position
+        .pixels;
     final shortcut = find.byKey(const ValueKey('music-home-discover'));
     await tester.ensureVisible(shortcut);
     await tester.pumpAndSettle();
@@ -1745,8 +1748,8 @@ void main() {
     expect(offset(chartList), 0);
     expect(find.text('Chart song 0').hitTestable(), findsOneWidget);
     expect(find.text('Music channel - Topic'), findsNothing);
-    await tester.tap(find.byKey(const ValueKey('music-home-choose-source')));
-    await tester.pumpAndSettle();
+    expect(
+        find.byKey(const ValueKey('music-home-choose-source')), findsNothing);
     for (final source in [
       'youtubeMusic',
       'spotify',
@@ -1756,8 +1759,6 @@ void main() {
       expect(
           find.byKey(ValueKey('music-chart-source-$source')), findsOneWidget);
     }
-    await tester.binding.handlePopRoute();
-    await tester.pumpAndSettle();
     await tester.tap(
         find.descendant(of: chart, matching: find.text('Music channel')).first);
     await tester.pumpAndSettle();
@@ -1783,7 +1784,8 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('Music chart source menu keeps songs and the player in place',
+  testWidgets(
+      'Music chart icons and genre picker keep the song and player in place',
       (tester) async {
     final catalog = musicCatalogService as _TestMusicCatalog;
     catalog.chartSongs = const [
@@ -1806,9 +1808,10 @@ void main() {
     final mini = find.byKey(const ValueKey('music-mini-player'));
     final start = tester.getRect(mini);
     expect(song.hitTestable(), findsOneWidget);
-    await tester.tap(find.byKey(const ValueKey('music-home-choose-source')));
+    expect(find.byTooltip('Spotify').hitTestable(), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('music-home-chart-genres')));
     await tester.pumpAndSettle();
-    expect(find.text('Spotify'), findsOneWidget);
+    expect(find.byKey(const ValueKey('music-chart-genre-all')), findsOneWidget);
     expect(tester.getRect(mini), start);
     expect(song, findsOneWidget);
     await tester.binding.handlePopRoute();
@@ -1911,7 +1914,11 @@ void main() {
         expect(tester.widget<Semantics>(tab).properties.selected, isTrue);
         expect(tester.takeException(), isNull);
         if (tab == charts) {
-          await tester.ensureVisible(find.text(title));
+          final list = find.byKey(const PageStorageKey('music-home-charts'));
+          await tester.scrollUntilVisible(find.text(title), 140,
+              scrollable: find
+                  .descendant(of: list, matching: find.byType(Scrollable))
+                  .first);
           await tester.pumpAndSettle();
           expect(find.text(title).hitTestable(), findsOneWidget);
           expect(find.text('Long display name - Topic'), findsNothing);

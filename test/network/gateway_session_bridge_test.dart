@@ -29,6 +29,40 @@ void main() {
     debugDefaultTargetPlatformOverride = null;
   });
 
+  test('API responses without a cookie session need only the resolve call',
+      () async {
+    final calls = <String>[];
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      calls.add(call.method);
+      if (call.method == 'resolve') {
+        return {
+          'enabled': false,
+          'needsSignIn': false,
+          'apiKeyRevision': 3,
+        };
+      }
+      return false;
+    });
+    final session = await resolve();
+    await bridge.ingest(context.encoded, url, ['session=ignored'],
+        statusCode: 200, revision: session.revision);
+    expect(calls, ['resolve']);
+  });
+
+  test('cookie session revision zero still ingests and reports expired access',
+      () async {
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      expect(call.method, 'ingest');
+      expect(call.arguments['revision'], 0);
+      expect(call.arguments['setCookies'], ['session=updated']);
+      return true;
+    });
+    await expectLater(
+        bridge.ingest(context.encoded, url, ['session=updated'],
+            statusCode: 401, revision: 0),
+        throwsA(isA<GatewayAuthenticationRequired>()));
+  });
+
   test('resolves native credentials and revisions while ignoring extra fields',
       () async {
     payload = {

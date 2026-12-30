@@ -165,6 +165,8 @@ class _OnlineSearchListing {
   final bool paginated;
   final bool verifiedSongsOnly;
   bool submittedByUser = false;
+  late final spelling = MusicSongSearchMatcher(query);
+  String? correction;
   final Server? backup;
   InstanceActivityPreference? retryBackupPreference;
   List<Server>? eligibleBackups;
@@ -246,6 +248,33 @@ class _OnlineSearchListing {
     preview = const [];
   }
 
+  List<MusicCatalogSearchHit> _songMatchesFirst(
+      List<MusicCatalogSearchHit> rows) {
+    if (!submittedByUser ||
+        !paginated ||
+        type != MusicCatalogSearchType.songs ||
+        nextPage != 1 ||
+        rows.length < 2 ||
+        !spelling.enabled) {
+      return rows;
+    }
+    final exact = <MusicCatalogSearchHit>[];
+    final close = <MusicCatalogSearchHit>[];
+    final other = <MusicCatalogSearchHit>[];
+    for (final hit in rows) {
+      if (hit is MusicCatalogSongHit) {
+        final distance =
+            spelling.songDistance(hit.track.title, hit.track.artists);
+        if (distance != null) {
+          (distance == 0 ? exact : close).add(hit);
+          continue;
+        }
+      }
+      other.add(hit);
+    }
+    return close.isEmpty ? rows : [...exact, ...close, ...other];
+  }
+
   void publishPreview(List<MusicCatalogSearchHit> hits,
       {Duration? cacheLifetime, VoidCallback? onExpiry}) {
     if (cacheLifetime != null &&
@@ -261,7 +290,7 @@ class _OnlineSearchListing {
     ];
     if (rows.isEmpty) return;
     discardPreview();
-    preview = rows;
+    preview = _songMatchesFirst(rows);
     if (cacheLifetime != null) {
       _cachedUntil = DateTime.now().add(cacheLifetime);
       _cachePrivacyRevision = musicHistoryPrivacyRevision.value;
@@ -283,7 +312,7 @@ class _OnlineSearchListing {
     final added = paginated
         ? page.hits.where((hit) => _seenHits.add(hit.key)).toList()
         : page.hits;
-    hits.addAll(added);
+    hits.addAll(_songMatchesFirst(added));
     if (paginated) {
       final addsVisible = added.any((hit) => hit is! MusicCatalogSongHit) ||
           musicTrackResults(
@@ -2321,6 +2350,9 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
         _onlineSearch.text.trim() != query) {
       return;
     }
+    final draft = _onlineSuggestions;
+    var suggestions =
+        learn && draft != null && draft.isCurrent() ? draft.items : null;
     if (!keepFocus) _clearOnlineSuggestions();
     final app = context.read<AppCubit>();
     final session = app.state;
@@ -2353,6 +2385,17 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
             _type == MusicCatalogSearchType.songs &&
             _musicOnlySearch);
     final previous = _onlineListing;
+    if (retryQuery != null &&
+        backup == null &&
+        previous != null &&
+        previous.backup == null &&
+        previous.query == query &&
+        previous.type == _type &&
+        previous.connectionCurrent &&
+        previous.submittedByUser) {
+      listing.submittedByUser = true;
+      if (previous.correction case final phrase?) suggestions = [phrase];
+    }
     final sameFirstPage = previous != null &&
         previous.query == query &&
         previous.type == _type &&
@@ -2426,7 +2469,7 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
         }
         // Older standalone song lists preserve distinct occurrences. Use the
         // cancellable page endpoint for the other typed catalog lookups.
-        final page = await request.run(() async => backup == null &&
+        var page = await request.run(() async => backup == null &&
                 !listing.paginated &&
                 listing.type == MusicCatalogSearchType.songs
             ? MusicCatalogSearchPage(
@@ -2442,6 +2485,17 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
                         preview(page.hits, cacheLifetime: validFor)
                     : null,
                 onArtistPreview: preview));
+        if (listing.submittedByUser &&
+            listing.paginated &&
+            backup == null &&
+            listing.type == MusicCatalogSearchType.songs &&
+            page.rawCount == 0 &&
+            page.hits.isEmpty &&
+            current()) {
+          page = await _closeSongMatches(
+                  listing, request, current, suggestions, session) ??
+              page;
+        }
         if (!ownsResults()) return;
         if (!listing.connectionCurrent) {
           throw const MusicCatalogException(
@@ -2530,6 +2584,68 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
     } catch (_) {
       // Backup eligibility is optional. Keep the original search error visible.
     }
+  }
+
+  Future<MusicCatalogSearchPage?> _closeSongMatches(
+      _OnlineSearchListing listing,
+      HttpRequestCancellation parent,
+      bool Function() isCurrent,
+      List<String>? suggestions,
+      AppState session) async {
+    final spelling = listing.spelling;
+    final primary = _effectiveMusicPrimary(session);
+    bool connectionCurrent() =>
+        listing.connectionCurrent &&
+        _sameSession(session) &&
+        primary == _effectiveMusicPrimary(session);
+    bool available() =>
+        isCurrent() &&
+        connectionCurrent() &&
+        _canSuggestOnline &&
+        _onlineCooldownErrorFor(null) == null;
+    if (!spelling.enabled || !available()) return null;
+    final request = HttpRequestCancellation();
+    final detach = parent.onCancel(request.cancel);
+    bool current() => !request.isCancelled && available();
+    String? correction;
+    List<MusicCatalogSongHit> matches = const [];
+    void collect(MusicCatalogSearchPage page) {
+      if (!current()) return;
+      matches = page.hits
+          .whereType<MusicCatalogSongHit>()
+          .where((hit) =>
+              spelling.songDistance(hit.track.title, hit.track.artists) != null)
+          .toList();
+    }
+
+    try {
+      await request.run<void>(() async {
+        final words = suggestions ??
+            await musicCatalogService.searchSuggestions(listing.query,
+                isCurrent: current);
+        if (!current()) return;
+        final phrase = spelling.correction(words);
+        if (phrase == null || ContentLink.completeWebAddress(phrase) != null) {
+          return;
+        }
+        correction = phrase;
+        collect(await musicCatalogService.searchSuggestedSongs(phrase,
+            isCurrent: current, onProgress: collect));
+      }).timeout(const Duration(seconds: 4), onTimeout: request.cancel);
+    } on HttpRequestCancelled {
+      return null;
+    } catch (error) {
+      _recordOnlineCooldown(error, session,
+          connectionCurrent: connectionCurrent());
+      if (!current() || _invalidatesCatalogResults(error)) return null;
+    } finally {
+      detach();
+      request.cancel();
+    }
+    if (!available() || matches.isEmpty) return null;
+    listing.correction = correction;
+    return MusicCatalogSearchPage(
+        hits: matches, rawKeys: const [], rawCount: 0);
   }
 
   Future<MusicCatalogSearchPage> _searchOnlinePage(
@@ -4497,6 +4613,10 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
             _showCommunityHidden = !_showCommunityHidden;
           }),
         ),
+      if (listing.correction case final phrase? when visible.isNotEmpty)
+        Semantics(
+            header: true,
+            child: _sectionTitle(locals.musicSearchCloseMatches(phrase))),
       if (visible.isNotEmpty && mixed)
         Semantics(
             header: true, child: _sectionTitle(locals.musicSearchTopResult)),
@@ -4673,6 +4793,11 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
       _OnlineSearchListing listing, AppLocalizations locals) {
     final firstPagePreview = listing.nextPage == 1 && listing.hasPreview;
     final failure = firstPagePreview ? _failure : listing.failure;
+    final partialSongs = listing.verifiedSongsOnly &&
+        listing.hasPreview &&
+        (failure is InvidiousServiceError
+            ? !failure.blocksFurtherFeedRequests
+            : isMusicBrowseConnectionFailure(failure));
     final coolingDown = _onlineCooldownErrorFor(
             firstPagePreview ? listing.retryBackup : listing.backup) !=
         null;
@@ -4719,7 +4844,10 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
                           failure != null)
                         Semantics(
                             liveRegion: true,
-                            child: Text(_catalogError(failure, locals),
+                            child: Text(
+                                partialSongs
+                                    ? locals.musicSearchSomeUnverified
+                                    : _catalogError(failure, locals),
                                 textAlign: TextAlign.center)),
                       if (isMusicBrowseConnectionFailure(failure))
                         const BrowseOfflineMusicButton(),
@@ -4874,13 +5002,14 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
     }
 
     late final aliases = _artistAliases.artistAliases;
+    late final spelling = MusicSongSearchMatcher(query);
     bool matches(int index) {
       final track = collection.tracks[index];
       final text = normalizeMusicSearchText(
           '${track.title} ${track.artists.join(' ')} ${track.albumTitle ?? ''}');
-      if (aliases.isEmpty) return terms.every(text.contains);
-      return musicSearchMatchesWithArtistAliases(terms, text,
-          catalogArtistSearchAliases(aliases, track.artistCredits));
+      final names = catalogArtistSearchAliases(aliases, track.artistCredits);
+      return musicSearchMatchesWithArtistAliases(terms, text, names) ||
+          spelling.matchesLoosely([track.title, ...track.artists, ...names]);
     }
 
     final matching = terms.isEmpty

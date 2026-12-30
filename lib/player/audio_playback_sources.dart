@@ -13,6 +13,7 @@ import '../music/models/device_playlist_track.dart';
 import '../music/models/music_alternate_upload.dart';
 import '../music/services/browse_music_opening.dart';
 import '../music/services/cached_music.dart';
+import '../music/services/music_chart_playback.dart';
 import '../music/services/music_recommendation_playability.dart';
 import '../music/models/replay_gain.dart';
 import '../music/models/local_music_track.dart';
@@ -486,6 +487,11 @@ Future<AudioPlaybackSources?> resolveAudioPlaybackSources({
     // Adaptive details can describe dozens of audio and video renditions.
     // Verify that table once for siblings from the same metadata session.
     final cacheBatch = PlaybackCacheBatch();
+    final hasChartBackup = music &&
+        !isAlternate &&
+        !instanceFallback &&
+        video.queueEntryId != null &&
+        MusicChartPreparation.hasPlaybackBackup(db, video);
     bool addRemote(String url, Map<String, Object?>? companionGrant,
         {bool adoptLease = false, bool verifyPausedDecoder = false}) {
       final cache = crossProfile
@@ -528,6 +534,7 @@ Future<AudioPlaybackSources?> resolveAudioPlaybackSources({
       if (source is ProgressiveAudioSource && cache != null) {
         final resources = cache['resources'] as List<Map<String, Object?>>;
         if (resources.length > 1) cache['resources'] = [resources.first];
+        if (hasChartBackup) cache['hasChartBackup'] = true;
       }
       if (prepareCompanionOpening || adoptLease || verifyPausedDecoder) {
         final audio = audioByUrl[url];

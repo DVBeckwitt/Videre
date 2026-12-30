@@ -43,6 +43,38 @@ final class MusicChartHttp {
     required Set<String> contentTypes,
     required bool Function() isCurrent,
   }) async {
+    final result = await _request(source,
+        accept: accept, contentTypes: contentTypes, isCurrent: isCurrent);
+    try {
+      return utf8.decode(result.bytes);
+    } on FormatException {
+      throw const MusicChartUnavailable(MusicChartFailure.invalidResponse);
+    }
+  }
+
+  static Future<({Uint8List bytes, String type})> readCover(String url,
+      {required bool Function() isCurrent,
+      http.Client Function()? createClient}) {
+    if (!MusicChartArtwork.isCoverUrl(url)) {
+      throw const MusicChartUnavailable(MusicChartFailure.invalidResponse);
+    }
+    final uri = Uri.parse(url);
+    return MusicChartHttp(
+            allowedOrigins: {uri.origin}, createClient: createClient)
+        ._request(uri,
+            accept: 'image/jpeg, image/png, image/webp',
+            contentTypes: const {'image/jpeg', 'image/png', 'image/webp'},
+            isCurrent: isCurrent,
+            allowRedirects: false);
+  }
+
+  Future<({Uint8List bytes, String type})> _request(
+    Uri source, {
+    required String accept,
+    required Set<String> contentTypes,
+    required bool Function() isCurrent,
+    bool allowRedirects = true,
+  }) async {
     if (!_allowed(source)) {
       throw const MusicChartUnavailable(MusicChartFailure.invalidResponse);
     }
@@ -60,7 +92,7 @@ final class MusicChartHttp {
 
     check();
     final client = _createClient();
-    final revoked = Completer<String>();
+    final revoked = Completer<({Uint8List bytes, String type})>();
     void cancel() {
       if (revoked.isCompleted) return;
       revoked.completeError(const HttpRequestCancelled());
@@ -72,13 +104,16 @@ final class MusicChartHttp {
       if (!current()) cancel();
     });
     try {
-      final text = await Future.any([
+      final result = await Future.any([
         revoked.future,
         _read(client, source,
-            check: check, accept: accept, contentTypes: contentTypes),
+            check: check,
+            accept: accept,
+            contentTypes: contentTypes,
+            allowRedirects: allowRedirects),
       ]).timeout(_timeout);
       check();
-      return text;
+      return result;
     } on HttpRequestCancelled {
       rethrow;
     } on MusicChartUnavailable {
@@ -93,10 +128,11 @@ final class MusicChartHttp {
     }
   }
 
-  Future<String> _read(
+  Future<({Uint8List bytes, String type})> _read(
     http.Client client,
     Uri uri, {
     required void Function() check,
+    required bool allowRedirects,
     required String accept,
     required Set<String> contentTypes,
   }) async {
@@ -113,7 +149,7 @@ final class MusicChartHttp {
       check();
       if (const {301, 302, 303, 307, 308}.contains(response.statusCode)) {
         final location = response.headers['location'];
-        if (location == null || location.length > 2048) {
+        if (!allowRedirects || location == null || location.length > 2048) {
           throw const MusicChartUnavailable(MusicChartFailure.invalidResponse);
         }
         await response.stream.listen(null).cancel();
@@ -140,11 +176,7 @@ final class MusicChartHttp {
         }
         body.add(chunk);
       }
-      try {
-        return utf8.decode(body.takeBytes());
-      } on FormatException {
-        throw const MusicChartUnavailable(MusicChartFailure.invalidResponse);
-      }
+      return (bytes: body.takeBytes(), type: contentType!);
     }
     throw const MusicChartUnavailable(MusicChartFailure.invalidResponse);
   }

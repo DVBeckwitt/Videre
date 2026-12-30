@@ -28,6 +28,9 @@ class Thumbnail extends StatelessWidget {
   /// Candidate retries and account-scoped caching still follow the same policy.
   final Widget? fallback;
 
+  /// Avoid starting a second artwork request while the first is pending.
+  final Widget? loadingPlaceholder;
+
   /// Presents a decoded image with its cached provider and rendered child.
   final ArtworkImageBuilder? artworkImageBuilder;
   final double? height;
@@ -35,6 +38,7 @@ class Thumbnail extends StatelessWidget {
 
   final List<String>? thumbnails;
   final List<ImageObject>? images;
+  final String? fallbackUrl;
   final String? deArrowThumbnail;
   final BoxDecoration decoration;
 
@@ -57,9 +61,11 @@ class Thumbnail extends StatelessWidget {
       {super.key,
       this.child,
       this.fallback,
+      this.loadingPlaceholder,
       this.artworkImageBuilder,
       this.thumbnails,
       this.images,
+      this.fallbackUrl,
       this.deArrowThumbnail,
       this.useInvidiousProxy = true,
       this.instanceOnly = false,
@@ -142,6 +148,7 @@ class Thumbnail extends StatelessWidget {
               else
                 ...ImageObject.getThumbnailUrlsForSize(images,
                     width: physicalWidth, height: physicalHeight),
+              if (fallbackUrl != null) fallbackUrl!,
             ];
             // Google host aliases can resolve to the same cached image.
             // Retrying that key keeps its failed Image stream alive and
@@ -271,6 +278,7 @@ class Thumbnail extends StatelessWidget {
                           );
                     },
                     progressIndicatorBuilder: (context, url, progress) =>
+                        loadingPlaceholder ??
                         artworkFallback ??
                         Container(
                           height: height,

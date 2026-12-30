@@ -7,6 +7,7 @@ import 'package:clipious/home/models/home_tabs_layout.dart';
 import 'package:clipious/home/models/phone_navigation.dart';
 import 'package:clipious/home/views/components/home_feed_warm_host.dart';
 import 'package:clipious/main.dart' as app;
+import 'package:clipious/music/views/components/music_home_warm_host.dart';
 import 'package:clipious/service.dart';
 import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/settings/models/db/settings.dart';
@@ -38,6 +39,7 @@ class _Feeds extends Service {
   final popularReads = <bool>[];
   final trendingReads = <bool>[];
   Future<UserFeed>? heldPage;
+  Future<List<Video>>? heldPopular;
   bool unavailable = false;
 
   @override
@@ -54,14 +56,16 @@ class _Feeds extends Service {
     accountReads.add(saveLastSeen);
     if (unavailable) throw StateError('Subscription server is offline');
     if (heldPage case final response?) return response;
-    return UserFeed(
-        [], const [Video(videoId: 'upload', title: 'Ready upload')]);
+    return upload();
   }
+
+  UserFeed upload() =>
+      UserFeed([], const [Video(videoId: 'upload', title: 'Ready upload')]);
 
   @override
   Future<List<Video>> getPopular({bool enrichResults = true}) async {
     popularReads.add(enrichResults);
-    return [];
+    return await heldPopular ?? <Video>[];
   }
 
   @override
@@ -94,7 +98,11 @@ void main() {
           device == 'phone' ? const Size(390, 844) : const Size(1280, 800);
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
-      final feeds = _Feeds();
+      final subscription = Completer<UserFeed>();
+      final popular = Completer<List<Video>>();
+      final feeds = _Feeds()
+        ..heldPage = subscription.future
+        ..heldPopular = popular.future;
       service = feeds;
       const server = Server(
           url: 'https://example.test', inUse: true, authToken: 'test-token');
@@ -107,6 +115,7 @@ void main() {
             phoneNavigationSettingName,
             PhoneNavigation(const [
               PhoneNavigationItem.history,
+              PhoneNavigationItem.music,
               PhoneNavigationItem.search
             ], const [
               PhoneNavigationItem.subscription,
@@ -162,6 +171,28 @@ void main() {
       expect(feeds.popularReads, [false]);
       expect(feeds.accountReads, [false]);
       expect(feeds.trendingReads, isEmpty);
+      final music =
+          tester.widget<MusicHomeWarmHost>(find.byType(MusicHomeWarmHost));
+      expect(music.enabled, device != 'TV');
+      final tasks = music.initialFeeds!;
+      expect(tasks.length, greaterThanOrEqualTo(2));
+      bool ready = false;
+      unawaited(Future.wait(tasks).then((_) => ready = true));
+      if (device == 'phone') {
+        popular.completeError(StateError('Unavailable popular feed'));
+        await tester.pump();
+        expect(ready, isFalse);
+        subscription.complete(feeds.upload());
+      } else {
+        subscription.complete(feeds.upload());
+        await tester.pump();
+        expect(ready, isFalse);
+        popular.complete([]);
+      }
+      feeds.heldPage = null;
+      feeds.heldPopular = null;
+      await tester.pumpAndSettle();
+      expect(ready, isTrue);
 
       await tester.tap(find.text('Open Subscriptions'));
       await tester.pumpAndSettle();

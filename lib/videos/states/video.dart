@@ -306,10 +306,12 @@ class VideoCubit extends Cubit<VideoState> {
             (activityPreference.backups.isNotEmpty &&
                 InstanceActivityPreferences.isConfigured(
                     database, InstanceActivity.video)));
-    final serviceRevision =
-        publicContent || useUnboundActivityRoute || source != null
-            ? api.sessionRevision
-            : null;
+    final serviceRevision = prepareAutoplay ||
+            publicContent ||
+            useUnboundActivityRoute ||
+            source != null
+        ? api.sessionRevision
+        : null;
     final proxy = NetworkProxy.instance.config;
     final videoId = state.videoId;
     // A failed unbound Watch page follows the new first choice after an
@@ -510,12 +512,13 @@ class VideoCubit extends Cubit<VideoState> {
       // request must neither delay playback nor replace it with a load error.
       Object? primaryFailure;
       Video video;
-      final onWatchDetails = prepareAutoplay &&
-              publicContent &&
-              local == null &&
-              previousVideo == null &&
-              explicitChoice == null &&
-              explicitBackup == null
+      final initialAutoplay = prepareAutoplay &&
+          source == null &&
+          local == null &&
+          previousVideo == null &&
+          explicitChoice == null &&
+          explicitBackup == null;
+      final onWatchDetails = initialAutoplay && publicContent && startAt == null
           ? rememberDetails
           : null;
       try {
@@ -554,7 +557,10 @@ class VideoCubit extends Cubit<VideoState> {
         } else {
           final observer = VideoLoadObserver(
               restrictedWatch: source != null,
+              directWatch: source == null && !publicContent,
               onWatchDetails: onWatchDetails,
+              onDirectWatchBranding:
+                  initialAutoplay && !publicContent ? rememberDetails : null,
               preparedWatch: onWatchDetails == null
                   ? null
                   : (request) => WatchPreparedSelection.metadataFor(
@@ -653,8 +659,13 @@ class VideoCubit extends Cubit<VideoState> {
       if (publicContent || useUnboundActivityRoute) {
         _restrictedSource = video.watchSource;
       }
-      final prepared = deferredDetails != null &&
-          video.canRoutePublicly &&
+      final listedLink = initialAutoplay &&
+          !publicContent &&
+          scoped == null &&
+          video.videoId == videoId &&
+          !video.hasIncompletePlaybackMetadata;
+      final prepared = (deferredDetails != null || listedLink) &&
+          isKnownPublicRecording(video) &&
           video.playbackSourceId != null;
       if (primaryFailure != null ||
           explicitBackup != null ||

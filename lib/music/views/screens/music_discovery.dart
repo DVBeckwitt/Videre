@@ -24,6 +24,8 @@ import 'package:clipious/music/services/music_discover_cache.dart';
 import 'package:clipious/music/services/music_discovery_checks.dart';
 import 'package:clipious/music/services/music_library_service.dart';
 import 'package:clipious/music/services/music_recommendation_playability.dart';
+import 'package:clipious/music/services/music_recording_matcher.dart'
+    show musicRecordingIdentity, musicRecordingLabel;
 import 'package:clipious/music/services/music_starter_artists.dart';
 import 'package:clipious/music/services/music_visibility.dart';
 import 'package:clipious/music/views/components/music_catalog_cards.dart';
@@ -40,6 +42,7 @@ import 'package:clipious/music/views/components/music_library_actions.dart';
 import 'package:clipious/music/views/components/music_song_selection_bar.dart';
 import 'package:clipious/music/views/components/music_offline_recovery.dart';
 import 'package:clipious/music/views/components/music_playback_backup_button.dart';
+import 'package:clipious/music/views/components/music_list_scroll_physics.dart';
 import 'package:clipious/music/views/components/music_ranked_chart.dart';
 import 'package:clipious/music/views/components/music_genre_collection.dart';
 import 'package:clipious/music/views/components/music_recommendation_impression.dart';
@@ -115,6 +118,7 @@ enum MusicHomeFilter { forYou, genres, charts }
 
 class MusicHomePageState extends State<MusicHomePage> {
   final _scroll = ScrollController();
+  final _chartScroll = ScrollController(keepScrollOffset: false);
   final _songs = GlobalKey<_DiscoverySongsState>();
   final _discovery = GlobalKey();
   final _genres = GlobalKey<_MusicExploreState>();
@@ -139,6 +143,12 @@ class MusicHomePageState extends State<MusicHomePage> {
   Future<void>? refresh() => _songs.currentState
       ?._refreshHome(_DiscoverySession(context.read<AppCubit>().state));
 
+  void revisitCharts() {
+    final chart = _songs.currentState?._freshSelection.currentState;
+    if (chart?._reopenSpotifyChart() != true) return;
+    if (_chartScroll.hasClients) _chartScroll.jumpTo(0);
+  }
+
   void _showDiscovery([MusicHomeFilter? filter]) {
     if (filter != null && widget.onBrowse != null) {
       widget.onBrowse!(filter);
@@ -155,7 +165,7 @@ class MusicHomePageState extends State<MusicHomePage> {
       final chart = filter == MusicHomeFilter.charts
           ? songs?._freshSelection.currentState
           : null;
-      final target = chart?.context ?? _discovery.currentContext;
+      final target = chart?._header.currentContext ?? _discovery.currentContext;
       if (target == null) return;
       Scrollable.ensureVisible(target);
       if (shortcut != null) {
@@ -178,6 +188,7 @@ class MusicHomePageState extends State<MusicHomePage> {
       node.dispose();
     }
     _scroll.dispose();
+    _chartScroll.dispose();
     _loading.dispose();
     _songSelection.dispose();
     super.dispose();
@@ -237,7 +248,10 @@ class MusicHomePageState extends State<MusicHomePage> {
           builder: (fresh, songs, preloadGenres) => _DiscoveryScroll(
             storageKey:
                 phone && !forYou ? 'music-home-${_filter.name}' : 'music-home',
-            controller: _scroll,
+            controller: phone && _filter == MusicHomeFilter.charts
+                ? _chartScroll
+                : _scroll,
+            chartSliver: _filter == MusicHomeFilter.charts ? fresh : null,
             children: [
               for (final section in visible)
                 if (phone && section == const MusicHomeSection.discover()) ...[
@@ -282,11 +296,10 @@ class MusicHomePageState extends State<MusicHomePage> {
                       preload: preloadGenres,
                     ),
                 ] else if (section.kind == MusicHomeSectionKind.releases) ...[
-                  if (hasDiscover && _filter != MusicHomeFilter.charts)
+                  if (fresh != null && _filter != MusicHomeFilter.charts)
                     KeyedSubtree(key: ValueKey(section), child: fresh),
                 ] else if (section.kind == MusicHomeSectionKind.charts) ...[
-                  if (hasDiscover && _filter == MusicHomeFilter.charts)
-                    KeyedSubtree(key: ValueKey(section), child: fresh),
+                  if (fresh != null && _filter == MusicHomeFilter.charts) fresh,
                 ] else if (section.playlistRef case final reference?)
                   MusicHomePlaylistSection(
                       key: ValueKey(section), reference: reference)
@@ -752,8 +765,23 @@ class _DiscoverySession {
   /// chart metadata is never used as a proxy for a verified recording.
   void openGenre(
       BuildContext context, String genre, bool Function() isCurrent) {
+    if (!musicExploreGenres.contains(genre) || !isCurrent()) return;
+    final collection = genreCollection(context, genre, isCurrent);
+    Navigator.of(context)
+        .push<void>(MaterialPageRoute(builder: (_) => collection));
+  }
+
+  MusicGenreCollection genreCollection(
+    BuildContext context,
+    String genre,
+    bool Function() isCurrent, {
+    Key? key,
+    int limit = musicGenreCollectionLimit,
+    bool readChart = true,
+    bool Function(MusicTrack)? include,
+    Widget Function(BuildContext, List<MusicTrack>, Widget? status)? builder,
+  }) {
     final index = musicExploreGenres.indexOf(genre);
-    if (index < 0 || !isCurrent()) return;
     final token = genreRecommendations.generation(RecommendationDomain.music);
     final title = musicExploreGenreLabel(genre, AppLocalizations.of(context)!);
     final previews = context
@@ -763,44 +791,68 @@ class _DiscoverySession {
     final preview = previews?._session?.matches(this) == true ? previews : null;
     final retryAt = preview?._retryAt;
     final tracks = preview?._recordings[genre] ?? const <MusicTrack>[];
-    final chartId = musicCatalogService.genreChartsForMarket(country)[genre];
+    final chartId = readChart
+        ? musicCatalogService.genreChartsForMarket(country)[genre]
+        : null;
     final access = chartId == null ? null : cache?.chartAccess(chartId);
     final revision = access?.value;
+    final recentKey = (genre, token, chartId, revision);
+    final recent = preview?._recentGenres[genre];
+    final canRemember = preview != null && builder == null;
     List<MusicTrack> visible(Iterable<MusicTrack> songs) =>
-        MusicGenreCollection.visibleSongs(genreRecommendations,
-            songs.where((track) => !_genreVisibility.isSnoozed(track.videoId)));
-    Navigator.of(context).push<void>(MaterialPageRoute(
-        builder: (_) => MusicGenreCollection(
-            title: title,
-            genre: genre,
-            playability: playability,
-            retryAt: retryAt,
-            serverUrl: musicServer?.url,
-            collectionId: 'explore:$index',
-            tracks: tracks,
-            chart: chartId == null
-                ? null
-                : (
-                    id: chartId,
-                    invalidate: () async {
-                      await cache?.invalidateChart(chartId,
-                          isCurrent: () =>
-                              isCurrent() && access?.value == revision);
-                    },
-                  ),
-            visiblePlaylistTracks: (songs) => visible(previewTracks(songs)
-                .where((track) =>
-                    cache?.availability.recentlyMissing(track.videoId) !=
-                    true)),
-            isCurrent: () =>
-                isCurrent() &&
-                access?.value == revision &&
-                token ==
-                    genreRecommendations.generation(RecommendationDomain.music),
-            eligible: (tracks) => playability.knownPlayable(visible(tracks),
-                toVideo: (track) => track.toVideo(),
-                preferEquivalentVersions: true),
-            changes: Listenable.merge([genreChanges, access]))));
+        MusicGenreCollection.visibleSongs(
+            genreRecommendations,
+            songs.where((track) =>
+                !_genreVisibility.isSnoozed(track.videoId) &&
+                (include == null || include(track))));
+    return MusicGenreCollection(
+        key: key,
+        limit: limit,
+        builder: builder,
+        recent: !canRemember
+            ? const []
+            : recent?.key == recentKey
+                ? recent!.songs
+                : (chartId == null ? null : cache?.readChart(chartId)) ??
+                    const [],
+        onLoaded: !canRemember
+            ? null
+            : (songs) {
+                if (isCurrent() &&
+                    preview.mounted &&
+                    preview._session?.matches(this) == true) {
+                  preview._rememberGenre(genre, recentKey, songs);
+                }
+              },
+        title: title,
+        genre: genre,
+        playability: playability,
+        retryAt: retryAt,
+        serverUrl: musicServer?.url,
+        collectionId: 'explore:$index',
+        tracks: tracks,
+        chart: chartId == null
+            ? null
+            : (
+                id: chartId,
+                invalidate: () async {
+                  await cache?.invalidateChart(chartId,
+                      isCurrent: () =>
+                          isCurrent() && access?.value == revision);
+                },
+              ),
+        visiblePlaylistTracks: (songs) => visible(previewTracks(songs).where(
+            (track) =>
+                cache?.availability.recentlyMissing(track.videoId) != true)),
+        isCurrent: () =>
+            isCurrent() &&
+            access?.value == revision &&
+            token ==
+                genreRecommendations.generation(RecommendationDomain.music),
+        eligible: (tracks) => playability.knownPlayable(visible(tracks),
+            toVideo: (track) => track.toVideo(),
+            preferEquivalentVersions: true),
+        changes: Listenable.merge([genreChanges, access]));
   }
 }
 
@@ -844,6 +896,14 @@ class _DiscoveryDisplay {
     ];
   }
 
+  void replaceSlots(List<MusicTrack> songs) {
+    final count = math.max(_presented.length, visibleSlots);
+    _presented
+      ..clear()
+      ..addAll(songs.take(count).map((song) => song.videoId));
+    _unavailable.clear();
+  }
+
   void record(List<MusicTrackResult> songs) {
     if (_unavailable.isNotEmpty) {
       final previous = _presented.length;
@@ -854,6 +914,35 @@ class _DiscoveryDisplay {
     }
     _presented.addAll(songs.take(visibleSlots).map((row) => row.$1.videoId));
   }
+}
+
+class _DiscoveryHistory {
+  final ids = <String>{};
+  final _recordings = <(String, String)>{};
+  int? nextRefreshPage;
+
+  (String, String)? _identity(MusicTrack track) {
+    final (title, artist) =
+        musicRecordingIdentity(track.title, track.artists.join(', '));
+    final key = (musicRecordingLabel(title), musicRecordingLabel(artist));
+    return key.$1.isEmpty || key.$2.isEmpty ? null : key;
+  }
+
+  void remember(Iterable<MusicTrack> songs) {
+    for (final song in songs) {
+      ids.add(song.videoId);
+      if (_identity(song) case final key?) _recordings.add(key);
+    }
+  }
+
+  List<MusicTrack> unseen(List<MusicTrack> songs) => ids.isEmpty
+      ? songs
+      : [
+          for (final song in songs)
+            if (!ids.contains(song.videoId) &&
+                !_recordings.contains(_identity(song)))
+              song,
+        ];
 }
 
 class _InterestPageCursor {
@@ -871,13 +960,16 @@ class _DiscoveryPages {
   int next;
   int target = 2 * musicDiscoveryPageSize;
   int restoredCount = 0;
-  int remaining = MusicDiscoverCache.maximumSearchPages - 1;
+  static const emptyPageLimit = 2;
   int emptyPages = 0;
   final seen = <String>{};
   Object? failure;
 
   bool get canLoad =>
-      next > 1 && remaining > 0 && emptyPages < 2 && failure == null;
+      next > 1 &&
+      next <= MusicDiscoverCache.maximumSearchPages &&
+      emptyPages < emptyPageLimit &&
+      failure == null;
 
   static int targetFor(int page) =>
       math.min(page + 2, musicDiscoveryPageCount) * musicDiscoveryPageSize;
@@ -893,7 +985,8 @@ class _DiscoverySongs extends StatefulWidget {
   final bool listenNowVisible;
   final MusicChartProviders? chartProviders;
   final Future<void> Function() refreshGenres;
-  final Widget Function(Widget fresh, Widget songs, bool preloadGenres) builder;
+  final Widget Function(Widget? fresh, Widget songs, bool preloadGenres)
+      builder;
   const _DiscoverySongs({
     super.key,
     required this.phone,
@@ -920,6 +1013,8 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
   MusicRecommendationPlayability? _observedPlayability;
   final _batches = <String?, _DiscoveryBatch>{};
   final _pages = <String?, _DiscoveryPages>{};
+  final _history = <String?, _DiscoveryHistory>{};
+  final _unchanged = <String?>{};
   final _displays = <String?, _DiscoveryDisplay>{};
   Object? _loadingMore;
   final _updatedAt = <String?, DateTime>{};
@@ -1128,7 +1223,7 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
     unawaited(cache.writeSongs(artist, selection,
         interest: pages.interest,
         updatedAt: updated,
-        rotation: cache.songRotation(artist),
+        rotation: cache.songRotation(artist, interest: pages.interest),
         nextPage: pages.next,
         isCurrent: current));
   }
@@ -1141,6 +1236,8 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
     _artist = null;
     _batches.clear();
     _pages.clear();
+    _history.clear();
+    _unchanged.clear();
     _displays.clear();
     _resumeWhenReady = null;
     _resumedBackoff = false;
@@ -1309,18 +1406,20 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
       RecommendationService recommendations,
       bool Function() current,
       Future<List<MusicTrack>> Function(void Function(List<MusicTrack>)) fetch,
-      void Function(List<MusicTrack>) onReady) async {
+      void Function(List<MusicTrack>) onReady,
+      {required _DiscoveryHistory history}) async {
     var loading = true;
     try {
-      final tracks = await fetch((snapshot) {
+      final tracks = history.unseen(await fetch((snapshot) {
         if (!loading || !current()) return;
         final ready = recommendations.eligibleMusic(
-            session.previewTracks(snapshot, familiar: widget.familiarTracks),
+            session.previewTracks(history.unseen(snapshot),
+                familiar: widget.familiarTracks),
             includeCommunityHidden: true);
         if (ready.isEmpty) return;
         _portableIds.removeAll(ready.map((row) => row.videoId));
         onReady(ready);
-      });
+      }));
       if (current() && tracks.isNotEmpty) {
         _portableIds.removeAll(tracks.map((song) => song.videoId));
         // Only a successful new catalog response can rearm a stopped route.
@@ -1348,8 +1447,10 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
     final token = Object();
     final scope = _interestScope;
     final catalog = musicCatalogService;
+    final history = _history[artist] ?? _DiscoveryHistory();
     final excluded = {
       ...widget.displayedIds,
+      ...history.ids,
       ...pages.seen,
       for (final track in previous.songs) track.videoId,
     };
@@ -1395,7 +1496,8 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
               page: page,
               gridSlotsNeeded: (tracks) =>
                   target() -
-                  _gridSongs(session, artist, previous.songs.followedBy(tracks))
+                  _gridSongs(session, artist,
+                          previous.songs.followedBy(history.unseen(tracks)))
                       .length,
               excludeVideoIds: excluded,
               isCurrent: current,
@@ -1407,7 +1509,7 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
         if (!previous.hasCooldown) {
           setState(() => _batches[artist] = append(ready));
         }
-      });
+      }, history: history);
       if (!current()) return;
       final ranked = await _rank(session, recommendations, tracks);
       if (!current()) return;
@@ -1422,7 +1524,6 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
       // same candidates without spending a continuation or skipping IDs.
       if (_pauseFailure is MusicDiscoveryBackoff && count <= before) return;
       pages.seen.addAll(tracks.map((song) => song.videoId));
-      pages.remaining--;
       pages.next = next > page ? next : 1;
       pages.emptyPages = count > before ? 0 : pages.emptyPages + 1;
       if (pages.interest case final interest?) {
@@ -1455,6 +1556,24 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
     }
   }
 
+  _InterestPageCursor _interestCursor(
+          String interest, MusicDiscoverCache? cache) =>
+      _interestPages.putIfAbsent(interest, () {
+        final cursor = _InterestPageCursor();
+        if (cache?.songsUpdatedAt(null, interest: interest) == null) {
+          return cursor;
+        }
+        cursor.next = cache!.songsNextPage(null, interest: interest);
+        if (cursor.next > 1) {
+          cursor.admittedIdsByPage[cursor.next - 1] = {
+            for (final song in cache.readOwnSongs(null, interest: interest) ??
+                const <MusicTrack>[])
+              song.videoId,
+          };
+        }
+        return cursor;
+      });
+
   Future<void> _loadDiscovery(_DiscoverySession session, String? artist,
       {required bool refresh}) async {
     final generation = _generation;
@@ -1467,13 +1586,12 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
         _current(session, artist) &&
         scope == _scopeFor(recommendations);
     final interestQueries = _interestQueries;
-    final exclusions = widget.displayedIds;
     final previous = _batches[artist];
-    final recentIds = <String>{
-      if (refresh && previous != null)
-        for (final song in _gridSongs(session, artist, previous.songs))
-          song.videoId,
-    };
+    final history = _history.putIfAbsent(artist, _DiscoveryHistory.new);
+    if (refresh && previous != null) {
+      history.remember(_gridSongs(session, artist, previous.songs));
+    }
+    final exclusions = {...widget.displayedIds, ...history.ids};
     final restored =
         previous != null && !_requestedExclusions.containsKey(artist);
     final updatedAt = _updatedAt[artist];
@@ -1481,18 +1599,18 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
         !_refreshForLayout.contains(artist) &&
         !_failures.containsKey(artist);
     final due = recommendationsDue(updatedAt, DateTime.now());
-    final rotate = passive && due && updatedAt != null;
-    final rotation = !rotate
-        ? 0
-        : artist == null && interestQueries.isNotEmpty
-            ? _nextInterest
-            : session.cache?.songRotation(artist) ?? 0;
+    final rotate = !refresh && due && updatedAt != null;
+    final priorInterest = _pages[artist]?.interest;
+    final cache = session.cache;
+    final rotation =
+        rotate ? cache?.songRotation(artist, interest: priorInterest) ?? 0 : 0;
     setState(() {
       _loadingArtist = artist;
       _replacingSelection = false;
       _loading = true;
       _failures.remove(artist);
-      _requestedExclusions[artist] = exclusions;
+      _requestedExclusions[artist] = widget.displayedIds;
+      _unchanged.remove(artist);
       _refreshForLayout.remove(artist);
     });
     try {
@@ -1531,7 +1649,7 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
                 artist, _displayOrder(artist, preview),
                 publicCandidates: ready, isCurrent: current));
           }
-        });
+        }, history: history);
         if (keepSelection && _incomplete) throw _pauseFailure!;
         return tracks;
       }
@@ -1548,30 +1666,6 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
             includeCommunityHidden: true);
         if (passive && !due) {
           if (_gridSongs(session, artist, candidates).isNotEmpty) {
-            _pages.putIfAbsent(artist, () {
-              final interest =
-                  artist == null ? _interestQueries.firstOrNull : null;
-              final next =
-                  session.cache?.songsNextPage(artist, interest: interest) ?? 2;
-              final ids = candidates.map((track) => track.videoId);
-              if (interest != null) {
-                final cursor = _interestPages.putIfAbsent(
-                    interest, _InterestPageCursor.new);
-                cursor.next = next;
-                // Swipes and explicit refreshes both resume after these songs.
-                // Page one starts a new cycle and may show them again.
-                if (next > 1) {
-                  cursor.admittedIdsByPage
-                      .putIfAbsent(next - 1, () => <String>{})
-                      .addAll(ids);
-                }
-                _nextInterest = 1;
-              }
-              return _DiscoveryPages(interest: interest, next: next)
-                ..restoredCount = candidates.length
-                ..seen.addAll(ids)
-                ..remaining = MusicDiscoverCache.maximumSearchPages - next + 1;
-            });
             // Restore local recommendation reasons without disturbing the
             // saved order or making another catalog request.
             final reorder = _rerankForVariety.contains(artist);
@@ -1606,12 +1700,12 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
             ? _displays[artist]?.page ?? 0
             : 0;
         return _DiscoveryPages.targetFor(page) -
-            _gridSongs(session, artist, tracks).length;
+            _gridSongs(session, artist, history.unseen(tracks)).length;
       }
 
       Future<_DiscoveryBatch> rankSongs(List<MusicTrack> songs) async {
         final ranked = await recommendations.rankMusic(songs,
-            surface: 'discover', recentIds: recentIds);
+            surface: 'discover', recentIds: history.ids);
         final retained = _batches[artist];
         if (rotate &&
             retained != null &&
@@ -1625,30 +1719,43 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
             reasons: retained.reasons,
           );
         }
-        return _rankedBatch(session, recommendations, songs, ranked, recentIds);
+        return _rankedBatch(session, recommendations, songs, ranked);
       }
+
+      var retainedCount = 0;
+      List<MusicTrack> cacheRows(List<MusicTrack> tracks) =>
+          retainedCount > 0 && tracks.length > _songShelfLimit
+              ? tracks.take(_songShelfLimit).toList(growable: false)
+              : tracks;
 
       _DiscoveryBatch selection(_DiscoveryBatch batch) {
         final previous = _batches[artist];
-        if ((refresh || rotate) && previous != null && batch.songs.isNotEmpty) {
+        if (refresh && previous != null && batch.songs.isNotEmpty) {
           _displays.remove(artist);
         }
         if (!rotate || previous == null || batch.songs.isEmpty) return batch;
-        final kept = _gridSongs(session, artist, previous.songs);
+        final kept =
+            _gridSongs(session, artist, _displayOrder(artist, previous.songs));
         final incoming = _gridSongs(session, artist, batch.songs);
         final visible = stableRecommendations(
             previous: kept,
             incoming: incoming,
             id: (track) => track.videoId,
             limit: math.max(kept.length, incoming.length),
-            rotation: rotation,
+            generations: cache?.songAges(artist, interest: priorInterest),
             rotate: true);
+        _displays[artist]?.replaceSlots(visible);
+        retainedCount = visible.length;
         final shown = visible.map((track) => track.videoId).toSet();
+        final considered = {
+          ...shown,
+          for (final track in incoming) track.videoId
+        };
         return (
           songs: [
             ...visible,
             for (final track in batch.songs)
-              if (!shown.contains(track.videoId)) track,
+              if (!considered.contains(track.videoId)) track,
           ],
           hasCooldown: batch.hasCooldown,
           reasons: {
@@ -1660,15 +1767,20 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
       }
 
       if (artist == null && interestQueries.isNotEmpty) {
-        // Try at most one more distinct term when the first has no eligible
-        // results. Refresh continues at the next term.
+        // Automatic rotation stays within the selected interest. An explicit
+        // refresh advances to the next term and starts a separate selection.
+        final retainedInterest = rotate &&
+                previous != null &&
+                _gridSongs(session, artist, previous.songs).isNotEmpty
+            ? priorInterest
+            : null;
+        final attempts = retainedInterest == null ? 2 : 1;
         for (var attempt = 0;
-            attempt < 2 && attempt < interestQueries.length;
+            attempt < attempts && attempt < interestQueries.length;
             attempt++) {
-          final interest =
+          final interest = retainedInterest ??
               interestQueries[_nextInterest % interestQueries.length];
-          final cursor =
-              _interestPages.putIfAbsent(interest, _InterestPageCursor.new);
+          final cursor = _interestCursor(interest, cache);
           final page = refresh ? cursor.next : cursor.requested;
           // Passive rechecks and retries use the requested page. Only a
           // completed search on this session advances the next explicit pull.
@@ -1703,14 +1815,23 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
               (_pauseFailure is! MusicDiscoveryBackoff || !playable)) {
             return;
           }
+          if (retainedInterest != null) {
+            nextPage = math.max(nextPage, cursor.next);
+          }
           if (playable) {
             _updatedAt[artist] = DateTime.now();
             _pages[artist] = _DiscoveryPages(interest: interest, next: nextPage)
+              ..restoredCount = retainedCount
               ..seen.addAll(excluded)
               ..seen.addAll(songs.map((track) => track.videoId));
             if (!_paused) {
-              _saveGrid(session, artist, _pages[artist]!,
-                  _batches[artist]!.songs, _updatedAt[artist]!, current);
+              _saveGrid(
+                  session,
+                  artist,
+                  _pages[artist]!,
+                  cacheRows(_batches[artist]!.songs),
+                  _updatedAt[artist]!,
+                  current);
             }
           }
           // A completed first page starts a new cycle after the catalog wraps.
@@ -1721,13 +1842,14 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
                 .addAll(batch.songs.map((track) => track.videoId));
           }
           cursor.next = nextPage;
-          _nextInterest++;
+          if (retainedInterest == null) _nextInterest++;
           if (playable) return;
         }
+        if (refresh && history.ids.isNotEmpty) _unchanged.add(artist);
         return;
       }
 
-      final songs = await loadWithPreviews((progress) async {
+      var songs = await loadWithPreviews((progress) async {
         if (artist == null && passive) {
           List<MusicTrack> unseen(List<MusicTrack> rows) => rows
               .where((track) => !exclusions.contains(track.videoId))
@@ -1758,20 +1880,71 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
             onInstanceFailure: onInstanceFailure);
       }, persist: true);
       if (!current()) return;
-      final ranked = await rankSongs(songs);
+      var nextPage = 2;
+      var ranked = await rankSongs(songs);
       if (!current()) return;
+      if (refresh && history.ids.isNotEmpty) {
+        bool hasNewSongs() =>
+            _gridSongs(session, artist, ranked.songs).isNotEmpty;
+        final oldNext = history.nextRefreshPage ?? _pages[artist]?.next ?? 2;
+        var page = oldNext > MusicDiscoverCache.maximumSearchPages
+            ? 2
+            : math.max(2, oldNext);
+        for (var attempt = 0;
+            !hasNewSongs() &&
+                !_paused &&
+                attempt < _DiscoveryPages.emptyPageLimit;
+            attempt++) {
+          nextPage = 1;
+          try {
+            songs = await loadWithPreviews((progress) =>
+                musicCatalogService.getMoreDiscoverySongs(
+                    artist: artist,
+                    page: page,
+                    gridSlotsNeeded: gridSlotsNeeded,
+                    excludeVideoIds: exclusions,
+                    isCurrent: current,
+                    onNextPage: (value) => nextPage = value,
+                    onPartialResults: progress,
+                    onInstanceFailure: onInstanceFailure));
+          } on MusicCatalogUnsupported {
+            break;
+          }
+          if (!current()) return;
+          ranked = await rankSongs(songs);
+          if (!current()) return;
+          if (_paused) break;
+          if (nextPage <= page ||
+              nextPage > MusicDiscoverCache.maximumSearchPages) {
+            history.nextRefreshPage = 2;
+            break;
+          }
+          history.nextRefreshPage = nextPage;
+          page = nextPage;
+        }
+        if (!hasNewSongs()) {
+          if (!_paused) _unchanged.add(artist);
+          return;
+        }
+      }
       final batch = selection(ranked);
+      if (retainedCount > 0) {
+        nextPage = math.max(nextPage, _pages[artist]?.next ?? 1);
+      }
       if (batch.songs.isNotEmpty ||
           _batches[artist]?.songs.isNotEmpty != true) {
         _batches[artist] = batch;
-        _pages[artist] = _DiscoveryPages()
+        history.nextRefreshPage = null;
+        _pages[artist] = _DiscoveryPages(next: nextPage)
+          ..restoredCount = retainedCount
           ..seen.addAll(songs.map((song) => song.videoId));
       }
-      final cache = session.cache;
       if (batch.songs.isNotEmpty && !_paused) {
         final now = _updatedAt[artist] = DateTime.now();
-        unawaited(cache?.writeSongs(artist, _displayOrder(artist, batch.songs),
+        unawaited(cache?.writeSongs(
+            artist, cacheRows(_displayOrder(artist, batch.songs)),
             updatedAt: now,
+            nextPage: nextPage,
             rotation: rotate ? rotation + 1 : 0,
             publicCandidates: songs,
             isCurrent: current));
@@ -1903,28 +2076,23 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
   Future<_DiscoveryBatch> _rank(_DiscoverySession session,
       RecommendationService recommendations, List<MusicTrack> songs) async {
     final ranked = await recommendations.rankMusic(songs, surface: 'discover');
-    return _rankedBatch(session, recommendations, songs, ranked, const {});
+    return _rankedBatch(session, recommendations, songs, ranked);
   }
 
   _DiscoveryBatch _rankedBatch(
       _DiscoverySession session,
       RecommendationService recommendations,
       List<MusicTrack> songs,
-      RecommendationResult<MusicTrack> ranked,
-      Set<String> recentIds) {
+      RecommendationResult<MusicTrack> ranked) {
     final admitted = session.previewTracks(
         _rankedSelection(recommendations, songs, ranked),
         familiar: widget.familiarTracks);
-    final candidates = recentIds.isEmpty
-        ? admitted
-        : refreshedMusicRow(admitted, recentIds, ranked)
-            .toList(growable: false);
     final reasons = {
       if (ranked.available)
         for (final entry in ranked.items) entry.item.videoId: entry.reason,
     };
     return (
-      songs: candidates,
+      songs: admitted,
       hasCooldown: musicHasArtistCooldown(ranked),
       reasons: reasons
     );
@@ -2080,8 +2248,7 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
         ]),
         builder: (context, _) =>
             library == null || recommendations == null || visibility == null
-                ? widget.builder(
-                    const SizedBox.shrink(), _offlineSelection(session), false)
+                ? widget.builder(null, _offlineSelection(session), false)
                 : _buildSelection(context, session, library, recommendations,
                     visibility, starterArtists?.picks ?? const []),
       ),
@@ -2148,6 +2315,8 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
         _artist = null;
         _batches.remove(null);
         _pages.remove(null);
+        _history.remove(null);
+        _unchanged.remove(null);
         _displays.remove(null);
         _updatedAt.remove(null);
         _failures.remove(null);
@@ -2192,6 +2361,8 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
     _displays.removeWhere((seed, _) => !seeds.contains(seed));
     _updatedAt.removeWhere((seed, _) => !seeds.contains(seed));
     _failures.removeWhere((seed, _) => !seeds.contains(seed));
+    _history.removeWhere((seed, _) => !seeds.contains(seed));
+    _unchanged.removeWhere((seed) => !seeds.contains(seed));
     _requestedExclusions.removeWhere((seed, _) => !seeds.contains(seed));
     _refreshForLayout.retainAll(seeds);
     _checkedCache.retainAll(seeds);
@@ -2200,7 +2371,9 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
     if (_visible) {
       final cache = session.cache;
       for (final seed in seeds.where(_checkedCache.add)) {
-        final interest = seed == null ? _interestQueries.firstOrNull : null;
+        final interest = seed == null && _interestQueries.isNotEmpty
+            ? cache?.latestInterest(_interestQueries) ?? _interestQueries.first
+            : null;
         if (interest != null && session.database.musicHistoryRecordingPaused) {
           continue;
         }
@@ -2216,6 +2389,18 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
           if (cache?.songsUpdatedAt(seed, interest: interest)
               case final updated?) {
             _updatedAt[seed] = updated;
+            final next = cache!.songsNextPage(seed, interest: interest);
+            final ids = songs.map((track) => track.videoId).toSet();
+            if (interest != null) {
+              final cursor =
+                  _interestPages.putIfAbsent(interest, _InterestPageCursor.new);
+              cursor.next = next;
+              if (next > 1) cursor.admittedIdsByPage[next - 1] = ids;
+              _nextInterest = _interestQueries.indexOf(interest) + 1;
+            }
+            _pages[seed] = _DiscoveryPages(interest: interest, next: next)
+              ..restoredCount = songs.length
+              ..seen.addAll(ids);
           }
           _refreshExisting.add(seed);
         }
@@ -2332,316 +2517,322 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
         !session.playability.waitingForSelectedPlayback &&
         !fillingPage &&
         !checkingVisible;
-    return widget.builder(
-        _FreshSelection(
-          key: _freshSelection,
-          phone: widget.phone,
-          session: session,
-          filter: widget.filter,
-          preload: preload,
-          chartProviders: widget.chartProviders,
-          onChartSettled: (canContinue) {
-            if (mounted &&
-                identical(_session, session) &&
-                _allowGenrePreload != canContinue) {
-              setState(() => _allowGenrePreload = canContinue);
-            }
-          },
-          artists: [
-            for (final entry in library.entries
-                .where((entry) => entry.kind == MusicLibraryKind.artist)
-                .take(3))
-              entry.id,
-          ],
-        ),
-        Column(
-          key: const ValueKey('music-discovery'),
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            if (!_paused)
-              Row(children: [
-                Expanded(
-                  child: widget.phone
-                      ? Text(locals.musicHomeDiscover,
-                          style: Theme.of(context).textTheme.titleLarge)
-                      : Text(locals.musicDiscoverHint,
-                          style: Theme.of(context)
-                              .textTheme
-                              .bodyMedium
-                              ?.copyWith(
-                                  color: Theme.of(context)
-                                      .colorScheme
-                                      .onSurfaceVariant)),
-                ),
-                if (songs.isNotEmpty ||
-                    (batch != null &&
-                        (missing.isEmpty || (personalized && artist == null))))
-                  IconButton(
-                    key: const ValueKey('music-discovery-refresh'),
-                    tooltip: locals.recommendationsRefreshShelf(
-                        artist ?? locals.musicDiscoverAllMusic),
-                    onPressed: _loading
-                        ? null
-                        : () => _load(session, artist, refresh: true),
-                    icon: const Icon(Icons.refresh_rounded),
-                  ),
-              ]),
-            if (ready.any((seed) => seed != null)) ...[
-              Text(locals.musicDiscoverByArtist),
-              const SizedBox(height: 6),
-              Padding(
-                padding: const EdgeInsets.only(bottom: 12),
-                child: Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: [
-                    for (final seed in seeds)
-                      if (ready.contains(seed) ||
-                          (personalized && seed == null))
-                        ChoiceChip(
-                          label: Text(seed ?? locals.musicDiscoverAllMusic,
-                              maxLines: 2, overflow: TextOverflow.ellipsis),
-                          selected: seed == artist,
-                          onSelected: (selected) {
-                            final available = personalized && seed == null
-                                ? _current(session, seed) &&
-                                    scope == _scopeFor(recommendations)
-                                : readyNow(seed);
-                            if (selected && seed != artist && available) {
-                              _cancelHomeRefresh();
-                              setState(() {
-                                _loadingMore = null;
-                                _artist = seed;
-                                _artistSelectionRevision++;
-                              });
-                            }
-                          },
-                        ),
-                  ],
-                ),
-              ),
-            ],
-            if (_visible &&
-                (ready.isEmpty ||
-                    (personalized && artist == null && songs.isEmpty)) &&
-                hidden == 0 &&
-                !_paused &&
-                missing.isEmpty &&
-                (pending.isNotEmpty || _loading || needsMore))
-              const _DiscoveryShelfPlaceholder(
-                  key: ValueKey('music-discovery-loading')),
-            if (missing.isNotEmpty || failed || _paused)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 12),
-                child: Text(
-                  _incomplete
-                      ? locals.musicDiscoverIncomplete
-                      : failed && songs.isNotEmpty
-                          ? locals.musicDiscoverRefreshFailed
-                          : locals.musicLoadError,
-                  key: const ValueKey('music-discovery-failure'),
-                ),
-              ),
-            if (hidden > 0)
-              CommunityHiddenNotice(
-                count: hidden,
-                showing: _showCommunityHidden,
-                onToggle: () => setState(
-                    () => _showCommunityHidden = !_showCommunityHidden),
-              ),
-            if (batch != null && songs.isNotEmpty)
-              MusicDiscoverySongSelection(
-                key: const ValueKey('music-discovery-selection'),
-                source: (
-                  session.database,
-                  session.app.profileId,
-                  session.app.sessionRevision,
-                  session.proxy,
-                  session.country,
-                  session.filters,
-                  _artistSelectionRevision,
-                  artist
-                ),
-                songs: [for (final (song, _) in songs) song.toVideo()],
-                isCurrent: () => _artist == artist && _sameConnection(session),
-                builder: (context, selection) => MusicDiscoveryGrid(
-                  key: const ValueKey('music-discovery-songs'),
-                  source: (session, artist, display),
-                  loading: (_loading && _loadingArtist == artist) || needsMore,
-                  onPageChanged: (page) {
-                    if (!identical(_displays[artist], display) ||
-                        artist != _artist ||
-                        !_current(session, artist)) {
-                      return;
-                    }
-                    setState(() {
-                      display.page = page;
-                      _pages[artist]?.visit(page);
-                    });
-                  },
-                  itemCount: songs.length,
-                  itemBuilder: (context, index) {
-                    final (song, matches) = songs[index];
-                    final MusicCardOrigin cardOrigin = (
-                      surface: MusicCardSurface.discovery,
-                      collectionId: artist,
-                      entryId: song.videoId,
-                    );
-                    final reason = batch.reasons[song.videoId];
-                    // Opening a menu can cancel a pending refresh. Its actions still
-                    // belong to this displayed list until the selection changes.
-                    bool currentCard() =>
-                        _artist == artist &&
-                        identical(_batches[artist]?.songs, batch.songs) &&
-                        _current(session, artist);
-                    bool currentSong() =>
-                        _artist == artist &&
-                        _current(session, artist) &&
-                        _batches[artist]
-                                ?.songs
-                                .any((row) => row.videoId == song.videoId) ==
-                            true &&
-                        playable(artist, [song]).isNotEmpty;
-                    Future<void> open() async {
-                      if (context.mounted && currentSong()) {
-                        await _openSong(
-                            context, song.toVideo(), locals.musicDiscover,
-                            cardOrigin: cardOrigin);
+    final discovery = Column(
+      key: const ValueKey('music-discovery'),
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (!_paused)
+          Row(children: [
+            Expanded(
+              child: widget.phone
+                  ? Text(locals.musicHomeDiscover,
+                      style: Theme.of(context).textTheme.titleLarge)
+                  : Text(locals.musicDiscoverHint,
+                      style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                          color:
+                              Theme.of(context).colorScheme.onSurfaceVariant)),
+            ),
+            IconButton.filledTonal(
+              key: const ValueKey('music-discovery-refresh'),
+              tooltip: locals.recommendationsRefreshShelf(
+                  artist ?? locals.musicDiscoverAllMusic),
+              onPressed: _loading && _loadingArtist == artist
+                  ? null
+                  : () {
+                      if (_artist != artist ||
+                          _loading && _loadingArtist == artist) {
+                        return;
                       }
-                    }
-
-                    final recommendation = MusicSongRecommendation(
-                        reason: reason,
-                        isCurrent: currentSong,
-                        onSnooze: () => showMusicDiscoverySnooze(
-                            context, visibility, song, currentSong),
-                        onFeedback: reason == null
-                            ? null
-                            : (feedback) => _feedback(
-                                session, artist, batch, song, feedback));
-                    final selected = selection.selected(index);
-                    final select = selection.toggle(index);
-                    final actions = MusicLibraryActions(
-                      videos: [song.toVideo()],
-                      onPlay: open,
-                      recommendation: recommendation,
-                      onSelectSong: select,
-                    );
-                    final card = MusicCatalogCard(
-                      key: ValueKey('music-discovery-${song.videoId}'),
-                      compact: true,
-                      title: song.title,
-                      subtitle: song.musicMetadata.artist,
-                      canOpenArtists: widget.phone ? currentSong : null,
-                      song: song,
-                      showPlayIndicator: true,
-                      cardOrigin: cardOrigin,
-                      badge: Row(mainAxisSize: MainAxisSize.min, children: [
-                        if (matches.isNotEmpty)
-                          Flexible(
-                              child: CommunityMatchLabels(
-                                  matches: matches, compact: true)),
-                        if (selected == null)
-                          actions
-                        else
-                          MusicSongSelectButton(
-                              selected: selected, onPressed: select),
-                      ]),
-                      selected: selected,
-                      onSelect: select,
-                      onLongPress: selected == null
-                          ? () => actions.openSongMenu(context)
-                          : null,
-                      onOpen: open,
-                    );
-                    return MusicBrowsePreload(
-                        song: song.toVideo(),
-                        index: index,
-                        likelySearchResult:
-                            index == display.page * musicDiscoveryPageSize,
-                        occurrence: musicCardOccurrence(cardOrigin, song.title),
-                        isCurrent: () => selected == null && currentSong(),
-                        child: MusicRecommendationImpression(
-                            track: song,
-                            isCurrent: () => selected == null && currentCard(),
-                            child: card));
-                  },
-                ),
-              )
-            else if (pending.isEmpty &&
-                !_incomplete &&
-                !_loading &&
-                !needsMore &&
-                missing.isEmpty &&
-                hidden == 0)
-              Text(locals.musicDiscoverEmpty,
-                  key: const ValueKey('music-discovery-empty')),
-            _offlineSelection(session,
-                selectedSongs: batch != null && songs.isNotEmpty
-                    ? () {
-                        if (_artist != artist ||
-                            !identical(_batches[artist]?.songs, batch.songs) ||
-                            !_current(session, artist)) {
-                          return const [];
+                      if (_loading) _cancelLoading();
+                      _load(session, artist, refresh: true);
+                    },
+              icon: _loading && _loadingArtist == artist
+                  ? const Icon(Icons.hourglass_top_rounded)
+                  : const Icon(Icons.refresh_rounded),
+            ),
+          ]),
+        if (_unchanged.contains(artist) &&
+            songs.isNotEmpty &&
+            !failed &&
+            !_paused)
+          Text(locals.musicDiscoverNoNewSongs,
+              key: const ValueKey('music-discovery-unchanged')),
+        if (ready.any((seed) => seed != null)) ...[
+          Text(locals.musicDiscoverByArtist),
+          const SizedBox(height: 6),
+          Padding(
+            padding: const EdgeInsets.only(bottom: 12),
+            child: Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                for (final seed in seeds)
+                  if (ready.contains(seed) || (personalized && seed == null))
+                    ChoiceChip(
+                      label: Text(seed ?? locals.musicDiscoverAllMusic,
+                          maxLines: 2, overflow: TextOverflow.ellipsis),
+                      selected: seed == artist,
+                      onSelected: (selected) {
+                        final available = personalized && seed == null
+                            ? _current(session, seed) &&
+                                scope == _scopeFor(recommendations)
+                            : readyNow(seed);
+                        if (selected && seed != artist && available) {
+                          _cancelHomeRefresh();
+                          setState(() {
+                            _loadingMore = null;
+                            _artist = seed;
+                            _artistSelectionRevision++;
+                          });
                         }
-                        return playable(artist, songs.map((row) => row.$1))
-                            .map((track) => track.toVideo())
-                            .toList(growable: false);
-                      }
-                    : null),
-            if (missing.isNotEmpty ||
-                _paused ||
-                connectionFailed ||
-                pages?.failure != null)
-              Wrap(
-                spacing: 8,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                children: [
-                  FilledButton.tonalIcon(
-                    key: const ValueKey('music-discovery-retry'),
-                    onPressed: _loading ||
-                            _cooldown != null ||
-                            (_incomplete && _loadingMore != null)
+                      },
+                    ),
+              ],
+            ),
+          ),
+        ],
+        if (_visible &&
+            (ready.isEmpty ||
+                (personalized && artist == null && songs.isEmpty)) &&
+            hidden == 0 &&
+            !_paused &&
+            missing.isEmpty &&
+            (pending.isNotEmpty || _loading || needsMore))
+          const _DiscoveryShelfPlaceholder(
+              key: ValueKey('music-discovery-loading')),
+        if (missing.isNotEmpty || failed || _paused)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 12),
+            child: Text(
+              _incomplete
+                  ? locals.musicDiscoverIncomplete
+                  : failed && songs.isNotEmpty
+                      ? locals.musicDiscoverRefreshFailed
+                      : locals.musicLoadError,
+              key: const ValueKey('music-discovery-failure'),
+            ),
+          ),
+        if (hidden > 0)
+          CommunityHiddenNotice(
+            count: hidden,
+            showing: _showCommunityHidden,
+            onToggle: () =>
+                setState(() => _showCommunityHidden = !_showCommunityHidden),
+          ),
+        if (batch != null && songs.isNotEmpty)
+          MusicDiscoverySongSelection(
+            key: const ValueKey('music-discovery-selection'),
+            source: (
+              session.database,
+              session.app.profileId,
+              session.app.sessionRevision,
+              session.proxy,
+              session.country,
+              session.filters,
+              _artistSelectionRevision,
+              artist
+            ),
+            songs: [for (final (song, _) in songs) song.toVideo()],
+            isCurrent: () => _artist == artist && _sameConnection(session),
+            builder: (context, selection) => MusicDiscoveryGrid(
+              key: const ValueKey('music-discovery-songs'),
+              source: (session, artist, display),
+              initialPage: display.page,
+              loading: (_loading && _loadingArtist == artist) || needsMore,
+              onPageChanged: (page) {
+                if (!identical(_displays[artist], display) ||
+                    artist != _artist ||
+                    !_current(session, artist)) {
+                  return;
+                }
+                setState(() {
+                  display.page = page;
+                  _pages[artist]?.visit(page);
+                });
+              },
+              itemCount: songs.length,
+              itemBuilder: (context, index) {
+                final (song, matches) = songs[index];
+                final MusicCardOrigin cardOrigin = (
+                  surface: MusicCardSurface.discovery,
+                  collectionId: artist,
+                  entryId: song.videoId,
+                );
+                final reason = batch.reasons[song.videoId];
+                // Opening a menu can cancel a pending refresh. Its actions still
+                // belong to this displayed list until the selection changes.
+                bool currentCard() =>
+                    _artist == artist &&
+                    identical(_batches[artist]?.songs, batch.songs) &&
+                    _current(session, artist);
+                bool currentSong() =>
+                    _artist == artist &&
+                    _current(session, artist) &&
+                    _batches[artist]
+                            ?.songs
+                            .any((row) => row.videoId == song.videoId) ==
+                        true &&
+                    playable(artist, [song]).isNotEmpty;
+                Future<void> open() async {
+                  if (context.mounted && currentSong()) {
+                    await _openSong(
+                        context, song.toVideo(), locals.musicDiscover,
+                        cardOrigin: cardOrigin);
+                  }
+                }
+
+                final recommendation = MusicSongRecommendation(
+                    reason: reason,
+                    isCurrent: currentSong,
+                    onSnooze: () => showMusicDiscoverySnooze(
+                        context, visibility, song, currentSong),
+                    onFeedback: reason == null
                         ? null
-                        : () {
-                            if (!_sameConnection(session) || !_pageVisible) {
-                              return;
-                            }
-                            if (pages?.failure != null) {
-                              setState(() {
-                                _clearPause();
-                                pages!.failure = null;
-                              });
-                              return;
-                            }
-                            final refreshPartial =
-                                (_paused || connectionFailed) &&
-                                    (pending.isEmpty || _incomplete) &&
-                                    missing.isEmpty;
-                            final refresh = _incomplete;
-                            setState(() {
-                              _clearPause();
-                              for (final seed in missing) {
-                                _failures.remove(seed);
-                                _batches.remove(seed);
-                              }
-                            });
-                            if (refreshPartial) {
-                              _load(session, artist, refresh: refresh);
-                            }
-                          },
-                    icon: const Icon(Icons.refresh),
-                    label: Text(locals.retry),
-                  ),
-                  if (_incomplete) const MusicInstanceSettingsButton(),
-                  if (connectionFailed)
-                    const BrowseOfflineMusicButton(
-                        key: ValueKey('music-discovery-browse-offline')),
-                ],
+                        : (feedback) =>
+                            _feedback(session, artist, batch, song, feedback));
+                final selected = selection.selected(index);
+                final select = selection.toggle(index);
+                final actions = MusicLibraryActions(
+                  videos: [song.toVideo()],
+                  onPlay: open,
+                  recommendation: recommendation,
+                  onSelectSong: select,
+                );
+                final card = MusicCatalogCard(
+                  key: ValueKey('music-discovery-${song.videoId}'),
+                  compact: true,
+                  title: song.title,
+                  subtitle: song.musicMetadata.artist,
+                  canOpenArtists: widget.phone ? currentSong : null,
+                  song: song,
+                  showPlayIndicator: true,
+                  cardOrigin: cardOrigin,
+                  badge: Row(mainAxisSize: MainAxisSize.min, children: [
+                    if (matches.isNotEmpty)
+                      Flexible(
+                          child: CommunityMatchLabels(
+                              matches: matches, compact: true)),
+                    if (selected == null)
+                      actions
+                    else
+                      MusicSongSelectButton(
+                          selected: selected, onPressed: select),
+                  ]),
+                  selected: selected,
+                  onSelect: select,
+                  onLongPress: selected == null
+                      ? () => actions.openSongMenu(context)
+                      : null,
+                  onOpen: open,
+                );
+                return MusicBrowsePreload(
+                    song: song.toVideo(),
+                    index: index,
+                    likelySearchResult:
+                        index == display.page * musicDiscoveryPageSize,
+                    occurrence: musicCardOccurrence(cardOrigin, song.title),
+                    isCurrent: () => selected == null && currentSong(),
+                    child: MusicRecommendationImpression(
+                        track: song,
+                        isCurrent: () => selected == null && currentCard(),
+                        child: card));
+              },
+            ),
+          )
+        else if (pending.isEmpty &&
+            !_incomplete &&
+            !_loading &&
+            !needsMore &&
+            missing.isEmpty &&
+            hidden == 0)
+          Text(locals.musicDiscoverEmpty,
+              key: const ValueKey('music-discovery-empty')),
+        _offlineSelection(session,
+            selectedSongs: batch != null && songs.isNotEmpty
+                ? () {
+                    if (_artist != artist ||
+                        !identical(_batches[artist]?.songs, batch.songs) ||
+                        !_current(session, artist)) {
+                      return const [];
+                    }
+                    return playable(artist, songs.map((row) => row.$1))
+                        .map((track) => track.toVideo())
+                        .toList(growable: false);
+                  }
+                : null),
+        if (missing.isNotEmpty ||
+            _paused ||
+            connectionFailed ||
+            pages?.failure != null)
+          Wrap(
+            spacing: 8,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              FilledButton.tonalIcon(
+                key: const ValueKey('music-discovery-retry'),
+                onPressed: _loading ||
+                        _cooldown != null ||
+                        (_incomplete && _loadingMore != null)
+                    ? null
+                    : () {
+                        if (!_sameConnection(session) || !_pageVisible) {
+                          return;
+                        }
+                        if (pages?.failure != null) {
+                          setState(() {
+                            _clearPause();
+                            pages!.failure = null;
+                          });
+                          return;
+                        }
+                        final refreshPartial = (_paused || connectionFailed) &&
+                            (pending.isEmpty || _incomplete) &&
+                            missing.isEmpty;
+                        final refresh = _incomplete;
+                        setState(() {
+                          _clearPause();
+                          for (final seed in missing) {
+                            _failures.remove(seed);
+                            _batches.remove(seed);
+                          }
+                        });
+                        if (refreshPartial) {
+                          _load(session, artist, refresh: refresh);
+                        }
+                      },
+                icon: const Icon(Icons.refresh),
+                label: Text(locals.retry),
               ),
-          ],
-        ),
-        preload && _allowGenrePreload);
+              if (_incomplete) const MusicInstanceSettingsButton(),
+              if (connectionFailed)
+                const BrowseOfflineMusicButton(
+                    key: ValueKey('music-discovery-browse-offline')),
+            ],
+          ),
+      ],
+    );
+    return _FreshSelection(
+        key: _freshSelection,
+        phone: widget.phone,
+        session: session,
+        filter: widget.filter,
+        preload: preload,
+        chartProviders: widget.chartProviders,
+        onChartSettled: (canContinue) {
+          if (mounted &&
+              identical(_session, session) &&
+              _allowGenrePreload != canContinue) {
+            setState(() => _allowGenrePreload = canContinue);
+          }
+        },
+        artists: [
+          for (final entry in library.entries
+              .where((entry) => entry.kind == MusicLibraryKind.artist)
+              .take(3))
+            entry.id,
+        ],
+        builder: (fresh) =>
+            widget.builder(fresh, discovery, preload && _allowGenrePreload));
   }
 }
 
@@ -2659,6 +2850,17 @@ class _MusicExplore extends StatefulWidget {
 class _MusicExploreState extends State<_MusicExplore>
     with WidgetsBindingObserver {
   final _recordings = <String, List<MusicTrack>>{};
+  final _recentGenres = <String, ({Object key, List<MusicTrack> songs})>{};
+
+  void _rememberGenre(String genre, Object key, List<MusicTrack> songs) {
+    _recentGenres.remove(genre);
+    if (songs.isEmpty) return;
+    _recentGenres[genre] = (key: key, songs: List.unmodifiable(songs));
+    if (_recentGenres.length > _previewLimit) {
+      _recentGenres.remove(_recentGenres.keys.first);
+    }
+  }
+
   final _portableGenres = <String>{};
   final _failedGenres = <String>{};
   final _refreshGenres = <String>{};
@@ -2752,6 +2954,7 @@ class _MusicExploreState extends State<_MusicExplore>
     if (pull != null) return pull.future;
     final next = _pull = Completer<void>();
     setState(() {
+      if (!failedOnly) _recentGenres.clear();
       if (!_preparing) {
         _refreshGenres.addAll(failedOnly ? _failedGenres : _previewGenres);
       }
@@ -2871,6 +3074,7 @@ class _MusicExploreState extends State<_MusicExplore>
       }
       _session = snapshot;
       _recordings.clear();
+      _recentGenres.clear();
       _portableGenres.clear();
       _failedGenres.clear();
       _refreshGenres.clear();
@@ -2903,10 +3107,10 @@ class _MusicExploreState extends State<_MusicExplore>
     final preferences = MusicGenrePreferences.read(owner, musicExploreGenres);
     // The published list is one request on selection. Speculative searches
     // for those genres can exhaust the instance budget before a tap.
-    final published = musicCatalogService.genreChartsForMarket(session.country);
     _previewGenres = preferences.visible
         .take(_previewLimit)
-        .where((genre) => !published.containsKey(genre))
+        .where((genre) =>
+            !musicCatalogService.hasGenreList(session.country, genre))
         .toList();
     if (active) {
       final cache = session.cache;
@@ -3058,34 +3262,59 @@ Future<void> _openSong(BuildContext context, Video song, String queueTitle,
 class _DiscoveryScroll extends StatelessWidget {
   final String storageKey;
   final ScrollController controller;
+  final Widget? chartSliver;
   final List<Widget> children;
 
   const _DiscoveryScroll(
       {required this.storageKey,
       required this.controller,
+      required this.chartSliver,
       required this.children});
 
   @override
   Widget build(BuildContext context) {
+    final horizontal =
+        musicDiscoveryHorizontalPadding(MediaQuery.sizeOf(context).width);
+    final padding = EdgeInsets.fromLTRB(horizontal, 8, horizontal, 32);
+    final key = PageStorageKey(storageKey);
+    const physics =
+        MusicListScrollPhysics(parent: AlwaysScrollableScrollPhysics());
     return Align(
       alignment: Alignment.topCenter,
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 1440),
-        child: SingleChildScrollView(
-          key: PageStorageKey(storageKey),
-          controller: controller,
-          primary: false,
-          physics: const AlwaysScrollableScrollPhysics(),
-          padding: EdgeInsets.fromLTRB(
-              MediaQuery.sizeOf(context).width < 600 ? 12 : 24,
-              8,
-              MediaQuery.sizeOf(context).width < 600 ? 12 : 24,
-              32),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: children,
-          ),
-        ),
+        child: chartSliver == null && !isTv
+            ? SingleChildScrollView(
+                key: key,
+                controller: controller,
+                primary: false,
+                physics: physics,
+                padding: padding,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: children,
+                ),
+              )
+            : CustomScrollView(
+                key: key,
+                controller: controller,
+                primary: false,
+                physics: physics,
+                slivers: [
+                  SliverPadding(
+                    padding: padding,
+                    sliver: SliverMainAxisGroup(
+                      slivers: [
+                        for (final child in children)
+                          if (identical(child, chartSliver))
+                            child
+                          else
+                            SliverToBoxAdapter(child: child),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
       ),
     );
   }
@@ -3178,6 +3407,7 @@ class _FreshSelection extends StatefulWidget {
   final List<String> artists;
   final bool preload;
   final ValueChanged<bool> onChartSettled;
+  final Widget Function(Widget? fresh) builder;
   final MusicChartProviders? chartProviders;
 
   const _FreshSelection(
@@ -3188,6 +3418,7 @@ class _FreshSelection extends StatefulWidget {
       required this.filter,
       required this.preload,
       this.chartProviders,
+      required this.builder,
       required this.onChartSettled});
 
   @override
@@ -3197,6 +3428,8 @@ class _FreshSelection extends StatefulWidget {
 class _FreshSelectionState extends State<_FreshSelection>
     with WidgetsBindingObserver {
   static const _shelfSize = 6;
+  final _chartSelection = MusicChartSelection();
+  final _header = GlobalKey();
   final _sourceFocus = {
     if (isTv)
       for (final source in MusicChartProvider.values) source: FocusNode(),
@@ -3254,7 +3487,7 @@ class _FreshSelectionState extends State<_FreshSelection>
   @override
   void initState() {
     super.initState();
-    _chartPreferences = MusicChartPreferences.read(_chartOwner);
+    _chartPreferences = _chartDefaults(MusicChartPreferences.read(_chartOwner));
     final state = WidgetsBinding.instance.lifecycleState;
     _foreground = state == null || state == AppLifecycleState.resumed;
     WidgetsBinding.instance.addObserver(this);
@@ -3276,7 +3509,8 @@ class _FreshSelectionState extends State<_FreshSelection>
       if (!identical(widget.session.database, oldWidget.session.database) ||
           widget.session.app.profileId != oldWidget.session.app.profileId) {
         _preferencesRevision++;
-        _chartPreferences = MusicChartPreferences.read(_chartOwner);
+        _chartPreferences =
+            _chartDefaults(MusicChartPreferences.read(_chartOwner));
       }
       _chartPrepared = false;
       _retryChartOnVisit = false;
@@ -3294,16 +3528,7 @@ class _FreshSelectionState extends State<_FreshSelection>
     } else if (widget.filter != oldWidget.filter ||
         !listEquals(widget.artists, oldWidget.artists)) {
       if (oldWidget.filter != widget.filter) {
-        if (widget.filter != MusicHomeFilter.charts) {
-          if (_chartProvider != MusicChartProvider.youtubeMusic) {
-            _cancelChart();
-            // Keep the preview, but let the registry check its expiry and
-            // connection on the next visible visit.
-            _chartPrepared = false;
-          }
-          _suspendGenreRequests();
-          _storePrepared = false;
-        }
+        if (widget.filter != MusicHomeFilter.charts) _endChartVisit();
         if (oldWidget.filter == MusicHomeFilter.charts &&
             _chartFailure != null) {
           _retryChartOnVisit = true;
@@ -3531,6 +3756,32 @@ class _FreshSelectionState extends State<_FreshSelection>
     return preferred;
   }
 
+  bool _reopenSpotifyChart() {
+    if (!widget.phone ||
+        widget.filter != MusicHomeFilter.charts ||
+        _chartProvider != MusicChartProvider.spotify) {
+      return false;
+    }
+    setState(_endChartVisit);
+    return true;
+  }
+
+  void _endChartVisit() {
+    if (_chartProvider != MusicChartProvider.youtubeMusic) {
+      _cancelChart();
+      // Keep the preview, but let the registry check its expiry and
+      // connection on the next visible visit.
+      _chartPrepared = false;
+    }
+    if (_temporarySpotifyGenre(_chartPreferences)) {
+      _chartPreferences = _chartPreferences.chooseGenre(null);
+      _resetGenreClassification();
+    } else {
+      _suspendGenreRequests();
+    }
+    _storePrepared = false;
+  }
+
   void _suspendGenreRequests() {
     if (_genreLoading) {
       _resetGenreClassification();
@@ -3554,6 +3805,18 @@ class _FreshSelectionState extends State<_FreshSelection>
     _genreFailed = false;
   }
 
+  // Spotify publishes one Top 50 per market. Phone genre filters apply
+  // only while the listener is browsing that edition.
+  bool _temporarySpotifyGenre(MusicChartPreferences preferences) =>
+      widget.phone &&
+      preferences.provider == MusicChartProvider.spotify &&
+      preferences.genres.containsKey(MusicChartProvider.spotify);
+
+  MusicChartPreferences _chartDefaults(MusicChartPreferences preferences) =>
+      _temporarySpotifyGenre(preferences)
+          ? preferences.chooseGenre(null)
+          : preferences;
+
   void _setChartPreferences(MusicChartPreferences preferences,
       {required bool reload}) {
     if (!_current(widget.session) || widget.filter != MusicHomeFilter.charts) {
@@ -3562,8 +3825,9 @@ class _FreshSelectionState extends State<_FreshSelection>
     final owner = _chartOwner;
     final session = widget.session;
     final revision = ++_preferencesRevision;
+    final saved = _chartDefaults(preferences);
     setState(() {
-      _chartPreferences = preferences;
+      _chartPreferences = reload ? saved : preferences;
       if (reload) {
         _cancelChart();
         _resetGenreClassification();
@@ -3580,7 +3844,7 @@ class _FreshSelectionState extends State<_FreshSelection>
     _preferencesWrite = _preferencesWrite.then((_) async {
       if (revision != _preferencesRevision || !_sameScope(session)) return;
       try {
-        await preferences.save(owner);
+        await saved.save(owner);
       } catch (_) {
         if (mounted && revision == _preferencesRevision && _current(session)) {
           ScaffoldMessenger.of(context).showSnackBar(
@@ -3802,6 +4066,12 @@ class _FreshSelectionState extends State<_FreshSelection>
     } catch (error) {
       if (!current()) return;
       if (error is MusicChartIncomplete) publishPartial(error.tracks);
+      if (external &&
+          error is MusicChartUnavailable &&
+          error.partial.length > _providerChart.length) {
+        _providerChart = error.partial;
+        _classifyChart();
+      }
       _chartFailure = error;
       if (error is InvidiousServiceError && musicDiscoveryMustStop(error)) {
         final delay = error.localRetryAfterFor(session.musicServer?.url);
@@ -3937,20 +4207,22 @@ class _FreshSelectionState extends State<_FreshSelection>
       if (_loading) _cancel();
       if (_chartScheduled || _chartRequest != null) _cancelChart();
     }
-    if (filter == null) return const SizedBox.shrink();
-    if (_wantsChart) {
-      _prepareChart(session);
-    }
+    if (filter == null) return widget.builder(null);
+    if (_wantsChart) _prepareChart(session);
     if (filter == MusicHomeFilter.charts) {
-      if (_chartProvider != MusicChartProvider.youtubeMusic) {
-        return _buildChart(context, session);
-      }
-      return ListenableBuilder(
-          listenable: session.playability.changes,
-          builder: (context, _) => _buildChart(context, session));
+      return widget.builder(_chartProvider != MusicChartProvider.youtubeMusic
+          ? _buildChart(context, session)
+          : ListenableBuilder(
+              listenable: session.playability.changes,
+              builder: (context, _) => _buildChart(context, session)));
     }
-    if (filter != MusicHomeFilter.forYou) return const SizedBox.shrink();
+    return widget.builder(filter == MusicHomeFilter.forYou
+        ? _buildReleases(context, session, visible)
+        : null);
+  }
 
+  Widget _buildReleases(
+      BuildContext context, _DiscoverySession session, bool visible) {
     if (visible) {
       final cache = session.cache;
       for (final id in widget.artists.where(_checkedReleaseCache.add)) {
@@ -4102,7 +4374,7 @@ class _FreshSelectionState extends State<_FreshSelection>
     final recommendations = session.genreRecommendations;
     late final tracks = recommendations.eligibleMusic(
         session.playability.genreSingles(_chartTracks),
-        limit: _shelfSize);
+        limit: musicChartMaximumLimit);
     late final stockRanks = {
       for (final (index, track) in _chartTracks.indexed)
         track.videoId: _stockChartRank(index, track),
@@ -4120,21 +4392,28 @@ class _FreshSelectionState extends State<_FreshSelection>
         ? null
         : _appleGenreMarket;
     final locals = AppLocalizations.of(context)!;
-    final entries = [
-      for (final entry in appleGenreMarket != null && !publishedGenre
-          ? _classifiedChart ?? const <MusicChartEntry>[]
-          : rankedRows)
-        if ((genre == null || isGenreChartRecording(entry)) &&
+    final entries = (appleGenreMarket != null && !publishedGenre
+            ? _classifiedChart ?? const <MusicChartEntry>[]
+            : rankedRows)
+        .where((entry) =>
+            (genre == null || isGenreChartRecording(entry)) &&
             (!stock || admittedById.containsKey(entry.id)) &&
             (genre == null ||
                 publishedGenre ||
                 appleGenreMarket != null ||
                 entry.genres.contains(genre)))
-          entry,
-    ];
+        .take(musicChartMaximumLimit)
+        .toList(growable: false);
     final loading = _chartScheduled || _chartRequest != null;
     final refresh = loading || _chartCoolingDown ? null : refreshShelves;
     final failure = _chartFailure;
+    final partialNotice = provider == MusicChartProvider.spotify &&
+            genre == null &&
+            failure != null &&
+            entries.isNotEmpty &&
+            entries.length < musicChartMaximumLimit
+        ? locals.musicChartPartialSpotify
+        : null;
     final sourceName = musicChartProviderLabel(provider);
     final marketName = musicChartCountryLabel(locals, market);
     final chartId = stock
@@ -4271,43 +4550,185 @@ class _FreshSelectionState extends State<_FreshSelection>
                 matchingIdentity: stock ? stockChartRecordingIdentity : null) ??
             const <MusicChartEntry>[]
         : const <MusicChartEntry>[];
-    final storeTitle = locals.musicChartFilteredTitle(
-        musicChartGenreLabel(genre ?? ''), 'iTunes Store');
-    final appleTitle = locals.musicChartFilteredTitle(
-        musicChartGenreLabel(genre ?? ''),
-        musicChartProviderLabel(MusicChartProvider.appleMusic));
-    MusicRankedChartRows appleRows({bool full = false}) => MusicRankedChartRows(
-          key: ValueKey(
-              ('genre-supplement', appleGenreMarket, genre, generation)),
-          entries: full ? additional : additional.take(_shelfSize).toList(),
+    final selection = fullSelection ?? _chartSelection;
+    final isCurrent = fullSelection == null ? current : sameSource;
+    final rows = MusicRankedChartRows(
+      key: ValueKey((chartId, genre, generation)),
+      entries: entries,
+      database: session.database,
+      profileId: session.app.profileId,
+      chartId: chartId,
+      title: chartTitle,
+      selection: selection,
+      isCurrent: isCurrent,
+      canDisplay: sameEdition,
+      catalogRecordings: recordings,
+      sliver: true,
+    );
+    MusicRankedChartRows supplement(
+            String id, String title, List<MusicChartEntry> songs) =>
+        MusicRankedChartRows(
+          key: ValueKey((id, generation)),
+          entries: songs,
           database: session.database,
           profileId: session.app.profileId,
-          chartId:
-              '${MusicChartProvider.appleMusic.name}:$appleGenreMarket:$genre',
-          title: appleTitle,
-          selection: full ? fullSelection : null,
-          isCurrent: full ? sameSource : current,
-          sliver: full,
+          chartId: id,
+          title: title,
+          selection: selection,
+          isCurrent: isCurrent,
+          canDisplay: sameEdition,
+          sliver: true,
         );
-    MusicRankedChartRows rows({bool full = false}) => MusicRankedChartRows(
-          key: ValueKey((chartId, genre, generation)),
-          entries: full ? entries : entries.take(_shelfSize).toList(),
-          database: session.database,
-          profileId: session.app.profileId,
-          chartId: chartId,
-          title: chartTitle,
-          selection: full ? fullSelection : null,
-          isCurrent: full ? sameSource : current,
-          catalogRecordings: recordings,
-          sliver: full,
+    final appleRows = additional.isEmpty
+        ? null
+        : supplement(
+            '${MusicChartProvider.appleMusic.name}:$appleGenreMarket:$genre',
+            musicChartProviderLabel(MusicChartProvider.appleMusic),
+            additional);
+    final storeSongs = storeRows.isEmpty
+        ? null
+        : supplement('itunes:$storefront:$genre', 'iTunes Store', storeRows);
+
+    Widget catalogSongs(List<MusicTrack> tracks, String collectionId,
+            {Map<String, int>? ranks,
+            required bool Function(MusicTrack) available}) =>
+        MusicDiscoverySongSelection(
+          sliver: true,
+          source: (
+            session.database,
+            session.app.profileId,
+            session.app.sessionRevision,
+            session.proxy,
+            collectionId
+          ),
+          songs: [for (final track in tracks) track.toVideo()],
+          isCurrent: isCurrent,
+          builder: (context, selection) => SliverList.builder(
+            key: ValueKey(
+                ranks == null ? 'music-chart-discovery' : 'music-home-chart'),
+            itemCount: tracks.length,
+            itemBuilder: (context, index) {
+              final track = tracks[index];
+              final MusicCardOrigin cardOrigin = (
+                surface: MusicCardSurface.chart,
+                collectionId: collectionId,
+                entryId: track.videoId,
+              );
+              Future<void> open() async {
+                if (!isCurrent() ||
+                    !available(track) ||
+                    session.playability.isCollectionUpload(track.toVideo()) ||
+                    recommendations.eligibleMusic([track]).isEmpty) {
+                  return;
+                }
+                await _openSong(context, track.toVideo(), chartTitle,
+                    cardOrigin: cardOrigin);
+              }
+
+              final selected = selection.selected(index);
+              final select = selection.toggle(index);
+              final actions = MusicLibraryActions(
+                videos: [track.toVideo()],
+                onPlay: open,
+                onSelectSong: select,
+              );
+              final row = MusicTopChartTrack(
+                key: ValueKey((collectionId, index, track.videoId)),
+                track: track,
+                rank: ranks?[track.videoId],
+                canOpenArtists: widget.phone ? isCurrent : null,
+                cardOrigin: cardOrigin,
+                selected: selected,
+                onSelect: select,
+                onHold: selected == null
+                    ? () => actions.openSongMenu(context)
+                    : null,
+                trailing: selected == null
+                    ? actions
+                    : MusicSongSelectButton(
+                        selected: selected, onPressed: select),
+                onOpen: open,
+              );
+              return MusicBrowsePreload(
+                  song: track.toVideo(),
+                  index: index,
+                  occurrence: musicCardOccurrence(cardOrigin, track.title),
+                  isCurrent: () => selected == null && isCurrent(),
+                  child: row);
+            },
+          ),
         );
 
+    final remaining = musicChartMaximumLimit -
+        entries.length -
+        additional.length -
+        storeRows.length;
+    final canFill = genre != null &&
+        remaining > 0 &&
+        musicExploreGenres.contains(genre) &&
+        !loading &&
+        !_genreLoading &&
+        !resumeGenre &&
+        !_storeLoading &&
+        (!needsStore || _storePrepared || _genreFailed) &&
+        failure == null &&
+        !_chartCoolingDown &&
+        (!stock || !_partialChartTracks) &&
+        session.eligible;
+    Widget? discovery;
+    if (canFill) {
+      final existingIds = <String>{
+        if (stock) ..._chartTracks.map((track) => track.videoId)
+      };
+      final existingTitles = {
+        for (final row in entries
+            .followedBy(additional)
+            .followedBy(storeRows)
+            .followedBy(hidden))
+          musicRecordingLabel(musicRecordingIdentity(row.title, row.artist).$1),
+      };
+      bool include(MusicTrack track) =>
+          !existingIds.contains(track.videoId) &&
+          !existingTitles.contains(musicRecordingLabel(
+              musicRecordingIdentity(track.title, track.artists.join(', '))
+                  .$1));
+      final collectionId = '$chartId:discover:$genre';
+      discovery = session.genreCollection(context, genre, sameSource,
+          key: ValueKey(
+              (collectionId, generation, genreRevision, accessRevision)),
+          readChart: !stock || !publishedGenre,
+          include: include,
+          limit: remaining,
+          builder: (context, songs, status) => SliverMainAxisGroup(slivers: [
+                if (songs.isNotEmpty) ...[
+                  SliverToBoxAdapter(
+                      child: Padding(
+                          padding:
+                              const EdgeInsetsDirectional.fromSTEB(8, 14, 8, 6),
+                          child: Semantics(
+                              header: true,
+                              child: Text(locals.musicHomeDiscover,
+                                  style: Theme.of(context)
+                                      .textTheme
+                                      .titleSmall)))),
+                  catalogSongs(songs, collectionId,
+                      available: (track) =>
+                          include(track) &&
+                          MusicGenreCollection.canList(
+                              track, session.playability)),
+                ],
+                if (status != null)
+                  SliverToBoxAdapter(child: status)
+                else if (songs.isEmpty && remaining == musicChartMaximumLimit)
+                  SliverToBoxAdapter(child: Text(locals.musicNoResults)),
+              ]));
+    }
     if (fullSelection != null) {
       return MusicRankedChartPage(
         attribution: edition == null ? sourceName : '$sourceName · $edition',
         market: marketName,
         genre: genre,
-        publishedGenre: publishedGenre,
+        partialNotice: partialNotice,
         appleGenreMarket: appleGenreMarket == null
             ? null
             : musicChartCountryLabel(locals, appleGenreMarket),
@@ -4322,22 +4743,11 @@ class _FreshSelectionState extends State<_FreshSelection>
           (final source?, final String market, _) => source.sourcePage(market),
           _ => null,
         },
-        rows: rows(full: true),
-        storeRows: storeRows.isEmpty
-            ? null
-            : MusicRankedChartRows(
-                key: ValueKey(('store', storefront, genre, generation)),
-                entries: storeRows,
-                database: session.database,
-                profileId: session.app.profileId,
-                chartId: 'itunes:$storefront:$genre',
-                title: storeTitle,
-                selection: fullSelection,
-                isCurrent: sameSource,
-                sliver: true,
-              ),
+        rows: rows,
+        discovery: discovery,
+        storeRows: storeSongs,
         storeSourcePage: storeSource,
-        appleRows: additional.isEmpty ? null : appleRows(full: true),
+        appleRows: appleRows,
         appleSourcePage: apple is RankedMusicChartGenreProvider &&
                 appleGenreMarket != null &&
                 genre != null
@@ -4365,10 +4775,11 @@ class _FreshSelectionState extends State<_FreshSelection>
       }
     }
 
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        MusicTopChartHeader(
+    return SliverMainAxisGroup(
+      slivers: [
+        SliverToBoxAdapter(
+            child: MusicTopChartHeader(
+          key: _header,
           compact: widget.phone,
           chart: stock ? chart : null,
           provider: provider,
@@ -4376,163 +4787,111 @@ class _FreshSelectionState extends State<_FreshSelection>
           market: marketName,
           edition: edition,
           genre: genre,
-          publishedGenre: publishedGenre,
           genres: _chartGenres,
           genreLoading: _genreLoading || _storeLoading,
-          appleGenreMarket: appleGenreMarket == null
-              ? null
-              : musicChartCountryLabel(locals, appleGenreMarket),
           onChooseProvider: (source) => _setChartPreferences(
               _chartPreferences.choose(source),
               reload: true),
           onChooseChart:
               stock ? () => _openCharts(context) : _chooseExternalMarket,
           onChooseGenre: _chooseGenre,
-          onExploreGenre: genre == null ||
-                  _chartCoolingDown ||
-                  !musicExploreGenres.contains(genre)
-              ? null
-              : () {
-                  if (!current()) return;
-                  // Opening a new route suspends any in-flight chart load.
-                  // The independent collection belongs to the Music session.
-                  session.openGenre(
-                      context,
-                      genre,
-                      () =>
-                          _sameScope(session) &&
-                          widget.filter == MusicHomeFilter.charts &&
-                          _chartProvider == provider &&
-                          _chartGenre == genre);
-                },
           onOpenChart: ranked
               ? (entries.isEmpty && additional.isEmpty || loading
                   ? null
                   : openRankedChart)
               : () => _openCharts(context, chart: chart),
           onRefresh: refresh,
-        ),
-        if (additional.isNotEmpty || storeRows.isNotEmpty)
-          Padding(
-            padding: const EdgeInsets.symmetric(vertical: 8),
-            child: Text(
-              [
-                '$sourceName · ${locals.musicTrackCount(entries.length)}',
-                if (additional.isNotEmpty)
-                  '$appleTitle · ${locals.musicTrackCount(additional.length)}',
-                if (storeRows.isNotEmpty)
-                  '$storeTitle · ${locals.musicTrackCount(storeRows.length)}',
-              ].join('\n'),
-              key: const ValueKey('music-chart-genre-counts'),
-              style: Theme.of(context).textTheme.bodySmall,
+        )),
+        if (_genreFailed && canSupplement && !loading)
+          SliverToBoxAdapter(
+            child: Wrap(
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                Text(locals.musicChartGenreUnavailable),
+                TextButton(
+                  key: const ValueKey('music-chart-genre-retry'),
+                  onPressed: () => _loadAppleGenres(refresh: true),
+                  child: Text(locals.retry),
+                ),
+              ],
             ),
           ),
-        if (ranked && entries.isNotEmpty)
-          rows()
-        else if (additional.isNotEmpty)
-          appleRows()
-        else if (!ranked && tracks.isNotEmpty)
-          MusicDiscoverySongSelection(
-            source: (
-              session.database,
-              session.app.profileId,
-              session.app.sessionRevision,
-              session.proxy,
-              chart.playlistId
-            ),
-            songs: [for (final track in tracks) track.toVideo()],
-            isCurrent: current,
-            builder: (context, selection) => MusicTopChartList(
-              key: const ValueKey('music-home-chart'),
-              itemCount: tracks.length,
-              itemBuilder: (context, index) {
-                final track = tracks[index];
-                final MusicCardOrigin cardOrigin = (
-                  surface: MusicCardSurface.chart,
-                  collectionId: chart.playlistId,
-                  entryId: track.videoId,
-                );
-                Future<void> open() async {
-                  if (!current() ||
-                      !_chartTracks
-                          .any((row) => row.videoId == track.videoId) ||
-                      session.playability.isCollectionUpload(track.toVideo()) ||
-                      recommendations.eligibleMusic([track]).isEmpty) {
-                    return;
-                  }
-                  await _openSong(context, track.toVideo(), chartTitle,
-                      cardOrigin: cardOrigin);
-                }
-
-                final selected = selection.selected(index);
-                final select = selection.toggle(index);
-                final actions = MusicLibraryActions(
-                  videos: [track.toVideo()],
-                  onPlay: open,
-                  onSelectSong: select,
-                );
-                final row = MusicTopChartTrack(
-                  key: ValueKey((chart.playlistId, index, track.videoId)),
-                  track: track,
-                  rank: stockRanks[track.videoId],
-                  canOpenArtists: widget.phone ? current : null,
-                  cardOrigin: cardOrigin,
-                  selected: selected,
-                  onSelect: select,
-                  onHold: selected == null
-                      ? () => actions.openSongMenu(context)
-                      : null,
-                  trailing: selected == null
-                      ? actions
-                      : MusicSongSelectButton(
-                          selected: selected, onPressed: select),
-                  onOpen: open,
-                );
-                return MusicBrowsePreload(
-                    song: track.toVideo(),
-                    index: index,
-                    occurrence: musicCardOccurrence(cardOrigin, track.title),
-                    isCurrent: () => selected == null && current(),
-                    child: row);
-              },
-            ),
-          )
-        else if (loading || _genreLoading || resumeGenre)
-          const _DiscoveryPlaceholder(
-            key: ValueKey('music-home-chart-loading'),
-            child: MusicTopChartLoading(),
-          )
-        else if (failure != null) ...[
-          Text(locals.musicLoadError),
-          Wrap(
-            spacing: 8,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: [
-              TextButton(
-                key: const ValueKey('music-home-fresh-retry'),
-                onPressed: refresh,
-                child: Text(locals.retry),
+        if (ranked && entries.isNotEmpty) rows,
+        for (final section in [appleRows, storeSongs].nonNulls) ...[
+          SliverToBoxAdapter(
+            child: Padding(
+              padding: const EdgeInsetsDirectional.fromSTEB(8, 14, 8, 6),
+              child: Semantics(
+                header: true,
+                child: Text(
+                    [
+                      section.title,
+                      if (storefront != null && storefront != market)
+                        musicChartCountryLabel(locals, storefront),
+                    ].join(' · '),
+                    style: Theme.of(context).textTheme.titleSmall),
               ),
-              if (isMusicBrowseConnectionFailure(failure))
-                const BrowseOfflineMusicButton(
-                    key: ValueKey('music-home-fresh-browse-offline')),
-            ],
+            ),
           ),
-        ] else if (!_genreFailed || !canSupplement)
-          Text(locals.musicNoResults),
-        if (_genreFailed && canSupplement && !loading) ...[
-          Text(locals.musicChartGenreUnavailable),
-          TextButton(
-            key: const ValueKey('music-chart-genre-retry'),
-            onPressed: () => _loadAppleGenres(refresh: true),
-            child: Text(locals.retry),
-          ),
+          section,
         ],
-        if ((additional.isNotEmpty ||
-                (ranked ? entries.isNotEmpty : tracks.isNotEmpty)) &&
-            failure != null &&
-            !loading)
-          Text(locals.musicDiscoverRefreshFailed),
+        if (!ranked && tracks.isNotEmpty)
+          catalogSongs(tracks, chart.playlistId,
+              ranks: stockRanks,
+              available: (track) =>
+                  _chartTracks.any((row) => row.videoId == track.videoId)),
+        if (discovery != null) discovery,
+        SliverToBoxAdapter(
+            child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (discovery == null &&
+                entries.isEmpty &&
+                additional.isEmpty &&
+                storeRows.isEmpty &&
+                (ranked || tracks.isEmpty))
+              if (loading || _genreLoading || resumeGenre || _storeLoading)
+                const _DiscoveryPlaceholder(
+                  key: ValueKey('music-home-chart-loading'),
+                  child: MusicTopChartLoading(),
+                )
+              else if (failure != null) ...[
+                Text(locals.musicLoadError),
+                Wrap(
+                  spacing: 8,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    TextButton(
+                      key: const ValueKey('music-home-fresh-retry'),
+                      onPressed: refresh,
+                      child: Text(locals.retry),
+                    ),
+                    if (isMusicBrowseConnectionFailure(failure))
+                      const BrowseOfflineMusicButton(
+                          key: ValueKey('music-home-fresh-browse-offline')),
+                  ],
+                ),
+              ] else if (!_genreFailed || !canSupplement)
+                Text(locals.musicNoResults),
+            if (partialNotice != null)
+              Wrap(
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  Text(partialNotice),
+                  TextButton(
+                    key: const ValueKey('music-chart-retry-partial'),
+                    onPressed: refresh,
+                    child: Text(locals.retry),
+                  ),
+                ],
+              )
+            else if ((additional.isNotEmpty ||
+                    (ranked ? entries.isNotEmpty : tracks.isNotEmpty)) &&
+                failure != null &&
+                !loading)
+              Text(locals.musicDiscoverRefreshFailed),
+          ],
+        )),
       ],
     );
   }

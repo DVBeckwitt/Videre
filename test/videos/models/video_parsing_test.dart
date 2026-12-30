@@ -181,13 +181,20 @@ void main() {
     expect(resolved.musicMetadata!.thumbnails, isEmpty);
     expect(resolved.queueEntryId, queued.queueEntryId);
     expect(resolved.genre, response.genre);
+    final hydrated = response.copyWith(
+        videoThumbnails: [freshFrame]).preservingMusicMetadataFrom(queued);
+    expect(hydrated.videoThumbnails.map((image) => image.url),
+        [freshFrame.url, '/vi/$id/mqdefault.jpg']);
     expect(
-        response
-            .copyWith(videoThumbnails: [freshFrame])
+        hydrated
             .preservingMusicMetadataFrom(queued)
             .videoThumbnails
-            .single,
-        same(freshFrame));
+            .map((image) => image.url),
+        [freshFrame.url, '/vi/$id/mqdefault.jpg']);
+    expect(
+        hydrated.preservingMusicMetadataFrom(queued
+            .copyWith(videoId: 'otherSong01', videoThumbnails: [wrongFrame])),
+        same(hydrated));
     expect(
         response
             .preservingMusicMetadataFrom(queued.copyWith(musicMetadata: null))

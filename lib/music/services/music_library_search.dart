@@ -290,6 +290,7 @@ class MusicLibrarySearch extends ChangeNotifier {
   final LocalMusicLibrary _device;
   final OnDeviceMusicDownloads _downloads;
   final _searchText = Expando<String>();
+  final _songTokens = Expando<List<String>>();
   final _deviceGroups = <MusicLibrarySearchType, List<MusicLibrarySearchHit>>{};
   List<LocalMusicTrack>? _groupTracks;
   late final Listenable fileChanges = Listenable.merge([_device, this]);
@@ -407,6 +408,21 @@ class MusicLibrarySearch extends ChangeNotifier {
       return musicSearchMatchesWithArtistAliases(terms, text, aliases);
     }
 
+    late final matcher = MusicSongSearchMatcher(query);
+    late final aliasTokens = <String, List<String>>{};
+    bool closeSong(
+        Object row, List<String?> Function() fields, Iterable<String> aliases) {
+      if (!matcher.enabled) return false;
+      final tokens =
+          _songTokens[row] ??= MusicSongSearchMatcher.tokens(fields());
+      if (aliases.isEmpty) return matcher.matchesTokens(tokens);
+      return matcher.matchesTokens([
+        ...tokens,
+        for (final alias in aliases)
+          ...(aliasTokens[alias] ??= MusicSongSearchMatcher.tokens([alias])),
+      ]);
+    }
+
     final library = MusicLibraryService.forProfile(database, profileId);
     late final aliases = library.artistAliases;
     MusicLibrarySearchHit? matchGroup(MusicLibrarySearchHit group) {
@@ -425,27 +441,31 @@ class MusicLibrarySearch extends ChangeNotifier {
     final owner = (database: database, profileId: profileId);
     final includeSongs = types.contains(MusicLibrarySearchType.songs);
     final includePlaylists = types.contains(MusicLibrarySearchType.playlists);
-    final bookmarks = <MusicLibrarySearchBookmark>[];
+    final hits = <MusicLibrarySearchHit>[];
+    final closeHits = <MusicLibrarySearchHit>[];
     for (final item in library.entries) {
       if (!types.contains(_bookmarkSearchType(item))) continue;
       final alias = item.kind == MusicLibraryKind.artist
           ? aliases[MusicArtistIdentity.catalog(item.id)]
           : null;
-      if (!matches(
-          item,
-          () => [
-                item.displayTitle,
-                item.subtitle,
-                item.album,
-                ...item.artistCredits.map((credit) => credit.name),
-              ],
-          [
-            if (alias != null) alias,
-            ...catalogArtistSearchAliases(aliases, item.artistCredits),
-          ])) {
+      final names = aliases.isEmpty
+          ? const <String>[]
+          : [
+              if (alias != null) alias,
+              ...catalogArtistSearchAliases(aliases, item.artistCredits),
+            ];
+      late final fields = [
+        item.displayTitle,
+        item.subtitle,
+        ...item.artistCredits.map((credit) => credit.name),
+      ];
+      final exact = matches(item, () => [...fields, item.album], names);
+      if (!exact &&
+          (item.kind != MusicLibraryKind.song ||
+              !closeSong(item, () => fields, names))) {
         continue;
       }
-      bookmarks.add(MusicLibrarySearchBookmark(
+      (exact ? hits : closeHits).add(MusicLibrarySearchBookmark(
         item,
         title: alias,
         artistByline: alias != null
@@ -453,40 +473,51 @@ class MusicLibrarySearch extends ChangeNotifier {
             : aliases.catalogArtistByline(item.subtitle, item.artistCredits),
       ));
     }
-    return [
-      ...bookmarks,
-      if (includePlaylists)
-        for (final playlist in _localPlaylists(database.forProfile(profileId)))
-          if (library.isMusicPlaylist(playlist) &&
-              matches(playlist, () => [playlist.title, playlist.author]))
-            MusicLibrarySearchPlaylist(playlist),
-      if (includeSongs && _readyOwner == owner)
-        for (final file in _downloads.entries(_device, profileId))
-          if (_fileCurrent(file) &&
-              matches(
-                  file.deviceTrack ?? file.download!,
-                  () => [
-                        file.title,
-                        file.artist,
-                        file.album,
-                        file.deviceTrack?.albumArtist,
-                        file.fileName,
-                        file.deviceTrack?.titleSort,
-                        file.deviceTrack?.artistSort,
-                        file.deviceTrack?.albumSort,
-                        file.deviceTrack?.albumArtistSort,
-                        ...fileArtistCreditNames(file),
-                      ],
-                  fileArtistSearchAliases(aliases, file)))
-            MusicLibrarySearchFile(file,
-                artistByline: musicFileArtistByline(aliases, file)),
-      if (_readyOwner == owner &&
-          _checkedSource == _deviceSource &&
-          _device.enabled &&
-          !_device.unavailable)
-        for (final group in _groups(types))
-          if (matchGroup(group) case final hit?) hit,
-    ];
+    if (includePlaylists) {
+      for (final playlist in _localPlaylists(database.forProfile(profileId))) {
+        if (library.isMusicPlaylist(playlist) &&
+            matches(playlist, () => [playlist.title, playlist.author])) {
+          hits.add(MusicLibrarySearchPlaylist(playlist));
+        }
+      }
+    }
+    if (includeSongs && _readyOwner == owner) {
+      for (final file in _downloads.entries(_device, profileId)) {
+        if (!_fileCurrent(file)) continue;
+        final row = file.deviceTrack ?? file.download!;
+        final names = aliases.isEmpty
+            ? const <String>[]
+            : fileArtistSearchAliases(aliases, file).toList(growable: false);
+        late final fields = [
+          file.title,
+          file.artist,
+          file.deviceTrack?.titleSort,
+          file.deviceTrack?.artistSort,
+          ...fileArtistCreditNames(file),
+        ];
+        final exact = matches(
+            row,
+            () => [
+                  ...fields,
+                  file.album,
+                  file.deviceTrack?.albumArtist,
+                  file.fileName,
+                  file.deviceTrack?.albumSort,
+                  file.deviceTrack?.albumArtistSort,
+                ],
+            names);
+        if (!exact && !closeSong(row, () => fields, names)) continue;
+        (exact ? hits : closeHits).add(MusicLibrarySearchFile(file,
+            artistByline: musicFileArtistByline(aliases, file)));
+      }
+    }
+    if (_readyOwner == owner &&
+        _checkedSource == _deviceSource &&
+        _device.enabled &&
+        !_device.unavailable) {
+      hits.addAll(_groups(types).map(matchGroup).nonNulls);
+    }
+    return hits..addAll(closeHits);
   }
 
   Iterable<MusicLibrarySearchHit> _groups(

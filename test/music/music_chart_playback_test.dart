@@ -15,16 +15,23 @@ import 'package:clipious/music/services/music_recording_matcher.dart';
 import 'package:clipious/music/services/invidious_music_catalog_service.dart';
 import 'package:clipious/music/services/music_chart_playback.dart';
 import 'package:clipious/music/views/components/music_ranked_chart.dart';
+import 'package:clipious/network/activity_instance_route.dart';
 import 'package:clipious/network/direct_http_client.dart';
 import 'package:clipious/network/http_request_cancellation.dart';
 import 'package:clipious/network/network_proxy.dart';
+import 'package:clipious/player/audio_playback_sources.dart';
 import 'package:clipious/player/models/backend_playback.dart';
+import 'package:clipious/player/models/music_playback_trace.dart';
 import 'package:clipious/player/models/music_startup_budget.dart';
+import 'package:clipious/player/models/playback_instance_fallback.dart';
 import 'package:clipious/router.dart';
+import 'package:clipious/settings/models/backend_selector.dart';
 import 'package:clipious/service.dart';
 import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/settings/models/errors/invidious_service_error.dart';
+import 'package:clipious/utils/request_cookies.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
+import 'package:clipious/videos/models/adaptive_format.dart';
 import 'package:clipious/videos/models/db/history_video_cache.dart';
 import 'package:clipious/videos/models/music_metadata.dart';
 import 'package:clipious/videos/models/video.dart';
@@ -32,6 +39,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:just_audio/just_audio.dart' show ProgressiveAudioSource;
 
 const _removed = 'leftthelist';
 const _badMedia = 'invalidbody';
@@ -223,6 +231,1371 @@ void main() {
     await NetworkProxy.instance.initialize(saved: '{}', configureNative: false);
     return database;
   }
+
+  test('chart search uses only the song and primary performer', () {
+    for (final (title, credit, query) in [
+      ('VOGUE (feat. One & Two)', 'Lead,\u00a0One,\u00a0Two', 'VOGUE Lead'),
+      ('VOGUE [ft. Three]', 'Lead & Three', 'VOGUE Lead'),
+      ('VOGUE (with One)', 'Lead featuring One', 'VOGUE Lead'),
+      ('VOGUE (feat. One) (Remix)', 'Lead, One', 'VOGUE (Remix) Lead'),
+      ('Song (Live)', 'A&B', 'Song (Live) A&B'),
+      ('Song', 'Lead & Guest, Second', 'Song Lead'),
+      ('Song', 'Lead feat. Guest, Second', 'Song Lead'),
+      ('Song', 'Lead × Guest', 'Song Lead'),
+      ('Song', 'North & South,\u00a0Guest', 'Song North & South'),
+      ('Song', 'Earth, Wind & Fire,\u00a0Guest', 'Song Earth, Wind & Fire'),
+    ]) {
+      final entry = MusicChartEntry(title: title, artist: credit, rank: 1);
+      expect(musicChartCatalogQuery(entry), query, reason: credit);
+      expect(entry.artist, credit);
+      expect(entry.title, title);
+    }
+  });
+
+  for (final (label, uploader) in [
+    ('Lead - VOGUE (Official Audio) ft. One, Two', 'Lead'),
+    ('VOGUE (feat. Someone Else)', 'Lead - Topic'),
+    ('Lead - VOGUE (Official Lyric Video)', 'Lead'),
+    ('Lead & One - VOGUE (Lyric Video)', 'Lead Official'),
+    ('Lead - VOGUE [Official Visualizer]', 'Lead'),
+    ('Lead - VOGUE (Official Video)', 'Lead and One'),
+    ('Lead - VOGUE (Audio)', 'Lead'),
+    ('Lead - VOGUE', 'Lead'),
+  ]) {
+    test('a verified chart ID reaches the player without a byte probe: $label',
+        () async {
+      final database = await openChartDatabase();
+      const server = Server(url: 'https://charts.invalid', inUse: true);
+      await database.upsertServer(server);
+      final probes = <String>[];
+      final policy = MusicRecommendationPlayability.installForTesting(database,
+          primary: server, preflight: (video, _, __) async {
+        probes.add(video.videoId);
+        return null;
+      });
+      final row = {
+        ..._row(_playable),
+        'title': label,
+        'author': uploader,
+        'authorVerified': true,
+        'lengthSeconds': 142,
+      };
+      final paths = <String>[];
+      final client = MockClient((request) async {
+        final path = request.url.path;
+        paths.add(path == '/api/v1/search'
+            ? request.url.queryParameters['q']!
+            : path);
+        final body = path == '/api/v1/search'
+            ? [row]
+            : {
+                ...row,
+                'genre': '',
+                'adaptiveFormats': [
+                  {
+                    'url': 'https://charts.invalid/videoplayback/$_playable',
+                    'itag': '140',
+                    'type': 'audio/mp4',
+                    'bitrate': '128000',
+                  }
+                ],
+              };
+        return http.Response.bytes(utf8.encode(jsonEncode(body)), 200,
+            headers: {'content-type': 'application/json'}, request: request);
+      });
+      addTearDown(client.close);
+      final api = Service(httpClient: client);
+      addTearDown(api.clearSessionCaches);
+      final catalog = InvidiousMusicCatalogService(api: api);
+      final preparation = MusicChartPreparation.forProfile(
+          database, database.profileId, catalog);
+      const apple = MusicChartEntry(
+          title: 'VOGUE (feat. One & Two)', artist: 'Lead', rank: 5);
+      const spotify = MusicChartEntry(
+          title: 'VOGUE',
+          artist: 'Lead,\u00a0Three',
+          durationSeconds: 312,
+          rank: 12);
+      final result = await preparation.warm(apple, isCurrent: () => true);
+      expect(result?.preferred?.videoId, _playable);
+      final issued =
+          await preparation.playbackCandidates(spotify, isCurrent: () => true);
+      expect(issued.single.videoId, _playable);
+      expect(issued.single.adaptiveFormats, anyOf(isNull, isEmpty));
+      expect(policy.isKnownPlayable(issued.single), isFalse);
+      final route = await ActivityInstanceRoute.resolve(
+          database, InstanceActivity.music,
+          publicContent: true, allowSharedBackups: false);
+      final resolved = await MusicPlaybackTrace.withRole(
+          MusicRequestRole.selected,
+          () => api.getActivityVideo(issued.single.videoId, route,
+              loadObserver: VideoLoadObserver(
+                  isCurrent: () => true,
+                  onRetry: () => fail('Prepared details should need no retry'),
+                  usePreparedMusic: true,
+                  useRecentMusic: issued.single.musicMetadata != null)));
+      expect(resolved.playbackSourceId, isA<PreparedMusicSource>());
+      expect(resolved.adaptiveFormats?.single.itag, '140');
+      expect(probes, isEmpty);
+      expect(paths, ['VOGUE Lead', '/api/v1/videos/$_playable']);
+    });
+  }
+
+  for (final (scenario, tapFirst) in [
+    for (final scenario in [
+      'official audio',
+      'hold then tap',
+      'verified topic',
+      'warm official audio',
+      'Music genre',
+      'missing DASH',
+      'Sports genre',
+      'plain upload',
+      'reaction',
+      'wrong title',
+      'wrong artist',
+      'unverified publisher',
+      'invalid channel',
+      'not listed',
+      'upcoming',
+    ])
+      (scenario, false),
+    ('Music genre', true),
+    ('missing DASH', true),
+    ('unverified publisher', true),
+  ]) {
+    final label = tapFirst ? 'tap then hold, $scenario' : scenario;
+    test('chart menu with incomplete Invidious details: $label', () async {
+      final database = await openChartDatabase();
+      const server = Server(url: 'https://charts.invalid', inUse: true);
+      await database.upsertServer(server);
+      final probes = <String>[];
+      final proof = MusicRecommendationPlayability.installForTesting(database,
+          primary: server, preflight: (video, _, __) async {
+        probes.add(video.videoId);
+        return null;
+      });
+      const entry =
+          MusicChartEntry(title: 'First song', artist: 'Lead', rank: 5);
+      final topic = scenario == 'verified topic';
+      final listing = {
+        ..._row(_playable),
+        'title': topic ? entry.title : 'Lead - First song (Official Audio)',
+        'author': topic ? 'Lead - Topic' : 'Lead',
+        'authorVerified': true,
+      };
+      final details = {
+        ...listing,
+        'genre': switch (scenario) {
+          'Music genre' => 'Music',
+          'Sports genre' => 'Sports',
+          _ => '',
+        },
+        'lengthSeconds': 0,
+        'formatStreams': [],
+        'adaptiveFormats': [],
+        if (scenario != 'missing DASH')
+          'dashUrl': '${server.url}/api/manifest/dash/id/$_playable',
+        if (scenario == 'plain upload') 'title': 'Lead - First song',
+        if (scenario == 'reaction')
+          'title': 'Lead - First song (Official Audio) Reaction',
+        if (scenario == 'wrong title')
+          'title': 'Lead - Next song (Official Audio)',
+        if (scenario == 'wrong artist') 'author': 'Another performer',
+        if (scenario == 'unverified publisher') 'authorVerified': false,
+        if (scenario == 'invalid channel') 'authorId': 'not-a-channel',
+        if (scenario == 'not listed') 'isListed': false,
+        if (scenario == 'upcoming') 'isUpcoming': true,
+      };
+      final paths = <String>[];
+      final client = MockClient((request) async {
+        final path = request.url.path;
+        paths.add(path);
+        final body = path == '/api/v1/search' ? [listing] : details;
+        return http.Response.bytes(utf8.encode(jsonEncode(body)), 200,
+            request: request, headers: {'content-type': 'application/json'});
+      });
+      addTearDown(client.close);
+      final api = Service(httpClient: client);
+      addTearDown(api.clearSessionCaches);
+      final preparation = MusicChartPreparation.forProfile(
+          database, database.profileId, InvidiousMusicCatalogService(api: api));
+      if (scenario == 'warm official audio') {
+        final warm = await preparation.warm(entry, isCurrent: () => true);
+        expect(warm?.preferred, isNull);
+      }
+      if (tapFirst) {
+        final tap = await preparation.prepare(entry, isCurrent: () => true);
+        expect(tap?.preferred, isNull);
+        expect(tap?.directRecordingIds, isEmpty);
+        expect(
+            await preparation.playbackCandidates(entry, isCurrent: () => true),
+            isEmpty);
+      }
+      final result = await preparation.prepare(entry,
+          isCurrent: () => true,
+          forMenu: true,
+          retry: tapFirst &&
+              preparation.resultFor(entry)?.routeUnavailable == true);
+      expect(paths, contains('/api/v1/videos/$_playable'));
+      expect(result?.preferred, isNull);
+      expect(result?.directRecordingIds, isEmpty);
+      final admitted = const {
+        'official audio',
+        'hold then tap',
+        'verified topic',
+        'warm official audio',
+        'Music genre',
+        'missing DASH',
+      }.contains(scenario);
+      if (admitted) {
+        final recording = result!.menuRecording;
+        expect(recording?.videoId, _playable);
+        expect(recording?.canRoutePublicly, isTrue);
+        expect(recording?.musicMetadata, isNotNull);
+        expect(proof.isKnownPlayable(recording!), isFalse);
+        expect(preparation.allowsSongMenu(recording), isTrue);
+        expect(result.equivalents, isEmpty);
+        if (scenario != 'hold then tap') {
+          expect(
+              await preparation.playbackCandidates(entry,
+                  isCurrent: () => true),
+              isEmpty);
+        }
+      } else {
+        expect(result?.menuRecording, isNull);
+      }
+      if (scenario == 'hold then tap') {
+        final beforeTap = paths.length;
+        details['lengthSeconds'] = 212;
+        details['adaptiveFormats'] = [
+          {
+            'url': '${server.url}/videoplayback/$_playable',
+            'itag': '140',
+            'type': 'audio/mp4',
+            'bitrate': '128000',
+          }
+        ];
+        final tap = await preparation.prepare(entry, isCurrent: () => true);
+        expect(paths.skip(beforeTap), contains('/api/v1/videos/$_playable'));
+        expect(tap?.preferred?.videoId, _playable);
+        expect(tap?.directRecordingIds, {_playable});
+        final candidates =
+            await preparation.playbackCandidates(entry, isCurrent: () => true);
+        expect(candidates.single.videoId, _playable);
+      }
+      expect(probes, isEmpty);
+      expect(paths.toSet(), {'/api/v1/search', '/api/v1/videos/$_playable'});
+    });
+  }
+
+  testWidgets(
+      'chart menu with incomplete Invidious details: does not wait for a stalled peer',
+      (tester) async {
+    final database = (await tester.runAsync(openChartDatabase))!;
+    const server = Server(url: 'https://charts.invalid', inUse: true);
+    await tester.runAsync(() => database.upsertServer(server));
+    MusicChartPreparation.installClockForTesting(
+        database, tester.binding.clock.now);
+    final probes = <String>[];
+    MusicRecommendationPlayability.installForTesting(database, primary: server,
+        preflight: (candidate, _, __) async {
+      probes.add(candidate.videoId);
+      return null;
+    });
+    const entry = MusicChartEntry(title: 'First song', artist: 'Lead', rank: 5);
+    Map<String, Object?> listing(String id) => {
+          ..._row(id),
+          'title': 'Lead - First song (Official Audio)',
+          'author': 'Lead',
+          'authorVerified': true,
+        };
+    final details = <String>[];
+    final first = Completer<void>();
+    final slow = Completer<void>();
+    final client = MockClient((request) async {
+      final id = request.url.pathSegments.last;
+      final Object body;
+      if (id == 'search') {
+        body = [listing(_playable), listing(_badMedia)];
+      } else {
+        details.add(id);
+        await (id == _playable ? first : slow).future;
+        body = {
+          ...listing(id),
+          'genre': '',
+          'lengthSeconds': 0,
+          'adaptiveFormats': [],
+          'formatStreams': [],
+          'dashUrl': '${server.url}/api/manifest/dash/id/$id',
+        };
+      }
+      return http.Response.bytes(utf8.encode(jsonEncode(body)), 200,
+          request: request, headers: {'content-type': 'application/json'});
+    });
+    addTearDown(client.close);
+    final api = Service(httpClient: client);
+    final preparation = MusicChartPreparation.forProfile(
+        database, database.profileId, InvidiousMusicCatalogService(api: api));
+    MusicChartPreparationResult? result;
+    final pending = preparation
+        .prepare(entry, isCurrent: () => true, forMenu: true)
+        .then((value) => result = value);
+    await tester.pump();
+    first.complete();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 650));
+    final beforePeer = result;
+    slow.complete();
+    await tester.pump();
+    api.clearSessionCaches();
+    expect(details, unorderedEquals([_playable, _badMedia]));
+    expect(beforePeer?.menuRecording?.videoId, _playable);
+    expect(beforePeer?.preferred, isNull);
+    expect(beforePeer?.directRecordingIds, isEmpty);
+    expect(await pending, same(beforePeer));
+    expect(probes, isEmpty);
+  });
+
+  for (final mode in [
+    'recovers',
+    'still empty',
+    'another song',
+    'unverified',
+    'another artist',
+    'warm',
+    'refusal',
+    'other match',
+    'two incomplete',
+    'three incomplete',
+  ]) {
+    test('one selected recheck of an incomplete official upload: $mode',
+        () async {
+      final database = await openChartDatabase();
+      const server = Server(url: 'https://charts.invalid', inUse: true);
+      await database.upsertServer(server);
+      MusicRecommendationPlayability.installForTesting(database,
+          primary: server,
+          preflight: (_, __, ___) async => fail('Do not probe empty metadata'));
+      const entry = MusicChartEntry(
+          title: "Choosin' Texas", artist: 'Ella Langley', rank: 1);
+      Map<String, Object?> listing(String id) => {
+            ..._row(id),
+            'title': "Ella Langley - Choosin' Texas (Official Lyric Video)",
+            'author': 'Ella Langley',
+            'authorVerified': true,
+          };
+      final details = <String>[];
+      final queries = <String>[];
+      final client = MockClient((request) async {
+        final id = request.url.pathSegments.last;
+        final Object body;
+        if (id == 'search') {
+          final q = request.url.queryParameters['q']!;
+          queries.add(q);
+          body = [
+            listing(_playable),
+            if (mode == 'other match' || mode.endsWith(' incomplete'))
+              listing(_badMedia),
+            if (mode == 'three incomplete') listing(_removed),
+          ];
+        } else {
+          final refreshed = details.contains(id) ||
+              (mode == 'other match' && id == _badMedia);
+          details.add(id);
+          if (mode == 'refusal' && refreshed) {
+            return http.Response('', 429,
+                request: request, headers: {'retry-after': '60'});
+          }
+          body = {
+            ...listing(id),
+            if (mode == 'another artist') 'author': 'Unrelated publisher',
+            if (mode == 'unverified') 'authorVerified': false,
+            if (!refreshed || mode == 'still empty') ...{
+              'genre': '',
+              'lengthSeconds': 0,
+              'adaptiveFormats': [],
+              'formatStreams': [],
+              'dashUrl': '${server.url}/api/manifest/dash/id/$id',
+            } else ...{
+              'genre': 'Music',
+              if (mode == 'another song')
+                'title': 'Ella Langley - Another Song (Official Video)',
+              'adaptiveFormats': [
+                {
+                  'url': '${server.url}/videoplayback/$id',
+                  'itag': '140',
+                  'type': 'audio/mp4',
+                  'bitrate': '128000',
+                }
+              ],
+            },
+          };
+        }
+        return http.Response.bytes(utf8.encode(jsonEncode(body)), 200,
+            request: request, headers: {'content-type': 'application/json'});
+      });
+      addTearDown(client.close);
+      final api = Service(httpClient: client);
+      final preparation = MusicChartPreparation.forProfile(
+          database, database.profileId, InvidiousMusicCatalogService(api: api));
+      final result = await (mode == 'warm'
+          ? preparation.warm(entry, isCurrent: () => true)!
+          : preparation.prepare(entry, isCurrent: () => true));
+      if (mode.endsWith(' incomplete')) {
+        expect(details, hasLength(3));
+        expect(
+            details.toSet(),
+            mode == 'two incomplete'
+                ? {_playable, _badMedia}
+                : {_playable, _badMedia, _removed});
+        expect(queries, hasLength(1));
+        expect(result?.incompleteMetadata, mode == 'three incomplete');
+      } else {
+        final once = const {
+          'unverified',
+          'another artist',
+          'warm',
+          'other match'
+        }.contains(mode);
+        expect(details.where((id) => id == _playable), hasLength(once ? 1 : 2));
+      }
+      final expected = switch (mode) {
+        'recovers' => _playable,
+        'other match' => _badMedia,
+        'two incomplete' => details.last,
+        _ => null,
+      };
+      expect(result?.preferred?.videoId, expected);
+      expect(
+          result?.directRecordingIds, expected == null ? isEmpty : {expected});
+      if (expected != null || mode == 'refusal') expect(queries, hasLength(1));
+      if (mode == 'refusal') expect(result?.instanceUnavailable, isTrue);
+      api.clearSessionCaches();
+    });
+  }
+
+  for (final mode in [
+    'incomplete',
+    'slow first',
+    'slow second',
+    'empty alternate',
+    'retry tap',
+    'disabled',
+    'no retries',
+    'revoked',
+    'cooldown',
+  ]) {
+    testWidgets('selected chart backend recovery: $mode', (tester) async {
+      final database = (await tester.runAsync(openChartDatabase))!;
+      final selector = BackendSelector(
+          'COMPANION_ID',
+          const [
+            BackendOption('1', 'First'),
+            BackendOption('2', 'Second'),
+          ],
+          automaticFallback: mode != 'disabled');
+      final account = selector.withSelection(
+          Server(
+              url: 'https://charts.invalid',
+              inUse: true,
+              backendSelector: selector),
+          '1');
+      await tester.runAsync(() async {
+        await database.upsertServer(account);
+        await database.useServer(account);
+        if (mode == 'no retries') {
+          await PlaybackInstanceFallback.saveBackendRetries(database, 0);
+        }
+      });
+      MusicChartPreparation.installClockForTesting(
+          database, tester.binding.clock.now);
+      MusicRecommendationPlayability.installForTesting(database,
+          primary: account,
+          preflight: (_, __, ___) async =>
+              fail('Do not probe an incomplete listing'));
+      const entry = MusicChartEntry(title: _title, artist: _artist, rank: 1);
+      Map<String, Object?> listed(String id) => {
+            ..._row(id),
+            'authorVerified': true,
+            'author': _artist,
+            'title': '$_artist - $_title (Official Video)'
+          };
+      final backends = <String?>[];
+      final origins = <String>{};
+      final queries = <String>[];
+      final stall = Completer<void>();
+      var active = true;
+      final client = MockClient((request) async {
+        origins.add(request.url.origin);
+        final id = request.url.pathSegments.last;
+        final Object body;
+        if (id == 'search') {
+          final q = request.url.queryParameters['q']!;
+          queries.add(q);
+          body = [
+            listed(q.endsWith(' Topic') && mode == 'slow second'
+                ? _badMedia
+                : _playable)
+          ];
+        } else {
+          final backend = requestCookieValue(request.headers, 'COMPANION_ID');
+          backends.add(backend);
+          if (mode == 'cooldown') {
+            return http.Response('', 429,
+                request: request, headers: {'retry-after': '60'});
+          }
+          if (mode == 'revoked') active = false;
+          if ((mode == 'slow first' || mode == 'empty alternate') &&
+                  backends.length == 1 ||
+              mode == 'slow second' && backends.length == 2) {
+            await stall.future;
+          }
+          final full =
+              backend == '2' && mode != 'empty alternate' || id == _badMedia;
+          body = {
+            ...listed(id),
+            if (!full) ...{
+              'lengthSeconds': 0,
+              'genre': '',
+              'formatStreams': [],
+              'adaptiveFormats': [],
+              'dashUrl': '${account.url}/api/manifest/dash/id/$id',
+            } else ...{
+              'genre': 'Music',
+              'adaptiveFormats': [
+                {
+                  'url': '${account.url}/videoplayback/$id',
+                  'itag': '140',
+                  'type': 'audio/mp4',
+                  'bitrate': '128000',
+                }
+              ],
+            }
+          };
+        }
+        return http.Response.bytes(utf8.encode(jsonEncode(body)), 200,
+            request: request, headers: {'content-type': 'application/json'});
+      });
+      addTearDown(client.close);
+      final api = Service(httpClient: client);
+      final prep = MusicChartPreparation.forProfile(
+          database, database.profileId, InvidiousMusicCatalogService(api: api));
+      final loading = prep.prepare(entry,
+          isCurrent: () => active, retry: mode == 'retry tap');
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 6));
+      final withinBudget = List.of(backends);
+      await tester.pump(const Duration(seconds: 4));
+      stall.complete();
+      await tester.pump();
+      final result = await loading;
+      expect(origins, {account.url});
+      expect(
+          selector.selectedValue(database.getAccount(account.accountId)!), '1');
+      if (mode == 'revoked' || mode == 'cooldown') {
+        expect(backends, ['1']);
+        expect(queries, hasLength(1));
+        if (mode == 'revoked') expect(result, isNull);
+        if (mode == 'cooldown') expect(result?.instanceUnavailable, isTrue);
+      } else if (mode == 'empty alternate') {
+        expect(backends, ['1', '2']);
+        expect(result?.preferred, isNull);
+      } else if (mode == 'disabled' || mode == 'no retries') {
+        expect(backends, everyElement('1'));
+        expect(result?.preferred, isNull);
+      } else {
+        final topic = mode == 'slow second';
+        expect(withinBudget, ['1', '2', if (topic) '1']);
+        expect(result?.preferred?.videoId, topic ? _badMedia : _playable);
+        expect(queries, hasLength(topic ? 2 : 1));
+        if (!topic) {
+          expect(api.preparedChartRecording(_playable, account), isNull);
+        }
+      }
+      api.clearSessionCaches();
+    });
+  }
+
+  for (final mode in [
+    'three missing',
+    'faster alternate',
+    'paused timing',
+    'second alternate',
+    'delayed alternate',
+    'stalled alternate',
+    'all empty',
+    'mixed batch',
+    'slow peer',
+    'late empty peer',
+    'expired peers',
+    'late primary',
+    'primary wins race',
+    'late refusal',
+    'backup unavailable',
+    'backup refusal',
+    'late tap',
+    'very late tap',
+    'slow warm',
+    'history',
+    'only backend',
+    'bad peer',
+    'lost tap',
+    'warm only',
+    'disabled',
+    'retry limit',
+    'refusal',
+    'revoked',
+    'wrong title',
+    'wrong artist',
+    'unlisted',
+    'unverified',
+  ]) {
+    testWidgets('selected chart recovers incomplete batch: $mode',
+        (tester) async {
+      final database = (await tester.runAsync(openChartDatabase))!;
+      final selector = BackendSelector(
+          'COMPANION_ID',
+          [
+            const BackendOption('1', 'First'),
+            if (mode != 'only backend') ...const [
+              BackendOption('2', 'Second'),
+              BackendOption('3', 'Third'),
+            ]
+          ],
+          automaticFallback: mode != 'disabled');
+      final account = selector.withSelection(
+          Server(
+              url: 'https://charts.invalid',
+              inUse: true,
+              backendSelector: selector),
+          '1');
+      await tester.runAsync(() async {
+        await database.upsertServer(account);
+        await database.useServer(account);
+        await PlaybackInstanceFallback.saveBackendRetries(
+            database, mode == 'retry limit' ? 1 : 2);
+      });
+      MusicChartPreparation.installClockForTesting(
+          database, tester.binding.clock.now);
+      final proof = MusicRecommendationPlayability.installForTesting(database,
+          primary: account,
+          preflight: (_, __, ___) async => fail('Never probe a listing'));
+      const entry = MusicChartEntry(title: _title, artist: _artist, rank: 1);
+      Map<String, Object?> listing(String id) => {
+            ..._row(id),
+            'author': _artist,
+            'authorVerified': mode != 'unverified',
+            'title': '$_artist - $_title (Official Audio)',
+          };
+      if (mode == 'bad peer') {
+        final failed = Video.fromJson(listing(_badMedia));
+        proof.recordPlayback(failed, BackendPlayback(account),
+            MusicPlayabilityOutcome.unavailable);
+        expect(proof.isKnownUnplayable(failed), isTrue);
+      }
+      final delayedPeer = const {
+        'only backend',
+        'late primary',
+        'primary wins race',
+        'late refusal',
+        'backup unavailable',
+        'backup refusal'
+      }.contains(mode);
+      final primaryWon = mode == 'primary wins race' || mode == 'late refusal';
+      final refused = mode == 'refusal' ||
+          mode == 'backup refusal' ||
+          mode == 'late refusal';
+      final promoted = mode == 'late tap' || mode == 'very late tap';
+      final earlyWarm = promoted || mode == 'slow warm';
+      if (mode == 'history') {
+        final played = HistoryVideoCache(
+            _playable, _title, '$_artist - Topic', '',
+            lengthSeconds: 212,
+            musicMetadata: const MusicMetadata(
+                title: _title, artist: _artist, isArtTrack: true))
+          ..rememberPlaybackSource(Video.fromJson(_row(_playable)),
+              profileId: database.profileId);
+        await tester.runAsync(
+            () => database.beginMusicListening(_playable)!.record(played));
+      }
+      final requests = <(String?, String)>[];
+      final visitedOrigins = <String>{};
+      final queries = <String?>[];
+      var current = true;
+      final stalled = Completer<void>();
+      final client = MockClient((request) async {
+        visitedOrigins.add(request.url.origin);
+        final id = request.url.pathSegments.last;
+        final Object body;
+        if (id == 'search') {
+          queries.add(request.url.queryParameters['q']);
+          body = [
+            listing(_playable),
+            if (mode != 'history') ...[listing(_badMedia), listing(_removed)],
+            if (mode == 'bad peer') listing('moremissing')
+          ];
+        } else {
+          final backend = requestCookieValue(request.headers, 'COMPANION_ID');
+          requests.add((backend, id));
+          if (mode == 'late empty peer' || mode == 'expired peers') {
+            if (backend == '1' && id == _playable) {
+              await Future<void>.delayed(const Duration(seconds: 5));
+            } else if (backend == '1' || mode == 'expired peers') {
+              await stalled.future;
+            } else {
+              await Future<void>.delayed(const Duration(milliseconds: 1500));
+            }
+          }
+          if (backend == '1' &&
+              (mode == 'slow peer' || earlyWarm) &&
+              id != _playable) {
+            await stalled.future;
+          }
+          if (backend == '2' && mode == 'backup unavailable') {
+            return http.Response(
+                jsonEncode({
+                  'error':
+                      'This backend is still starting and not yet available. Please wait for a short time or use another backend.'
+                }),
+                500,
+                request: request,
+                headers: {'content-type': 'application/json'});
+          }
+          if (backend == '2' && primaryWon) {
+            await Future<void>.delayed(const Duration(milliseconds: 500));
+          }
+          if (backend == '2' && refused) {
+            return http.Response('', 429,
+                request: request, headers: {'retry-after': '60'});
+          }
+          if (backend == '2' && (mode == 'revoked' || mode == 'lost tap')) {
+            current = false;
+          }
+          if (backend == '1' && delayedPeer && id == _badMedia) {
+            await Future<void>.delayed(Duration(seconds: primaryWon ? 1 : 6));
+          }
+          if (backend == '1' && primaryWon && id == _removed) {
+            await stalled.future;
+          }
+          if (backend == '2' && mode == 'delayed alternate') {
+            await Future<void>.delayed(const Duration(seconds: 3));
+          }
+          if (backend == '2' && mode == 'stalled alternate') {
+            await stalled.future;
+          }
+          final unrelated = mode == 'mixed batch' && id == _badMedia;
+          final usablePeer =
+              id == _badMedia && (delayedPeer || mode == 'bad peer');
+          final incomplete = backend == '1' && !unrelated && !usablePeer ||
+              mode == 'all empty' ||
+              mode == 'late primary' && backend != '1' ||
+              backend == '2' &&
+                  const {
+                    'second alternate',
+                    'primary wins race',
+                    'retry limit',
+                    'revoked',
+                    'lost tap'
+                  }.contains(mode);
+          body = {
+            ...listing(id),
+            if (incomplete) ...{
+              'lengthSeconds': 0,
+              'genre': '',
+              'formatStreams': [],
+              'adaptiveFormats': [],
+              'dashUrl': '${account.url}/api/manifest/dash/id/$id',
+            } else ...{
+              if (mode == 'wrong title' || unrelated)
+                'title': '$_artist - Different song (Official Audio)',
+              if (mode == 'wrong artist') 'author': 'Impostor',
+              if (mode == 'unlisted') 'isListed': false,
+              'genre': 'Music',
+              'adaptiveFormats': [
+                {
+                  'url': '${account.url}/videoplayback/$id',
+                  'itag': '140',
+                  'type': 'audio/mp4',
+                  'bitrate': '128000'
+                },
+              ],
+            },
+          };
+        }
+        return http.Response.bytes(utf8.encode(jsonEncode(body)), 200,
+            request: request, headers: {'content-type': 'application/json'});
+      });
+      addTearDown(client.close);
+      final api = Service(httpClient: client);
+      if (mode == 'faster alternate' || mode == 'paused timing') {
+        for (var sample = 0; sample < 3; sample++) {
+          final primary = BackendPlayback(account,
+              health: api.backendHealth,
+              reliabilityOwner: database,
+              metadataActivity: InstanceActivity.music,
+              backendRetries: 2);
+          final first = primary.next()!;
+          final second = first.next()!;
+          for (final attempt in [first, second]) {
+            attempt.recordSuccess(
+                metadataLatency: Duration(
+                    milliseconds: attempt.label == 'Third' ? 300 : 1200));
+          }
+        }
+        if (mode == 'paused timing') {
+          await tester
+              .runAsync(() => database.setMusicHistoryRecordingPaused(true));
+        }
+      }
+      final prep = MusicChartPreparation.forProfile(
+          database, database.profileId, InvidiousMusicCatalogService(api: api));
+      final loading = mode == 'warm only' || earlyWarm
+          ? prep.warm(entry, isCurrent: () => current)!
+          : prep.prepare(entry, isCurrent: () => current);
+      if (mode == 'lost tap') {
+        expect(prep.warm(entry, isCurrent: () => true), isNotNull);
+      }
+      await tester.pump();
+      final join = mode == 'very late tap' ? 6 : 1;
+      await tester.pump(Duration(seconds: join));
+      final selected =
+          promoted ? prep.prepare(entry, isCurrent: () => current) : loading;
+      await tester.pump(Duration(seconds: 7 - join));
+      final early = List.of(requests);
+      await tester.pump(const Duration(seconds: 3));
+      stalled.complete();
+      await tester.pump();
+      final result = await selected;
+      expect(queries, [musicChartCatalogQuery(entry)]);
+      expect(visitedOrigins, {account.url});
+      final original = requests.where((r) => r.$1 == '1').toList();
+      if (mode == 'history') {
+        expect(original, [('1', _playable), ('1', _playable)]);
+      } else {
+        expect(original.map((r) => r.$2).toSet().length, original.length);
+        expect(original, hasLength(mode == 'bad peer' ? 4 : 3));
+      }
+      final recovery = requests.where((r) => r.$1 != '1').toList();
+      final canRecover = !const {
+        'disabled',
+        'only backend',
+        'warm only',
+        'slow warm',
+        'unverified'
+      }.contains(mode);
+      expect(recovery.map((r) => r.$1), [
+        if (canRecover) mode == 'faster alternate' ? '3' : '2',
+        if (const {
+          'second alternate',
+          'stalled alternate',
+          'expired peers',
+          'all empty',
+          'late primary'
+        }.contains(mode))
+          '3'
+      ]);
+      if (canRecover) {
+        if (mode == 'expired peers') {
+          expect(result?.incompleteMetadata, isTrue);
+          expect(result?.recordingUnavailable, isTrue);
+          expect(result?.instanceUnavailable, isFalse);
+          expect(early, contains(('2', _playable)));
+        } else {
+          expect(early, containsAll(recovery));
+        }
+        expect(recovery.map((r) => r.$2).toSet(), {_playable});
+      }
+      expect(
+          selector.selectedValue(database.getAccount(account.accountId)!), '1');
+      expect(api.preparedChartRecording(_playable, account), isNull);
+      if (const {
+        'three missing',
+        'faster alternate',
+        'paused timing',
+        'second alternate',
+        'slow peer',
+        'late empty peer',
+        'late primary',
+        'primary wins race',
+        'backup unavailable',
+        'late tap',
+        'very late tap',
+        'history',
+        'only backend',
+        'bad peer',
+        'delayed alternate',
+        'stalled alternate',
+        'mixed batch'
+      }.contains(mode)) {
+        final expected = delayedPeer ? _badMedia : _playable;
+        expect(result?.preferred?.videoId, expected);
+        expect(result?.directRecordingIds, {expected});
+        expect(result?.incompleteMetadata, isFalse);
+        expect(
+            (await prep.playbackCandidates(entry, isCurrent: () => current))
+                .single
+                .videoId,
+            expected);
+      } else {
+        expect(result?.preferred, isNull);
+        if (refused) expect(result?.instanceUnavailable, isTrue);
+        if (mode == 'revoked' || mode == 'lost tap') expect(result, isNull);
+        if (mode == 'retry limit' || mode == 'all empty') {
+          expect(result?.incompleteMetadata, isTrue);
+        }
+      }
+      api.clearSessionCaches();
+    });
+  }
+
+  testWidgets('a late verified chart upload survives a stalled second choice',
+      (tester) async {
+    const server = Server(url: 'https://charts.invalid', inUse: true);
+    final database = (await tester.runAsync(openChartDatabase))!;
+    await tester.runAsync(() => database.upsertServer(server));
+    MusicChartPreparation.installClockForTesting(
+        database, tester.binding.clock.now);
+    MusicRecommendationPlayability.installForTesting(database,
+        primary: server,
+        preflight: (_, __, ___) async => fail('No audio probe needed'));
+    const entry = MusicChartEntry(
+        title: "Choosin' Texas", artist: 'Ella Langley', rank: 1);
+    final video = {
+      ..._row(_playable),
+      'title': "Ella Langley - Choosin' Texas (Official Video)",
+      'author': 'EllaLangleyVEVO',
+      'authorVerified': true,
+      'lengthSeconds': 422,
+    };
+    final studio = {
+      ..._row(_badMedia),
+      'title': entry.title,
+      'author': 'Ella Langley - Topic',
+      'authorVerified': true,
+    };
+    final slow = Completer<void>();
+    final first = Completer<void>();
+    final details = <String>[];
+    final client = MockClient((request) async {
+      final id = request.url.pathSegments.last;
+      final Object body;
+      if (id == 'search') {
+        body = [studio, video];
+      } else {
+        details.add(id);
+        await (id == _playable ? first : slow).future;
+        body = {
+          ...(id == _playable ? video : studio),
+          'genre': 'Music',
+          'adaptiveFormats': [
+            {
+              'url': 'https://charts.invalid/videoplayback/$id',
+              'itag': '140',
+              'type': 'audio/mp4',
+              'bitrate': '128000'
+            }
+          ],
+        };
+      }
+      return http.Response.bytes(utf8.encode(jsonEncode(body)), 200,
+          request: request, headers: {'content-type': 'application/json'});
+    });
+    addTearDown(client.close);
+    final api = Service(httpClient: client);
+    final preparation = MusicChartPreparation.forProfile(
+        database, database.profileId, InvidiousMusicCatalogService(api: api));
+    final pending = preparation.prepare(entry, isCurrent: () => true);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 9400));
+    first.complete();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 600));
+    slow.complete();
+    await tester.pump();
+    api.clearSessionCaches();
+    expect(details, unorderedEquals([_playable, _badMedia]));
+    final result = await pending;
+    expect(result?.preferred?.videoId, _playable);
+    expect(result?.directRecordingIds, {_playable});
+    expect(result?.recordingUnavailable, isFalse);
+  });
+
+  for (final condition in [
+    'official',
+    'official video',
+    'unverified',
+    'unrelated',
+    'reaction',
+    'sports',
+    'empty'
+  ]) {
+    test('ranked artist video categorized as People & Blogs: $condition',
+        () async {
+      final database = await openChartDatabase();
+      const server = Server(url: 'https://charts.invalid', inUse: true);
+      await database.upsertServer(server);
+      MusicRecommendationPlayability.installForTesting(database,
+          primary: server, preflight: (_, __, ___) async => null);
+      final listed = {
+        ..._row(_playable),
+        'title': condition == 'official video'
+            ? 'Alex Warren - Ordinary (Official Video)'
+            : 'Alex Warren - Ordinary (Official Lyric Video)',
+        'author': 'Alex Warren',
+        'authorVerified': condition != 'unverified',
+      };
+      final client = MockClient((request) async {
+        final Object body = request.url.path == '/api/v1/search'
+            ? [listed]
+            : {
+                ...listed,
+                if (condition == 'unrelated')
+                  'author': 'Unaffiliated publisher',
+                if (condition == 'reaction')
+                  'title':
+                      'Alex Warren - Ordinary (Official Lyric Video) reaction',
+                'genre': condition == 'sports' ? 'Sports' : 'People & Blogs',
+                'adaptiveFormats': [
+                  if (condition != 'empty')
+                    {
+                      'url': 'https://charts.invalid/videoplayback/$_playable',
+                      'itag': '140',
+                      'type': 'audio/mp4',
+                      'bitrate': '128000',
+                    }
+                ]
+              };
+        return http.Response.bytes(utf8.encode(jsonEncode(body)), 200,
+            request: request, headers: {'content-type': 'application/json'});
+      });
+      addTearDown(client.close);
+      final preparation = MusicChartPreparation.forProfile(
+          database,
+          database.profileId,
+          InvidiousMusicCatalogService(api: Service(httpClient: client)));
+      const entry =
+          MusicChartEntry(title: 'Ordinary', artist: 'Alex Warren', rank: 2);
+      final result = await preparation.prepare(entry, isCurrent: () => true);
+      final ownRelease =
+          condition == 'official' || condition == 'official video';
+      expect(result?.preferred?.videoId, ownRelease ? _playable : null);
+      expect(result?.directRecordingIds, ownRelease ? {_playable} : isEmpty);
+    });
+  }
+
+  for (final condition in [
+    'verified joint upload',
+    'different channel ID',
+    'unverified joint upload',
+    'not credited first',
+    'changed owner',
+    'wrong recording',
+    'remix',
+    'non-music',
+    'unlisted',
+    'paid',
+    'unknown media',
+    'untrusted media',
+  ]) {
+    test('chart recording admission checks the full response: $condition',
+        () async {
+      final database = await openChartDatabase();
+      const server = Server(url: 'https://charts.invalid', inUse: true);
+      await database.upsertServer(server);
+      final checked = <String>[];
+      MusicRecommendationPlayability.installForTesting(database,
+          primary: server, preflight: (video, _, __) async {
+        checked.add(video.videoId);
+        return null;
+      });
+      final listing = {
+        ..._row(_playable),
+        'title': 'Lead - $_title (feat. Guest) (Official Audio)',
+        'author': condition == 'not credited first'
+            ? 'Guest and Lead'
+            : 'Lead and Guest',
+        'authorId': condition == 'different channel ID'
+            ? 'UC9876543210987654321098'
+            : '',
+        'authorVerified': condition != 'unverified joint upload',
+      };
+      final client = MockClient((request) async {
+        final full = {
+          ...listing,
+          'authorId': 'UC0123456789012345678901',
+          'author': condition == 'changed owner' ? 'Another' : 'LeadVEVO',
+          'authorVerified': false,
+          if (condition == 'wrong recording') 'title': 'Lead - Different',
+          if (condition == 'remix') 'title': 'Lead - $_title (Remix)',
+          'isListed': condition != 'unlisted',
+          'paid': condition == 'paid',
+          'genre': condition == 'non-music' ? 'Sports' : '',
+          'adaptiveFormats': [
+            if (condition != 'unknown media')
+              {
+                'url': condition == 'untrusted media'
+                    ? 'https://unrelated.invalid/videoplayback/$_playable'
+                    : 'https://charts.invalid/videoplayback/$_playable',
+                'itag': '140',
+                'type': 'audio/mp4',
+                'bitrate': '128000',
+              }
+          ],
+        };
+        final Object body =
+            request.url.path == '/api/v1/search' ? [listing] : full;
+        return http.Response.bytes(utf8.encode(jsonEncode(body)), 200,
+            headers: {'content-type': 'application/json'}, request: request);
+      });
+      addTearDown(client.close);
+      final preparation = MusicChartPreparation.forProfile(
+          database,
+          database.profileId,
+          InvidiousMusicCatalogService(api: Service(httpClient: client)));
+      const entry =
+          MusicChartEntry(title: _title, artist: 'Lead & Other', rank: 1);
+      final songs =
+          await preparation.playbackCandidates(entry, isCurrent: () => true);
+      if (condition == 'verified joint upload') {
+        expect(songs.single.videoId, _playable);
+        expect(checked, isEmpty);
+      } else {
+        expect(songs, isEmpty);
+        if (condition == 'unknown media' || condition == 'untrusted media') {
+          expect(checked, [_playable]);
+        } else {
+          expect(checked, isEmpty);
+        }
+      }
+    });
+  }
+
+  test('chart titles can hide the last letter of an already masked word', () {
+    bool matches(String title, String expected) => matchesMusicRecording(
+        MusicTrack(
+          videoId: _playable,
+          title: 'Lead - $title (Official Audio)',
+          artists: const ['Lead'],
+          uploaderName: 'Lead',
+          verifiedRecordingPublisher: true,
+          isListed: true,
+        ),
+        title: expected,
+        artist: 'Lead',
+        rankedChart: true);
+    expect(matches('A T****', 'A T***e'), isTrue);
+    expect(matches('A T***e', 'A T****'), isTrue);
+    expect(matches('A T***e', 'A T***s'), isFalse);
+    expect(matches('A T****', 'A T***'), isFalse);
+    expect(matches('A T****', 'A B***e'), isFalse);
+    expect(matches('A T**** (Live)', 'A T***e'), isFalse);
+    expect(matches('A T****', 'A Title'), isFalse);
+  });
+
+  test('ranked titles retain performance qualifiers and artist boundaries', () {
+    bool matches(String title, String uploader, {String artist = 'Lead'}) =>
+        matchesMusicRecording(
+            MusicTrack(
+              videoId: _playable,
+              title: title,
+              uploaderName: uploader,
+              artists: [uploader],
+              verifiedRecordingPublisher: true,
+              isListed: true,
+            ),
+            title: _title,
+            artist: artist,
+            rankedChart: true);
+    for (final title in [
+      'Lead - $_title (Live) ft. Guest',
+      'Lead - $_title (feat. Guest) [Remix]',
+      'Lead - $_title (with Guest) (Acoustic)',
+      'Lead - $_title (Cover) [Official Video]',
+      'Lead - $_title ft. Guest (Live)',
+      'Lead - $_title ft. Guest - Live',
+      'Lead - $_title [Instrumental] (Audio)',
+      'Someone else - $_title (Official Video)',
+    ]) {
+      expect(matches(title, 'Lead'), isFalse, reason: title);
+    }
+    expect(matches('Lead "$_title"', 'Lead'), isTrue);
+    expect(matches('Lead - $_title (Official Video)', 'Official Lead'), isTrue);
+    expect(matches('Lead - $_title', 'Lead tribute'), isFalse);
+    expect(
+        matches('AB C - $_title (Official Video)', 'ABCVEVO', artist: 'A BC'),
+        isFalse);
+    expect(matches('Guest & Lead - $_title (Lyrics)', 'Lead'), isFalse);
+    expect(matches('Lead - $_title (Lyrics)', 'First and Lead'), isFalse);
+  });
+
+  test('an empty visible row defers deeper searches until it is selected',
+      () async {
+    final database = await openChartDatabase();
+    MusicRecommendationPlayability.installForTesting(database,
+        preflight: (_, __, ___) async => true);
+    const entry = MusicChartEntry(title: _title, artist: _artist, rank: 1);
+    const artistRelease = MusicTrack(
+        videoId: _playable,
+        title: _title,
+        uploaderName: '$_artist - Topic',
+        artists: [_artist],
+        isListed: true,
+        isArtTrack: true);
+    final catalog = _FirstPassCatalog([], artistRelease);
+    final preparation =
+        MusicChartPreparation.forProfile(database, database.profileId, catalog);
+    await preparation.warm(entry, isCurrent: () => true);
+    expect(catalog.inspected, [isEmpty]);
+    expect(preparation.resultFor(entry)?.needsSelectedLookup, isTrue);
+    final songs =
+        await preparation.playbackCandidates(entry, isCurrent: () => true);
+    expect(songs.single.videoId, _playable);
+    expect(catalog.inspected.last, [_playable]);
+  });
+
+  MusicTrack verifiedChartUpload(String id, String label, String author) =>
+      MusicTrack(
+          videoId: id,
+          title: label,
+          artists: [_artist],
+          uploaderName: author,
+          isListed: true,
+          hasChartAudioSource: true,
+          verifiedRecordingPublisher: true);
+
+  test(
+      'only a chart selection with a current backup can skip missing-URL retries',
+      () async {
+    final database = await openChartDatabase();
+    const server = Server(url: 'https://charts.invalid', inUse: true);
+    await database.upsertServer(server);
+    var now = DateTime(2026);
+    MusicChartPreparation.installClockForTesting(database, () => now);
+    final policy = MusicRecommendationPlayability.installForTesting(database,
+        primary: server,
+        preflight: (_, __, ___) async => fail('Unexpected probe'));
+    final topic = verifiedChartUpload(_playable, _title, '$_artist - Topic');
+    final artist = verifiedChartUpload(
+        _badMedia, '$_artist - $_title (Official Audio)', _artist);
+    final remixed =
+        verifiedChartUpload(_live, '$_artist - $_title (Remix)', _artist);
+    const entry = MusicChartEntry(title: _title, artist: _artist, rank: 3);
+    Future<Video> select(List<MusicTrack> tracks) async {
+      final catalog = _StudioRemasterCatalog(tracks);
+      final chart = MusicChartPreparation.forProfile(
+          database, database.profileId, catalog);
+      final songs =
+          await chart.playbackCandidates(entry, isCurrent: () => true);
+      expect(songs.first.videoId, topic.videoId);
+      expect(policy.isKnownPlayable(songs.first), isFalse);
+      return songs.first;
+    }
+
+    Future<bool> skipsRetries(Video video) async {
+      final item = video.copyWith(lengthSeconds: 180, adaptiveFormats: [
+        AdaptiveFormat(
+            null,
+            '128000',
+            null,
+            'https://charts.invalid/videoplayback/$_playable',
+            '251',
+            'audio/webm',
+            '10000',
+            '1700000000000',
+            'RECTANGULAR',
+            'webm',
+            'opus',
+            null,
+            null)
+      ]);
+      final plan = await resolveAudioPlaybackSources(
+          video: item,
+          offlineVideo: null,
+          isCurrent: () => true,
+          sessionId: 'chart-test');
+      final source = plan!.sources.first as ProgressiveAudioSource;
+      return source.playbackCache?['hasChartBackup'] == true;
+    }
+
+    final single = await select([topic, remixed]);
+    expect(await skipsRetries(single), isFalse);
+    final pair = await select([artist, remixed, topic]);
+    expect(await skipsRetries(pair), isTrue);
+    expect(await skipsRetries(topic.toVideo()), isFalse);
+    expect(await skipsRetries(pair.copyWith(queueEntryId: 'music-chart:stale')),
+        isFalse);
+    expect(
+        await skipsRetries(
+            artist.toVideo().copyWith(queueEntryId: pair.queueEntryId)),
+        isFalse);
+    now = now.add(const Duration(minutes: 3));
+    expect(await skipsRetries(pair), isFalse);
+  });
+
+  test('a failed chart ID does not force a byte probe of its verified backup',
+      () async {
+    final database = await openChartDatabase();
+    const server = Server(url: 'https://charts.invalid', inUse: true);
+    await database.upsertServer(server);
+    final probes = <String>[];
+    final policy = MusicRecommendationPlayability.installForTesting(database,
+        primary: server, preflight: (video, _, __) async {
+      probes.add(video.videoId);
+      return null;
+    });
+    final catalog = _StudioRemasterCatalog([
+      verifiedChartUpload(_badMedia, _title, '$_artist - Topic'),
+      verifiedChartUpload(
+          _playable, '$_artist - $_title (Official Audio)', _artist),
+    ]);
+    final chart =
+        MusicChartPreparation.forProfile(database, database.profileId, catalog);
+    const entry = MusicChartEntry(title: _title, artist: _artist, rank: 3);
+    final first = await chart.playbackCandidates(entry, isCurrent: () => true);
+    expect(first.map((video) => video.videoId), [_badMedia, _playable]);
+    policy.recordPlayback(first.first, BackendPlayback(server),
+        MusicPlayabilityOutcome.unavailable);
+    expect(policy.isKnownUnplayable(first.first), isTrue);
+    final next = await chart.playbackCandidates(entry, isCurrent: () => true);
+    expect(next.map((video) => video.videoId), [_playable]);
+    expect(chart.recoveryEquivalents(next.single), isEmpty);
+    expect(probes, isEmpty);
+  });
+
+  test('repeat chart taps prefer confirmed playback and respect manual choice',
+      () async {
+    final database = await openChartDatabase();
+    const server = Server(url: 'https://charts.invalid', inUse: true);
+    await database.upsertServer(server);
+    final probes = <String>[];
+    final policy = MusicRecommendationPlayability.installForTesting(database,
+        primary: server, preflight: (video, _, __) async {
+      probes.add(video.videoId);
+      return true;
+    });
+    final studio = verifiedChartUpload(_badMedia, _title, '$_artist - Topic');
+    final backup = verifiedChartUpload(
+        _playable, '$_artist - $_title (Official Audio)', _artist);
+    final catalog = _StudioRemasterCatalog([studio, backup]);
+    final chart =
+        MusicChartPreparation.forProfile(database, database.profileId, catalog);
+    const entry = MusicChartEntry(title: _title, artist: _artist, rank: 3);
+    Future<List<Video>> select({Video? preferred}) => chart
+        .playbackCandidates(entry, isCurrent: () => true, preferred: preferred);
+    await policy.filter([backup], toVideo: (track) => track.toVideo());
+    expect((await select()).first.videoId, _badMedia);
+    policy.recordPlayback(backup.toVideo(), BackendPlayback(server),
+        MusicPlayabilityOutcome.played);
+    final replay = await select();
+    expect(replay.map((v) => v.videoId), [_playable, _badMedia]);
+    expect(chart.recoveryEquivalents(replay.first)!.single.videoId, _badMedia);
+    expect(
+        (await select(preferred: studio.toVideo())).first.videoId, _badMedia);
+    await database.setMusicHistoryRecordingPaused(true);
+    expect((await select()).first.videoId, _badMedia);
+    expect(probes, [_playable]);
+  });
 
   group('chart collection evidence', () {
     const server = Server(url: 'https://charts.invalid', inUse: true);
@@ -480,6 +1853,308 @@ void main() {
     expect(paths.first, '/api/v1/search');
   });
 
+  test('ranked song details retain same-upload artwork from the search result',
+      () async {
+    final database = await openChartDatabase();
+    await database
+        .upsertServer(const Server(url: 'https://charts.invalid', inUse: true));
+    final client = MockClient((request) async {
+      final search = request.url.path == '/api/v1/search';
+      final row = {
+        ..._row(_playable),
+        'genre': 'Music',
+        'videoThumbnails': [
+          {
+            'url': search
+                ? 'https://old.invalid/vi/$_playable/hqdefault.jpg?stale=1'
+                : '/vi/$_playable/maxresdefault.jpg',
+            'quality': 'high',
+            'width': 480,
+            'height': 360
+          },
+          if (search)
+            {
+              'url': '/vi/$_badMedia/hqdefault.jpg',
+              'quality': 'high',
+              'width': 480,
+              'height': 360
+            },
+        ]
+      };
+      return http.Response(jsonEncode(search ? [row] : row), 200,
+          request: request, headers: {'content-type': 'application/json'});
+    });
+    addTearDown(client.close);
+    final api = Service(httpClient: client);
+    addTearDown(api.clearSessionCaches);
+    final catalog = InvidiousMusicCatalogService(api: api);
+    final match = (await catalog.searchRankedChartCandidates(_title, () => true,
+            listings: MusicChartSearchPage(_title, retry: false),
+            isPlausible: (_) => true,
+            compare: (_, __) => 0))
+        .single;
+    expect(match.toVideo().videoThumbnails.map((image) => image.url),
+        ['/vi/$_playable/maxresdefault.jpg', '/vi/$_playable/hqdefault.jpg']);
+  });
+
+  test('chart Retry repeats an inconclusive opening for the selected song',
+      () async {
+    final database = await openChartDatabase();
+    final probes = <String>[];
+    MusicRecommendationPlayability.installForTesting(database,
+        preflight: (video, _, __) async {
+      probes.add(video.videoId);
+      return probes.length == 1 ? null : true;
+    });
+    final catalog = _StudioRemasterCatalog(const [
+      MusicTrack(
+          videoId: _playable,
+          title: _title,
+          artists: [_artist],
+          isArtTrack: true,
+          isListed: true),
+    ]);
+    final preparation =
+        MusicChartPreparation.forProfile(database, database.profileId, catalog);
+    const entry = MusicChartEntry(title: _title, artist: _artist, rank: 1);
+    final warm = await preparation.warm(entry, isCurrent: () => true)!;
+    expect(warm?.preferred, isNull);
+    expect(warm?.recordingUnavailable, isTrue);
+    expect(await preparation.warm(entry, isCurrent: () => true)!, same(warm));
+    expect(probes, [_playable]);
+    final retry =
+        await preparation.prepare(entry, isCurrent: () => true, retry: true);
+    expect(probes, [_playable, _playable]);
+    expect(retry?.preferred?.videoId, _playable);
+    expect(
+        (await preparation.playbackCandidates(entry, isCurrent: () => true))
+            .single
+            .videoId,
+        _playable);
+    expect(probes, hasLength(2));
+  });
+
+  for (final scenario in [
+    'artist',
+    'VEVO',
+    'chart length',
+    'missing length',
+    'longer',
+    'unverified',
+    'later verification',
+    'publisher mismatch',
+    'other artist',
+    'wrong genre',
+    'live',
+  ]) {
+    test(
+        'ranked visualizer needs a verified artist regardless of length: $scenario',
+        () async {
+      final database = await openChartDatabase();
+      const server = Server(url: 'https://charts.invalid', inUse: true);
+      await database.upsertServer(server);
+      final probes = <String>[];
+      MusicRecommendationPlayability.installForTesting(database,
+          primary: server, preflight: (video, _, __) async {
+        probes.add(video.videoId);
+        return video.videoId == _playable ? true : null;
+      });
+      const title = '$_title (feat. One & Two)';
+      final audio = {
+        ..._row(_badMedia),
+        'title': title,
+        'authorVerified': true,
+      };
+      final hasReference = !const {
+        'chart length',
+        'missing length',
+        'later verification',
+        'publisher mismatch',
+      }.contains(scenario);
+      final visualizer = {
+        ..._row(_playable),
+        'title':
+            '$_artist - $title${scenario == 'live' ? ' (Live)' : ''} [Official Visualizer]',
+        'author': switch (scenario) {
+          'VEVO' => 'ReferenceArtistVEVO',
+          'other artist' => 'Another channel',
+          _ => _artist,
+        },
+        'authorVerified': !const {
+          'unverified',
+          'later verification',
+          'publisher mismatch'
+        }.contains(scenario),
+        'lengthSeconds': scenario == 'longer' ? 245 : 212,
+      };
+      final queries = <String>[];
+      final details = <String>[];
+      final client = MockClient((request) async {
+        final path = request.url.path;
+        final Object body;
+        if (path == '/api/v1/search') {
+          queries.add(request.url.queryParameters['q']!);
+          body = [
+            if (hasReference) audio,
+            {
+              ...visualizer,
+              if (scenario == 'later verification' && queries.length > 1)
+                'authorVerified': true,
+              if (scenario == 'publisher mismatch') ...{
+                'authorId': 'UC9876543210987654321098',
+                'authorVerified': true,
+              },
+            },
+          ];
+        } else {
+          final id = request.url.pathSegments.last;
+          details.add(id);
+          body = {
+            ...id == _badMedia ? audio : visualizer,
+            'genre':
+                id == _playable && scenario == 'wrong genre' ? 'Sports' : '',
+          };
+        }
+        return http.Response.bytes(utf8.encode(jsonEncode(body)), 200,
+            headers: {'content-type': 'application/json'}, request: request);
+      });
+      addTearDown(client.close);
+      final catalog =
+          InvidiousMusicCatalogService(api: Service(httpClient: client));
+      final preparation = MusicChartPreparation.forProfile(
+          database, database.profileId, catalog);
+      final entry = MusicChartEntry(
+          title: title,
+          artist: _artist,
+          rank: 5,
+          durationSeconds:
+              !hasReference && scenario != 'missing length' ? 212 : null);
+      final result = await preparation.prepare(entry, isCurrent: () => true);
+      final reverified = scenario == 'later verification';
+      if (reverified ||
+          const {'artist', 'VEVO', 'chart length', 'missing length', 'longer'}
+              .contains(scenario)) {
+        expect(result?.preferred?.videoId, _playable);
+        expect(probes, contains(_playable));
+        final query = musicChartCatalogQuery(entry);
+        expect(queries, [query, if (reverified) '$query Topic']);
+      } else {
+        expect(result?.preferred, isNull);
+      }
+      final checks = details.where((id) => id == _playable).length;
+      expect(checks, reverified ? equals(2) : lessThanOrEqualTo(1));
+      expect(probes.length, lessThanOrEqualTo(2));
+    });
+  }
+
+  test('studio copies retain priority over a visualizer regardless of length',
+      () async {
+    final database = await openChartDatabase();
+    final probes = <String>[];
+    MusicRecommendationPlayability.installForTesting(database,
+        preflight: (video, _, __) async {
+      probes.add(video.videoId);
+      return video.videoId != _badMedia;
+    });
+    const entry = MusicChartEntry(
+        title: _title, artist: _artist, rank: 5, durationSeconds: 212);
+    final catalog = _StudioRemasterCatalog(const [
+      MusicTrack(
+          videoId: _playable,
+          title: '$_title (Official Visualiser)',
+          artists: [_artist],
+          verifiedRecordingPublisher: true,
+          durationSeconds: 212,
+          isListed: true),
+      MusicTrack(
+          videoId: _badMedia,
+          title: _title,
+          artists: [_artist],
+          isArtTrack: true,
+          durationSeconds: 212,
+          isListed: true),
+      MusicTrack(
+          videoId: _removed,
+          title: _title,
+          artists: [_artist],
+          isArtTrack: true,
+          durationSeconds: 242,
+          isListed: true),
+    ]);
+    final result = await MusicChartPreparation.forProfile(
+            database, database.profileId, catalog)
+        .prepare(entry, isCurrent: () => true);
+    expect(result?.preferred?.videoId, _removed);
+    expect(probes, [_badMedia, _removed]);
+  });
+
+  test(
+      'chart ignores guest order and recording length but requires the primary artist',
+      () async {
+    final database = await openChartDatabase();
+    final probes = <String>[];
+    MusicRecommendationPlayability.installForTesting(database,
+        preflight: (video, _, __) async {
+      probes.add(video.videoId);
+      return true;
+    });
+    const lead = 'North & South';
+    const guests = 'Birch, Cedar & Oak, Rain';
+    const entry = MusicChartEntry(
+        title: _title,
+        artist: '$lead, $guests',
+        primaryArtist: lead,
+        rank: 1,
+        durationSeconds: 221);
+    expect(musicChartCatalogQuery(entry), '$_title $lead');
+    MusicTrack upload(String id,
+            {String artist = lead,
+            String title = _title,
+            String featured = 'Rain, Birch, Cedar & Oak',
+            bool verified = true,
+            int seconds = 222}) =>
+        MusicTrack(
+            videoId: id,
+            title: '$title (feat. $featured)',
+            artists: [artist],
+            uploaderName: '$artist - Topic',
+            verifiedRecordingPublisher: verified,
+            durationSeconds: seconds,
+            isListed: true);
+    for (final copy in [
+      upload('wrongtime01', seconds: 228),
+      upload('diffguest01', featured: 'Cedar, Oak, Rain, Birch'),
+      upload('missguest01', featured: 'Birch, Rain'),
+      upload('plusguest01', featured: '$guests, Oak'),
+      upload(_playable),
+    ]) {
+      final catalog = _StudioRemasterCatalog([
+        upload(_badMedia,
+            artist: 'Rain', featured: '$lead, Birch, Cedar & Oak'),
+        upload('onlynorth01', artist: 'North'),
+        upload(_live, title: '$_title (Live)'),
+        upload(_removed, verified: false),
+        copy,
+      ]);
+      final preparation = MusicChartPreparation.forProfile(
+          database, database.profileId, catalog);
+      final result = await preparation.prepare(entry, isCurrent: () => true);
+      expect(result?.preferred?.videoId, copy.videoId);
+      expect(result?.alternatives, isEmpty);
+      final queue =
+          await preparation.playbackCandidates(entry, isCurrent: () => true);
+      expect(queue.single.musicMetadata!.artist, lead);
+      expect(queue.single.videoId, copy.videoId);
+    }
+    expect(probes, [
+      'wrongtime01',
+      'diffguest01',
+      'missguest01',
+      'plusguest01',
+      _playable
+    ]);
+  });
+
   test('chart matching shares fresh Discover details and rechecks on Retry',
       () async {
     final database = await openChartDatabase();
@@ -658,6 +2333,9 @@ void main() {
         expect(result?.preferred?.videoId, _playable);
         expect(paths, ['/api/v1/search', '/api/v1/videos/$_playable']);
         final video = result!.preferred!;
+        expect(video.author, 'ReferenceArtistVEVO');
+        expect(video.musicMetadata!.artist, _artist);
+        expect(video.musicMetadata!.artistNavigationCredits.single.id, isNull);
         final played = HistoryVideoCache(
             video.videoId, video.title!, video.author!, '',
             lengthSeconds: 212, musicMetadata: video.musicMetadata)
@@ -698,7 +2376,7 @@ void main() {
     expect(matches(_artist, _title, verified: false), isFalse);
     expect(matches('Lyrics channel', _title), isFalse);
     expect(matches(_artist, '$_title (Live)'), isFalse);
-    expect(matches(_artist, _title, length: 200), isFalse);
+    expect(matches(_artist, _title, length: 200), isTrue);
     const labelled = MusicTrack(
         videoId: _playable,
         title: '$_title (Audio)',
@@ -747,8 +2425,9 @@ void main() {
               database, database.profileId, catalog)
           .prepare(entry, isCurrent: () => true);
       expect(result?.preferred, isNull);
-      expect(result?.alternatives.map((v) => v.videoId), [_playable]);
-      final alternative = result!.alternatives.single;
+      expect(result?.alternatives.map((v) => v.videoId),
+          [if (verified) 'wronglength', _playable]);
+      final alternative = result!.alternatives.last;
       expect(alternative.author, uploader);
       expect(alternative.musicMetadata!.artist, _artist);
       expect(
@@ -758,12 +2437,13 @@ void main() {
           .playbackCandidates(entry,
               isCurrent: () => true, preferred: alternative);
       expect(queue.single.author, uploader);
+      expect(queue.single.videoId, _playable);
       expect(queue.single.musicMetadata!.artist, _artist);
-      expect(probes, [_playable]);
+      expect(probes, [if (verified) 'wronglength', _playable]);
     });
   }
 
-  test('a chart checks the lead Topic listing against all credited artists',
+  test('a chart verifies only the first performer on a Topic recording',
       () async {
     final database = await openChartDatabase();
     const server = Server(url: 'https://charts.invalid', inUse: true);
@@ -815,7 +2495,11 @@ void main() {
       credits = other;
       final retry =
           await preparation.prepare(entry, isCurrent: () => true, retry: true);
-      expect(retry?.equivalents, isEmpty, reason: other);
+      if (other.startsWith('Guest')) {
+        expect(retry?.equivalents, isEmpty, reason: other);
+      } else {
+        expect(retry?.equivalents.single.videoId, _playable, reason: other);
+      }
     }
   });
 
@@ -996,6 +2680,7 @@ void main() {
     final query = musicChartCatalogQuery(first);
     expect(searches, [query]);
     expect(find.textContaining('incomplete song details'), findsOneWidget);
+    expect(find.textContaining('paused audio checks'), findsNothing);
     expect(find.text('Instances'), findsOneWidget);
     await tester.tap(find.text('Close'));
     await tester.pumpAndSettle();
@@ -1319,13 +3004,11 @@ void main() {
         durationSeconds: 212,
         isListed: true,
         isArtTrack: true);
-    expect(likelyChartRelease(upload, _artist, null), isFalse);
-    expect(likelyChartRelease(upload, _artist, 212), isFalse);
-    expect(likelyChartRelease(upload, _artist, 225), isTrue);
-    expect(likelyChartRelease(thirdParty, _artist, null), isFalse);
+    expect(likelyChartRelease(upload, _artist), isTrue);
+    expect(likelyChartRelease(thirdParty, _artist), isFalse);
     expect(plausibleMusicRecordingAlternate(thirdParty, _title), isTrue);
     const entry = MusicChartEntry(title: _title, artist: _artist, rank: 1);
-    final catalog = _FirstPassCatalog([upload, thirdParty], studio);
+    final catalog = _FirstPassCatalog([thirdParty], studio);
     final result = await MusicChartPreparation.forProfile(
             database, database.profileId, catalog)
         .prepare(entry, isCurrent: () => true);
@@ -1333,7 +3016,15 @@ void main() {
     expect(catalog.inspected, hasLength(2));
     expect(catalog.inspected.first, isEmpty);
     expect(catalog.inspected.last.first, _playable);
-    expect(catalog.inspected.last, containsAll([_live, _removed]));
+    expect(catalog.inspected.last, [_playable, _removed]);
+    final artistCatalog = _FirstPassCatalog([upload, thirdParty], studio);
+    final verified = await MusicChartPreparation.forProfile(
+            database, database.profileId, artistCatalog)
+        .prepare(entry, isCurrent: () => true);
+    expect(verified?.preferred?.videoId, _live);
+    expect(artistCatalog.inspected, [
+      [_live]
+    ]);
   });
 
   for (final (shared, duration, copyDuration) in [
@@ -2026,16 +3717,13 @@ void main() {
       'an unspecified chart edition admits only a corroborated studio remaster',
       () {
     bool matches(MusicTrack track,
-            {String title = 'Last Christmas', String? album, int? duration}) =>
+            {String title = 'Last Christmas', String? album}) =>
         matchesUnspecifiedChartStudioRemaster(track,
-            title: title,
-            artist: 'Wham!',
-            album: album,
-            durationSeconds: duration);
+            title: title, artist: 'Wham!', album: album);
     expect(matches(_remaster()), isTrue);
     expect(
         matches(_remaster(album: 'Last Christmas (Remastered)'),
-            album: 'Last Christmas', duration: 266),
+            album: 'Last Christmas'),
         isTrue);
     expect(matches(_remaster(artist: 'Someone else')), isFalse);
     expect(matches(_remaster(title: 'Last Christmas (Remix)')), isFalse);
@@ -2052,7 +3740,7 @@ void main() {
     expect(
         matches(_remaster(album: 'Unrelated album'), album: 'Last Christmas'),
         isFalse);
-    expect(matches(_remaster(duration: 300), duration: 266), isFalse);
+    expect(matches(_remaster(duration: 300)), isTrue);
     expect(matches(_remaster(), title: 'Last Christmas (2019 Remastered)'),
         isFalse);
     expect(matches(_remaster(), album: 'Last Christmas (2019 Remastered)'),

@@ -266,6 +266,8 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
       Listenable.merge([_engine.changes, communityFilters.changes]);
   late AppState _previousAppState;
   bool? _online;
+  bool _connectivityChecked = false;
+  _ForYouSeed? _startupSeed;
   bool _refreshOnReconnect = false;
   bool _offlineShelfVisible = false;
   bool _keepOfflineShelf = false;
@@ -314,7 +316,10 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
     _previousAppState = _app.state;
     _appChanges = _app.stream.listen(_appChanged);
     _settingsChanges = _settings.stream.listen(_layoutChanged);
-    unawaited(_watchConnectivity());
+    unawaited(_watchConnectivity().whenComplete(() {
+      _connectivityChecked = true;
+      if (mounted && _online == null) _reportInitialPage();
+    }));
     _feedsVisited = _selectedTab == HomeTabsLayout.yourFeeds;
     if (_selectedTab == HomeTabsLayout.yourFeeds) {
       unawaited(_resolveTopicCatalog());
@@ -1358,6 +1363,17 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
       !_coolingDown &&
       _canDiscoverInterests;
 
+  void _reportInitialPage() {
+    final waitingForSelection = _current &&
+        (_loading ||
+            _discovering ||
+            _waitingForFollows ||
+            (_online == null && !_connectivityChecked) ||
+            _canAutomaticallyDiscover);
+    _startupSeed?.waitingForPage(this,
+        _discoveryVisible && (waitingForSelection || _preparation != null));
+  }
+
   void _scheduleAutomaticDiscovery() {
     if (!_canAutomaticallyDiscover) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -1751,6 +1767,7 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
 
   @override
   void dispose() {
+    _startupSeed?.waitingForPage(this, false);
     _impressionSurface = false;
     _clearImpressions();
     WidgetsBinding.instance.removeObserver(this);
@@ -2256,6 +2273,13 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
             _canRecommend(video) &&
             !_pendingRecommendationDismissals.contains(video.videoId)),
         limit: readyVideos.length);
+    final seed =
+        context.dependOnInheritedWidgetOfExactType<_ForYouWarmScope>()?.seed;
+    if (_startupSeed != seed) {
+      _startupSeed?.waitingForPage(this, false);
+      _startupSeed = seed;
+    }
+    _reportInitialPage();
     _scheduleAutomaticDiscovery();
     _offlineShelfVisible = _current &&
         (_keepOfflineShelf ||

@@ -31,7 +31,9 @@ List<ImageObject> songCovers(List<ImageObject> catalogImages) =>
 /// A saved URL can name an old instance or a CDN. Only the stock route, video
 /// ID and rendition survive. The selected instance supplies the request origin.
 List<ImageObject> stockSongThumbnails(String videoId, List<ImageObject> images,
-    {bool artTrack = false, String? instanceUrl}) {
+    {bool artTrack = false,
+    String? instanceUrl,
+    List<ImageObject> fallback = const []}) {
   if (_videoId.stringMatch(videoId) != videoId) return const [];
   final instance = instanceUrl == null ? null : Uri.tryParse(instanceUrl);
   final basePath = instance != null &&
@@ -40,7 +42,7 @@ List<ImageObject> stockSongThumbnails(String videoId, List<ImageObject> images,
       ? instance.path.replaceFirst(RegExp(r'/+$'), '')
       : '';
   final candidates = <String, ImageObject>{};
-  for (final image in images.take(16)) {
+  for (final image in images.take(16).followedBy(fallback.take(16))) {
     final url = image.url;
     final uri = Uri.tryParse(url);
     if (uri == null ||
@@ -48,7 +50,9 @@ List<ImageObject> stockSongThumbnails(String videoId, List<ImageObject> images,
         url.contains('\\') ||
         (uri.hasScheme && !const {'http', 'https'}.contains(uri.scheme)) ||
         (uri.hasAuthority && (!uri.hasScheme || uri.host.isEmpty)) ||
-        (uri.hasScheme && !uri.hasAuthority)) continue;
+        (uri.hasScheme && !uri.hasAuthority)) {
+      continue;
+    }
     final rawPath = uri.hasAuthority
         ? _absoluteImagePath.firstMatch(url)?.group(1)
         : url.split(RegExp(r'[?#]')).first;
@@ -88,4 +92,15 @@ List<ImageObject> displaySongThumbnails(
       songCovers(catalog),
       stockSongThumbnails(videoId, frames,
           artTrack: artTrack, instanceUrl: instanceUrl));
+}
+
+String? standardSongThumbnail(String? videoId, List<ImageObject> images) {
+  if (videoId == null || !_videoId.hasMatch(videoId)) return null;
+  // A replay can supply only a full-size still that the upload lacks.
+  // Derive a retry route only from a validated frame for the same upload.
+  if (!images
+      .any((image) => _stockImagePath.firstMatch(image.url)?[2] == videoId)) {
+    return null;
+  }
+  return '/vi/$videoId/hqdefault.jpg';
 }

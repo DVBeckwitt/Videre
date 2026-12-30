@@ -5,6 +5,7 @@ import 'package:clipious/globals.dart';
 import 'package:clipious/music/models/music_track.dart';
 import 'package:clipious/music/services/music_artwork_cache.dart';
 import 'package:clipious/music/views/components/music_catalog_cards.dart';
+import 'package:clipious/music/views/components/music_playback_artwork.dart';
 import 'package:clipious/network/activity_instance_route.dart';
 import 'package:clipious/network/gateway_context.dart';
 import 'package:clipious/player/models/backend_playback.dart';
@@ -641,6 +642,69 @@ void main() {
     } finally {
       await tester.pumpWidget(const SizedBox.shrink());
     }
+  });
+
+  testWidgets(
+      'Music player keeps a working song thumbnail after fresh artwork fails',
+      (tester) async {
+    await selectServer(tester);
+    const id = 'artwork0001';
+    const detail = '/vi/$id/maxresdefault.jpg';
+    const card = '/vi/$id/mqdefault.jpg';
+    final queued = MusicTrack(
+        videoId: id,
+        title: 'Song',
+        artists: const ['Performer'],
+        isListed: true,
+        videoThumbnails: [ImageObject('medium', card, 320, 180)]).toVideo();
+    final song = Video(
+            videoId: id,
+            videoThumbnails: [ImageObject('maxres', detail, 1280, 720)])
+        .preservingMusicMetadataFrom(queued);
+    imageCache.failUrls.add('${server.url}$detail');
+    await show(
+        tester,
+        SizedBox.square(
+            dimension: 420,
+            child:
+                MusicPlaybackArtwork(video: song, music: song.musicMetadata)));
+    expect(imageCache.requests.map((r) => r.url),
+        ['${server.url}$detail', '${server.url}$card']);
+    await expectArtworkPixels(tester);
+    expect(find.byIcon(Icons.music_note), findsNothing);
+    final replacement =
+        const MusicTrack(videoId: 'otherSong01', title: 'Other song').toVideo();
+    await show(
+        tester,
+        MusicPlaybackArtwork(
+            video: replacement, music: replacement.musicMetadata));
+    expect(find.byIcon(Icons.music_note), findsOneWidget);
+    expect(imageCache.requests, hasLength(2));
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets(
+      'a replay with only a missing full-size still tries the same upload',
+      (tester) async {
+    await selectServer(tester);
+    const id = 'artwork0002';
+    const detail = '/vi/$id/maxresdefault.jpg';
+    final song = Video(videoId: id, videoThumbnails: [
+      ImageObject('maxres', '$detail?expired=1', 1280, 720),
+      ImageObject('medium', '/vi/otherSong01/mqdefault.jpg', 320, 180)
+    ]);
+    imageCache.failUrls.add('${server.url}$detail');
+    await show(
+        tester,
+        SizedBox.square(
+            dimension: 420,
+            child:
+                MusicPlaybackArtwork(video: song, music: song.musicMetadata)));
+    expect(imageCache.requests.map((r) => r.url),
+        ['${server.url}$detail', '${server.url}/vi/$id/hqdefault.jpg']);
+    await expectArtworkPixels(tester);
+    expect(find.byIcon(Icons.music_note), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
   });
 
   testWidgets('video cards prefer catalog art and retain the video fallback',

@@ -152,21 +152,168 @@ bool _sameCredits(List<String> artists, String expected) {
 
 String musicRecordingLabel(String value) => _label(value);
 
-bool hasChartAudioLabel(String title) => _chartAudioLabel.hasMatch(title);
+final _chartArtistSeparator = RegExp(
+    r',\s+|\s+(?:&|x|×|feat\.?|ft\.?|featuring|with)\s+',
+    caseSensitive: false);
+final _chartGuestCredit = RegExp(
+    r'\s*[\[(]\s*(?:feat\.?|ft\.?|featuring|with)\s+[^()\[\]]+[\])]|'
+    r'\s+(?:feat\.?|ft\.?|featuring)\s+[^()\[\]]+(?=$|\s+[\[(])',
+    caseSensitive: false);
+final _chartEdition = RegExp(
+    r'\b(?:live|remix|mix|cover|instrumental|acoustic|karaoke|edit|version|sped up|slowed|remaster(?:ed)?)\b',
+    caseSensitive: false);
+final _chartVideoLabel = RegExp(
+    r'[\[(]\s*(?:official )?(?:music )?video\s*[\])]\s*$',
+    caseSensitive: false);
+final _chartVisualizer = RegExp(
+    r'[\[(]\s*(?:official )?visuali[sz]er\s*[\])]\s*$',
+    caseSensitive: false);
+final _quotedVideo = RegExp(
+    r'^(.+?)\s+["“]([^"“”]+)["”](?:\s+official (?:music )?video)?$',
+    caseSensitive: false);
 
-bool matchesMusicArtistUploader(String uploader, String artist) =>
-    _matchesUploader(uploader, artist, artist);
+final _chartSoundtrack = RegExp(r'\s+[-–—]\s+(from ["“][^"“”]+["”])$');
 
-/// Publisher uploads can be offered for review without establishing that
-/// they are the chart edition. Require the full credited title on the upload.
-bool isCreditedChartAlternative(
-    MusicTrack track, String title, String artist, int? durationSeconds,
+String _chartLabel(String title) => _label(title)
+    .replaceFirstMapped(_chartSoundtrack, (match) => ' (${match[1]})');
+
+final _maskedEnding = RegExp(r'(\*{3,})\p{L}(?=\s|$)', unicode: true);
+
+bool _sameChartTitle(String first, String second) {
+  if (first == second) return true;
+  if (first.length != second.length ||
+      !first.contains('***') ||
+      !second.contains('***')) {
+    return false;
+  }
+  String mask(String title) =>
+      title.replaceFirstMapped(_maskedEnding, (match) => '${match[1]}*');
+  return mask(first) == second || mask(second) == first;
+}
+
+String chartPrimaryArtist(String credit) {
+  final artist = credit.trim();
+  // Spotify separates artists with a nonbreaking space. Preserve any
+  // punctuation inside the first structured credit.
+  final structured = artist.indexOf(',\u00a0');
+  if (structured > 0) return artist.substring(0, structured).trimRight();
+  final end = _chartArtistSeparator.firstMatch(artist)?.start;
+  return end == null ? artist : artist.substring(0, end).trimRight();
+}
+
+String chartSongTitle(String title) => title
+    .replaceAllMapped(_chartGuestCredit,
+        (match) => _chartEdition.hasMatch(match[0]!) ? match[0]! : '')
+    .trim();
+
+bool _sameLead(String credit, String lead) {
+  final key = _uploaderKey(lead);
+  final primary = _uploaderKey(chartPrimaryArtist(credit));
+  return primary == key ||
+      _uploaderKey(credit) == key ||
+      key == 'the $primary' && primary.contains(' ');
+}
+
+bool _chartChannelMatches(String uploader, String lead) {
+  final key = _uploaderKey(lead);
+  if (key.isEmpty) return false;
+  final channel = _uploaderKey(uploader);
+  final compact = key.replaceAll(' ', '');
+  return _sameLead(uploader, lead) ||
+      _matchesUploader(uploader, lead, lead) ||
+      channel == '$key official' ||
+      channel == 'official $key' ||
+      channel == '${compact}music' ||
+      channel.startsWith('$key and ');
+}
+
+(String, String) chartUploadIdentity(String title, String uploader) {
+  final label = chartSongTitle(title);
+  final quoted = _quotedVideo.firstMatch(label);
+  if (quoted != null &&
+      _chartChannelMatches(uploader, chartPrimaryArtist(quoted[1]!))) {
+    return (quoted[2]!, quoted[1]!);
+  }
+  final song = _title(label)
+      .replaceFirst(_chartAudioLabel, '')
+      .replaceFirst(_chartVisualizer, '')
+      .replaceFirst(_chartVideoLabel, '')
+      .trim();
+  final split = _artistSeparator.firstMatch(song);
+  if (split != null) {
+    final prefix = song.substring(0, split.start).trim();
+    if (_chartChannelMatches(uploader, chartPrimaryArtist(prefix)) ||
+        _uploadSuffix.hasMatch(label) ||
+        _chartAudioLabel.hasMatch(label) ||
+        _chartVisualizer.hasMatch(label)) {
+      return (song.substring(split.end).trim(), prefix);
+    }
+  }
+  return (song, uploader.replaceFirst(_topic, '').trim());
+}
+
+bool likelyChartRelease(MusicTrack track, String lead) {
+  if (track.isArtTrack) {
+    final primary = track.artists.firstOrNull;
+    return primary != null && _sameLead(primary, lead);
+  }
+  final uploader = track.uploaderName ?? track.artists.firstOrNull ?? '';
+  final (_, prefix) = chartUploadIdentity(track.title, uploader);
+  return _chartChannelMatches(uploader, lead) &&
+      (_sameLead(prefix, lead) ||
+          _uploaderKey(prefix) == _uploaderKey(uploader));
+}
+
+/// Joint uploads can have a verified byline but no single channel ID in
+/// search. Require the same video and lead credit on its own channel.
+bool verifiedJointChartUpload(
+    MusicTrack listing, String videoId, String title, String uploader) {
+  if (listing.videoId != videoId ||
+      !listing.verifiedRecordingPublisher ||
+      listing.uploaderChannelId != null) {
+    return false;
+  }
+  final byline = _label(listing.uploaderName ?? '');
+  final separator = _artistSeparator.firstMatch(listing.title);
+  if (separator == null) return false;
+  final lead = chartPrimaryArtist(listing.title.substring(0, separator.start));
+  if (lead.isEmpty ||
+      !byline.startsWith('${_label(lead)} and ') ||
+      !_chartChannelMatches(uploader, lead)) {
+    return false;
+  }
+  final (song, credit) = chartUploadIdentity(title, uploader);
+  final (listed, _) = chartUploadIdentity(listing.title, byline);
+  return _sameLead(credit, lead) && _chartLabel(song) == _chartLabel(listed);
+}
+
+enum ChartRecordingSource { studio, audio, visualizer, artist, video }
+
+ChartRecordingSource chartRecordingSource(MusicTrack track) {
+  if (track.isArtTrack || _topic.hasMatch(track.uploaderName ?? '')) {
+    return ChartRecordingSource.studio;
+  }
+  final title = chartSongTitle(track.title);
+  if (_officialAudio.hasMatch(title) || _chartAudioLabel.hasMatch(title)) {
+    return ChartRecordingSource.audio;
+  }
+  if (_chartVisualizer.hasMatch(title)) return ChartRecordingSource.visualizer;
+  if (_chartVideoLabel.hasMatch(title) || _quotedVideo.hasMatch(title)) {
+    return ChartRecordingSource.video;
+  }
+  return _artistSeparator.hasMatch(title)
+      ? ChartRecordingSource.artist
+      : ChartRecordingSource.studio;
+}
+
+/// A publisher's upload may identify the performer without being the
+/// performer's own release. Keep this choice in Versions.
+bool isCreditedChartAlternative(MusicTrack track, String title, String artist,
     {required bool fullMetadata}) {
   if (track.isArtTrack) return false;
-  final label = _label(track.title);
+  final label = _label(chartSongTitle(track.title));
   final prefix = _artistSeparator.firstMatch(label);
-  final credit = _label(artist);
-  if (prefix == null || label.substring(0, prefix.start) != credit) {
+  if (prefix == null || !_sameLead(label.substring(0, prefix.start), artist)) {
     return false;
   }
   final song = label.substring(prefix.end);
@@ -175,68 +322,32 @@ bool isCreditedChartAlternative(
       song.replaceFirst(_soundtrackLabel, '') == expected) {
     final publisher = track.uploaderName ?? '';
     final uploader = _uploaderKey(publisher);
-    return _matchesUploader(publisher, artist, credit) ||
+    final credit = _label(artist);
+    return _chartChannelMatches(publisher, artist) ||
         uploader.endsWith(' and $credit') ||
         uploader.endsWith(' & $credit');
   }
-  final length = track.durationSeconds;
   return (!fullMetadata || track.verifiedRecordingPublisher) &&
-      durationSeconds != null &&
-      length != null &&
-      (length - durationSeconds).abs() <= 3 &&
-      hasChartAudioLabel(song) &&
+      _chartAudioLabel.hasMatch(song) &&
       song.replaceFirst(_chartAudioLabel, '').trimRight() == expected;
 }
 
-String chartUploadTitleLabel(String title) =>
-    _label(title.replaceFirst(_chartAudioLabel, ''));
-
-String _recordingLabel(MusicTrack track, String title, bool rankedChart) =>
-    rankedChart && !track.isArtTrack
-        ? chartUploadTitleLabel(title)
-        : _label(title);
+(String, String) _trackIdentity(MusicTrack track, bool rankedChart) {
+  final uploader = track.uploaderName ?? track.artists.singleOrNull ?? '';
+  if (!rankedChart) return musicRecordingIdentity(track.title, uploader);
+  if (track.isArtTrack) return (chartSongTitle(track.title), uploader);
+  return chartUploadIdentity(track.title, uploader);
+}
 
 bool plausibleMusicRecordingTitle(MusicTrack track, String expected,
     {bool rankedChart = false}) {
-  final uploader = track.uploaderName ?? track.artists.singleOrNull ?? '';
-  final (title, _) = musicRecordingIdentity(track.title, uploader);
-  final actual = _recordingLabel(track, title, rankedChart);
-  final target = _label(_title(expected));
+  final (title, _) = _trackIdentity(track, rankedChart);
+  final actual = rankedChart ? _chartLabel(title) : _label(title);
+  final target =
+      rankedChart ? _chartLabel(_title(expected)) : _label(_title(expected));
   final edition = _titledEdition(target);
-  return actual == target ||
+  return (rankedChart ? _sameChartTitle(actual, target) : actual == target) ||
       edition != null && _titledEdition(actual) == edition;
-}
-
-/// Spend the first detail requests on likely artist releases. The same
-/// listing is reconsidered with other publishers and editions on fallback.
-bool likelyChartRelease(MusicTrack track, String artist, int? durationSeconds) {
-  final duration = track.durationSeconds;
-  if (durationSeconds != null &&
-      duration != null &&
-      (duration - durationSeconds).abs() > 3) {
-    return false;
-  }
-  if (track.isArtTrack) return _sameCredits(track.artists, artist);
-  final uploader = track.uploaderName ?? track.artists.singleOrNull ?? '';
-  final (_, prefix) = musicRecordingIdentity(track.title, uploader);
-  if (!_matchesUploader(uploader, artist, prefix)) {
-    // A Topic snippet may name only the lead. Require all credits in details.
-    if (!_topic.hasMatch(uploader)) return false;
-    final lead = _label(prefix);
-    final credit = _label(artist);
-    return lead.isNotEmpty &&
-        lead == _label(uploader.replaceFirst(_topic, '')) &&
-        const [..._creditSeparators, ..._featureSeparators]
-            .any((separator) => credit.startsWith('$lead$separator'));
-  }
-  // Without a chart duration an official video cannot establish the
-  // requested audio edition. A bare artist listing can resolve to a Topic
-  // recording even when the search row doesn't mention Topic.
-  return durationSeconds != null ||
-      !_uploadSuffix.hasMatch(track.title) ||
-      _officialAudio.hasMatch(track.title) ||
-      hasChartAudioLabel(track.title) ||
-      _topic.hasMatch(uploader);
 }
 
 /// Include a clearly labeled edition in review without accepting it as the
@@ -263,14 +374,16 @@ bool matchesMusicRecording(
   bool rankedChart = false,
 }) {
   final uploader = track.uploaderName ?? track.artists.singleOrNull ?? '';
-  final (uploadTitle, prefix) = musicRecordingIdentity(track.title, uploader);
+  final (uploadTitle, prefix) = _trackIdentity(track, rankedChart);
   final duration = track.durationSeconds;
-  final expectedDuration = durationSeconds;
+  final expectedDuration = rankedChart ? null : durationSeconds;
   final durationMatches = duration != null &&
       expectedDuration != null &&
       (duration - expectedDuration).abs() <= 3;
-  final actualTitle = _recordingLabel(track, uploadTitle, rankedChart);
-  final expectedTitle = _label(_title(title));
+  final actualTitle =
+      rankedChart ? _chartLabel(uploadTitle) : _label(uploadTitle);
+  final expectedTitle =
+      rankedChart ? _chartLabel(_title(title)) : _label(_title(title));
   final edition = _titledEdition(expectedTitle);
   final expectedAlbum = _label(album ?? '');
   final uploadAlbum = _label(track.albumTitle ?? '');
@@ -283,10 +396,13 @@ bool matchesMusicRecording(
   if (duration != null && expectedDuration != null && !durationMatches) {
     return false;
   }
-  if (actualTitle != expectedTitle &&
+  final titleMatches = rankedChart
+      ? _sameChartTitle(actualTitle, expectedTitle)
+      : actualTitle == expectedTitle;
+  if (!titleMatches &&
       (edition == null ||
           _titledEdition(actualTitle) != edition ||
-          !(durationMatches || albumMatches))) {
+          !(rankedChart || durationMatches || albumMatches))) {
     return false;
   }
   final actualEdition = _releaseEdition(uploadAlbum);
@@ -304,14 +420,17 @@ bool matchesMusicRecording(
     return false;
   }
 
+  if (rankedChart) {
+    return (track.isArtTrack || track.verifiedRecordingPublisher) &&
+        likelyChartRelease(track, artist);
+  }
   if (track.isArtTrack) {
     return _sameCredits(track.artists, artist);
   }
   // A verified uploader can establish the artist on instances that omit
   // the Music category. Video editions still need corroborating duration.
-  final audio = _topic.hasMatch(uploader) ||
-      _officialAudio.hasMatch(track.title) ||
-      rankedChart && hasChartAudioLabel(track.title);
+  final audio =
+      _topic.hasMatch(uploader) || _officialAudio.hasMatch(track.title);
   return track.verifiedRecordingPublisher &&
       _matchesUploader(uploader, artist, prefix) &&
       (audio || durationMatches && _uploadSuffix.hasMatch(track.title));
@@ -324,24 +443,16 @@ bool matchesUnspecifiedChartStudioRemaster(
   required String title,
   required String artist,
   String? album,
-  int? durationSeconds,
 }) {
   final expectedTitle = _title(title);
-  final uploader = track.uploaderName ?? track.artists.singleOrNull ?? '';
-  final (uploadTitle, prefix) = musicRecordingIdentity(track.title, uploader);
+  final uploader = track.uploaderName ?? track.artists.firstOrNull ?? '';
+  final (uploadTitle, _) = _trackIdentity(track, true);
   final remasteredTitle = uploadTitle.replaceFirst(_studioRemasterSuffix, '');
   if (remasteredTitle == uploadTitle ||
       _titledEdition(_label(expectedTitle)) != null ||
       _label(remasteredTitle) != _label(expectedTitle)) {
     return false;
   }
-  final uploadDuration = track.durationSeconds;
-  if (durationSeconds != null &&
-      uploadDuration != null &&
-      (durationSeconds - uploadDuration).abs() > 3) {
-    return false;
-  }
-
   final expectedAlbum = album?.trim() ?? '';
   final uploadAlbum = track.albumTitle?.trim() ?? '';
   final baseAlbum = uploadAlbum.replaceFirst(_studioRemasterSuffix, '');
@@ -353,11 +464,11 @@ bool matchesUnspecifiedChartStudioRemaster(
     return false;
   }
 
-  if (track.isArtTrack) return _sameCredits(track.artists, artist);
-  return track.verifiedRecordingPublisher &&
-      _matchesUploader(uploader, artist, prefix) &&
-      _sameCredits(track.artists, artist) &&
-      (_topic.hasMatch(uploader) || _officialAudio.hasMatch(track.title));
+  return likelyChartRelease(track, artist) &&
+      (track.isArtTrack ||
+          track.verifiedRecordingPublisher &&
+              (_topic.hasMatch(uploader) ||
+                  _officialAudio.hasMatch(track.title)));
 }
 
 bool sameMusicRecordingRelease(MusicTrack first, MusicTrack second) =>

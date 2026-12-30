@@ -132,7 +132,9 @@ class GatewaySessionBridge {
       int? revision}) async {
     final context = GatewayRequestContext.tryParse(encodedContext);
     if (context == null) throw const GatewayTransportUnavailable();
-    if (!context.allows(url) ||
+    // Android ignores responses without a cookie jar revision.
+    if (revision == null ||
+        !context.allows(url) ||
         kIsWeb ||
         defaultTargetPlatform != TargetPlatform.android) {
       return;

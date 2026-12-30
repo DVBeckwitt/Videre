@@ -123,6 +123,23 @@ enum _LibraryFilter {
   };
 }
 
+final class _SearchableSong {
+  _SearchableSong(List<String> fields)
+      : text = normalizeMusicSearchText(fields.join(' '));
+
+  final String text;
+  late final _tokens = MusicSongSearchMatcher.tokens([text]);
+
+  bool matches(List<String> terms, MusicSongSearchMatcher matcher,
+      Iterable<String> aliases) {
+    if (musicSearchMatchesWithArtistAliases(terms, text, aliases)) return true;
+    if (!matcher.enabled) return false;
+    if (aliases.isEmpty) return matcher.matchesTokens(_tokens);
+    return matcher
+        .matchesTokens([..._tokens, ...MusicSongSearchMatcher.tokens(aliases)]);
+  }
+}
+
 typedef _LibraryItem = ({Playlist? playlist, MusicLibraryEntry? bookmark});
 typedef _LibrarySelection = ({
   _LibraryFilter filter,
@@ -201,7 +218,7 @@ class MusicLibraryPageState extends State<MusicLibraryPage> {
   final _libraryFindScroll = ScrollController(keepScrollOffset: false);
   _LibraryFilter? _findFilter;
   bool get _savedSongsFinding => _findFilter == _LibraryFilter.songs;
-  final _downloadSearchText = Expando<String>();
+  final _downloadSearchText = Expando<_SearchableSong>();
   _LibrarySelection? _librarySelection;
   Set<String>? get _savedSongsSelection =>
       _librarySelection?.savedSongs == true ? _librarySelection!.ids : null;
@@ -1546,14 +1563,14 @@ class MusicLibraryPageState extends State<MusicLibraryPage> {
     final searchable = _playlistSearching
         ? [
             for (final song in songs)
-              normalizeMusicSearchText([
+              _SearchableSong([
                 displayTitle(song),
                 song.musicMetadata!.artist,
                 for (final credit in song.musicMetadata!.artistCredits)
                   credit.name,
-              ].join(' ')),
+              ]),
           ]
-        : const <String>[];
+        : const <_SearchableSong>[];
     Future<void> playSong(int index, List<int> visible,
         {bool songTap = false}) {
       _playlistQueryFocus.unfocus();
@@ -1811,13 +1828,14 @@ class MusicLibraryPageState extends State<MusicLibraryPage> {
           valueListenable: _playlistQuery,
           builder: (_, input, __) {
             final terms = musicSearchTerms(input.text);
+            late final matcher = MusicSongSearchMatcher(input.text);
             final aliases = library.artistAliases;
             final visible = [
               for (final index in filteredIndices)
                 if (terms.isEmpty ||
-                    musicSearchMatchesWithArtistAliases(
+                    searchable[index].matches(
                         terms,
-                        searchable[index],
+                        matcher,
                         catalogArtistSearchAliases(aliases,
                             songs[index].musicMetadata!.artistCredits)))
                   index,
@@ -2568,24 +2586,25 @@ class MusicLibraryPageState extends State<MusicLibraryPage> {
     if (finding) {
       final searchable = [
         for (final item in items)
-          normalizeMusicSearchText([
+          _SearchableSong([
             item.bookmark!.displayTitle,
             item.bookmark!.subtitle,
             for (final credit in item.bookmark!.artistCredits) credit.name,
-          ].join(' ')),
+          ]),
       ];
       return ValueListenableBuilder(
         valueListenable: _libraryQuery,
         builder: (_, input, __) {
           final terms = musicSearchTerms(input.text);
+          late final matcher = MusicSongSearchMatcher(input.text);
           final aliases = library.artistAliases;
           final matches = terms.isEmpty
               ? items
               : [
                   for (final (index, item) in items.indexed)
-                    if (musicSearchMatchesWithArtistAliases(
+                    if (searchable[index].matches(
                         terms,
-                        searchable[index],
+                        matcher,
                         catalogArtistSearchAliases(
                             aliases, item.bookmark!.artistCredits)))
                       item,
@@ -3875,20 +3894,21 @@ class MusicLibraryPageState extends State<MusicLibraryPage> {
             valueListenable: _libraryQuery,
             builder: (context, input, _) {
               final terms = musicSearchTerms(input.text);
+              late final matcher = MusicSongSearchMatcher(input.text);
               final aliases = library.artistAliases;
               final matches = terms.isEmpty
                   ? videos
                   : videos.where((video) {
                       final music = video.musicMetadata!;
-                      final text = _downloadSearchText[video] ??=
-                          normalizeMusicSearchText([
+                      final song =
+                          _downloadSearchText[video] ??= _SearchableSong([
                         music.title,
                         music.artist,
                         for (final credit in music.artistCredits) credit.name,
-                      ].join(' '));
-                      return musicSearchMatchesWithArtistAliases(
+                      ]);
+                      return song.matches(
                           terms,
-                          text,
+                          matcher,
                           catalogArtistSearchAliases(
                               aliases, music.artistCredits));
                     }).toList();

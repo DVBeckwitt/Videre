@@ -536,8 +536,13 @@ final class MusicRecommendationPlayability {
     return _preference((_scope(route.server), candidate.videoId));
   }
 
-  MusicPlayabilityPreference _preference(_Recording key) {
-    final observation = _recent(key);
+  bool hasConfirmedPlayback(Video candidate) =>
+      _classify(_known(candidate)) == MusicPlayabilityPreference.played;
+
+  MusicPlayabilityPreference _preference(_Recording key) =>
+      _classify(_recent(key));
+
+  MusicPlayabilityPreference _classify(_Observation? observation) {
     return switch (observation?.playable) {
       false => MusicPlayabilityPreference.rejected,
       true when observation?.historyRevision != null =>
@@ -798,7 +803,7 @@ final class MusicRecommendationPlayability {
         route.server.profileId != _profile) {
       return;
     }
-    if (outcome == MusicPlayabilityOutcome.played &&
+    if ((_primary == null || outcome == MusicPlayabilityOutcome.played) &&
         _primary != route.server &&
         !route.isInstanceFallback &&
         !route.manualSelection &&

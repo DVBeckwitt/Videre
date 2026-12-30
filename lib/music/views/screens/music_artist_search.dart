@@ -29,6 +29,26 @@ bool artistSearchMatches(List<String> terms, Iterable<String?> fields) {
   return terms.every(text.contains);
 }
 
+List<T> artistSongSearchResults<T>(
+  String query,
+  Iterable<T> songs,
+  (String title, String? album) Function(T) fields,
+) {
+  final terms = musicSearchTerms(query);
+  late final matcher = MusicSongSearchMatcher(query);
+  final exact = <T>[];
+  final close = <T>[];
+  for (final song in songs) {
+    final (title, album) = fields(song);
+    if (artistSearchMatches(terms, [title, album])) {
+      exact.add(song);
+    } else if (matcher.matchesLoosely([title])) {
+      close.add(song);
+    }
+  }
+  return exact..addAll(close);
+}
+
 class MusicArtistSearchScaffold extends StatefulWidget {
   const MusicArtistSearchScaffold({
     super.key,
@@ -273,11 +293,10 @@ class _MusicCatalogArtistSearchState extends State<MusicCatalogArtistSearch> {
     _songs.clear();
     _songSourceIds.clear();
     if (query.isNotEmpty) {
-      final terms = musicSearchTerms(query);
-      for (final song in widget.cachedSongs) {
-        if (artistSearchMatches(terms, [song.title, song.albumTitle])) {
-          _songs.putIfAbsent(song.videoId, () => song);
-        }
+      final songs = artistSongSearchResults(
+          query, widget.cachedSongs, (song) => (song.title, song.albumTitle));
+      for (final song in songs) {
+        _songs.putIfAbsent(song.videoId, () => song);
       }
     }
     _songPage = 1;

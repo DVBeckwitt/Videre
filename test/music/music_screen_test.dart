@@ -3276,6 +3276,9 @@ void main() {
         InvidiousServiceError('Temporary error', statusCode: 503));
     await tester.pumpAndSettle();
     expect(find.text(first.title), findsOneWidget);
+    expect(
+        find.text('Some songs couldn’t be verified. Retry to check the rest.'),
+        findsOneWidget);
     final retry = find.widgetWithText(TextButton, 'Retry');
     await tester.ensureVisible(retry);
     await tester.tap(retry);
@@ -3286,6 +3289,30 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text(first.title), findsOneWidget);
     expect(find.text(second.title), findsOneWidget);
+  });
+
+  testWidgets(
+      'Music only keeps verified songs when the remaining requests time out',
+      (tester) async {
+    catalog.paginate = true;
+    await show(tester,
+        screen: const MusicScreen(embedded: true, initialMusicOnly: true));
+    await search(tester, 'second');
+    catalog.progressivePageRequests.single
+        .onProgress(_page(const [MusicCatalogSongHit(second)]));
+    await tester.pump();
+    catalog.verifiedPageRequests.single.response
+        .completeError(TimeoutException('details'));
+    await tester.pumpAndSettle();
+    expect(find.text(second.title), findsOneWidget);
+    expect(
+        find.text('Some songs couldn’t be verified. Retry to check the rest.'),
+        findsOneWidget);
+    expect(find.text('Browse offline music'), findsOneWidget);
+    expect(find.widgetWithText(TextButton, 'Retry'), findsOneWidget);
+    expect(
+        find.text('Could not load music. Check your connection and try again.'),
+        findsNothing);
   });
 
   testWidgets('a cached search preview expires and live access loss clears it',
@@ -3392,6 +3419,195 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text(first.title), findsNothing);
     expect(find.text(second.title), findsOneWidget);
+  });
+
+  testWidgets(
+      'a close spelling keeps the original search and verifies actual songs',
+      (tester) async {
+    catalog.paginate = true;
+    const song = MusicTrack(
+        videoId: 'voguetrack1', title: 'VOGUE', artists: ['Don Toliver']);
+    await show(tester, screen: const MusicScreen(embedded: true));
+    await search(tester, 'vouge don tolivr');
+    catalog.pageRequests.single.response.complete(_page(const []));
+    await tester.pump();
+    final suggestions = catalog.suggestionRequests.single;
+    expect(suggestions.query, 'vouge don tolivr');
+    suggestions.response
+        .complete(['vogue don toliver live', 'vogue don toliver']);
+    await tester.pump();
+    final verify = catalog.verifiedPageRequests.single;
+    expect(verify.query, 'vogue don toliver');
+    expect(verify.page, 1);
+    expect(find.text(song.title), findsNothing);
+    verify.response.complete(_page(const [
+      MusicCatalogSongHit(second),
+      MusicCatalogSongHit(song),
+      MusicCatalogSongHit(song),
+    ]));
+    await tester.pumpAndSettle();
+    expect(find.text(song.title), findsOneWidget);
+    expect(find.textContaining('Close matches for'), findsOneWidget);
+    expect(find.text(second.title), findsNothing);
+    expect(
+        tester
+            .widget<TextField>(find.byKey(const ValueKey('music-search')))
+            .controller!
+            .text,
+        'vouge don tolivr');
+    expect(find.widgetWithText(TextButton, 'Load more'), findsNothing);
+    expect(catalog.pageRequests, hasLength(1));
+    expect(player.calls, isEmpty);
+  });
+
+  testWidgets(
+      'spelling results survive a Music only toggle and accept song by artist',
+      (tester) async {
+    catalog.paginate = true;
+    const song = MusicTrack(
+        videoId: 'voguetrack1', title: 'VOGUE', artists: ['Don Toliver']);
+    await show(tester, screen: const MusicScreen(embedded: true));
+    await search(tester, 'vouge by don tolivr');
+    catalog.pageRequests.single.response.complete(_page(const []));
+    await tester.pump();
+    catalog.suggestionRequests.single.response
+        .complete(['vogue by don toliver']);
+    await tester.pump();
+    catalog.verifiedPageRequests.single.response
+        .complete(_page(const [MusicCatalogSongHit(song)]));
+    await tester.pumpAndSettle();
+    expect(find.text(song.title), findsOneWidget);
+    await tester.tap(find.widgetWithText(FilterChip, 'Music only'));
+    await tester.pump();
+    expect(catalog.verifiedPageRequests.last.query, 'vouge by don tolivr');
+    catalog.verifiedPageRequests.last.response.complete(_page(const []));
+    await tester.pump();
+    expect(catalog.suggestionRequests, hasLength(1));
+    expect(catalog.verifiedPageRequests.map((request) => request.query), [
+      'vogue by don toliver',
+      'vouge by don tolivr',
+      'vogue by don toliver'
+    ]);
+    catalog.verifiedPageRequests.last.response
+        .complete(_page(const [MusicCatalogSongHit(song)]));
+    await tester.pumpAndSettle();
+    expect(find.text(song.title), findsOneWidget);
+    expect(find.textContaining('Close matches for'), findsOneWidget);
+  });
+
+  testWidgets('an obsolete spelling lookup respects a server-wide Retry-After',
+      (tester) async {
+    catalog.paginate = true;
+    await show(tester, screen: const MusicScreen(embedded: true));
+    await search(tester, 'vouge');
+    catalog.pageRequests.single.response.complete(_page(const []));
+    await tester.pump();
+    final old = catalog.suggestionRequests.single;
+    await tester.enterText(find.byKey(const ValueKey('music-search')), 'first');
+    await tester.pump();
+    expect(old.isCurrent!(), isFalse);
+    old.response.completeError(InvidiousServiceError('Busy',
+        statusCode: 429, retryAfter: const Duration(seconds: 10)));
+    await tester.pump(const Duration(milliseconds: 600));
+    expect(catalog.suggestionRequests, hasLength(1));
+    expect(catalog.verifiedPageRequests, isEmpty);
+  });
+
+  testWidgets(
+      'an empty Music-only search reuses suggestions and cancels stale spelling results',
+      (tester) async {
+    catalog.paginate = true;
+    const song = MusicTrack(
+        videoId: 'voguetrack1', title: 'VOGUE', artists: ['Don Toliver']);
+    await show(tester,
+        screen: const MusicScreen(embedded: true, initialMusicOnly: true));
+    final field = find.byKey(const ValueKey('music-search'));
+    await tester.enterText(field, 'vouge');
+    await tester.pump(const Duration(milliseconds: 500));
+    catalog.suggestionRequests.single.response.complete(['vogue']);
+    await tester.pump();
+    await tester.testTextInput.receiveAction(TextInputAction.search);
+    await tester.pump();
+    catalog.verifiedPageRequests.single.response.complete(_page(const []));
+    await tester.pump();
+    expect(
+        catalog.verifiedPageRequests.map((p) => p.query), ['vouge', 'vogue']);
+    expect(catalog.suggestionRequests, hasLength(1));
+    final old = catalog.verifiedPageRequests.last;
+    final oldTransport = catalog.progressivePageRequests.last.cancellation;
+    await search(tester, 'first song');
+    expect(old.isCurrent!(), isFalse);
+    expect(oldTransport!.isCancelled, isTrue);
+    old.response.complete(_page(const [MusicCatalogSongHit(song)]));
+    catalog.verifiedPageRequests.last.response
+        .complete(_page(const [MusicCatalogSongHit(first)]));
+    await tester.pumpAndSettle();
+    expect(find.text(first.title), findsOneWidget);
+    expect(find.text(song.title), findsNothing);
+    expect(find.textContaining('Close matches for'), findsNothing);
+  });
+
+  testWidgets(
+      'a typo surfaces close catalog songs after exact titles and keeps other results',
+      (tester) async {
+    catalog.paginate = true;
+    await show(tester, screen: const MusicScreen(embedded: true));
+    const song = MusicTrack(
+        videoId: 'voguetrack1', title: 'VOGUE', artists: ['Don Toliver']);
+    const exact =
+        MusicTrack(videoId: 'voguetrack2', title: 'Vouge', artists: ['Artist']);
+    await search(tester, 'vouge');
+    catalog.pageRequests.single.response.complete(_page(const [
+      MusicCatalogSongHit(second),
+      MusicCatalogSongHit(song),
+      MusicCatalogSongHit(exact)
+    ]));
+    await tester.pumpAndSettle();
+    double y(String title) => tester.getTopLeft(find.text(title)).dy;
+    expect(y(exact.title), lessThan(y(song.title)));
+    expect(y(song.title), lessThan(y(second.title)));
+    expect(catalog.suggestionRequests, isEmpty);
+    expect(catalog.verifiedPageRequests, isEmpty);
+    expect(player.calls, isEmpty);
+  });
+
+  testWidgets('no unrelated suggestions or repeat search for filtered results',
+      (tester) async {
+    catalog.paginate = true;
+    await show(tester, screen: const MusicScreen(embedded: true));
+    await search(tester, 'vouge');
+    catalog.pageRequests.single.response.complete(_page(const []));
+    await tester.pump();
+    catalog.suggestionRequests.single.response.complete(
+        ['vogue live', 'vogue magazine', 'https://example.org/vogue']);
+    await tester.pumpAndSettle();
+    expect(catalog.verifiedPageRequests, isEmpty);
+    expect(find.textContaining('Close matches for'), findsNothing);
+    await search(tester, 'second');
+    catalog.pageRequests.last.response
+        .complete(_page(const [], rawKeys: ['filtered']));
+    await tester.pumpAndSettle();
+    expect(catalog.suggestionRequests, hasLength(1));
+    expect(catalog.verifiedPageRequests, isEmpty);
+  });
+
+  testWidgets(
+      'an unresponsive spelling suggestion does not strand an empty search',
+      (tester) async {
+    catalog.paginate = true;
+    await show(tester, screen: const MusicScreen(embedded: true));
+    await search(tester, 'vouge');
+    catalog.pageRequests.single.response.complete(_page(const []));
+    await tester.pump();
+    final suggestions = catalog.suggestionRequests.single;
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pumpAndSettle();
+    expect(suggestions.transport!.isCancelled, isTrue);
+    expect(suggestions.isCurrent!(), isFalse);
+    suggestions.response.complete(['vogue']);
+    await tester.pumpAndSettle();
+    expect(catalog.verifiedPageRequests, isEmpty);
+    expect(find.byType(CircularProgressIndicator), findsNothing);
   });
 
   testWidgets(
@@ -6690,6 +6906,10 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('music-public-playlist-find')));
     await tester.pumpAndSettle();
     final query = find.byKey(const ValueKey('music-public-playlist-query'));
+    await tester.enterText(query, 'echo norhtern glsas');
+    await tester.pumpAndSettle();
+    expect(find.text(linked.title), findsOneWidget);
+    expect(find.text(other.title), findsNothing);
     await tester.enterText(query, 'echo iris remaster');
     await tester.pumpAndSettle();
     expect(find.text(linked.title), findsOneWidget);

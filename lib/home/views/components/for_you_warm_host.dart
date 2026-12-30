@@ -6,6 +6,12 @@ class ForYouWarmHost extends StatefulWidget {
   const ForYouWarmHost({super.key, required this.child, this.enabled = true});
 
   final bool enabled;
+
+  static Future<void>? initialPageOf(BuildContext context) => context
+      .dependOnInheritedWidgetOfExactType<_ForYouWarmScope>()
+      ?.seed
+      ?._initialPage
+      .future;
   final Widget child;
 
   @override
@@ -132,7 +138,7 @@ class _ForYouWarmHostState extends State<ForYouWarmHost>
         _seed = seed;
         seed.engine.changes.addListener(_sourcesChanged);
         WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (seed.current()) unawaited(seed.prepare());
+          if (seed.current()) unawaited(seed.prepareFirstPage());
         });
       }
     } else if (!covered && _seed?._again == true) {
@@ -237,6 +243,34 @@ class _ForYouSeed {
       complete: false,
       reusable: () => false
     );
+  }
+
+  // A mounted Home route may follow its local first page with a live
+  // discovery request. Hidden or disabled routes never hold up other tabs.
+  final _initialPage = Completer<void>();
+  final _waiting = <Object>{};
+  bool _localReady = false;
+
+  Future<void> prepareFirstPage() async {
+    await prepare();
+    _localReady = true;
+    _checkReady();
+  }
+
+  void waitingForPage(Object view, bool waiting) {
+    if (_initialPage.isCompleted) return;
+    if (waiting) {
+      _waiting.add(view);
+    } else {
+      _waiting.remove(view);
+      _checkReady();
+    }
+  }
+
+  void _checkReady() {
+    if (_localReady && _waiting.isEmpty && !_initialPage.isCompleted) {
+      _initialPage.complete();
+    }
   }
 
   Future<void> prepare() async {

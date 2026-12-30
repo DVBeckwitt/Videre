@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:clipious/music/models/music_charts.dart';
 import 'package:clipious/music/models/music_collection.dart';
 import 'package:clipious/music/models/music_track.dart';
@@ -120,6 +122,186 @@ void main() {
               isListed: true),
       ];
 
+  test('private song ages follow insertions across queued writes and reopen',
+      () async {
+    final rows = grid(5);
+    final shelf = cache();
+    await Future.wait([
+      shelf.writeSongs(null, rows.take(2).toList(), isCurrent: () => true),
+      shelf.writeSongs(null, [rows[2], rows[1], rows[0], rows[3]],
+          publicCandidates: rows, isCurrent: () => true),
+      shelf.writeSongs(null, [rows[3], rows[1], rows[4], rows[2]],
+          isCurrent: () => true),
+    ]);
+    final ages = {
+      rows[3].videoId: 2,
+      rows[1].videoId: 1,
+      rows[4].videoId: 3,
+      rows[2].videoId: 2,
+    };
+    await shelf.writePartialSongs(null, rows, isCurrent: () => true);
+    final reopened = cache(owner: database.forProfile(profile));
+    expect(reopened.songAges(null), ages);
+    expect(reopened.songAges('Other artist'), isEmpty);
+    expect(cache(country: 'GB').songAges(null), isEmpty);
+    final other = cache(server: source.copyWith(id: 'another'));
+    expect(other.readSongs(null), isNotEmpty);
+    expect(other.songAges(null), isEmpty);
+    final shared = database.getSettings(musicPublicDiscoverCacheSettingName)!;
+    expect(shared.value, isNot(contains('songAge')));
+  });
+
+  test('valid ages survive legacy and malformed generation fields', () async {
+    final rows = grid(5);
+    final shelf = cache();
+    await shelf.writeSongs(null, rows.take(4).toList(), isCurrent: () => true);
+    final saved = database.getSettings(musicDiscoverCacheSettingName)!;
+    final data = jsonDecode(saved.value) as Map;
+    final snapshot = (data['snapshots'] as Map).values.single as List;
+    (snapshot[0] as Map).remove('songAge');
+    snapshot[1]['songAge'] = -1;
+    snapshot[2]['songAge'] = 'invalid';
+    snapshot[3]['songAge'] = 7;
+    await database.saveSetting(
+        SettingsValue(musicDiscoverCacheSettingName, jsonEncode(data)));
+    final legacy = {
+      rows[0].videoId: 0,
+      rows[1].videoId: 0,
+      rows[2].videoId: 0,
+      rows[3].videoId: 7,
+    };
+    expect(shelf.songAges(null), legacy);
+    await shelf.writeSongs(null, rows, isCurrent: () => true);
+    expect(shelf.songAges(null), {...legacy, rows[4].videoId: 8});
+  });
+
+  test('age metadata respects the existing per-row storage limit', () async {
+    final shelf = cache();
+    MusicTrack largeSong(int padding) => MusicTrack(
+            videoId: song.videoId,
+            title: 'Song ${'a' * padding}',
+            isListed: true,
+            videoThumbnails: [
+              for (var i = 0; i < 4; i++)
+                ImageObject(
+                    null, 'https://images.example/$i/${'b' * 1500}', 320, 320),
+            ]);
+    Future<void> save(int padding) =>
+        shelf.writeSongs(null, [largeSong(padding)], isCurrent: () => true);
+    Map row() {
+      final saved = database.getSettings(musicDiscoverCacheSettingName)!;
+      final data = jsonDecode(saved.value) as Map;
+      return (data['snapshots'] as Map).values.single.single as Map;
+    }
+
+    await save(1);
+    const limit = 7000;
+    final padding = limit - jsonEncode(row()..remove('songAge')).length;
+    await save(padding);
+    expect(shelf.readOwnSongs(null)!.single.title, 'Song ${'a' * padding}');
+    expect(jsonEncode(row()).length, lessThanOrEqualTo(limit));
+    final savedAt = DateTime(2025);
+    await shelf.writeSongs(null, [largeSong(padding + 100), ...grid(2)],
+        updatedAt: savedAt, rotation: 3, nextPage: 6, isCurrent: () => true);
+    expect(shelf.readOwnSongs(null), hasLength(2));
+    expect(shelf.songsUpdatedAt(null), savedAt);
+    expect(shelf.songRotation(null), 3);
+    expect(shelf.songsNextPage(null), 6);
+  });
+
+  test('interest ties prefer the last successful save, ignoring future dates',
+      () async {
+    final shelf = cache();
+    const terms = ['first', 'second', 'future'];
+    final time = DateTime.utc(2025);
+    for (final term in terms) {
+      await shelf.writeSongs(null, [song],
+          interest: term,
+          updatedAt: term == 'future'
+              ? DateTime.now().add(const Duration(days: 1))
+              : time,
+          isCurrent: () => true);
+    }
+    expect(shelf.latestInterest(terms), 'second');
+    await shelf.writeSongs(null, [song],
+        interest: 'first', updatedAt: time, isCurrent: () => true);
+    expect(shelf.latestInterest(terms), 'first');
+  });
+
+  test('latest valid active interest restores its own ages and rotation',
+      () async {
+    final shelf = cache();
+    final savedAt = DateTime.utc(2026, 1, 1);
+    const interests = ['first term', 'second term'];
+    for (final (i, term) in [...interests, 'removed term'].indexed) {
+      if (i > 0) {
+        await shelf.writeSongs(null, grid(1),
+            interest: term, isCurrent: () => true);
+      }
+      await shelf.writeSongs(null, [song],
+          interest: term,
+          updatedAt: savedAt.add(Duration(minutes: i)),
+          rotation: i + 2,
+          isCurrent: () => true);
+    }
+    final reopened = cache(owner: database.forProfile(profile));
+    expect(reopened.latestInterest(interests), interests.last);
+    expect(reopened.latestInterest(interests.reversed), interests.last);
+    expect(reopened.latestInterest(['unrelated']), isNull);
+    expect(reopened.songRotation(null, interest: interests.last), 3);
+    expect(
+        reopened.songAges(null, interest: interests.last), {song.videoId: 2});
+    expect(
+        reopened.songAges(null, interest: interests.first), {song.videoId: 1});
+    expect(reopened.songRotation(null), 0);
+    expect(cache(filters: 'changed').latestInterest(interests), isNull);
+    expect(
+        cache(server: source.copyWith(id: 'elsewhere'))
+            .latestInterest(interests),
+        isNull);
+    expect(database.getSettings(musicPublicDiscoverCacheSettingName), isNull);
+    expect(database.getSettings(musicDiscoverCacheSettingName)!.value,
+        isNot(contains('term')));
+
+    await database.setMusicHistoryRecordingPaused(true);
+    expect(reopened.latestInterest(interests), isNull);
+    expect(reopened.readOwnSongs(null, interest: interests.last), isNull);
+    expect(reopened.songsUpdatedAt(null, interest: interests.last), isNull);
+    expect(reopened.songAges(null, interest: interests.last), isEmpty);
+    expect(reopened.songRotation(null, interest: interests.last), 0);
+    await reopened.writeSongs(null, grid(2),
+        interest: interests.first, isCurrent: () => true);
+    await database.setMusicHistoryRecordingPaused(false);
+    expect(reopened.latestInterest(interests), interests.last);
+  });
+
+  test('latest interest skips incomplete, damaged and unavailable snapshots',
+      () async {
+    final shelf = cache();
+    final rows = grid(4);
+    const interests = ['one', 'two', 'three', 'four'];
+    for (final (i, interest) in interests.indexed) {
+      await shelf.writeSongs(null, [rows[i]],
+          interest: interest,
+          updatedAt: DateTime.utc(2026, 1, i + 1),
+          isCurrent: () => true);
+    }
+    final saved = database.getSettings(musicDiscoverCacheSettingName)!;
+    final data = jsonDecode(saved.value) as Map;
+    final snapshots = data['snapshots'] as Map;
+    data['partialSnapshots'] = [snapshots.keys.last];
+    snapshots.values.elementAt(2)[0]['song'] = null;
+    await database.saveSetting(
+        SettingsValue(musicDiscoverCacheSettingName, jsonEncode(data)));
+    expect(shelf.latestInterest(interests), 'two');
+    shelf.availability.recordFailure(
+        rows[1].videoId,
+        InvidiousServiceError('missing',
+            statusCode: 410, errorCode: 'Video unavailable'),
+        check: shelf.availability.beginCheck());
+    expect(shelf.latestInterest(interests), 'one');
+  });
+
   test('the private grid retains all 45 in order without expanding previews',
       () async {
     final candidates = grid(45);
@@ -224,6 +406,7 @@ void main() {
     final older = scoped.beginCheck();
     scoped.recordFailure(song.videoId, miss, check: older);
     expect(shelf.readSongs(null), isNull);
+    expect(shelf.songAges(null), isEmpty);
     expect(
         cache(server: source.copyWith(id: 'different'))
             .readSongs(null)
@@ -566,6 +749,22 @@ void main() {
     expect(reopened.readGenre('Pop'), isNull);
   });
 
+  test('unavailable privacy settings disable interest reads and writes',
+      () async {
+    final owner = _CacheWriteFailure(database);
+    final shelf = cache(owner: owner);
+    await shelf.writeSongs(null, [song],
+        interest: 'saved', isCurrent: () => true);
+    owner.failPrivacy = true;
+    expect(shelf.latestInterest(['saved']), isNull);
+    expect(shelf.readOwnSongs(null, interest: 'saved'), isNull);
+    await shelf.writeSongs(null, grid(2),
+        interest: 'saved', isCurrent: () => true);
+    owner.failPrivacy = false;
+    expect(shelf.readOwnSongs(null, interest: 'saved')!.single.videoId,
+        song.videoId);
+  });
+
   test('a private chart hides only its bound tracks in the For You cache',
       () async {
     final discover = cache();
@@ -584,6 +783,7 @@ void main() {
     await discover.invalidateChart(musicCharts.first.playlistId,
         isCurrent: () => true);
     expect(discover.readSongs(null)!.single.videoId, song.videoId);
+    expect(discover.songAges(null), {song.videoId: 1});
   });
 
   test('partial grids keep the displayed order private to their profile',
@@ -676,6 +876,82 @@ void main() {
       expect(connection.readSongs('Artist 0')!.single.videoId, track.videoId);
       expect(connection.readSongs('Artist 11')!.single.videoId, track.videoId);
     }
+  });
+
+  test('only the latest complete main grid survives snapshot pressure',
+      () async {
+    final original = cache();
+    await original.writeSongs(null, [song],
+        updatedAt: DateTime.utc(2024), isCurrent: () => true);
+    final selected = grid(3);
+    await original.writeSongs(null, selected,
+        updatedAt: DateTime.utc(2025),
+        interest: 'active term',
+        isCurrent: () => true);
+    final reopened = cache(owner: database.forProfile(profile));
+    await reopened.writeSongs('Saved artist', [song], isCurrent: () => true);
+    await reopened.writePartialSongs(null, grid(4), isCurrent: () => true);
+    await reopened.writePartialSongs('Another artist', [song],
+        isCurrent: () => true);
+    for (var i = 0; i < 32; i++) {
+      await reopened.writeGenre('genre $i', [song], isCurrent: () => true);
+    }
+    expect(
+        reopened
+            .readOwnSongs(null, interest: 'active term')!
+            .map((t) => t.videoId),
+        selected.map((t) => t.videoId));
+    expect(reopened.readOwnSongs(null), isNull);
+    expect(reopened.readOwnSongs('Saved artist'), isNull);
+    expect(reopened.readOwnSongs('Another artist'), isNull);
+    expect(reopened.readOwnGenre('genre 0'), isNull);
+    expect(reopened.readOwnGenre('genre 1'), isNotEmpty);
+    expect(reopened.readOwnGenre('genre 31'), isNotEmpty);
+    final saved = database.getSettings(musicDiscoverCacheSettingName)!;
+    expect((jsonDecode(saved.value) as Map)['snapshots'], hasLength(32));
+    expect(saved.value, isNot(contains('active term')));
+
+    await database.setMusicHistoryRecordingPaused(true);
+    await reopened.writeGenre('extra genre', [song], isCurrent: () => true);
+    await database.setMusicHistoryRecordingPaused(false);
+    expect(reopened.readOwnSongs(null, interest: 'active term'), isNull);
+    expect(reopened.readOwnGenre('extra genre'), isNotEmpty);
+  });
+
+  test('a large chart cannot displace the grid or exceed the cache limit',
+      () async {
+    final large = [
+      for (final row in grid(100))
+        MusicTrack(
+          videoId: row.videoId,
+          title: row.title,
+          isListed: true,
+          videoThumbnails: [
+            for (var i = 0; i < 4; i++)
+              ImageObject(
+                  null, 'https://images.example/$i/${'b' * 1500}', 320, 320),
+          ],
+        ),
+    ];
+    final selected = large.take(45).toList();
+    await cache().writeSongs(null, selected, isCurrent: () => true);
+    final reopened = cache(owner: database.forProfile(profile));
+    await reopened.writeChart('large', large, isCurrent: () => true);
+    expect(reopened.readOwnSongs(null)!.map((t) => t.videoId),
+        selected.map((t) => t.videoId));
+    expect(reopened.readChart('large'), isNull);
+    await reopened.writeChart('smaller', large.take(20).toList(),
+        isCurrent: () => true);
+    expect(reopened.readChart('smaller'), hasLength(20));
+    expect(reopened.readOwnSongs(null), hasLength(45));
+    expect(database.getSettings(musicDiscoverCacheSettingName)!.value.length,
+        lessThanOrEqualTo(768 * 1024));
+
+    await database
+        .saveSetting(SettingsValue(musicDiscoverCacheSettingName, '{}'));
+    await reopened.writeGenre('replacement', [song], isCurrent: () => true);
+    expect(reopened.readOwnSongs(null), isNull);
+    expect(reopened.readOwnGenre('replacement'), isNotEmpty);
   });
 
   test('release artwork is sanitized and latest successful snapshots survive',
@@ -781,6 +1057,13 @@ class _CacheWriteFailure extends IDbClient {
   final IDbClient owner;
   bool failWrites = false;
   bool failReads = false;
+  bool failPrivacy = false;
+
+  @override
+  bool get musicHistoryRecordingPaused {
+    if (failPrivacy) throw StateError('Profile unavailable');
+    return owner.musicHistoryRecordingPaused;
+  }
 
   @override
   IDbClient forProfile(String id) =>

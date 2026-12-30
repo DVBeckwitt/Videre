@@ -574,19 +574,23 @@ sealed class Video with _$Video implements ShareLinks, IdedVideo {
     var frames = videoThumbnails;
     if (source.videoThumbnails.isNotEmpty) {
       final instanceUrl = (playbackConnection ?? backendPlayback)?.server.url;
-      if (stockSongThumbnails(videoId, frames, instanceUrl: instanceUrl)
-          .isEmpty) {
-        final queuedFrames = stockSongThumbnails(
-            videoId, source.videoThumbnails,
-            instanceUrl: (source.playbackConnection ?? source.backendPlayback)
-                    ?.server
-                    .url ??
-                instanceUrl);
-        if (queuedFrames.isNotEmpty) {
-          frames = queuedFrames;
+      final fresh =
+          stockSongThumbnails(videoId, frames, instanceUrl: instanceUrl);
+      final queued = stockSongThumbnails(videoId, source.videoThumbnails,
+          instanceUrl: (source.playbackConnection ?? source.backendPlayback)
+                  ?.server
+                  .url ??
+              instanceUrl);
+      if (fresh.isEmpty) {
+        if (queued.isNotEmpty) {
+          frames = queued;
         } else if (frames.isEmpty) {
           frames = source.videoThumbnails;
         }
+      } else if (queued.isNotEmpty) {
+        final seen = fresh.map((image) => image.url).toSet();
+        final fallback = queued.where((image) => !seen.contains(image.url));
+        if (fallback.isNotEmpty) frames = [...fresh, ...fallback];
       }
     }
     return copyWith(

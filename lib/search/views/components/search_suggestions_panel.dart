@@ -7,6 +7,7 @@ import '../../../l10n/generated/app_localizations.dart';
 import 'search_history_matching.dart';
 
 class SearchSuggestionsPanel extends StatefulWidget {
+  final bool visible;
   final String query;
   final List<String> history;
   final List<String> suggestions;
@@ -17,6 +18,7 @@ class SearchSuggestionsPanel extends StatefulWidget {
 
   const SearchSuggestionsPanel({
     super.key,
+    required this.visible,
     required this.query,
     required this.history,
     required this.suggestions,
@@ -57,6 +59,7 @@ class _SearchSuggestionsPanelState extends State<SearchSuggestionsPanel> {
 
   @override
   Widget build(BuildContext context) {
+    if (!widget.visible) return const SizedBox.shrink();
     final locals = AppLocalizations.of(context)!;
     final theme = Theme.of(context);
     final history = recentOrMatchingSearches(widget.history, widget.query);
@@ -69,6 +72,7 @@ class _SearchSuggestionsPanelState extends State<SearchSuggestionsPanel> {
             item.trim().isNotEmpty && seen.add(item.trim().toLowerCase()))
         .toList();
     return ListView(
+      key: const PageStorageKey('search-suggestions'),
       primary: false,
       keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
       children: [

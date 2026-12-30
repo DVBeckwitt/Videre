@@ -153,8 +153,11 @@ void main() {
   Future<void> show(WidgetTester tester,
       {bool visible = true,
       bool requirePlayable = false,
+      String? chartId,
+      String genre = 'jazz',
       List<MusicTrack> Function(Iterable<MusicTrack>)? visibleTracks,
       List<MusicTrack> previews = const [],
+      List<MusicTrack> recent = const [],
       bool verifyPreviews = true,
       Server server = _server}) async {
     final policy = catalog.probe
@@ -176,13 +179,13 @@ void main() {
           child: TickerMode(
             enabled: visible,
             child: MusicGenreCollection(
-              genre: 'jazz',
+              genre: genre,
               collectionId: 'explore:1',
               title: 'Jazz',
-              chart: catalog.chartFailure == null
+              chart: chartId == null && catalog.chartFailure == null
                   ? null
                   : (
-                      id: 'published',
+                      id: chartId ?? 'published',
                       invalidate: () async {
                         catalog.invalidations++;
                       },
@@ -194,6 +197,7 @@ void main() {
                     return rows;
                   },
               tracks: previews,
+              recent: recent,
               playability: policy,
               isCurrent: () => true,
               eligible: requirePlayable
@@ -354,6 +358,83 @@ void main() {
     return collection.eligible(collection.tracks).map((track) => track.videoId);
   }
 
+  for (final ranked in [true, false]) {
+    testWidgets(
+        'a trusted ${ranked ? "chart" : "playlist"} lists 50 songs without per-row media checks',
+        (tester) async {
+      final genre = ranked ? 'jazz' : 'classical';
+      final source = usMusicGenrePlaylists[genre];
+      final id = ranked ? usMusicGenreCharts[genre]! : source!.id;
+      final songs = singles(ranked ? 50 : 52);
+      final calls = <String>[];
+      final client = MockClient((request) async {
+        calls.add(request.url.path);
+        return http.Response.bytes(
+            utf8.encode(jsonEncode({
+              'type': 'playlist',
+              'playlistId': id,
+              'title': '$genre essentials',
+              'author': 'Curator',
+              'authorId': ranked ? musicChartPublisher : source!.publisher,
+              'videoCount': songs.length,
+              'isListed': true,
+              'videos': [
+                for (final (i, song) in songs.indexed)
+                  {
+                    'type': 'video',
+                    'index': i,
+                    'videoId': song.videoId,
+                    'title': song.title,
+                    if (i != 0) 'author': song.artists.single,
+                    'lengthSeconds': song.durationSeconds
+                  }
+              ],
+            })),
+            200,
+            request: request,
+            headers: {'content-type': 'application/json'});
+      });
+      addTearDown(client.close);
+      musicCatalogService =
+          InvidiousMusicCatalogService(api: Service(httpClient: client));
+      final hold = Completer<void>();
+      catalog.onProbe = (_) => hold.future;
+      try {
+        await show(tester,
+            requirePlayable: true,
+            genre: genre,
+            chartId: ranked ? id : null,
+            visibleTracks: (tracks) => tracks
+                .where((song) => ranked || song.videoId != songs[10].videoId)
+                .toList());
+        final expected = songs
+            .where((song) => ranked || song != songs[10])
+            .map((song) => song.videoId);
+        expect(displayedIds(tester), expected.take(50));
+        expect(find.text('Finding music…'), findsNothing);
+        expect(catalog.inspected, isEmpty);
+        final policy =
+            MusicRecommendationPlayability.forProfile(db, db.profileId);
+        expect(policy.isKnownPlayable(songs.first.toVideo()), isFalse);
+        final view = tester.widget<MusicRecommendationCollection>(
+            find.byType(MusicRecommendationCollection));
+        final first = view.eligible(view.tracks).first.toVideo();
+        expect(first.watchSource?.isProvisionalPlaylistOrigin, isTrue);
+        if (!ranked) {
+          policy.recordPlayback(first, BackendPlayback(_server),
+              MusicPlayabilityOutcome.decoderFailure);
+          await tester.pumpAndSettle();
+          expect(displayedIds(tester), expected.skip(1).take(50));
+        }
+        expect(calls, ['/api/v1/playlists/$id']);
+      } finally {
+        await tester.pumpWidget(const SizedBox.shrink());
+        hold.complete();
+        await tester.pumpAndSettle();
+      }
+    });
+  }
+
   test('warm playback belongs to the configured Music primary', () async {
     const music = Server(url: 'https://primary.example');
     await db.upsertServer(music);
@@ -469,6 +550,25 @@ void main() {
       expect(find.text('50 songs'), findsOneWidget);
     });
   }
+
+  testWidgets('an exhausted empty genre can be refreshed from its first source',
+      (tester) async {
+    await show(tester, requirePlayable: true);
+    expect(catalog.playlistReads, 1);
+    final first = catalog.attempts.single;
+    final refresh =
+        find.byKey(const ValueKey('music-genre-collection-refresh'));
+    expect(refresh, findsOneWidget);
+    catalog.editorial = singles(2);
+    await tester.ensureVisible(refresh);
+    await tester.tap(refresh);
+    await tester.pumpAndSettle();
+    expect(catalog.playlistReads, 2);
+    expect(catalog.attempts, hasLength(2));
+    expect(catalog.attempts.last, isNot(same(first)));
+    expect(find.text('Single 0'), findsOneWidget);
+    expect(refresh, findsNothing);
+  });
 
   testWidgets('empty genre sources skip profile filters', (tester) async {
     catalog.editorial = singles(50);
@@ -621,6 +721,69 @@ void main() {
     expect(find.textContaining('too many requests'), findsNothing);
     expect(catalog.attempts, isEmpty);
   });
+
+  for (final (label, failure) in [
+    (
+      'server error',
+      InvidiousServiceError('Playlist unavailable', statusCode: 500)
+    ),
+    ('timeout', TimeoutException('Slow optional playlist')),
+    ('temporary outage', InvidiousServiceError('Try again', statusCode: 503)),
+  ]) {
+    testWidgets(
+        'an isolated chart $label falls through to verified editorial songs',
+        (tester) async {
+      catalog.chartFailure = failure;
+      catalog.editorial = singles(50);
+      await show(tester);
+      expect(catalog.playlistReads, 1);
+      expect(catalog.attempts, isEmpty);
+      expect(catalog.inspected, hasLength(50));
+      expect(find.text('Single 0'), findsOneWidget);
+      expect(find.text('Could not load this section.'), findsNothing);
+      expect(retry, findsNothing);
+    });
+  }
+
+  testWidgets(
+      'a slow second editorial page preserves checked rows and continues the genre search',
+      (tester) async {
+    catalog.editorial = const [_song];
+    catalog.nextPageError = TimeoutException('Slow optional page');
+    await show(tester);
+    expect(catalog.completed, 1);
+    expect(catalog.counted, 1);
+    expect(find.text('Song'), findsOneWidget);
+    expect(find.text('Could not load this section.'), findsNothing);
+  });
+
+  for (final (label, failure) in [
+    ('access', InvidiousServiceError('Forbidden', statusCode: 403)),
+    ('invalid scope', InvidiousServiceError('Invalid scope', statusCode: 500)),
+    (
+      'gateway',
+      InvidiousServiceError('Gateway', statusCode: 503, isGatewayResponse: true)
+    ),
+    (
+      'HTML',
+      InvidiousServiceError('Gateway', statusCode: 500, responseWasHtml: true)
+    ),
+    (
+      'invalid delay',
+      InvidiousServiceError('Wait', statusCode: 503, retryAfterIsInvalid: true)
+    ),
+    ('rate limit', InvidiousServiceError('Busy', statusCode: 429)),
+  ]) {
+    testWidgets('an optional playlist $label failure stops genre fallback',
+        (tester) async {
+      catalog.chartFailure = failure;
+      await show(tester);
+      await tester.pump(const Duration(minutes: 1));
+      expect(catalog.playlistReads, 0);
+      expect(catalog.attempts, isEmpty);
+      expect(retry, findsOneWidget);
+    });
+  }
 
   testWidgets('a missing genre playlist still permits instance search',
       (tester) async {
@@ -1114,6 +1277,7 @@ void main() {
 
   List<String> serveSearchPage(List<MusicTrack> tracks,
       {Future<int> Function(String)? detailStatus,
+      int? pageSize,
       Future<void> Function()? beforeNextPage}) {
     final rows = {
       for (final track in tracks)
@@ -1139,8 +1303,12 @@ void main() {
         await beforeNextPage!();
         beforeNextPage = null;
       }
-      final body = key == 'video' && query['page'] == '1'
-          ? rows.values.toList()
+      final size = pageSize ?? rows.length;
+      final body = key == 'video'
+          ? rows.values
+              .skip((int.parse(query['page']!) - 1) * size)
+              .take(size)
+              .toList()
           : rows[key] ?? [];
       final status =
           rows.containsKey(key) ? await detailStatus?.call(key) ?? 200 : 200;
@@ -1238,6 +1406,27 @@ void main() {
     expect(displayedIds(tester), unorderedEquals(ids));
     expect(catalog.inspected, unorderedEquals(ids));
     expect(calls.where(ids.contains), unorderedEquals(ids.difference(warm)));
+    await tester.pump(const Duration(minutes: 1));
+  });
+
+  testWidgets('a reopened genre reuses proven matching songs on later pages',
+      (tester) async {
+    final rows = singles(8);
+    serveSearchPage(rows);
+    final recent = await musicCatalogService.getGenreSongs('jazz');
+    expect(recent.length, greaterThan(2));
+    catalog.probe = true;
+    final policy = MusicRecommendationPlayability.installForTesting(db,
+        primary: _server, preflight: (video, _, current) async => current());
+    await policy.filter(recent, toVideo: (song) => song.toVideo());
+    final calls = serveSearchPage(rows, pageSize: 2);
+    await show(tester, recent: recent, requirePlayable: true);
+    final ids = rows.map((song) => song.videoId).toSet();
+    expect(displayedIds(tester), unorderedEquals(ids));
+    expect(
+        calls.where(ids.contains),
+        unorderedEquals(
+            ids.difference(recent.map((row) => row.videoId).toSet())));
     await tester.pump(const Duration(minutes: 1));
   });
 

@@ -46,6 +46,8 @@ import 'package:clipious/playlists/models/playlist_reference.dart';
 import 'package:clipious/recommendations/recommendation_service.dart';
 import 'package:clipious/service.dart';
 import 'package:clipious/settings/models/db/server.dart';
+import 'package:clipious/settings/models/instance_activity_preferences.dart'
+    show InstanceActivityPreferences;
 import 'package:clipious/utils/interfaces/db.dart';
 import 'package:clipious/utils.dart'
     show showSafeModalBottomSheet, showSharingSheet;
@@ -133,6 +135,20 @@ class MusicLibrarySession {
       app.state.profileId == _initial.profileId &&
       app.state.sessionRevision == _initial.sessionRevision &&
       app.state.server == _initial.server;
+
+  Server? get _mixServer {
+    final preference = InstanceActivityPreferences.preference(
+        _playlistOwner, InstanceActivity.music);
+    if (preference.primaryChoice == null) return _initial.server;
+    return InstanceActivityPreferences.resolvePrimary(
+        _playlistOwner, InstanceActivity.music, _initial.server,
+        preference: preference);
+  }
+
+  late final Server? _menuMixServer = _mixServer;
+
+  bool get _mixCurrent =>
+      isCurrent && _menuMixServer != null && _menuMixServer == _mixServer;
 
   Future<T?> showDialog<T>(BuildContext context, WidgetBuilder builder) async {
     if (!isCurrent) return null;
@@ -1463,7 +1479,8 @@ class MusicLibraryActions extends StatefulWidget {
 
   static List<PopupMenuEntry<_LibraryAction>> _items(
       BuildContext context, List<Video> videos, String? playlistId,
-      {required Widget Function(Widget) first,
+      {required MusicLibrarySession session,
+      required Widget Function(Widget) first,
       List<DownloadedVideo>? downloads,
       bool canReplacePlaylistEntry = false,
       bool nowPlaying = false,
@@ -1507,7 +1524,7 @@ class MusicLibraryActions extends StatefulWidget {
               value: _LibraryAction.selectSong,
               child: Text(locals.musicSelectSong)),
         if (onlineSongActions &&
-            context.read<AppCubit>().state.server != null &&
+            session._menuMixServer != null &&
             !videos.single.filtered &&
             !videos.single.filterHide &&
             !videos.single.downloadPlaybackOnly &&
@@ -1784,11 +1801,12 @@ class MusicLibraryActions extends StatefulWidget {
         }
       }
     } else if (action == _LibraryAction.startMix) {
+      if (!session._mixCurrent) return;
       await MusicScreen.playSeededMix(context, videos.single,
           inPlayer: inPlayer,
           isCurrent: () =>
               context.mounted &&
-              session.isCurrent &&
+              session._mixCurrent &&
               isCurrent?.call() != false);
     } else if (action == _LibraryAction.request) {
       if (isCurrent?.call() == false) return;
@@ -2089,6 +2107,7 @@ class MusicLibraryActions extends StatefulWidget {
       ),
       if (song != null)
         ..._items(context, [song], null,
+            session: session,
             first: (child) => child,
             downloads: downloads,
             nowPlaying: true,
@@ -2509,6 +2528,7 @@ class MusicLibraryActions extends StatefulWidget {
     try {
       final items = [
         ..._items(context, videos, localPlaylistId,
+            session: session,
             downloads: saved,
             playbackInstanceAction: playbackAction,
             canHideInPlaylist: playlistVisibility != null,
@@ -3068,6 +3088,7 @@ class _MusicLibraryActionsState extends State<MusicLibraryActions> {
           return [
             ...MusicLibraryActions._items(
                 context, videos, widget.localPlaylistId,
+                session: session,
                 downloads: downloads,
                 playbackInstanceAction: playbackAction,
                 canHideInPlaylist: widget.playlistVisibility != null,

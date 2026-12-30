@@ -24,7 +24,11 @@ import '../../globals.dart';
 
 const _done = "NO_MORE_VIDEOS";
 
+typedef EndPaging = ({bool Function() canLoad, Listenable visibility});
+
 abstract class PaginatedList<T> {
+  EndPaging? get endPaging => null;
+
   /// Reapply local visibility rules without refetching pages or losing cursors.
   Listenable? get changes => null;
 
@@ -1297,6 +1301,8 @@ class _SubscriptionReadMarkers {
 
 class PageBasedPaginatedList<T> extends PaginatedList<T> {
   final int maxResults;
+  @override
+  final EndPaging? endPaging;
   int page = 1;
   bool hasMore = true;
   final Future<({List<T> items, int rawCount})> Function(int page) _getPage;
@@ -1305,7 +1311,8 @@ class PageBasedPaginatedList<T> extends PaginatedList<T> {
   PageBasedPaginatedList(
       {required this.maxResults,
       required Future<List<T>> Function(int page, int maxResults) getItemsFunc})
-      : _searchIds = null,
+      : endPaging = null,
+        _searchIds = null,
         _getPage = ((page) async {
           final items = await getItemsFunc(page, maxResults);
           return (items: items, rawCount: items.length);
@@ -1315,6 +1322,7 @@ class PageBasedPaginatedList<T> extends PaginatedList<T> {
   /// The endpoint can return more rows than survive parsing or filtering.
   PageBasedPaginatedList.onDemand(
       {required this.maxResults,
+      this.endPaging,
       required Future<({List<T> items, int rawCount})> Function(int page)
           getPage})
       : _searchIds = <String>{},

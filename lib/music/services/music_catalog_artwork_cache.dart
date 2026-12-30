@@ -5,10 +5,13 @@ import 'dart:io';
 import 'package:crypto/crypto.dart';
 import 'package:file/file.dart' as fs;
 import 'package:flutter_cache_manager/flutter_cache_manager.dart';
+import 'package:http/http.dart' as http;
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
 import '../models/music_artwork_cache.dart';
+import '../models/ranked_music_chart.dart';
+import 'music_chart_http.dart';
 
 /// An independent disk cache for the catalog artwork viewed by one profile.
 class MusicCatalogArtworkCache extends ArtworkFileCache {
@@ -315,6 +318,19 @@ class _CatalogFileService extends FileService {
   final int generation;
   final FileService delegate;
 
+  Future<FileServiceResponse> _read(
+      String url, Map<String, String>? headers) async {
+    if (!MusicChartArtwork.isCoverUrl(url)) {
+      return delegate.get(url, headers: headers);
+    }
+    final cover = await MusicChartHttp.readCover(url,
+        isCurrent: () => generation == cache._generation);
+    return HttpGetResponse(http.StreamedResponse(
+        Stream.value(cover.bytes), HttpStatus.ok,
+        contentLength: cover.bytes.length,
+        headers: {'content-type': cover.type}));
+  }
+
   @override
   Future<FileServiceResponse> get(String url,
       {Map<String, String>? headers}) async {
@@ -324,7 +340,7 @@ class _CatalogFileService extends FileService {
     try {
       return await Future.any([
         cleared.future.then<FileServiceResponse>((_) => throw _staleArtwork),
-        delegate.get(url, headers: headers).then((response) {
+        _read(url, headers).then((response) {
           final stale = generation != cache._generation;
           final hasBody = response.statusCode == HttpStatus.ok ||
               response.statusCode == HttpStatus.accepted;
@@ -459,6 +475,39 @@ class _CatalogManager extends CacheManager {
   _CatalogManager(this.cache, this.generation, super.config);
   final ArtworkFileCache cache;
   final int generation;
+  final _missing = <String, ({int status, DateTime until})>{};
+
+  @override
+  Stream<FileResponse> getFileStream(String url,
+      {String? key, Map<String, String>? headers, bool withProgress = false}) {
+    Stream<FileResponse> read() => super.getFileStream(url,
+        key: key, headers: headers, withProgress: withProgress);
+    if (cache is! MusicCatalogArtworkCache || key == null) return read();
+    // Player transitions can remount the same missing frame on each tick.
+    // Honor only definitive misses for this profile and account, in memory.
+    final missing = _missing[key];
+    if (missing != null) {
+      if (DateTime.now().isBefore(missing.until)) {
+        return Stream.error(
+            HttpExceptionWithStatus(missing.status, 'Missing artwork'));
+      }
+      _missing.remove(key);
+    }
+    return read().handleError((Object error) {
+      if (error is HttpExceptionWithStatus &&
+          (error.statusCode == HttpStatus.notFound ||
+              error.statusCode == HttpStatus.gone)) {
+        _missing[key] = (
+          status: error.statusCode,
+          until: DateTime.now().add(const Duration(seconds: 30))
+        );
+        if (_missing.length > config.maxNrOfCacheObjects) {
+          _missing.remove(_missing.keys.first);
+        }
+      }
+      throw error;
+    });
+  }
 
   @override
   Future<FileInfo?> getFileFromCache(String key,
@@ -476,6 +525,7 @@ class _CatalogManager extends CacheManager {
     // WebHelper schedules the index commit before emitting FileInfo.
     await cache._work;
     if (generation != cache._generation) throw _staleArtwork;
+    _missing.remove(key);
     return result;
   }
 }
