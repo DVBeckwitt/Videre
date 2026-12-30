@@ -148,6 +148,9 @@ void main() {
       'https://other-instance.example/login',
       'file:///offline/thumbnail.jpg',
       'http://[invalid',
+      'https:///vi/song/hqdefault.jpg',
+      'http:/vi/song/hqdefault.jpg',
+      '///vi/song/hqdefault.jpg',
     ]) {
       expect(invidiousImageUrl(url, server), isNull, reason: url);
     }

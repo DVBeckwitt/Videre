@@ -197,8 +197,27 @@ sealed class Video with _$Video implements ShareLinks, IdedVideo {
       !hasRestrictedWatchVisibility &&
       (isListed == true || fromPublicListing);
 
-  factory Video.fromJson(Map<String, Object?> json) =>
-      _restoreMusicArtwork(_decodeVideo(json));
+  factory Video.fromJson(Map<String, Object?> json) {
+    Video video;
+    try {
+      video = _decodeVideo(json);
+    } on TypeError {
+      // Retry only mixed thumbnail lists. Keep all other fields strict.
+      Map<String, Object?>? repaired;
+      for (final key in const ['videoThumbnails', 'authorThumbnails']) {
+        final images = json[key];
+        if (images is! List || images.length < 2) continue;
+        final valid = _parseMediaRows(images, ImageObject.fromJson)!;
+        if (valid.isEmpty) rethrow;
+        if (valid.length == images.length) continue;
+        repaired ??= Map.of(json);
+        repaired[key] = valid.map((image) => image.toJson()).toList();
+      }
+      if (repaired == null) rethrow;
+      video = _decodeVideo(repaired);
+    }
+    return _restoreMusicArtwork(video);
+  }
 
   static Video _decodeVideo(Map<String, Object?> json) {
     final captions = json['captions'];

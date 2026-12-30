@@ -4,11 +4,11 @@ import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:clipious/l10n/generated/app_localizations.dart';
 import 'package:clipious/router.dart';
-import 'package:clipious/settings/states/settings.dart';
 
 import '../../../../videos/services/watch_history.dart' show hasHistoryAccount;
 import '../../../models/db/server.dart';
 import '../../../states/server_list_settings.dart';
+import '../../components/instance_certificate_dialog.dart';
 import '../../components/server_account_dialogs.dart';
 import '../../screens/add_server.dart';
 import '../screens/settings.dart';
@@ -36,20 +36,16 @@ class TvManageServersInner extends StatelessWidget {
     return BlocBuilder<ServerListSettingsCubit, ServerListSettingsState>(
         builder: (context, state) {
       var cubit = context.read<ServerListSettingsCubit>();
-      var settings = context.watch<SettingsCubit>();
       return ListView(children: [
         if (header case final controls?) controls,
         if (state.switching)
           const MotionLoadingIndicator(child: LinearProgressIndicator()),
         if (showAdvanced)
           SettingsTile(
-            title: locals.skipSslVerification,
-            description: locals.skipSslVerification,
-            onSelected: (context) => settings
-                .toggleSslVerification(!settings.state.skipSslVerification),
-            trailing: Switch(
-                onChanged: (value) {},
-                value: settings.state.skipSslVerification),
+            leading: const Icon(Icons.verified_user_outlined),
+            title: locals.instanceCertificates,
+            enabled: !state.switching,
+            onSelected: showInstanceCertificates,
           ),
         SettingsTitle(title: locals.yourServers),
         ...state.dbServers.expand((s) => [

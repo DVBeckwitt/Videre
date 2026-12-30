@@ -35,6 +35,7 @@ object ProxyDataSource {
     private val calls = PolicyCallFactory()
     private var preferences: SharedPreferences? = null
     private var policy: ProxyPolicy? = null
+    private var certificates = emptyMap<String, String>()
 
     @Synchronized
     internal fun initialize(context: Context) {
@@ -43,13 +44,14 @@ object ProxyDataSource {
         preferences = store
         GatewaySessions.initialize(context)
         NerdVpnAccess.initialize(context)
+        certificates = InstanceCertificates.load(context.applicationContext)
         try {
             val saved = store.getString("configuration", null)
             val loaded = if (saved == null) ProxyPolicy() else {
                 val json = JSONObject(saved)
                 ProxyPolicy.fromMap(json.keys().asSequence().associateWith { json.get(it) })
             }
-            calls.configure(loaded)
+            calls.configure(loaded, certificates)
             policy = loaded
         } catch (_: Exception) {
             // Corrupt saved settings must never turn an enabled proxy into DIRECT.
@@ -66,7 +68,7 @@ object ProxyDataSource {
                 check(store.edit().putString("configuration", JSONObject(next.toMap()).toString()).commit()) {
                     "Could not save SOCKS5 proxy settings."
                 }
-                calls.configure(next)
+                calls.configure(next, certificates)
                 policy = next
                 true
             }
@@ -82,6 +84,32 @@ object ProxyDataSource {
     }
 
     internal fun configuration(): Map<String, Any> = requireConfiguration().toMap()
+
+    @Synchronized
+    internal fun instanceCertificates(): Map<String, String> = certificates
+
+    internal fun setInstanceCertificate(values: Map<*, *>): Map<String, String> {
+        val origin = values["origin"] as? String ?: throw IllegalArgumentException("An HTTPS origin is required.")
+        require(values.containsKey("certificate")) { "A certificate is required." }
+        val normalized = when (val pem = values["certificate"]) {
+            is String -> InstanceCertificates.normalize(origin, pem)
+            null -> {
+                InstanceCertificates.requireOrigin(origin)
+                null
+            }
+            else -> throw IllegalArgumentException("A PEM certificate is required.")
+        }
+        val current = instanceCertificates()
+        if (current[origin] == normalized) return current
+        return PlaybackMediaCache.transition {
+            synchronized(this) {
+                val next = if (normalized == null) certificates - origin else certificates + (origin to normalized)
+                calls.configure(requireConfiguration(), next) { InstanceCertificates.save(next) }
+                certificates = next
+                next
+            }
+        }
+    }
 
     @Synchronized
     fun mayOpenInstancePlayer(url: HttpUrl): Boolean = policy.permitsInstancePlayer(url)
@@ -355,6 +383,17 @@ class VidereProxyPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
                     result.success(null)
                 }
                 "getConfiguration" -> result.success(ProxyDataSource.configuration())
+                "getInstanceCertificates" -> result.success(ProxyDataSource.instanceCertificates())
+                "validateInstanceCertificate" -> {
+                    InstanceCertificates.parse(
+                        call.argument<String>("origin") ?: throw IllegalArgumentException("An HTTPS origin is required."),
+                        call.argument<String>("certificate") ?: throw IllegalArgumentException("A certificate is required."),
+                    )
+                    result.success(null)
+                }
+                "setInstanceCertificate" -> result.success(ProxyDataSource.setInstanceCertificate(
+                    call.arguments as? Map<*, *> ?: throw IllegalArgumentException("Certificate settings are required."),
+                ))
                 "setMediaCompanionOrigins" -> {
                     ProxyDataSource.setMediaCompanionOrigins(call.arguments as? Map<*, *> ?: throw IllegalArgumentException())
                     result.success(null)

@@ -145,6 +145,14 @@ class PlaylistReference {
     return server;
   }
 
+  Server? artworkServer(IDbClient database) {
+    try {
+      return resolveServer(database);
+    } on StateError {
+      return null;
+    }
+  }
+
   /// Older queues did not save the account on each occurrence. Their recorded
   /// playlist membership still identifies the owner of those entries.
   List<Video> recoverWatchSources(

@@ -2,7 +2,6 @@ import 'package:clipious/utils/motion.dart';
 import 'package:auto_route/auto_route.dart';
 import 'package:clipious/router.dart';
 import 'package:clipious/settings/states/server_list_settings.dart';
-import 'package:clipious/settings/states/settings.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:clipious/l10n/generated/app_localizations.dart';
@@ -12,6 +11,7 @@ import '../../../videos/services/watch_history.dart' show hasHistoryAccount;
 import '../../models/db/server.dart';
 import '../screens/add_server.dart';
 import '../screens/settings.dart';
+import 'instance_certificate_dialog.dart';
 import 'server_account_dialogs.dart';
 
 class ManagerServersView extends StatelessWidget {
@@ -36,7 +36,6 @@ class ManagerServersView extends StatelessWidget {
 
     return BlocBuilder<ServerListSettingsCubit, ServerListSettingsState>(
       builder: (ctx, state) {
-        SettingsCubit settings = context.watch<SettingsCubit>();
         ServerListSettingsCubit cubit = context.read<ServerListSettingsCubit>();
         return Stack(
           children: [
@@ -47,12 +46,11 @@ class ManagerServersView extends StatelessWidget {
                 if (showAdvanced)
                   SettingsSection(
                     tiles: [
-                      SettingsTile.switchTile(
-                        title: Text(locals.skipSslVerification),
-                        description:
-                            Text(locals.skipSslVerificationDescription),
-                        initialValue: settings.state.skipSslVerification,
-                        onToggle: settings.toggleSslVerification,
+                      SettingsTile.navigation(
+                        leading: const Icon(Icons.verified_user_outlined),
+                        title: Text(locals.instanceCertificates),
+                        enabled: !state.switching,
+                        onPressed: showInstanceCertificates,
                       )
                     ],
                   ),

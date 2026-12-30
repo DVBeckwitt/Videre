@@ -45,8 +45,12 @@ class _PlaylistBookmarkButtonState extends State<PlaylistBookmarkButton> {
       if (saved) {
         await library.remove(reference);
       } else {
-        await library
-            .save(SavedPlaylist.fromPlaylist(widget.playlist, reference));
+        final server = reference.kind == PlaylistSourceKind.account
+            ? reference.artworkServer(db)
+            : initial.server;
+        await library.save(SavedPlaylist.fromPlaylist(
+            widget.playlist, reference,
+            server: server));
       }
     } catch (_) {
       if (mounted && current()) {

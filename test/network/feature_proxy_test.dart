@@ -4,11 +4,16 @@ import 'dart:io';
 
 import 'package:clipious/globals.dart';
 import 'package:clipious/http_overrides.dart';
+import 'package:clipious/network/gateway_http_client.dart';
+import 'package:clipious/network/instance_redirect_refused.dart';
 import 'package:clipious/network/network_proxy.dart';
+import 'package:clipious/network/origin_scoped_http_client.dart'
+    show OriginScopedHttpClient;
 import 'package:clipious/network/socks_proxy.dart';
 import 'package:clipious/service.dart';
 import 'package:clipious/settings/models/errors/cannot_add_server_error.dart';
 import 'package:clipious/settings/models/db/server.dart';
+import 'package:clipious/settings/models/db/settings.dart';
 import 'package:clipious/network/gateway_context.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
 import 'package:clipious/videos/models/video.dart';
@@ -18,6 +23,8 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
+
+import 'fixtures/instance_tls.dart';
 
 class _NetworkBinding extends AutomatedTestWidgetsFlutterBinding {
   @override
@@ -40,6 +47,160 @@ void main() {
     await proxy.initialize(saved: '{}', configureNative: false);
     HttpOverrides.global = previousOverrides;
     await db.close();
+  });
+
+  Future<Uri> serveTls(void Function(HttpRequest) handler) async {
+    final server = await HttpServer.bindSecure(
+        InternetAddress.loopbackIPv4, 0, instanceTestTls());
+    addTearDown(() => server.close(force: true));
+    server.listen(handler, onError: (Object _) {});
+    return Uri.parse('https://127.0.0.1:${server.port}');
+  }
+
+  test('instance TLS covers login, cached artwork and streaming downloads',
+      () async {
+    final uri = await serveTls((request) async {
+      await request.drain<void>();
+      if (request.uri.path == '/login') {
+        expect(request.method, 'POST');
+        request.response
+          ..statusCode = HttpStatus.found
+          ..cookies.add(Cookie('SID', 'fixture'));
+      } else {
+        request.response.write(body);
+      }
+      await request.response.close();
+    });
+    final api = Service();
+    final artwork = HttpFileService();
+    final dio = Dio();
+    final directory = await Directory.systemTemp.createTemp('instance-tls-');
+    final file = File('${directory.path}/media');
+    addTearDown(api.httpClient.close);
+    addTearDown(() => dio.close(force: true));
+    addTearDown(() => directory.delete(recursive: true));
+    await db.saveSetting(SettingsValue(skipSslVerificationSettingName, 'true'));
+    Future<void> validate() => api.validateServer(uri.origin, null);
+    await expectLater(validate(), throwsA(isA<CannotAddServerError>()));
+    await expectLater(api.loginWithCookies(uri.origin, 'fixture', 'fixture'),
+        throwsA(isA<HandshakeException>()));
+    await trustFixtureOrigin(uri);
+    await validate();
+    expect(await api.loginWithCookies(uri.origin, 'fixture', 'fixture'),
+        'SID=fixture');
+    final image = await artwork.get('$uri/cover.jpg');
+    expect(await image.content.transform(utf8.decoder).join(), body);
+    final media = uri.resolve('/videoplayback');
+    await GatewayHttpClient.withDownloadMedia(Server(url: uri.origin), media,
+        (_) => false, () => dio.download(media.toString(), file.path));
+    expect(await file.readAsString(), body);
+    await trustFixtureOrigin(null);
+    await expectLater(validate(), throwsA(isA<CannotAddServerError>()));
+  });
+
+  test('instance TLS cannot cross ports or escape on automatic redirects',
+      () async {
+    var outsideRequests = 0;
+    final outside = await serveTls((request) {
+      outsideRequests++;
+      request.response.close();
+    });
+    final instance = await serveTls((request) async {
+      if (request.uri.path == '/allowed') {
+        request.response.write('ok');
+      } else {
+        request.response
+          ..statusCode = HttpStatus.found
+          ..headers.set(HttpHeaders.locationHeader,
+              request.uri.path == '/same' ? '/allowed' : outside.toString());
+      }
+      await request.response.close();
+    });
+    await trustFixtureOrigin(instance);
+    final client = HttpClient();
+    final strict = HttpClient(context: SecurityContext(withTrustedRoots: true));
+    addTearDown(() => client.close(force: true));
+    addTearDown(() => strict.close(force: true));
+
+    Future<String> read(HttpClient client, Uri uri) async {
+      final request = await client.getUrl(uri);
+      request.headers.set('X-Instance-Access', 'fixture');
+      return (await request.close()).transform(utf8.decoder).join();
+    }
+
+    for (final enabled in [false, true]) {
+      await proxy.initialize(
+          saved: jsonEncode(
+              {'enabled': enabled, 'host': '127.0.0.1', 'port': 9050}),
+          configureNative: false);
+      expect(await read(client, instance.resolve('/same')), 'ok');
+      await expectLater(
+          read(client, outside), throwsA(isA<HandshakeException>()));
+      await expectLater(
+          read(strict, instance), throwsA(isA<HandshakeException>()));
+      final managed = HttpClient();
+      addTearDown(() => managed.close(force: true));
+      proxy.configureClient(managed, requireValidCertificate: true);
+      await expectLater(
+          read(managed, instance), throwsA(isA<HandshakeException>()));
+      await expectLater(
+          read(client, instance), throwsA(isA<InstanceRedirectRefused>()));
+    }
+    expect(outsideRequests, 0);
+  });
+
+  test(
+      'an API redirect cannot replay headers after replacing certificate trust',
+      () async {
+    final paths = <String>[];
+    final uri = await serveTls((request) async {
+      paths.add(request.uri.path);
+      if (request.uri.path == '/first') {
+        await request.response.redirect(Uri.parse('/second'));
+      } else {
+        await request.response.close();
+      }
+    });
+    await trustFixtureOrigin(uri);
+    final client = OriginScopedHttpClient(http.Client(), sameOriginOnly: true,
+        beforeRedirect: () async {
+      await trustFixtureOrigin(null);
+      await trustFixtureOrigin(uri);
+    });
+    addTearDown(client.close);
+    await expectLater(
+        client.get(uri.resolve('/first'),
+            headers: {'X-Instance-Access': 'fixture'}),
+        throwsA(isA<http.ClientException>()));
+    expect(paths, ['/first']);
+  });
+
+  test('a protected redirect cannot replay headers after a trust change',
+      () async {
+    final paths = <String>[];
+    final uri = await serveTls((request) async {
+      paths.add(request.uri.path);
+      if (request.uri.path == '/first') {
+        request.response
+          ..statusCode = HttpStatus.found
+          ..headers.set(HttpHeaders.locationHeader, '/second');
+      }
+      await request.response.close();
+    });
+    await trustFixtureOrigin(uri);
+    final client = HttpClient();
+    addTearDown(() => client.close(force: true));
+    final request = await client.getUrl(uri.resolve('/first'));
+    request
+      ..followRedirects = false
+      ..headers.set(instanceOriginHeader, uri.origin)
+      ..headers.set('X-Instance-Access', 'fixture');
+    final response = await request.close();
+    await response.drain<void>();
+    await trustFixtureOrigin(null);
+    await trustFixtureOrigin(uri);
+    await expectLater(response.redirect(), throwsA(isA<HttpException>()));
+    expect(paths, ['/first']);
   });
 
   for (final feature in ['API', 'downloads', 'cached artwork']) {

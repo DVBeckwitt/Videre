@@ -10372,6 +10372,54 @@ void main() {
     }
   });
 
+  test('Music keeps a playlist track with a damaged thumbnail variant',
+      () async {
+    respond = (request) async => _json(
+        _playlist(count: 1, songs: [
+          {
+            ..._song(),
+            'videoThumbnails': [
+              {'url': 'https:///missing/host.jpg', 'width': 640, 'height': 360},
+              {'url': '/vi/incomplete.jpg', 'width': 480},
+              {
+                'url': '/vi/$_songId/mqdefault.jpg',
+                'width': 320,
+                'height': 180
+              },
+            ],
+          }
+        ]),
+        request);
+    final collection = await catalog.getPlaylist(_playlistId);
+    expect(collection.tracks.single.videoId, _songId);
+    expect(collection.thumbnails.single.url, '/vi/$_songId/mqdefault.jpg');
+  });
+
+  test(
+      'music playlist preview uses the first usable poster across loaded pages',
+      () async {
+    final visible = _discoveryId(2);
+    respond = (request) async {
+      final first = request.url.queryParameters['page'] == '1';
+      return _json(
+          _playlist(count: 4, songs: [
+            if (first)
+              {..._song(), 'videoThumbnails': []}
+            else ...[
+              {..._song(id: _discoveryId(1), index: 1), 'isListed': false},
+              _song(id: visible, index: 2),
+              _song(id: _discoveryId(3), index: 3),
+            ],
+          ]),
+          request);
+    };
+    final collection = await catalog.getPlaylist(_playlistId);
+    expect(collection.thumbnails.single.url, '/vi/$visible/mqdefault.jpg');
+    expect(collection.tracks, hasLength(4));
+    expect(requests.map((request) => request.url.queryParameters['page']),
+        ['1', '2']);
+  });
+
   test('terminal empty page completes playlists with unavailable entries',
       () async {
     respond = (request) async => _json(

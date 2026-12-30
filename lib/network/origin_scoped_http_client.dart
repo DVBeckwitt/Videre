@@ -2,6 +2,7 @@ import 'package:http/http.dart' as http;
 
 import 'media_companion.dart';
 import 'native_proxy_http_client.dart';
+import 'reloadable_http_client.dart';
 
 /// No request was dispatched to the proposed redirect target.
 class InstanceRedirectRefused extends http.ClientException {
@@ -32,6 +33,7 @@ class OriginScopedHttpClient extends http.BaseClient {
       // Preserve the native worker's single timeout for the entire chain.
       return inner.sendWithinOrigin(request);
     }
+    final policyRevision = ReloadableHttpClient.policyRevision;
     final followRedirects = request.followRedirects;
     final maxRedirects = request.maxRedirects;
     var current = request;
@@ -97,6 +99,10 @@ class OriginScopedHttpClient extends http.BaseClient {
       // A response can arrive after the account or proxy has changed. Recheck
       // before giving the next hop the original request headers.
       if (beforeRedirect != null) await beforeRedirect!();
+      if (policyRevision != ReloadableHttpClient.policyRevision) {
+        throw InstanceRedirectRefused(
+            'Network policy changed during the request.');
+      }
       current = next;
     }
   }

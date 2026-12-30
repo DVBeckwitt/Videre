@@ -744,6 +744,25 @@
   "@subtitleFontSizeDescription": {
     "description": "Settings description for subtitle size"
   },
+  "instanceCertificates": "Instance certificates",
+  "instanceCertificate": "Instance certificate",
+  "instanceCertificatesEmpty": "No certificates added. To trust a certificate, open an HTTPS instance or use Advanced Configuration when adding one.",
+  "instanceCertificateHelp": "Choose a public certificate file or paste one PEM certificate. Never share a private key. Sign in with a cookie. Browser sign-in requires Android to trust the certificate.",
+  "instanceCertificateTokenLogin": "Token sign-in requires Android to trust the server certificate.",
+  "instanceCertificateCookieLogin": "Use your username and password with the imported certificate.",
+  "instanceCertificateLoginFailed": "Could not establish a secure connection. Check the instance address and certificate before trying again.",
+  "instanceCertificateChoose": "Choose certificate file",
+  "instanceCertificatePaste": "Paste certificate",
+  "instanceCertificateCurrent": "Trusted certificate (SHA-256)",
+  "instanceCertificateVerify": "Verify this SHA-256 fingerprint with your server administrator before trusting the certificate.",
+  "instanceCertificateScope": "Changes take effect immediately for all profiles on this device at this HTTPS address and interrupt playback and downloads.",
+  "instanceCertificateTrust": "Trust certificate",
+  "instanceCertificateReplace": "Replace certificate",
+  "instanceCertificateRemove": "Remove certificate",
+  "instanceCertificateInvalid": "Could not read a certificate. Choose a certificate file or paste one PEM certificate.",
+  "instanceCertificateUnchanged": "This certificate is already trusted.",
+  "instanceCertificateChanged": "The saved certificate changed. Reopen this dialog to review it.",
+  "instanceCertificateSaveFailed": "Could not update the certificate. Check the certificate and try again.",
   "skipSslVerification": "Skip SSL certificate verification",
   "@skipSslVerification": {
     "description": "Setting label to skip ssl certification verification"

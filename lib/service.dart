@@ -982,8 +982,7 @@ class Service {
         beforeBody == null &&
         _usesDefaultTransport &&
         NetworkProxy.instance.nativePolicyReady &&
-        request.canShareMediaConnection &&
-        db.getSettings(skipSslVerificationSettingName)?.value != 'true';
+        request.canShareMediaConnection;
     Client reader(Future<void> Function()? check) => sharePool
         ? OriginScopedHttpClient(_mediaMetadataClient,
             sameOriginOnly: true, beforeRedirect: check)
@@ -5247,6 +5246,8 @@ class Service {
         throw InvidiousServiceError(
             'Unexpected login response (HTTP ${response.statusCode}) or missing session cookie');
       }
+    } on TlsException {
+      rethrow;
     } catch (err, stacktrace) {
       if (err is InvidiousServiceError) {
         log.severe('Failed to log in with cookies: \n ${err.message}', err,

@@ -16,6 +16,8 @@ import 'package:clipious/utils/sembast_sqflite_database.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import '../network/fixtures/instance_tls.dart';
+
 class _CatalogNetworkBinding extends AutomatedTestWidgetsFlutterBinding {
   @override
   bool get overrideHttpClient => false;
@@ -38,10 +40,8 @@ void main() {
             : false);
     previousService = service;
     db = await SembastSqfDb.createInMemory();
-    // Trust only the local fixture for this test, through the existing setting.
-    // Production TLS verification is covered by socks_proxy_test.dart.
-    await db.saveSetting(SettingsValue(skipSslVerificationSettingName, 'true'));
     await proxy.initialize(saved: '{}', configureNative: false);
+    await trustFixtureOrigin(Uri.https('music-instance.example'));
     HttpOverrides.global = MyHttpOverrides();
     service = Service();
   });
@@ -53,6 +53,22 @@ void main() {
     HttpOverrides.global = previousOverrides;
     await db.close();
     messenger.setMockMethodCallHandler(sessions, null);
+  });
+
+  test('an imported instance certificate must match the host over SOCKS',
+      () async {
+    final fixture = await _CatalogSocks.start('unused');
+    addTearDown(fixture.close);
+    final wrongHost = Uri.https('other-instance.example', '/api/v1/search');
+    await trustFixtureOrigin(wrongHost);
+    await proxy
+        .apply(SocksProxyConfig(enabled: true, port: fixture.server.port));
+    final client = HttpClient();
+    addTearDown(() => client.close(force: true));
+    await expectLater(
+        client.getUrl(wrongHost), throwsA(isA<HandshakeException>()));
+    expect(fixture.destinations, [(wrongHost.host, 443)]);
+    expect(fixture.paths, isEmpty);
   });
 
   for (final proxyVideos in [false, true]) {
@@ -135,14 +151,10 @@ class _CatalogSocks {
   }
 
   static Future<_CatalogSocks> start(String visitor) async {
-    // Public dummy test certificate supplied by the repository-pinned SDK.
-    const fixture =
-        'submodules/flutter/packages/flutter_tools/test/data/asset_test/tls_cert';
-    final tls = SecurityContext()
-      ..useCertificateChain('$fixture/dummy-cert.pem')
-      ..usePrivateKey('$fixture/dummy-key.pem');
     return _CatalogSocks(
-        await ServerSocket.bind(InternetAddress.loopbackIPv4, 0), tls, visitor);
+        await ServerSocket.bind(InternetAddress.loopbackIPv4, 0),
+        instanceTestTls(),
+        visitor);
   }
 
   Future<void> _handle(Socket socket) async {
@@ -201,6 +213,8 @@ class _CatalogSocks {
           'Connection: close\r\n\r\n'));
       socket.add(bytes);
       await socket.flush();
+    } on HandshakeException {
+      // A rejected hostname ends the TLS handshake before any HTTP traffic.
     } on SocketException {
       // Closing a fixture endpoint intentionally interrupts its connections.
     } finally {

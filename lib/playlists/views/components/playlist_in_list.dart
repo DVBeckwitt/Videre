@@ -9,6 +9,7 @@ import 'package:clipious/playlists/states/playlist_in_list.dart';
 import 'package:clipious/playlists/views/components/playlist_thumbnail.dart';
 import 'package:clipious/router.dart';
 import 'package:clipious/utils.dart';
+import 'package:clipious/utils/views/components/selected_server.dart';
 
 import '../../states/playlist_list.dart';
 import '../../models/playlist_reference.dart';
@@ -81,35 +82,33 @@ class PlaylistInList extends StatelessWidget {
                 ? '${locals.onServer} · $count'
                 : count;
 
-    return BlocProvider(
-      create: (context) => PlaylistInListCubit(playlist, reference: reference),
+    final owner = bookmarkOwner ?? reference;
+    final scoped = owner?.kind == PlaylistSourceKind.account;
+    final server = scoped ? owner!.artworkServer(db) : null;
+    final selected = scoped ? context.watch<AppCubit>().state.server : null;
+    final visible = !scoped ||
+        (server != null &&
+            server.accountId == selected?.accountId &&
+            server.profileId == selected?.profileId &&
+            server.url == selected?.url);
+    final needsPreview = visible &&
+        PlaylistInListCubit.needsPreview(playlist, reference, bookmarkOwner);
+    final revision = needsPreview && bookmarkOwner != null
+        ? context.read<PlaylistListCubit?>()?.previewRevision
+        : null;
+    final card = BlocProvider(
+      key: ValueKey(
+          (playlist.playlistId, bookmarkOwner, needsPreview, revision)),
+      create: (context) => PlaylistInListCubit(playlist,
+          reference: reference,
+          bookmarkOwner: needsPreview ? bookmarkOwner : null),
       child: BlocBuilder<PlaylistInListCubit, Playlist>(
         builder: (context, state) {
-          final preview = reference == null &&
-                  playlist.videoCount > 0 &&
-                  playlist.videos.isEmpty
-              ? state.videos
-              : playlist.videos;
-          // Thumbnail transport follows the selected account. Do not send a
-          // saved private playlist's preview IDs through a different account.
-          final selectedAccount = reference?.kind == PlaylistSourceKind.account
-              ? context.watch<AppCubit>().state.server
-              : null;
-          final selectedUrl = Uri.tryParse(selectedAccount?.url ?? '');
-          final selectedOrigin = selectedUrl != null &&
-                  const ['http', 'https'].contains(selectedUrl.scheme) &&
-                  selectedUrl.host.isNotEmpty
-              ? selectedUrl.origin
-              : null;
+          final preview = needsPreview ? state.videos : playlist.videos;
           final publicArtwork = reference == null &&
               playlist.allowsPublicMemberBranding &&
               state.allowsPublicMemberBranding;
-          final videos = reference?.kind == PlaylistSourceKind.account &&
-                  (selectedAccount?.accountId != reference?.accountId ||
-                      selectedAccount?.profileId != reference?.profileId ||
-                      selectedOrigin != reference?.origin)
-              ? const <Video>[]
-              : preview;
+          final videos = visible ? preview : const <Video>[];
           if (isTablet) {
             return InkWell(
               borderRadius: BorderRadius.circular(10),
@@ -274,5 +273,8 @@ class PlaylistInList extends StatelessWidget {
         },
       ),
     );
+    return scoped
+        ? ServerScope(server: server, requireExactEndpoint: true, child: card)
+        : card;
   }
 }

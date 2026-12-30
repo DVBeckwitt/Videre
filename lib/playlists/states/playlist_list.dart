@@ -13,6 +13,9 @@ part 'playlist_list.freezed.dart';
 const couldNotGetPlaylits = 'could-not-get-playlists';
 
 class PlaylistListCubit extends Cubit<PlaylistListState> {
+  int _previewRevision = 0;
+  int get previewRevision => _previewRevision;
+
   final scrollController = PaginationScrollController();
   final Listenable? accountChanges;
   Completer<bool>? _loadComplete;
@@ -105,6 +108,9 @@ class PlaylistListCubit extends Cubit<PlaylistListState> {
               ...state.playlists.where((playlist) => !playlist.isLocal),
           ], error: couldNotGetPlaylits, loading: false));
         } else {
+          if (refreshFunction == state.paginatedList.refresh) {
+            _previewRevision++;
+          }
           _accountSource =
               playlists is AccountPlaylistPage ? playlists.source : null;
           emit(state.copyWith(playlists: playlists, loading: false));

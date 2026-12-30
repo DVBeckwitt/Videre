@@ -32,8 +32,8 @@ Videre requires this SOCKS setting for HTTP and HTTPS onion requests, including
 redirects and the unsaved **Test connection** configuration. With SOCKS off,
 Videre reports the required setting before attempting destination DNS. To add
 the official NerdVPN onion, get an API key through Tor Browser and enter it in
-Videre. HTTPS NerdVPN origins retain certificate verification even when **Skip
-SSL verification** is enabled for another server. See the supported address and
+Videre. HTTPS NerdVPN origins always use standard certificate verification and
+cannot use an imported instance certificate. See the supported address and
 credential boundaries in [NerdVPN API access](./profiles-and-authentication.md#nerdvpn-api-access).
 
 Applying changed settings aborts existing Dart connections and native media requests,

@@ -25,6 +25,7 @@ import 'package:clipious/music/models/music_track.dart';
 import 'package:clipious/music/services/cached_music.dart';
 import 'package:clipious/music/models/on_device_music_entry.dart';
 import 'package:clipious/music/services/local_music_library.dart';
+import 'package:clipious/music/services/music_artwork_cache.dart';
 import 'package:clipious/music/services/music_catalog_service.dart';
 import 'package:clipious/music/services/music_library_service.dart';
 import 'package:clipious/music/services/music_visibility.dart';
@@ -60,6 +61,7 @@ import 'package:dio/dio.dart' show CancelToken;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:flutter_cache_manager/flutter_cache_manager.dart' as cache;
 import 'package:flutter_test/flutter_test.dart';
 
 import '../test_player_cubit.dart';
@@ -78,6 +80,21 @@ Map<String, Object> _cachedSong(Video video, String digit) => {
       'lengthSeconds': 84,
       'rendition': digit * 64,
     };
+
+class _PlaylistArtwork extends Fake
+    implements MusicArtworkCache, cache.BaseCacheManager {
+  final requests = <String>[];
+
+  @override
+  cache.BaseCacheManager catalogManager(String profile) => this;
+
+  @override
+  Stream<cache.FileResponse> getFileStream(String url,
+      {String? key, Map<String, String>? headers, bool withProgress = false}) {
+    requests.add(url);
+    return Stream.error(cache.HttpExceptionWithStatus(404, 'Test artwork'));
+  }
+}
 
 class _PlaylistReadCounter extends Service {
   int reads = 0;
@@ -3510,6 +3527,74 @@ void main() {
     expectOrder([alpha, middle, zulu], grid: true);
     expect(find.byIcon(Icons.push_pin), findsOneWidget);
     expect(tester.takeException(), isNull);
+  });
+
+  for (final grid in [false, true]) {
+    testWidgets(
+        'restricted playlist artwork stays on its owner after switching accounts (grid: $grid)',
+        (tester) async {
+      const owner = Server(url: 'https://owner.example', id: 'A');
+      const other = Server(url: 'https://other.example', id: 'B');
+      const path = '/vi/abcdefghijk/mqdefault.jpg';
+      const id = 'PLtest_music';
+      final images = _PlaylistArtwork();
+      await tester.runAsync(() async {
+        await db.upsertServer(owner);
+        await db.upsertServer(other);
+        await db.useServer(owner);
+        await library.save(MusicLibraryEntry(
+            kind: MusicLibraryKind.playlist,
+            id: id,
+            title: 'Saved playlist',
+            isListed: true,
+            thumbnails: [ImageObject(null, path, 320, 180)]));
+        await library.restrictPlaylist(id, WatchVideoAccount.fromServer(owner));
+        await db.useServer(other);
+        if (grid) await settings.toggleMusicLibraryGridView();
+      });
+      app.selectServer(other);
+      Future<void> open() async {
+        await show(tester,
+            body: RepositoryProvider<MusicArtworkCache>.value(
+                value: images, child: const MusicLibraryPage()));
+        await tapAndSettle(tester, find.text('Playlists'));
+        expect(find.text('Saved playlist'), findsOneWidget);
+        expect(tester.widget<IconButton>(libraryLayoutButton).tooltip,
+            grid ? 'List view' : 'Grid view');
+      }
+
+      await open();
+      expect(images.requests.toSet(), {'${owner.url}$path'});
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.runAsync(() => db.deleteServerById(owner));
+      images.requests.clear();
+      await open();
+      expect(images.requests, isEmpty);
+    });
+  }
+
+  testWidgets('local playlist grid skips hidden songs and missing artwork',
+      (tester) async {
+    Video withPoster(String id) => song.copyWith(videoId: id, videoThumbnails: [
+          ImageObject(null, '/vi/$id/mqdefault.jpg', 320, 180)
+        ]);
+    final hidden = withPoster('aaaaaaaaaaa');
+    final visible = withPoster('bbbbbbbbbbb');
+    await tester.runAsync(() async {
+      await MusicLibrarySession(app).createPlaylist('Visible artwork',
+          [hidden, song, visible, withPoster('ccccccccccc')]);
+      final playlist = service
+          .getLocalPlaylists()
+          .singleWhere((item) => item.title == 'Visible artwork');
+      await MusicVisibility.forProfile(db, db.profileId).setHiddenInPlaylist(
+          PlaylistReference.forPlaylist(playlist, db), hidden.videoId, true);
+    });
+    await show(tester);
+    await tapAndSettle(tester, find.text('Playlists'));
+    await chooseLibraryLayout(tester, grid: true);
+    final thumbnail = tester.widget<Thumbnail>(find.byType(Thumbnail));
+    expect(thumbnail.images!.single.url, visible.videoThumbnails.single.url);
+    expect(thumbnail.instanceOnly, isTrue);
   });
 
   testWidgets('local playlist grid previews reject an external song image',

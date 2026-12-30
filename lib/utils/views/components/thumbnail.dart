@@ -7,6 +7,7 @@ import 'package:clipious/globals.dart';
 import 'package:clipious/music/services/music_artwork_cache.dart';
 import 'package:clipious/network/youtube_privacy.dart';
 import 'package:clipious/network/activity_instance_route.dart';
+import 'package:clipious/network/instance_certificates.dart';
 import 'package:clipious/player/models/backend_playback.dart';
 import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/settings/models/instance_activity_preferences.dart';
@@ -83,6 +84,12 @@ class Thumbnail extends StatelessWidget {
         (!musicArtwork || (images ?? thumbnails ?? const []).isEmpty)) {
       return _build(context, null);
     }
+    return ListenableBuilder(
+        listenable: InstanceCertificates.instance,
+        builder: (context, _) => _withServer(context));
+  }
+
+  Widget _withServer(BuildContext context) {
     if (playbackSource case final route?) {
       return ListenableBuilder(
           listenable: InstanceActivityPreferences.revision,
@@ -174,9 +181,15 @@ class Thumbnail extends StatelessWidget {
               }
               return seen.add(resolved);
             }).toList();
+            final certificates = InstanceCertificates.instance;
+            final origin = server == null || certificates.origins.isEmpty
+                ? null
+                : InstanceCertificates.originFor(server.url);
+            final trust =
+                origin == null ? null : certificates.fingerprintFor(origin);
             return BlocProvider(
-              key: ValueKey(
-                  Object.hash(owner, musicArtwork, Object.hashAll(urls))),
+              key: ValueKey(Object.hash(
+                  owner, musicArtwork, Object.hashAll(urls), trust)),
               create: (context) => ThumbnailCubit(ThumbnailState(urls: urls)),
               child: BlocBuilder<ThumbnailCubit, ThumbnailState>(
                   builder: (context, state) {

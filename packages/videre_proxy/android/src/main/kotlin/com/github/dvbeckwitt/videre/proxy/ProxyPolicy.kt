@@ -144,10 +144,11 @@ private class ReadHeaderEofRecovery : Interceptor {
 internal class PolicyCallFactory : Call.Factory {
     private val lock = Any()
     private var client: OkHttpClient? = null
+    private var publisherClient: OkHttpClient? = null
     private var openingClient: OkHttpClient? = null
     private val calls = mutableSetOf<Call>()
 
-    fun configure(policy: ProxyPolicy) {
+    fun configure(policy: ProxyPolicy, certificates: Map<String, String> = emptyMap(), beforePublish: () -> Unit = {}) {
         val builder = OkHttpClient.Builder()
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
@@ -216,20 +217,25 @@ internal class PolicyCallFactory : Call.Factory {
         } else {
             builder.proxySelector(OnionGuardSelector(ProxySelector.getDefault()))
         }
-        val nextClient = builder.build()
+        val platform = builder.build()
+        val nextClient = InstanceCertificates.client(platform, certificates)
+        // A pooled player connection may belong to a prior default route.
+        val nextOpening = nextClient.newBuilder()
+            .followRedirects(false)
+            .connectionPool(ConnectionPool(0, 1, TimeUnit.SECONDS)).build()
+        beforePublish()
         synchronized(lock) {
             invalidateLocked()
+            publisherClient = platform
             client = nextClient
-            // A pooled player connection may belong to a prior default route.
-            openingClient = nextClient.newBuilder()
-                .followRedirects(false)
-                .connectionPool(ConnectionPool(0, 1, TimeUnit.SECONDS)).build()
+            openingClient = nextOpening
         }
     }
 
     fun block() = synchronized(lock) {
         invalidateLocked()
         client = null
+        publisherClient = null
         openingClient = null
     }
 
@@ -257,9 +263,14 @@ internal class PolicyCallFactory : Call.Factory {
         }.toList().forEach(Call::cancel)
     }
 
+    private fun clientFor(request: Request): OkHttpClient = when {
+        request.tag(PodcastSourceScope::class.java) != null -> publisherClient
+        request.tag(MusicOpeningRequest::class.java) != null -> openingClient
+        else -> client
+    } ?: throw IOException("SOCKS5 transport settings have not been loaded or are invalid.")
+
     override fun newCall(request: Request): Call = synchronized(lock) {
-        val selected = if (request.tag(MusicOpeningRequest::class.java) != null) openingClient else client
-        val active = selected ?: throw IOException("SOCKS5 transport settings have not been loaded or are invalid.")
+        val active = clientFor(request)
         trackCall(active.newCall(prepareSelectedOriginRequest(prepareGatewayRequest(request))))
     }
 
@@ -293,7 +304,7 @@ internal class PolicyCallFactory : Call.Factory {
     }
 
     fun newApiCall(request: Request, options: ApiRedirectOptions): Call = synchronized(lock) {
-        val active = client ?: throw IOException("SOCKS5 transport settings have not been loaded or are invalid.")
+        val active = clientFor(request)
         // Instance access controls can use arbitrary header names, not only
         // Authorization or Cookie. Anchor all caller-provided headers before
         // OkHttp adds transport headers such as Host and Accept-Encoding.

@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import '../../settings/models/db/server.dart';
 import '../../utils/invidious_image.dart';
 import '../../utils/models/image_object.dart';
 import '../../videos/models/video.dart';
@@ -26,19 +27,38 @@ class SavedPlaylist {
   });
 
   factory SavedPlaylist.fromPlaylist(
-      Playlist playlist, PlaylistReference reference) {
+      Playlist playlist, PlaylistReference reference,
+      {Server? server}) {
     if (playlist.playlistId != reference.playlistId) {
       throw ArgumentError('The playlist does not match its source');
+    }
+    final previews = <Video>[];
+    for (final video in playlist.videos) {
+      if (video.filtered || video.filterHide) continue;
+      if (reference.kind == PlaylistSourceKind.public &&
+          (video.hasRestrictedWatchVisibility ||
+              video.watchSource?.isProvisionalPlaylistOrigin == false)) {
+        continue;
+      }
+      final images = ImageObject.withFallback(
+              video.musicMetadata?.thumbnails ?? const [],
+              video.videoThumbnails)
+          .map((image) => _image(image.toJson()))
+          .whereType<ImageObject>()
+          .where((image) =>
+              server == null || invidiousImageUrl(image.url, server) != null)
+          .take(4)
+          .toList();
+      if (images.isEmpty) continue;
+      previews.add(video.copyWith(videoThumbnails: images));
+      if (previews.length == 4) break;
     }
     final saved = tryParse(SavedPlaylist(
             reference: reference,
             title: playlist.title,
             author: playlist.author,
             videoCount: playlist.videoCount,
-            previews: playlist.videos
-                .where((video) => !video.filtered)
-                .take(4)
-                .toList())
+            previews: previews)
         .toJson());
     if (saved == null) throw ArgumentError('Invalid playlist bookmark');
     return saved;

@@ -18,6 +18,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 
+import '../../../../globals.dart';
 import '../../../models/playlist.dart';
 import '../../../states/playlist.dart';
 import '../../components/playlist_bookmark_button.dart';
@@ -113,8 +114,11 @@ class TvPlaylistScreen extends PlaylistViewScreen {
               final videos = state.playlist.videos
                   .where((video) => !video.filterHide)
                   .toList();
-              final artworkVideos =
-                  videos.where((video) => !video.filtered).toList();
+              final server = playlistArtworkServer(context);
+              final artworkVideos = videos
+                  .where((video) => hasPlaylistArtwork(video, server,
+                      watchDatabase: state.playlist.isLocal ? db : null))
+                  .toList();
               final height = MediaQuery.sizeOf(context).height;
               final imageHeight = artworkVideos.isEmpty || height < 600
                   ? 0.0

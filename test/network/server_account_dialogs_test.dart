@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:clipious/l10n/generated/app_localizations.dart';
 import 'package:clipious/settings/models/db/server.dart';
@@ -307,6 +308,24 @@ void main() {
 
   for (final television in [false, true]) {
     final platform = television ? 'TV' : 'phone';
+
+    testWidgets(
+        '$platform cookie login explains TLS failures without exposing details',
+        (tester) async {
+      final saving = Completer<void>();
+      final settings = _PendingCookieSettings(saving.future);
+      addTearDown(settings.close);
+      await showCookieHost(tester, settings, television: television);
+      await enterCredentials(tester, television);
+      await selectAction(tester, 'OK', television);
+      await tester.pump();
+      saving
+          .completeError(const HandshakeException('synthetic failure detail'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Check the instance address and certificate'),
+          findsOneWidget);
+      expect(find.textContaining('synthetic failure detail'), findsNothing);
+    });
 
     testWidgets('$platform cookie login keeps the form for a deliberate retry',
         (tester) async {

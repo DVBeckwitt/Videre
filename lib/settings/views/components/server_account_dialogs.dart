@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
@@ -185,16 +186,16 @@ Future<void> showServerCookieLoginDialog(BuildContext context,
     final route = ModalRoute.of(form)!;
     try {
       await cubit.logInWithCookie(username, password);
-    } catch (_) {
+    } catch (error) {
       if (!form.mounted || !isRouteVisible(route)) return;
+      final message = error is TlsException
+          ? locals.instanceCertificateLoginFailed
+          : locals.accountActionFailed;
       if (television) {
-        await showTvAlertdialog(form, locals.error, [
-          Text(locals.accountActionFailed,
-              style: Theme.of(form).textTheme.titleLarge)
-        ]);
+        await showTvAlertdialog(form, locals.error,
+            [Text(message, style: Theme.of(form).textTheme.titleLarge)]);
       } else {
-        await showAlertDialog(
-            form, locals.error, [Text(locals.accountActionFailed)]);
+        await showAlertDialog(form, locals.error, [Text(message)]);
       }
       return;
     }

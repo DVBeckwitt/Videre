@@ -133,9 +133,6 @@ class SettingsCubit extends Cubit<SettingsState> {
     await _set(browsingCountry, country.code);
   }
 
-  Future<void> toggleSslVerification(bool value) =>
-      _set(skipSslVerificationSettingName, value);
-
   Future<void> getPackageInfo() async {
     emit(state.copyWith(packageInfo: packageInfo!));
   }
@@ -1154,9 +1151,6 @@ sealed class SettingsState with _$SettingsState {
     final size = double.tryParse(_get(subtitleSizeSettingName)?.value ?? '');
     return size != null && size > 0 && size <= maxSubtitleSize ? size : 14;
   }
-
-  bool get skipSslVerification =>
-      _get(skipSslVerificationSettingName)?.value == 'true';
 
   bool get forceLandscapeFullScreen =>
       _get(lockOrientationFullScreen)?.value == 'true';

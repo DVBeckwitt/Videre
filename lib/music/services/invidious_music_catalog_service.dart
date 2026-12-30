@@ -242,11 +242,18 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
       MusicLibraryService.forProfile(db, server.profileId).coversBySongId;
 
   List<ImageObject> _playlistPreview(List<Video> videos, Server server) {
-    final first = videos.firstOrNull;
-    return first == null
-        ? const []
-        : stockSongThumbnails(first.videoId, first.videoThumbnails,
-            instanceUrl: server.url);
+    for (final video in videos) {
+      if (video.filtered ||
+          video.filterHide ||
+          video.hasRestrictedDownloadVisibility ||
+          video.title?.trim() == privateVideoString) {
+        continue;
+      }
+      final images = stockSongThumbnails(video.videoId, video.videoThumbnails,
+          instanceUrl: server.url);
+      if (images.isNotEmpty) return images;
+    }
+    return const [];
   }
 
   MusicTrack _track(
@@ -4870,7 +4877,7 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
     final albumId = validMusicAlbumPlaylistId(playlistId);
     final albumTitle =
         albumId != null && first.title.trim().isNotEmpty ? first.title : null;
-    final thumbnails = _playlistPreview(first.videos, server);
+    var thumbnails = const <ImageObject>[];
     var page = first;
     var hasFilteredEntries = false;
     var removed = 0;
@@ -4926,6 +4933,9 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
       final provisionalPlaylistOrigin = !sourceBound &&
           (knownPublic || first.isListed == true) &&
           library.restrictedPlaylistSource(playlistId) == null;
+      if (thumbnails.isEmpty) {
+        thumbnails = _playlistPreview(page.videos, server);
+      }
       for (final video in page.videos) {
         final identity = playlistSourceEntryId(video);
         if (identity == null || identities.add(identity)) {

@@ -4,14 +4,13 @@ import 'dart:io';
 
 import 'package:clipious/feedback/models/feedback_report.dart';
 import 'package:clipious/feedback/services/feedback_submission_client.dart';
-import 'package:clipious/globals.dart';
 import 'package:clipious/http_overrides.dart';
 import 'package:clipious/network/network_proxy.dart';
-import 'package:clipious/settings/models/db/settings.dart';
-import 'package:clipious/utils/sembast_sqflite_database.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+
+import '../network/fixtures/instance_tls.dart';
 
 FeedbackDraft report() => FeedbackDraft.empty().copyWith(
     title: 'Playback stopped',
@@ -266,22 +265,16 @@ void main() {
   test(
       'strict feedback TLS rejects an instance certificate exception directly and via SOCKS policy',
       () async {
-    db = await SembastSqfDb.createInMemory();
-    addTearDown(() => db.close());
-    await db.saveSetting(SettingsValue(skipSslVerificationSettingName, 'true'));
-    const fixture =
-        'submodules/flutter/packages/flutter_tools/test/data/asset_test/tls_cert';
-    final context = SecurityContext()
-      ..useCertificateChain('$fixture/dummy-cert.pem')
-      ..usePrivateKey('$fixture/dummy-key.pem');
-    final server =
-        await HttpServer.bindSecure(InternetAddress.loopbackIPv4, 0, context);
+    TestWidgetsFlutterBinding.ensureInitialized();
+    final server = await HttpServer.bindSecure(
+        InternetAddress.loopbackIPv4, 0, instanceTestTls());
     addTearDown(() => server.close(force: true));
     server.listen((request) {
       request.response.write('ok');
       request.response.close();
     }, onError: (Object _) {});
     final uri = Uri.parse('https://127.0.0.1:${server.port}/');
+    await trustFixtureOrigin(uri);
     for (final proxyEnabled in [false, true]) {
       await NetworkProxy.instance.initialize(
           saved: jsonEncode(

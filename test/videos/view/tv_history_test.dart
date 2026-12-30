@@ -710,6 +710,43 @@ void main() {
     });
   }
 
+  testWidgets('server History lets the original account confirm a public video',
+      (tester) async {
+    const account = Server(
+        url: 'https://instance.example', authToken: 'test-token', inUse: true);
+    const id = 'public00001';
+    await tester.runAsync(() => db.upsertServer(account));
+    app.setServer(account);
+    history.serverPages[1] = [id];
+    final router = _Router();
+    addTearDown(router.dispose);
+    await tester.pumpWidget(BlocProvider<AppCubit>.value(
+        value: app,
+        child: MaterialApp(
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: StackRouterScope(
+                controller: router,
+                stateHash: 0,
+                child: const Scaffold(body: HistoryView())))));
+    await settle(tester);
+    await tester.tap(find.text('Video $id'));
+    await settle(tester);
+    final selection = (router.pushed.single.args as VideoRouteArgs).selection!;
+    expect(selection.source, WatchVideoAccount.fromServer(account));
+    const public = Video(videoId: id, isListed: true);
+    expect(selection.applyTo(public).canRoutePublicly, isTrue);
+    for (final restricted in [
+      public.copyWith(isListed: null),
+      public.copyWith(isListed: false),
+      public.copyWith(paid: true),
+      public.copyWith(videoId: 'different01'),
+      public.copyWith(downloadPlaybackOnly: true),
+    ]) {
+      expect(selection.applyTo(restricted).watchSource, selection.source);
+    }
+  });
+
   testWidgets('the server history tab cannot display local fallback records',
       (tester) async {
     await tester.runAsync(() => db.upsertHistoryVideo(HistoryVideoCache(

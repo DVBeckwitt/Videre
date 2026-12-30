@@ -4,7 +4,9 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 
+import '../../../globals.dart';
 import '../../../l10n/generated/app_localizations.dart';
+import '../../../utils/models/image_object.dart';
 import '../../../utils/views/components/thumbnail.dart';
 import '../../models/playlist.dart';
 import '../../states/playlist.dart';
@@ -27,12 +29,10 @@ class FlowPlaylistHeader extends StatelessWidget {
     final title = playlist.playlistId == localWatchLaterId
         ? locals.watchLater
         : playlist.title;
+    final server = playlistArtworkServer(context);
     final cover = playlist.videos
-        .where((video) =>
-            !video.filtered &&
-            !video.filterHide &&
-            (video.thumbnails.isNotEmpty ||
-                video.musicMetadata?.thumbnails.isNotEmpty == true))
+        .where((video) => hasPlaylistArtwork(video, server,
+            watchDatabase: playlist.isLocal ? db : null))
         .firstOrNull;
     final decoration = BoxDecoration(
       color: theme.colorScheme.surfaceContainerHighest,
@@ -55,11 +55,9 @@ class FlowPlaylistHeader extends StatelessWidget {
                     context,
                     cover,
                     (display) => Thumbnail(
-                          images:
-                              display.musicMetadata?.thumbnails.isNotEmpty ==
-                                      true
-                                  ? display.musicMetadata!.thumbnails
-                                  : display.videoThumbnails,
+                          images: ImageObject.withFallback(
+                              display.musicMetadata?.thumbnails ?? const [],
+                              display.videoThumbnails),
                           deArrowThumbnail:
                               display.musicMetadata?.thumbnails.isNotEmpty ==
                                       true

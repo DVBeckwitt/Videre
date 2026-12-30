@@ -73,6 +73,8 @@ String invidiousImageCacheKey(String url, Server server) {
   final origin = Uri.tryParse(server.url);
   if (target == null ||
       origin == null ||
+      target.host.isEmpty ||
+      origin.host.isEmpty ||
       !const {'http', 'https'}.contains(target.scheme) ||
       !const {'http', 'https'}.contains(origin.scheme) ||
       (target.origin != origin.origin &&
@@ -138,7 +140,8 @@ String? invidiousImageUrl(String url, Server server,
   if (!image.hasScheme && !image.hasAuthority) {
     return '$base/${url.startsWith('/') ? url.substring(1) : url}';
   }
-  if (image.hasScheme && image.scheme != 'http' && image.scheme != 'https') {
+  if (image.host.isEmpty ||
+      (image.hasScheme && image.scheme != 'http' && image.scheme != 'https')) {
     return null;
   }
   final resolved =

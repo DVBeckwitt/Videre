@@ -3,6 +3,9 @@ import 'dart:collection';
 import 'package:clipious/videos/models/video.dart';
 import 'package:freezed_annotation/freezed_annotation.dart';
 
+import '../../settings/models/db/server.dart';
+import '../../utils/interfaces/db.dart';
+import '../../utils/invidious_image.dart';
 import '../../utils/models/image_object.dart';
 
 part 'playlist.freezed.dart';
@@ -13,6 +16,23 @@ const youtubePlaylist = "youtubePlayList";
 const invidiousPlaylist = "invidiousPlaylist";
 const localPlaylistsSetting = 'local-playlists';
 const localWatchLaterId = 'local:watch-later';
+
+bool hasPlaylistArtwork(Video video, Server? server,
+    {IDbClient? watchDatabase}) {
+  if (video.filtered || video.filterHide) return false;
+  if (watchDatabase != null && video.watchSource != null) {
+    server = video.watchSource!.resolve(watchDatabase);
+    if (server == null) return false;
+  }
+  bool usable(ImageObject image) =>
+      image.url.trim().isNotEmpty &&
+      (server == null || invidiousImageUrl(image.url, server) != null);
+  final music = video.musicMetadata?.thumbnails;
+  return video.videoThumbnails.any(usable) ||
+      music?.any(usable) == true ||
+      ((music == null || music.isEmpty) &&
+          isDeArrowThumbnailUrl(video.deArrowThumbnailUrl ?? ''));
+}
 
 /// Device playlists remain readable when the account cannot list its playlists.
 class AccountPlaylistPage extends UnmodifiableListView<Playlist> {

@@ -42,6 +42,9 @@ class PlaylistList extends StatelessWidget {
       final cubit = context.read<PlaylistListCubit>();
       final refresh =
           state.paginatedList.hasRefresh() ? cubit.refreshPlaylists : null;
+      final physics = !small && !nestedScroll && refresh != null
+          ? const AlwaysScrollableScrollPhysics()
+          : null;
       final emptyFailure = items.isEmpty && state.error.isNotEmpty;
       final list = Column(
         children: [
@@ -70,6 +73,7 @@ class PlaylistList extends StatelessWidget {
                           child: DeviceWidget(
                             forcedTyped: small ? DeviceType.phone : null,
                             phone: ListView.builder(
+                              physics: physics,
                               scrollDirection:
                                   small ? Axis.horizontal : Axis.vertical,
                               controller:
@@ -84,6 +88,7 @@ class PlaylistList extends StatelessWidget {
                                       : PlaylistPlaceHolder(small: small),
                             ),
                             tablet: GridView.builder(
+                              physics: physics,
                               controller:
                                   nestedScroll ? null : cubit.scrollController,
                               primary: nestedScroll ? true : null,

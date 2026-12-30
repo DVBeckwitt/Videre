@@ -4986,6 +4986,50 @@ void main() {
       });
     }
 
+    test('feed rows keep readable video and author thumbnails in order', () {
+      const first = {'url': '/first.jpg', 'width': 320, 'height': 180};
+      const second = {'url': '/second.jpg', 'width': 640, 'height': 360};
+      const incomplete = {'url': '/broken.jpg', 'width': 320};
+      const row = {
+        'videoId': 'abcdefghijk',
+        'isListed': false,
+        'videoThumbnails': [first, incomplete, second],
+        'authorThumbnails': [null, second],
+      };
+      final videos = Video.parseFeedRows([
+        row,
+        {'videoId': 'other'},
+      ]);
+      expect(videos.map((v) => v.videoId), ['abcdefghijk', 'other']);
+      expect(videos.first.videoThumbnails.map((image) => image.url),
+          ['/first.jpg', '/second.jpg']);
+      expect(videos.first.authorThumbnails.single.url, '/second.jpg');
+      expect(videos.first.isListed, isFalse);
+      expect(videos.first.canRoutePublicly, isFalse);
+    });
+
+    test('thumbnail recovery keeps malformed feed rows unreadable', () {
+      const valid = {'url': '/first.jpg', 'width': 320, 'height': 180};
+      const row = {
+        'videoId': 'abcdefghijk',
+        'videoThumbnails': [null, valid],
+      };
+      expect(
+          () => Video.parseFeedRows([
+                {...row, 'isListed': 'false'},
+                {...row, 'paid': 1},
+                {
+                  ...row,
+                  'authorThumbnails': [null, null]
+                },
+                {
+                  ...row,
+                  'videoThumbnails': [null]
+                },
+              ], requireReadable: true),
+          throwsFormatException);
+    });
+
     test('video search retains the original page size when skipping bad rows',
         () async {
       var calls = 0;

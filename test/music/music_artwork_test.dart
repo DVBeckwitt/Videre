@@ -28,6 +28,7 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter_cache_manager/flutter_cache_manager.dart' as cache;
 import 'package:flutter_test/flutter_test.dart';
 
+import '../network/fixtures/instance_tls.dart';
 import '../support/media_companion_transport.dart';
 
 class _ArtworkCache extends Fake implements cache.BaseCacheManager {
@@ -747,6 +748,53 @@ void main() {
     } finally {
       await tester.pumpWidget(const SizedBox.shrink());
     }
+  });
+
+  testWidgets('video posters survive blocked and failed catalog artwork',
+      (tester) async {
+    const poster = '/vi/song/hqdefault.jpg';
+    const album = 'https://instance.example/ggpht/album=w512-h512';
+    await tester.runAsync(() async {
+      await db.upsertServer(server);
+      await db.useServer(server);
+    });
+    imageCache.failUrls.add(album);
+    await show(
+        tester,
+        VideoThumbnailView(
+          videoId: 'song',
+          musicThumbnails: [
+            ImageObject(null, 'https://images.example/cover.jpg', 400, 400),
+            ImageObject(null, sourceUrl, 512, 512),
+          ],
+          images: [ImageObject(null, poster, 1280, 720)],
+        ));
+    expect(
+        imageCache.requests.map((r) => r.url), [album, '${server.url}$poster']);
+    await expectArtworkPixels(tester);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('failed artwork retries when this instance gains trust',
+      (tester) async {
+    const poster = '/vi/song/hqdefault.jpg';
+    final url = '${server.url}$poster';
+    await tester.runAsync(() async {
+      await db.upsertServer(server);
+      await db.useServer(server);
+    });
+    imageCache.failUrls.add(url);
+    await show(tester, thumbnail(poster, useInvidiousProxy: true));
+    expect(find.byIcon(Icons.error_outline), findsOneWidget);
+    imageCache.failUrls.clear();
+    await trustFixtureOrigin(Uri.parse('${server.url}:8443'));
+    await tester.pump();
+    expect(imageCache.requests, hasLength(1));
+    await trustFixtureOrigin(Uri.parse(server.url));
+    await pumpArtwork(tester);
+    expect(imageCache.requests.map((r) => r.url), [url, url]);
+    await expectArtworkPixels(tester);
+    await tester.pumpWidget(const SizedBox.shrink());
   });
 
   testWidgets('unsupported Google artwork skips to a proxied image candidate',

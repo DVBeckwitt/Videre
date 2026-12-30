@@ -1,9 +1,9 @@
 import 'dart:io';
 
 import 'package:clipious/globals.dart';
-import 'package:clipious/settings/models/db/settings.dart';
 import 'network/gateway_http_client.dart';
-import 'network/nerdvpn_origin.dart';
+import 'network/instance_certificates.dart';
+import 'network/instance_redirect_refused.dart';
 import 'network/network_proxy.dart';
 import 'network/reloadable_http_client.dart';
 
@@ -18,23 +18,30 @@ class MyHttpOverrides extends HttpOverrides {
 
   @override
   HttpClient createHttpClient(SecurityContext? context) {
-    return ReloadableHttpClient(() {
-      final client = super.createHttpClient(context)
-        ..userAgent = userAgent
-        ..badCertificateCallback =
-            (X509Certificate cert, String host, int port) {
-          // Managed credentials require a valid certificate on both public
-          // and onion HTTPS origins, regardless of other servers' overrides.
-          if (isNerdVpnUrl(
-              Uri(scheme: 'https', host: host, port: port).toString())) {
-            return false;
-          }
-          // if true, it will allow all certs, if false it will throw error on a bad cert
-          return db.getSettings(skipSslVerificationSettingName)?.value ==
-              'true';
-        };
-      NetworkProxy.instance.configureClient(client, context: context);
-      return GatewayHttpClient(client);
-    });
+    HttpClient create(SecurityContext? tls, {String? origin}) {
+      final client = super.createHttpClient(tls)..userAgent = userAgent;
+      NetworkProxy.instance.configureClient(client,
+          context: tls,
+          validateDestination: origin == null
+              ? null
+              : (uri) {
+                  if (uri.scheme != 'https' ||
+                      uri.userInfo.isNotEmpty ||
+                      uri.origin != origin) {
+                    throw const InstanceRedirectRefused();
+                  }
+                });
+      return client;
+    }
+
+    HttpClient? forInstance(Uri uri) {
+      final tls = InstanceCertificates.instance.contextFor(uri);
+      return tls == null ? null : create(tls, origin: uri.origin);
+    }
+
+    // Gateway-approved media handoffs open a fresh request and select trust
+    // again. Automatic dart:io redirects stay inside their original TLS pool.
+    return GatewayHttpClient(ReloadableHttpClient(() => create(context),
+        createScoped: context == null ? forInstance : null));
   }
 }

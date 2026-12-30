@@ -5,8 +5,11 @@ import 'package:gap/gap.dart';
 
 import '../../../globals.dart';
 import '../../../l10n/generated/app_localizations.dart';
+import '../../../network/instance_certificates.dart';
+import '../../../utils.dart' show selectKeyShortcuts;
 import '../../../utils/motion.dart';
 import '../../states/add_server.dart';
+import 'instance_certificate_dialog.dart';
 import 'nerdvpn_api_key_setup.dart';
 import 'server_account_dialogs.dart';
 
@@ -38,6 +41,32 @@ class AddServerOptions extends StatelessWidget {
         }
       }, television: television);
     });
+  }
+
+  Widget _certificateTile(String? origin) {
+    if (origin == null && InstanceCertificates.instance.origins.isEmpty) {
+      return const SizedBox.shrink();
+    }
+    return Shortcuts(
+      key: ValueKey(origin),
+      shortcuts: selectKeyShortcuts,
+      child: Builder(builder: (context) {
+        final locals = AppLocalizations.of(context)!;
+        return ListTile(
+          leading: const Icon(Icons.verified_user_outlined),
+          title: Text(origin == null
+              ? locals.instanceCertificates
+              : locals.instanceCertificate),
+          subtitle: origin == null
+              ? null
+              : Text(origin, textDirection: TextDirection.ltr),
+          enabled: !state.loading,
+          onTap: () => origin == null
+              ? showInstanceCertificates(context)
+              : showInstanceCertificate(context, origin),
+        );
+      }),
+    );
   }
 
   @override
@@ -92,11 +121,18 @@ class AddServerOptions extends StatelessWidget {
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
                 ListenableBuilder(
-                  listenable: credentials,
-                  builder: (context, _) =>
-                      cubit.usesNerdVpn && !cubit.usesManualNerdVpnKey
-                          ? gatewaySwitch
-                          : const SizedBox.shrink(),
+                  listenable: Listenable.merge(
+                      [credentials, InstanceCertificates.instance]),
+                  builder: (context, _) {
+                    if (cubit.usesNerdVpn && !cubit.usesManualNerdVpnKey) {
+                      return gatewaySwitch;
+                    }
+                    final url =
+                        AddServerCubit.normalizeUrl(cubit.urlController.text);
+                    return _certificateTile(url == null
+                        ? null
+                        : InstanceCertificates.originFor(url));
+                  },
                 ),
                 Text(
                   locals.customHeaders,

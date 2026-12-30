@@ -392,6 +392,30 @@ void main() {
     expect(session.videos, hasLength(4));
   });
 
+  test('a server bookmark takes visibility from the public detail page',
+      () async {
+    final bookmark = initial.copyWith(type: invidiousPlaylist, videos: []);
+    final session = open(
+        playlist: bookmark,
+        reference:
+            PlaylistReference.forPlaylist(bookmark, db, server: original));
+    await _until(() => pages.requests.isNotEmpty);
+    expect(pages.requests.single.private, isFalse);
+    expect(session.hasPlayableSnapshot, isFalse);
+    pages.responses.single.complete(initial.copyWith(videoCount: 3, videos: [
+      const Video(videoId: 'ABCDEFGHIJK', isListed: true),
+      const Video(videoId: 'LMNOPQRSTUV'),
+      const Video(videoId: 'WXYZABCDEFG', isListed: false),
+    ]));
+    await _until(() => session.complete && !session.loading);
+    expect(session.isSourceRestricted, isFalse);
+    expect(session.videos.first.canRoutePublicly, isTrue);
+    expect(session.videos[1].watchSource?.isProvisionalPlaylistOrigin, isTrue);
+    expect(
+        session.videos.last.watchSource?.isProvisionalPlaylistOrigin, isFalse);
+    expect(session.videos.last.canRoutePublicly, isFalse);
+  });
+
   test('private playlist entries stay bound across an account switch',
       () async {
     final private =

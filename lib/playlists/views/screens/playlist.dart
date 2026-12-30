@@ -16,7 +16,6 @@ import 'package:clipious/utils/views/route_visibility.dart';
 
 import '../../../globals.dart';
 import '../../../music/models/deleted_music_playlist.dart';
-import '../../../settings/models/db/server.dart';
 import '../../../utils/models/sharelink.dart';
 import '../../../utils/views/components/device_widget.dart';
 import '../../../utils/views/components/selected_server.dart';
@@ -48,15 +47,7 @@ class PlaylistViewScreen extends StatelessWidget {
   /// the first page arrives. A missing owner must not use the selected backend.
   Widget scopeArtwork(PlaylistReference? source, Widget child) {
     if (source?.kind != PlaylistSourceKind.account) return child;
-    Server? owner;
-    if (source!.profileId == db.profileId) {
-      try {
-        owner = source.resolveServer(db);
-      } on StateError {
-        // Deleted or moved accounts leave the detail view without artwork.
-      }
-    }
-    return ServerScope(server: owner, child: child);
+    return ServerScope(server: source!.artworkServer(db), child: child);
   }
 
   void deletePlayList(BuildContext context) {

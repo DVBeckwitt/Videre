@@ -1,3 +1,5 @@
+import 'package:clipious/network/instance_certificates.dart';
+import 'package:clipious/settings/views/components/instance_certificate_dialog.dart';
 import 'package:clipious/settings/views/components/server_account_dialogs.dart';
 import 'package:clipious/settings/views/components/media_companion_dialog.dart';
 import 'package:clipious/settings/views/components/media_companion_download_tile.dart';
@@ -55,6 +57,20 @@ class ManageSingleServerScreen extends StatelessWidget {
           bool isLoggedIn =
               (server.authToken != null && server.authToken!.isNotEmpty) ||
                   (server.sidCookie != null && server.sidCookie!.isNotEmpty);
+          final origin = InstanceCertificates.originFor(server.url);
+          Widget loginDescription(
+              String? credential, String standard, String imported) {
+            if (credential?.isNotEmpty == true) return Text(locals.loggedIn);
+            if (origin == null) return Text(standard);
+            final certificates = InstanceCertificates.instance;
+            return ListenableBuilder(
+                listenable: certificates,
+                builder: (context, _) => Text(
+                    certificates.fingerprintFor(origin) == null
+                        ? standard
+                        : imported));
+          }
+
           final hostActions = [
             SettingsTile.navigation(
               title: Text(locals.mediaCompanionHelpTitle),
@@ -179,6 +195,15 @@ class ManageSingleServerScreen extends StatelessWidget {
                           tiles: [
                             CustomSettingsTile(
                                 child: WatchSyncStatus(account: server)),
+                            if (origin != null)
+                              SettingsTile.navigation(
+                                leading:
+                                    const Icon(Icons.verified_user_outlined),
+                                title: Text(locals.instanceCertificate),
+                                enabled: !state.authenticating,
+                                onPressed: (context) =>
+                                    showInstanceCertificate(context, origin),
+                              ),
                             if (!state.usesNerdVpnAccountSignIn &&
                                 !(NerdVpnAccess.supports(server) &&
                                     isNerdVpnOnionUrl(server.url))) ...[
@@ -200,10 +225,10 @@ class ManageSingleServerScreen extends StatelessWidget {
                                         NerdVpnAccess.supports(server)) &&
                                     !state.hasBasicAuth,
                                 title: Text(locals.tokenLogin),
-                                value: Text(
-                                    server.authToken?.isNotEmpty ?? false
-                                        ? locals.loggedIn
-                                        : locals.tokenLoginDescription),
+                                value: loginDescription(
+                                    server.authToken,
+                                    locals.tokenLoginDescription,
+                                    locals.instanceCertificateTokenLogin),
                                 onPressed: (context) => runServerAccountAction(
                                     context, cubit.logInWithToken),
                               ),
@@ -215,10 +240,10 @@ class ManageSingleServerScreen extends StatelessWidget {
                                     !isLoggedIn &&
                                     !NerdVpnAccess.supports(server),
                                 title: Text(locals.cookieLogin),
-                                value: Text(
-                                    server.sidCookie?.isNotEmpty ?? false
-                                        ? locals.loggedIn
-                                        : locals.cookieLoginDescription),
+                                value: loginDescription(
+                                    server.sidCookie,
+                                    locals.cookieLoginDescription,
+                                    locals.instanceCertificateCookieLogin),
                                 onPressed: showLogInWithCookiesDialog,
                               ),
                             ],

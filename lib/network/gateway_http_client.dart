@@ -10,6 +10,7 @@ import 'http_request_cancellation.dart';
 import 'instance_redirect_refused.dart';
 import 'media_companion.dart';
 import 'nerdvpn_access.dart';
+import 'reloadable_http_client.dart';
 
 typedef GatewaySessionResolver = Future<GatewayResolvedSession> Function(
     String context, Uri url);
@@ -646,6 +647,7 @@ class _GatewayRequest implements HttpClientRequest {
 }
 
 class _GatewayExchange {
+  final _policyRevision = ReloadableHttpClient.policyRevision;
   final GatewayHttpClient client;
   final GatewayRequestContext? context;
   final Uri origin;
@@ -954,6 +956,9 @@ class _GatewayExchange {
 
   Future<HttpClientResponse> _send(Uri target, String method) async {
     if (_downloadAborted) throw const HttpException('Download was aborted.');
+    if (_policyRevision != ReloadableHttpClient.policyRevision) {
+      throw const HttpException('Network policy changed during the request.');
+    }
     final request = await client._openUrl(method, target, cancellation);
     // Authentication can abort before close() observes the request's error.
     unawaited(

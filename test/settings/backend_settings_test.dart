@@ -30,6 +30,7 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sembast/sembast_io.dart' show databaseFactoryIo;
 
+import '../network/fixtures/instance_tls.dart';
 import '../support/media_companion_transport.dart';
 import '../test_app_cubit.dart';
 import '../test_settings_cubit.dart';
@@ -91,6 +92,27 @@ void main() {
           home: home,
         ),
       );
+
+  testWidgets(
+      'a private certificate recommends cookie login only while trusted',
+      (tester) async {
+    await tester.binding.setSurfaceSize(const Size(820, 2200));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.runAsync(() => db.upsertServer(server));
+    await tester.pumpWidget(testApp(ManageSingleServerScreen(server: server)));
+    await tester.pumpAndSettle();
+    expect(find.text('Recommended way to log in'), findsOneWidget);
+    await trustFixtureOrigin(Uri.parse(server.url));
+    await tester.pumpAndSettle();
+    expect(find.text('Recommended way to log in'), findsNothing);
+    expect(
+        find.textContaining('Use your username and password'), findsOneWidget);
+    expect(
+        find.textContaining('Token sign-in requires Android'), findsOneWidget);
+    await trustFixtureOrigin(null);
+    await tester.pumpAndSettle();
+    expect(find.text('Recommended way to log in'), findsOneWidget);
+  });
 
   Future<void> pumpPicker(WidgetTester tester,
       {Server? initial,

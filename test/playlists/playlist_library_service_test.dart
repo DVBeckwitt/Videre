@@ -10,6 +10,7 @@ import 'package:clipious/settings/models/db/settings.dart';
 import 'package:clipious/utils/models/image_object.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
 import 'package:clipious/videos/models/video.dart';
+import 'package:clipious/videos/models/music_metadata.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sembast/sembast_memory.dart';
 
@@ -183,6 +184,42 @@ void main() {
         library.merge([source], server: server).single.bookmarkOwner, isNull);
     expect(library.merge([]).single.bookmarkOwner, isNull);
     expect(library.merge([remote]).single.bookmarkOwner, isNull);
+  });
+
+  test('saved preview slots skip entries without usable artwork', () {
+    const server = Server(url: 'https://instance.example', id: 'owner');
+    final playlist = source.copyWith(videos: [
+      for (var i = 0; i < 4; i++) Video(videoId: 'empty$i'),
+      Video(videoId: 'unsupported', videoThumbnails: [
+        ImageObject(null, 'https://images.example/cover.jpg', 320, 180)
+      ]),
+      Video(videoId: 'cover', videoThumbnails: [
+        ImageObject(null, '/vi/cover/mqdefault.jpg', 320, 180)
+      ]),
+    ]);
+    final saved =
+        SavedPlaylist.fromPlaylist(playlist, reference, server: server);
+    expect(saved.previews.single.videoId, 'cover');
+    expect(saved.videoCount, playlist.videoCount);
+  });
+
+  test('a saved public cover skips private rows and can use music artwork', () {
+    const server = Server(url: 'https://instance.example');
+    const cover = 'https://lh3.googleusercontent.com/album';
+    final playlist = source.copyWith(videos: [
+      Video(videoId: 'private', isListed: false, videoThumbnails: [
+        ImageObject(null, '/vi/private/cover.jpg', 320, 180)
+      ]),
+      Video(
+          videoId: 'track',
+          musicMetadata: MusicMetadata(
+              title: 'Song',
+              artist: 'Artist',
+              thumbnails: [ImageObject(null, cover, 512, 512)])),
+    ]);
+    final saved =
+        SavedPlaylist.fromPlaylist(playlist, reference, server: server);
+    expect(saved.previews.single.videoThumbnails.single.url, cover);
   });
 
   test('bookmarks retain bounded display metadata without media credentials',

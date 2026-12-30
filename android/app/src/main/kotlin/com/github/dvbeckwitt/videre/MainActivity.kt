@@ -158,7 +158,7 @@ class MainActivity : AudioServiceActivity() {
             return
         }
         if (call.method !in setOf("save", "open", "openTakeout", "openPlaylistCover", "openM3u", "createM3u",
-                "openOpml", "openPlaylistExport")) {
+                "openOpml", "openPlaylistExport", "openCertificate")) {
             result.notImplemented()
             return
         }
@@ -213,7 +213,7 @@ class MainActivity : AudioServiceActivity() {
                         DocumentsContract.buildDocumentUri(M3uStorage.EXTERNAL_STORAGE, "primary:"))
                 }
             }
-            else if (request.image) putExtra(Intent.EXTRA_LOCAL_ONLY, true)
+            else if (request.image || request.method == "openCertificate") putExtra(Intent.EXTRA_LOCAL_ONLY, true)
             else if (request.takeout) {
                 putExtra(Intent.EXTRA_LOCAL_ONLY, true)
                 putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("text/csv", "text/comma-separated-values",
@@ -309,13 +309,18 @@ class MainActivity : AudioServiceActivity() {
                     }
                     mapOf("name" to name.take(1024), "text" to text, "location" to location)
                 } else if (request.image) readDocument(uri)
+                else if (request.method == "openCertificate") readDocument(uri, 64 * 1024)
                 else decodeUtf8(readDocument(uri, if (request.opml) 1024 * 1024 else MAX_FILE_BYTES))
                 mainHandler.post { finishFile(request, value) }
             } catch (error: TakeoutFiles.ReadError) {
                 mainHandler.post { finishFile(request, error = error.code, message = error.message) }
             } catch (_: FileTooLarge) {
                 mainHandler.post { finishFile(request, error = "FILE_TOO_LARGE", message =
-                    if (request.opml) "OPML files must be no larger than 1 MiB." else "Files must be no larger than 10 MiB.") }
+                    when {
+                        request.method == "openCertificate" -> "Certificates must be no larger than 64 KiB."
+                        request.opml -> "OPML files must be no larger than 1 MiB."
+                        else -> "Files must be no larger than 10 MiB."
+                    }) }
             } catch (_: CharacterCodingException) {
                 mainHandler.post { finishFile(request, error = "INVALID_UTF8", message =
                     when {

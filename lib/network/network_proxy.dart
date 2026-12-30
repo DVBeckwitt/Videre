@@ -11,6 +11,7 @@ import '../settings/models/db/settings.dart';
 import 'reloadable_http_client.dart';
 import 'direct_http_client.dart';
 import 'gateway_http_client.dart';
+import 'instance_certificates.dart';
 import 'socks_proxy.dart';
 
 class ProxyTestNeedsServer implements Exception {}
@@ -100,15 +101,10 @@ class NetworkProxy {
           const SocketException('Network proxy needs configuration.'));
       return;
     }
+    if (requireValidCertificate) client.badCertificateCallback = null;
     configureSocksHttpClient(client, _config,
-        context: context,
-        validateDestination: validateDestination,
-        badCertificateCallback:
-            requireValidCertificate ? null : _allowCertificate);
+        context: context, validateDestination: validateDestination);
   }
-
-  static bool _allowCertificate(X509Certificate cert, String host, int port) =>
-      db.getSettings(skipSslVerificationSettingName)?.value == 'true';
 
   Future<void> apply(SocksProxyConfig config) async {
     if (_changing) throw StateError('A proxy change is already in progress.');
@@ -119,6 +115,27 @@ class NetworkProxy {
         config.port == _config.port) {
       return;
     }
+    await _changePolicy(() async {
+      if (_useNative) {
+        await _channel.invokeMethod<void>('configure', config.toJson());
+        _nativePolicyLoaded = true;
+      } else {
+        // Only non-Android clients persist a copy in the database.
+        await db.saveSetting(SettingsValue(
+            networkSocksProxySettingName, jsonEncode(config.toJson())));
+      }
+      _config = config;
+      _blocked = null;
+      _initialized = true;
+    }, changingProxy: true);
+  }
+
+  Future<void> changeCertificates(Future<void> Function() save) =>
+      _changePolicy(save, changingProxy: false);
+
+  Future<void> _changePolicy(Future<void> Function() save,
+      {required bool changingProxy}) async {
+    if (_changing) throw StateError('A network change is already in progress.');
     _changing = true;
     _revision++;
     _changes.value++;
@@ -138,25 +155,13 @@ class NetworkProxy {
       // Keep joining that writer on retry, even after its listener is removed.
       await DownloadStopPending.wait(Future.wait(_stopping.values.toList()));
       phase = 'saving the connection policy';
-      if (_useNative) {
-        await _channel.invokeMethod<void>('configure', config.toJson());
-        _nativePolicyLoaded = true;
-      } else {
-        // Android's atomic native preferences are authoritative for playback,
-        // workers and startup. A second DB write could fail after native policy
-        // already changed, leaving the UI reporting a failed save of a live one.
-        await db.saveSetting(SettingsValue(
-            networkSocksProxySettingName, jsonEncode(config.toJson())));
-      }
-      _config = config;
-      _blocked = null;
-      _initialized = true;
+      await save();
     } catch (error, stack) {
-      _blocked = error;
+      if (changingProxy) _blocked = error;
       if (error is DownloadStopPending) rethrow;
       // Record the failing phase and stack without URLs, headers or settings.
       Logger('NetworkProxy').severe(
-          'Proxy change failed while $phase (${error.runtimeType}).\n$stack');
+          'Network change failed while $phase (${error.runtimeType}).\n$stack');
       rethrow;
     } finally {
       _changing = false;
@@ -168,6 +173,7 @@ class NetworkProxy {
   /// Tests the unsaved endpoint without changing any existing routing policy.
   Future<void> test(SocksProxyConfig config) async {
     if (!config.enabled) throw StateError('Enable SOCKS5 before testing.');
+    final revision = _revision;
     final server = await db.getCurrentlySelectedServer().catchError((Object _) {
       throw ProxyTestNeedsServer();
     });
@@ -178,16 +184,23 @@ class NetworkProxy {
     }
     // Construct a fresh client outside the global wrapper: this test must use
     // the form's unsaved endpoint, not the active application configuration.
-    final client = createDirectHttpClient();
+    final client = ReloadableHttpClient(() {
+      final context = InstanceCertificates.instance.contextFor(uri);
+      final client = createDirectHttpClient(context: context);
+      configureSocksHttpClient(client, config, context: context);
+      return client;
+    });
     try {
-      configureSocksHttpClient(client, config,
-          badCertificateCallback: _allowCertificate);
       // A different exit may be blocked even when the saved route works.
       // Use the account to test the route without applying that response to it.
       final request =
           await GatewayHttpClient(client, updateSessionFromResponse: false)
               .getUrl(uri)
               .timeout(const Duration(seconds: 20));
+      if (_changing || revision != _revision) {
+        throw const SocketException(
+            'Network settings changed during the test.');
+      }
       // This check must validate the selected instance itself. Automatic
       // redirects would forward arbitrary instance access headers off-origin.
       request.followRedirects = false;

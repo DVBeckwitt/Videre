@@ -116,7 +116,15 @@ class VideoThumbnailView extends StatelessWidget {
               musicArtwork: musicArtwork,
               playbackSource: playbackSource,
               thumbnails: thumbnails,
-              images: hasMusicArtwork ? musicThumbnails : images,
+              images: hasMusicArtwork
+                  ? ImageObject.withFallback(
+                      musicThumbnails!,
+                      images ??
+                          [
+                            for (final url in thumbnails)
+                              ImageObject(null, url, 0, 0)
+                          ])
+                  : images,
               deArrowThumbnail: hasMusicArtwork ? null : deArrowThumbnail,
               decoration: shape,
             ),

@@ -8,6 +8,7 @@ import 'music/services/local_music_library.dart';
 import 'music/services/music_prefetch_network_policy.dart';
 import 'music/views/screens/music.dart';
 import 'content_filter/community_filter.dart';
+import 'network/instance_certificates.dart';
 import 'network/network_proxy.dart';
 import 'playback_sync/playback_sync.dart';
 import 'package:videre_recommendations/videre_recommendations.dart';
@@ -97,6 +98,7 @@ Future<void> main() async {
       }
       await fileDb.syncOnStartup();
       await NetworkProxy.instance.initialize();
+      if (Platform.isAndroid) await InstanceCertificates.instance.initialize();
     },
     selectServer: () => db.getCurrentlySelectedServer(),
     detectTelevision: isDeviceTv,

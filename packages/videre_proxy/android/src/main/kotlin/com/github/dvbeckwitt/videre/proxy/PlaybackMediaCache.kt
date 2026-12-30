@@ -568,7 +568,7 @@ object PlaybackMediaCache {
     @JvmStatic
     fun invalidate() = transition { }
 
-    private fun transition(operation: () -> Unit) {
+    internal fun <T> transition(operation: () -> T): T {
         val active = synchronized(lock) {
             if (transitioning) throw IOException("Playback cache is changing.")
             transitioning = true
@@ -583,7 +583,7 @@ object PlaybackMediaCache {
             CompanionMusicOpenings.discardCurrent()
             if (active.isNotEmpty()) ProxyDataSource.cancelMediaCalls()
             active.forEach { try { it.close() } catch (_: IOException) {} }
-            synchronized(lock) { operation() }
+            return synchronized(lock) { operation() }
         } finally {
             synchronized(lock) { transitioning = false }
         }

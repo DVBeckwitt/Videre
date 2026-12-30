@@ -354,7 +354,12 @@ class PlaylistLoadSession {
         await _captureSource(generation);
         if (!_current(generation)) return;
         _capturedSource = true;
-        _keepRestrictedSource(_playlist);
+        // The account listing labels even public bookmarks as Invidious
+        // playlists. Their first playable page supplies the actual visibility.
+        final serverBookmark = _refreshOnOpen &&
+            _reference?.kind == PlaylistSourceKind.public &&
+            _playlist.type == invidiousPlaylist;
+        if (!serverBookmark) _keepRestrictedSource(_playlist);
         _playlist = _playlist.copyWith(
             videos: _playlist.videos
                 .map((video) => _bindWatchEntry(_playlist, video))

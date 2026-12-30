@@ -224,6 +224,28 @@ for a matching saved position. If devices played independently, open the sync
 settings to choose which position to use. Changes apply on the next open.
 **Disconnect this device** ends sync for that profile on the device.
 
+## Private HTTPS instances
+
+Enter your HTTPS address, open **Advanced Configuration → Instance certificate**
+and choose a public certificate file (PEM or DER) or paste a single PEM
+certificate. Use your private CA's public certificate or the server's self-signed
+certificate. Never import a private key. Verify the SHA-256 fingerprint with
+the server administrator through a separate trusted channel before confirming.
+
+Use **Log in with cookie** for username and password sign-in. The imported
+certificate is an additional trust anchor for Videre's requests, including
+playback and downloads. Normal certificate and hostname checks still apply.
+Browser sign-in requires a certificate Android's WebView already accepts.
+
+Trust applies to every profile and path at that exact HTTPS host and port on
+this device. Separate media hosts need their own valid certificates. Videre
+keeps these choices outside profile exports and Android backup. Older settings
+that skipped SSL verification no longer disable checks.
+
+Open the saved instance or **Instance certificates** in instance settings to
+replace or remove trust, including after deleting an account. Changes take
+effect immediately and interrupt active playback and downloads.
+
 ## Authentik and other browser gateways
 
 Protected sign-in uses an HTTPS browser flow and then Invidious token

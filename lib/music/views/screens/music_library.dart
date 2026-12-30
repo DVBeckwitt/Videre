@@ -730,16 +730,21 @@ class MusicLibraryPageState extends State<MusicLibraryPage> {
             icon: const Icon(Icons.bookmark_remove_outlined));
   }
 
-  Widget _bookmarkArtwork(MusicLibraryEntry? entry, Widget fallback) {
+  Widget _bookmarkArtwork(MusicLibraryEntry? entry, Widget fallback,
+      {Video? playlistSong}) {
+    final source = entry?.watchSource ?? playlistSong?.watchSource;
+    if (source != null || entry?.isListed == false) {
+      return ServerScope(
+          server: source?.resolve(db),
+          requireExactEndpoint: true,
+          child: fallback);
+    }
     if (entry == null || entry.kind != MusicLibraryKind.song) return fallback;
-    final source = entry.watchSource;
-    return source == null
-        ? CommunityMusicArtwork(
-            videoId: entry.id,
-            music: entry.toVideo().musicMetadata!,
-            durationSeconds: entry.durationSeconds,
-            fallback: fallback)
-        : ServerScope(server: source.resolve(db), child: fallback);
+    return CommunityMusicArtwork(
+        videoId: entry.id,
+        music: entry.toVideo().musicMetadata!,
+        durationSeconds: entry.durationSeconds,
+        fallback: fallback);
   }
 
   MusicSelectionOccurrence _savedOccurrence(MusicLibraryEntry entry) =>
@@ -3121,6 +3126,37 @@ class MusicLibraryPageState extends State<MusicLibraryPage> {
     );
   }
 
+  ({Video song, List<ImageObject> images})? _localPlaylistPreview(
+      _LibraryItem item, Map<String, List<ImageObject>> savedCovers) {
+    final playlist = item.playlist;
+    if (playlist == null) return null;
+    final reference = _playlistReference(item, db.profileId);
+    if (reference == null) return null;
+    final visibility = MusicVisibility.forProfile(db, db.profileId);
+    final primary = ActivityInstanceRoute.primaryFor(
+        db, InstanceActivity.music, context.read<AppCubit>().state.server);
+    for (final song in playlist.videos) {
+      final music = song.musicMetadata;
+      if (music == null ||
+          song.filtered ||
+          song.filterHide ||
+          isLocalMusicPlaybackId(song.videoId) ||
+          visibility.isHiddenInPlaylist(reference, song.videoId)) {
+        continue;
+      }
+      final owner = song.watchSource?.resolve(db);
+      if (owner == null &&
+          (song.watchSource != null || song.hasRestrictedWatchVisibility)) {
+        continue;
+      }
+      final images = displaySongThumbnails(song.videoId,
+          savedCovers[song.videoId] ?? music.thumbnails, song.videoThumbnails,
+          artTrack: music.isArtTrack, instanceUrl: (owner ?? primary)?.url);
+      if (images.isNotEmpty) return (song: song, images: images);
+    }
+    return null;
+  }
+
   Widget _gridItem(
       _LibraryItem item,
       Map<String, List<ImageObject>> savedCovers,
@@ -3135,17 +3171,9 @@ class MusicLibraryPageState extends State<MusicLibraryPage> {
     final entry = item.bookmark;
     Future<void> play() => _openItem(item, items, onOpenSong: onOpenSong);
     final local = item.playlist;
-    final song = local?.videos.firstOrNull;
-    final music = song?.musicMetadata;
-    final images = entry?.displayThumbnails ??
-        (song == null
-            ? const <ImageObject>[]
-            : displaySongThumbnails(
-                song.videoId,
-                savedCovers[song.videoId] ?? music?.thumbnails ?? const [],
-                song.videoThumbnails,
-                artTrack: music?.isArtTrack ?? false,
-                instanceUrl: context.read<AppCubit>().state.server?.url));
+    final preview = _localPlaylistPreview(item, savedCovers);
+    final images =
+        entry?.displayThumbnails ?? preview?.images ?? const <ImageObject>[];
     final artist = entry?.kind == MusicLibraryKind.artist;
     final playlist = local != null || entry?.kind == MusicLibraryKind.playlist;
     final plays = entry?.kind == MusicLibraryKind.song;
@@ -3169,7 +3197,8 @@ class MusicLibraryPageState extends State<MusicLibraryPage> {
                 musicArtwork: true,
                 images: images,
                 instanceOnly: true,
-                decoration: const BoxDecoration()));
+                decoration: const BoxDecoration()),
+        playlistSong: preview?.song);
     final title = _itemTitle(item, aliases);
     return _gridCard(
       key: _itemKey(item),

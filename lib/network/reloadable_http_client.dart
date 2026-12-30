@@ -5,14 +5,18 @@ import 'dart:io';
 class ReloadableHttpClient implements HttpClient {
   static final _instances = <WeakReference<ReloadableHttpClient>>{};
   static final _clients = <WeakReference<HttpClient>>{};
+  static int _revision = 0;
+  static int get policyRevision => _revision;
 
   final HttpClient Function() _create;
+  final HttpClient? Function(Uri)? _createScoped;
+  final _pools = <String?, HttpClient>{};
   final _settings = <Object, void Function(HttpClient)>{};
   late final WeakReference<ReloadableHttpClient> _reference;
-  HttpClient? _client;
   bool _closed = false;
 
-  ReloadableHttpClient(this._create) {
+  ReloadableHttpClient(this._create, {HttpClient? Function(Uri)? createScoped})
+      : _createScoped = createScoped {
     _instances.removeWhere((reference) => reference.target == null);
     _reference = WeakReference(this);
     _instances.add(_reference);
@@ -21,6 +25,7 @@ class ReloadableHttpClient implements HttpClient {
   /// Aborts old requests and drops every connection pool. New requests use the
   /// factory again, so its current policy applies even to long-lived wrappers.
   static void resetAll() {
+    _revision++;
     // Responses can outlive their wrapper, either after normal close() or
     // after the wrapper is collected. Their underlying clients still own
     // active connections and must participate in a routing-policy reset.
@@ -33,18 +38,35 @@ class ReloadableHttpClient implements HttpClient {
       if (instance == null) {
         _instances.remove(reference);
       } else {
-        instance._client = null;
+        instance._pools.clear();
       }
     }
   }
 
   HttpClient get _delegate {
     if (_closed) throw StateError('HttpClient is closed');
-    return _client ??= _newClient();
+    return _pools[null] ??= _prepare(_create());
   }
 
-  HttpClient _newClient() {
-    final client = _create();
+  HttpClient _forUrl(Uri uri) {
+    if (_closed) throw StateError('HttpClient is closed');
+    final create = _createScoped;
+    if (create == null ||
+        uri.scheme != 'https' ||
+        uri.host.isEmpty ||
+        uri.userInfo.isNotEmpty ||
+        _settings.keys.any(_transportSettings.contains)) {
+      return _delegate;
+    }
+    final origin = uri.origin;
+    final existing = _pools[origin];
+    if (existing != null) return existing;
+    final scoped = create(uri);
+    if (scoped == null) return _delegate;
+    return _pools[origin] = _prepare(scoped);
+  }
+
+  HttpClient _prepare(HttpClient client) {
     try {
       for (final setting in _settings.values) {
         setting(client);
@@ -58,10 +80,21 @@ class ReloadableHttpClient implements HttpClient {
     }
   }
 
+  // A caller replacing the transport must not inherit instance roots or
+  // replace the origin guard on an in-flight request's automatic redirects.
+  static const _transportSettings = {
+    'findProxy',
+    'connectionFactory',
+    'badCertificateCallback',
+  };
+
   void _set(Object key, void Function(HttpClient) update) {
     if (_closed) throw StateError('HttpClient is closed');
-    final client = _client;
-    if (client != null) update(client);
+    for (final entry in _pools.entries) {
+      if (entry.key == null || !_transportSettings.contains(key)) {
+        update(entry.value);
+      }
+    }
     _settings[key] = update;
   }
 
@@ -150,57 +183,59 @@ class ReloadableHttpClient implements HttpClient {
 
   @override
   Future<HttpClientRequest> openUrl(String method, Uri url) =>
-      _delegate.openUrl(method, url);
+      _forUrl(url).openUrl(method, url);
 
   @override
   Future<HttpClientRequest> get(String host, int port, String path) =>
       _delegate.get(host, port, path);
 
   @override
-  Future<HttpClientRequest> getUrl(Uri url) => _delegate.getUrl(url);
+  Future<HttpClientRequest> getUrl(Uri url) => _forUrl(url).getUrl(url);
 
   @override
   Future<HttpClientRequest> post(String host, int port, String path) =>
       _delegate.post(host, port, path);
 
   @override
-  Future<HttpClientRequest> postUrl(Uri url) => _delegate.postUrl(url);
+  Future<HttpClientRequest> postUrl(Uri url) => _forUrl(url).postUrl(url);
 
   @override
   Future<HttpClientRequest> put(String host, int port, String path) =>
       _delegate.put(host, port, path);
 
   @override
-  Future<HttpClientRequest> putUrl(Uri url) => _delegate.putUrl(url);
+  Future<HttpClientRequest> putUrl(Uri url) => _forUrl(url).putUrl(url);
 
   @override
   Future<HttpClientRequest> delete(String host, int port, String path) =>
       _delegate.delete(host, port, path);
 
   @override
-  Future<HttpClientRequest> deleteUrl(Uri url) => _delegate.deleteUrl(url);
+  Future<HttpClientRequest> deleteUrl(Uri url) => _forUrl(url).deleteUrl(url);
 
   @override
   Future<HttpClientRequest> patch(String host, int port, String path) =>
       _delegate.patch(host, port, path);
 
   @override
-  Future<HttpClientRequest> patchUrl(Uri url) => _delegate.patchUrl(url);
+  Future<HttpClientRequest> patchUrl(Uri url) => _forUrl(url).patchUrl(url);
 
   @override
   Future<HttpClientRequest> head(String host, int port, String path) =>
       _delegate.head(host, port, path);
 
   @override
-  Future<HttpClientRequest> headUrl(Uri url) => _delegate.headUrl(url);
+  Future<HttpClientRequest> headUrl(Uri url) => _forUrl(url).headUrl(url);
 
   @override
   void close({bool force = false}) {
     if (_closed) return;
     _closed = true;
     _instances.remove(_reference);
-    _client?.close(force: force);
-    _client = null;
+    for (final client in _pools.values) {
+      client.close(force: force);
+    }
+    _pools.clear();
     _settings.clear();
   }
 }

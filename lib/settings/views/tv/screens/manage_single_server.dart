@@ -1,3 +1,5 @@
+import 'package:clipious/network/instance_certificates.dart';
+import 'package:clipious/settings/views/components/instance_certificate_dialog.dart';
 import 'package:clipious/settings/views/components/server_account_dialogs.dart';
 import 'package:clipious/settings/views/components/media_companion_dialog.dart';
 import 'package:clipious/settings/views/components/media_companion_download_tile.dart';
@@ -160,6 +162,15 @@ class TvManageSingleServerScreen extends StatelessWidget {
                 ),
                 SettingsTitle(title: locals.authentication),
                 WatchSyncStatus(account: server),
+                if (InstanceCertificates.originFor(server.url)
+                    case final origin?)
+                  SettingsTile(
+                    leading: const Icon(Icons.verified_user_outlined),
+                    title: locals.instanceCertificate,
+                    enabled: !state.authenticating,
+                    onSelected: (context) =>
+                        showInstanceCertificate(context, origin),
+                  ),
                 if (!state.usesNerdVpnAccountSignIn &&
                     !(NerdVpnAccess.supports(server) &&
                         isNerdVpnOnionUrl(server.url))) ...[

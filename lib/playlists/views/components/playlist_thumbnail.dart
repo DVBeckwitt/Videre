@@ -2,9 +2,14 @@ import 'package:clipious/utils/motion.dart';
 import 'package:clipious/utils/views/components/placeholders.dart';
 import 'package:clipious/videos/models/video.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_bloc/flutter_bloc.dart';
 
+import '../../../app/states/app.dart';
+import '../../../globals.dart';
+import '../../../settings/models/db/server.dart';
 import '../../../videos/views/components/video_thumbnail.dart';
 import '../../../videos/views/components/feed_video_branding.dart';
+import '../../models/playlist.dart';
 
 class PlaylistThumbnails extends StatelessWidget {
   final List<Video> videos;
@@ -26,7 +31,13 @@ class PlaylistThumbnails extends StatelessWidget {
     var thumbs = <Widget>[];
     var colors = Theme.of(context).colorScheme;
 
-    var videosToUse = videos.where((element) => !element.filtered).toList();
+    final server =
+        context.select<AppCubit?, Server?>((app) => app?.state.server);
+    final videosToUse = videos
+        .where((video) => hasPlaylistArtwork(video, server,
+            watchDatabase: publicPlaylist ? null : db))
+        .take(maxThumbs)
+        .toList();
 
     Widget thumbnail(Video video) {
       Widget image(Video display) => VideoThumbnailView(
@@ -36,7 +47,7 @@ class PlaylistThumbnails extends StatelessWidget {
           videoId: display.videoId);
       return publicPlaylist
           ? FeedVideoBranding(video: video, builder: image)
-          : image(video);
+          : WatchArtworkScope(video: video, child: image(video));
     }
 
     for (int i = 0; i < maxThumbs; i++) {
