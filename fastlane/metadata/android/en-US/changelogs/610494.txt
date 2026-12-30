@@ -1,0 +1,4 @@
+- Hide suggested videos and keep comments. Search chapters and preview thumbnails or synced lyrics as you drag the timeline.
+- Browse up to 50 individual songs per genre. Playlist imports match recordings more closely.
+- Find Sound and Versions on Now Playing. Stop music from Android’s media controls.
+- Fixed misaligned settings and a bug that could repeat the start of a song.
