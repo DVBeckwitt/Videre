@@ -149,12 +149,14 @@ Plan plan() {
 }
 
 QByteArray launcher(QFile &file, QString executable) {
+    // GIO checks the first word before expanding a desktop entry's %% field code.
+    const auto prefix = executable.contains('%') ? "Exec=/usr/bin/env -- \"" : "Exec=\"";
     executable.replace('%', "%%");
     executable.replace('\\', "\\\\");
     for (auto reserved : {'"', '`', '$'})
         executable.replace(QChar(reserved), QString("\\") + QChar(reserved));
     executable.replace('\\', "\\\\");
-    const auto command = "Exec=\"" + executable.toUtf8() + "\"";
+    const auto command = prefix + executable.toUtf8() + "\"";
     auto lines = file.readAll().split('\n');
     bool hasLaunch = false;
     for (auto &line : lines) {
@@ -292,6 +294,12 @@ QString apply(bool remove) {
     const auto current = plan();
     if (!current.status.error.isEmpty())
         return current.status.error;
+    if (!remove && current.status.executable.contains('%')) {
+        if (current.status.executable.contains('='))
+            return tr("The desktop launcher cannot use a home folder containing both % and =.");
+        if (!QFileInfo("/usr/bin/env").isExecutable())
+            return tr("The desktop launcher needs /usr/bin/env for a home folder containing %.");
+    }
     const auto folder = QFileInfo(current.manifest.path).absolutePath();
     if (!QDir().mkpath(folder))
         return tr("Could not create the installation folder.\n%1").arg(folder);

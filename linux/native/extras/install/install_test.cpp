@@ -25,6 +25,15 @@ using namespace videre::installation;
 
 namespace {
 
+QString testHome(const QString &root) {
+    const auto fixture = qEnvironmentVariable("VIDERE_INSTALL_TEST_HOME");
+    if (fixture == "percent")
+        return root + "/Home 100%";
+    if (fixture == "assignment")
+        return root + "/Home=100%";
+    return root + "/Home with spaces";
+}
+
 QByteArray read(const QString &path) {
     QFile file(path);
     return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray{};
@@ -57,7 +66,7 @@ class InstallTest : public QObject {
     Q_OBJECT
 public:
     explicit InstallTest(const QString &root)
-        : root(root), home(root + "/Home with spaces"), data(root + "/Application data") {}
+        : root(root), home(testHome(root)), data(root + "/Application data") {}
 
 private:
     QString root, home, data;
@@ -159,10 +168,19 @@ private slots:
     }
 
     void launchFromMenu() {
+        if (home.contains('%') && home.contains('=')) {
+            QVERIFY(!apply(false).isEmpty());
+            QVERIFY(!QFileInfo::exists(bin));
+            QVERIFY(!QFileInfo::exists(desktop));
+            QVERIFY(!QFileInfo::exists(receipt));
+            return;
+        }
         QCOMPARE(apply(false), QString());
         const auto menu = read(desktop);
         QVERIFY(menu.contains("Terminal=false\n"));
-        const auto prefix = "Exec=\"" + bin.toUtf8() + "\" ";
+        const auto prefix = home.contains('%')
+                                ? "Exec=/usr/bin/env -- \"" + bin.toUtf8().replace("%", "%%") + "\" "
+                                : "Exec=\"" + bin.toUtf8() + "\" ";
         QCOMPARE(menu.count("Exec="), 5);
         for (const auto &arg :
              {"%u", "--music-home", "--music-search", "--music-library", "--shuffle-local-music"})
@@ -176,6 +194,14 @@ private slots:
         }
         QCOMPARE(process(bin, {"--music-home"}), 0);
         QCOMPARE(read(opened), bin.toUtf8() + "\n--music-home");
+    }
+
+    void homeWithPercent() {
+        const auto reset = qScopeGuard([] { qunsetenv("VIDERE_INSTALL_TEST_HOME"); });
+        for (const auto &fixture : {"percent", "assignment"}) {
+            qputenv("VIDERE_INSTALL_TEST_HOME", fixture);
+            QCOMPARE(process(QCoreApplication::applicationFilePath(), {"launchFromMenu"}), 0);
+        }
     }
 
     void repairUpdateAndRunningRemoval() {
@@ -244,7 +270,7 @@ int main(int argc, char **argv) {
     if (QFileInfo(QString::fromLocal8Bit(argv[0])).fileName() == "videre") {
         QCoreApplication app(argc, argv);
         if (!qEnvironmentVariableIsSet("VIDERE_INSTALL_TEST_ROOT") ||
-            QDir::homePath() != qEnvironmentVariable("VIDERE_INSTALL_TEST_ROOT") + "/Home with spaces")
+            QDir::homePath() != testHome(qEnvironmentVariable("VIDERE_INSTALL_TEST_ROOT")))
             return 1;
         if (app.arguments().contains("--uninstall-and-install")) {
             if (!apply(true).isEmpty())
@@ -258,7 +284,7 @@ int main(int argc, char **argv) {
         return 1;
     const auto path = root.path().toLocal8Bit();
     qputenv("VIDERE_INSTALL_TEST_ROOT", path);
-    qputenv("HOME", path + "/Home with spaces");
+    qputenv("HOME", testHome(root.path()).toLocal8Bit());
     qputenv("XDG_DATA_HOME", path + "/Application data");
     qputenv("XDG_CONFIG_HOME", path + "/Home with spaces/.config");
     qputenv("XDG_CACHE_HOME", path + "/Cache");
