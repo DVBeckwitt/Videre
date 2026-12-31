@@ -1,3 +1,4 @@
+#include "diagnostics.h"
 #include "internal.h"
 #include "models.h"
 #include "core/app.h"
@@ -56,7 +57,7 @@ class Support final : public QObject {
     Q_DECLARE_TR_FUNCTIONS(Support)
 public:
     Support(App &app, QMainWindow &window, const Network &network)
-        : QObject(&window), app(app), window(window), network(network) {
+        : QObject(&window), app(app), window(window), network(network), diagnostics(app) {
         idleTimer.setSingleShot(true);
         connect(&idleTimer, &QTimer::timeout, this, [this] {
             const auto now = QDateTime::currentDateTimeUtc();
@@ -67,17 +68,20 @@ public:
         });
         connect(&app, &App::windowRequested, this, [this](const QString &action) {
             if (action == "feedback")
-                show(feedback, true);
-            if (action == "updates")
-                show(updates, false);
+                show(feedback, [this] { return feedbackDialog(this->app, this->window, this->network); });
+            else if (action == "updates")
+                show(updates, [this] { return updatesDialog(); });
+            else if (action == "diagnostics")
+                show(events, [this] { return diagnostics.dialog(this->window); });
+            else if (action == "release-notes")
+                show(notes, [this] { return notesDialog(this->window); });
         });
         connect(&app.store(), &Store::profileAboutToChange, this, [this] {
             idleTimer.stop();
             cancel();
-            if (feedback)
-                feedback->reject();
-            if (updates)
-                updates->reject();
+            for (const auto &dialog : {feedback, updates, events, notes})
+                if (dialog)
+                    dialog->reject();
         });
         connect(&app.store(), &Store::profileChanged, this, &Support::loadProfile);
         connect(&app.store(), &Store::settingChanged, this, [this](const QString &key) {
@@ -96,21 +100,20 @@ public:
     }
 
 private:
-    void show(QPointer<QDialog> &target, bool isFeedback) {
+    template <typename Factory> void show(QPointer<QDialog> &target, Factory create) {
         if (target) {
             target->raise();
             target->activateWindow();
             return;
         }
-        auto *dialog = isFeedback ? feedbackDialog(app, window, network) : updatesDialog();
+        auto *dialog = create();
         target = dialog;
         dialog->setAttribute(Qt::WA_DeleteOnClose);
-        connect(dialog, &QDialog::finished, this, [this, isFeedback, dialog] {
-            auto &current = isFeedback ? feedback : updates;
-            if (current == dialog)
-                current.clear();
+        connect(dialog, &QDialog::finished, this, [&target, dialog] {
+            if (target == dialog)
+                target.clear();
         });
-        if (!isFeedback)
+        if (dialog == updates)
             refresh();
         dialog->open();
     }
@@ -246,6 +249,8 @@ private:
         const auto published = response.httpStatus == 200 ? latest(response.json, installed) : std::nullopt;
         status.checked = QDateTime::currentDateTimeUtc();
         status.failed = !published;
+        if (status.failed)
+            diagnostics.updateFailed();
         if (published) {
             const auto previous = status.available;
             status.available = published->newer ? published->version : QString{};
@@ -272,6 +277,9 @@ private:
     App &app;
     QMainWindow &window;
     Network network;
+    Diagnostics diagnostics;
+    QPointer<QDialog> events;
+    QPointer<QDialog> notes;
     QPointer<QDialog> feedback;
     QPointer<QDialog> updates;
     QCheckBox *enabled = nullptr;

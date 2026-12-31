@@ -343,8 +343,13 @@ private:
         const auto image = QImage::fromData(reports.draft.picture, "PNG");
         auto *canvas = new PictureReview(image, !reviewing);
         if (!reviewing) {
-            outer->addWidget(paragraph(tr("Drag over private details to cover them in black.")));
-            auto *highlight = new QCheckBox(tr("Draw a red outline instead of hiding the selection"));
+            const auto hide = tr("Drag over private details to cover them in black.");
+            auto *guidance = paragraph(hide);
+            outer->addWidget(guidance);
+            auto *highlight = new QCheckBox(tr("Highlight instead of hiding"));
+            connect(highlight, &QCheckBox::toggled, guidance, [guidance, hide](bool checked) {
+                guidance->setText(checked ? tr("The red outline leaves the selected area visible.") : hide);
+            });
             connect(highlight, &QCheckBox::toggled, canvas, &PictureReview::setHighlight);
             outer->addWidget(highlight);
         }

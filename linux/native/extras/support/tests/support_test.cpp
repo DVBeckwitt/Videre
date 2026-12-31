@@ -11,6 +11,8 @@
 #include <QFile>
 #include <QLabel>
 #include <QLineEdit>
+#include <QListView>
+#include <QTextBrowser>
 #include <QMainWindow>
 #include <QNetworkAccessManager>
 #include <QNetworkProxy>
@@ -19,6 +21,7 @@
 #include <QPushButton>
 #include <QScreen>
 #include <QTemporaryDir>
+#include <QTemporaryFile>
 #include <QtTest>
 
 using namespace videre;
@@ -122,6 +125,255 @@ Network Fixture::settings() {
 class SupportTest : public QObject {
     Q_OBJECT
 private slots:
+    void offlineReleaseNotes() {
+        QTemporaryDir folder;
+        Store store(folder.path());
+        App app(store);
+        Fixture fixture;
+        QMainWindow window;
+        window.show();
+        support::attach(app, window, fixture.settings());
+        emit app.windowRequested("release-notes");
+        auto *dialog = QApplication::activeModalWidget();
+        QVERIFY(dialog);
+        const auto available = dialog->screen()->availableGeometry().size();
+        QCOMPARE(dialog->size(), dialog->size().boundedTo(available));
+        auto *version = dialog->findChild<QComboBox *>("notesVersion");
+        auto *body = dialog->findChild<QTextBrowser *>("notesBody");
+        auto *copy = dialog->findChild<QPushButton *>("copyNotesLink");
+        QVERIFY(version && body && copy);
+        QCOMPARE(version->currentData().toString(), installed);
+        QVERIFY(version->count() > 100);
+        QVERIFY(body->toPlainText().contains(installed));
+        QVERIFY(!body->openLinks() && !body->openExternalLinks());
+        const auto stable = version->findData("1.22.33");
+        const auto early = version->findData("1.22.33-beta.1");
+        const auto late = version->findData("1.22.33-beta.5");
+        QVERIFY(stable >= 0 && stable < late && late < early);
+        version->setCurrentIndex(early);
+        QVERIFY(body->toPlainText().contains("1.22.33 Beta 1"));
+        copy->click();
+        QCOMPARE(QApplication::clipboard()->text(),
+                 "https://github.com/DVBeckwitt/Videre/releases/tag/v1.22.33-beta.1");
+        for (int index = 0; index < version->count(); ++index) {
+            version->setCurrentIndex(index);
+            QVERIFY2(!body->document()->isEmpty(), qPrintable(version->currentText()));
+            QVERIFY2(copy->isEnabled(), qPrintable(version->currentText()));
+        }
+        QVERIFY(fixture.requests.isEmpty());
+        QVERIFY(store.switchProfile(store.addProfile("Other")));
+        QVERIFY(!QApplication::activeModalWidget());
+    }
+
+    void diagnostics() {
+        QTemporaryDir folder;
+        Store store(folder.path());
+        App app(store);
+        Fixture fixture;
+        QMainWindow window;
+        window.show();
+        support::attach(app, window, fixture.settings());
+        Result result;
+        result.instanceId = "private label";
+        result.error = "https://private.invalid/private-value";
+        emit app.queryFinished(42, result);
+        Source source;
+        source.item.title = "private title";
+        source.error = "private server";
+        emit app.resolved(43, source);
+        emit app.windowRequested("diagnostics");
+        auto *dialog = QApplication::activeModalWidget();
+        QVERIFY(dialog);
+        const auto available = dialog->screen()->availableGeometry().size();
+        QCOMPARE(dialog->size(), dialog->size().boundedTo(available));
+        auto *search = dialog->findChild<QLineEdit *>("diagnosticSearch");
+        auto *entries = dialog->findChild<QListView *>("diagnosticEvents");
+        auto *select = dialog->findChild<QPushButton *>("selectEvents");
+        auto *copy = dialog->findChild<QPushButton *>("copyEvents");
+        auto *clear = dialog->findChild<QPushButton *>("clearEvents");
+        QVERIFY(search && entries && select && copy && clear);
+        auto *model = entries->model();
+        QCOMPARE(model->rowCount(), 2);
+        QVERIFY(!copy->isEnabled());
+        select->click();
+        QCOMPARE(entries->selectionModel()->selectedRows().size(), 2);
+        copy->click();
+        const auto text = QApplication::clipboard()->text();
+        QCOMPARE(text.count('\n'), 1);
+        QVERIFY(!text.contains("private"));
+        QVERIFY(!text.contains("https"));
+        QVERIFY(text.indexOf("Catalog") >= 0 && text.indexOf("Media") > text.indexOf("Catalog"));
+        QVERIFY(!copy->isEnabled());
+        select->click();
+        search->setText("CATALOG");
+        QCOMPARE(model->rowCount(), 1);
+        select->click();
+        copy->click();
+        QVERIFY(!QApplication::clipboard()->text().contains("Media"));
+        search->setText(".*");
+        QCOMPARE(model->rowCount(), 0);
+        search->clear();
+        for (int i = 0; i < 1001; ++i)
+            emit app.queryFinished(i + 1, result);
+        QCOMPARE(model->rowCount(), 1000);
+        search->setText("Media");
+        QCOMPARE(model->rowCount(), 0);
+        search->clear();
+        clear->click();
+        QCOMPARE(model->rowCount(), 0);
+        emit app.queryFinished(42, result);
+        QCOMPARE(model->rowCount(), 1);
+        store.setSetting("incognito", true);
+        emit app.resolved(43, source);
+        QCOMPARE(model->rowCount(), 0);
+        store.setSetting("incognito", false);
+        emit app.queryFinished(47, result);
+        QCOMPARE(model->rowCount(), 1);
+        QVERIFY(store.switchProfile(store.addProfile("Other")));
+        QVERIFY(!QApplication::activeModalWidget());
+        emit app.windowRequested("diagnostics");
+        auto *next = QApplication::activeModalWidget();
+        QVERIFY(next);
+        QCOMPARE(next->findChild<QListView *>("diagnosticEvents")->model()->rowCount(), 0);
+        QVERIFY(fixture.requests.isEmpty());
+    }
+
+    void filteredEvents() {
+        QTemporaryDir folder;
+        Store store(folder.path());
+        App app(store);
+        Fixture fixture;
+        QMainWindow window;
+        support::attach(app, window, fixture.settings());
+        emit app.windowRequested("diagnostics");
+        auto *dialog = QApplication::activeModalWidget();
+        QVERIFY(dialog);
+        auto *label = dialog->findChild<QLabel *>("diagnosticPrivacy");
+        auto *search = dialog->findChild<QLineEdit *>("diagnosticSearch");
+        auto *entries = dialog->findChild<QListView *>("diagnosticEvents");
+        QVERIFY(label && search && entries);
+        search->setText("Catalog");
+        Source source;
+        source.error = "private";
+        emit app.resolved(1, source);
+        QVERIFY2(label->text().contains("0 of 1"), qPrintable(label->text()));
+        source.item.extra["authenticated"] = true;
+        emit app.resolved(2, source);
+        PlayerState state;
+        state.status = PlaybackStatus::Error;
+        state.item.extra["isListed"] = false;
+        emit app.stateChanged(state);
+        search->clear();
+        QCOMPARE(entries->model()->rowCount(), 1);
+        entries->selectAll();
+        QVERIFY(entries->selectionModel()->hasSelection());
+        QVERIFY(fixture.requests.isEmpty());
+    }
+
+    void musicTimings() {
+        QTemporaryDir folder;
+        Store store(folder.path());
+        App app(store);
+        Fixture fixture;
+        QMainWindow window;
+        window.show();
+        support::attach(app, window, fixture.settings());
+        emit app.windowRequested("diagnostics");
+        auto *dialog = QApplication::activeModalWidget();
+        QVERIFY(dialog);
+        auto *enable = dialog->findChild<QCheckBox *>("measureStartup");
+        auto *summary = dialog->findChild<QLabel *>("startupSummary");
+        QVERIFY(enable && summary);
+        QVERIFY(!enable->isChecked());
+        PlayerState state;
+        state.item.kind = Kind::Song;
+        state.item.title = "private title";
+        auto send = [&](PlaybackStatus status, qint64 ms) {
+            state.status = status;
+            state.positionMs = ms;
+            emit app.stateChanged(state);
+        };
+        auto complete = [&] {
+            send(PlaybackStatus::Loading, 43200);
+            send(PlaybackStatus::Playing, 43200);
+            send(PlaybackStatus::Playing, 43500);
+        };
+        complete();
+        QCOMPARE(summary->text(), QString());
+        enable->click();
+        send(PlaybackStatus::Loading, 43200);
+        send(PlaybackStatus::Playing, 43200);
+        QVERIFY(!summary->text().contains("1 started"));
+        send(PlaybackStatus::Playing, 43500);
+        QVERIFY2(summary->text().contains("1 started"), qPrintable(summary->text()));
+        send(PlaybackStatus::Loading, 0);
+        send(PlaybackStatus::Error, 0);
+        QVERIFY(summary->text().contains("1 failed"));
+        send(PlaybackStatus::Loading, 0);
+        emit app.stopRequested();
+        QVERIFY(summary->text().contains("1 cancelled"));
+        state.item.kind = Kind::Video;
+        complete();
+        QVERIFY(summary->text().contains("1 started"));
+        state.item.kind = Kind::LocalAudio;
+        for (int i = 0; i < 121; ++i)
+            complete();
+        QVERIFY(summary->text().contains("120 started"));
+        QVERIFY(summary->text().contains("0 failed"));
+        QVERIFY(summary->text().contains("95th percentile"));
+        QVERIFY(!summary->text().contains("private"));
+        store.setSetting("musicHistoryRecordingPaused", true);
+        QVERIFY(!enable->isChecked() && !enable->isEnabled());
+        QCOMPARE(summary->text(), QString());
+        store.setSetting("musicHistoryRecordingPaused", false);
+        QVERIFY(!enable->isChecked() && enable->isEnabled());
+        enable->click();
+        complete();
+        store.setSetting("rememberHistory", false);
+        QVERIFY(!enable->isEnabled());
+        QCOMPARE(summary->text(), QString());
+        QVERIFY(fixture.requests.isEmpty());
+    }
+
+    void bufferingIsNotStartup() {
+        QTemporaryDir folder;
+        Store store(folder.path());
+        App app(store);
+        Fixture fixture;
+        QMainWindow window;
+        support::attach(app, window, fixture.settings());
+        emit app.windowRequested("diagnostics");
+        auto *dialog = QApplication::activeModalWidget();
+        QVERIFY(dialog);
+        auto *enable = dialog->findChild<QCheckBox *>("measureStartup");
+        auto *summary = dialog->findChild<QLabel *>("startupSummary");
+        QVERIFY(enable && summary);
+        enable->click();
+        QTemporaryFile file(folder.filePath("test-XXXXXX.flac"));
+        QVERIFY(file.open());
+        MediaItem local;
+        local.kind = Kind::LocalAudio;
+        local.url = QUrl::fromLocalFile(file.fileName());
+        local.extra["openedFile"] = true;
+        app.play(local, 0);
+        QTRY_COMPARE(app.source().url, local.url);
+        auto state = app.state();
+        auto progress = [&](qint64 position) {
+            state.status = PlaybackStatus::Playing;
+            state.positionMs = position;
+            emit app.stateChanged(state);
+            state.positionMs += 750;
+            emit app.stateChanged(state);
+        };
+        progress(0);
+        QVERIFY2(summary->text().contains("1 started"), qPrintable(summary->text()));
+        state.status = PlaybackStatus::Loading;
+        emit app.stateChanged(state);
+        progress(1500);
+        QVERIFY2(summary->text().contains("1 started"), qPrintable(summary->text()));
+        QVERIFY(fixture.requests.isEmpty());
+    }
+
     void linuxReleases() {
         QCOMPARE(linuxAsset(), QSysInfo::buildCpuArchitecture() == "arm64"
                                    ? QString("videre-linux-arm64.tar.gz")

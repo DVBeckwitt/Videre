@@ -14,6 +14,7 @@ inline constexpr auto automaticKey = "support/automaticUpdates";
 inline constexpr auto statusKey = "support/updateStatus";
 
 void attach(App &app, QMainWindow &window, const Network &network);
+QDialog *notesDialog(QMainWindow &window);
 QDialog *feedbackDialog(App &app, QMainWindow &window, const Network &network);
 void fitDialog(QDialog &dialog, const QSize &preferred);
 QVBoxLayout *scrollPanel(QVBoxLayout *outer);

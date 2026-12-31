@@ -722,6 +722,8 @@ Settings::Settings(App &app, QWidget *parent) : QScrollArea(parent) {
 
     auto *support = section(layout, tr("Help & support"));
     service(support, tr("Updates"), tr("Check for updates"), "updates");
+    service(support, tr("What’s new"), tr("Release notes"), "release-notes");
+    service(support, tr("Troubleshooting"), tr("App diagnostics"), "diagnostics");
     service(support, tr("Feedback"), tr("Send feedback"), "feedback");
 
     auto *version = new QPushButton(tr("About Videre · %1 · Licenses").arg(QStringLiteral(VIDERE_VERSION)));

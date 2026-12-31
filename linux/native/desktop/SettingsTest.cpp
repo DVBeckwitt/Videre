@@ -160,6 +160,29 @@ private slots:
         }
     }
 
+    void supportActionsOpenOnlyOnRequest() {
+        Fixture f;
+        QSignalSpy actions(&f.app, &App::windowRequested);
+        auto *search = f.control<QLineEdit>("settingsSearch");
+        auto *notes = f.control<QPushButton>("release-notes");
+        auto *diagnostics = f.control<QPushButton>("diagnostics");
+        QVERIFY(search && notes && diagnostics);
+        QCOMPARE(notes->text(), "Release notes");
+        QCOMPARE(diagnostics->text(), "App diagnostics");
+        search->setText("release notes");
+        QVERIFY(notes->isVisible() && !diagnostics->isVisible());
+        QVERIFY(actions.isEmpty());
+        notes->click();
+        QCOMPARE(actions.size(), 1);
+        QCOMPARE(actions.takeFirst().first().toString(), "release-notes");
+        search->setText("diagnostics");
+        QVERIFY(diagnostics->isVisible() && !notes->isVisible());
+        QVERIFY(actions.isEmpty());
+        diagnostics->click();
+        QCOMPARE(actions.size(), 1);
+        QCOMPARE(actions.takeFirst().first().toString(), "diagnostics");
+    }
+
     void compactLyricsFollowsIncognitoMode() {
         QTemporaryDir directory;
         Store store(directory.path());

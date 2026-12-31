@@ -5,6 +5,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QStringList>
 #include <QUrl>
 #include <QUuid>
 #include <optional>
@@ -63,6 +64,7 @@ struct Update {
     qint64 nextCheckMs(const QDateTime &now) const;
 };
 
+QStringList noteVersions();
 QString linuxAsset();
 QUrl releasesEndpoint(const QString &installed);
 std::optional<Release> latest(const QJsonDocument &response, const QString &installed);

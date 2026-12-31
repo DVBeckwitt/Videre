@@ -1,8 +1,11 @@
 #include "models.h"
 
+#include <QDir>
+#include <QMap>
 #include <QRegularExpression>
 #include <QSysInfo>
 #include <QVariant>
+#include <algorithm>
 #include <compare>
 
 namespace videre::support {
@@ -45,6 +48,20 @@ bool uploaded(const QJsonArray &assets, const QString &asset) {
     return false;
 }
 
+}
+
+QStringList noteVersions() {
+    const QDir notes(":/videre/releases");
+    const auto files = notes.entryList({"v*.md"}, QDir::Files, QDir::NoSort);
+    QMap<Version, QString> sorted;
+    for (const auto &file : files) {
+        const auto version = file.mid(1, file.size() - 4);
+        if (auto parsed = parse(version))
+            sorted.insert(*parsed, version);
+    }
+    auto result = sorted.values();
+    std::reverse(result.begin(), result.end());
+    return result;
 }
 
 QString linuxAsset() {
