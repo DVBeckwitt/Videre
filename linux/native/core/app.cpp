@@ -3,6 +3,7 @@
 #include "core/sources.h"
 #include "core/discovery.h"
 #include "core/durable.h"
+#include "core/portable.h"
 
 #include <QCoreApplication>
 #include <QDateTime>
@@ -177,8 +178,9 @@ public:
             return;
         if (!state.item.live && (completed || state.positionMs > 0)) {
             store.setProgress(state.item, completed ? 0 : state.positionMs);
-            emit PlaybackSources::forApp(app).progressRecorded(
-                state.item, state.positionMs, state.durationMs, completed);
+            if (!profile::editedTimeline(state.item.extra))
+                emit PlaybackSources::forApp(app).progressRecorded(
+                    state.item, state.positionMs, state.durationMs, completed);
         }
         if ((completed || final || state.status != PlaybackStatus::Playing ||
              historyTimer.hasExpired(historyIntervalMs)) &&
@@ -227,7 +229,7 @@ public:
         if (ms < 0 && !privatePlayback && store.setting("resumePlayback", true).toBool() &&
             !item.live && !transient(item)) {
             const auto &resume = PlaybackSources::forApp(app).syncedPosition;
-            const auto remote = resume ? resume(item) : std::nullopt;
+            const auto remote = resume && !profile::editedTimeline(item.extra) ? resume(item) : std::nullopt;
             start = remote ? *remote : store.progress(item);
             pendingResume = !remote && item.durationMs <= 0;
         }
@@ -461,7 +463,7 @@ App::App(Store &store, QObject *parent) : QObject(parent), d(std::make_unique<Im
         if (d->pendingResume && !d->privatePlayback && !d->state.item.live &&
             d->state.item.durationMs > 0) {
             const auto &resume = PlaybackSources::forApp(*this).syncedPosition;
-            if (resume)
+            if (resume && !profile::editedTimeline(d->state.item.extra))
                 if (const auto position = resume(d->state.item))
                     d->start = *position;
             if (d->start >= d->state.item.durationMs)
@@ -512,14 +514,15 @@ void App::setLocalValidator(std::function<bool(const MediaItem &)> validator) {
     d->validator = std::move(validator);
 }
 
-void App::replaceLocalFile(const QUrl &previous, const MediaItem &replacement) {
+void App::replaceLocalFile(const QUrl &previous, const MediaItem &replacement,
+                           const std::function<bool(const MediaItem &)> &matchesOriginal) {
     if (!previous.isLocalFile() || !replacement.url.isLocalFile() ||
         !replacement.extra.value("libraryPath").toBool() || replacement.extra.contains("cuePath") ||
         !replacement.isPlayable() || !d->validator || !d->validator(replacement))
         return;
-    const auto matches = [&previous](const MediaItem &item) {
+    const auto matches = [&](const MediaItem &item) {
         return item.url == previous && item.extra.value("libraryPath").toBool() &&
-               !item.extra.contains("cuePath");
+               !item.extra.contains("cuePath") && (!matchesOriginal || matchesOriginal(item));
     };
     bool changed = false;
     bool active = false;
@@ -893,15 +896,23 @@ void App::updateState(const PlayerState &current) {
 }
 
 void App::finished() {
+    finished(true);
+}
+
+void App::finished(bool advance) {
     if (d->retiring || d->closing || d->resolving || !d->started)
         return;
     d->checkpoint(true);
     d->started = false;
-    if (d->repeat == Repeat::One) {
-        d->load(d->index, 0);
+    d->listenTimer.invalidate();
+    d->listenedMs = 0;
+    if (!advance)
         return;
-    }
     if (store().setting("autoplayNext", true).toBool()) {
+        if (d->repeat == Repeat::One) {
+            d->load(d->index, 0);
+            return;
+        }
         const int target = d->successor();
         if (target >= 0) {
             d->load(target);

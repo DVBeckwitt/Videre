@@ -100,6 +100,23 @@ bool validProfileId(const QString &id) {
     return id == "default" || (!QUuid(id).isNull() && QUuid(id).toString(QUuid::WithoutBraces) == id);
 }
 
+QString progressKey(const MediaItem &item) {
+    if (!profile::editedTimeline(item.extra))
+        return item.key();
+    const auto id = item.extra.value("sponsorEditId").toString();
+    if (item.kind != Kind::Song || item.id.isEmpty() || QUuid(id).isNull())
+        return {};
+    return item.key() + "/edit/" + id;
+}
+
+void clearEditedProgress(Store &store, const MediaItem &item, const QString &keep = {}) {
+    if (item.kind != Kind::Song)
+        return;
+    const auto saved = store.itemsByKeys("downloads", {item.key()});
+    if (!saved.isEmpty() && profile::editedTimeline(saved.first().extra) && progressKey(saved.first()) != keep)
+        store.setProgress(saved.first(), 0);
+}
+
 QJsonArray recentPlays(const QJsonObject &previous, const MediaItem &current) {
     const auto extra = previous.value("extra").toObject();
     const auto watchedAt = extra.value("watchedAt").toString();
@@ -118,11 +135,15 @@ QJsonArray recentPlays(const QJsonObject &previous, const MediaItem &current) {
             play["authenticated"] = true;
         if (unlistedOrigin(extra))
             play["isListed"] = false;
+        if (profile::editedTimeline(extra))
+            play["sponsorSegmentsRemoved"] = true;
         plays.append(play);
     }
-    if (!plays.isEmpty() && (restrictedPlaybackOrigin(extra) || restrictedPlaybackOrigin(current)) &&
+    const bool changedOrigin = (restrictedPlaybackOrigin(extra) || restrictedPlaybackOrigin(current)) &&
         (restrictedPlaybackOrigin(extra) != restrictedPlaybackOrigin(current) ||
-         previous.value("instanceId").toString() != current.instanceId)) {
+         previous.value("instanceId").toString() != current.instanceId);
+    const bool changedEdit = extra.value("sponsorEditId") != current.extra.value("sponsorEditId");
+    if (!plays.isEmpty() && (changedOrigin || changedEdit)) {
         auto last = plays.last().toObject();
         if (!last.contains("context")) {
             auto context = previous;
@@ -528,12 +549,22 @@ Items Store::itemsByKeys(const QString &bucket, const QStringList &keys) const {
 QHash<QString, qint64> Store::progress(const Items &items) const {
     QStringList keys;
     keys.reserve(items.size());
-    for (const auto &item : items)
-        keys.append(item.key());
+    QHash<QString, QString> edits;
+    for (const auto &item : items) {
+        const auto key = progressKey(item);
+        if (key.isEmpty())
+            continue;
+        keys.append(key);
+        if (profile::editedTimeline(item.extra))
+            edits.insert(key, item.key());
+    }
     QHash<QString, qint64> positions;
     forMediaKeys(db_, "SELECT media_key,position FROM progress WHERE profile=?", {profile_},
                  std::move(keys), [&](const QSqlQuery &row) {
-        positions.insert(row.value(0).toString(), row.value(1).toLongLong());
+        const auto key = row.value(0).toString();
+        const auto original = edits.value(key);
+        if (original.isEmpty() || !positions.contains(original))
+            positions.insert(original.isEmpty() ? key : original, row.value(1).toLongLong());
     });
     return positions;
 }
@@ -567,6 +598,8 @@ void Store::save(const QString &bucket, const MediaItem &item) {
         data.insert("extra", extra);
     }
     const bool watchUpdated = bucket == "history" && updateWatchState(db_, profile_, item);
+    if (bucket == "downloads")
+        clearEditedProgress(*this, item, progressKey(item));
     const bool unwatch = bucket == "watchState" && watchData(item).value("manualWatched") == false;
     if (unwatch)
         setProgress(item, 0);
@@ -602,6 +635,8 @@ void Store::remove(const QString &bucket, const MediaItem &item) {
         return removeMusicHistory(item.id);
     Transaction transaction(db_);
     bool portable = profile::portableOrigin(item);
+    if (bucket == "downloads")
+        clearEditedProgress(*this, item);
     if (bucket == "history" && portable && item.kind == Kind::Video) {
         const auto previous = itemsByKeys(bucket, {item.key()});
         if (!previous.isEmpty())
@@ -684,7 +719,12 @@ void Store::removeMusicHistory(const QString &trackId, qint64 playedAt, const QS
             const auto current = QDateTime::fromString(extra.value("watchedAt").toString(), Qt::ISODateWithMs);
             const bool eraseLatest = playedAt < 0 || (current.isValid() && current.toMSecsSinceEpoch() == playedAt);
             if (eraseLatest) {
-                setProgress(item, 0);
+                if (playedAt < 0) {
+                    setProgress(item, 0);
+                    clearEditedProgress(*this, item);
+                } else {
+                    setProgress(MediaItem::fromJson(data), 0);
+                }
                 clearSession = clearSession || contains("playbackQueue", item);
             }
             if (!old.isValid())
@@ -858,6 +898,8 @@ void Store::clear(const QString &bucket) {
     const auto removed = run(db_, "DELETE FROM media WHERE profile=? AND bucket=?", {profile_, bucket})
                              .numRowsAffected();
     QStringList cleared;
+    if (bucket == "downloads")
+        run(db_, "DELETE FROM progress WHERE profile=? AND portable=0 AND media_key GLOB '1:*/edit/*'", {profile_});
     if (bucket == "history") {
         run(db_, "DELETE FROM progress WHERE profile=?", {profile_});
         erasePlaybackSession(db_, profile_);
@@ -878,17 +920,25 @@ void Store::clear(const QString &bucket) {
 
 qint64 Store::progress(const MediaItem &item) const {
     return scalar(db_, "SELECT position FROM progress WHERE profile=? AND media_key=?",
-                  {profile_, item.key()}).toLongLong();
+                  {profile_, progressKey(item)}).toLongLong();
 }
 
 void Store::setProgress(const MediaItem &item, qint64 ms) {
+    const auto key = progressKey(item);
+    if (key.isEmpty())
+        return;
+    if (ms > 0 && profile::editedTimeline(item.extra)) {
+        const auto copies = itemsByKeys("downloads", {item.key()});
+        if (copies.isEmpty() || progressKey(copies.first()) != key)
+            return;
+    }
     if (ms <= 0)
-        run(db_, "DELETE FROM progress WHERE profile=? AND media_key=?", {profile_, item.key()});
+        run(db_, "DELETE FROM progress WHERE profile=? AND media_key=?", {profile_, key});
     else
         run(db_, "INSERT INTO progress(profile,media_key,position,portable) VALUES(?,?,?,?) "
                  "ON CONFLICT(profile,media_key) DO UPDATE SET position=excluded.position,"
                  "portable=min(progress.portable,excluded.portable)",
-            {profile_, item.key(), ms, profile::portableOrigin(item) ? 1 : 0});
+            {profile_, key, ms, profile::portableOrigin(item) ? 1 : 0});
 }
 
 namespace {

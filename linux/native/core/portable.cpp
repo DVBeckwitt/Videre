@@ -238,7 +238,7 @@ bool portableOrigin(const MediaItem &item) {
         item.kind == Kind::LocalVideo || item.kind == Kind::Episode || item.kind == Kind::Podcast ||
         item.id.startsWith("device:") || item.id.startsWith("file:"))
         return false;
-    return !restrictedPlaybackOrigin(item);
+    return !restrictedPlaybackOrigin(item) && !editedTimeline(item.extra);
 }
 
 bool portableMedia(MediaItem &item, const QString &bucket) {
@@ -293,7 +293,7 @@ bool portableMedia(MediaItem &item, const QString &bucket) {
             const auto at = play.value("timeMs").toInteger(-1);
             const auto heard = play.value("playedMs").toInteger(-1);
             const auto length = play.value("durationMs").toInteger(-1);
-            if (restrictedPlaybackOrigin(play) || at <= 0 || heard <= 0 || length < 0 ||
+            if (restrictedPlaybackOrigin(play) || editedTimeline(play) || at <= 0 || heard <= 0 || length < 0 ||
                 !QDateTime::fromMSecsSinceEpoch(at).isValid())
                 continue;
             QJsonObject clean{{"timeMs", at}, {"playedMs", heard}, {"durationMs", length}};

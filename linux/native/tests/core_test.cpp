@@ -4,6 +4,7 @@
 #include "core/durable.h"
 #include "core/sources.h"
 
+#include <QElapsedTimer>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QSignalSpy>
@@ -31,6 +32,22 @@ MediaItem track(const QString &path) {
     item.id = "device:" + path;
     item.extra = {{"libraryPath", true}};
     return item;
+}
+
+MediaItem catalogSong() {
+    auto song = video("song1234567");
+    song.kind = Kind::Song;
+    song.isPublic = true;
+    return song;
+}
+
+MediaItem editedDownload(const QString &path) {
+    auto song = catalogSong();
+    song.url = QUrl::fromLocalFile(path);
+    song.durationMs = 45000;
+    song.extra = {{"downloaded", true}, {"sponsorSegmentsRemoved", true},
+                  {"sponsorEditId", "594a364b-e668-4176-ab5b-945cddcee69a"}};
+    return song;
 }
 
 struct Session {
@@ -805,6 +822,128 @@ private slots:
         QVERIFY(remote.last().at(3).toBool());
     }
 
+    void editedDownloadProgressBelongsToOneSavedRevision() {
+        Session s;
+        const auto song = catalogSong();
+        const auto edit = editedDownload(s.dir.filePath("download.opus"));
+        QCOMPARE(edit.key(), song.key());
+        s.store.setProgress(song, 18000);
+        s.store.setProgress(edit, 3000);
+        QCOMPARE(s.store.progress(edit), 0);
+        s.store.save("downloads", edit);
+        s.store.setProgress(edit, 7000);
+        QCOMPARE(s.store.progress(edit), 7000);
+        QCOMPARE(s.store.progress(Items{edit}).value(edit.key()), 7000);
+        QCOMPARE(s.store.progress(Items{song}).value(song.key()), 18000);
+        const auto positions = s.store.exportProfile().value("progress").toObject();
+        QCOMPARE(positions.size(), 1);
+        QCOMPARE(positions.value(song.key()).toInteger(), 18000);
+
+        auto missingId = edit;
+        missingId.extra.remove("sponsorEditId");
+        s.store.setProgress(missingId, 11000);
+        QCOMPARE(s.store.progress(missingId), 0);
+        QCOMPARE(s.store.progress(edit), 7000);
+        auto replacement = edit;
+        replacement.extra["sponsorEditId"] = "7826deb3-d79d-4e69-9dcc-ef6d5af7dd47";
+        s.store.save("downloads", replacement);
+        QCOMPARE(s.store.progress(replacement), 0);
+        s.store.setProgress(replacement, 9000);
+        s.store.setProgress(edit, 12000);
+        QCOMPARE(s.store.progress(edit), 0);
+        QCOMPARE(s.store.progress(replacement), 9000);
+        QCOMPARE(s.store.progress(song), 18000);
+    }
+
+    void editedHistoryPreservesOriginalTimelineOnDeletion() {
+        Session s;
+        const auto song = catalogSong();
+        const auto edit = editedDownload(s.dir.filePath("download.opus"));
+        s.store.save("downloads", edit);
+        s.store.setProgress(song, 18000);
+        s.store.setProgress(edit, 7000);
+        auto record = [&](MediaItem item, int time) {
+            item.extra["watchedAt"] = QDateTime::fromMSecsSinceEpoch(time).toUTC().toString(Qt::ISODateWithMs);
+            item.extra["playedMs"] = 500;
+            s.store.save("history", item);
+        };
+        record(song, 1000);
+        record(edit, 2000);
+        QVERIFY(!s.store.exportProfile().value("collections").toObject().contains("history"));
+        s.store.removeMusicHistory(song.id, 2000);
+        QCOMPARE(s.store.progress(song), 18000);
+        QCOMPARE(s.store.progress(edit), 0);
+        QCOMPARE(s.store.items("history").first().durationMs, song.durationMs);
+        record(edit, 3000);
+        record(song, 4000);
+        const auto rows = s.store.exportProfile().value("collections").toObject().value("history").toArray();
+        QCOMPARE(rows.size(), 1);
+        const auto plays = rows.first().toObject().value("extra").toObject().value("musicPlays").toArray();
+        QCOMPARE(plays.size(), 1);
+        QCOMPARE(plays.first().toObject().value("timeMs").toInteger(), 1000);
+    }
+
+    void editedPlaybackNeverReadsOrPublishesSyncedPositions() {
+        int reads = 0;
+        Session s;
+        QTemporaryFile copy(s.dir.filePath("edited-XXXXXX"));
+        QVERIFY(copy.open());
+        const auto song = catalogSong();
+        const auto edit = editedDownload(copy.fileName());
+        s.store.save("downloads", edit);
+        s.store.setProgress(song, 18000);
+        s.store.setProgress(edit, 7000);
+        s.store.setSetting("autoplayNext", false);
+        auto &sources = PlaybackSources::forApp(s.app);
+        sources.download = [edit](const MediaItem &) { return edit; };
+        sources.syncedPosition = [&reads](const MediaItem &item) -> std::optional<qint64> {
+            ++reads;
+            if (item.durationMs <= 0)
+                return std::nullopt;
+            return 13000;
+        };
+        QSignalSpy writes(&sources, &PlaybackSources::progressRecorded);
+        QSignalSpy starts(&s.app, &App::playRequested);
+        s.app.play(edit);
+        QTRY_COMPARE(starts.size(), 1);
+        QCOMPARE(starts.takeFirst().at(1).toLongLong(), 7000);
+        s.advance(8000);
+        s.advance(9700, PlaybackStatus::Paused);
+        QCOMPARE(s.store.progress(edit), 9700);
+        QCOMPARE(s.store.items("history").value(0).id, song.id);
+        s.app.finished();
+        QCOMPARE(s.store.progress(edit), 0);
+        QCOMPARE(s.store.progress(song), 18000);
+
+        auto unknownDuration = edit;
+        unknownDuration.durationMs = 0;
+        s.app.play(unknownDuration);
+        QTRY_COMPARE(starts.size(), 1);
+        QCOMPARE(starts.takeFirst().at(1).toLongLong(), 0);
+        s.advance(2000);
+        s.advance(2400, PlaybackStatus::Paused);
+        QCOMPARE(s.store.progress(edit), 2400);
+        s.advance(2600);
+        s.store.remove("downloads", edit);
+        QCOMPARE(s.store.progress(edit), 0);
+        s.advance(3500, PlaybackStatus::Paused);
+        s.app.stop();
+        QCOMPARE(s.store.progress(edit), 0);
+        QCOMPARE(s.store.progress(song), 18000);
+        QCOMPARE(reads, 0);
+        QVERIFY(writes.isEmpty());
+
+        sources.download = {};
+        s.allowRemote();
+        s.app.play(video("control1234"));
+        QTRY_COMPARE(starts.size(), 1);
+        QCOMPARE(starts.first().at(1).toLongLong(), 13000);
+        QCOMPARE(reads, 1);
+        s.advance(13500);
+        s.advance(14000, PlaybackStatus::Paused);
+        QCOMPARE(writes.size(), 1);
+    }
+
     void profileSwitchRetiresLiveRequestsAndProgress() {
         Session s;
         s.allowRemote();
@@ -890,6 +1029,24 @@ private slots:
         s.app.play(track(s.dir.filePath("missing")));
         QTRY_COMPARE(s.app.state().status, PlaybackStatus::Error);
         QVERIFY(remote.isEmpty());
+    }
+
+    void replacingLocalFileSkipsOtherRevisionsInTheSameQueue() {
+        Session s;
+        auto old = track(s.dir.filePath("song.flac"));
+        old.extra["revision"] = "old";
+        auto current = old;
+        current.extra["revision"] = "current";
+        const auto renamed = track(s.dir.filePath("renamed.flac"));
+        s.app.setLocalValidator([](const MediaItem &) { return true; });
+        s.app.playQueue({old, current, old});
+        s.app.replaceLocalFile(current.url, renamed, [&](const MediaItem &row) {
+            return row.extra.value("revision") == current.extra.value("revision");
+        });
+        QCOMPARE(s.app.queue().at(0).url, old.url);
+        QCOMPARE(s.app.queue().at(1).url, renamed.url);
+        QCOMPARE(s.app.queue().at(2).url, old.url);
+        QCOMPARE(s.app.state().item.url, old.url);
     }
 
     void queueSelectionAndRowsBecomeVisibleTogether() {
@@ -1032,6 +1189,50 @@ private slots:
         s.app.clearQueue();
         QVERIFY(!s.app.canGoNext() && !s.app.canGoPrevious());
         QCOMPARE(s.app.currentIndex(), -1);
+    }
+
+    void disablingAutoplayStopsEvenWhenRepeatingOneSong() {
+        Session s;
+        s.allowRemote();
+        s.store.setSetting("autoplayNext", false);
+        s.app.setRepeat(Repeat::One);
+        s.app.playQueue({catalogSong(), video("next")});
+        QTRY_VERIFY(!s.app.source().url.isEmpty());
+        s.advance(59900);
+        s.app.finished();
+        QCOMPARE(s.app.state().status, PlaybackStatus::Stopped);
+        QCOMPARE(s.app.currentIndex(), 0);
+        QCOMPARE(s.store.progress(catalogSong()), 0);
+        s.app.next();
+        QCOMPARE(s.app.state().item.id, "next");
+    }
+
+    void sleepTimerCompletesProgressWithoutAdvancing() {
+        Session s;
+        s.allowRemote();
+        s.app.playQueue({catalogSong(), video("next")});
+        QTRY_VERIFY(!s.app.source().url.isEmpty());
+        s.advance(59000);
+        QElapsedTimer firstPlay;
+        firstPlay.start();
+        QTRY_VERIFY(firstPlay.elapsed() > 1);
+        s.advance(60000, PlaybackStatus::Paused);
+        QSignalSpy positions(&PlaybackSources::forApp(s.app), &PlaybackSources::progressRecorded);
+        s.app.finished(false);
+        QCOMPARE(positions.size(), 1);
+        QVERIFY(positions.first().at(3).toBool());
+        QCOMPARE(s.app.currentIndex(), 0);
+        QCOMPARE(s.app.state().status, PlaybackStatus::Paused);
+        QCOMPARE(s.store.progress(catalogSong()), 0);
+        s.advance(0, PlaybackStatus::Loading);
+        QElapsedTimer replay;
+        replay.start();
+        s.advance(0);
+        s.advance(300, PlaybackStatus::Paused);
+        const auto played = s.store.items("history").first().extra.value("playedMs").toInteger();
+        QVERIFY(played <= replay.elapsed());
+        s.app.stop();
+        QCOMPARE(s.store.progress(catalogSong()), 300);
     }
 
     void shuffleDoesNotRepeatOrSkipHistory() {

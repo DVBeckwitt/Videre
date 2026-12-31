@@ -5,6 +5,9 @@
 namespace videre::profile {
 
 constexpr int searchMaximum = 30;
+inline bool editedTimeline(const QJsonObject &metadata) {
+    return metadata.value("sponsorSegmentsRemoved").toBool();
+}
 bool portableBucket(const QString &name);
 bool portableSetting(const QString &key, const QJsonValue &value);
 bool portableOrigin(const MediaItem &item);

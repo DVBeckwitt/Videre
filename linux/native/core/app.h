@@ -30,7 +30,8 @@ public:
     void enqueue(const MediaItem &item, bool next = false);
     void enqueue(const Items &items, bool next = false);
     void setLocalValidator(std::function<bool(const MediaItem &)> validator);
-    void replaceLocalFile(const QUrl &previous, const MediaItem &replacement);
+    void replaceLocalFile(const QUrl &previous, const MediaItem &replacement,
+                          const std::function<bool(const MediaItem &)> &matchesOriginal = {});
     void setEpisodeResolver(std::function<std::optional<MediaItem>(const QString &)> resolver);
     void removeAt(int index);
     void move(int from, int to);
@@ -48,6 +49,7 @@ public:
     Items recommend(const Items &candidates, int limit = 30) const;
     void updateState(const PlayerState &state);
     void finished();
+    void finished(bool advance);
     void navigate(Page page, const MediaItem &item = {});
     void notice(const QString &text);
     quint64 image(const MediaItem &item, const QSize &size);
