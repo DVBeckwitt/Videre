@@ -568,7 +568,7 @@ void Browser::addToPlaylist(MediaItem item) {
         return;
     if (!store_.contains(target, item)) {
         store_.save(target, item);
-        recordMusicSave(store_, item, true);
+        recordMusicPlaylistAdd(store_, item, target);
     }
     app_.notice(tr("Saved to %1").arg(target.mid(playlistPrefix.size())));
 }
@@ -611,6 +611,9 @@ void Browser::pageAction(const QString &name) {
         emit openRequested("offline");
     } else if (name == "playlist-tools" && (route_ == "playlists" || collection_.startsWith(playlistPrefix))) {
         emit app_.playlistToolsRequested(collection_);
+    } else if ((route_ == "home" && name == "watch-interests") || (route_ == "music" && name == "music-interests")) {
+        if (!store_.setting("incognito", false).toBool())
+            emit app_.windowRequested(name);
     } else if (name == "saved-queues" || name == "shared-queue" || name == "music-stats" || name == "music-charts"
                || name == "starter-artists" || name == "smart-playlists" || name == "deleted-playlists") {
         emit app_.windowRequested(name);

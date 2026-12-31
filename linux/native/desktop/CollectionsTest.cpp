@@ -299,6 +299,39 @@ private slots:
         QVERIFY(!f.action("Notify about new videos"));
     }
 
+    void interestEditorsCanBeOpenedOfflineOnlyFromTheirOwnPage() {
+        Fixture f;
+        QSignalSpy requests(&f.app, &App::windowRequested);
+        QSignalSpy queries(&f.app, &App::queryRequested);
+        QSignalSpy writes(&f.store, &Store::settingChanged);
+        for (const QString route : {"home", "music"}) {
+            f.browser.open(route);
+            QVERIFY(f.button("Options"));
+            const bool music = route == "music";
+            auto *edit = f.action(music ? "Edit music interests…" : "Edit video interests…");
+            QVERIFY(edit && edit->isVisible() && edit->isEnabled());
+            emit f.view.pageActionRequested(music ? "watch-interests" : "music-interests");
+            QVERIFY(requests.isEmpty());
+            edit->trigger();
+            QCOMPARE(requests.size(), 1);
+            const QString action = music ? "music-interests" : "watch-interests";
+            QCOMPARE(requests.takeFirst().first().toString(), action);
+            QVERIFY(writes.isEmpty());
+            f.store.setSetting("incognito", true);
+            QVERIFY(!edit->isVisible());
+            emit f.view.pageActionRequested(action);
+            QVERIFY(requests.isEmpty());
+            f.store.setSetting("incognito", false);
+            QVERIFY(edit->isVisible() && edit->isEnabled());
+            writes.clear();
+        }
+        f.browser.open("subscriptions");
+        emit f.view.pageActionRequested("watch-interests");
+        emit f.view.pageActionRequested("music-interests");
+        QCoreApplication::processEvents();
+        QVERIFY(requests.isEmpty() && queries.isEmpty() && writes.isEmpty());
+    }
+
     void groupsStayAccessibleOnEmptyAccountFeedAndTrackRenames() {
         Fixture f;
         MediaItem group;

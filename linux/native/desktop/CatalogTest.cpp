@@ -743,7 +743,8 @@ private slots:
         catalog.resize(760, 480);
         catalog.show();
         QSignalSpy commands(&catalog, &Catalog::pageActionRequested);
-        for (const QString route : {"music", "playlists", "playlist:Mix", "account-playlists", "music-search"}) {
+        for (const QString route : {"home", "music", "playlists", "playlist:Mix", "account-playlists",
+                                    "search", "music-search", "trending"}) {
             catalog.setRoute(route);
             catalog.setPage(route, {}, {});
             auto *options = button(catalog, "Options");
@@ -761,6 +762,8 @@ private slots:
                 }
             };
             const bool playlists = route == "playlists" || route == "playlist:Mix";
+            check("Edit video interests…", "watch-interests", route == "home");
+            check("Edit music interests…", "music-interests", route == "music");
             check("Listening statistics…", "music-stats", route == "music");
             check("Charts…", "music-charts", route == "music");
             check("Playlist tools…", "playlist-tools", playlists);

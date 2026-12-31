@@ -7,6 +7,7 @@
 #include "core/community.h"
 #include "core/instance_presets.h"
 #include "core/modules.h"
+#include "recommendations/preferences.h"
 
 #include <QCheckBox>
 #include <QComboBox>
@@ -205,14 +206,25 @@ private slots:
         const auto saved = records("musicSaves");
         emit f.catalog->actionRequested("favorite", song);
         QCOMPARE(records("musicSaves"), saved);
-        QTimer::singleShot(0, f.window.get(), [] {
-            if (auto *dialog = qobject_cast<QInputDialog *>(QApplication::activeModalWidget())) {
-                dialog->setTextValue("Road trip");
-                dialog->accept();
-            }
-        });
-        emit f.catalog->actionRequested("playlist", song);
+        auto saveToPlaylist = [&f](const MediaItem &track) {
+            QTimer::singleShot(0, f.window.get(), [] {
+                if (auto *dialog = qobject_cast<QInputDialog *>(QApplication::activeModalWidget())) {
+                    dialog->setTextValue("Road trip");
+                    dialog->accept();
+                }
+            });
+            emit f.catalog->actionRequested("playlist", track);
+        };
+        saveToPlaylist(song);
         QVERIFY(records("musicPlaylists").contains(song.id));
+        const auto target = f.store.items("playlists").value(0);
+        QCOMPARE(target.id, "playlist:Road trip");
+        f.store.setSetting(preferences::excluded, QStringList{preferences::playlistKey(recommendationPlaylistId(target))});
+        auto excluded = song;
+        excluded.id = "excluded001";
+        saveToPlaylist(excluded);
+        QVERIFY(f.store.contains(target.id, excluded));
+        QVERIFY(!records("musicPlaylists").contains(excluded.id));
         emit f.catalog->actionRequested("hide", song);
         QVERIFY(records("musicFeedback").contains(song.id));
         f.store.setSetting("incognito", true);
@@ -514,8 +526,9 @@ private slots:
         auto *browser = f.catalog->findChild<Browser *>();
         QVERIFY(browser && browser->canResume("music", {}));
         f.app.navigate(Page::Settings);
-        f.store.setSetting("musicLearningEnabled", false);
         f.store.save("ignoredMusic", ignored);
+        QVERIFY(!browser->canResume("music", {}));
+        f.store.setSetting("musicLearningEnabled", false);
         QApplication::processEvents();
         QVERIFY(queries.isEmpty());
         QVERIFY(!browser->canResume("music", {}));
@@ -528,6 +541,136 @@ private slots:
         f.store.remove("ignoredMusic", ignored);
         QApplication::processEvents();
         QVERIFY(queries.isEmpty());
+    }
+
+    void homeTopicsRespectSubscriptionChangesAndBlockedChannels() {
+        Fixture f;
+        f.store.setInstances({instance()});
+        auto channel = video("UC" + QString(22, 'A'));
+        channel.kind = Kind::Channel;
+        channel.title = "Astronomy";
+        channel.author.clear();
+        channel.authorId.clear();
+        auto *bar = f.window->findChild<QWidget *>("discoveryBar");
+        QVERIFY(bar && !bar->isVisible());
+        f.store.save("subscriptions", channel);
+        auto *topic = bar->findChild<QPushButton *>("discoveryChoice-0");
+        QVERIFY(topic && topic->accessibleName() == "astronomy");
+        f.store.save("blockedChannels", channel);
+        QVERIFY(!bar->isVisible());
+        f.store.remove("blockedChannels", channel);
+        QVERIFY(bar->isVisible());
+        f.store.clear("subscriptions");
+        QVERIFY(!bar->isVisible());
+
+        auto favorite = video("favorite001");
+        favorite.title = "Astronomy";
+        f.store.save("favorites", favorite);
+        QVERIFY(bar->isVisible());
+        f.store.clear("favorites");
+        QVERIFY(!bar->isVisible());
+    }
+
+    void musicSuppressionsRetirePlayableChoicesImmediately() {
+        Fixture f;
+        auto song = video("repeat00001");
+        song.kind = Kind::Song;
+        song.durationMs = 100'000;
+        song.extra["playedMs"] = 90'000;
+        song.extra["watchedAt"] = QDateTime::currentDateTimeUtc().addSecs(-300).toString(Qt::ISODateWithMs);
+        f.store.save("history", song);
+        f.store.setSetting("musicSections", QStringList{"onRepeat"});
+        f.app.navigate(Page::Music);
+        auto *bar = f.window->findChild<QWidget *>("discoveryBar");
+        QVERIFY(bar && bar->isVisible());
+        QPointer<QPushButton> choice = bar->findChild<QPushButton *>("discoveryChoice-0");
+        QVERIFY(choice);
+        f.store.save("hidden", song);
+        QVERIFY(!bar->isVisible());
+        if (choice)
+            choice->click();
+        QVERIFY(f.app.queue().isEmpty());
+        f.store.clear("hidden");
+        QVERIFY(bar->isVisible());
+        auto artist = video(song.authorId);
+        artist.kind = Kind::Artist;
+        f.store.save("blockedChannels", artist);
+        QVERIFY(!bar->isVisible());
+        f.store.clear("blockedChannels");
+        QVERIFY(bar->isVisible());
+        f.store.save("history", video("watch000001"));
+        f.store.removeMusicHistory();
+        QVERIFY(!bar->isVisible());
+        QCOMPARE(f.store.count("history"), 1);
+        f.store.save("history", song);
+        f.app.navigate(Page::Home);
+        f.app.navigate(Page::Music);
+        QVERIFY(bar->isVisible());
+        f.store.clear("history");
+        QVERIFY(!bar->isVisible());
+        QVERIFY(f.app.queue().isEmpty());
+    }
+
+    void playbackCheckpointsRefreshContinueOnceWithoutRelearningTopics() {
+        int favoriteChecks = 0;
+        int videoChecks = 0;
+        Fixture f;
+        auto &community = CommunityServices::forApp(f.app);
+        community.lookup = [&](const MediaItem &item, bool) {
+            if (item.id == "favorite001")
+                ++favoriteChecks;
+            if (item.id == "partial0001")
+                ++videoChecks;
+            return CommunityView{};
+        };
+        f.store.setInstances({instance()});
+        f.store.setSetting("homeSections", QStringList{"continueWatching", "topics"});
+        auto favorite = video("favorite001");
+        favorite.title = "Astronomy";
+        f.store.save("favorites", favorite);
+        QApplication::processEvents();
+        QVERIFY(favoriteChecks > 0);
+        favoriteChecks = 0;
+        auto partial = video("partial0001");
+        partial.durationMs = 100'000;
+        for (const auto position : {10'000, 25'000}) {
+            f.store.setProgress(partial, position);
+            f.store.save("history", partial);
+        }
+        QTRY_COMPARE(videoChecks, 1);
+        QCOMPARE(favoriteChecks, 0);
+        auto *choice = f.window->findChild<QPushButton *>("discoveryChoice-0");
+        QVERIFY(choice && choice->accessibleName().contains("25%"));
+        f.store.save("history", partial);
+        f.app.navigate(Page::Settings);
+        QApplication::processEvents();
+        QCOMPARE(videoChecks, 1);
+    }
+
+    void recentSongsDoNotDisplaceContinueWatching() {
+        Fixture f;
+        auto partial = video("partial0001");
+        partial.durationMs = 100'000;
+        f.store.setProgress(partial, 45'000);
+        Items history;
+        for (int n = 0; n < 501; ++n) {
+            auto song = video(QString::number(n).rightJustified(11, '0'));
+            song.kind = Kind::Song;
+            history.append(song);
+        }
+        history.append(partial);
+        f.store.replace("history", history);
+        const auto recent = f.store.items("history", 500);
+        QCOMPARE(recent.size(), 500);
+        QCOMPARE(recent.last().kind, Kind::Song);
+
+        f.store.setSetting("homeSections", QStringList{"continueWatching"});
+        auto *choice = f.window->findChild<QPushButton *>("discoveryChoice-0");
+        QVERIFY(choice && choice->isVisible());
+        QVERIFY(choice->accessibleName().contains(partial.title));
+        choice->click();
+        QCOMPARE(f.app.state().item.id, partial.id);
+        QCOMPARE(f.app.state().positionMs, 45'000);
     }
 
     void continueWatchingOnlyOffersVisiblePartialVideos() {

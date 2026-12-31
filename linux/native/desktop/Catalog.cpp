@@ -1210,7 +1210,7 @@ void Catalog::setRoute(const QString &id, const MediaItem &listing) {
     auto *menu = new QMenu(ui->page);
     ui->page->setMenu(menu);
     auto command = [this, menu](const QString &label, const QString &action) {
-        menu->addAction(label, this, [this, action] { emit pageActionRequested(action); });
+        return menu->addAction(label, this, [this, action] { emit pageActionRequested(action); });
     };
     auto facet = [this, menu](const QString &label, const QString &key, const QStringList &values) {
         auto *sub = menu->addMenu(label);
@@ -1247,8 +1247,20 @@ void Catalog::setRoute(const QString &id, const MediaItem &listing) {
         if (id != "feed")
             command(tr("Account feed"), "account-feed");
     }
-    if (id == "home" || id == "music")
+    if (id == "home" || id == "music") {
         command(tr("Available offline"), "offline");
+        auto *edit = music ? command(tr("Edit music interests…"), "music-interests")
+                           : command(tr("Edit video interests…"), "watch-interests");
+        const auto update = [this, edit] {
+            edit->setVisible(!app_.store().setting("incognito", false).toBool());
+        };
+        connect(&app_.store(), &Store::settingChanged, edit, [update](const QString &key) {
+            if (key == "incognito")
+                update();
+        });
+        connect(&app_.store(), &Store::profileChanged, edit, update);
+        update();
+    }
     if (!controls_->playlistId.isEmpty()) {
         const auto bucket = localPlaylist ? id : QString{};
         auto *resume = menu->addAction(tr("Resume playlist"));
@@ -1476,8 +1488,8 @@ void Catalog::setMessage(const QString &title, const QString &message, bool retr
     controls_->mark->setVisible(accounts && !retry && height() >= 320);
     controls_->presets->setVisible(accounts && !retry && route_ == "home" && app_.store().instances().isEmpty());
     controls_->quick->hide();
-    controls_->page->setVisible(route_ == "music" || route_ == "local-feed" || route_ == "feed" || route_ == "subscriptions"
-                                || (route_ == "home" && app_.store().count("downloads") > 0));
+    controls_->page->setVisible(route_ == "home" || route_ == "music" || route_ == "local-feed"
+                                || route_ == "feed" || route_ == "subscriptions");
 }
 
 void Catalog::appendItems(const Items &items) {

@@ -36,6 +36,7 @@
 #include <algorithm>
 #include <chrono>
 #include <functional>
+#include <optional>
 #include <utility>
 
 namespace videre {
@@ -97,6 +98,7 @@ private:
     void syncLayout();
     void syncTransport();
     void updateDiscovery();
+    void renderDiscovery();
     void refreshRoute(const QString &route);
     Items continuingVideos() const;
     void updateSidebar();
@@ -130,6 +132,8 @@ private:
     Settings *settings_ = nullptr;
     QLabel *notice_ = new QLabel;
     QTimer noticeTimer_;
+    QTimer continueRefresh_;
+    std::optional<QStringList> homeTopics_;
     static constexpr int expandedSidebarThreshold = 960;
     bool compact_ = false;
     bool narrowExpanded_ = false;
@@ -273,16 +277,33 @@ MainWindow::MainWindow(App &app, const Views &views)
             refreshRoute("local-feed");
         }
     });
+    continueRefresh_.setSingleShot(true);
+    connect(&continueRefresh_, &QTimer::timeout, this, &MainWindow::renderDiscovery);
+    connect(&store_, &Store::historyErased, this, [this](const QString &id) {
+        if (current_.route == "home" || (current_.route == "music" && id.isEmpty()))
+            updateDiscovery();
+    });
+    connect(&store_, &Store::musicHistoryErased, this, [this] {
+        if (current_.route == "music")
+            updateDiscovery();
+    });
     connect(&store_, &Store::collectionChanged, this, [this](const QString &name) {
         if (name == preferences::ignored)
-            refreshRoute("music");
-        if (current_.route == "home" && (name == "history" || name == "watchState" || name == "filters"
-            || name == "hidden" || name == "blockedChannels") &&
-            store_.setting("homeSections").toStringList().contains("continueWatching"))
+            return refreshRoute("music");
+        const bool home = current_.route == "home";
+        const bool music = current_.route == "music";
+        if (!home && !music)
+            return;
+        if (name == "hidden" || name == "blockedChannels" || name == "favorites"
+            || (home && (name == "subscriptions" || name == "filters"))) {
             updateDiscovery();
-        if (current_.route == "music" && (name == "playlists" || name.startsWith("playlist:"))
-            && !store_.setting("musicPlaylistShortcuts").toStringList().isEmpty())
+        } else if (home && (name == "history" || name == "watchState")
+                   && store_.setting("homeSections").toStringList().contains("continueWatching")) {
+            continueRefresh_.start();
+        } else if (music && (name == "playlists" || name.startsWith("playlist:"))
+                   && !store_.setting("musicPlaylistShortcuts").toStringList().isEmpty()) {
             updateDiscovery();
+        }
     });
     resize(QSize(1280, 800).boundedTo(available));
     openStartupPage();
@@ -397,9 +418,8 @@ void MainWindow::resetProfile() {
 Items MainWindow::continuingVideos() const {
     if (!store_.setting("rememberHistory", true).toBool())
         return {};
-    constexpr int historyLimit = 500;
     constexpr int shelfLimit = 12;
-    auto history = store_.items("history", historyLimit);
+    auto history = store_.discoveryItems("history", false);
     history.removeIf([](const MediaItem &item) {
         return (item.kind != Kind::Video && item.kind != Kind::LocalVideo) || item.live || item.durationMs <= 0;
     });
@@ -430,6 +450,12 @@ Items MainWindow::continuingVideos() const {
 }
 
 void MainWindow::updateDiscovery() {
+    continueRefresh_.stop();
+    homeTopics_.reset();
+    renderDiscovery();
+}
+
+void MainWindow::renderDiscovery() {
     discovery_->chosen = {};
     if ((current_.route != "home" && current_.route != "music") || store_.setting("incognito", false).toBool()) {
         discovery_->setChoices({});
@@ -447,7 +473,9 @@ void MainWindow::updateDiscovery() {
         sections.removeDuplicates();
         for (const auto &section : std::as_const(sections)) {
             if (section == "topics" && !store_.instances().isEmpty()) {
-                for (const auto &topic : videoDiscoveryQueriesFor(app_))
+                if (!homeTopics_)
+                    homeTopics_ = videoDiscoveryQueriesFor(app_);
+                for (const auto &topic : std::as_const(*homeTopics_))
                     add(topic, [this, topic] { search(topic, false); });
             } else if (section == "continueWatching") {
                 for (const auto &item : continuingVideos()) {
