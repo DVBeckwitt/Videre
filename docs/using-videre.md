@@ -128,17 +128,21 @@ In-app submission requires a configured feedback relay. Builds without one can s
 
 Videre for Linux uses C++20, Qt 6.4 or later and libmpv. It runs on X11 and Wayland. A new profile starts in **Dark** mode with **Classic purple** accents. Press **Ctrl+,** for settings, **Ctrl+L** to search, **Ctrl+O** to open a file, **Ctrl+J** for the queue, **Ctrl+Shift+P** for picture in picture or **Ctrl+/** for all shortcuts. Right-click a video or song for more actions.
 
-#### Run the Linux package
+#### Install and launch Videre
 
-The Linux build produces `videre-linux-x64.tar.gz` for Ubuntu 24.04 x86-64. It uses the system's shared libraries. Install the runtime dependencies, then extract the archive and start Videre from a graphical desktop session.
+The Linux build produces `videre-linux-x64.tar.gz` for Ubuntu 24.04 x86-64. After installing the system libraries below, extract the archive in your file manager. Open **Install Videre** in the extracted folder and confirm **Install**. You can also open **videre** and choose **Settings → Help & support → Install or remove Videre…**.
+
+Search for **Videre** in your application launcher. The desktop shortcut starts the app directly and includes actions for Music, Search, Library and Shuffle. Installation applies to the current user. Updating or uninstalling keeps profiles, settings, downloads and local music.
+
+On a new profile, choose **NerdVPN** or **Choco** on Home to add the instance to the list. Both are also in **Quick add** under **Instances and accounts**. For NerdVPN, choose **Apply**, then **API key…**. For Choco, review **Media hosts…** and select the playback servers you trust. Choose **Save** to keep your changes. To use another server, choose **Connect an instance** and enter its address. You can also browse local music without an instance.
+
+Install the runtime libraries on Ubuntu 24.04 using the following command.
 
 ```sh
 sudo apt-get install libmpv2 ffmpeg libarchive13t64 libsecret-1-0 libssl3t64 \
   libsqlite3-0 libqt6widgets6t64 libqt6network6t64 libqt6sql6-sqlite \
   libqt6concurrent6t64 libqt6xml6t64 qt6-qpa-plugins qt6-image-formats-plugins \
   qt6-wayland libicu74 libstemmer0d libxml2 zlib1g
-tar -xzf videre-linux-x64.tar.gz
-./Videre-Linux-x64/videre
 ```
 
 #### Build the Linux app
@@ -169,7 +173,7 @@ cmake --build build/native --parallel 2
 ./build/native/videre
 ```
 
-To add the launcher, icon and executable to your user account, run `cmake --install build/native --prefix "$HOME/.local" --strip` and include `$HOME/.local/bin` in your desktop session's PATH. Run `videre --help` to see file, URL and Music shortcuts. For example, `videre --music-library` opens the folder picker and library view.
+Use the installer in Settings or run `./build/native/videre --install` to open the graphical installer for this build. Run `./build/native/videre --help` to see file, URL and Music shortcuts. For example, `./build/native/videre --music-library` opens your local library.
 
 To run the native tests, configure with `-DBUILD_TESTING=ON`, rebuild and run `ctest --test-dir build/native --output-on-failure` in a desktop session. The [Linux workflow](../.github/workflows/linux-native.yml) also runs a playback check with generated video and audio, an isolated profile and a virtual audio device.
 

@@ -52,6 +52,7 @@ jobs:
       - name: Package the tested x86-64 installation
         run: |
           ln -s bin/videre build/Videre-Linux-x64/videre
+          ln -s bin/videre "build/Videre-Linux-x64/Install Videre"
           tar -C build -czf videre-linux-x64.tar.gz Videre-Linux-x64
       - uses: actions/upload-artifact@v4
         with:

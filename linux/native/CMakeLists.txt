@@ -17,7 +17,7 @@ option(VIDERE_BUILD_APP "Build the full desktop application" ON)
 if(VIDERE_BUILD_APP OR NOT DEFINED VIDERE_MODULES)
   set(VIDERE_MODULES network playback library platform extras/transfer extras/cast
       extras/support extras/sync extras/lyrics extras/stats extras/watch extras/mixes
-      extras/community extras/charts desktop)
+      extras/community extras/charts extras/install desktop)
 endif()
 
 find_package(Qt6 6.4 REQUIRED COMPONENTS Core Gui Widgets Sql Network DBus Concurrent Xml)
@@ -43,10 +43,10 @@ if(VIDERE_BUILD_APP)
   add_executable(videre main.cpp)
   target_link_libraries(videre PRIVATE videre_desktop videre_playback videre_network
     videre_library videre_platform videre_transfer videre_cast videre_support videre_sync videre_lyrics
-    videre_stats videre_watch videre_mixes videre_community videre_charts videre_recommendation_controls videre_core)
+    videre_stats videre_watch videre_mixes videre_community videre_charts videre_install
+    videre_recommendation_controls videre_core)
   qt_add_resources(videre "assets" PREFIX "/" BASE "../.." FILES
-    ../../assets/icon.png ../../assets/icon-with-background.png ../../LICENSE
-    ../../assets/licenses/upstream-ui.txt ../../assets/licenses/GPL-3.0.txt)
+    ../../assets/icon.png)
   install(TARGETS videre RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
   install(FILES ../../LICENSE ../../assets/licenses/upstream-ui.txt ../../assets/licenses/GPL-3.0.txt
     DESTINATION "${CMAKE_INSTALL_DATADIR}/licenses/videre")

@@ -721,6 +721,7 @@ Settings::Settings(App &app, QWidget *parent) : QScrollArea(parent) {
     discoverySearches(layout, store);
 
     auto *support = section(layout, tr("Help & support"));
+    service(support, tr("Installation"), tr("Install or remove Videre…"), "install-videre");
     service(support, tr("Updates"), tr("Check for updates"), "updates");
     service(support, tr("What’s new"), tr("Release notes"), "release-notes");
     service(support, tr("Troubleshooting"), tr("App diagnostics"), "diagnostics");

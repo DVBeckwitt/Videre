@@ -166,7 +166,9 @@ private slots:
         auto *search = f.control<QLineEdit>("settingsSearch");
         auto *notes = f.control<QPushButton>("release-notes");
         auto *diagnostics = f.control<QPushButton>("diagnostics");
-        QVERIFY(search && notes && diagnostics);
+        auto *installer = f.control<QPushButton>("install-videre");
+        QVERIFY(search && notes && diagnostics && installer);
+        QCOMPARE(installer->text(), "Install or remove Videre…");
         QCOMPARE(notes->text(), "Release notes");
         QCOMPARE(diagnostics->text(), "App diagnostics");
         search->setText("release notes");
@@ -181,6 +183,12 @@ private slots:
         diagnostics->click();
         QCOMPARE(actions.size(), 1);
         QCOMPARE(actions.takeFirst().first().toString(), "diagnostics");
+        search->setText("install or remove");
+        QVERIFY(installer->isVisible() && !diagnostics->isVisible() && !notes->isVisible());
+        QVERIFY(actions.isEmpty());
+        installer->click();
+        QCOMPARE(actions.size(), 1);
+        QCOMPARE(actions.takeFirst().first().toString(), "install-videre");
     }
 
     void compactLyricsFollowsIncognitoMode() {

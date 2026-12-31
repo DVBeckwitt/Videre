@@ -1,7 +1,9 @@
 #include "core/modules.h"
+#include "desktop/Theme.h"
 #include "desktop/translation.h"
 #include "extras/charts/charts.h"
 #include "extras/community/community.h"
+#include "extras/install/install.h"
 #include "extras/mixes/mixes.h"
 #include "extras/support/support.h"
 #include "extras/stats/stats.h"
@@ -11,6 +13,7 @@
 
 #include <QApplication>
 #include <QDir>
+#include <QFileInfo>
 #include <QIcon>
 #include <QMainWindow>
 #include <QMessageBox>
@@ -55,6 +58,10 @@ int run(QApplication &application) {
     videre::installCharts(app, *window);
     videre::installMixes(app, *window);
     videre::installSync(app, *window);
+    QObject::connect(&app, &videre::App::windowRequested, window.get(), [parent = window.get()](const QString &name) {
+        if (name == "install-videre")
+            videre::showInstaller(parent);
+    });
     window->show();
     services.attach(app);
     return application.exec();
@@ -68,7 +75,7 @@ int main(int argc, char *argv[]) {
         return 0;
     }
     if (argc == 2 && std::string_view(argv[1]) == "--help") {
-        std::puts("Usage: videre [FILE | URL | --music-home | --music-search | --music-library | --shuffle-local-music]");
+        std::puts("Usage: videre [FILE | URL | --music-home | --music-search | --music-library | --shuffle-local-music | --install]");
         return 0;
     }
     umask(0077);
@@ -79,6 +86,12 @@ int main(int argc, char *argv[]) {
     std::setlocale(LC_NUMERIC, "C");
     application.setWindowIcon(QIcon(":/assets/icon-with-background.png"));
     try {
+        const auto args = application.arguments();
+        if ((args.size() == 2 && args.last() == "--install") ||
+            (args.size() == 1 && QFileInfo(args.first()).fileName() == "Install Videre")) {
+            videre::applyTheme("dark");
+            return videre::showInstaller();
+        }
         return run(application);
     } catch (const std::exception &error) {
         const auto message = QString::fromUtf8(error.what());
