@@ -1,5 +1,6 @@
 #include "streams.h"
 #include "accounts.h"
+#include "core/durable.h"
 #include "core/publisher.h"
 #include "network/companions.h"
 #include "stream_hls.h"
@@ -268,6 +269,32 @@ QList<Candidate> availableStreams(const QJsonObject &metadata, const QUrl &insta
         return a.bitrate > b.bitrate;
     });
     return result;
+}
+
+QUrl requiredPlaybackHost(const QJsonObject &metadata, const QUrl &base, bool audioOnly,
+                          const QList<QUrl> &approved) {
+    const auto suggested = suggestedCompanions(base);
+    if (suggested.isEmpty())
+        return {};
+    bool blocked = false;
+    const auto candidates = availableStreams(metadata, base, audioOnly, approved + suggested, blocked);
+    for (const auto &origin : suggested) {
+        if (approved.contains(origin))
+            continue;
+        bool audio = false;
+        bool video = false;
+        for (const auto &candidate : candidates) {
+            const auto &stream = candidate.stream;
+            if (!sameOrigin(origin, stream.url) && !sameOrigin(base, stream.url) &&
+                !companionMedia(approved, stream.url))
+                continue;
+            audio |= !stream.videoOnly;
+            video |= !stream.audioOnly;
+            if (audio && (audioOnly || video))
+                return origin;
+        }
+    }
+    return {};
 }
 
 bool sameSoundtrack(const Candidate &a, const Candidate &b) {
@@ -1082,6 +1109,13 @@ Source Streams::resolve(const QJsonObject &metadata, const MediaItem &item, cons
         if (blockedOrigin) {
             result.extra.insert("blockedOrigin", true);
             result.error = tr("The media source is outside the selected instance.");
+            if (!download && item.isPublic && (item.kind == Kind::Video || item.kind == Kind::Song) &&
+                !restrictedPlaybackOrigin(item) && !restrictedPlaybackOrigin(metadata) &&
+                !instance.id.trimmed().isEmpty() && headers.isEmpty()) {
+                const auto host = requiredPlaybackHost(metadata, base, audioOnly, companions);
+                if (!host.isEmpty())
+                    result.extra.insert("requestedPlaybackHost", host.toString());
+            }
         } else {
             result.extra.insert("unsupported", true);
             result.error = tr("This instance returned no supported media.");

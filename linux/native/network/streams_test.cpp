@@ -980,6 +980,83 @@ class StreamsTest : public QObject {
         QVERIFY(!streams.episode(episode, &publisher).lease);
     }
 
+    void directCompanionRequiresConsent_data() {
+        QTest::addColumn<bool>("music");
+        QTest::newRow("Watch") << false;
+        QTest::newRow("Music") << true;
+    }
+
+    void directCompanionRequiresConsent() {
+        QFETCH(bool, music);
+        FixtureManager media;
+        const QString region = music ? "eu." : "";
+        Instance site{"selected", "Choco", QUrl("https://" + region + "yt.chocolatemoo53.com"), {}};
+        auto track = item;
+        track.isPublic = true;
+        track.kind = music ? Kind::Song : Kind::Video;
+        const auto host = "https://" + region + "yt-comp2.chocolatemoo53.com";
+        const auto path = host + "/videoplayback?ticket=private";
+        auto resolveTrack = [&](const QString &url, bool download = false, bool fallback = false) {
+            const auto type = music ? "audio/mp4" : "video/mp4";
+            QJsonArray rows{format(url, type)};
+            if (fallback)
+                rows.append(format("/videoplayback", type));
+            QJsonObject metadata{{"videoId", track.id}, {music ? "adaptiveFormats" : "formatStreams", rows}};
+            return streams.resolve(metadata, track, site, &media, {}, music, download);
+        };
+        const auto denied = resolveTrack(path);
+        QVERIFY(!denied.error.isEmpty() && !denied.lease && denied.url.isEmpty());
+        QVERIFY(denied.extra.value("blockedOrigin").toBool());
+        QCOMPARE(denied.extra.value("requestedPlaybackHost").toString(), host);
+        QVERIFY(!denied.error.contains("ticket"));
+        QVERIFY(site.options.isEmpty());
+        QVERIFY(!resolveTrack(path, true).extra.contains("requestedPlaybackHost"));
+        const auto alternate = resolveTrack(path, false, true);
+        QVERIFY(alternate.lease);
+        QVERIFY(!alternate.extra.contains("requestedPlaybackHost"));
+        for (const QString &bad : QStringList{"https://other.example/videoplayback", host + "/videoplayback/auth",
+                                              host + ":8443/videoplayback", host + "/videoplayback/stream.m3u8",
+                                              host + "/media.mp4", path + "#fragment"})
+            QVERIFY(!resolveTrack(bad).extra.contains("requestedPlaybackHost"));
+        track.extra["authenticated"] = true;
+        QVERIFY(!resolveTrack(path).extra.contains("requestedPlaybackHost"));
+        track.extra = {};
+        track.isPublic = false;
+        QVERIFY(!resolveTrack(path).extra.contains("requestedPlaybackHost"));
+        track.isPublic = true;
+        QVERIFY(media.sent.isEmpty());
+        site.options["mediaCompanionOrigins"] = QJsonArray{host};
+        const auto approved = resolveTrack(path);
+        QVERIFY(approved.lease && approved.error.isEmpty());
+        auto *reply = fetch(approved.url);
+        QVERIFY(completed(reply));
+        QCOMPARE(reply->readAll(), "DATA");
+        QCOMPARE(media.sent.size(), 1);
+        QCOMPARE(media.sent.first().url(), QUrl(path));
+        QVERIFY(!media.sent.first().hasRawHeader("X-Decoder"));
+    }
+
+    void directCompanionMustEnablePlaybackOnItsOwn() {
+        FixtureManager media;
+        const Instance site{"selected", "Choco", QUrl("https://yt.chocolatemoo53.com"), {}};
+        auto track = item;
+        track.isPublic = true;
+        const QString host = "https://yt-comp1.chocolatemoo53.com";
+        const auto video = format(host + "/videoplayback");
+        const auto audio = format("/videoplayback", "audio/mp4");
+        const auto suggested = [&](const QJsonArray &rows, const Headers &headers = {}) {
+            const QJsonObject metadata{{"videoId", track.id}, {"adaptiveFormats", rows}};
+            const auto result = streams.resolve(metadata, track, site, &media, headers, false, false);
+            return result.extra.value("requestedPlaybackHost").toString();
+        };
+        QVERIFY(suggested({video}).isEmpty());
+        QVERIFY(suggested({video, format("https://yt-comp2.chocolatemoo53.com/videoplayback", "audio/mp4")})
+                    .isEmpty());
+        QVERIFY(suggested({video, audio}, {{"Accept-Language", "en"}}).isEmpty());
+        QCOMPARE(suggested({video, audio}), host);
+        QVERIFY(media.sent.isEmpty());
+    }
+
     void blockedKnownCompanionExplainsConsentOnce() {
         const auto other = video();
         QVERIFY(other.lease);

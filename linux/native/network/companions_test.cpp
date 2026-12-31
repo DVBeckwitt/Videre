@@ -59,12 +59,17 @@ class CompanionsTest final : public QObject {
   private slots:
     void playbackHostPermission_data() {
         QTest::addColumn<QString>("action");
-        for (const auto *action : {"decline", "cancel", "profile", "replace", "stop", "confirm", "all"})
-            QTest::newRow(action) << QString::fromLatin1(action);
+        QTest::addColumn<bool>("direct");
+        for (const auto *action : {"decline", "cancel", "profile", "replace", "stop", "confirm", "all"}) {
+            QTest::newRow(action) << QString::fromLatin1(action) << false;
+            QTest::addRow("direct-%s", action) << QString::fromLatin1(action) << true;
+        }
+        QTest::newRow("direct-session-change") << QString("session") << true;
     }
 
     void playbackHostPermission() {
         QFETCH(QString, action);
+        QFETCH(bool, direct);
         QTemporaryDir root;
         Store store(root.path());
         auto first = account();
@@ -78,7 +83,12 @@ class CompanionsTest final : public QObject {
         item.id = "QAfixture01";
         item.instanceId = first.id;
         item.isPublic = true;
+        quint64 pending = 0;
         connect(&app, &App::resolveRequested, &app, [&](quint64 token, const MediaItem &media) {
+            if (direct && !pending) {
+                pending = token;
+                return;
+            }
             Source source;
             source.item = media;
             source.instanceId = site.id;
@@ -88,10 +98,15 @@ class CompanionsTest final : public QObject {
         });
         QSignalSpy playback(&app, &App::playRequested);
         app.playQueue({item, item}, 1);
-        QTRY_COMPARE(playback.size(), 1);
-        auto state = app.state();
-        state.status = PlaybackStatus::Error;
-        app.updateState(state);
+        if (direct) {
+            QTRY_VERIFY(pending);
+            QVERIFY(playback.isEmpty());
+        } else {
+            QTRY_COMPARE(playback.size(), 1);
+            auto state = app.state();
+            state.status = PlaybackStatus::Error;
+            app.updateState(state);
+        }
         const auto origin = QUrl("https://yt-comp2.chocolatemoo53.com");
         const auto profile = store.profileId();
         bool warned = false;
@@ -139,13 +154,27 @@ class CompanionsTest final : public QObject {
                     QVERIFY(store.switchProfile(store.addProfile("Other")));
                 else if (action == "replace")
                     store.setInstances({first});
+                else if (action == "session")
+                    emit app.accountSessionChanged(site.id, true);
                 else
                     dialog->reject();
                 QVERIFY(!dialog->isVisible());
             });
             review->click();
         });
-        offerPlaybackHost(app, origin, nullptr);
+        if (direct) {
+            Source blocked;
+            blocked.item = item;
+            blocked.instanceId = site.id;
+            blocked.error = "Outside selected instance";
+            blocked.extra["requestedPlaybackHost"] = origin.toString();
+            reportBlockedPlaybackHost(app, pending + 1, blocked);
+            QVERIFY(!warned);
+            QCOMPARE(app.state().status, PlaybackStatus::Loading);
+            reportBlockedPlaybackHost(app, pending, blocked);
+        } else {
+            offerPlaybackHost(app, origin, nullptr);
+        }
         QVERIFY(warned);
         QCOMPARE(reviewed, action != "decline");
         if (action == "profile") {
@@ -155,14 +184,14 @@ class CompanionsTest final : public QObject {
         auto sites = store.instances();
         QCOMPARE(sites.first().options, first.options);
         if (action == "confirm" || action == "all") {
-            QTRY_COMPARE(playback.size(), 2);
+            QTRY_COMPARE(playback.size(), direct ? 1 : 2);
             QCOMPARE(app.currentIndex(), 1);
             QCOMPARE(app.queue().size(), 2);
             QCOMPARE(sites.last().options.value("musicBackup").toInt(), 1);
             const QList<QUrl> pair{QUrl("https://yt-comp1.chocolatemoo53.com"), origin};
             QCOMPARE(approvedCompanions(sites.last()), action == "all" ? suggestedCompanions(site.url) : pair);
         } else {
-            QCOMPARE(playback.size(), 1);
+            QCOMPARE(playback.size(), direct ? 0 : 1);
             if (action == "replace")
                 QCOMPARE(sites.size(), 1);
             else

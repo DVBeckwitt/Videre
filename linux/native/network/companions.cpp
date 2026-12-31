@@ -1,7 +1,7 @@
 #include "network/companions.h"
 #include "core/app.h"
 
-#include <QCoreApplication>
+#include <QApplication>
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QLabel>
@@ -43,15 +43,24 @@ struct PlaybackRequest {
     QString profile;
     QString account;
     std::weak_ptr<void> lease;
+    QString unresolvedItem;
 
     bool current() const {
-        return app.store().profileId() == profile && app.state().status == PlaybackStatus::Error &&
-               app.source().instanceId == account && app.source().lease && lease.lock() == app.source().lease;
+        if (app.store().profileId() != profile || app.state().status != PlaybackStatus::Error)
+            return false;
+        if (!unresolvedItem.isEmpty())
+            return !app.source().lease && app.state().item.key() == unresolvedItem;
+        return app.source().instanceId == account && app.source().lease && lease.lock() == app.source().lease;
     }
 
     void guard(QDialog &dialog) const {
         QObject::connect(&app.store(), &Store::profileAboutToChange, &dialog, &QDialog::reject);
         QObject::connect(&app.store(), &Store::instancesChanged, &dialog, &QDialog::reject);
+        if (!unresolvedItem.isEmpty())
+            QObject::connect(&app, &App::accountSessionChanged, &dialog, [this, &dialog](const QString &id) {
+                if (id == account)
+                    dialog.reject();
+            });
         QObject::connect(&app, &App::stateChanged, &dialog, [this, &dialog] {
             if (!current())
                 dialog.reject();
@@ -231,9 +240,9 @@ bool editCompanions(Instance &instance, QWidget *parent) {
     return editHosts(instance, parent, nullptr);
 }
 
-void offerPlaybackHost(App &app, const QUrl &origin, QWidget *parent) {
-    const PlaybackRequest request{app, origin, app.store().profileId(), app.source().instanceId,
-                                  app.source().lease};
+static void reviewPlaybackHost(const PlaybackRequest &request, QWidget *parent) {
+    auto &app = request.app;
+    const auto &origin = request.origin;
     if (!request.current() || request.account.isEmpty())
         return;
     auto instances = app.store().instances();
@@ -278,6 +287,25 @@ void offerPlaybackHost(App &app, const QUrl &origin, QWidget *parent) {
     }
     if (request.current())
         app.toggle();
+}
+
+void offerPlaybackHost(App &app, const QUrl &origin, QWidget *parent) {
+    reviewPlaybackHost({app, origin, app.store().profileId(), app.source().instanceId, app.source().lease, {}},
+                       parent);
+}
+
+void reportBlockedPlaybackHost(App &app, quint64 id, const Source &blocked) {
+    const auto origin = mediaCompanionOrigin(blocked.extra.value("requestedPlaybackHost").toString());
+    const PlaybackRequest request{app, origin, app.store().profileId(), blocked.instanceId, {},
+                                  blocked.item.key()};
+    const bool loading = app.state().status == PlaybackStatus::Loading && !app.source().lease &&
+                         app.state().item.key() == request.unresolvedItem;
+    Source failure;
+    failure.error = blocked.error;
+    emit app.resolved(id, failure);
+    if (loading && request.current() && app.state().error == failure.error &&
+        qobject_cast<QApplication *>(QCoreApplication::instance()))
+        reviewPlaybackHost(request, QApplication::activeWindow());
 }
 
 }

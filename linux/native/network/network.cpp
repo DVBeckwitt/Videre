@@ -606,6 +606,18 @@ class Network final : public QObject {
         auto source = streams.resolve(data.object(), item, instance, &media, accounts.headers(instance),
                                       job.audioOnly, job.download, quality);
         if (!source.error.isEmpty()) {
+            if (!job.download && job.item.isPublic && !restricted && anonymous(instance) &&
+                source.extra.contains("requestedPlaybackHost")) {
+                QMetaObject::invokeMethod(this, [this, id, source = std::move(source)] {
+                    if (!jobs.remove(id))
+                        return;
+                    const auto current = accounts.instance(source.instanceId);
+                    if (current.id.isEmpty() || !anonymous(current))
+                        return error(id, true, source.error);
+                    reportBlockedPlaybackHost(app, id, source);
+                }, Qt::QueuedConnection);
+                return;
+            }
             if (!restricted && source.extra.value("unsupported").toBool())
                 return advance(id, job, source.error);
             return fail(id, source.error);
