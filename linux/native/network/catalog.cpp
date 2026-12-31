@@ -1,5 +1,6 @@
 #include "network/catalog.h"
 #include "core/community_rules.h"
+#include "core/durable.h"
 
 #include <QCoreApplication>
 #include <QDateTime>
@@ -246,19 +247,8 @@ bool reportsError(const QJsonObject &data) {
 }
 
 bool restricted(const QJsonObject &data) {
-    for (const auto key : {"isListed", "isPublic"}) {
-        if (data.contains(key) && !data.value(key).toBool())
-            return true;
-    }
-    for (const auto key :
-         {"isPrivate", "private", "isUnlisted", "membersOnly", "isMembersOnly", "paid", "premium"}) {
-        if (data.contains(key) && data.value(key).toBool(true))
-            return true;
-    }
-    for (const auto key : {"privacy", "visibility"}) {
-        if (data.contains(key) && data.value(key).toString().trimmed().toLower() != "public")
-            return true;
-    }
+    if (unlistedOrigin(data))
+        return true;
     const auto title = data.value("title").toString().trimmed().toLower();
     return title == "[private video]" || title == "[deleted video]";
 }

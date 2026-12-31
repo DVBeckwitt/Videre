@@ -10,12 +10,25 @@ inline bool authenticatedOrigin(const QJsonObject &origin) {
 }
 
 inline bool unlistedOrigin(const QJsonObject &origin) {
-    const auto listed = origin.value(QLatin1String("isListed"));
-    const auto unlisted = origin.value(QLatin1String("isUnlisted"));
-    const auto hidden = origin.value(QLatin1String("private"));
-    return (!listed.isUndefined() && !listed.toBool()) ||
-           (!unlisted.isUndefined() && unlisted.toBool(true)) ||
-           (!hidden.isUndefined() && hidden.toBool(true));
+    if (origin.isEmpty())
+        return false;
+    for (const auto key : {"isListed", "isPublic"}) {
+        const auto value = origin.value(QLatin1String(key));
+        if (!value.isUndefined() && !value.toBool())
+            return true;
+    }
+    for (const auto key :
+         {"isPrivate", "private", "isUnlisted", "membersOnly", "isMembersOnly", "paid", "premium"}) {
+        const auto value = origin.value(QLatin1String(key));
+        if (!value.isUndefined() && value.toBool(true))
+            return true;
+    }
+    for (const auto key : {"privacy", "visibility"}) {
+        const auto value = origin.value(QLatin1String(key));
+        if (!value.isUndefined() && value.toString().trimmed().compare("public", Qt::CaseInsensitive))
+            return true;
+    }
+    return false;
 }
 
 inline bool restrictedPlaybackOrigin(const QJsonObject &origin) {

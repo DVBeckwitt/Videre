@@ -2,10 +2,15 @@
 #include "core/app.h"
 #include "settings.h"
 
+#include <QApplication>
 #include <QComboBox>
+#include <QCryptographicHash>
 #include <QDialog>
+#include <QDir>
+#include <QFile>
 #include <QLabel>
 #include <QListWidget>
+#include <QLocale>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QPointer>
@@ -13,6 +18,9 @@
 #include <QTabWidget>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QWheelEvent>
+#include <QtEndian>
+#include <utility>
 
 using namespace videre;
 using namespace videre::community;
@@ -65,9 +73,11 @@ struct Fixture {
     Store store{root.path()};
     App app{store};
     Network network;
-    Community service{store, nullptr, &network};
+    Community service;
     QPointer<QDialog> dialog = openSettings(app, service);
 
+    explicit Fixture(Feeds::Verifier verifier = verifyManifest)
+        : service(store, nullptr, &network, std::move(verifier)) {}
     ~Fixture() { delete dialog.data(); }
 };
 
@@ -105,6 +115,23 @@ private slots:
         QVERIFY(!recommended->isEnabled());
         QVERIFY(refresh->isVisible());
         QTRY_COMPARE(f.network.replies.size(), 1);
+    }
+
+    void scrollingPastAListDoesNotOptIn() {
+        Fixture f;
+        auto *block = f.dialog->findChild<QComboBox *>("communityYoutubeBlock");
+        auto *recommended = f.dialog->findChild<QPushButton *>("communityRecommended");
+        QVERIFY(block && recommended);
+        recommended->setFocus();
+        QVERIFY(!block->hasFocus());
+        const auto center = block->rect().center();
+        QWheelEvent wheel(center, block->mapToGlobal(center), {}, {0, -120}, Qt::NoButton, Qt::NoModifier,
+                          Qt::NoScrollPhase, false);
+        QApplication::sendEvent(block, &wheel);
+        QCOMPARE(block->currentData().toInt(), int(Action::Off));
+        QVERIFY(!f.service.enabled(List::Aislist));
+        QVERIFY(!f.store.setting("community-actions").isValid());
+        QVERIFY(f.network.replies.isEmpty());
     }
 
     void keyboardAndRefreshFailure() {
@@ -173,6 +200,69 @@ private slots:
         QVERIFY(!channels->isVisible());
         QVERIFY(!remove->isVisible());
         QVERIFY(f.network.replies.isEmpty());
+    }
+
+    void incognitoReportsLocalAvailability_data() {
+        QTest::addColumn<QString>("cache");
+        for (const auto *state : {"missing", "corrupt", "stale"})
+            QTest::newRow(state) << QString(state);
+    }
+
+    void incognitoReportsLocalAvailability() {
+        QFETCH(QString, cache);
+        const QByteArray body =
+            R"({"schema":1,"version":1,"list":"aislist","block":{"ids":[],"handles":["fixture"]},"warn":{"ids":[],"handles":[]}})";
+        const QByteArray envelope = "fixture";
+        const auto checked = QDateTime::currentDateTimeUtc().addDays(-2);
+        Fixture f([=](const QByteArray &data, List list) -> std::optional<Manifest> {
+            if (data != envelope || list != List::Aislist)
+                return {};
+            Manifest manifest;
+            manifest.version = 1;
+            manifest.generatedAt = checked;
+            manifest.size = body.size();
+            manifest.hash = QCryptographicHash::hash(body, QCryptographicHash::Sha256).toHex();
+            manifest.blockHandles = 1;
+            return manifest;
+        });
+        f.store.setSetting("incognito", true);
+        if (cache != "missing") {
+            const auto folder = f.store.profileDir() + "/community-lists/";
+            QVERIFY(QDir().mkpath(folder));
+            QFile file(folder + "aislist.bin");
+            QByteArray record(8, 0);
+            qToBigEndian<quint32>(envelope.size(), record.data());
+            record += envelope + qCompress(cache == "corrupt" ? body.toUpper() : body).mid(4);
+            QVERIFY(file.open(QIODevice::WriteOnly));
+            QCOMPARE(file.write(record), record.size());
+            QVERIFY(file.flush());
+            QVERIFY(file.setFileTime(checked, QFileDevice::FileModificationTime));
+        }
+        auto *recommended = f.dialog->findChild<QPushButton *>("communityRecommended");
+        auto *status = f.dialog->findChild<QLabel *>("aislistStatus");
+        auto *refresh = f.dialog->findChild<QPushButton *>("aislistRefresh");
+        QVERIFY(recommended && status && refresh);
+        recommended->click();
+        QTRY_VERIFY(!f.service.status(List::Aislist).refreshing);
+        const bool available = cache == "stale";
+        QCOMPARE(f.service.status(List::Aislist).available, available);
+        QVERIFY(status->isVisible() && !refresh->isEnabled());
+        QCOMPARE(refresh->accessibleDescription(), status->text());
+        QVERIFY(status->text().contains("incognito"));
+        const auto timestamp = QLocale().toString(checked.toLocalTime(), QLocale::ShortFormat);
+        if (available)
+            QVERIFY(status->text().contains(timestamp));
+        else
+            QVERIFY(status->text().contains("No verified list"));
+        QVERIFY(f.network.replies.isEmpty());
+        f.store.setSetting("incognito", false);
+        QTRY_COMPARE(f.network.replies.size(), 1);
+        QVERIFY(f.network.replies.first());
+        f.network.replies.first()->fail();
+        QTRY_VERIFY(f.service.status(List::Aislist).failed);
+        QCOMPARE(f.service.status(List::Aislist).available, available);
+        QCOMPARE(status->text().contains(timestamp), available);
+        QVERIFY(refresh->isEnabled());
     }
 
     void privateBrowsingAndProfileChange() {

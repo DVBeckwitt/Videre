@@ -221,9 +221,28 @@ class CatalogTest final : public QObject {
         QVERIFY(!unknown.items.first().isPublic);
     }
 
+    void explicitPrivacyOutlivesPublicListingFlags_data() {
+        QTest::addColumn<QString>("key");
+        QTest::addColumn<QJsonValue>("value");
+        for (const auto *key : {"isPrivate", "private", "isUnlisted", "membersOnly", "isMembersOnly", "paid",
+                                "premium"}) {
+            QTest::newRow(key) << QString(key) << QJsonValue(true);
+            QTest::addRow("malformed-%s", key) << QString(key) << QJsonValue("false");
+        }
+        QTest::newRow("isPublic") << QString("isPublic") << QJsonValue(false);
+        QTest::newRow("malformed-isPublic") << QString("isPublic") << QJsonValue("true");
+        QTest::newRow("privacy") << QString("privacy") << QJsonValue("unlisted");
+        QTest::newRow("visibility") << QString("visibility") << QJsonValue("private");
+        QTest::newRow("malformed-visibility") << QString("visibility") << QJsonValue(QJsonValue::Null);
+        QTest::newRow("private-title") << QString("title") << QJsonValue("[Private video]");
+        QTest::newRow("deleted-title") << QString("title") << QJsonValue("[Deleted video]");
+    }
+
     void explicitPrivacyOutlivesPublicListingFlags() {
+        QFETCH(QString, key);
+        QFETCH(QJsonValue, value);
         auto row = video();
-        row.insert("isPrivate", true);
+        row.insert(key, value);
         row.insert("isListed", true);
         auto related = video(other);
         related.insert("isListed", true);

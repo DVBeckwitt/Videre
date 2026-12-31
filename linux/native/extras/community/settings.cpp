@@ -18,6 +18,7 @@
 #include <QStyle>
 #include <QTabWidget>
 #include <QVBoxLayout>
+#include <QWheelEvent>
 
 namespace videre::community {
 namespace {
@@ -36,9 +37,25 @@ QPushButton *button(const QString &text, const QString &name) {
     return control;
 }
 
-QString updateText(const Status &status) {
+class RuleSelector final : public QComboBox {
+public:
+    RuleSelector() { setFocusPolicy(Qt::StrongFocus); }
+
+protected:
+    void wheelEvent(QWheelEvent *event) override { event->ignore(); }
+};
+
+QString updateText(const Status &status, bool paused) {
     QStringList lines;
-    if (status.refreshing)
+    if (paused) {
+        lines << QObject::tr("List updates are paused in incognito mode.");
+        if (status.available)
+            lines << QObject::tr("The saved list may be out of date.");
+        else
+            lines << (status.refreshing
+                          ? QObject::tr("Checking for a saved list…")
+                          : QObject::tr("No verified list is available. Matches cannot be filtered."));
+    } else if (status.refreshing)
         lines << QObject::tr("Updating list…");
     else if (status.failed)
         lines << (status.available ? QObject::tr("The update failed. Using the last verified list.")
@@ -148,7 +165,7 @@ private:
     QStringList identities;
 
     void addRule(QFormLayout *form, Rule rule, const QString &name, const QString &label) {
-        auto *box = new QComboBox;
+        auto *box = new RuleSelector;
         box->setObjectName(name);
         box->setAccessibleName(label);
         box->addItem(tr("Off"), int(Action::Off));
@@ -181,7 +198,7 @@ private:
         const auto current = service.status(source);
         const bool paused = store.setting("incognito", false).toBool();
         status->setVisible(enabled);
-        status->setText(paused ? tr("List updates are paused in incognito mode.") : updateText(current));
+        status->setText(updateText(current, paused));
         refresh->setVisible(enabled);
         refresh->setEnabled(enabled && !paused && !current.refreshing);
         refresh->setAccessibleDescription(status->text());
