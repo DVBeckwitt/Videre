@@ -1,0 +1,783 @@
+#include "core/modules.h"
+#include "extras/transfer/files.h"
+#include "extras/transfer/portable.h"
+#include "extras/transfer/sharing.h"
+
+#include <QApplication>
+#include <QCheckBox>
+#include <QClipboard>
+#include <QComboBox>
+#include <QDialog>
+#include <QFileDialog>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QLabel>
+#include <QLineEdit>
+#include <QMessageBox>
+#include <QPushButton>
+#include <QScreen>
+#include <QScrollArea>
+#include <QScrollBar>
+#include <QSettings>
+#include <QTemporaryDir>
+#include <QTest>
+
+using namespace videre;
+using namespace videre::transfer;
+
+namespace {
+MediaItem sample(Kind kind, const QString &id = "abcdefghijk") {
+    MediaItem item;
+    item.id = id;
+    item.title = "Café & 雨";
+    item.author = "Example";
+    item.kind = kind;
+    item.durationMs = 123000;
+    item.isPublic = true;
+    item.thumbnail = QUrl("https://images.example/private.jpg?request=test");
+    item.url = QUrl("https://media.example/stream?parameter=local");
+    item.instanceId = "this-device";
+    item.extra = {{"watchedAt", "2026-01-02T15:40:12.123Z"}, {"unrelated", "not-portable"}};
+    return item;
+}
+
+QPushButton *button(QWidget *parent, const QString &text) {
+    for (auto *candidate : parent->findChildren<QPushButton *>())
+        if (candidate->text() == text)
+            return candidate;
+    return nullptr;
+}
+}
+
+class TransferTest : public QObject {
+    Q_OBJECT
+    QTemporaryDir settingsDir;
+private slots:
+    void initTestCase() {
+        QVERIFY(settingsDir.isValid());
+        QSettings::setPath(QSettings::NativeFormat, QSettings::UserScope, settingsDir.path());
+    }
+
+    void publicLinks() {
+        const QUrl base("https://name:sample@instance.example:8443/app/?q=ignored#fragment");
+        auto item = sample(Kind::Song);
+        QCOMPARE(shareLink(item, base, false, 83).toString(),
+                 "https://instance.example:8443/app/watch?v=abcdefghijk&t=83");
+        QCOMPARE(shareLink(item, base, true).toString(), "https://www.youtube.com/watch?v=abcdefghijk");
+        QVERIFY(shareLink(item, QUrl("https://www.youtube.com"), false).isEmpty());
+        QVERIFY(shareLink(item, QUrl("file:///tmp/file"), false).isEmpty());
+        item.isPublic = false;
+        QVERIFY(shareLink(item, base, true).isEmpty());
+        QVERIFY(shareLink(sample(Kind::LocalAudio), base, false).isEmpty());
+        QVERIFY(shareLink(sample(Kind::Playlist, "IVPrivate"), base, true).isEmpty());
+        QCOMPARE(shareLink(sample(Kind::Playlist, "PLdemo"), base, true, 42).toString(),
+                 "https://www.youtube.com/playlist?list=PLdemo");
+        QCOMPARE(shareLink(sample(Kind::Channel, "UCabcdefghijklmnopqrstuv"), base, false, 56).toString(),
+                 "https://instance.example:8443/app/channel/UCabcdefghijklmnopqrstuv");
+    }
+
+    void importNewPipe() {
+        const QJsonObject sub{{"service_id", 0},
+                              {"name", "Example"},
+                              {"url", "https://m.youtube.com/channel/UCabcdefghijklmnopqrstuv"}};
+        auto parse = [](QJsonArray items) {
+            return decode(QJsonDocument(QJsonObject{{"subscriptions", items}}).toJson());
+        };
+        const auto result = parse({sub, sub});
+        QVERIFY2(result.error.isEmpty(), qPrintable(result.error));
+        QCOMPARE(result.count, 1);
+        QCOMPARE(result.format, Format::NewPipe);
+        const auto groups = result.profile.value("collections").toObject();
+        QCOMPARE(groups.keys(), QStringList{"subscriptions"});
+        const auto imported = MediaItem::fromJson(groups.value("subscriptions").toArray().first().toObject());
+        QCOMPARE(imported.id, "UCabcdefghijklmnopqrstuv");
+        QCOMPARE(imported.kind, Kind::Channel);
+        QVERIFY(imported.url.isEmpty());
+        QVERIFY(!parse({sub, QJsonObject{}}).error.isEmpty());
+        QVERIFY(parse({sub, QJsonObject{}}).profile.isEmpty());
+        QVERIFY(!parse({}).error.isEmpty());
+    }
+
+    void profileRoundTrip() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        Store store(dir.path());
+        const auto first = store.profileId();
+        const auto second = store.addProfile("Second");
+        const auto song = sample(Kind::Song);
+        const auto channel = sample(Kind::Channel, "UCabcdefghijklmnopqrstuv");
+        store.setSetting("theme", "dark");
+        store.setSetting("palette", "purple");
+        store.setSetting("rememberSearch", false);
+        store.setSetting("country", "CA");
+        store.setSetting("language", "pt_BR");
+        store.setSetting("sponsorBlock", true);
+        store.setSetting("rememberQueue", false);
+        store.setSetting("searchHistoryLimit", 17);
+        store.setSetting("repeatMode", 2);
+        store.setSetting("rate", 1.75);
+        store.setSetting("showRelated", true);
+        store.setSetting("showComments", false);
+        store.setSetting("musicHistoryRecordingPaused", true);
+        store.setSetting("music-recording-ratings-v1",
+                         QVariantMap{{"version", 1}, {"ratings", QVariantMap{{"abcdefghijk", 4}}}});
+        store.setSetting("nonportable", "excluded-preference");
+        store.save("history", song);
+        store.save("watchLater", sample(Kind::Video));
+        store.save("playlist:Road", song);
+        auto empty = sample(Kind::Playlist, "playlist:Empty");
+        empty.title = "Empty";
+        store.save("playlists", empty);
+        store.save("favorites", song);
+        store.save("subscriptions", channel);
+        store.save("downloads", sample(Kind::LocalAudio, "local-track"));
+        store.setProgress(song, 42000);
+        const auto profile = store.exportProfile();
+        QString error;
+        QStringList skipped;
+        const auto linuxData = encode(profile, Format::Native, error, skipped);
+        QVERIFY2(error.isEmpty(), qPrintable(error));
+        QCOMPARE(decode(linuxData).profile, profile);
+        const auto android = encode(profile, Format::Android, error, skipped);
+        QVERIFY2(error.isEmpty(), qPrintable(error));
+        for (const auto &data : {linuxData, android}) {
+            for (const auto *excluded : {"not-portable", "this-device", "images.example", "media.example",
+                                         "excluded-preference", "local-track"})
+                QVERIFY(!data.contains(excluded));
+        }
+        const auto androidRoot = QJsonDocument::fromJson(android).object();
+        QCOMPARE(androidRoot.value("format").toString(), "videre");
+        QVERIFY(!android.contains("music-recording-ratings-v1"));
+        QVERIFY(!android.contains("musicHistoryRecordingPaused"));
+        QJsonObject preferences;
+        for (const auto &setting : androidRoot.value("settings").toArray()) {
+            const auto row = setting.toObject();
+            preferences.insert(row.value("name").toString(), row.value("value"));
+        }
+        QCOMPARE(preferences.value("hide-suggested-videos").toString(), "false");
+        QCOMPARE(preferences.value("hide-comments-by-default").toString(), "true");
+        QCOMPARE(preferences.value("music-remember-queue-after-restart").toString(), "false");
+        QCOMPARE(preferences.value("player-repeat").toString(), "2");
+        QCOMPARE(preferences.value("locale").toString(), "pt_BR");
+        QCOMPARE(androidRoot.value("musicHistory").toArray().size(), 1);
+        const auto imported = decode(android);
+        QVERIFY2(imported.error.isEmpty(), qPrintable(imported.error));
+        QCOMPARE(imported.format, Format::Android);
+        QVERIFY(store.switchProfile(second));
+        store.setSetting("theme", "light");
+        QVERIFY2(store.importProfile(imported.profile, false, &error), qPrintable(error));
+        QCOMPARE(store.setting("theme").toString(), "light");
+        QCOMPARE(store.setting("palette").toString(), "purple");
+        QCOMPARE(store.setting("rememberSearch").toBool(), false);
+        QCOMPARE(store.setting("country").toString(), "CA");
+        QCOMPARE(store.setting("language").toString(), "pt_BR");
+        QVERIFY(store.setting("sponsorBlock").toBool());
+        QVERIFY(!store.setting("rememberQueue", true).toBool());
+        QCOMPARE(store.setting("searchHistoryLimit").toInt(), 17);
+        QCOMPARE(store.setting("repeatMode").toInt(), 2);
+        QCOMPARE(store.setting("rate").toDouble(), 1.75);
+        QVERIFY(store.setting("showRelated").toBool());
+        QVERIFY(!store.setting("showComments", true).toBool());
+        QCOMPARE(store.items("history").first().extra.value("watchedAt"), song.extra.value("watchedAt"));
+        QCOMPARE(store.items("playlist:Road").first().title, song.title);
+        QVERIFY(store.contains("playlists", empty));
+        QVERIFY(store.contains("playlists", sample(Kind::Playlist, "playlist:Road")));
+        QCOMPARE(store.items("watchLater").size(), 1);
+        QCOMPARE(store.items("subscriptions").first().id, channel.id);
+        QCOMPARE(store.items("favorites").first().id, song.id);
+        QCOMPARE(store.progress(song), 42000);
+        QCOMPARE(store.count("downloads"), 0);
+        QVERIFY(store.importProfile(imported.profile, false, &error));
+        QCOMPARE(store.count("history"), 1);
+        QCOMPARE(store.count("subscriptions"), 1);
+        auto bad = imported.profile;
+        bad.insert("settings", QJsonObject{{"theme", "unsupported"}});
+        QVERIFY(!store.importProfile(bad, true, &error));
+        QCOMPARE(store.items("playlist:Road").first().id, song.id);
+        QVERIFY(store.importProfile(decode(linuxData).profile, true, &error));
+        QCOMPARE(store.setting("theme").toString(), "dark");
+        QVERIFY(store.switchProfile(first));
+        QCOMPARE(store.count("downloads"), 1);
+        QCOMPARE(store.setting("nonportable").toString(), "excluded-preference");
+    }
+
+    void androidPlaybackSettings() {
+        QTemporaryDir dir;
+        Store store(dir.path());
+        store.setSetting("blackBackground", true);
+        store.setSetting("sponsorBlockPolicies",
+                         QVariantMap{{"intro", "skip"}, {"music_offtopic", "off"}, {"sponsor", "prompt"}});
+        store.setSetting("network/videoHeight", 1080);
+        store.setSetting("network/audioKbps", -1);
+        QString error;
+        QStringList warnings;
+        const auto bytes = encode(store.exportProfile(), Format::Android, error, warnings);
+        QVERIFY2(error.isEmpty(), qPrintable(error));
+        QVERIFY(!warnings.isEmpty());
+        QVERIFY(bytes.contains("sponsor-block-musicOffTopic"));
+        QVERIFY(bytes.contains("black-background"));
+        const auto restored = decode(bytes);
+        QVERIFY2(restored.error.isEmpty(), qPrintable(restored.error));
+        const auto saved = restored.profile.value("settings").toObject();
+        QCOMPARE(saved.value("network/videoHeight").toInt(), 1080);
+        QCOMPARE(saved.value("network/audioKbps").toInt(), -1);
+        QVERIFY(saved.value("blackBackground").toBool());
+        const auto policies = saved.value("sponsorBlockPolicies").toObject();
+        QCOMPARE(policies.value("music_offtopic").toString(), "off");
+        QCOMPARE(policies.value("sponsor").toString(), "off");
+        QCOMPARE(policies.value("intro").toString(), "skip");
+        const auto native = decode(encode(store.exportProfile(), Format::Native, error, warnings));
+        const auto preserved =
+            native.profile.value("settings").toObject().value("sponsorBlockPolicies").toObject();
+        QCOMPARE(preserved.value("sponsor").toString(), "prompt");
+    }
+
+    void androidRecommendationSettings() {
+        const QJsonObject settings{{"watchLearningEnabled", false},
+                                   {"musicLearningEnabled", true},
+                                   {"musicVariety", "newArtists"},
+                                   {"watchSubscriptionInterests", QJsonArray{"Rock climbing"}},
+                                   {"musicSubscriptionInterests", QJsonArray{"Jazz"}},
+                                   {"musicInterests", QJsonArray{"Piano"}},
+                                   {"interests", QJsonArray{"Hiking", "Birds"}}};
+        auto ignored = sample(Kind::Song);
+        ignored.author = "Original https://example.invalid/private";
+        const auto hidden = sample(Kind::Video, "hide1234567");
+        const auto blocked = sample(Kind::Channel, "UCabcdefghijklmnopqrstuv");
+        const QJsonObject collections{{"ignoredMusic", QJsonArray{ignored.toJson()}},
+                                      {"hidden", QJsonArray{hidden.toJson()}},
+                                      {"blockedChannels", QJsonArray{blocked.toJson()}}};
+        QJsonObject profile{{"version", 1},
+                            {"settings", settings},
+                            {"collections", collections},
+                            {"progress", QJsonObject{}}};
+        QString error;
+        QStringList warnings;
+        const auto bytes = encode(profile, Format::Android, error, warnings);
+        QVERIFY2(error.isEmpty(), qPrintable(error));
+        QVERIFY(bytes.contains("recommendations-music-v1"));
+        QVERIFY(bytes.contains("recommendations-video-v1"));
+        QVERIFY(!bytes.contains("private"));
+        const auto restored = decode(bytes);
+        QVERIFY2(restored.error.isEmpty(), qPrintable(restored.error));
+        QCOMPARE(restored.profile.value("settings").toObject(), settings);
+        const auto lists = restored.profile.value("collections").toObject();
+        const auto blocks = lists.value("blockedChannels").toArray();
+        QCOMPARE(blocks.size(), 1);
+        QCOMPARE(blocks.first().toObject().value("id").toString(), blocked.id);
+        QCOMPARE(blocks.first().toObject().value("title").toString(), blocked.title);
+        QCOMPARE(lists.value("hidden").toArray().first().toObject().value("id").toString(), hidden.id);
+        const auto rows = lists.value("ignoredMusic").toArray();
+        QCOMPARE(rows.size(), 1);
+        const auto item = MediaItem::fromJson(rows.first().toObject());
+        QCOMPARE(item.id, ignored.id);
+        QCOMPARE(item.title, ignored.title);
+        QCOMPARE(item.author, "Original");
+        auto paused = settings;
+        paused.insert("recommendations", false);
+        profile.insert("settings", paused);
+        const auto disabled = decode(encode(profile, Format::Android, error, warnings));
+        QVERIFY2(disabled.error.isEmpty(), qPrintable(disabled.error));
+        const auto prefs = disabled.profile.value("settings").toObject();
+        QCOMPARE(prefs.value("musicLearningEnabled"), QJsonValue(false));
+        QCOMPARE(prefs.value("watchLearningEnabled"), QJsonValue(false));
+        auto invalid = QJsonDocument::fromJson(bytes).object();
+        invalid.insert("settings", QJsonArray{QJsonObject{{"name", "recommendations-music-v1"},
+                                                          {"value", R"({"version":1,"enabled":"true"})"}}});
+        QVERIFY(!decode(QJsonDocument(invalid).toJson()).error.isEmpty());
+    }
+
+    void invalidFiles() {
+        for (
+            const auto &bytes : QList<QByteArray>{
+                "", "[]", "{", R"({"format":"videre","version":2})",
+                R"({"format":"videre-full-backup","version":1})",
+                R"({"format":"videre","version":1,"settings":[],"subscriptions":[],"progress":[],"history":[],"playlists":[],"filters":[]})",
+                QByteArray(documentLimit + 1, ' ')}) {
+            const auto decoded = decode(bytes);
+            QVERIFY(!decoded.error.isEmpty());
+            QVERIFY(decoded.profile.isEmpty());
+        }
+    }
+
+    void unsupportedSelectionsDoNotProduceEmptyBackups() {
+        QTemporaryDir dir;
+        Store store(dir.path());
+        store.save("notes", sample(Kind::Video));
+        QString error;
+        QStringList skipped;
+        const auto portable = encode(store.exportProfile(), Format::Android, error, skipped);
+        QVERIFY(portable.isEmpty());
+        QVERIFY(!error.isEmpty());
+        const auto linuxData = encode(store.exportProfile(), Format::Native, error, skipped);
+        QVERIFY2(!linuxData.isEmpty(), qPrintable(error));
+    }
+
+    void preserveAndroidRecords() {
+        QTemporaryDir dir;
+        Store store(dir.path());
+        const auto input = QByteArray(R"({
+          "format":"videre","version":1,
+          "subscriptions":[],"settings":[],"history":[],"progress":[],
+          "playlists":[
+            {"playlistId":"local:Road","title":"Road","author":"","videoCount":0,"videos":[]},
+            {"playlistId":"local:Road2","title":"ROAD","author":"","videoCount":0,"videos":[]}
+          ],
+          "filters":[{"uuid":"filter-a","type":"title","value":"example","operation":"contain",
+            "filterAll":false,"hideFromFeed":true,"daysOfWeek":[1,5],
+            "startTime":"09:00:00","endTime":"18:00:00","privateValue":"omit-this"}],
+          "watchState":[{"videoId":"abcdefghijk","localPlayback":true,"completed":false,
+            "manualWatched":true,"serverValue":"omit-this"}],
+          "musicListeningEvents":[
+            {"id":"71234567-0123-4123-8123-456789abcdef","trackId":"abcdefghijk",
+             "playedAt":"2026-01-02T15:40:12.123Z","source":"download","elapsedMicroseconds":87654,
+             "playlist":{"kind":"public","playlistId":"PLRoad", "profileId":"omit-this","displayTitle":"Road"},
+             "entry":{"videoId":"abcdefghijk","title":"Title","author":"Artist","thumbnail":"omit-this",
+                      "authorId":"UCabcdefghijklmnopqrstuv",
+                      "musicMetadata":{"title":"Title","artist":"Artist","album":"Record","albumPlaylistId":"OLAK5uy_demo",
+                        "artistCredits":[{"name":"Example","id":"UCabcdefghijklmnopqrstuv","other":"omit-this"},
+                                         {"name":"Second","id":"omit-this"}],"thumbnails":["omit-this"]},
+                      "downloadAccountId":"omit-this","created":"2026-01-02T15:40:12.123Z"}},
+            {"id":"71234567-0123-4123-8123-456789abcdff","trackId":"abcdefghijk",
+             "playedAt":"2026-01-02T15:42:12.123Z","source":"catalog","elapsedMicroseconds":1234567,
+             "playlist":{"kind":"account","playlistId":"IVPprivate", "profileId":"omit-this","accountId":"omit-this"},
+             "entry":{"videoId":"abcdefghijk","title":"Title, new","author":"Artist","thumbnail":"",
+                      "created":"2026-01-02T15:42:12.123Z"}}]
+        })");
+        const auto incoming = decode(input);
+        QVERIFY2(incoming.error.isEmpty(), qPrintable(incoming.error));
+        QVERIFY(!QJsonDocument(incoming.profile).toJson().contains("omit-this"));
+        QString error;
+        QVERIFY2(store.importProfile(incoming.profile, false, &error), qPrintable(error));
+        QCOMPARE(store.count("history"), 1);
+        QCOMPARE(store.items("history").first().extra.value("playedMs").toInteger(-1), 1234);
+        QCOMPARE(store.count("musicListeningEvents"), 2);
+        QCOMPARE(store.count("playlists"), 2);
+        QVERIFY(store.contains("playlists", sample(Kind::Playlist, "playlist:ROAD (2)")));
+        QStringList warnings;
+        const auto data = store.exportProfile();
+        const auto exported = encode(data, Format::Android, error, warnings);
+        QVERIFY2(error.isEmpty(), qPrintable(error));
+        QVERIFY(exported.contains("local:Road2"));
+        const auto json = QJsonDocument::fromJson(exported).object();
+        QCOMPARE(json.value("watchState").toArray().first().toObject().value("manualWatched").toBool(), true);
+        QCOMPARE(json.value("filters").toArray().first().toObject().value("uuid").toString(), "filter-a");
+        const auto listening = json.value("musicListeningEvents").toArray();
+        QCOMPARE(listening.size(), 2);
+        const auto firstEvent = listening.first().toObject();
+        const auto firstEntry = firstEvent.value("entry").toObject();
+        QCOMPARE(firstEntry.value("authorId").toString(), "UCabcdefghijklmnopqrstuv");
+        const auto metadata = firstEntry.value("musicMetadata").toObject();
+        QCOMPARE(metadata.value("albumPlaylistId").toString(), "OLAK5uy_demo");
+        const auto credits = metadata.value("artistCredits").toArray();
+        QCOMPARE(credits.size(), 2);
+        QCOMPARE(credits.first().toObject().value("id").toString(), "UCabcdefghijklmnopqrstuv");
+        QVERIFY(!credits.last().toObject().contains("id"));
+        const auto playlist = firstEvent.value("playlist").toObject();
+        QCOMPARE(playlist.value("profileId").toString(), "portable");
+        QCOMPARE(playlist.value("playlistId").toString(), "PLRoad");
+        QCOMPARE(playlist.value("displayTitle").toString(), "Road");
+        QVERIFY(!listening.last().toObject().contains("playlist"));
+        const auto history = encode(data, Format::MusicHistory, error, warnings);
+        QVERIFY2(error.isEmpty(), qPrintable(error));
+        const auto decoded = decode(history);
+        QVERIFY2(decoded.error.isEmpty(), qPrintable(decoded.error));
+        QCOMPARE(decoded.format, Format::MusicHistory);
+        QCOMPARE(
+            decoded.profile.value("collections").toObject().value("musicListeningEvents").toArray().size(),
+            2);
+        const auto csv = encode(data, Format::PlayCounts, error, warnings);
+        QCOMPARE(
+            csv,
+            QByteArray("trackId,title,artist,playCount\r\n\"abcdefghijk\",\"Title, new\",\"Artist\",2\r\n"));
+        for (const auto &[before, after] :
+             QList<QPair<QByteArray, QByteArray>>{{"09:00:00", "91:00:00"},
+                                                  {"[1,5]", "[1,8]"},
+                                                  {"\"manualWatched\":true", "\"manualWatched\":123"},
+                                                  {"\"source\":\"download\"", "\"source\":\"device\""},
+                                                  {"87654", "-20"}}) {
+            const auto bad = decode(QByteArray(input).replace(before, after));
+            QVERIFY(!bad.error.isEmpty());
+            QVERIFY(bad.profile.isEmpty());
+        }
+    }
+
+    void recentMusicHistory() {
+        QTemporaryDir dir;
+        Store store(dir.path());
+        auto song = sample(Kind::Song);
+        song.extra.insert("playedMs", 0);
+        store.save("history", song);
+        QString error;
+        QStringList skipped;
+        const auto data = encode(store.exportProfile(), Format::MusicHistory, error, skipped);
+        QVERIFY2(error.isEmpty(), qPrintable(error));
+        const auto incoming = decode(data);
+        QVERIFY2(incoming.error.isEmpty(), qPrintable(incoming.error));
+        const auto collection = incoming.profile.value("collections").toObject();
+        QCOMPARE(collection.value("musicListeningEvents").toArray().size(), 1);
+        QCOMPARE(collection.value("history").toArray().size(), 1);
+        const auto latest = collection.value("history").toArray().first().toObject();
+        QCOMPARE(latest.value("extra").toObject().value("playedMs").toInteger(-1), 0);
+        QVERIFY(data.contains("legacy:abcdefghijk:"));
+    }
+
+    void retainedLinuxPlays() {
+        QTemporaryDir dir;
+        Store store(dir.path());
+        auto song = sample(Kind::Song);
+        song.extra.insert("playedMs", 12345);
+        store.save("history", song);
+        song.extra.insert("watchedAt", "2026-01-02T15:42:12.123Z");
+        song.extra.insert("playedMs", 32345);
+        store.save("history", song);
+        const auto profile = store.exportProfile();
+        const auto history = profile.value("collections").toObject().value("history").toArray();
+        QCOMPARE(history.size(), 1);
+        const auto plays = history.first().toObject().value("extra").toObject().value("musicPlays").toArray();
+        QCOMPARE(plays.size(), 1);
+        QString error;
+        QStringList skipped;
+        const auto music = encode(profile, Format::MusicHistory, error, skipped);
+        QVERIFY2(error.isEmpty(), qPrintable(error));
+        const auto root = QJsonDocument::fromJson(music).object();
+        const auto events = root.value("events").toArray();
+        QCOMPARE(events.size(), 2);
+        QCOMPARE(events.first().toObject().value("elapsedMicroseconds").toInteger(), 32345000);
+        QCOMPARE(events.last().toObject().value("elapsedMicroseconds").toInteger(), 12345000);
+        QCOMPARE(events.last().toObject().value("playedAt").toString(), "2026-01-02T15:40:12.123Z");
+        QCOMPARE(root.value("playCounts").toArray().first().toObject().value("playCount").toInt(), 2);
+        QVERIFY(encode(profile, Format::PlayCounts, error, skipped).endsWith(",2\r\n"));
+        const auto android = encode(profile, Format::Android, error, skipped);
+        QVERIFY2(error.isEmpty(), qPrintable(error));
+        QCOMPARE(QJsonDocument::fromJson(android).object().value("musicListeningEvents").toArray().size(), 2);
+        auto imported = decode(android);
+        QVERIFY2(imported.error.isEmpty(), qPrintable(imported.error));
+        QVERIFY2(store.importProfile(imported.profile, true, &error), qPrintable(error));
+        song.extra.insert("watchedAt", "2026-01-02T15:45:12.123Z");
+        store.save("history", song);
+        const auto merged = encode(store.exportProfile(), Format::MusicHistory, error, skipped);
+        QVERIFY2(error.isEmpty(), qPrintable(error));
+        const auto playsAfterMerge = QJsonDocument::fromJson(merged).object().value("events").toArray();
+        QCOMPARE(playsAfterMerge.size(), 3);
+        song.extra.insert("watchedAt", "2026-01-02T15:47:12.123Z");
+        store.save("history", song);
+        const auto mixedCounts = encode(store.exportProfile(), Format::PlayCounts, error, skipped);
+        QVERIFY2(error.isEmpty(), qPrintable(error));
+        QVERIFY(mixedCounts.endsWith(",4\r\n"));
+    }
+
+    void largePortablePlaylist() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        Store store(dir.path());
+        constexpr int size = 5000;
+        Items songs;
+        songs.reserve(size);
+        for (int i = 0; i < size; ++i) {
+            auto item = sample(Kind::Song, QString::number(i).rightJustified(11, '0'));
+            item.title = QString("Track %1").arg(i);
+            songs.append(item);
+        }
+        const auto id = QStringLiteral("playlist:Generated");
+        store.replace(id, songs);
+        songs.clear();
+        QString error;
+        QStringList skipped;
+        const auto data = encode(store.exportProfile(), Format::Android, error, skipped);
+        QVERIFY2(error.isEmpty(), qPrintable(error));
+        QVERIFY(skipped.isEmpty());
+        QCOMPARE(store.count(id), size);
+        const auto loaded = decode(data);
+        QVERIFY2(loaded.error.isEmpty(), qPrintable(loaded.error));
+        QVERIFY(store.switchProfile(store.addProfile("Import")));
+        QVERIFY2(store.importProfile(loaded.profile, false, &error), qPrintable(error));
+        QCOMPARE(store.count(id), size);
+        const auto restored = store.items(id);
+        for (int i = 0; i < size; ++i)
+            QCOMPARE(restored.at(i).title, QString("Track %1").arg(i));
+    }
+
+    void filesAndArtwork() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto path = dir.filePath("profile.json");
+        QString error;
+        auto current = [] { return true; };
+        QVERIFY(saveDocument(path, "existing", current, error));
+        int checks = 0;
+        QVERIFY(!saveDocument(path, "changed", [&checks] { return ++checks == 1; }, error));
+        QCOMPARE(readDocument(path, error), "existing");
+        checks = 0;
+        auto changeTarget = [&] {
+            if (++checks == 2) {
+                QFile target(path);
+                return target.open(QIODevice::WriteOnly) && target.write("other") == 5;
+            }
+            return true;
+        };
+        QVERIFY(!saveDocument(path, "staged", changeTarget, error));
+        QCOMPARE(readDocument(path, error), "other");
+        QVERIFY(saveDocument(path, "existing", current, error));
+        QCOMPARE(QDir(dir.path()).entryList(QDir::Files | QDir::Hidden).size(), 1);
+        QVERIFY(!QFile::permissions(path).testFlag(QFileDevice::ReadOther));
+        QVERIFY(!saveDocument(path, QByteArray(documentLimit + 1, 'x'), current, error));
+        QCOMPARE(readDocument(path, error), "existing");
+        auto image = renderCard("Example text", "Title · Name", 0);
+        QCOMPARE(image.size(), QSize(1080, 1080));
+        QCOMPARE(image.pixelColor(0, 0), QColor("#221733"));
+        QCOMPARE(renderCard("Example text", "Title · Name", 3).pixelColor(0, 0), QColor("#fff0d6"));
+        QVERIFY(renderCard(QString(4200, 'A'), "Title", 0).isNull());
+        const auto png = dir.filePath("card.png");
+        QVERIFY(savePng(png, image, current, error));
+        QCOMPARE(QImage(png), image);
+        QVERIFY(!savePng(png, {}, current, error));
+        QCOMPARE(QImage(png), image);
+    }
+
+    void sharingDialog() {
+        QTemporaryDir dir;
+        Store store(dir.path());
+        App app(store);
+        installTransfer(app);
+        auto item = sample(Kind::Song);
+        item.extra.insert("shareAsLyrics", true);
+        item.extra.insert("shareText", "Original sample");
+        emit app.shareRequested(item);
+        QTRY_VERIFY(QApplication::activeModalWidget());
+        QPointer<QWidget> dialog(QApplication::activeModalWidget());
+        auto *copy = button(dialog, "Copy text");
+        auto *create = button(dialog, "Create image");
+        QVERIFY(copy && create);
+        QVERIFY(!copy->isEnabled());
+        QVERIFY(!create->isEnabled());
+        for (auto *permission : dialog->findChildren<QCheckBox *>())
+            if (permission->text().contains("permission"))
+                permission->click();
+        QVERIFY(copy->isEnabled());
+        copy->click();
+        QCOMPARE(QApplication::clipboard()->text(), "Original sample\n\nCafé & 雨 · Example");
+        create->click();
+        QVERIFY(dialog->width() <= dialog->screen()->availableGeometry().width());
+        QVERIFY(dialog->height() <= dialog->screen()->availableGeometry().height());
+        dialog->resize(470, 300);
+        auto *panel = dialog->findChild<QScrollArea *>();
+        QVERIFY(panel);
+        QTRY_VERIFY(panel->verticalScrollBar()->maximum() > 0);
+        QCOMPARE(dialog->height(), 300);
+        auto *copyImage = button(dialog, "Copy image");
+        QVERIFY(copyImage && copyImage->isEnabled());
+        copyImage->click();
+        QCOMPARE(QApplication::clipboard()->image().size(), QSize(1080, 1080));
+        auto *save = button(dialog, "Save image…");
+        QVERIFY(save);
+        save->click();
+        auto *chooser = dialog->findChild<QFileDialog *>();
+        QVERIFY(chooser);
+        chooser->reject();
+        QVERIFY(dialog && dialog->isVisible());
+        QVERIFY(store.switchProfile(store.addProfile("Another")));
+        QTRY_VERIFY(!dialog || !dialog->isVisible());
+    }
+
+    void takeoutDialog() {
+        QTemporaryDir dir;
+        Store store(dir.path());
+        App app(store);
+        installTransfer(app);
+        emit app.transferRequested();
+        QTRY_VERIFY(QApplication::activeModalWidget());
+        QPointer<QWidget> dialog(QApplication::activeModalWidget());
+        auto *choose = button(dialog, "Import Google Takeout…");
+        QVERIFY(choose);
+        auto fixture = dir.filePath("Liked Music-videos.csv");
+        QString error;
+        QVERIFY(saveDocument(
+            fixture,
+            "Video ID,Song Title,Artist Name\nabcdefghijk,Track,Artist\n"
+            "zyxwvutsrqp,Other,Example\n01234567890,Third,\ninvalid,Skip,\nabcdefghijk,Repeated,\n",
+            [] { return true; }, error));
+        auto preview = [&] {
+            QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+            choose->click();
+            auto *chooser = dialog->findChild<QFileDialog *>();
+            QVERIFY(chooser);
+            chooser->selectFile(fixture);
+            static_cast<QDialog *>(chooser)->accept();
+            QTRY_VERIFY(button(dialog, "Import songs"));
+        };
+        preview();
+        auto *review = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+        QVERIFY(review);
+        QCOMPARE(review->windowTitle(), "Review Google Takeout");
+        QVERIFY(review->width() <= review->screen()->availableGeometry().width());
+        QVERIFY(review->height() <= review->screen()->availableGeometry().height());
+        review->resize(390, 180);
+        auto *panel = review->findChild<QScrollArea *>();
+        QVERIFY(panel);
+        QTRY_VERIFY(panel->verticalScrollBar()->maximum() > 0);
+        QCOMPARE(review->height(), 180);
+        QVERIFY(button(review, "Import songs")->isVisibleTo(review));
+        QVERIFY(store.collections().isEmpty());
+        review->reject();
+        QVERIFY(store.collections().isEmpty());
+        preview();
+        auto *name = dialog->findChild<QLineEdit *>();
+        QVERIFY(name);
+        QCOMPARE(name->text(), "Liked Music");
+        name->clear();
+        auto *save = button(dialog, "Import songs");
+        QVERIFY(save && !save->isEnabled());
+        name->setText("Imported");
+        QVERIFY(save->isEnabled());
+        save->click();
+        QCOMPARE(store.count("playlist:Imported"), 3);
+        QCOMPARE(store.items("playlists").first().title, "Imported");
+        preview();
+        name = dialog->findChild<QLineEdit *>();
+        QVERIFY(name);
+        name->setText("imported");
+        button(dialog, "Import songs")->click();
+        QCOMPARE(store.count("playlist:Imported"), 3);
+        QCOMPARE(store.count("playlist:imported"), 0);
+        QCOMPARE(store.count("playlists"), 1);
+        auto hasNotice = [&](const QString &message) {
+            for (auto *label : dialog->findChildren<QLabel *>())
+                if (label->text().contains(message))
+                    return true;
+            return false;
+        };
+        QVERIFY(hasNotice("Songs added · 0. Already saved · 3."));
+        const auto library = dir.filePath("music-library-songs.csv");
+        QVERIFY(QFile::copy(fixture, library));
+        fixture = library;
+        preview();
+        QComboBox *destination = nullptr;
+        for (auto *combo : dialog->findChildren<QComboBox *>())
+            if (combo->accessibleName() == "Import into")
+                destination = combo;
+        QVERIFY(destination);
+        QCOMPARE(destination->currentText(), "Local playlist");
+        QVERIFY(hasNotice("haven’t liked"));
+        destination->setCurrentIndex(destination->findText("Favorites"));
+        button(dialog, "Import songs")->click();
+        QCOMPARE(store.count("favorites"), 3);
+        QCOMPARE(store.count("playlists"), 1);
+        QVERIFY(hasNotice("Songs added · 3. Already saved · 0."));
+        fixture = dir.filePath("Liked Videos.csv");
+        QVERIFY(QFile::copy(library, fixture));
+        preview();
+        QVERIFY(hasNotice("non-music"));
+        const auto profile = store.profileId();
+        QVERIFY(store.switchProfile(store.addProfile("Other")));
+        QTRY_VERIFY(!dialog);
+        QVERIFY(store.collections().isEmpty());
+        QVERIFY(store.switchProfile(profile));
+        QCOMPARE(store.count("playlists"), 1);
+        QCOMPARE(store.count("favorites"), 3);
+    }
+
+    void transferDialog() {
+        QTemporaryDir dir;
+        Store store(dir.path());
+        App app(store);
+        installTransfer(app);
+        emit app.transferRequested();
+        QTRY_VERIFY(QApplication::activeModalWidget());
+        QPointer<QWidget> dialog(QApplication::activeModalWidget());
+        auto *choose = button(dialog, "Choose JSON file…");
+        QVERIFY(choose);
+        QVERIFY(dialog->width() <= dialog->screen()->availableGeometry().width());
+        QVERIFY(dialog->height() <= dialog->screen()->availableGeometry().height());
+        dialog->resize(470, 300);
+        auto *panel = dialog->findChild<QScrollArea *>();
+        QVERIFY(panel);
+        QTRY_VERIFY(panel->verticalScrollBar()->maximum() > 0);
+        QCOMPARE(dialog->height(), 300);
+        choose->click();
+        auto *chooser = dialog->findChild<QFileDialog *>();
+        QVERIFY(chooser);
+        chooser->reject();
+        QVERIFY(store.collections().isEmpty());
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        const auto fixture = dir.filePath("newpipe.json");
+        QString error;
+        QVERIFY(saveDocument(
+            fixture,
+            R"({"subscriptions":[{"name":"Demo","url":"https://youtube.com/channel/UCabcdefghijklmnopqrstuv","service_id":0}]})",
+            [] { return true; }, error));
+        choose->click();
+        chooser = dialog->findChild<QFileDialog *>();
+        QVERIFY(chooser);
+        chooser->selectFile(fixture);
+        static_cast<QDialog *>(chooser)->accept();
+        QTRY_VERIFY(dialog->findChild<QMessageBox *>());
+        auto *review = dialog->findChild<QMessageBox *>();
+        QVERIFY(!button(review, "Replace…"));
+        auto *merge = button(review, "Merge");
+        QVERIFY(merge);
+        QVERIFY(store.collections().isEmpty());
+        merge->click();
+        QCOMPARE(store.items("subscriptions").size(), 1);
+        QCOMPARE(store.items("subscriptions").first().title, "Demo");
+        auto visibleMessage = [&](const QString &message) {
+            for (auto *label : panel->widget()->findChildren<QLabel *>())
+                if (label->text().contains(message))
+                    return !label->visibleRegion().isEmpty();
+            return false;
+        };
+        QTRY_VERIFY(visibleMessage("Library data merged."));
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        auto *backup = button(dialog, "Export JSON…");
+        QVERIFY(backup);
+        backup->click();
+        chooser = dialog->findChild<QFileDialog *>();
+        QVERIFY(chooser);
+        const auto destination = dir.filePath("linux.json");
+        chooser->selectFile(destination);
+        static_cast<QDialog *>(chooser)->accept();
+        QTRY_VERIFY(QFile::exists(destination));
+        QTRY_VERIFY(visibleMessage("Backup saved."));
+        const auto saved = decode(readDocument(destination, error));
+        QCOMPARE(saved.format, Format::Native);
+        QCOMPARE(saved.count, 1);
+        auto song = sample(Kind::Song);
+        song.extra.insert("playedMs", 8000);
+        store.save("history", song);
+        song.extra.insert("watchedAt", "2026-01-02T15:42:12.123Z");
+        store.save("history", song);
+        auto *format = dialog->findChild<QComboBox *>();
+        QVERIFY(format);
+        for (auto type : {Format::NewPipe, Format::MusicHistory, Format::PlayCounts}) {
+            QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+            format->setCurrentIndex(format->findData(static_cast<int>(type)));
+            const auto file = dir.filePath(type == Format::NewPipe        ? "subscriptions.json"
+                                           : type == Format::MusicHistory ? "plays.json"
+                                                                          : "counts.csv");
+            backup->click();
+            chooser = dialog->findChild<QFileDialog *>();
+            QVERIFY(chooser);
+            chooser->selectFile(file);
+            static_cast<QDialog *>(chooser)->accept();
+            QTRY_VERIFY(QFile::exists(file));
+            const auto bytes = readDocument(file, error);
+            QVERIFY2(error.isEmpty(), qPrintable(error));
+            if (type == Format::PlayCounts) {
+                QVERIFY(bytes.startsWith("trackId,title,artist,playCount"));
+                QVERIFY(bytes.endsWith(",2\r\n"));
+            } else {
+                QCOMPARE(decode(bytes).format, type);
+                if (type == Format::MusicHistory)
+                    QCOMPARE(QJsonDocument::fromJson(bytes).object().value("events").toArray().size(), 2);
+            }
+            QCOMPARE(bytes.contains("UCabcdefghijklmnopqrstuv"), type == Format::NewPipe);
+            QCOMPARE(bytes.contains("Café"), type != Format::NewPipe);
+        }
+        QVERIFY(store.switchProfile(store.addProfile("Another")));
+        QCOMPARE(store.count("subscriptions"), 0);
+        QTRY_VERIFY(!dialog || !dialog->isVisible());
+    }
+};
+
+QTEST_MAIN(TransferTest)
+#include "transfer_test.moc"

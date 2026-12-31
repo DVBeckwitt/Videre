@@ -1,0 +1,929 @@
+#include "core/app.h"
+#include "core/durable.h"
+#include "core/sources.h"
+
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QSignalSpy>
+#include <QTemporaryDir>
+#include <QTemporaryFile>
+#include <QTest>
+
+using namespace videre;
+
+namespace {
+
+MediaItem video(QString id) {
+    MediaItem item;
+    item.id = id;
+    item.title = "Video " + id;
+    item.durationMs = 60000;
+    return item;
+}
+
+MediaItem track(const QString &path) {
+    MediaItem item;
+    item.kind = Kind::LocalAudio;
+    item.url = QUrl::fromLocalFile(path);
+    item.id = "device:" + path;
+    item.extra = {{"libraryPath", true}};
+    return item;
+}
+
+struct Session {
+    QTemporaryDir dir;
+    Store store{dir.path()};
+    App app{store};
+
+    void allowRemote() {
+        QObject::connect(&app, &App::resolveRequested, &app, [this](quint64 id, const MediaItem &item) {
+            Source source;
+            source.item = item;
+            source.url = QUrl("http://127.0.0.1/" + item.id);
+            emit app.resolved(id, source);
+        });
+    }
+
+    void advance(qint64 position, PlaybackStatus status = PlaybackStatus::Playing) {
+        auto state = app.state();
+        state.status = status;
+        state.positionMs = position;
+        app.updateState(state);
+    }
+};
+
+}
+
+class CoreTest : public QObject {
+    Q_OBJECT
+private slots:
+    void playlistChangesAreAtomicOrderedAndProfileScoped() {
+        Session s;
+        auto first = video("playlist:One");
+        first.kind = Kind::Playlist;
+        auto second = video("playlist:Two");
+        second.kind = Kind::Playlist;
+        const auto profile = s.store.profileId();
+        const Items ordered{video("a"), video("b"), video("a")};
+        s.store.save("playlists", first);
+        s.store.replace(first.id, ordered);
+        s.store.save(second.id, video("occupied"));
+        QSignalSpy changed(&s.store, &Store::collectionChanged);
+        QString error;
+        QVERIFY(!s.store.replaceCollections(profile, {{"playlists", {second}}}, &error, first.id, second.id));
+        QVERIFY(!error.isEmpty());
+        QVERIFY(!s.store.replaceCollections(profile, {{"history", {}}}, &error));
+        QVERIFY(!s.store.replaceCollections("another", {{"playlists", {}}}, &error));
+        QVERIFY(!s.store.replaceCollections(profile, {}, &error, first.id, first.id));
+        QVERIFY(changed.isEmpty());
+        QCOMPARE(s.store.items("playlists").first().id, first.id);
+        QCOMPARE(s.store.count(first.id), 3);
+        s.store.clear(second.id);
+        s.store.save("deletedPlaylist:expired", video("expired"));
+        changed.clear();
+        const auto other = s.store.addProfile("Other");
+        connect(&s.store, &Store::collectionChanged, &s.store, [&](const QString &) {
+            if (s.store.profileId() != profile)
+                return;
+            QCOMPARE(s.store.count(first.id), 0);
+            QCOMPARE(s.store.count(second.id), 3);
+            QCOMPARE(s.store.count("deletedPlaylist:expired"), 0);
+            QCOMPARE(s.store.items("playlists").first().id, second.id);
+            QVERIFY(s.store.switchProfile(other));
+        });
+        QVERIFY(s.store.replaceCollections(profile, {{"playlists", {second}}, {"deletedPlaylist:expired", {}}},
+                                           &error, first.id, second.id));
+        QVERIFY(error.isEmpty());
+        QCOMPARE(changed.size(), 1);
+        QCOMPARE(s.store.profileId(), other);
+        QCOMPARE(s.store.count(second.id), 0);
+        QVERIFY(s.store.switchProfile(profile));
+        const auto moved = s.store.items(second.id);
+        QCOMPARE(moved.size(), ordered.size());
+        for (int i = 0; i < ordered.size(); ++i)
+            QCOMPARE(moved.at(i).id, ordered.at(i).id);
+    }
+
+    void bulkLookupsAreProfileScopedAndKeepCollectionOrder() {
+        Session s;
+        Items rows;
+        QStringList keys;
+        for (int i = 0; i < 1100; ++i) {
+            rows << video(QString::number(i));
+            keys.prepend(rows.last().key());
+        }
+        rows << rows.first();
+        keys << rows.first().key() << "0:absent";
+        s.store.replace("list", rows);
+        s.store.save("other", video("absent"));
+        s.store.setProgress(rows.first(), 900);
+        s.store.setProgress(rows.at(999), 18000);
+        s.store.setProgress(video("absent"), 2345);
+        const auto result = s.store.itemsByKeys("list", keys);
+        QCOMPARE(result.size(), rows.size());
+        for (int i = 0; i < rows.size(); ++i)
+            QCOMPARE(result.at(i).key(), rows.at(i).key());
+        const auto positions = s.store.progress(rows);
+        QCOMPARE(positions.size(), 2);
+        QCOMPARE(positions.value(rows.first().key()), 900);
+        QCOMPARE(positions.value(rows.at(999).key()), 18000);
+        QVERIFY(s.store.itemsByKeys("list", {}).isEmpty());
+        QVERIFY(s.store.progress(Items{}).isEmpty());
+        QVERIFY(s.store.switchProfile(s.store.addProfile("Separate")));
+        QVERIFY(s.store.itemsByKeys("list", keys).isEmpty());
+        QVERIFY(s.store.progress(rows).isEmpty());
+    }
+
+    void desktopPreferencesRoundTripWithoutAccountOrNetworkSettings() {
+        Session s;
+        s.store.setSetting("startupPage", "library");
+        const QVariantMap sound{{"pitch", -2}, {"transition", 4}, {"preamp", 0.5}, {"skipSilence", false},
+                                {"bands", QVariantList{0, 0, 0, 1, 2, 3, 4, 5, 0, -4}}};
+        const QVariantMap performance{{"cacheSeconds", 25}, {"cacheMiB", 24}, {"hardwareDecoding", true},
+                                      {"decoderThreads", 2}, {"localPrefetch", 1}, {"resumeAfterReconnect", false}};
+        s.store.setSetting("playbackPerformance", performance);
+        s.store.setSetting("playbackSound", sound);
+        s.store.setSetting("sponsorBlockPolicies", QVariantMap{{"sponsor", "prompt"}, {"intro", "off"}});
+        s.store.setSetting("network/videoHeight", 1080);
+        s.store.setSetting("network/audioKbps", -1);
+        s.store.setSetting("catalogDensity", "compact");
+        s.store.setSetting("catalogLayout", "list");
+        s.store.setSetting("musicSections", QStringList{"playlists", "onRepeat"});
+        s.store.setSetting("hiddenSidebarItems", QStringList{"downloads"});
+        s.store.setSetting("musicPlaylistShortcuts", QStringList{"playlist:Late set"});
+        s.store.setSetting("blackBackground", true);
+        s.store.setSetting("closeToTray", true);
+        s.store.setSetting("instances", QStringList{"untrusted"});
+        s.store.setSetting("sessionId", "private");
+        auto group = video("33e232f1-5473-4bdd-86c6-060f0ca44eae");
+        group.kind = Kind::Playlist;
+        group.extra["channelIds"] = QJsonArray{"UC123", "UC234"};
+        s.store.save("subscriptionGroups", group);
+        const auto snapshot = s.store.exportProfile();
+        QVERIFY(s.store.switchProfile(s.store.addProfile("New")));
+        QString error;
+        QVERIFY2(s.store.importProfile(snapshot, true, &error), qPrintable(error));
+        QCOMPARE(s.store.setting("startupPage").toString(), "library");
+        QCOMPARE(s.store.setting("sponsorBlockPolicies").toMap().value("sponsor").toString(), "prompt");
+        QCOMPARE(s.store.setting("network/videoHeight").toInt(), 1080);
+        QCOMPARE(s.store.setting("playbackSound").toMap(), sound);
+        QCOMPARE(s.store.setting("playbackPerformance").toMap(), performance);
+        QCOMPARE(s.store.setting("network/audioKbps").toInt(), -1);
+        QCOMPARE(s.store.setting("catalogLayout").toString(), "list");
+        QCOMPARE(s.store.setting("catalogDensity").toString(), "compact");
+        QCOMPARE(s.store.setting("musicSections").toStringList(), (QStringList{"playlists", "onRepeat"}));
+        QCOMPARE(s.store.setting("hiddenSidebarItems").toStringList(), QStringList{"downloads"});
+        QCOMPARE(s.store.setting("musicPlaylistShortcuts").toStringList(), QStringList{"playlist:Late set"});
+        QVERIFY(s.store.setting("blackBackground").toBool());
+        QVERIFY(s.store.setting("closeToTray").toBool());
+        QVERIFY(!s.store.setting("sessionId").isValid());
+        QVERIFY(!s.store.setting("instances").isValid());
+        const auto groups = s.store.items("subscriptionGroups");
+        QCOMPARE(groups.size(), 1);
+        QCOMPARE(groups.first().extra.value("channelIds"), group.extra.value("channelIds"));
+    }
+
+    void archiveRestoresFiltersFoldersAndLearningBoundaries() {
+        Session s;
+        auto row = video("rule-1");
+        row.kind = Kind::Playlist;
+        row.title = "From favorites";
+        row.extra = {{"titleContains", "Café"}, {"artistContains", "Loic"}, {"albumContains", ""},
+                     {"minimumRating", 4}, {"limit", 50}, {"sort", "title"}, {"descending", true}};
+        s.store.save("musicRules", row);
+        auto list = video("playlist:One");
+        list.kind = Kind::Playlist;
+        list.extra.insert("folder", "Jazz/Live");
+        s.store.save("playlists", list);
+        auto ignored = video("id123456789");
+        ignored.kind = Kind::Song;
+        s.store.save("ignoredMusic", ignored);
+        auto heard = video("id987654321");
+        heard.kind = Kind::Song;
+        heard.extra = {{"playlistId", "local:old"}, {"playedMs", 3000},
+                       {"watchedAt", "2026-01-01T04:12:17.000Z"}};
+        s.store.save("history", heard);
+        heard.extra.insert("playlistId", "local:new");
+        heard.extra.insert("watchedAt", "2026-12-31T04:12:17.000Z");
+        s.store.save("history", heard);
+        const QString hash(64, 'a');
+        const QVariantMap timeline{{"reset", 1000}, {"pause", 5000},
+                                   {"ranges", QVariantList{QVariant{QVariantList{2000, 4000}}}}};
+        s.store.setSetting("ranking/excludedPlaylists", QStringList{hash});
+        s.store.setSetting("ranking/musicTimeline", timeline);
+        s.store.setSetting("watchLearningEnabled", false);
+        s.store.setSetting("musicLearningEnabled", false);
+        s.store.setSetting("watchSubscriptionInterests", QStringList{"Birds"});
+        s.store.setSetting("musicSubscriptionInterests", QStringList{"Jazz"});
+        s.store.setSetting("music-starter-artists-v1", QVariantList{QVariantMap{{"name", "Åsa"}}});
+        const auto archive = s.store.exportProfiles();
+        const auto original = s.store.profileId();
+        QString error;
+        QVERIFY2(s.store.restoreProfiles(archive, &error), qPrintable(error));
+        for (const auto &id : s.store.profiles().keys())
+            if (id != original)
+                QVERIFY(s.store.switchProfile(id));
+        QCOMPARE(s.store.items("musicRules").value(0).extra, row.extra);
+        QCOMPARE(s.store.items("playlists").value(0).extra.value("folder").toString(), "Jazz/Live");
+        QCOMPARE(s.store.items("ignoredMusic").value(0).id, ignored.id);
+        const auto extra = s.store.items("history").value(0).extra;
+        QCOMPARE(extra.value("playlistId").toString(), "local:new");
+        QCOMPARE(extra.value("musicPlays").toArray().at(0).toObject().value("playlistId").toString(), "local:old");
+        QCOMPARE(s.store.setting("ranking/excludedPlaylists").toStringList(), QStringList{hash});
+        QCOMPARE(s.store.setting("ranking/musicTimeline").toMap(), timeline);
+        QVERIFY(!s.store.setting("watchLearningEnabled", true).toBool());
+        QVERIFY(!s.store.setting("musicLearningEnabled", true).toBool());
+        QCOMPARE(s.store.setting("watchSubscriptionInterests").toStringList(), QStringList{"Birds"});
+        QCOMPARE(s.store.setting("musicSubscriptionInterests").toStringList(), QStringList{"Jazz"});
+        QCOMPARE(s.store.setting("music-starter-artists-v1").toList().first().toMap().value("name").toString(), "Åsa");
+        auto broken = s.store.exportProfile();
+        auto settings = broken.value("settings").toObject();
+        settings.insert("ranking/musicTimeline", QJsonObject{{"reset", -1}, {"ranges", QJsonArray{"broken"}}});
+        broken.insert("settings", settings);
+        QVERIFY(!s.store.importProfile(broken, true, &error));
+        QCOMPARE(s.store.setting("ranking/musicTimeline").toMap(), timeline);
+    }
+
+    void privateOriginsAreKeptForLocalPlaybackOnly() {
+        Session s;
+        auto item = video("id987654321");
+        item.isPublic = true;
+        item.instanceId = "origin";
+        item.extra = {{"authenticated", true}, {"isListed", false}, {"temporary", "ignore"}};
+        const auto durable = storedPlaybackItem(item);
+        QCOMPARE(durable.instanceId, item.instanceId);
+        QVERIFY(!durable.isPublic);
+        QVERIFY(!durable.extra.contains("temporary"));
+        QVERIFY(durable.extra.value("authenticated").toBool());
+        QVERIFY(!durable.extra.value("isListed").toBool(true));
+        s.store.save("favorites", durable);
+        const auto profile = s.store.exportProfile();
+        QVERIFY(!profile.value("collections").toObject().contains("favorites"));
+        QString error;
+        QVERIFY(s.store.importProfile(profile, true, &error));
+        QCOMPARE(s.store.items("favorites").value(0).instanceId, item.instanceId);
+    }
+
+    void modelsRoundTrip() {
+        auto item = video("id");
+        item.title = QString::fromUtf8("Café – 秋");
+        item.url = QUrl::fromLocalFile("/tmp/a # 1");
+        item.durationMs = qint64(1) << 40;
+        item.extra = {{"title", item.title}, {"favorite", true}};
+        item.kind = Kind::Episode;
+        QVERIFY(item.isAudio());
+        item.extra["mime"] = "video/mp4";
+        QVERIFY(!item.isAudio());
+        QVERIFY(item.isPlayable());
+        QCOMPARE(MediaItem::fromJson(item.toJson()).toJson(), item.toJson());
+        auto invalid = item.toJson();
+        invalid["kind"] = -1;
+        QVERIFY(MediaItem::fromJson(invalid).id.isEmpty());
+    }
+
+    void collectionOrderAndPaging() {
+        Session s;
+        const auto a = video("a"), b = video("b");
+        s.store.save("favorites", a);
+        s.store.save("favorites", b);
+        s.store.save("favorites", a);
+        QCOMPARE(s.store.count("favorites"), 2);
+        QCOMPARE(s.store.items("favorites", 1).first().id, "a");
+        QCOMPARE(s.store.items("favorites", 1, 1).first().id, "b");
+        s.store.replace("playlist:test", {a, b, a});
+        QCOMPARE(s.store.count("playlist:test"), 3);
+        QVERIFY(s.store.contains("playlist:test", a));
+        s.store.remove("favorites", b);
+        QVERIFY(!s.store.contains("favorites", b));
+        QVERIFY(s.store.contains("playlist:test", b));
+        QVERIFY(!s.store.addProfile("  ").size());
+        QVERIFY(!s.store.removeProfile(s.store.profileId()));
+    }
+
+    void removingProfileDeletesOnlyItsPrivateData() {
+        Session s;
+        const auto first = s.store.profileId();
+        const auto second = s.store.addProfile("Second");
+        QVERIFY(s.store.switchProfile(second));
+        const auto folder = s.store.profileDir();
+        QFile external(s.dir.filePath("music.flac"));
+        QVERIFY(external.open(QFile::WriteOnly));
+        external.write("music");
+        external.close();
+        QFile file(folder + "/episode");
+        QVERIFY(file.open(QFile::WriteOnly));
+        file.close();
+        QVERIFY(QFile::link(external.fileName(), folder + "/link"));
+        QVERIFY(s.store.switchProfile(first));
+        QSignalSpy removed(&s.store, &Store::profileRemoved);
+        QVERIFY(!s.store.removeProfile(first));
+        QCOMPARE(removed.count(), 0);
+        QVERIFY(s.store.removeProfile(second));
+        QCOMPARE(removed.count(), 1);
+        QCOMPARE(removed.first().first().toString(), second);
+        QVERIFY(!QFileInfo::exists(folder));
+        QVERIFY(QFileInfo::exists(external.fileName()));
+        QVERIFY(!s.store.removeProfile(".."));
+    }
+
+    void erasedHistoryCannotRestoreProgressOrListeningEvents() {
+        Session s;
+        QSignalSpy erased(&s.store, &Store::historyErased);
+        auto song = video("first-track");
+        song.kind = Kind::Song;
+        s.store.save("history", song);
+        s.store.setProgress(song, 9000);
+        const auto event = [](const QString &id, const QString &trackId) {
+            auto item = video(id);
+            item.kind = Kind::Song;
+            item.extra["text"] = QString::fromUtf8(QJsonDocument(QJsonObject{{"trackId", trackId}})
+                                                       .toJson(QJsonDocument::Compact));
+            return item;
+        };
+        s.store.save("musicListeningEvents", event("first", song.id));
+        s.store.save("musicListeningEvents", event("second", "other-track"));
+        s.store.save("musicListeningEvents", event("third", song.id));
+        s.store.remove("history", song);
+        QCOMPARE(s.store.progress(song), 0);
+        QCOMPARE(s.store.count("musicListeningEvents"), 1);
+        QCOMPARE(s.store.items("musicListeningEvents").first().id, "second");
+        QCOMPARE(erased.size(), 0);
+        const auto clip = video("first-video");
+        s.store.save("history", clip);
+        s.store.save("watchState", clip);
+        s.store.save("watchState", video("unrelated"));
+        s.store.setProgress(clip, 13000);
+        s.store.remove("history", clip);
+        QCOMPARE(erased.size(), 1);
+        QCOMPARE(s.store.count("watchState"), 1);
+        QVERIFY(!s.store.contains("watchState", clip));
+        QCOMPARE(erased.first().first().toString(), clip.id);
+        s.store.setProgress(clip, 15000);
+        s.store.clear("history");
+        QCOMPARE(s.store.progress(clip), 0);
+        QCOMPARE(s.store.count("musicListeningEvents"), 0);
+        QCOMPARE(s.store.count("watchState"), 0);
+        QCOMPARE(erased.size(), 2);
+        QVERIFY(erased.last().first().toString().isEmpty());
+    }
+
+    void watchStateIsUniqueAndRespectsManualOverrideUntilNextPlay() {
+        Session s;
+        auto item = video("first-video");
+        item.extra["watchedAt"] = "2026-12-31T00:00:00.000Z";
+        item.extra["positionMs"] = 2000;
+        const auto status = [&] {
+            const auto record = s.store.items("watchState").value(0);
+            return QJsonDocument::fromJson(record.extra.value("text").toString().toUtf8()).object();
+        };
+        s.store.save("history", item);
+        QVERIFY(status().value("localPlayback").toBool());
+        QVERIFY(!status().value("completed").toBool());
+        item.extra["positionMs"] = 54000;
+        s.store.save("history", item);
+        QCOMPARE(s.store.count("watchState"), 1);
+        QVERIFY(status().value("completed").toBool());
+        auto record = s.store.items("watchState").first();
+        auto values = status();
+        values["manualWatched"] = false;
+        values["completed"] = false;
+        record.extra["text"] = QString::fromUtf8(QJsonDocument(values).toJson(QJsonDocument::Compact));
+        s.store.save("watchState", record);
+        s.store.save("history", item);
+        QCOMPARE(status().value("manualWatched"), QJsonValue(false));
+        QVERIFY(!status().value("completed").toBool());
+        item.extra["watchedAt"] = "2026-12-31T01:00:00.000Z";
+        s.store.save("history", item);
+        QVERIFY(!status().contains("manualWatched"));
+        QVERIFY(status().value("completed").toBool());
+        QCOMPARE(s.store.count("watchState"), 1);
+    }
+
+    void removingMusicByDateAndRecordingPreservesOtherHistory() {
+        Session s;
+        const auto movie = video("movie");
+        s.store.save("history", movie);
+        s.store.setProgress(movie, 8000);
+        auto song = video("QAfixture01");
+        song.kind = Kind::Song;
+        for (int i = 1; i <= 3; ++i) {
+            const auto playedAt = QDateTime::fromMSecsSinceEpoch(i * 1000).toUTC().toString(Qt::ISODateWithMs);
+            song.extra = {{"watchedAt", playedAt}, {"playedMs", i * 500},
+                          {"playlistId", QString("local:%1").arg(i)}, {"playlistTitle", "set"}};
+            s.store.save("history", song);
+            auto event = video(QString::number(i));
+            event.kind = Kind::Song;
+            const QJsonObject data{{"trackId", song.id}, {"playedAt", playedAt}};
+            event.extra["text"] = QString::fromUtf8(QJsonDocument(data).toJson(QJsonDocument::Compact));
+            s.store.save("musicListeningEvents", event);
+        }
+        s.store.setProgress(song, 3000);
+        s.store.removeMusicHistory(song.id, 2000);
+        QCOMPARE(s.store.items("history").first().extra.value("musicPlays").toArray().size(), 1);
+        QCOMPARE(s.store.count("musicListeningEvents"), 2);
+        QCOMPARE(s.store.progress(song), 3000);
+        s.store.removeMusicHistory(song.id, 3000);
+        QCOMPARE(s.store.items("history").first().extra.value("playedMs").toInt(), 500);
+        QCOMPARE(s.store.items("history").first().extra.value("playlistId").toString(), "local:1");
+        QVERIFY(!s.store.items("history").first().extra.contains("playlistTitle"));
+        const auto savedAt = QDateTime::currentMSecsSinceEpoch();
+        s.store.save("favorites", song);
+        QVERIFY(s.store.items("favorites").first().extra.value("savedAt").toInteger() >= savedAt);
+        QCOMPARE(s.store.progress(song), 0);
+        QCOMPARE(s.store.count("musicListeningEvents"), 1);
+        s.store.removeMusicHistory();
+        QCOMPARE(s.store.count("history"), 1);
+        QCOMPARE(s.store.count("musicListeningEvents"), 0);
+        QCOMPARE(s.store.progress(movie), 8000);
+        QCOMPARE(s.store.items("history").first().id, movie.id);
+    }
+
+    void pausedMusicHistoryDoesNotResumeWritingMidSong() {
+        Session s;
+        s.allowRemote();
+        auto song = video("QAfixture01");
+        song.kind = Kind::Song;
+        QSignalSpy records(&s.app, &App::musicListeningRecorded);
+        s.store.setSetting("musicHistoryRecordingPaused", true);
+        s.app.play(song);
+        QTRY_VERIFY(!s.app.source().url.isEmpty());
+        s.advance(5000);
+        s.store.setSetting("musicHistoryRecordingPaused", false);
+        s.advance(10000, PlaybackStatus::Paused);
+        QCOMPARE(records.size(), 0);
+        QCOMPARE(s.store.progress(song), 0);
+        s.app.play(song);
+        QTRY_VERIFY(!s.app.source().url.isEmpty());
+        s.advance(1000);
+        QCOMPARE(records.size(), 1);
+        s.store.removeMusicHistory(song.id);
+        s.advance(11000, PlaybackStatus::Paused);
+        QCOMPARE(records.size(), 1);
+        QCOMPARE(s.store.count("history"), 0);
+        QCOMPARE(s.store.progress(song), 0);
+    }
+
+    void multipleProfileRestoreIsAtomicPrivateAndNeverSwitchesProfiles() {
+        Session s;
+        const auto first = s.store.profileId();
+        s.store.save("watchLater", video("one"));
+        s.store.setSetting("syncRemembered", true);
+        s.store.setSetting("instances", "test placeholder");
+        const auto second = s.store.addProfile("Work");
+        QVERIFY(s.store.switchProfile(second));
+        s.store.save("watchLater", video("two"));
+        s.store.setSetting("musicHistoryRecordingPaused", true);
+        const auto before = s.store.profiles();
+        QSignalSpy switching(&s.store, &Store::profileAboutToChange);
+        const auto rows = s.store.exportProfiles();
+        QCOMPARE(rows.size(), 2);
+        QVERIFY(!QJsonDocument(rows).toJson().contains("test placeholder"));
+        QVERIFY(!QJsonDocument(rows).toJson().contains("syncRemembered"));
+        for (const auto &row : rows) {
+            const auto buckets = row.toObject().value("profile").toObject().value("collections").toObject();
+            const auto item = buckets.value("watchLater").toArray().first().toObject();
+            QVERIFY(!item.contains("url"));
+            QVERIFY(!item.contains("thumbnail"));
+            QVERIFY(!item.contains("live"));
+            QCOMPARE(item.value("durationMs").toInteger(), 60000);
+        }
+        auto malformed = rows;
+        auto entry = rows.at(1).toObject();
+        entry["profile"] = QJsonObject{};
+        malformed[1] = entry;
+        QString reason;
+        QVERIFY(!s.store.restoreProfiles(malformed, &reason));
+        QVERIFY(!reason.isEmpty());
+        QCOMPARE(s.store.profiles(), before);
+        QVERIFY(!s.store.restoreProfiles({rows.first(), rows.first()}, &reason));
+        QCOMPARE(s.store.profiles(), before);
+        QVERIFY(s.store.restoreProfiles(rows, &reason));
+        QVERIFY(reason.isEmpty());
+        QCOMPARE(s.store.profiles().size(), 4);
+        QCOMPARE(s.store.profileId(), second);
+        QCOMPARE(switching.size(), 0);
+        const auto profiles = s.store.profiles();
+        for (auto it = profiles.cbegin(); it != profiles.cend(); ++it) {
+            if (it.key() == first || it.key() == second)
+                continue;
+            QVERIFY(s.store.switchProfile(it.key()));
+            const bool work = it.value() == "Work";
+            QCOMPARE(s.store.items("watchLater").value(0).id, work ? "two" : "one");
+            QCOMPARE(s.store.setting("musicHistoryRecordingPaused", false).toBool(), work);
+        }
+    }
+
+    void searchRetentionIsBoundedPerProfileAndRevocable() {
+        Session s;
+        for (int i = 0; i < 31; ++i)
+            s.store.save("searchHistory", video(QString::number(i)));
+        QCOMPARE(s.store.count("searchHistory"), 12);
+        s.store.setSetting("searchHistoryLimit", 3);
+        QCOMPARE(s.store.count("searchHistory"), 3);
+        QCOMPARE(s.store.items("searchHistory").last().id, "28");
+        s.store.setSetting("incognito", true);
+        s.store.save("searchHistory", video("private"));
+        QCOMPARE(s.store.items("searchHistory").first().id, "30");
+        s.store.setSetting("incognito", false);
+        s.store.setSetting("rememberSearch", false);
+        QCOMPARE(s.store.count("searchHistory"), 0);
+        s.store.save("searchHistory", video("disabled"));
+        QCOMPARE(s.store.count("searchHistory"), 0);
+        s.store.setSetting("rememberSearch", true);
+        QCOMPARE(s.store.count("searchHistory"), 0);
+        QVERIFY_EXCEPTION_THROWN(s.store.setSetting("searchHistoryLimit", 31), std::invalid_argument);
+    }
+
+    void clearHistoryDropsPendingQueueAndActivePlaybackResume() {
+        Session s;
+        s.allowRemote();
+        const auto original = s.store.profileId();
+        auto item = video("movie");
+        auto other = video("next");
+        s.app.play(item);
+        QTRY_VERIFY(!s.app.source().url.isEmpty());
+        s.advance(18000);
+        s.store.replace("playbackQueue", {item, other});
+        s.store.setSetting("queueIndex", 1);
+        s.app.enqueue(other);
+        s.store.clear("history");
+        s.advance(23000, PlaybackStatus::Paused);
+        QVERIFY(s.store.switchProfile(s.store.addProfile("temp")));
+        QVERIFY(s.store.switchProfile(original));
+        QVERIFY(s.app.queue().isEmpty());
+        QCOMPARE(s.store.count("history"), 0);
+        QCOMPARE(s.store.count("playbackQueue"), 0);
+        QVERIFY(!s.store.setting("queueIndex").isValid());
+        QCOMPARE(s.store.progress(item), 0);
+    }
+
+    void availableDownloadsTakePrecedenceAndMatchedSongsKeepIdentity() {
+        Session s;
+        auto song = video("song");
+        song.kind = Kind::Song;
+        QTemporaryFile local(s.dir.filePath("local-XXXXXX"));
+        QTemporaryFile copy(s.dir.filePath("saved-XXXXXX"));
+        QVERIFY(local.open() && copy.open());
+        auto match = track(local.fileName());
+        auto saved = song;
+        saved.url = QUrl::fromLocalFile(copy.fileName());
+        saved.extra["downloaded"] = true;
+        auto &sources = PlaybackSources::forApp(s.app);
+        sources.localSong = [match](const MediaItem &) { return match; };
+        sources.download = [saved](const MediaItem &) { return saved; };
+        s.app.setLocalValidator([](const MediaItem &) { return true; });
+        QSignalSpy remote(&s.app, &App::resolveRequested);
+        s.app.play(song);
+        QTRY_COMPARE(s.app.source().url, saved.url);
+        QVERIFY(remote.isEmpty());
+        sources.download = {};
+        s.app.play(song);
+        QTRY_COMPARE(s.app.source().url, match.url);
+        QCOMPARE(s.app.source().item.id, song.id);
+        QCOMPARE(s.app.source().extra.value("localTrack").toObject().value("id").toString(), match.id);
+        s.app.setLocalValidator([](const MediaItem &) { return false; });
+        s.app.play(song);
+        QTRY_COMPARE(remote.size(), 1);
+        s.app.setLocalValidator([](const MediaItem &) { return true; });
+        s.app.resolve(song, true, true);
+        QTRY_COMPARE(remote.size(), 2);
+        QVERIFY(remote.last().at(3).toBool());
+    }
+
+    void profileSwitchRetiresLiveRequestsAndProgress() {
+        Session s;
+        s.allowRemote();
+        const auto original = s.store.profileId();
+        const auto other = s.store.addProfile("Other");
+        QSignalSpy cancel(&s.app, &App::cancelRequested);
+        QSignalSpy stop(&s.app, &App::stopRequested);
+        s.store.setInstances({{"one", "One", QUrl("https://example.org"), {}}});
+        s.store.setSetting("palette", "gruvbox");
+        s.app.play(video("a"));
+        QTRY_VERIFY(!s.app.source().url.isEmpty());
+        s.advance(10500);
+        auto pending = s.app.query({});
+        QVERIFY(s.store.switchProfile(other));
+        QCOMPARE(s.app.state().status, PlaybackStatus::Stopped);
+        QCOMPARE(s.app.queue().size(), 0);
+        QVERIFY(s.app.source().url.isEmpty());
+        QCOMPARE(stop.size(), 1);
+        QCOMPARE(cancel.size(), 1);
+        QCOMPARE(cancel.first().first().toULongLong(), pending);
+        QCOMPARE(s.store.count("history"), 0);
+        QVERIFY(s.store.instances().isEmpty());
+        QCOMPARE(s.store.setting("palette", "purple").toString(), "purple");
+        QVERIFY(s.store.switchProfile(original));
+        QCOMPARE(s.store.progress(video("a")), 10500);
+        QCOMPARE(s.app.state().positionMs, 10500);
+        QCOMPARE(s.app.queue().size(), 1);
+        QCOMPARE(s.store.items("history").first().id, "a");
+        QCOMPARE(s.store.instances().first().name, "One");
+        QCOMPARE(s.store.setting("palette").toString(), "gruvbox");
+        QVERIFY(s.store.removeProfile(other));
+        QVERIFY(!s.store.switchProfile(other));
+    }
+
+    void noLatePlaybackAfterStopOrReplacement() {
+        Session s;
+        QSignalSpy requests(&s.app, &App::resolveRequested);
+        QSignalSpy starts(&s.app, &App::playRequested);
+        s.app.play(video("old"));
+        QTRY_COMPARE(requests.size(), 1);
+        s.app.play(video("new"));
+        QTRY_COMPARE(requests.size(), 2);
+        Source stale;
+        stale.url = QUrl("http://127.0.0.1/old");
+        stale.item = video("old");
+        emit s.app.resolved(requests.first().first().toULongLong(), stale);
+        QVERIFY(starts.isEmpty());
+        QCOMPARE(s.app.state().item.id, "new");
+        s.app.toggle();
+        emit s.app.resolved(requests.last().first().toULongLong(), stale);
+        QVERIFY(starts.isEmpty());
+        QCOMPARE(s.app.state().status, PlaybackStatus::Stopped);
+        QCOMPARE(s.app.queue().size(), 1);
+        QCOMPARE(s.app.state().item.id, "new");
+    }
+
+    void validateOpenFilesAndUpdateQueue() {
+        Session s;
+        QTemporaryFile original(s.dir.filePath("original-XXXXXX"));
+        QTemporaryFile replacement(s.dir.filePath("new-XXXXXX"));
+        QVERIFY(original.open());
+        QVERIFY(replacement.open());
+        const auto a = track(original.fileName());
+        const auto b = track(replacement.fileName());
+        QSignalSpy remote(&s.app, &App::resolveRequested);
+        QSignalSpy play(&s.app, &App::playRequested);
+        s.app.play(a);
+        QTRY_COMPARE(s.app.state().status, PlaybackStatus::Error);
+        s.app.setLocalValidator([](const MediaItem &) { return true; });
+        auto cue = a;
+        cue.extra["cuePath"] = s.dir.filePath("disc.cue");
+        s.app.playQueue({a, cue, a});
+        QTRY_COMPARE(play.size(), 1);
+        s.advance(2000);
+        s.app.replaceLocalFile(a.url, b);
+        QCOMPARE(s.app.queue().at(0).url, b.url);
+        QCOMPARE(s.app.queue().at(1).url, a.url);
+        QCOMPARE(s.app.queue().at(2).url, b.url);
+        QCOMPARE(s.app.state().item.url, b.url);
+        QCOMPARE(s.app.state().positionMs, 2000);
+        QCOMPARE(s.app.state().status, PlaybackStatus::Playing);
+        QCOMPARE(play.size(), 1);
+        s.app.play(track(s.dir.filePath("missing")));
+        QTRY_COMPARE(s.app.state().status, PlaybackStatus::Error);
+        QVERIFY(remote.isEmpty());
+    }
+
+    void queueNavigationKeepsActiveIdentity() {
+        Session s;
+        s.allowRemote();
+        s.app.playQueue({video("a"), video("b"), video("c")}, 1);
+        QVERIFY(s.app.canGoNext() && s.app.canGoPrevious());
+        s.app.move(1, 2);
+        QCOMPARE(s.app.currentIndex(), 2);
+        QCOMPARE(s.app.queue().at(2).id, "b");
+        QVERIFY(!s.app.canGoNext());
+        s.app.removeAt(0);
+        QCOMPARE(s.app.currentIndex(), 1);
+        s.app.enqueue(video("d"), true);
+        QVERIFY(s.app.canGoNext());
+        s.app.next();
+        QCOMPARE(s.app.state().item.id, "d");
+        s.app.setRepeat(Repeat::All);
+        s.app.next();
+        QCOMPARE(s.app.state().item.id, "c");
+        s.app.setRepeat(Repeat::One);
+        QTRY_VERIFY(!s.app.source().url.isEmpty());
+        s.advance(59900);
+        s.app.finished();
+        QCOMPARE(s.app.state().item.id, "c");
+        QCOMPARE(s.app.state().positionMs, 0);
+        s.app.clearQueue();
+        QVERIFY(!s.app.canGoNext() && !s.app.canGoPrevious());
+        QCOMPARE(s.app.currentIndex(), -1);
+    }
+
+    void shuffleDoesNotRepeatOrSkipHistory() {
+        Session s;
+        s.app.playQueue({video("a"), video("b"), video("c"), video("d")});
+        s.app.setShuffle(true);
+        QSet<QString> played{s.app.state().item.id};
+        for (int i = 0; i < 3; ++i) {
+            QVERIFY(s.app.canGoNext());
+            s.app.next();
+            played.insert(s.app.state().item.id);
+        }
+        QCOMPARE(played.size(), 4);
+        QVERIFY(!s.app.canGoNext());
+        const auto last = s.app.state().item.id;
+        s.app.previous();
+        QVERIFY(s.app.canGoNext());
+        s.app.next();
+        QCOMPARE(s.app.state().item.id, last);
+    }
+
+    void offlineRestartAndEphemeralFiles() {
+        QTemporaryDir dir;
+        QTemporaryFile file(dir.filePath("song-XXXXXX"));
+        QVERIFY(file.open());
+        auto local = track(file.fileName());
+        auto transient = local;
+        transient.id = "file:another";
+        transient.extra = {{"openedFile", true}};
+        {
+            Store store(dir.path());
+            App app(store);
+            app.setLocalValidator([](const MediaItem &) { return true; });
+            app.playQueue({transient, local, local}, 1);
+            QTRY_VERIFY(!app.source().url.isEmpty());
+            auto state = app.state();
+            state.status = PlaybackStatus::Playing;
+            state.positionMs = 14000;
+            app.updateState(state);
+        }
+        Store store(dir.path());
+        App app(store);
+        QCOMPARE(app.queue().size(), 2);
+        QCOMPARE(app.currentIndex(), 0);
+        QCOMPARE(app.state().positionMs, 14000);
+        QCOMPARE(app.state().status, PlaybackStatus::Stopped);
+        QCOMPARE(store.count("history"), 1);
+        QCOMPARE(store.progress(transient), 0);
+        app.setLocalValidator([](const MediaItem &) { return true; });
+        QSignalSpy starts(&app, &App::playRequested);
+        app.toggle();
+        QTRY_COMPARE(starts.size(), 1);
+        QCOMPARE(starts.first().at(1).toLongLong(), 14000);
+    }
+
+    void importUsesPortableAllowListAndValidatesBeforeReplacing() {
+        Session s;
+        auto item = video("abc");
+        item.instanceId = "private-instance";
+        item.url = QUrl("https://example.org/?token=secret");
+        item.thumbnail = QUrl("http://127.0.0.1/secret");
+        item.extra = {{"auth", "secret"}, {"music", true}, {"portablePlaylistId", "local:abc"}};
+        item.isPublic = true;
+        s.store.setInstances({{"secret", "secret", QUrl("https://example.org"), {}}});
+        s.store.setSetting("token", "secret");
+        s.store.setSetting("theme", "light");
+        s.store.setSetting("volume", .25);
+        s.store.setSetting("recommendations", false);
+        s.store.setSetting("blockedTopics", QStringList{"tennis", "motorcycles"});
+        s.store.save("subscriptions", item);
+        s.store.save("favorites", track("/secret/path"));
+        s.store.save("downloads", item);
+        s.store.setProgress(item, 4352);
+        const auto backup = s.store.exportProfile();
+        QVERIFY(!QJsonDocument(backup).toJson().contains("secret"));
+        QVERIFY(!QJsonDocument(backup).toJson().contains("private-instance"));
+        auto bad = backup;
+        bad["settings"] = QJsonObject{{"volume", 5.0}};
+        QString error;
+        QVERIFY(!s.store.importProfile(bad, true, &error));
+        QVERIFY(!error.isEmpty());
+        QCOMPARE(s.store.count("subscriptions"), 1);
+        QVERIFY(s.store.switchProfile(s.store.addProfile("Target")));
+        s.store.setSetting("theme", "dark");
+        s.store.save("subscriptions", video("existing"));
+        QVERIFY(s.store.importProfile(backup, false, &error));
+        QVERIFY(s.store.importProfile(backup, false, &error));
+        QCOMPARE(s.store.count("subscriptions"), 2);
+        QCOMPARE(s.store.items("subscriptions").at(0).id, "abc");
+        QCOMPARE(s.store.setting("theme").toString(), "dark");
+        QVERIFY(s.store.importProfile(backup, true, &error));
+        QCOMPARE(s.store.count("subscriptions"), 1);
+        QCOMPARE(s.store.count("downloads"), 0);
+        QCOMPARE(s.store.setting("theme").toString(), "light");
+        QCOMPARE(s.store.setting("blockedTopics").toStringList().size(), 2);
+        QVERIFY(!s.store.setting("recommendations", true).toBool());
+        QCOMPARE(s.store.progress(item), 4352);
+        const auto restored = s.store.items("subscriptions").first();
+        QVERIFY(!restored.isPublic);
+        QVERIFY(restored.extra.value("music").toBool());
+        QCOMPARE(restored.extra.value("portablePlaylistId").toString(), "local:abc");
+        QVERIFY(restored.url.isEmpty() && restored.thumbnail.isEmpty());
+    }
+
+    void replacingPortableDataKeepsLocalRecords() {
+        Session s;
+        auto item = track("/tmp/example.ogg");
+        s.store.save("favorites", item);
+        s.store.save("favorites", video("old"));
+        const QJsonObject blank{{"version", 1}, {"settings", QJsonObject{}},
+                                {"collections", QJsonObject{}}, {"progress", QJsonObject{}}};
+        QVERIFY(s.store.importProfile(blank, true, nullptr));
+        QCOMPARE(s.store.count("favorites"), 1);
+        QVERIFY(s.store.contains("favorites", item));
+    }
+
+    void privateListeningCannotLeakThroughDeferredWrite() {
+        Session s;
+        s.allowRemote();
+        auto item = video("private");
+        s.store.setSetting("incognito", true);
+        s.app.play(item);
+        QTRY_VERIFY(!s.app.source().url.isEmpty());
+        s.advance(2000);
+        s.store.setSetting("incognito", false);
+        s.advance(4200);
+        s.app.stop();
+        const auto original = s.store.profileId();
+        QVERIFY(s.store.switchProfile(s.store.addProfile("Second")));
+        QVERIFY(s.store.switchProfile(original));
+        QCOMPARE(s.store.progress(item), 0);
+        QCOMPARE(s.store.count("history"), 0);
+        QVERIFY(s.app.queue().isEmpty());
+    }
+
+    void completionUpdatesHistoryAndClearsResume() {
+        Session s;
+        s.allowRemote();
+        auto item = video("finished");
+        s.app.play(item);
+        QTRY_VERIFY(!s.app.source().url.isEmpty());
+        s.advance(200);
+        s.advance(20200, PlaybackStatus::Paused);
+        QCOMPARE(s.store.progress(item), 20200);
+        s.advance(60000);
+        s.app.finished();
+        QCOMPARE(s.store.progress(item), 0);
+        const auto saved = s.store.items("history").first();
+        QCOMPARE(saved.extra.value("positionMs").toInteger(), 60000);
+        QVERIFY(saved.extra.contains("playedMs"));
+        QVERIFY(saved.extra.value("playedMs").toInteger() < 20000);
+    }
+
+    void onlyTransientPublicStreamFailureAdvancesToBackup() {
+        Session s;
+        QSignalSpy requests(&s.app, &App::resolveRequested);
+        auto item = video("public");
+        item.isPublic = true;
+        s.app.play(item);
+        QTRY_COMPARE(requests.size(), 1);
+        Source first;
+        first.url = QUrl("http://127.0.0.1/stream");
+        first.item = item;
+        first.instanceId = "source2";
+        first.extra["failedInstances"] = QJsonArray{"source1"};
+        first.retryable = [] { return true; };
+        emit s.app.resolved(requests.last().first().toULongLong(), first);
+        s.advance(7000);
+        s.advance(7150, PlaybackStatus::Error);
+        QTRY_COMPARE_WITH_TIMEOUT(requests.size(), 2, 500);
+        auto last = requests.last();
+        const auto previous = last.at(1).value<MediaItem>().extra.value("failedInstances").toArray();
+        QCOMPARE(previous, QJsonArray({"source1", "source2"}));
+        Source second = first;
+        second.instanceId = "source3";
+        second.retryable = [] { return false; };
+        QSignalSpy play(&s.app, &App::playRequested);
+        emit s.app.resolved(last.first().toULongLong(), second);
+        QCOMPARE(play.first().at(1).toLongLong(), 7150);
+        s.advance(7500, PlaybackStatus::Error);
+        QCOMPARE(s.app.state().status, PlaybackStatus::Error);
+        auto priv = video("private");
+        s.app.play(priv);
+        QTRY_COMPARE(requests.size(), 3);
+        first.item = priv;
+        emit s.app.resolved(requests.last().first().toULongLong(), first);
+        s.advance(20, PlaybackStatus::Error);
+        QCOMPARE(s.app.state().status, PlaybackStatus::Error);
+    }
+
+    void optInAutoplayRespectsExistingQueueAndSkipsDuplicates() {
+        Session s;
+        const auto a = video("a");
+        auto b = video("b");
+        b.isPublic = true;
+        auto c = video("c");
+        c.isPublic = true;
+        c.author = "Another";
+        c.authorId = "Creator";
+        c.durationMs = 480000;
+        s.store.setSetting("autoplayRecommendations", true);
+        QObject::connect(&s.app, &App::resolveRequested, &s.app, [&](quint64 id, const MediaItem &item) {
+            Source source;
+            source.item = item;
+            source.url = QUrl("http://127.0.0.1/" + item.id);
+            source.extra["recommendations"] = QJsonArray{b.toJson(), c.toJson()};
+            emit s.app.resolved(id, source);
+        });
+        s.app.playQueue({a, b});
+        QTRY_VERIFY(!s.app.source().url.isEmpty());
+        s.advance(60000);
+        s.app.finished();
+        QTRY_COMPARE(s.app.state().item.id, "b");
+        QTRY_VERIFY(!s.app.source().url.isEmpty());
+        s.advance(60000);
+        s.app.finished();
+        QCOMPARE(s.app.queue().size(), 3);
+        QCOMPARE(s.app.state().item.id, "c");
+    }
+};
+
+QTEST_GUILESS_MAIN(CoreTest)
+#include "core_test.moc"

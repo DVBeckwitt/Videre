@@ -1,0 +1,29 @@
+[Desktop Entry]
+Type=Application
+Name=Videre
+GenericName=Video and Music Player
+Comment=Watch videos, stream podcasts and play your music library
+Exec=videre %u
+Icon=com.github.dvbeckwitt.videre
+StartupWMClass=Videre
+Terminal=false
+Categories=AudioVideo;Player;
+Keywords=Invidious;Video;Music;Podcasts;
+MimeType=audio/aac;audio/flac;audio/mp4;audio/mpeg;audio/ogg;audio/opus;audio/vnd.wave;audio/webm;audio/x-aiff;audio/x-ape;audio/x-m4b;audio/x-ms-wma;audio/x-opus+ogg;audio/x-wav;audio/x-wavpack;video/mp4;video/mpeg;video/ogg;video/quicktime;video/webm;video/x-flv;video/x-matroska;video/x-ms-wmv;video/x-msvideo;
+Actions=Music;Search;Library;Shuffle;
+
+[Desktop Action Music]
+Name=Music
+Exec=videre --music-home
+
+[Desktop Action Search]
+Name=Search music
+Exec=videre --music-search
+
+[Desktop Action Library]
+Name=Music library
+Exec=videre --music-library
+
+[Desktop Action Shuffle]
+Name=Shuffle local music
+Exec=videre --shuffle-local-music

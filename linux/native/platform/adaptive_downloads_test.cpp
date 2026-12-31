@@ -1,0 +1,715 @@
+#include "platform/downloads.h"
+#include "platform/download_mux.h"
+
+#include <QFile>
+#include <QHostAddress>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QLockFile>
+#include <QProcess>
+#include <QTcpServer>
+#include <QTcpSocket>
+#include <QTemporaryDir>
+#include <QtTest>
+
+using namespace videre;
+
+namespace {
+
+using State = Downloads::State;
+using Mode = Downloads::VideoMode;
+constexpr qsizetype partialBytes = 32 * 1024;
+
+QByteArray contents(const QString &path) {
+    QFile file(path);
+    return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray{};
+}
+
+MediaItem videoItem() {
+    MediaItem item;
+    item.kind = Kind::Video;
+    item.id = "abcdefghijk";
+    item.title = "Adaptive video";
+    return item;
+}
+
+class Tracks final : public QTcpServer {
+public:
+    Tracks(const QByteArray &video, const QByteArray &audio) : video_(video), audio_(audio) {
+        connect(this, &QTcpServer::newConnection, this, [this] {
+            auto *client = nextPendingConnection();
+            connect(client, &QTcpSocket::readyRead, client, [this, client, buffer = QByteArray{}]() mutable {
+                buffer += client->readAll();
+                if (buffer.contains("\r\n\r\n"))
+                    respond(client, buffer);
+            });
+        });
+    }
+
+    Source source() {
+        Source source;
+        source.instanceId = "fixture";
+        source.lease = std::make_shared<int>(++generation_);
+        lease = source.lease;
+        const auto prefix = QString("http://127.0.0.1:%1/lease-%2/").arg(serverPort()).arg(generation_);
+        Stream high;
+        high.url = QUrl(prefix + "high");
+        high.mime = "video/mp4";
+        high.label = "1080p";
+        high.videoOnly = true;
+        high.size = video_.size();
+        auto low = high;
+        low.url = QUrl(prefix + "low");
+        low.label = "360p";
+        Stream audio;
+        audio.url = QUrl(prefix + "audio");
+        audio.mime = "audio/mp4";
+        audio.language = "en";
+        audio.label = "128 kb/s";
+        audio.audioOnly = true;
+        audio.size = audio_.size();
+        source.formats = {high, low, audio};
+        source.url = high.url;
+        source.audioUrl = audio.url;
+        return source;
+    }
+
+    bool holdAudio = false;
+    QList<QByteArray> paths;
+    QByteArray lastRequest;
+    std::weak_ptr<void> lease;
+
+private:
+    void respond(QTcpSocket *client, const QByteArray &request) {
+        lastRequest = request.toLower();
+        const auto path = request.split(' ').value(1);
+        paths.append(path);
+        const bool audio = path.endsWith("/audio");
+        const auto &bytes = audio ? audio_ : video_;
+        const bool resume = audio && lastRequest.contains("\r\nrange: bytes=");
+        QByteArray response = resume ? "HTTP/1.1 206 Partial Content\r\n" : "HTTP/1.1 200 OK\r\n";
+        response += audio ? "Content-Type: audio/mp4\r\nETag: \"audio-v1\"\r\n"
+                          : "Content-Type: video/mp4\r\nETag: \"video-v1\"\r\n";
+        if (resume)
+            response += "Content-Range: bytes " + QByteArray::number(partialBytes) + "-" +
+                        QByteArray::number(bytes.size() - 1) + "/" + QByteArray::number(bytes.size()) +
+                        "\r\n";
+        const auto offset = resume ? partialBytes : 0;
+        response +=
+            "Content-Length: " + QByteArray::number(bytes.size() - offset) + "\r\nConnection: close\r\n\r\n";
+        if (audio && holdAudio) {
+            client->write(response + bytes.left(partialBytes));
+            return;
+        }
+        client->write(response + bytes.mid(offset));
+        client->disconnectFromHost();
+    }
+
+    QByteArray video_;
+    QByteArray audio_;
+    int generation_ = 0;
+};
+
+void startDownload(App &app, Downloads &downloads, Source source) {
+    QSignalSpy requests(&app, &App::resolveRequested);
+    if (downloads.rowCount())
+        downloads.togglePaused(0);
+    else
+        emit app.downloadRequested(videoItem());
+    QTRY_COMPARE(requests.size(), 1);
+    const auto args = requests.first();
+    source.item = args.at(1).value<MediaItem>();
+    QCOMPARE(source.item.key(), videoItem().key());
+    QVERIFY(!args.at(2).toBool());
+    QVERIFY(args.at(3).toBool());
+    emit app.resolved(args.first().toULongLong(), source);
+}
+
+QJsonObject inspectMedia(const QString &path, bool packets = false) {
+    QProcess probe;
+    QStringList options{"-v", "error", "-show_chapters", "-show_format", "-show_streams", "-of", "json"};
+    if (packets)
+        options += {"-select_streams", "a:0", "-show_packets", "-show_data_hash", "SHA256"};
+    options.append(path);
+    probe.start("ffprobe", options);
+    if (!probe.waitForFinished() || probe.exitStatus() != QProcess::NormalExit || probe.exitCode())
+        return {};
+    return QJsonDocument::fromJson(probe.readAllStandardOutput()).object();
+}
+
+QStringList packetHashes(const QJsonObject &media) {
+    QStringList hashes;
+    for (const auto &packet : media["packets"].toArray())
+        hashes.append(packet.toObject()["data_hash"].toString());
+    return hashes;
+}
+
+MediaItem chapteredItem() {
+    auto item = videoItem();
+    item.durationMs = 4000;
+    item.extra["chapters"] = QJsonArray{
+        QJsonObject{{"startMs", 2375}, {"title", "Fin"}},
+        QJsonObject{{"startMs", 0}, {"title", QString("  Intro = #1; C:\\source\r\n[CHAPTER]") + QChar::Null}},
+        QJsonObject{{"startMs", 2375}, {"title", "Duplicate"}},
+        QJsonObject{{"startMs", 4000}, {"title", "At end"}},
+        QJsonObject{{"startMs", -1}, {"title", "Negative"}},
+        QJsonObject{{"startMs", 1000}, {"title", " "}}};
+    return item;
+}
+
+void verifyChapters(const QJsonObject &media) {
+    const auto chapters = media["chapters"].toArray();
+    QCOMPARE(chapters.size(), 2);
+    const auto first = chapters.first().toObject();
+    const auto last = chapters.last().toObject();
+    QCOMPARE(first["tags"].toObject()["title"].toString(), QString("Intro = #1; C:\\source\n[CHAPTER]"));
+    QCOMPARE(first["start_time"].toString().toDouble(), 0.0);
+    QCOMPARE(first["end_time"].toString().toDouble(), 2.375);
+    QCOMPARE(last["tags"].toObject()["title"].toString(), QString("Fin"));
+    QCOMPARE(last["start_time"].toString().toDouble(), 2.375);
+    QCOMPARE(last["end_time"].toString().toDouble(), 4.0);
+}
+
+void verifyStreams(const QString &path, const QString &audioCodec) {
+    QProcess probe;
+    probe.start("ffprobe",
+                {"-v", "error", "-count_packets", "-show_entries",
+                 "format=format_name:stream=codec_type,codec_name,nb_read_packets", "-of", "json", path});
+    QVERIFY2(probe.waitForFinished(), qPrintable(probe.errorString()));
+    QCOMPARE(probe.exitStatus(), QProcess::NormalExit);
+    QVERIFY2(probe.exitCode() == 0, probe.readAllStandardError().constData());
+    const auto report = QJsonDocument::fromJson(probe.readAllStandardOutput()).object();
+    QVERIFY(report["format"].toObject()["format_name"].toString().contains("matroska"));
+    const auto streams = report["streams"].toArray();
+    QCOMPARE(streams.size(), 2);
+    QMap<QString, QString> codecs;
+    for (const auto &value : streams) {
+        const auto stream = value.toObject();
+        QVERIFY(stream["nb_read_packets"].toVariant().toInt() > 0);
+        codecs.insert(stream["codec_type"].toString(), stream["codec_name"].toString());
+    }
+    QCOMPARE(codecs.value("video"), QString("mpeg4"));
+    QCOMPARE(codecs.value("audio"), audioCodec);
+}
+
+void verifyMux(const MediaItem &item) {
+    QVERIFY(item.url.isLocalFile());
+    const QFileInfo file(item.url.toLocalFile());
+    QCOMPARE(file.suffix(), QString("mkv"));
+    QVERIFY(file.size() > 0);
+    QCOMPARE(item.extra.value("downloadBytes").toInteger(), file.size());
+    verifyStreams(file.filePath(), "aac");
+}
+
+QStringList entries(const QDir &directory) {
+    return directory.entryList(QDir::AllEntries | QDir::Hidden | QDir::NoDotAndDotDot);
+}
+
+}
+
+class AdaptiveDownloadsTest : public QObject {
+    Q_OBJECT
+    QTemporaryDir fixtures_;
+    QByteArray video_;
+    QByteArray audio_;
+
+private slots:
+    void initTestCase() {
+        QVERIFY(fixtures_.isValid());
+        QProcess encoder;
+        QStringList options{"-v", "error", "-nostdin", "-filter_threads", "1"};
+        options += {"-f", "lavfi", "-i", "testsrc2=size=96x64:rate=12:duration=4"};
+        options += {"-f", "lavfi", "-i", "anoisesrc=color=white:sample_rate=48000:duration=4:seed=1"};
+        options += {"-f", "lavfi", "-i", "anullsrc=sample_rate=48000:channel_layout=stereo:duration=4"};
+        options += {"-map", "0:v", "-c:v", "mpeg4", "-threads:v", "1", fixtures_.filePath("video.mp4")};
+        options += {"-map", "0:v", "-c:v", "libvpx-vp9", "-threads:v", "1", "-deadline", "realtime",
+                    fixtures_.filePath("video.webm")};
+        options += {"-map", "0:v", "-map", "2:a", "-c:v", "mpeg4", "-c:a", "aac", "-threads", "1",
+                    fixtures_.filePath("progressive.mp4")};
+        options += {"-map", "2:a", "-c:a", "aac", "-threads:a", "1", fixtures_.filePath("silent.m4a")};
+        options += {"-map", "2:a", "-c:a", "libopus", "-threads:a", "1", fixtures_.filePath("silent.webm")};
+        options += {"-map", "2:a", "-c:a", "libmp3lame", "-threads:a", "1", fixtures_.filePath("silent.mp3")};
+        options += {
+            "-map", "1:a", "-c:a", "aac", "-b:a", "128k", "-threads:a", "1", fixtures_.filePath("audio.mp4")};
+        options += {"-map", "1:a", "-c:a", "libopus", "-threads:a", "1", fixtures_.filePath("audio.webm")};
+        encoder.start("ffmpeg", options);
+        QVERIFY2(encoder.waitForFinished(), qPrintable(encoder.errorString()));
+        QCOMPARE(encoder.exitStatus(), QProcess::NormalExit);
+        QVERIFY2(encoder.exitCode() == 0, encoder.readAllStandardError().constData());
+        video_ = contents(fixtures_.filePath("video.mp4"));
+        audio_ = contents(fixtures_.filePath("audio.mp4"));
+        QVERIFY(!video_.isEmpty());
+        QVERIFY(audio_.size() > partialBytes);
+    }
+
+    void muxFormatAndChapters_data() {
+        QTest::addColumn<QString>("video");
+        QTest::addColumn<QString>("audio");
+        QTest::addColumn<QString>("extension");
+        QTest::newRow("Matroska") << QString("video.mp4") << QString("silent.m4a") << QString("mkv");
+        QTest::newRow("MP4") << QString("video.mp4") << QString("silent.m4a") << QString("mp4");
+        QTest::newRow("WebM") << QString("video.webm") << QString("silent.webm") << QString("webm");
+        QTest::newRow("progressive") << QString("progressive.mp4") << QString() << QString("mp4");
+    }
+
+    void muxFormatAndChapters() {
+        QFETCH(QString, video);
+        QFETCH(QString, audio);
+        QFETCH(QString, extension);
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        const auto output = temp.filePath("combined.mkv");
+        const auto format = downloadFormat(extension);
+        QCOMPARE(downloadExtension(format), extension);
+        const auto audioPath = audio.isEmpty() ? QString{} : fixtures_.filePath(audio);
+        const std::atomic_bool cancelled = false;
+        QCOMPARE(muxDownload(fixtures_.filePath(video), audioPath, output, cancelled, nullptr, format,
+                             chapteredItem()), QString{});
+        const auto media = inspectMedia(output);
+        const auto expected = extension == "mkv" ? QString("matroska") : extension;
+        QVERIFY(media["format"].toObject()["format_name"].toString().contains(expected));
+        QMap<QString, QString> codecs;
+        for (const auto &stream : media["streams"].toArray())
+            codecs.insert(stream.toObject()["codec_type"].toString(), stream.toObject()["codec_name"].toString());
+        QCOMPARE(codecs.value("video"), extension == "webm" ? QString("vp9") : QString("mpeg4"));
+        QCOMPARE(codecs.value("audio"), extension == "webm" ? QString("opus") : QString("aac"));
+        verifyChapters(media);
+    }
+
+    void explicitMusicFormats_data() {
+        QTest::addColumn<QString>("input");
+        QTest::addColumn<QString>("extension");
+        QTest::addColumn<QString>("codec");
+        QTest::addColumn<bool>("copy");
+        QTest::newRow("copy AAC") << QString("silent.m4a") << QString("m4a") << QString("aac") << true;
+        QTest::newRow("copy Opus") << QString("silent.webm") << QString("ogg") << QString("opus") << true;
+        QTest::newRow("copy MP3") << QString("silent.mp3") << QString("mp3") << QString("mp3") << true;
+        QTest::newRow("convert AAC") << QString("silent.webm") << QString("m4a") << QString("aac") << false;
+        QTest::newRow("convert Opus") << QString("silent.m4a") << QString("ogg") << QString("opus") << false;
+        QTest::newRow("extract MP3") << QString("progressive.mp4") << QString("mp3") << QString("mp3") << false;
+    }
+
+    void explicitMusicFormats() {
+        QFETCH(QString, input);
+        QFETCH(QString, extension);
+        QFETCH(QString, codec);
+        QFETCH(bool, copy);
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        const auto source = fixtures_.filePath(input);
+        const auto path = temp.filePath("output." + extension);
+        const auto format = downloadFormat(extension);
+        QCOMPARE(downloadExtension(format), extension);
+        const std::atomic_bool cancelled = false;
+        QCOMPARE(muxDownload({}, source, path, cancelled, nullptr, format, chapteredItem()), QString{});
+        const auto media = inspectMedia(path, true);
+        const auto streams = media["streams"].toArray();
+        QCOMPARE(streams.size(), 1);
+        QCOMPARE(streams.first().toObject()["codec_name"].toString(), codec);
+        QVERIFY(media["chapters"].toArray().isEmpty());
+        const auto hashes = packetHashes(media);
+        QVERIFY(!hashes.isEmpty() && !hashes.first().isEmpty());
+        if (copy)
+            QCOMPARE(hashes, packetHashes(inspectMedia(source, true)));
+    }
+
+    void musicPreferenceConvertsSelectedTrack() {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        Tracks server(video_, contents(fixtures_.filePath("silent.m4a")));
+        QVERIFY(server.listen(QHostAddress::LocalHost));
+        Store store(temp.filePath("store"));
+        store.setSetting("downloadNotifications", false);
+        store.setSetting("downloadMusicFormat", "mp3");
+        store.setSetting("downloadVideoMode", int(Mode::AudioOnly));
+        App app(store);
+        Downloads downloads(app);
+        auto source = server.source();
+        source.url = source.audioUrl;
+        source.audioUrl.clear();
+        QSignalSpy requests(&app, &App::resolveRequested);
+        emit app.downloadRequested(videoItem());
+        QTRY_COMPARE(requests.size(), 1);
+        const auto args = requests.first();
+        source.item = args.at(1).value<MediaItem>();
+        QVERIFY(args.at(2).toBool() && args.at(3).toBool());
+        emit app.resolved(args.first().toULongLong(), source);
+        QTRY_COMPARE(downloads.state(0), State::Ready);
+        QCOMPARE(server.paths, QList<QByteArray>{"/lease-1/audio"});
+        const auto path = downloads.media(0).url.toLocalFile();
+        QCOMPARE(QFileInfo(path).suffix(), QString("mp3"));
+        const auto streams = inspectMedia(path)["streams"].toArray();
+        QCOMPARE(streams.size(), 1);
+        QCOMPARE(streams.first().toObject()["codec_name"].toString(), QString("mp3"));
+    }
+
+    void offlineAfterRestart_data() {
+        QTest::addColumn<bool>("smaller");
+        QTest::newRow("preferred pair") << false;
+        QTest::newRow("smallest video and fallback audio") << true;
+    }
+
+    void offlineAfterRestart() {
+        QFETCH(bool, smaller);
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        Tracks server(video_, audio_);
+        QVERIFY(server.listen(QHostAddress::LocalHost));
+        const auto root = temp.filePath("store");
+        QUrl saved;
+        {
+            Store store(root);
+            store.setSetting("downloadNotifications", false);
+            store.setSetting("downloadVideoMode", int(smaller ? Mode::Smaller : Mode::Best));
+            App app(store);
+            Downloads downloads(app);
+            auto source = server.source();
+            if (smaller)
+                source.audioUrl.clear();
+            startDownload(app, downloads, std::move(source));
+            QTRY_COMPARE(downloads.state(0), State::Ready);
+            const QList<QByteArray> expected{smaller ? "/lease-1/low" : "/lease-1/high", "/lease-1/audio"};
+            QCOMPARE(server.paths, expected);
+            QVERIFY(server.lease.expired());
+            QCOMPARE(store.count("downloads"), 1);
+            const auto item = downloads.media(0);
+            verifyMux(item);
+            saved = item.url;
+            const QFileInfo file(saved.toLocalFile());
+            QTRY_COMPARE(entries(file.dir()), QStringList{file.fileName()});
+        }
+        server.close();
+        Store store(root);
+        App app(store);
+        Downloads downloads(app);
+        QCOMPARE(downloads.rowCount(), 1);
+        QCOMPARE(downloads.media(0).url, saved);
+        QSignalSpy network(&app, &App::resolveRequested);
+        QSignalSpy playback(&app, &App::playRequested);
+        app.play(videoItem());
+        QTRY_COMPARE(playback.size(), 1);
+        QCOMPARE(playback.first().first().value<Source>().url, saved);
+        QVERIFY(network.isEmpty());
+        app.stop();
+        downloads.remove(0);
+        QCOMPARE(store.count("downloads"), 0);
+        QVERIFY(entries(QFileInfo(saved.toLocalFile()).dir()).isEmpty());
+    }
+
+    void interruptedAudio_data() {
+        QTest::addColumn<bool>("changed");
+        QTest::newRow("paused, new lease") << false;
+        QTest::newRow("interrupted, changed audio language") << true;
+    }
+
+    void interruptedAudio() {
+        QFETCH(bool, changed);
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        Tracks server(video_, audio_);
+        QVERIFY(server.listen(QHostAddress::LocalHost));
+        server.holdAudio = true;
+        const auto root = temp.filePath("store");
+        {
+            Store store(root);
+            store.setSetting("downloadNotifications", false);
+            App app(store);
+            Downloads downloads(app);
+            startDownload(app, downloads, server.source());
+            QTRY_COMPARE(server.paths.size(), 2);
+            const QDir directory(store.profileDir() + "/downloads");
+            QTRY_COMPARE(directory.entryList({"*.audio.part"}).size(), 1);
+            const auto audioPath = directory.filePath(directory.entryList({"*.audio.part"}).first());
+            QTRY_COMPARE(QFileInfo(audioPath).size(), partialBytes);
+            QVERIFY(!server.lease.expired());
+            if (!changed) {
+                downloads.togglePaused(0);
+                QCOMPARE(downloads.state(0), State::Paused);
+            }
+            QCOMPARE(contents(audioPath), audio_.left(partialBytes));
+            QCOMPARE(store.count("downloads"), 0);
+            const auto files = directory.entryList({"*.pending"});
+            QCOMPARE(files.size(), 1);
+            const auto pending = contents(directory.filePath(files.first()));
+            QVERIFY(!pending.isEmpty());
+            QVERIFY(!pending.contains("lease-1"));
+            QVERIFY(!pending.contains("127.0.0.1"));
+        }
+        QVERIFY(server.lease.expired());
+        server.holdAudio = false;
+        Store store(root);
+        App app(store);
+        Downloads downloads(app);
+        QCOMPARE(downloads.rowCount(), 1);
+        QCOMPARE(downloads.state(0), State::Paused);
+        auto source = server.source();
+        if (changed)
+            source.formats.last().language = "fr";
+        startDownload(app, downloads, std::move(source));
+        QTRY_COMPARE(downloads.state(0), State::Ready);
+        QList<QByteArray> expected{"/lease-1/high", "/lease-1/audio"};
+        if (changed)
+            expected.append("/lease-2/high");
+        expected.append("/lease-2/audio");
+        QCOMPARE(server.paths, expected);
+        if (changed) {
+            QVERIFY(!server.lastRequest.contains("\r\nrange:"));
+            QVERIFY(!server.lastRequest.contains("\r\nif-range:"));
+        } else {
+            QVERIFY(server.lastRequest.contains("\r\nrange: bytes=" + QByteArray::number(partialBytes) +
+                                                "-\r\n"));
+            QVERIFY(server.lastRequest.contains("\r\nif-range: \"audio-v1\"\r\n"));
+        }
+        verifyMux(downloads.media(0));
+    }
+
+    void rejectedPair_data() {
+        QTest::addColumn<QString>("invalid");
+        for (const auto *condition :
+             {"missing", "unmatched", "different port", "headers", "query", "unleased", "not audio"})
+            QTest::newRow(condition) << QString(condition);
+    }
+
+    void rejectedPair() {
+        QFETCH(QString, invalid);
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        Tracks server(video_, audio_);
+        QVERIFY(server.listen(QHostAddress::LocalHost));
+        Tracks other(video_, audio_);
+        QVERIFY(other.listen(QHostAddress::LocalHost));
+        Store store(temp.filePath("store"));
+        App app(store);
+        Downloads downloads(app);
+        auto source = server.source();
+        auto &audio = source.formats.last();
+        if (invalid == "missing") {
+            source.formats.removeLast();
+            source.audioUrl.clear();
+        } else if (invalid == "unmatched") {
+            source.audioUrl.setPath("/not-advertised");
+        } else if (invalid == "different port") {
+            audio.url.setPort(other.serverPort());
+            source.audioUrl = audio.url;
+        } else if (invalid == "headers") {
+            audio.headers.insert("X-Test", "header");
+        } else if (invalid == "query") {
+            audio.url.setQuery("test=1");
+            source.audioUrl = audio.url;
+        } else if (invalid == "unleased") {
+            source.lease.reset();
+        } else {
+            audio.mime = "video/mp4";
+        }
+        startDownload(app, downloads, std::move(source));
+        QTRY_COMPARE(downloads.state(0), State::Failed);
+        QVERIFY(server.paths.isEmpty());
+        QVERIFY(other.paths.isEmpty());
+        QCOMPARE(store.count("downloads"), 0);
+        downloads.remove(0);
+        QVERIFY(entries(QDir(store.profileDir() + "/downloads")).isEmpty());
+    }
+
+    void interruptMux_data() {
+        QTest::addColumn<QString>("action");
+        QTest::newRow("pause and remux locally") << QString("pause");
+        QTest::newRow("remove while worker is active") << QString("remove");
+        QTest::newRow("switch profile during mux") << QString("switch");
+    }
+
+    void interruptMux() {
+        QFETCH(QString, action);
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        Tracks server(video_, audio_);
+        QVERIFY(server.listen(QHostAddress::LocalHost));
+        Store store(temp.filePath("store"));
+        store.setSetting("downloadNotifications", false);
+        App app(store);
+        Downloads downloads(app);
+        const QDir directory(store.profileDir() + "/downloads");
+        const auto profile = store.profileId();
+        const auto other = store.addProfile("Other");
+        bool interrupted = false;
+        connect(&downloads, &Downloads::dataChanged, &downloads, [&] {
+            if (interrupted || downloads.state(0) != State::Muxing)
+                return;
+            interrupted = true;
+            if (action == "remove")
+                downloads.remove(0);
+            else if (action == "switch")
+                QVERIFY(store.switchProfile(other));
+            else
+                downloads.togglePaused(0);
+        });
+        startDownload(app, downloads, server.source());
+        QTRY_VERIFY(interrupted);
+        QCOMPARE(store.count("downloads"), 0);
+        QVERIFY(server.lease.expired());
+        if (action == "switch") {
+            QCOMPARE(store.profileId(), other);
+            QCOMPARE(downloads.rowCount(), 0);
+            QTRY_VERIFY(directory.entryList({".mux-*"}, QDir::Hidden | QDir::Dirs).isEmpty());
+            QVERIFY(entries(QDir(store.profileDir() + "/downloads")).isEmpty());
+            QCOMPARE(store.count("downloads"), 0);
+            QVERIFY(store.switchProfile(profile));
+            QCOMPARE(downloads.rowCount(), 1);
+        }
+        if (action != "remove") {
+            QCOMPARE(downloads.state(0), State::Paused);
+            QCOMPARE(directory.entryList({"*.part"}).size(), 2);
+            QSignalSpy resolve(&app, &App::resolveRequested);
+            server.close();
+            downloads.togglePaused(0);
+            QTRY_COMPARE(downloads.state(0), State::Ready);
+            QVERIFY(resolve.isEmpty());
+            verifyMux(downloads.media(0));
+            downloads.remove(0);
+        }
+        QTRY_VERIFY(entries(directory).isEmpty());
+        QCOMPARE(downloads.rowCount(), 0);
+        QCOMPARE(store.count("downloads"), 0);
+        QCOMPARE(server.paths.size(), 2);
+    }
+
+    void switchProfileWhileSaving() {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        Tracks server(video_, audio_);
+        QVERIFY(server.listen(QHostAddress::LocalHost));
+        Store store(temp.filePath("store"));
+        const auto profile = store.profileId();
+        const auto other = store.addProfile("Other");
+        store.setSetting("downloadNotifications", false);
+        App app(store);
+        Downloads downloads(app);
+        connect(&store, &Store::collectionChanged, &downloads, [&](const QString &collection) {
+            if (collection == "downloads" && store.profileId() == profile)
+                QVERIFY(store.switchProfile(other));
+        });
+        startDownload(app, downloads, server.source());
+        QTRY_COMPARE(store.profileId(), other);
+        QCOMPARE(downloads.rowCount(), 0);
+        QCOMPARE(store.count("downloads"), 0);
+        QVERIFY(entries(QDir(store.profileDir() + "/downloads")).isEmpty());
+        QVERIFY(store.switchProfile(profile));
+        QCOMPARE(downloads.rowCount(), 1);
+        QCOMPARE(downloads.state(0), State::Ready);
+        verifyMux(downloads.media(0));
+        QTRY_COMPARE(entries(QDir(store.profileDir() + "/downloads")).size(), 1);
+    }
+
+    void cleanupAfterInterruptedPublication() {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        Tracks server(video_, audio_);
+        QVERIFY(server.listen(QHostAddress::LocalHost));
+        Store store(temp.filePath("store"));
+        store.setSetting("downloadNotifications", false);
+        App app(store);
+        const QDir directory(store.profileDir() + "/downloads");
+        QString pending;
+        QByteArray record;
+        MediaItem saved;
+        {
+            Downloads downloads(app);
+            connect(&store, &Store::collectionChanged, &downloads, [&](const QString &collection) {
+                if (collection != "downloads")
+                    return;
+                const auto files = directory.entryList({"*.pending"});
+                QCOMPARE(files.size(), 1);
+                pending = directory.filePath(files.first());
+                record = contents(pending);
+            });
+            startDownload(app, downloads, server.source());
+            QTRY_COMPARE(downloads.state(0), State::Ready);
+            saved = downloads.media(0);
+            QVERIFY(QJsonDocument::fromJson(record).object()["finalizing"].toBool());
+            QTRY_COMPARE(entries(directory).size(), 1);
+        }
+        QFile interrupted(pending);
+        QVERIFY(interrupted.open(QIODevice::WriteOnly | QIODevice::NewOnly));
+        QCOMPARE(interrupted.write(record), record.size());
+        interrupted.close();
+        const auto stem = directory.filePath(QFileInfo(pending).completeBaseName());
+        QVERIFY(QFile::copy(fixtures_.filePath("video.mp4"), stem + ".part"));
+        QVERIFY(QFile::copy(fixtures_.filePath("audio.mp4"), stem + ".audio.part"));
+        const QDir active(directory.filePath(".mux-active"));
+        QVERIFY(active.mkpath("."));
+        QLockFile lock(active.filePath(".videre-mux.lock"));
+        QVERIFY(lock.tryLock(0));
+        const auto staged = active.filePath("combined.mkv");
+        QVERIFY(QFile::copy(saved.url.toLocalFile(), staged));
+        Downloads recovered(app);
+        QCOMPARE(recovered.rowCount(), 1);
+        QCOMPARE(recovered.media(0).url, saved.url);
+        QCOMPARE(contents(staged), contents(saved.url.toLocalFile()));
+        QCOMPARE(entries(directory).size(), 2);
+        QVERIFY(!QFile::exists(pending));
+        QVERIFY(!QFile::exists(stem + ".part"));
+        QVERIFY(!QFile::exists(stem + ".audio.part"));
+    }
+
+    void failedMuxCanRetry() {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        Tracks broken(video_, "invalid MP4");
+        QVERIFY(broken.listen(QHostAddress::LocalHost));
+        Store store(temp.filePath("store"));
+        store.setSetting("downloadNotifications", false);
+        App app(store);
+        Downloads downloads(app);
+        const QDir directory(store.profileDir() + "/downloads");
+        startDownload(app, downloads, broken.source());
+        QTRY_COMPARE(downloads.state(0), State::Failed);
+        QCOMPARE(broken.paths.size(), 2);
+        QCOMPARE(store.count("downloads"), 0);
+        QVERIFY(downloads.media(0).url.isEmpty());
+        QTRY_COMPARE(entries(directory).size(), 1);
+        QVERIFY(entries(directory).first().endsWith(".pending"));
+        Tracks replacement(video_, audio_);
+        QVERIFY(replacement.listen(QHostAddress::LocalHost));
+        startDownload(app, downloads, replacement.source());
+        QTRY_COMPARE(downloads.state(0), State::Ready);
+        QCOMPARE(replacement.paths.size(), 2);
+        verifyMux(downloads.media(0));
+    }
+
+    void localMuxFailureDoesNotPublish() {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        const auto video = fixtures_.filePath("video.mp4");
+        const auto audio = fixtures_.filePath("audio.mp4");
+        const auto output = temp.filePath("output.mkv");
+        std::atomic_bool cancelled = true;
+        bool retryLocal = true;
+        QVERIFY(!muxDownload(video, audio, output, cancelled, &retryLocal).isEmpty());
+        QVERIFY(!retryLocal);
+        QVERIFY(!QFile::exists(output));
+        cancelled = false;
+        QVERIFY(!muxDownload(audio, audio, output, cancelled, &retryLocal).isEmpty());
+        QVERIFY(!retryLocal);
+        QVERIFY(!QFile::exists(output));
+        QVERIFY(QFile::copy(video, output));
+        QVERIFY(!muxDownload(video, audio, output, cancelled, &retryLocal).isEmpty());
+        QVERIFY(retryLocal);
+        QCOMPARE(contents(output), video_);
+    }
+
+    void mixedContainers() {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        const auto output = temp.filePath("output.mkv");
+        const std::atomic_bool cancelled = false;
+        bool retryLocal = true;
+        QCOMPARE(muxDownload(fixtures_.filePath("video.mp4"), fixtures_.filePath("audio.webm"), output,
+                             cancelled, &retryLocal),
+                 QString{});
+        QVERIFY(!retryLocal);
+        verifyStreams(output, "opus");
+    }
+};
+
+QTEST_MAIN(AdaptiveDownloadsTest)
+
+#include "adaptive_downloads_test.moc"

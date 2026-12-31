@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Videre shared queue</title>
+  <link rel="stylesheet" href="/queue.css">
+  <script src="/queue.js" defer></script>
+</head>
+<body>
+  <main>
+    <h1>Videre shared queue</h1>
+    <p class="hint">Choose music to play on the host’s device. Your searches go to the host’s music provider.</p>
+    <form id="join">
+      <label for="code">Invitation code</label>
+      <div><input id="code" required maxlength="32" autocomplete="off"
+        autocapitalize="off" spellcheck="false">
+      <button>Join queue</button></div>
+    </form>
+    <form id="search" hidden>
+      <label for="query">Find a song</label>
+      <div><input id="query" type="search" required minlength="2"
+        maxlength="100" placeholder="Song or artist">
+      <button>Search</button></div>
+    </form>
+    <p id="status" role="status"></p>
+    <ul id="results"></ul>
+  </main>
+</body>
+</html>

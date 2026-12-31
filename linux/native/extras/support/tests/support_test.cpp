@@ -1,0 +1,586 @@
+#include "core/app.h"
+#include "extras/support/internal.h"
+#include "extras/support/models.h"
+#include "extras/support/picture.h"
+
+#include <QApplication>
+#include <QCheckBox>
+#include <QClipboard>
+#include <QComboBox>
+#include <QDialog>
+#include <QFile>
+#include <QLabel>
+#include <QLineEdit>
+#include <QMainWindow>
+#include <QNetworkAccessManager>
+#include <QNetworkProxy>
+#include <QNetworkReply>
+#include <QPlainTextEdit>
+#include <QPushButton>
+#include <QScreen>
+#include <QTemporaryDir>
+#include <QtTest>
+
+using namespace videre;
+using namespace videre::support;
+
+namespace {
+
+const QString installed = QStringLiteral(VIDERE_VERSION);
+
+QJsonObject release(const QString &tag, const QString &name = linuxAsset()) {
+    return {{"tag_name", tag},
+            {"prerelease", tag.contains("-beta.")},
+            {"draft", false},
+            {"assets", QJsonArray{QJsonObject{{"name", name},
+                                              {"state", "uploaded"},
+                                              {"browser_download_url", "https://example.test/other"}}}}};
+}
+
+QJsonObject created(int issue) {
+    return {{"status", "created"}, {"issueNumber", issue}, {"issueUrl", issueUrl(issue).toString()}};
+}
+
+struct Fixture {
+    int status = 200;
+    int retry = 0;
+    QByteArray body;
+    bool hold = false;
+    QList<QNetworkRequest> requests;
+    QList<QByteArray> sent;
+    QList<QNetworkProxy> proxies;
+    int aborted = 0;
+
+    Network settings();
+};
+
+class Reply final : public QNetworkReply {
+public:
+    Reply(Fixture &fixture, const QNetworkRequest &request, QObject *parent)
+        : QNetworkReply(parent), fixture(fixture), body(fixture.body) {
+        setRequest(request);
+        setUrl(request.url());
+        setAttribute(QNetworkRequest::HttpStatusCodeAttribute, fixture.status);
+        setRawHeader("Retry-After", QByteArray::number(fixture.retry));
+        open(QIODevice::ReadOnly | QIODevice::Unbuffered);
+        if (!fixture.hold)
+            QTimer::singleShot(0, this, [this] {
+                if (!isFinished())
+                    emit readyRead();
+                if (isFinished())
+                    return;
+                setFinished(true);
+                emit finished();
+            });
+    }
+    void abort() override {
+        if (isFinished())
+            return;
+        ++fixture.aborted;
+        setFinished(true);
+        emit finished();
+    }
+    qint64 bytesAvailable() const override { return body.size() + QNetworkReply::bytesAvailable(); }
+    qint64 readData(char *data, qint64 size) override {
+        if (body.isEmpty())
+            return -1;
+        const auto bytes = qMin<qint64>(size, body.size());
+        memcpy(data, body.constData(), size_t(bytes));
+        body.remove(0, bytes);
+        return bytes;
+    }
+
+private:
+    Fixture &fixture;
+    QByteArray body;
+};
+
+class Manager final : public QNetworkAccessManager {
+public:
+    Manager(Fixture &fixture, QObject *parent) : QNetworkAccessManager(parent), fixture(fixture) {}
+
+protected:
+    QNetworkReply *createRequest(Operation, const QNetworkRequest &request, QIODevice *data) override {
+        fixture.requests.append(request);
+        fixture.sent.append(data ? data->readAll() : QByteArray{});
+        fixture.proxies.append(proxy());
+        return new Reply(fixture, request, this);
+    }
+
+private:
+    Fixture &fixture;
+};
+
+Network Fixture::settings() {
+    Network options;
+    options.createManager = [this](QObject *parent) { return new Manager(*this, parent); };
+    return options;
+}
+
+}
+
+class SupportTest : public QObject {
+    Q_OBJECT
+private slots:
+    void linuxReleases() {
+        QCOMPARE(linuxAsset(), QSysInfo::buildCpuArchitecture() == "arm64"
+                                   ? QString("videre-linux-arm64.tar.gz")
+                                   : QString("videre-linux-x64.tar.gz"));
+        QCOMPARE(releasesEndpoint("1.2.3+9"),
+                 QUrl("https://api.github.com/repos/DVBeckwitt/Videre/releases/latest"));
+        QCOMPARE(releasesEndpoint("1.2.3-beta.7"),
+                 QUrl("https://api.github.com/repos/DVBeckwitt/Videre/releases?per_page=10"));
+        QVERIFY(releasesEndpoint("1.2.3-nightly").isEmpty());
+        QVERIFY(releasesEndpoint("1.02.3").isEmpty());
+        const auto newer = latest(QJsonDocument(release("v1.10.0")), "1.9.9");
+        QVERIFY(newer && newer->newer);
+        QCOMPARE(newer->version, "1.10.0");
+        const auto same = latest(QJsonDocument(release("v1.10.0")), "1.10.0");
+        QVERIFY(same && !same->newer);
+        QVERIFY(!latest(QJsonDocument(release("v2.0.0", "app-release.apk")), "1.0.0"));
+        QVERIFY(!latest(QJsonDocument(release("v2.0.0-beta.3")), "1.0.0"));
+        QVERIFY(!latest(QJsonDocument(release("v2.0.0/other")), "1.0.0"));
+        auto hidden = release("v2.0.0");
+        hidden["draft"] = true;
+        QVERIFY(!latest(QJsonDocument(hidden), "1.0.0"));
+        auto inconsistent = release("v4.0.0");
+        inconsistent["prerelease"] = true;
+        QVERIFY(!latest(QJsonDocument(inconsistent), "1.0.0"));
+        auto partial = release("v5.0.0");
+        partial["assets"] = QJsonArray{QJsonObject{{"name", linuxAsset()}, {"state", "new"}}};
+        QVERIFY(!latest(QJsonDocument(partial), "1.0.0"));
+        const QJsonArray beta{release("v2.0.0-beta.9"), release("v2.0.0-beta.10"), inconsistent, hidden};
+        auto best = latest(QJsonDocument(beta), "2.0.0-beta.9");
+        QVERIFY(best && best->newer);
+        QCOMPARE(best->version, "2.0.0-beta.10");
+        auto stable = beta;
+        stable.prepend(release("v2.0.0"));
+        best = latest(QJsonDocument(stable), "2.0.0-beta.10");
+        QVERIFY(best && best->newer);
+        QCOMPARE(best->version, "2.0.0");
+    }
+
+    void checkCadence() {
+        const auto now = QDateTime::currentDateTimeUtc();
+        Update update{now, "2.0.0", true};
+        auto saved = update.toMap("1.0.0");
+        const auto loaded = Update::read(saved, "1.0.0");
+        QCOMPARE(loaded.link(), QUrl("https://github.com/DVBeckwitt/Videre/releases/tag/v2.0.0"));
+        QVERIFY(loaded.failed);
+        QCOMPARE(loaded.nextCheckMs(now), 86400000);
+        QCOMPARE(loaded.nextCheckMs(now.addDays(1)), 15000);
+        QCOMPARE(loaded.nextCheckMs(now.addDays(-1)), 15000);
+        QVERIFY(Update::read(saved, "2.0.0").link().isEmpty());
+        saved["available"] = "2.0.0-beta.12";
+        QVERIFY(Update::read(saved, "1.0.0").link().isEmpty());
+        saved["available"] = "https://example.test/private";
+        QVERIFY(Update::read(saved, "1.0.0").link().isEmpty());
+    }
+
+    void privateReports() {
+        QTemporaryDir folder;
+        QVERIFY(folder.isValid());
+        const auto path = folder.filePath("feedback.json");
+        Reports reports;
+        QVERIFY(!reports.draft.ready());
+        reports.draft.title = "A sample title";
+        reports.draft.description = "An example only";
+        QVERIFY(reports.draft.ready());
+        QCOMPARE(reports.draft.request().size(), 5);
+        QImage image(1800, 900, QImage::Format_RGB32);
+        image.fill(Qt::magenta);
+        image.setText("Comment", "Private image metadata");
+        reports.draft.picture = encodePicture(image);
+        QVERIFY(!reports.draft.picture.isEmpty());
+        auto decoded = QImage::fromData(reports.draft.picture);
+        QCOMPARE(decoded.size(), QSize(1280, 640));
+        QVERIFY(decoded.textKeys().isEmpty());
+        reports.draft.diagnostics =
+            QJsonObject{{"appVersion", installed}, {"proxyEnabled", true}, {"playerType", "audio"}};
+        reports.draft.attempted = true;
+        QVERIFY(reports.save(path));
+        QVERIFY(!(QFile::permissions(path) & (QFileDevice::ReadGroup | QFileDevice::ReadOther)));
+        auto loaded = Reports::load(path);
+        QVERIFY(loaded && loaded->draft.attempted);
+        QCOMPARE(loaded->draft.request(), reports.draft.request());
+        QVERIFY(!loaded->draft.request().contains("attempted"));
+        for (const QString &link : {QString("https://github.com/DVBeckwitt/Videre/issues/8?token=sample"),
+                                    QString("https://github.com/DVBeckwitt/Other/issues/8"),
+                                    QString("https://example.test/issues/8"), issueUrl(9).toString()}) {
+            auto wrong = created(8);
+            wrong["issueUrl"] = link;
+            QVERIFY(!loaded->confirm(wrong));
+            QVERIFY(loaded->draft.attempted);
+        }
+        QVERIFY(loaded->confirm(created(8)));
+        QVERIFY(loaded->draft.empty());
+        for (int issue = 9; issue <= 30; ++issue) {
+            loaded->draft.title = "Suggestion";
+            loaded->draft.description = "Example";
+            loaded->draft.attempted = true;
+            QVERIFY(loaded->confirm(created(issue)));
+        }
+        QCOMPARE(loaded->receipts.size(), 20);
+        QVERIFY(loaded->save(path));
+        const auto receipts = Reports::load(path);
+        QVERIFY(receipts);
+        QCOMPARE(receipts->receipts.first().toObject().value("issueNumber").toInt(), 30);
+        auto raw = reports.draft.request();
+        raw["attempted"] = true;
+        raw["diagnostics"] = QJsonObject{{"instance", "private"}};
+        QFile invalid(path);
+        QVERIFY(invalid.open(QIODevice::WriteOnly));
+        invalid.write(
+            QJsonDocument(QJsonObject{{"draft", raw}, {"schemaVersion", 1}, {"receipts", QJsonArray{}}})
+                .toJson());
+        invalid.close();
+        QVERIFY(!Reports::load(path));
+    }
+
+    void routeAndDeadline() {
+        QTemporaryDir folder;
+        Store store(folder.path());
+        Fixture fixture;
+        auto options = fixture.settings();
+        options.reportTimeoutMs = 20;
+        auto request = [&](bool feedback) {
+            auto job = new Request(store, options, this);
+            if (feedback)
+                QTimer::singleShot(0, job, [job] { job->postFeedback("{}"); });
+            else
+                QTimer::singleShot(0, job, [job] { job->checkUpdates(installed); });
+            return job;
+        };
+        store.setSetting("network/proxyEnabled", true);
+        store.setSetting("network/proxyPort", 0);
+        QSignalSpy blocked(request(true), &Request::finished);
+        QTRY_COMPARE(blocked.count(), 1);
+        QCOMPARE(blocked[0][0].value<Response>().failure, Failure::Proxy);
+        QVERIFY(fixture.requests.isEmpty());
+        store.setSetting("network/proxyPort", 9050);
+        fixture.hold = true;
+        QSignalSpy timeout(request(true), &Request::finished);
+        QTRY_COMPARE(timeout.count(), 1);
+        QCOMPARE(timeout[0][0].value<Response>().failure, Failure::Timeout);
+        QCOMPARE(fixture.aborted, 1);
+        QCOMPARE(fixture.proxies.first().type(), QNetworkProxy::Socks5Proxy);
+        QCOMPARE(fixture.requests.first().url(), QUrl("https://feedback.dvbeckwitt.duckdns.org/v1/reports"));
+        QCOMPARE(fixture.requests.first().rawHeader("User-Agent"), "Videre-Feedback");
+        QCOMPARE(fixture.requests.first().attribute(QNetworkRequest::RedirectPolicyAttribute).toInt(),
+                 int(QNetworkRequest::ManualRedirectPolicy));
+        QVERIFY(!fixture.requests.first().hasRawHeader("Authorization"));
+        QVERIFY(!fixture.requests.first().hasRawHeader("Cookie"));
+        QSignalSpy changed(request(false), &Request::finished);
+        QTRY_COMPARE(fixture.requests.size(), 2);
+        store.setSetting("network/proxyEnabled", false);
+        QCOMPARE(changed.count(), 1);
+        QCOMPARE(changed[0][0].value<Response>().failure, Failure::RouteChanged);
+        QCOMPARE(fixture.aborted, 2);
+        fixture.hold = false;
+        fixture.body = QByteArray(65537, 'x');
+        QSignalSpy oversized(request(true), &Request::finished);
+        QTRY_COMPARE(oversized.count(), 1);
+        QCOMPARE(oversized[0][0].value<Response>().failure, Failure::Invalid);
+        QCOMPARE(fixture.proxies.last().type(), QNetworkProxy::NoProxy);
+    }
+
+    void screenshotEditing() {
+        QImage original(120, 90, QImage::Format_RGB32);
+        original.fill(Qt::white);
+        PictureReview canvas(original, true);
+        canvas.show();
+        QTest::mousePress(&canvas, Qt::LeftButton, {}, QPoint(40, 40));
+        QTest::mouseRelease(&canvas, Qt::LeftButton, {}, QPoint(10, 10));
+        const auto edited = QImage::fromData(encodePicture(canvas.result()));
+        QCOMPARE(edited.pixelColor(12, 12), QColor(Qt::black));
+        QCOMPARE(edited.pixelColor(80, 60), QColor(Qt::white));
+        canvas.undo();
+        QCOMPARE(canvas.result(), original);
+        canvas.setHighlight(true);
+        QTest::mousePress(&canvas, Qt::LeftButton, {}, QPoint(10, 10));
+        QTest::mouseRelease(&canvas, Qt::LeftButton, {}, QPoint(60, 60));
+        QCOMPARE(canvas.result().pixelColor(40, 10), QColor(Qt::red));
+        QCOMPARE(canvas.result().pixelColor(40, 40), QColor(Qt::white));
+        PictureReview locked(original, false);
+        QTest::mousePress(&locked, Qt::LeftButton, {}, QPoint(40, 40));
+        QTest::mouseRelease(&locked, Qt::LeftButton, {}, QPoint(10, 10));
+        QCOMPARE(locked.result(), original);
+    }
+
+    void rejectInvalidText() {
+        QTemporaryDir folder;
+        Store store(folder.path());
+        App app(store);
+        Fixture fixture;
+        QMainWindow window;
+        support::attach(app, window, fixture.settings());
+        emit app.windowRequested("feedback");
+        auto dialog = QApplication::activeModalWidget();
+        QVERIFY(dialog);
+        auto description = dialog->findChild<QPlainTextEdit *>("reportDescription");
+        auto title = dialog->findChild<QLineEdit *>("reportTitle");
+        title->setText("A title");
+        description->setPlainText("A draft");
+        description->setPlainText(QString(8001, 'x'));
+        QCOMPARE(description->toPlainText(), "A draft");
+        description->setPlainText("control" + QString(QChar(1)));
+        QCOMPARE(description->toPlainText(), "A draft");
+        dialog->close();
+        auto saved = Reports::load(QDir(store.profileDir()).filePath("feedback.json"));
+        QVERIFY(saved);
+        QCOMPARE(saved->draft.description, "A draft");
+        QVERIFY(fixture.requests.isEmpty());
+    }
+
+    void draftReviewAndRetry() {
+        QTemporaryDir folder;
+        Store store(folder.path());
+        App app(store);
+        Fixture fixture;
+        QMainWindow window;
+        window.resize(640, 480);
+        window.show();
+        support::attach(app, window, fixture.settings());
+        const auto file = QDir(store.profileDir()).filePath("feedback.json");
+        emit app.windowRequested("feedback");
+        auto *dialog = QApplication::activeModalWidget();
+        QVERIFY(dialog);
+        QCOMPARE(dialog->objectName(), "feedbackDialog");
+        QVERIFY(dialog->height() <= dialog->screen()->availableGeometry().height());
+        QVERIFY(dialog->width() <= dialog->screen()->availableGeometry().width());
+        emit app.windowRequested("feedback");
+        QCOMPARE(dialog, QApplication::activeModalWidget());
+        auto title = dialog->findChild<QLineEdit *>("reportTitle");
+        auto description = dialog->findChild<QPlainTextEdit *>("reportDescription");
+        auto preview = dialog->findChild<QPushButton *>("reviewReport");
+        auto send = dialog->findChild<QPushButton *>("sendReport");
+        auto agree = dialog->findChild<QCheckBox *>("reportConsent");
+        QVERIFY(title && description && preview && send && agree);
+        QVERIFY(!preview->isEnabled());
+        title->setText("Test title");
+        description->setPlainText("Test description");
+        dialog->findChild<QComboBox *>("reportKind")->setCurrentIndex(1);
+        QVERIFY(preview->isEnabled());
+        QVERIFY(!dialog->findChild<QCheckBox *>("reportDiagnostics")->isChecked());
+        dialog->findChild<QCheckBox *>("reportDiagnostics")->click();
+        dialog->findChild<QPushButton *>("captureApp")->click();
+        auto *picture = dialog->findChild<QPushButton *>("reportPicture");
+        QVERIFY(picture->isVisible());
+        picture->click();
+        auto *editor = QApplication::activeModalWidget();
+        QVERIFY(editor && editor != dialog);
+        QVERIFY(editor->height() <= editor->screen()->availableGeometry().height());
+        QVERIFY(editor->width() <= editor->screen()->availableGeometry().width());
+        auto *canvas = editor->findChild<QWidget *>("pictureCanvas");
+        QVERIFY(canvas);
+        QTest::mousePress(canvas, Qt::LeftButton, {}, QPoint(15, 15));
+        QTest::mouseRelease(canvas, Qt::LeftButton, {}, QPoint(60, 60));
+        editor->findChild<QPushButton *>("applyPicture")->click();
+        QCOMPARE(QApplication::activeModalWidget(), dialog);
+        preview->click();
+        QVERIFY(title->isReadOnly() && description->isReadOnly());
+        QVERIFY(!send->isEnabled() && !agree->isChecked());
+        send->click();
+        QVERIFY(fixture.requests.isEmpty());
+        fixture.status = 202;
+        fixture.retry = 5;
+        fixture.body = "do-not-display";
+        agree->click();
+        QVERIFY(send->isEnabled());
+        send->click();
+        QVERIFY(!send->isEnabled());
+        auto locked = Reports::load(file);
+        QVERIFY(locked && locked->draft.attempted);
+        QCOMPARE(locked->draft.kind, "suggestion");
+        QCOMPARE(locked->draft.diagnostics.size(), 3);
+        QVERIFY(!locked->draft.picture.isEmpty());
+        QCOMPARE(QImage::fromData(locked->draft.picture).pixelColor(20, 20), QColor(Qt::black));
+        QTRY_VERIFY(agree->isEnabled());
+        QVERIFY(!agree->isChecked());
+        const auto message = dialog->findChild<QLabel *>("reportStatus")->text();
+        QVERIFY(message.contains("5"));
+        QVERIFY(!message.contains("do-not-display"));
+        QCOMPARE(fixture.sent.size(), 1);
+        QCOMPARE(QJsonDocument::fromJson(fixture.sent.last()).object(), locked->draft.request());
+        dialog->close();
+        QApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        emit app.windowRequested("feedback");
+        dialog = QApplication::activeModalWidget();
+        QVERIFY(dialog);
+        title = dialog->findChild<QLineEdit *>("reportTitle");
+        QCOMPARE(title->text(), "Test title");
+        QVERIFY(title->isReadOnly());
+        agree = dialog->findChild<QCheckBox *>("reportConsent");
+        send = dialog->findChild<QPushButton *>("sendReport");
+        QVERIFY(!send->isEnabled());
+        QCOMPARE(fixture.sent.size(), 1);
+        fixture.status = 201;
+        fixture.body = QJsonDocument(created(37)).toJson();
+        agree->click();
+        send->click();
+        QTRY_COMPARE(dialog->findChild<QComboBox *>("recentIssues")->count(), 1);
+        QCOMPARE(fixture.sent.size(), 2);
+        QCOMPARE(fixture.sent.first(), fixture.sent.last());
+        QVERIFY(title->text().isEmpty());
+        dialog->findChild<QPushButton *>("copyIssue")->click();
+        QCOMPARE(QApplication::clipboard()->text(), issueUrl(37).toString());
+        auto saved = Reports::load(file);
+        QVERIFY(saved && saved->draft.empty());
+        QCOMPARE(saved->receipts.size(), 1);
+        dialog->close();
+    }
+
+    void interruptedSubmission() {
+        QTemporaryDir folder;
+        Fixture fixture;
+        fixture.hold = true;
+        {
+            Store store(folder.path());
+            App app(store);
+            QMainWindow window;
+            support::attach(app, window, fixture.settings());
+            emit app.windowRequested("feedback");
+            auto *dialog = QApplication::activeModalWidget();
+            QVERIFY(dialog);
+            dialog->findChild<QLineEdit *>("reportTitle")->setText("Interrupted");
+            dialog->findChild<QPlainTextEdit *>("reportDescription")->setPlainText("Example text");
+            dialog->findChild<QPushButton *>("reviewReport")->click();
+            dialog->findChild<QCheckBox *>("reportConsent")->click();
+            dialog->findChild<QPushButton *>("sendReport")->click();
+            QCOMPARE(fixture.sent.size(), 1);
+            dialog->close();
+            QCOMPARE(fixture.aborted, 1);
+        }
+        Store store(folder.path());
+        App app(store);
+        QMainWindow window;
+        support::attach(app, window, fixture.settings());
+        emit app.windowRequested("feedback");
+        auto *dialog = QApplication::activeModalWidget();
+        QVERIFY(dialog);
+        auto *title = dialog->findChild<QLineEdit *>("reportTitle");
+        auto *consent = dialog->findChild<QCheckBox *>("reportConsent");
+        auto *submit = dialog->findChild<QPushButton *>("sendReport");
+        QCOMPARE(title->text(), "Interrupted");
+        QVERIFY(title->isReadOnly());
+        QVERIFY(!submit->isEnabled());
+        QCOMPARE(fixture.sent.size(), 1);
+        fixture.hold = false;
+        fixture.status = 429;
+        consent->click();
+        submit->click();
+        QTRY_VERIFY(consent->isEnabled());
+        QVERIFY(title->isReadOnly());
+        QVERIFY(!submit->isEnabled());
+        fixture.status = 200;
+        fixture.body = QJsonDocument(created(17)).toJson();
+        consent->click();
+        submit->click();
+        QTRY_COMPARE(dialog->findChild<QComboBox *>("recentIssues")->count(), 1);
+        QCOMPARE(fixture.sent.size(), 3);
+        QCOMPARE(fixture.sent[0], fixture.sent[1]);
+        QCOMPARE(fixture.sent[0], fixture.sent[2]);
+    }
+
+    void updatesAndIsolation() {
+        QTemporaryDir folder;
+        Store store(folder.path());
+        App app(store);
+        Fixture fixture;
+        QMainWindow window;
+        window.resize(640, 480);
+        window.show();
+        support::attach(app, window, fixture.settings());
+        emit app.windowRequested("updates");
+        auto dialog = QApplication::activeModalWidget();
+        QVERIFY(dialog);
+        dialog->resize(470, 300);
+        auto automatic = dialog->findChild<QCheckBox *>("automaticUpdates");
+        auto check = dialog->findChild<QPushButton *>("checkUpdates");
+        auto copy = dialog->findChild<QPushButton *>("copyRelease");
+        QVERIFY(automatic && check && copy);
+        QVERIFY(!automatic->isChecked());
+        QVERIFY(!copy->isVisible());
+        QVERIFY(fixture.requests.isEmpty());
+        fixture.body = QJsonDocument(release("v999.0.0")).toJson();
+        check->click();
+        check->click();
+        QTRY_VERIFY(copy->isVisible());
+        QCOMPARE(fixture.requests.size(), 1);
+        QCOMPARE(fixture.requests.first().url(), releasesEndpoint(installed));
+        QVERIFY(fixture.sent.first().isEmpty());
+        QVERIFY(!fixture.requests.first().rawHeader("User-Agent").contains(installed.toUtf8()));
+        copy->click();
+        QCOMPARE(QApplication::clipboard()->text(),
+                 "https://github.com/DVBeckwitt/Videre/releases/tag/v999.0.0");
+        fixture.status = 502;
+        fixture.body = "private fixture error";
+        check->click();
+        QTRY_VERIFY(check->isEnabled());
+        const auto status = Update::read(store.setting(statusKey).toMap(), installed);
+        QCOMPARE(status.available, "999.0.0");
+        QVERIFY(status.failed);
+        QVERIFY(!dialog->findChild<QLabel *>("updateResult")->text().contains("private fixture error"));
+        automatic->click();
+        QVERIFY(store.setting(automaticKey).toBool());
+        fixture.hold = true;
+        check->click();
+        QCOMPARE(fixture.requests.size(), 3);
+        const auto previous = store.profileId();
+        const auto second = store.addProfile("Other");
+        QVERIFY(store.switchProfile(second));
+        QCOMPARE(fixture.aborted, 1);
+        QVERIFY(!store.setting(automaticKey, false).toBool());
+        QVERIFY(!store.setting(statusKey).isValid());
+        QVERIFY(!QApplication::activeModalWidget());
+        QVERIFY(store.switchProfile(previous));
+        QVERIFY(store.setting(automaticKey, false).toBool());
+        QCOMPARE(fixture.requests.size(), 3);
+    }
+
+    void corruptedOrUnwritableState() {
+        QTemporaryDir folder;
+        Store store(folder.path());
+        App app(store);
+        Fixture fixture;
+        QMainWindow window;
+        support::attach(app, window, fixture.settings());
+        const auto file = QDir(store.profileDir()).filePath("feedback.json");
+        QFile unreadable(file);
+        QVERIFY(unreadable.open(QIODevice::WriteOnly));
+        unreadable.write("unrecognized");
+        unreadable.close();
+        emit app.windowRequested("feedback");
+        auto dialog = QApplication::activeModalWidget();
+        QVERIFY(dialog);
+        QVERIFY(dialog->findChild<QLineEdit *>("reportTitle")->isReadOnly());
+        QVERIFY(!dialog->findChild<QPushButton *>("reviewReport")->isEnabled());
+        dialog->close();
+        QApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        QVERIFY(unreadable.open(QIODevice::ReadOnly));
+        QCOMPARE(unreadable.readAll(), "unrecognized");
+        unreadable.close();
+        QVERIFY(unreadable.remove());
+        emit app.windowRequested("feedback");
+        dialog = QApplication::activeModalWidget();
+        QVERIFY(dialog);
+        dialog->findChild<QLineEdit *>("reportTitle")->setText("Title");
+        dialog->findChild<QPlainTextEdit *>("reportDescription")->setPlainText("Test description");
+        QVERIFY(QDir().mkdir(file));
+        dialog->findChild<QPushButton *>("reviewReport")->click();
+        dialog->findChild<QCheckBox *>("reportConsent")->click();
+        dialog->findChild<QPushButton *>("sendReport")->click();
+        QVERIFY(fixture.requests.isEmpty());
+        QVERIFY(!dialog->findChild<QLabel *>("reportStatus")->text().isEmpty());
+        QVERIFY(QDir().rmdir(file));
+        const auto second = store.addProfile("Other");
+        QVERIFY(store.switchProfile(second));
+        const auto saved = Reports::load(file);
+        QVERIFY(saved && !saved->draft.attempted);
+        QCOMPARE(saved->draft.title, "Title");
+        QVERIFY(!QFileInfo::exists(QDir(store.profileDir()).filePath("feedback.json")));
+    }
+};
+
+QTEST_MAIN(SupportTest)
+#include "support_test.moc"

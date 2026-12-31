@@ -1,0 +1,19 @@
+:root { color-scheme: dark; background: #16141d; color: #f5f1fc; font: 1rem system-ui, sans-serif; }
+body { margin: 0; }
+main { max-width: 35rem; margin: 2rem auto; padding: 0 1rem; }
+h1 { font-size: 1.55rem; margin: 0 0 1.25rem; }
+form > div, li { display: flex; gap: .65rem; align-items: center; }
+label { display: block; margin-bottom: .35rem; }
+input, button { font: inherit; min-height: 44px; box-sizing: border-box;
+  border: 1px solid; border-radius: .45rem; padding: .45rem .65rem; }
+input { flex: 1; min-width: 0; }
+input { background: #252330; color: inherit; border-color: #555063; }
+button { cursor: pointer; background: #c7a9ff; border-color: transparent; color: #251730; font-weight: 600; }
+button:disabled { cursor: wait; opacity: .65; }
+:focus-visible { outline: 3px solid #e1d0ff; outline-offset: 3px; }
+.hint, li small { color: #ccc3d9; line-height: 1.5; }
+h1 { color: #d3baff; }
+ul { list-style: none; padding: 0; }
+li { padding: .7rem 0; border-top: 1px solid GrayText; }
+li span { flex: 1; overflow-wrap: anywhere; }
+li small { display: block; }

@@ -1,0 +1,720 @@
+#include "Browser.h"
+#include "AccountHistory.h"
+#include "AccountPlaylists.h"
+#include "Catalog.h"
+#include "Subscriptions.h"
+#include "core/discovery.h"
+#include "core/sources.h"
+#include "library/recovery.h"
+#include "recommendations/profile_signals.h"
+#include "recommendations/ratings.h"
+
+#include <QApplication>
+#include <QClipboard>
+#include <QDateTime>
+#include <QLocale>
+#include <QInputDialog>
+#include <QMessageBox>
+#include <QSet>
+#include <QUrlQuery>
+
+#include <algorithm>
+#include <utility>
+
+namespace videre {
+namespace {
+
+const QString playlistPrefix = QStringLiteral("playlist:");
+
+MediaItem playlistEntry(const QString &name) {
+    MediaItem entry;
+    entry.kind = Kind::Playlist;
+    entry.id = playlistPrefix + name;
+    entry.title = name;
+    return entry;
+}
+
+QStringList localPlaylistNames(const Store &store, const Items &saved) {
+    QStringList names;
+    for (const auto &entry : saved) {
+        if (entry.id.startsWith(playlistPrefix))
+            names << entry.id.mid(playlistPrefix.size());
+    }
+    for (const auto &key : store.collections()) {
+        if (key.startsWith(playlistPrefix))
+            names << key.mid(playlistPrefix.size());
+    }
+    names.removeDuplicates();
+    names.sort(Qt::CaseInsensitive);
+    return names;
+}
+
+bool confirm(QWidget *parent, Store &store, const QString &title, const QString &message,
+             const QString &playlist = {}) {
+    QMessageBox box(QMessageBox::Question, title, message, QMessageBox::Yes | QMessageBox::Cancel, parent);
+    box.setDefaultButton(QMessageBox::Cancel);
+    QObject::connect(&store, &Store::profileAboutToChange, &box, &QMessageBox::reject);
+    if (!playlist.isEmpty()) {
+        QObject::connect(&store, &Store::collectionChanged, &box, [&box, playlist](const QString &bucket) {
+            if (bucket == playlist || bucket == "playlists")
+                box.reject();
+        });
+    }
+    return box.exec() == QMessageBox::Yes;
+}
+
+}
+
+Browser::Browser(App &app, Catalog *view)
+    : QObject(view), app_(app), store_(app.store()), view_(view),
+      accountHistory_(new AccountHistory(app, view)), accountPlaylists_(new AccountPlaylists(app, view)),
+      subscriptions_(new Subscriptions(app, view)) {
+    connect(accountHistory_, &AccountHistory::changed, this, [this](const QString &route, const QString &instanceId) {
+        if (query_.instanceId == instanceId && (route_ == route || (route_ == "feed" && route == "account-subscriptions")))
+            refreshAccountPage();
+    });
+    connect(accountPlaylists_, &AccountPlaylists::changed, this, [this](const QString &instanceId, const QString &id) {
+        if (query_.instanceId == instanceId && query_.options.value("authenticated").toBool()
+            && (route_ == "account-playlists" || (route_ == "playlist" && item_.id == id)))
+            refreshAccountPage();
+    });
+    connect(view, &Catalog::activated, this, &Browser::activate);
+    connect(view, &Catalog::actionRequested, this, &Browser::action);
+    connect(view, &Catalog::pageActionRequested, this, &Browser::pageAction);
+    connect(view, &Catalog::retryRequested, this, &Browser::reload);
+    connect(view, &Catalog::moreRequested, this, &Browser::requestNext);
+    connect(view, &Catalog::filterRequested, this, [this](const QString &key, const QString &value) {
+        if (route_ != "search" && route_ != "music-search" && route_ != "trending")
+            return;
+        if (value.isEmpty())
+            query_.options.remove(key);
+        else
+            query_.options[key] = value;
+        reload();
+    });
+    connect(&app, &App::queryFinished, this, &Browser::receive);
+    connect(&app, &App::accountSessionChanged, this, [this](const QString &instanceId, bool signedIn) {
+        if (instanceId != query_.instanceId || (route_ != "feed" && !route_.startsWith("account-")
+            && !query_.options.value("authenticated").toBool()))
+            return;
+        cancel();
+        hasPage_ = false;
+        query_.continuation.clear();
+        if (signedIn && !view_->isHidden())
+            reload();
+        else if (signedIn)
+            view_->setPage({}, {}, {});
+        else
+            view_->setMessage(tr("Account"), tr("Sign in to view this account."), false, true);
+    });
+    connect(&store_, &Store::collectionChanged, this, [this](const QString &name) {
+        if (route_ == "playlists" && (name == "playlists" || name.startsWith(playlistPrefix)))
+            showPlaylists();
+        else if (!collection_.isEmpty() && name == collection_)
+            showCollection();
+    });
+}
+
+void Browser::refreshAccountPage() {
+    if (view_->isHidden())
+        clear();
+    else
+        reload();
+}
+
+void Browser::cancel() {
+    subscriptions_->cancel();
+    view_->cancelCollection();
+    if (preview_)
+        app_.cancel(std::exchange(preview_, 0));
+    if (pending_) {
+        app_.cancel(std::exchange(pending_, 0));
+        if (hasPage_)
+            view_->setHasMore(!query_.continuation.isEmpty());
+    }
+}
+
+bool Browser::canResume(const QString &route, const MediaItem &item) const {
+    return hasPage_ && route == route_ && item.id == item_.id && item.title == item_.title
+        && item.instanceId == item_.instanceId && item.extra == item_.extra;
+}
+
+void Browser::clear() {
+    cancel();
+    route_.clear();
+    hasPage_ = false;
+    collection_.clear();
+    query_ = {};
+    item_ = {};
+    view_->setRoute({});
+    view_->setPage({}, {}, {});
+}
+
+void Browser::open(const QString &route, const MediaItem &item) {
+    cancel();
+    route_ = route;
+    hasPage_ = false;
+    item_ = item;
+    collection_.clear();
+    query_ = {};
+    music_ = route == "music" || route == "music-search" || route == "album" || route == "radio"
+        || (route == "playlist" && item.extra.value("music").toBool());
+    const bool accountPlaylist = route == "playlist" && item.extra.value("authenticated").toBool();
+    if (route.startsWith(playlistPrefix)) {
+        title_ = route.mid(playlistPrefix.size());
+        collection_ = route;
+        const auto local = playlistEntry(title_);
+        const auto saved = store_.itemsByKeys("playlists", {local.key()});
+        view_->setRoute(route, saved.value(0, local));
+        reload();
+        return;
+    }
+    view_->setRoute(accountPlaylist ? QStringLiteral("account-playlist") : route, item);
+    if (route == "playlists") {
+        showPlaylists();
+        return;
+    } else if (route == "history") {
+        title_ = tr("History");
+        collection_ = "history";
+    } else if (route == "later") {
+        title_ = tr("Watch later");
+        collection_ = "watchLater";
+    } else if (route == "offline") {
+        title_ = tr("Available offline");
+        collection_ = "downloads";
+    } else if (route == "local-feed") {
+        title_ = tr("On-device feed");
+    } else if (route == "subscriptions") {
+        title_ = tr("Subscriptions");
+        collection_ = "subscriptions";
+    } else if (route == "favorites") {
+        title_ = tr("Favorites");
+        collection_ = "favorites";
+    } else if (route == "hidden" || route == "blockedChannels") {
+        title_ = route == "hidden" ? tr("Hidden items") : tr("Blocked channels");
+        collection_ = route;
+    } else if (route == "search-history") {
+        title_ = tr("Recent searches");
+        collection_ = "searchHistory";
+    } else if (route == "search" || route == "music-search") {
+        title_ = music_ ? tr("Music results") : tr("Search results");
+        query_.type = music_ ? QueryType::MusicSearch : QueryType::Search;
+        query_.text = item.title.trimmed();
+    } else if (route == "radio") {
+        title_ = tr("Related songs · %1").arg(item.title);
+        query_.type = QueryType::Video;
+        query_.id = item.id;
+        query_.options["music"] = true;
+    } else if (route == "playlist" || route == "album") {
+        title_ = item.title.isEmpty() ? tr("Playlist") : item.title;
+        query_.type = route == "album" ? QueryType::Album : QueryType::Playlist;
+        if (music_)
+            query_.options["music"] = true;
+        query_.id = item.id;
+        query_.instanceId = item.instanceId;
+        if (item.extra.value("authenticated").toBool())
+            query_.options["authenticated"] = true;
+        if (item.extra.value("mix").toBool())
+            query_.options["mix"] = true;
+    } else if (route == "account-playlists") {
+        title_ = tr("Account playlists");
+        query_.type = QueryType::Playlist;
+        query_.options["authenticated"] = true;
+    } else if (route == "account-history") {
+        title_ = tr("Account history");
+        query_.type = QueryType::Feed;
+        query_.options["tab"] = "history";
+    } else if (route == "account-subscriptions") {
+        title_ = tr("Account subscriptions");
+        query_.type = QueryType::Subscriptions;
+    } else if (route == "music") {
+        title_ = tr("Music");
+        query_.type = QueryType::MusicHome;
+    } else if (route == "feed") {
+        title_ = tr("Subscription feed");
+        query_.type = QueryType::Feed;
+    } else if (route == "trending") {
+        title_ = tr("Trending");
+        query_.type = QueryType::Trending;
+    } else {
+        title_ = tr("Home");
+        query_.type = QueryType::Popular;
+    }
+    reload();
+}
+
+void Browser::reload() {
+    cancel();
+    if (route_.isEmpty())
+        return;
+    if (route_ == "local-feed") {
+        subscriptions_->open(item_.id);
+        return;
+    }
+    if (route_ == "playlists") {
+        showPlaylists();
+        return;
+    }
+    if (!collection_.isEmpty()) {
+        showCollection();
+        return;
+    }
+    hasPage_ = false;
+    query_.page = 1;
+    query_.continuation.clear();
+    const auto instances = store_.instances();
+    if (instances.isEmpty()) {
+        if (route_ == "home")
+            view_->setMessage(tr("Welcome to Videre"),
+                              tr("Choose an instance to discover videos and music, or start with audio on this computer."),
+                              false, true);
+        else
+            view_->setMessage(title_, tr("Connect an instance to browse online."), false, true);
+        return;
+    }
+    query_.instanceId = item_.instanceId;
+    if (route_ == "feed" || route_.startsWith("account-"))
+        query_.instanceId = instances.first().id;
+    if (query_.type == QueryType::Trending || query_.type == QueryType::MusicHome)
+        query_.options["region"] = store_.setting("country", "US").toString();
+    if ((route_ == "home" || route_ == "music" || route_ == "trending")
+        && store_.setting("discoveryCache", false).toBool() && !store_.setting("incognito", false).toBool())
+        query_.options["discoveryCache"] = true;
+    else
+        query_.options.remove("discoveryCache");
+    view_->setLoading(title_);
+    if (query_.options.value("discoveryCache").toBool()) {
+        auto cached = query_;
+        cached.options["cacheOnly"] = true;
+        preview_ = app_.query(cached);
+    }
+    pending_ = app_.query(query_);
+}
+
+void Browser::requestNext() {
+    if (route_ == "local-feed") {
+        subscriptions_->more();
+        return;
+    }
+    if (pending_ || !hasPage_ || query_.continuation.isEmpty())
+        return;
+    pending_ = app_.query(query_);
+}
+
+void Browser::receive(quint64 id, const Result &result) {
+    if (!pending_ || !id || (id != pending_ && id != preview_))
+        return;
+    const bool preview = id == preview_;
+    if (preview) {
+        preview_ = 0;
+        if (!result.error.isEmpty() || result.items.isEmpty() || result.extra.value("cachedAt").toInteger() <= 0
+            || store_.setting("incognito", false).toBool() || !store_.setting("discoveryCache", false).toBool())
+            return;
+    } else {
+        pending_ = 0;
+        if (preview_)
+            app_.cancel(std::exchange(preview_, 0));
+    }
+    if (!result.error.isEmpty()) {
+        if (hasPage_)
+            view_->setMoreError(result.error);
+        else
+            view_->setMessage(title_, result.error, true, true);
+        return;
+    }
+    Items items = result.items;
+    if (!items.isEmpty() && (route_ == "home" || route_ == "music")) {
+        Items playable = items;
+        playable.removeIf([](const MediaItem &item) { return !item.isPlayable(); });
+        const auto visible = profile_signals::enabled(store_, music_)
+            ? app_.recommend(playable, playable.size())
+            : filterRecommendations(playable, profileOptions(store_, music_));
+        if (playable.size() == result.items.size()) {
+            items = visible;
+        } else {
+            QSet<QString> retained;
+            for (const auto &item : visible)
+                retained.insert(item.key());
+            items.clear();
+            items.reserve(result.items.size());
+            auto next = visible.cbegin();
+            for (const auto &item : result.items) {
+                if (!item.isPlayable())
+                    items.append(item);
+                else if (retained.remove(item.key()))
+                    items.append(*next++);
+            }
+        }
+    }
+    if (hasPage_) {
+        view_->appendItems(items);
+    } else {
+        if (route_ == "radio" && !items.isEmpty() && items.first().id == item_.id)
+            items.removeFirst();
+        if (route_ == "playlist" || route_ == "album") {
+            const auto list = result.extra.value("playlist").toObject();
+            title_ = list.value("title").toString(title_);
+            if (route_ == "playlist" && !query_.options.value("authenticated").toBool()
+                && !query_.options.value("mix").toBool() && item_.extra.value("isListed").toBool(true)
+                && !list.isEmpty()) {
+                const auto detail = MediaItem::fromJson(list);
+                if (detail.id == item_.id)
+                    view_->setRoute(route_, detail);
+            }
+        }
+        auto subtitle = query_.text.isEmpty() ? item_.author : query_.text;
+        const auto cachedAt = result.extra.value("cachedAt").toInteger();
+        if (cachedAt > 0 && query_.options.value("discoveryCache").toBool()) {
+            const auto saved = QLocale().toString(QDateTime::fromMSecsSinceEpoch(cachedAt), QLocale::ShortFormat);
+            subtitle = preview ? tr("Saved %1 · Updating…").arg(saved)
+                               : tr("Offline copy · Saved %1 · Refresh to try again").arg(saved);
+            view_->setPreview(title_, subtitle, items, music_);
+            if (preview)
+                return;
+        } else {
+            view_->setPage(title_, subtitle, items, music_);
+        }
+        hasPage_ = true;
+    }
+    if (!result.instanceId.isEmpty())
+        query_.instanceId = result.instanceId;
+    query_.continuation = result.continuation == query_.continuation ? QString() : result.continuation;
+    ++query_.page;
+    query_.options.remove("discoveryCache");
+    view_->setHasMore(!query_.continuation.isEmpty());
+}
+
+void Browser::showCollection() {
+    view_->setCollection(title_, collection_);
+}
+
+QStringList Browser::playlists(const Store &store) {
+    return localPlaylistNames(store, store.items("playlists"));
+}
+
+void Browser::showPlaylists() {
+    const auto saved = store_.items("playlists");
+    QHash<QString, MediaItem> local;
+    for (const auto &entry : saved)
+        if (entry.id.startsWith(playlistPrefix))
+            local.insert(entry.id, entry);
+
+    Items entries;
+    for (const auto &name : localPlaylistNames(store_, saved)) {
+        const auto id = playlistPrefix + name;
+        entries << (local.contains(id) ? local.value(id) : playlistEntry(name));
+    }
+    for (const auto &item : saved) {
+        if (!item.id.startsWith(playlistPrefix))
+            entries << item;
+    }
+    view_->setPage(tr("Playlists"), {}, entries);
+}
+
+QString Browser::createPlaylist(const QString &previous) {
+    const QString profile = store_.profileId();
+    const auto origin = collection_;
+    const QString name = QInputDialog::getText(view_, previous.isEmpty() ? tr("New playlist") : tr("Rename playlist"),
+                                                tr("Playlist name"), QLineEdit::Normal, previous).trimmed();
+    if (name.isEmpty() || store_.profileId() != profile || name == previous || collection_ != origin)
+        return {};
+    if (name.size() > 256) {
+        app_.notice(tr("Playlist names can contain up to 256 characters."));
+        return {};
+    }
+    auto existing = playlists(store_);
+    existing.removeAll(previous);
+    if (existing.contains(name, Qt::CaseInsensitive)) {
+        app_.notice(tr("A playlist with that name already exists."));
+        return {};
+    }
+    auto entry = playlistEntry(name);
+    if (previous.isEmpty()) {
+        store_.save("playlists", entry);
+    } else {
+        const auto old = playlistEntry(previous);
+        auto metadata = store_.items("playlists");
+        const auto found = std::find_if(metadata.begin(), metadata.end(),
+                                        [&old](const auto &row) { return row.id == old.id; });
+        if (found != metadata.end())
+            entry.extra = found->extra;
+        if (!entry.extra.contains("portablePlaylistId"))
+            entry.extra["portablePlaylistId"] = recommendationPlaylistId(old);
+        if (found == metadata.end())
+            metadata.prepend(entry);
+        else
+            *found = entry;
+        QString error;
+        if (!store_.replaceCollections(profile, {{"playlists", metadata}}, &error, old.id, entry.id)) {
+            app_.notice(error);
+            return {};
+        }
+    }
+    return entry.id;
+}
+
+void Browser::addToPlaylist(MediaItem item) {
+    const auto profile = store_.profileId();
+    const auto names = playlists(store_);
+    QString target;
+    if (names.isEmpty()) {
+        target = createPlaylist();
+    } else {
+        QInputDialog selector(view_);
+        selector.setWindowTitle(tr("Add to playlist"));
+        selector.setLabelText(tr("Choose a playlist or type a new name"));
+        selector.setComboBoxItems(names);
+        selector.setComboBoxEditable(true);
+        if (selector.exec() != QDialog::Accepted || store_.profileId() != profile)
+            return;
+        auto name = selector.textValue().trimmed();
+        if (name.isEmpty())
+            return;
+        if (name.size() > 256) {
+            app_.notice(tr("Playlist names can contain up to 256 characters."));
+            return;
+        }
+        for (const auto &existing : names) {
+            if (existing.compare(name, Qt::CaseInsensitive) == 0) {
+                name = existing;
+                break;
+            }
+        }
+        const auto entry = playlistEntry(name);
+        if (!names.contains(name))
+            store_.save("playlists", entry);
+        target = entry.id;
+    }
+    if (target.isEmpty())
+        return;
+    if (!store_.contains(target, item)) {
+        store_.save(target, item);
+        recordMusicSave(store_, item, true);
+    }
+    app_.notice(tr("Saved to %1").arg(target.mid(playlistPrefix.size())));
+}
+
+void Browser::move(const MediaItem &item, int delta) {
+    if (!collection_.startsWith(playlistPrefix))
+        return;
+    auto items = store_.items(collection_);
+    for (int i = 0; i < items.size(); ++i) {
+        if (items.at(i).key() == item.key()) {
+            if (i + delta >= 0 && i + delta < items.size()) {
+                items.move(i, i + delta);
+                store_.replace(collection_, items);
+            }
+            return;
+        }
+    }
+}
+
+void Browser::pageAction(const QString &name) {
+    if (accountHistory_->handle(name) || accountPlaylists_->handle(name))
+        return;
+    const auto profile = store_.profileId();
+    const auto collection = collection_;
+    if (name == "subscription-groups") {
+        subscriptions_->manage();
+    } else if (name.startsWith("local-feed:")) {
+        MediaItem group;
+        group.id = name.sliced(QStringLiteral("local-feed:").size());
+        for (const auto &[id, label] : Subscriptions::groups(store_)) {
+            if (id == group.id) {
+                group.title = label;
+                emit openRequested("local-feed", group);
+                break;
+            }
+        }
+    } else if (name == "account-feed") {
+        emit openRequested("feed");
+    } else if (name == "offline") {
+        emit openRequested("offline");
+    } else if (name == "playlist-tools" && (route_ == "playlists" || collection_.startsWith(playlistPrefix))) {
+        emit app_.playlistToolsRequested(collection_);
+    } else if (name == "saved-queues" || name == "shared-queue" || name == "music-stats"
+               || name == "starter-artists" || name == "smart-playlists" || name == "deleted-playlists") {
+        emit app_.windowRequested(name);
+    } else if (name == "account-playlists" || name == "account-subscriptions" || name == "account-history") {
+        emit openRequested(name);
+    } else if (name == "accounts") {
+        emit app_.accountsRequested();
+    } else if (name == "library") {
+        emit openRequested("library");
+    } else if (name == "refresh") {
+        reload();
+    } else if (name == "create-playlist") {
+        const auto target = createPlaylist();
+        if (!target.isEmpty())
+            emit openRequested(target);
+    } else if (name == "clear-history" && (collection_ == "history" || collection_ == "searchHistory")) {
+        if (confirm(view_, store_, tr("Clear history"),
+                    tr("Remove all entries in this history for the current profile?"))
+            && profile == store_.profileId() && collection == collection_)
+            store_.clear(collection);
+    } else if (collection_.startsWith(playlistPrefix)) {
+        if (name == "rename-playlist") {
+            const auto target = createPlaylist(collection_.mid(playlistPrefix.size()));
+            if (!target.isEmpty() && profile == store_.profileId() && collection == collection_)
+                emit playlistReplaced(collection, target);
+        } else if (name == "delete-playlist") {
+            if (!confirm(view_, store_, tr("Delete playlist"),
+                         tr("Move this playlist to Recently deleted for %1 days? Your media files will be kept.")
+                             .arg(library::recovery::retentionDays), collection)
+                || profile != store_.profileId() || collection != collection_)
+                return;
+            QString error;
+            if (!library::deletePlaylist(store_, collection, &error)) {
+                app_.notice(error);
+                return;
+            }
+            if (profile == store_.profileId() && collection == collection_)
+                emit playlistReplaced(collection, "playlists");
+        }
+    }
+}
+
+void Browser::activate(const MediaItem &item) {
+    if (route_ == "search-history" && (item.id.startsWith("music:") || item.id.startsWith("watch:"))) {
+        emit openRequested(item.id.startsWith("music:") ? "music-search" : "search", item);
+    } else if (item.kind == Kind::Playlist) {
+        if (route_ == "playlists" && item.id.startsWith(playlistPrefix))
+            emit openRequested(item.id);
+        else
+            emit openRequested("playlist", item);
+    } else if (item.kind == Kind::Album) {
+        emit openRequested("album", item);
+    } else if (item.kind == Kind::Channel || item.kind == Kind::Artist) {
+        emit openRequested("channel", item);
+    } else if (item.isAudio() || item.kind == Kind::LocalVideo || item.url.isLocalFile()) {
+        app_.play(item);
+    } else if (item.isPlayable()) {
+        emit openRequested("details", item);
+    }
+}
+
+void Browser::subscribe(const MediaItem &item, bool enabled) {
+    if (enabled)
+        store_.save("subscriptions", item);
+    else
+        store_.remove("subscriptions", item);
+    app_.notice(enabled ? tr("Subscribed") : tr("Unsubscribed"));
+}
+
+void Browser::action(const QString &name, const MediaItem &item) {
+    if (accountHistory_->handle(name, item) || accountPlaylists_->handle(name, item, item_))
+        return;
+    if (name == "lyrics" && item.kind == Kind::Song) {
+        emit PlaybackSources::forApp(app_).lyricsRequested(item);
+    } else if (name == "music-ignore" || name == "music-allow") {
+        const bool ignore = name == "music-ignore";
+        if (setMusicIgnored(store_, item, ignore))
+            app_.notice(ignore ? tr("Ignored for recommendations") : tr("Allowed for recommendations"));
+    } else if (name == "rate-recording") {
+        if ((item.kind == Kind::Song || item.kind == Kind::LocalAudio) && !item.live
+            && validRecordingId(item.id) && !store_.setting("incognito", false).toBool())
+            emit app_.musicRatingRequested(item);
+    } else if (name == "play")
+        app_.play(item);
+    else if (name == "play-next" || name == "queue")
+        app_.enqueue(item, name == "play-next");
+    else if (name == "mix" || name == "radio") {
+        if (item.kind != Kind::Song || !item.isPublic || item.live || item.url.isLocalFile() || item.id.isEmpty())
+            return;
+        if (name == "radio") {
+            emit openRequested("radio", item);
+        } else {
+            MediaItem mix;
+            mix.kind = Kind::Playlist;
+            mix.id = "RD" + item.id;
+            mix.title = tr("Mix · %1").arg(item.title);
+            mix.instanceId = item.instanceId;
+            mix.extra = {{"mix", true}, {"music", true}};
+            emit openRequested("playlist", mix);
+        }
+    } else if (name == "playlist")
+        addToPlaylist(item);
+    else if (name == "download")
+        emit app_.downloadRequested(item);
+    else if (name == "share")
+        emit app_.shareRequested(item);
+    else if (name == "remove" && !collection_.isEmpty())
+        store_.remove(collection_, item);
+    else if (name == "move-up" || name == "move-down")
+        move(item, name == "move-up" ? -1 : 1);
+    else if (name == "hide" || name == "block-channel") {
+        if (name == "hide") {
+            recordRecommendationHide(store_, item);
+            store_.save("hidden", item);
+            app_.notice(tr("Hidden from recommendations"));
+        } else {
+            MediaItem channel = item;
+            if (item.kind != Kind::Channel && item.kind != Kind::Artist) {
+                channel = {};
+                channel.kind = Kind::Channel;
+                channel.id = item.authorId;
+                channel.title = item.author;
+                channel.instanceId = item.instanceId;
+            }
+            if (channel.id.isEmpty())
+                return;
+            store_.save("blockedChannels", channel);
+            app_.notice(tr("Channel blocked from recommendations"));
+        }
+        if (route_ == "home" || route_ == "music")
+            reload();
+    } else if (name == "later" || name == "favorite") {
+        const QString key = name == "later" ? "watchLater" : "favorites";
+        if (store_.contains(key, item)) {
+            store_.remove(key, item);
+            app_.notice(name == "later" ? tr("Removed from Watch later") : tr("Removed from favorites"));
+        } else {
+            store_.save(key, item);
+            recordMusicSave(store_, item, false);
+            app_.notice(name == "later" ? tr("Saved to Watch later") : tr("Added to favorites"));
+        }
+    } else if (name == "channel" && !item.authorId.isEmpty()) {
+        MediaItem channel;
+        channel.kind = item.isAudio() ? Kind::Artist : Kind::Channel;
+        channel.id = item.authorId;
+        channel.title = item.author;
+        channel.instanceId = item.instanceId;
+        emit openRequested("channel", channel);
+    } else if (name == "copy-link") {
+        const auto url = itemLink(item);
+        if (url.isEmpty())
+            return;
+        QApplication::clipboard()->setText(url.toString(QUrl::FullyEncoded));
+        app_.notice(tr("Link copied"));
+    }
+}
+
+QUrl Browser::itemLink(const MediaItem &item) {
+    if (item.kind == Kind::Episode) {
+        const auto &url = item.url;
+        if (!url.isValid() || url.host().isEmpty() || !url.userInfo().isEmpty() || url.hasQuery()
+            || url.hasFragment() || (url.scheme() != "https" && url.scheme() != "http"))
+            return {};
+        return url;
+    }
+    if (item.id.isEmpty() || item.url.isLocalFile())
+        return {};
+    QUrl url("https://www.youtube.com");
+    if (item.kind == Kind::Channel || item.kind == Kind::Artist) {
+        url.setPath("/channel/" + item.id);
+        return url;
+    }
+    const bool list = item.kind == Kind::Album || item.kind == Kind::Playlist;
+    if (list && (item.id.startsWith("IVP") || item.id.startsWith(playlistPrefix)
+                 || item.extra.value("authenticated").toBool()))
+        return {};
+    if (!list && !remoteVideo(item))
+        return {};
+    url.setPath(list ? "/playlist" : "/watch");
+    QUrlQuery query;
+    query.addQueryItem(list ? "list" : "v", item.id);
+    url.setQuery(query);
+    return url;
+}
+
+}

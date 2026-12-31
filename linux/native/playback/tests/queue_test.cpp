@@ -1,0 +1,221 @@
+#include "core/app.h"
+#include "core/sources.h"
+#include "playback/queue.h"
+
+#include <QAbstractButton>
+#include <QApplication>
+#include <QContextMenuEvent>
+#include <QListView>
+#include <QMenu>
+#include <QMimeData>
+#include <QPointer>
+#include <QSignalSpy>
+#include <QTemporaryDir>
+#include <QTest>
+
+namespace {
+
+videre::Items tracks() {
+    videre::Items entries;
+    for (const auto *name : {"North", "East", "West"}) {
+        videre::MediaItem track;
+        track.kind = videre::Kind::Song;
+        track.id = name;
+        track.title = name;
+        track.author = "An artist";
+        track.durationMs = 90000;
+        entries.append(track);
+    }
+    return entries;
+}
+
+class QueueTest : public QObject {
+    Q_OBJECT
+private slots:
+    void navigationAndRemoval() {
+        QTemporaryDir root;
+        QVERIFY(root.isValid());
+        videre::Store store(root.path());
+        videre::App app(store);
+        std::unique_ptr<QWidget> queue(videre::createQueue(app));
+        auto *list = queue->findChild<QListView *>("queueList");
+        auto *remove = queue->findChild<QAbstractButton *>("queueRemove");
+        auto *clear = queue->findChild<QAbstractButton *>("queueClear");
+        auto *close = queue->findChild<QAbstractButton *>("queueClose");
+        QVERIFY(list && remove && clear && close);
+        QCOMPARE(list->model()->rowCount(), 0);
+        QVERIFY(!remove->isEnabled() && !clear->isEnabled());
+        app.playQueue(tracks(), 1);
+        queue->resize(232, 340);
+        queue->show();
+        QVERIFY(queue->minimumSizeHint().width() <= 232);
+        auto *model = list->model();
+        QCOMPARE(model->rowCount(), 3);
+        QCOMPARE(list->currentIndex().row(), 1);
+        const auto accessible = model->index(1, 0).data(Qt::AccessibleTextRole).toString();
+        QVERIFY(accessible.contains("East") && accessible.contains("1:30"));
+        QTest::keyClick(list, Qt::Key_Up);
+        QTest::keyClick(list, Qt::Key_Return);
+        QCOMPARE(app.currentIndex(), 0);
+        QTest::keyClick(list, Qt::Key_Down, Qt::AltModifier);
+        QCOMPARE(app.queue()[1].title, "North");
+        QCOMPARE(app.currentIndex(), 1);
+        QCOMPARE(list->currentIndex().row(), 1);
+        QTest::keyClick(list, Qt::Key_Down);
+        QTest::keyClick(list, Qt::Key_Delete);
+        QCOMPARE(app.queue().size(), 2);
+        QCOMPARE(app.queue()[1].title, "North");
+        clear->click();
+        QVERIFY(app.queue().isEmpty());
+        QCOMPARE(model->rowCount(), 0);
+        QVERIFY(!remove->isEnabled() && !clear->isEnabled());
+        QSignalSpy requested(&app, &videre::App::windowRequested);
+        close->click();
+        QCOMPARE(requested.size(), 1);
+        QCOMPARE(requested.first().first().toString(), "queue");
+    }
+
+    void lyricsFromSelectedSong() {
+        QTemporaryDir root;
+        QVERIFY(root.isValid());
+        videre::Store store(root.path());
+        videre::App app(store);
+        auto items = tracks();
+        items.last().kind = videre::Kind::Video;
+        app.playQueue(items, 0);
+        std::unique_ptr<QWidget> queue(videre::createQueue(app));
+        queue->resize(232, 340);
+        queue->show();
+        auto *list = queue->findChild<QListView *>("queueList");
+        QVERIFY(list);
+        auto &sources = videre::PlaybackSources::forApp(app);
+        QSignalSpy requests(&sources, &videre::PlaybackSources::lyricsRequested);
+        auto menuFor = [list](int row) {
+            list->setCurrentIndex(list->model()->index(row, 0));
+            const auto origin = list->viewport()->mapToGlobal(QPoint{});
+            QContextMenuEvent event(QContextMenuEvent::Keyboard, QPoint{}, origin);
+            QApplication::sendEvent(list->viewport(), &event);
+            return QPointer<QMenu>(list->findChild<QMenu *>());
+        };
+        auto menu = menuFor(1);
+        QVERIFY(menu && menu->isVisible());
+        auto *lyrics = menu->findChild<QAction *>("queueLyrics");
+        QVERIFY(lyrics && lyrics->isEnabled());
+        QVERIFY(requests.isEmpty());
+        lyrics->trigger();
+        QCOMPARE(requests.count(), 1);
+        QCOMPARE(requests.first().first().value<videre::MediaItem>().id, items.at(1).id);
+        QCOMPARE(app.currentIndex(), 0);
+        menu->close();
+        QTRY_VERIFY(menu.isNull());
+        menu = menuFor(2);
+        QVERIFY(menu && menu->isVisible());
+        QVERIFY(!menu->findChild<QAction *>("queueLyrics"));
+        QCOMPARE(requests.count(), 1);
+        menu->close();
+    }
+
+    void savedAndSharedQueues() {
+        QTemporaryDir root;
+        QVERIFY(root.isValid());
+        videre::Store store(root.path());
+        videre::App app(store);
+        std::unique_ptr<QWidget> queue(videre::createQueue(app));
+        queue->resize(232, 340);
+        queue->show();
+        auto *options = queue->findChild<QAbstractButton *>("queueOptions");
+        QVERIFY(options && options->isVisible() && options->isEnabled());
+        QSignalSpy requested(&app, &videre::App::windowRequested);
+        options->click();
+        auto *menu = options->findChild<QMenu *>("queueMenu");
+        QVERIFY(menu && menu->isVisible());
+        auto *saved = menu->findChild<QAction *>("savedQueues");
+        auto *shared = menu->findChild<QAction *>("shareQueue");
+        QVERIFY(saved && saved->isEnabled() && shared);
+        saved->trigger();
+        QCOMPARE(requested.count(), 1);
+        QCOMPARE(requested.takeFirst().first().toString(), "saved-queues");
+        app.enqueue(tracks());
+        shared->trigger();
+        QCOMPARE(requested.count(), 1);
+        QCOMPARE(requested.takeFirst().first().toString(), "shared-queue");
+        QCOMPARE(app.queue().size(), 3);
+    }
+
+    void resolvedMetadataKeepsSelection() {
+        QTemporaryDir root;
+        QVERIFY(root.isValid());
+        videre::Store store(root.path());
+        videre::App app(store);
+        connect(&app, &videre::App::resolveRequested, &app,
+                [&app](quint64 id, const videre::MediaItem &item) {
+            videre::Source source;
+            source.item = item;
+            source.item.title = "Updated title";
+            source.url = QUrl("https://example.invalid/media");
+            emit app.resolved(id, source);
+        });
+        app.playQueue(tracks(), 1);
+        std::unique_ptr<QWidget> queue(videre::createQueue(app));
+        auto *list = queue->findChild<QListView *>("queueList");
+        QVERIFY(list);
+        auto *model = list->model();
+        QSignalSpy resets(model, &QAbstractItemModel::modelReset);
+        list->setCurrentIndex(model->index(2, 0));
+        QTRY_COMPARE(app.queue().at(1).title, "Updated title");
+        QCOMPARE(model->index(1, 0).data().toString(), "Updated title");
+        QCOMPARE(list->currentIndex().row(), 2);
+        QCOMPARE(resets.size(), 0);
+    }
+
+    void changesOnlyActiveRowsOnPlayback() {
+        QTemporaryDir root;
+        QVERIFY(root.isValid());
+        videre::Store store(root.path());
+        store.setSetting("rememberQueue", false);
+        videre::App app(store);
+        auto entries = tracks();
+        while (entries.size() < 5000)
+            entries.append(entries.first());
+        app.playQueue(entries);
+        std::unique_ptr<QWidget> queue(videre::createQueue(app));
+        auto *list = queue->findChild<QListView *>("queueList");
+        QVERIFY(list);
+        auto *model = list->model();
+        QSignalSpy resets(model, &QAbstractItemModel::modelReset);
+        QSignalSpy changed(model, &QAbstractItemModel::dataChanged);
+        app.playIndex(4999);
+        QCOMPARE(model->rowCount(), 5000);
+        QCOMPARE(list->currentIndex().row(), 4999);
+        QCOMPARE(resets.size(), 0);
+        QCOMPARE(changed.size(), 2);
+        QCOMPARE(changed.at(0).first().toModelIndex().row(), 0);
+        QCOMPARE(changed.at(1).first().toModelIndex().row(), 4999);
+    }
+
+    void dragMoveAndStaleDrop() {
+        QTemporaryDir root;
+        QVERIFY(root.isValid());
+        videre::Store store(root.path());
+        videre::App app(store);
+        app.playQueue(tracks(), 1);
+        std::unique_ptr<QWidget> queue(videre::createQueue(app));
+        auto *list = queue->findChild<QListView *>("queueList");
+        QVERIFY(list);
+        auto *model = list->model();
+        list->setCurrentIndex(model->index(0, 0));
+        std::unique_ptr<QMimeData> data(model->mimeData({model->index(0, 0)}));
+        QVERIFY(data);
+        QVERIFY(model->dropMimeData(data.get(), Qt::MoveAction, 3, 0, {}));
+        QCOMPARE(app.queue().last().title, "North");
+        QCOMPARE(app.currentIndex(), 0);
+        QCOMPARE(list->currentIndex().row(), 2);
+        QVERIFY(!model->dropMimeData(data.get(), Qt::MoveAction, 2, 0, {}));
+        QCOMPARE(app.queue().first().title, "East");
+    }
+};
+
+}
+
+QTEST_MAIN(QueueTest)
+#include "queue_test.moc"
