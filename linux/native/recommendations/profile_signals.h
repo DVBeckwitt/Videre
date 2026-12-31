@@ -115,6 +115,23 @@ inline void addSearchEvidence(const Store &store, RecommendationOptions &options
     }
 }
 
+inline void addMusicFeedback(const Store &store, RecommendationOptions &options, qint64 now) {
+    if (options.hiddenIds.isEmpty())
+        return;
+    const auto records = read(store, feedback, now);
+    for (auto it = records.cbegin(); it != records.cend(); ++it) {
+        if (!options.hiddenIds.contains(it.key()) || options.ignoredSongs.contains(it.key()))
+            continue;
+        const auto fields = it.value().toList();
+        if (fields.size() != 2)
+            continue;
+        const auto creator = fields[0].toString();
+        const auto time = fields[1].toLongLong();
+        if (!creator.isEmpty() && preferences::accepts(options, time))
+            options.dislikedArtists[creator] = std::max(options.dislikedArtists.value(creator), time);
+    }
+}
+
 }
 
 inline void recordRecommendationImpressions(Store &store, bool music, const Items &visible, qint64 at = -1) {
@@ -189,6 +206,12 @@ inline void pruneMusicSearch(Store &store) {
         store.setSetting(searches.name, records.isEmpty() ? QVariant{} : QVariant{records});
 }
 
+inline void loadMusicShelfSignals(const Store &store, RecommendationOptions &options) {
+    using namespace profile_signals;
+    if (options.learningEnabled && !options.hiddenIds.isEmpty() && enabled(store, true))
+        addMusicFeedback(store, options, timestamp(options.nowMs));
+}
+
 inline void loadProfileSignals(const Store &store, bool music, RecommendationOptions &options) {
     using namespace profile_signals;
     if (!options.learningEnabled || !enabled(store, music))
@@ -206,7 +229,8 @@ inline void loadProfileSignals(const Store &store, bool music, RecommendationOpt
     }
     if (!music)
         return;
-    for (const auto *ledger : {&saves, &playlists, &feedback}) {
+    addMusicFeedback(store, options, now);
+    for (const auto *ledger : {&saves, &playlists}) {
         const auto records = read(store, *ledger, now);
         for (auto it = records.cbegin(); it != records.cend(); ++it) {
             const auto fields = it.value().toList();
@@ -216,10 +240,7 @@ inline void loadProfileSignals(const Store &store, bool music, RecommendationOpt
             const auto time = fields[1].toLongLong();
             if (options.ignoredSongs.contains(it.key()) || !preferences::accepts(options, time))
                 continue;
-            if (ledger == &feedback) {
-                if (options.hiddenIds.contains(it.key()) && !creator.isEmpty())
-                    options.dislikedArtists[creator] = std::max(options.dislikedArtists.value(creator), time);
-            } else if (!options.hiddenIds.contains(it.key()) && !options.blockedCreators.contains(creator)) {
+            if (!options.hiddenIds.contains(it.key()) && !options.blockedCreators.contains(creator)) {
                 const auto type = ledger == &saves ? MusicAction::Type::Save : MusicAction::Type::PlaylistAdd;
                 options.musicActions.append({type, time, it.key(), creator, {}});
             }

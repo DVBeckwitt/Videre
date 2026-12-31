@@ -4,8 +4,22 @@
 
 namespace videre {
 
+inline bool authenticatedOrigin(const QJsonObject &origin) {
+    const auto value = origin.value(QLatin1String("authenticated"));
+    return !value.isUndefined() && value.toBool(true);
+}
+
+inline bool unlistedOrigin(const QJsonObject &origin) {
+    const auto listed = origin.value(QLatin1String("isListed"));
+    const auto unlisted = origin.value(QLatin1String("isUnlisted"));
+    const auto hidden = origin.value(QLatin1String("private"));
+    return (!listed.isUndefined() && !listed.toBool()) ||
+           (!unlisted.isUndefined() && unlisted.toBool(true)) ||
+           (!hidden.isUndefined() && hidden.toBool(true));
+}
+
 inline bool restrictedPlaybackOrigin(const QJsonObject &origin) {
-    return origin.value("authenticated").toBool() || !origin.value("isListed").toBool(true);
+    return authenticatedOrigin(origin) || unlistedOrigin(origin);
 }
 
 inline bool restrictedPlaybackOrigin(const MediaItem &source) {
@@ -13,11 +27,11 @@ inline bool restrictedPlaybackOrigin(const MediaItem &source) {
 }
 
 inline void preserveOrigin(MediaItem &target, const QJsonObject &origin) {
-    if (origin.value("authenticated").toBool()) {
+    if (authenticatedOrigin(origin)) {
         target.extra.insert("authenticated", true);
         target.isPublic = false;
     }
-    if (!origin.value("isListed").toBool(true)) {
+    if (unlistedOrigin(origin)) {
         target.extra.insert("isListed", false);
         target.isPublic = false;
     }

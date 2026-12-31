@@ -124,6 +124,41 @@ private slots:
         QVERIFY(optionsFor(store, true, now + 14 * day).musicActions.isEmpty());
     }
 
+    void shelvesConsumeOnlyEligibleDislikes() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        Store store(dir.path());
+        const auto hidden = track("hidden");
+        const auto song = track("saved");
+        recordRecommendationHide(store, hidden, now);
+        store.save("hidden", hidden);
+        recordMusicSave(store, song, false, now);
+        recordRecommendationImpressions(store, true, {song}, now);
+        search(store, "Ocean floor", now);
+        const auto full = optionsFor(store, true);
+        QVERIFY(!full.musicActions.isEmpty());
+        QVERIFY(!full.impressions.isEmpty());
+        QCOMPARE(full.dislikedArtists.value(hidden.authorId), now);
+        auto options = profileOptions(store, true);
+        options.nowMs = now;
+        loadMusicShelfSignals(store, options);
+        QCOMPARE(options.dislikedArtists, full.dislikedArtists);
+        QVERIFY(options.impressions.isEmpty());
+        QVERIFY(options.musicActions.isEmpty());
+        options.dislikedArtists.clear();
+        options.ignoredSongs.insert(hidden.id);
+        loadMusicShelfSignals(store, options);
+        QVERIFY(options.dislikedArtists.isEmpty());
+        options.ignoredSongs.clear();
+        options.nowMs += 14 * day;
+        loadMusicShelfSignals(store, options);
+        QVERIFY(options.dislikedArtists.isEmpty());
+        options.nowMs = now;
+        store.setSetting("incognito", true);
+        loadMusicShelfSignals(store, options);
+        QVERIFY(options.dislikedArtists.isEmpty());
+    }
+
     void feedbackIsReversible() {
         QTemporaryDir dir;
         QVERIFY(dir.isValid());

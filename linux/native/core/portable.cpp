@@ -124,6 +124,7 @@ bool portableSetting(const QString &key, const QJsonValue &value) {
         "compactSidebar", "blackBackground", "closeToTray", "showThumbnails", "showComments", "showRelated", "reduceMotion",
         "rememberQueue", "recommendations", "watchLearningEnabled", "musicLearningEnabled", "hideLive", "hideShorts",
         "music-lyrics-multiline", "music-lyrics-trim", "miniPlayerLyrics",
+        "localMusicArtwork", "downloadWifiOnly",
         "feedNotifications", "podcastNotifications", "downloadNotifications", "musicHistoryRecordingPaused"};
     if (switches.contains(key))
         return value.isBool();
@@ -131,6 +132,8 @@ bool portableSetting(const QString &key, const QJsonValue &value) {
         return QStringList{"small", "medium", "large"}.contains(value.toString());
     if (key == "music-lyrics-text-alignment")
         return QStringList{"start", "center"}.contains(value.toString());
+    if (key == "downloadMusicFormat")
+        return QStringList{"original", "mp3", "opus", "m4a"}.contains(value.toString());
     if (key == "community-exceptions-aislist" || key == "community-exceptions-aimusic")
         return value.isArray() && community::parseExceptions(value.toArray()).has_value();
     if (key == "playbackPerformance")

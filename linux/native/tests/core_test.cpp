@@ -60,6 +60,70 @@ struct Session {
 class CoreTest : public QObject {
     Q_OBJECT
 private slots:
+    void malformedOriginRemainsRestricted() {
+        for (const auto &value : QJsonArray{QJsonValue::Null, "false", 0, 1, QJsonArray{}, QJsonObject{}}) {
+            for (const auto *field : {"authenticated", "isListed", "private", "isUnlisted"}) {
+                auto item = video("private-row");
+                item.isPublic = true;
+                item.extra[field] = value;
+                QVERIFY(restrictedPlaybackOrigin(item));
+                const auto saved = storedPlaybackItem(item);
+                QVERIFY(!saved.isPublic);
+                QVERIFY(restrictedPlaybackOrigin(saved));
+                const bool account = QString(field) == "authenticated";
+                QCOMPARE(saved.extra.value(account ? "authenticated" : "isListed"), QJsonValue(account));
+            }
+        }
+        QVERIFY(!restrictedPlaybackOrigin(QJsonObject{}));
+        QVERIFY(!restrictedPlaybackOrigin(QJsonObject{{"authenticated", false}, {"isListed", true}}));
+    }
+
+    void settingTypeCanBeRepairedEvenWhenValuesCompareEqual() {
+        Session s;
+        s.store.setSetting("network/proxyEnabled", 1);
+        QSignalSpy changed(&s.store, &Store::settingChanged);
+        s.store.setSetting("network/proxyEnabled", true);
+        QCOMPARE(changed.size(), 1);
+        auto value = s.store.setting("network/proxyEnabled");
+        QCOMPARE(value.metaType(), QMetaType::fromType<bool>());
+        QVERIFY(value.toBool());
+        s.store.setSetting("network/proxyEnabled", true);
+        QCOMPARE(changed.size(), 1);
+        s.store.setSetting("network/proxyEnabled", 1);
+        QCOMPARE(changed.size(), 2);
+        QVERIFY(s.store.setting("network/proxyEnabled").metaType() != QMetaType::fromType<bool>());
+    }
+
+    void preserveDownloadConstraintsDuringRestore() {
+        Session s;
+        s.store.setSetting("downloadWifiOnly", true);
+        s.store.setSetting("localMusicArtwork", false);
+        s.store.setSetting("downloadMusicFormat", "m4a");
+        auto incoming = s.store.exportProfile();
+        auto settings = incoming.value("settings").toObject();
+        QCOMPARE(settings.value("downloadWifiOnly"), QJsonValue(true));
+        QCOMPARE(settings.value("localMusicArtwork"), QJsonValue(false));
+        QCOMPARE(settings.value("downloadMusicFormat").toString(), "m4a");
+        QString error;
+        settings.insert("downloadWifiOnly", false);
+        settings.insert("downloadMusicFormat", "opus");
+        for (const auto replace : {false, true}) {
+            incoming["settings"] = settings;
+            QVERIFY2(s.store.importProfile(incoming, replace, &error), qPrintable(error));
+            QVERIFY(s.store.setting("downloadWifiOnly").toBool());
+            QCOMPARE(s.store.setting("downloadMusicFormat").toString(), replace ? "opus" : "m4a");
+        }
+        settings.remove("downloadWifiOnly");
+        incoming["settings"] = settings;
+        QVERIFY2(s.store.importProfile(incoming, true, &error), qPrintable(error));
+        QVERIFY(s.store.setting("downloadWifiOnly").toBool());
+        s.store.setSetting("downloadMusicFormat", "other");
+        s.store.setSetting("localMusicArtwork", "false");
+        const auto filtered = s.store.exportProfile().value("settings").toObject();
+        QVERIFY(!filtered.contains("downloadMusicFormat"));
+        QVERIFY(!filtered.contains("localMusicArtwork"));
+    }
+
     void playlistChangesAreAtomicOrderedAndProfileScoped() {
         Session s;
         auto first = video("playlist:One");

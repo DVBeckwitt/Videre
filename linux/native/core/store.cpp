@@ -107,9 +107,9 @@ QJsonArray recentPlays(const QJsonObject &previous, const MediaItem &current) {
                          {"skipped", extra.value("skipped").toBool()}};
         if (!extra.value("playlistId").toString().isEmpty())
             play["playlistId"] = extra.value("playlistId");
-        if (extra.value("authenticated").toBool())
+        if (authenticatedOrigin(extra))
             play["authenticated"] = true;
-        if (!extra.value("isListed").toBool(true))
+        if (unlistedOrigin(extra))
             play["isListed"] = false;
         plays.append(play);
     }
@@ -397,7 +397,7 @@ void Store::setSetting(const QString &key, const QVariant &value) {
         const auto stored = value.metaType() == QMetaType::fromType<QByteArray>()
                                 ? QJsonValue(QString::fromLatin1(value.toByteArray().toBase64()))
                                 : QJsonValue::fromVariant(value);
-        if (setting(key) == stored.toVariant())
+        if (QJsonValue::fromVariant(setting(key)) == stored)
             return;
         writeSetting(db_, profile_, key, stored);
     }
@@ -939,7 +939,9 @@ bool Store::importProfile(const QJsonObject &data, bool replace, QString *error)
     QMap<QString, Items> incoming;
     if (!prepareProfile(data, incoming, error))
         return false;
-    const auto settings = importedSettings(data, replace);
+    auto settings = importedSettings(data, replace);
+    if (replace && setting("downloadWifiOnly", false).toBool())
+        settings.insert("downloadWifiOnly", true);
     auto changed = incoming.keys();
     auto preferences = settings.keys();
     try {

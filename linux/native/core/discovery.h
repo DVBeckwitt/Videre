@@ -27,7 +27,7 @@ inline MusicShelves musicShelvesFor(const App &app) {
     auto options = profileOptions(store, true);
     if (!options.learningEnabled)
         return {};
-    loadProfileSignals(store, true, options);
+    loadMusicShelfSignals(store, options);
     const auto visible = discoveryFilter(app, true);
     return musicShelves(visible(store.items("history", 500)), visible(store.items("favorites", 500)), options);
 }
