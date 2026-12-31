@@ -49,8 +49,8 @@ jobs:
       GDK_BACKEND: x11
     steps:
       - uses: actions/checkout@v4
-        with:
-          submodules: true
+      - name: Restore the pinned Flutter SDK with its version tags
+        run: git submodule update --init
       - uses: actions/setup-java@v6
         with:
           java-version: '21'
