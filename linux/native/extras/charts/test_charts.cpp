@@ -35,6 +35,7 @@ private slots:
     void proxyAndBounds();
     void nativePlaylistRoute();
     void similarSongsLookup();
+    void suggestionsBeyondExistingQueue();
     void similarSongsPrivacy();
 };
 
@@ -492,12 +493,46 @@ void ChartsTest::similarSongsLookup() {
     QCOMPARE(table->topLevelItem(2)->text(1), "Third");
     QVERIFY(opens.isEmpty() && resolves.isEmpty());
     QVERIFY(!store.setting("music/chartChoices").isValid());
+    auto next = song;
+    next.id = "Synthetic04";
+    next.author = "Group B";
+    next.title = "Second";
+    app.enqueue(next);
+    QCOMPARE(table->topLevelItemCount(), 2);
+    QCOMPARE(table->topLevelItem(1)->text(1), "Third");
+    app.removeAt(app.queue().size() - 1);
+    QCOMPARE(table->topLevelItemCount(), 3);
+    QCOMPARE(table->topLevelItem(1)->text(1), "Second");
+    QCOMPARE(network->requests.size(), 2);
+    QVERIFY(table->currentItem());
+    QCOMPARE(table->currentItem()->text(1), "First");
     search->click();
     QCOMPARE(opens.size(), 1);
     const auto selected = opens.first().at(1).value<MediaItem>();
     QCOMPARE(selected.title, "First Group A");
     QVERIFY(selected.id.isEmpty() && selected.url.isEmpty());
     QTRY_VERIFY(dialog.isNull());
+}
+
+void ChartsTest::suggestionsBeyondExistingQueue() {
+    QJsonArray entries;
+    Items queued;
+    for (int i = 1; i <= 41; ++i) {
+        auto track = knownSong();
+        track.title = QString("Sample %1").arg(i);
+        entries.append(QJsonObject{{"recording_name", track.title}, {"artist_credit_name", track.author}});
+        if (i <= 20)
+            queued.append(track);
+    }
+    const auto pool =
+        suggestions({}, "11111111-1111-1111-1111-111111111111", QJsonDocument(entries).toJson());
+    QCOMPARE(outsideQueue(pool.rows, {}).size(), 20);
+    const auto filtered = outsideQueue(pool.rows, queued);
+    QCOMPARE(filtered.size(), 20);
+    QCOMPARE(filtered.first().title, "Sample 21");
+    QCOMPARE(filtered.first().rank, 1);
+    QCOMPARE(filtered.last().title, "Sample 40");
+    QCOMPARE(filtered.last().rank, 20);
 }
 
 void ChartsTest::similarSongsPrivacy() {

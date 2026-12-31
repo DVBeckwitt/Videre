@@ -4,6 +4,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QRegularExpression>
+#include <utility>
 
 namespace videre::charts {
 namespace {
@@ -68,10 +69,29 @@ std::optional<Seed> seedFor(App &app, const MediaItem &item) {
     if (seed.excludedRecordings.contains(anchor))
         return {};
     seed.excludedRecordings.insert(anchor);
-    for (const auto &song : app.queue())
-        if (song.kind == Kind::Song || song.kind == Kind::LocalAudio)
-            seed.excludedRecordings.insert(identity(song.author, song.title));
     return seed;
+}
+
+QList<Entry> outsideQueue(const QList<Entry> &songs, const Items &queue) {
+    if (queue.isEmpty() || songs.isEmpty())
+        return songs.mid(0, maxResults);
+    QSet<QString> available;
+    for (const auto &song : songs)
+        available.insert(identity(song.artist, song.title));
+    for (const auto &track : queue) {
+        if (track.kind == Kind::Song || track.kind == Kind::LocalAudio)
+            available.remove(identity(track.author, track.title));
+        if (available.isEmpty())
+            return {};
+    }
+    QList<Entry> result;
+    for (const auto &song : songs) {
+        if (available.contains(identity(song.artist, song.title)))
+            result.append({int(result.size()) + 1, song.title, song.artist});
+        if (result.size() == maxResults)
+            break;
+    }
+    return result;
 }
 
 QUrl lookupUrl(const Seed &seed) {
@@ -128,7 +148,7 @@ Snapshot suggestions(const Seed &seed, const QString &recording, const QByteArra
         entries.append({0, title.simplified(), artist.simplified()});
     }
     Snapshot result;
-    for (int round = 0; round < maxResults; ++round) {
+    for (int round = 0; round < maxCandidates; ++round) {
         const auto before = result.rows.size();
         for (const auto &artist : std::as_const(order)) {
             const auto &entries = groups[artist];
@@ -137,8 +157,6 @@ Snapshot suggestions(const Seed &seed, const QString &recording, const QByteArra
             auto entry = entries.at(round);
             entry.rank = int(result.rows.size()) + 1;
             result.rows.append(entry);
-            if (result.rows.size() == maxResults)
-                return result;
         }
         if (result.rows.size() == before)
             break;

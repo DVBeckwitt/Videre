@@ -20,6 +20,7 @@ struct Entry {
     int rank;
     QString title;
     QString artist;
+    bool operator==(const Entry &) const = default;
 };
 
 struct Snapshot {

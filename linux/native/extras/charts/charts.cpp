@@ -128,6 +128,7 @@ public:
                 reject();
         });
         if (seed) {
+            connect(&app, &App::queueChanged, this, [this] { updateSuggestions(true); });
             connect(&store, &Store::collectionChanged, this, [this](const QString &name) {
                 if (name == "blockedChannels" || name == "hidden" || name == "ignoredMusic")
                     reject();
@@ -147,6 +148,8 @@ private:
     const QString profile;
     std::unique_ptr<QNetworkAccessManager> manager;
     const std::optional<Seed> seed;
+    QList<Entry> suggested;
+    QList<Entry> available;
     Edition lookup;
     QString recording;
     QNetworkReply *reply = nullptr;
@@ -324,6 +327,8 @@ private:
 
     void reset() {
         cancel();
+        suggested.clear();
+        available.clear();
         table->clear();
         table->hide();
         search->hide();
@@ -508,7 +513,12 @@ private:
                           : tr("The source did not return a usable ranking for this chart."));
                 return;
             }
-            if (!seed && (choice.feed != Feed::Top50 || chart.rows.size() == maxEntries)) {
+            if (seed) {
+                suggested = chart.rows;
+                updateSuggestions(false);
+                return;
+            }
+            if (choice.feed != Feed::Top50 || chart.rows.size() == maxEntries) {
                 if (cache.size() == cacheEntries)
                     cache.removeFirst();
                 cache.append(Cached{choice.url, chart, elapsed.elapsed() + cacheLifetimeMs});
@@ -521,15 +531,36 @@ private:
             }));
     }
 
-    void showChart(const Snapshot &chart) {
-        for (const auto &entry : chart.rows)
-            new QTreeWidgetItem(table, {QString::number(entry.rank), entry.title, entry.artist});
-        table->show();
-        search->show();
+    void updateSuggestions(bool refresh) {
+        if (suggested.isEmpty() || !current() || !consent->isChecked())
+            return;
+        const auto rows = outsideQueue(suggested, app.queue());
+        if (refresh && rows == available)
+            return;
+        available = rows;
+        showChart(
+            {available, available.isEmpty() ? tr("All suggested songs are already queued.") : QString()},
+            refresh);
+    }
+
+    void showChart(const Snapshot &chart, bool refresh = false) {
+        const auto *old = table->currentItem();
+        const auto title = old ? old->text(1) : QString();
+        const auto artist = old ? old->text(2) : QString();
+        table->clear();
+        QTreeWidgetItem *selection = nullptr;
+        for (const auto &entry : chart.rows) {
+            auto *row = new QTreeWidgetItem(table, {QString::number(entry.rank), entry.title, entry.artist});
+            if (entry.title == title && entry.artist == artist)
+                selection = row;
+        }
+        table->setVisible(!chart.rows.isEmpty());
+        search->setVisible(!chart.rows.isEmpty());
         status->setText(chart.note);
-        table->setCurrentItem(table->topLevelItem(0));
+        table->setCurrentItem(refresh ? selection : table->topLevelItem(0));
         updateButtons();
-        table->setFocus();
+        if (!refresh && !chart.rows.isEmpty())
+            table->setFocus();
     }
 };
 }

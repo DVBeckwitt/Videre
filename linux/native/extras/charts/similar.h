@@ -19,4 +19,5 @@ QUrl lookupUrl(const Seed &seed);
 QByteArray recommendationBody(const QString &recording);
 QString exactRecording(const Seed &seed, const QByteArray &body);
 Snapshot suggestions(const Seed &seed, const QString &recording, const QByteArray &body);
+QList<Entry> outsideQueue(const QList<Entry> &songs, const Items &queue);
 }
