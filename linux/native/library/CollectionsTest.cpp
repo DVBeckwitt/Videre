@@ -69,6 +69,54 @@ class CollectionsTest : public QObject {
         QCOMPARE(portable.unmatched, 3);
     }
 
+    void portableImportDistinguishesSuggestionsFromExactMatches() {
+        const auto doc = create("review.m3u8",
+                                "Café.mp3\nD:/Other/Disc one.flac\nUnidentified.wav\nD:/Other/Disc one.flac\n"
+                                "https://example.invalid/Disc%20one.flac\nD:/../../Café.mp3\nCafé.mp3/\n");
+        const auto result = readCollections({doc}, tracks, true);
+        QCOMPARE(result.preview.size(), 7);
+        const auto &entries = result.preview;
+        QCOMPARE(entries[0].match, PlaylistEntry::Match::Exact);
+        QCOMPARE(entries[0].path, tracks[2].path);
+        QCOMPARE(entries[1].match, PlaylistEntry::Match::Suggested);
+        QCOMPARE(entries[1].path, tracks[1].path);
+        QCOMPARE(entries[2].match, PlaylistEntry::Match::Missing);
+        QVERIFY(entries[2].path.isEmpty());
+        QCOMPARE(entries[3].reference, entries[1].reference);
+        QCOMPARE(entries[3].match, PlaylistEntry::Match::Suggested);
+        for (int row = 4; row < 7; ++row) {
+            QCOMPARE(entries[row].match, PlaylistEntry::Match::Unsupported);
+            QVERIFY(entries[row].path.isEmpty());
+        }
+        QVERIFY(readCollections({doc}, tracks).preview.isEmpty());
+    }
+
+    void relativeAndWhitespaceEntriesRetainTheirIdentity() {
+        auto spaced = tracks[2];
+        spaced.path = create(" Café.mp3", "distinct");
+        const auto doc = create("mix/path.m3u8", "../ Café.mp3\r\n../Café.mp3\r\n../old/Café.mp3\r\n"
+                                                 "D:/../../Café.mp3\r\nD:/old/../Café.mp3\r\n");
+        const auto result = readCollections({doc}, {tracks[2], spaced}, true);
+        QCOMPARE(result.preview.size(), 5);
+        QCOMPARE(result.preview[0].path, spaced.path);
+        QCOMPARE(result.preview[1].path, tracks[2].path);
+        QCOMPARE(result.preview[2].match, PlaylistEntry::Match::Missing);
+        QCOMPARE(result.preview[3].match, PlaylistEntry::Match::Unsupported);
+        QCOMPARE(result.preview[4].match, PlaylistEntry::Match::Missing);
+        const auto local = create("spaced.m3u", " Café.mp3\nCafé.mp3\n");
+        const auto exact = readCollections({local}, {tracks[2], spaced});
+        QCOMPARE(exact.playlists.first().members, QStringList({spaced.path, tracks[2].path}));
+    }
+
+    void streamManifestsAreNotLocalPlaylists() {
+        const auto doc = create("live.m3u8", "#EXTM3U\n #EXT-X-TARGETDURATION:10\nCafé.mp3\n");
+        for (const bool portable : {false, true}) {
+            const auto result = readCollections({doc}, tracks, portable);
+            QCOMPARE(result.unreadable, 1);
+            QVERIFY(result.playlists.isEmpty());
+        }
+    }
+
     void portableAlbumTracksRequireUniqueSuffixes() {
         Tracks albums;
         QStringList expected;
@@ -109,6 +157,34 @@ class CollectionsTest : public QObject {
         QVERIFY(!exportPlaylist({tracks[2], alternate}, path, true));
         QVERIFY(exportPlaylist({alternate, alternate}, path, true));
         QVERIFY(exportPlaylist({tracks[2], alternate}, path, false));
+    }
+
+    void absoluteAndWindowsExportsRoundTripWithoutChangingIdentity() {
+        const auto destination = temp.filePath("mix/portable.m3u8");
+        const Tracks selected{tracks[1], tracks[0], tracks[2], tracks[1]};
+        const QStringList expected{tracks[1].path, tracks[0].path, tracks[2].path, tracks[1].path};
+        const auto absolute = exportPlaylist(selected, destination, PlaylistPathStyle::Absolute);
+        const auto windows = exportPlaylist(selected, destination, PlaylistPathStyle::Windows);
+        QVERIFY(absolute && windows);
+        QCOMPARE(*absolute, "#EXTM3U\n" + expected.join('\n').toUtf8() + '\n');
+        QCOMPARE(*windows, QByteArray("#EXTM3U\n..\\Folder #1\\Disc one.flac\n..\\#Side.flac\n"
+                                      "..\\Café.mp3\n..\\Folder #1\\Disc one.flac\n"));
+        for (const auto &contents : {*absolute, *windows}) {
+            create("mix/portable.m3u8", contents);
+            const auto parsed = readCollections({destination}, tracks);
+            QCOMPARE(parsed.playlists.size(), 1);
+            QCOMPARE(parsed.playlists.first().members, expected);
+        }
+        auto unsupported = tracks.first();
+        for (const auto *name : {"NUL.mp3", "com1.flac", "folder./test.flac", "song?.wav", " song.wav"}) {
+            unsupported.path = temp.filePath(name);
+            QVERIFY(!exportPlaylist({unsupported}, destination, PlaylistPathStyle::Windows));
+            QVERIFY(exportPlaylist({unsupported}, destination, PlaylistPathStyle::Absolute));
+        }
+        unsupported.path = temp.filePath("CAFÉ.MP3");
+        QVERIFY(!exportPlaylist({tracks[2], unsupported}, destination, PlaylistPathStyle::Windows));
+        unsupported.path = temp.filePath("name\t.wav");
+        QVERIFY(!exportPlaylist({unsupported}, destination, PlaylistPathStyle::Absolute));
     }
 
     void boundedAndLegacy() {

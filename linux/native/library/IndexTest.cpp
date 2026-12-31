@@ -9,6 +9,7 @@
 #include <QSqlQuery>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QThreadPool>
 #include <unistd.h>
 #include <utility>
 
@@ -596,6 +597,172 @@ private slots:
         index.removeFolder(album);
         QTRY_VERIFY(!index.scanning());
         QVERIFY(index.tracks().isEmpty());
+    }
+
+    void reconnectsSelectedFolderAfterItGoesMissing()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto folder = dir.filePath("music");
+        const auto offline = dir.filePath("offline");
+        QVERIFY(QDir().mkpath(folder));
+        writeWave(folder + "/song.wav");
+        LibraryIndex index(dir.filePath("profile"));
+        index.setAutomaticScan(true);
+        index.addFolder(folder);
+        QTRY_VERIFY(!index.scanning() && index.tracks().size() == 1);
+        QVERIFY(QDir().rename(folder, offline));
+        QTRY_VERIFY(!index.scanning() && index.report().unavailableFolders.contains(folder));
+        QVERIFY(index.tracks().isEmpty());
+        QSignalSpy scans(&index, &LibraryIndex::scanningChanged);
+        writeWave(dir.filePath("unrelated.wav"));
+        QVERIFY(QDir().mkpath(dir.filePath("unrelated")));
+        QCoreApplication::processEvents();
+        QCOMPARE(scans.size(), 0);
+        QVERIFY(QDir().rename(offline, folder));
+        QTRY_VERIFY(!index.scanning() && index.tracks().size() == 1);
+        QVERIFY(index.report().unavailableFolders.isEmpty());
+        QCOMPARE(index.report().reused, 1);
+        writeWave(folder + "/second.wav");
+        QTRY_COMPARE(index.tracks().size(), 2);
+    }
+
+    void startupRebindsMissingAncestorsWithoutScanningSiblings()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto volume = dir.filePath("volume");
+        const auto folder = volume + "/music";
+        const auto offline = dir.filePath("offline");
+        const auto profile = dir.filePath("profile");
+        QVERIFY(QDir().mkpath(folder));
+        writeWave(folder + "/song.wav");
+        {
+            LibraryIndex index(profile);
+            index.setAutomaticScan(true);
+            index.addFolder(folder);
+            QTRY_VERIFY(!index.scanning() && index.tracks().size() == 1);
+        }
+        QVERIFY(QDir().rename(volume, offline));
+        LibraryIndex index(profile);
+        QTRY_VERIFY(!index.scanning() && index.report().unavailableFolders.contains(folder));
+        QSignalSpy scans(&index, &LibraryIndex::scanningChanged);
+        QVERIFY(QDir().mkpath(dir.filePath("other-volume")));
+        writeWave(dir.filePath("other.wav"));
+        QCoreApplication::processEvents();
+        QCOMPARE(scans.size(), 0);
+        QVERIFY(QDir().mkpath(volume));
+        QCoreApplication::processEvents();
+        QTRY_VERIFY(!index.scanning());
+        scans.clear();
+        writeWave(volume + "/other.wav");
+        QVERIFY(QDir().mkpath(volume + "/other"));
+        QCoreApplication::processEvents();
+        QCOMPARE(scans.size(), 0);
+        QVERIFY(QDir().rename(offline + "/music", folder));
+        QTRY_VERIFY(!index.scanning() && index.tracks().size() == 1);
+        QCOMPARE(index.tracks().first().path, folder + "/song.wav");
+        QCOMPARE(index.report().reused, 1);
+    }
+
+    void reconnectBeforeStartupWatchInstallation()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto folder = dir.filePath("music");
+        const auto offline = dir.filePath("offline");
+        const auto profile = dir.filePath("profile");
+        QVERIFY(QDir().mkpath(folder));
+        writeWave(folder + "/song.wav");
+        {
+            LibraryIndex index(profile);
+            index.setAutomaticScan(true);
+            QSignalSpy scans(&index, &LibraryIndex::changed);
+            index.addFolder(folder);
+            QTRY_VERIFY(!index.scanning());
+            QCOMPARE(scans.size(), 1);
+        }
+        QVERIFY(QDir().rename(folder, offline));
+        LibraryIndex index(profile);
+        index.refresh();
+        QCoreApplication::sendPostedEvents(&index, QEvent::MetaCall);
+        QVERIFY(QThreadPool::globalInstance()->waitForDone(5000));
+        QVERIFY(index.scanning());
+        QVERIFY(QDir().rename(offline, folder));
+        QTRY_VERIFY(!index.scanning());
+        QCOMPARE(index.tracks().size(), 1);
+        QCOMPARE(index.report().reused, 1);
+
+        QVERIFY(QDir().rename(folder, offline));
+        QVERIFY(QFile::link(offline, folder));
+        QSignalSpy scans(&index, &LibraryIndex::changed);
+        QTRY_VERIFY(!index.scanning() && index.report().unavailableFolders.contains(folder));
+        QCOMPARE(scans.size(), 1);
+        QVERIFY(index.tracks().isEmpty());
+        writeWave(offline + "/other.wav");
+        QCoreApplication::processEvents();
+        QVERIFY(!index.scanning());
+        QCOMPARE(scans.size(), 1);
+    }
+
+    void removingOneFolderThenCancellingKeepsOthersMonitored()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto first = dir.filePath("first");
+        const auto second = dir.filePath("second");
+        QVERIFY(QDir().mkpath(first));
+        QVERIFY(QDir().mkpath(second));
+        LibraryIndex index(dir.filePath("profile"));
+        index.setAutomaticScan(true);
+        index.addFolder(first);
+        index.addFolder(second);
+        QTRY_VERIFY(!index.scanning());
+        index.removeFolder(first);
+        index.cancel();
+        QTRY_VERIFY(!index.scanning());
+        QSignalSpy scans(&index, &LibraryIndex::scanningChanged);
+        writeWave(first + "/ignored.wav");
+        QCoreApplication::processEvents();
+        QCOMPARE(scans.size(), 0);
+        writeWave(second + "/new.wav");
+        QTRY_COMPARE(index.tracks().size(), 1);
+        QCOMPARE(index.tracks().first().path, second + "/new.wav");
+    }
+
+    void changesBetweenEnumerationAndWatchInstallation_data()
+    {
+        QTest::addColumn<bool>("rewrite");
+        QTest::newRow("new song") << false;
+        QTest::newRow("existing song") << true;
+    }
+
+    void changesBetweenEnumerationAndWatchInstallation()
+    {
+        QFETCH(bool, rewrite);
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto folder = dir.filePath("music");
+        const auto nested = folder + "/disc";
+        QVERIFY(QDir().mkpath(nested));
+        writeWave(nested + "/a.wav");
+        LibraryIndex index(dir.filePath("profile"));
+        index.setAutomaticScan(true);
+        QSignalSpy scans(&index, &LibraryIndex::changed);
+        index.addFolder(folder);
+        QVERIFY(QThreadPool::globalInstance()->waitForDone(5000));
+        QCOMPARE(scans.size(), 0);
+        const auto changed = nested + (rewrite ? "/a.wav" : "/b.wav");
+        writeWave(changed, 2);
+        QTRY_VERIFY(!index.scanning());
+        QCOMPARE(index.tracks().size(), rewrite ? 1 : 2);
+        QCOMPARE(index.tracks().last().path, changed);
+        QCOMPARE(index.tracks().last().durationMs, 2000);
+        scans.clear();
+        index.refresh();
+        QTRY_VERIFY(!index.scanning());
+        QCoreApplication::processEvents();
+        QCOMPARE(scans.size(), 1);
     }
 
     void rebindsReplacedFolder()

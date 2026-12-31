@@ -10,6 +10,7 @@
 #include <QRegularExpression>
 #include <QSet>
 #include <QUrl>
+#include <algorithm>
 #include <limits>
 #include <utility>
 
@@ -20,6 +21,24 @@ constexpr int maxEntries = 10000;
 constexpr int maxLine = 4096;
 constexpr int maxPlaylistBytes = 10 * 1024 * 1024;
 constexpr int maxCueBytes = 256 * 1024;
+
+bool hasControls(QStringView text) {
+    return std::any_of(text.cbegin(), text.cend(), [](QChar c) { return c.unicode() < 32 || c == u'\x7f'; });
+}
+
+bool windowsPath(QStringView path) {
+    static const QRegularExpression reserved(R"(^(?:CON|PRN|AUX|NUL|(?:COM|LPT)[1-9¹²³]) *(?:\.|$))",
+                                             QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression invalid(R"([<>:"\\|?*])");
+    for (const auto part : path.tokenize(u'/')) {
+        if (part == u"..")
+            continue;
+        if (part.isEmpty() || part.startsWith(u' ') || part.endsWith(u' ') || part.endsWith(u'.') ||
+            part.contains(invalid) || part.contains(reserved))
+            return false;
+    }
+    return true;
+}
 
 class PortablePaths {
     struct Candidate {
@@ -59,6 +78,11 @@ class PortablePaths {
 
 class Catalog {
   public:
+    struct Match {
+        const Track *track = nullptr;
+        PlaylistEntry::Match type = PlaylistEntry::Match::Unsupported;
+    };
+
     Catalog(const Tracks &tracks, bool allowPortable) {
         byPath.reserve(tracks.size());
         if (allowPortable)
@@ -72,33 +96,54 @@ class Catalog {
         }
     }
 
-    const Track *resolve(const QDir &folder, QString line, bool cue = false) {
+    Match resolve(const QDir &folder, QString line, bool cue = false) {
         if (line.isEmpty() || line.size() > maxLine || line.startsWith("//") || line.startsWith("\\\\"))
-            return nullptr;
+            return {};
         line.replace('\\', '/');
         static const QRegularExpression drive("^[A-Za-z]:/");
         const bool windows = drive.match(line).hasMatch();
         const bool url = !windows && line.section('/', 0, 0).contains(':');
         if (cue && (line.startsWith('/') || line.contains(':') || line.split('/').contains("..")))
-            return nullptr;
+            return {};
         if (url) {
             const QUrl file = QUrl::fromEncoded(line.toUtf8(), QUrl::StrictMode);
             if (!file.isValid() || !file.isLocalFile() || !file.authority().isEmpty() || file.hasFragment() ||
                 file.hasQuery() || !QDir::isAbsolutePath(file.toLocalFile()))
-                return nullptr;
+                return {};
             line = file.toLocalFile();
         }
-        if (line.contains(QChar::Null) || line.contains('\n') || line.contains('\r'))
-            return nullptr;
+        if (line.endsWith('/') || line == "." || line == ".." || line.endsWith("/.") ||
+            line.endsWith("/..") || hasControls(line))
+            return {};
+        const bool hasParent = line.startsWith("../") || line.contains("/../");
+        if (hasParent) {
+            auto depth = windows || line.startsWith('/')
+                             ? 0
+                             : folder.absolutePath().split('/', Qt::SkipEmptyParts).size();
+            const auto parts = line.split('/', Qt::SkipEmptyParts);
+            for (qsizetype i = windows ? 1 : 0; i < parts.size(); ++i) {
+                if (parts.at(i) == "..") {
+                    if (!depth)
+                        return {};
+                    --depth;
+                } else if (parts.at(i) != ".") {
+                    ++depth;
+                }
+            }
+        }
         if (!windows) {
             const auto exact = QDir::cleanPath(folder.absoluteFilePath(line));
             if (const Track *match = byPath.value(exact))
-                return match;
+                return {match, PlaylistEntry::Match::Exact};
         }
-        if (cue || url || !portable)
-            return nullptr;
-        const auto parts = line.toCaseFolded().split('/', Qt::SkipEmptyParts);
-        return parts.contains("..") ? nullptr : portable->match(parts);
+        if (cue || !portable)
+            return {};
+        if (!url && !hasParent) {
+            const auto parts = line.toCaseFolded().split('/', Qt::SkipEmptyParts);
+            if (const auto *suggestion = portable->match(parts))
+                return {suggestion, PlaylistEntry::Match::Suggested};
+        }
+        return {nullptr, PlaylistEntry::Match::Missing};
     }
 
   private:
@@ -113,14 +158,16 @@ std::optional<QStringList> playlistLines(const QString &text, bool pls) {
     static const QRegularExpression fileKey("^File([0-9]{1,5})$", QRegularExpression::CaseInsensitiveOption);
     for (const auto line : QStringView(text).tokenize(u'\n')) {
         const auto value = line.trimmed();
+        if (!pls && value.startsWith(u"#EXT-X-", Qt::CaseInsensitive))
+            return {};
         if (value.isEmpty() || value.startsWith('#'))
             continue;
-        if (value.size() > maxLine)
+        if (line.size() > maxLine)
             return {};
         if (!pls) {
             if (entries.size() == maxEntries)
                 return {};
-            entries.append(value.toString());
+            entries.append(line.toString());
         } else if (value.startsWith('[')) {
             inPlaylist = value.compare(u"[playlist]", Qt::CaseInsensitive) == 0;
         } else if (inPlaylist) {
@@ -191,7 +238,7 @@ Tracks parseCue(const QFileInfo &sheet, const QString &text, Catalog &catalog) {
             const auto match = fileRx.match(argument);
             if (match.hasMatch()) {
                 const auto name = match.captured(1).isEmpty() ? match.captured(2) : match.captured(1);
-                if (const Track *backing = catalog.resolve(sheet.absoluteDir(), name, true)) {
+                if (const Track *backing = catalog.resolve(sheet.absoluteDir(), name, true).track) {
                     files.append(CueFile{backing, {}});
                     file = &files.last();
                     ++uses[backing];
@@ -334,8 +381,11 @@ CollectionResult readCollections(const QStringList &paths, const Tracks &library
         Playlist playlist{sheet.completeBaseName(), path, {}};
         const auto folder = sheet.absoluteDir();
         for (const auto &entry : *lines) {
-            if (const Track *track = catalog.resolve(folder, entry))
-                playlist.members.append(track->path);
+            const auto match = catalog.resolve(folder, entry);
+            if (portable)
+                result.preview.append({entry, match.track ? match.track->path : QString{}, match.type});
+            if (match.track)
+                playlist.members.append(match.track->path);
             else
                 ++result.unmatched;
         }
@@ -346,30 +396,48 @@ CollectionResult readCollections(const QStringList &paths, const Tracks &library
 }
 
 std::optional<QByteArray> exportPlaylist(const Tracks &tracks, const QString &path, bool portable) {
+    return exportPlaylist(tracks, path,
+                          portable ? PlaylistPathStyle::MusicFolder : PlaylistPathStyle::Relative);
+}
+
+std::optional<QByteArray> exportPlaylist(const Tracks &tracks, const QString &path, PlaylistPathStyle style) {
     if (tracks.isEmpty() || tracks.size() > maxEntries)
         return {};
     const auto folder = QFileInfo(path).absoluteDir();
     QByteArray output("#EXTM3U\n");
     QHash<QString, QString> exported;
     for (const auto &track : tracks) {
-        if (track.isCue() || !QDir::isAbsolutePath(track.path) || track.path.contains('\n') ||
-            track.path.contains('\r'))
+        if (track.isCue() || !QDir::isAbsolutePath(track.path) || hasControls(track.path))
             return {};
-        QString entry =
-            portable ? QDir(track.root).relativeFilePath(track.path) : folder.relativeFilePath(track.path);
-        if (entry.contains('\\') || entry != entry.trimmed())
-            return {};
-        if (portable) {
+        QString entry;
+        switch (style) {
+        case PlaylistPathStyle::Absolute:
+            entry = track.path;
+            break;
+        case PlaylistPathStyle::MusicFolder:
+            entry = QDir(track.root).relativeFilePath(track.path);
             if (!QDir::isAbsolutePath(track.root) || entry.startsWith("../") || QDir::isAbsolutePath(entry))
                 return {};
+            break;
+        case PlaylistPathStyle::Relative:
+        case PlaylistPathStyle::Windows:
+            entry = folder.relativeFilePath(track.path);
+            break;
+        }
+        if (entry.contains('\\') || hasControls(entry) ||
+            (style == PlaylistPathStyle::Windows && !windowsPath(entry)))
+            return {};
+        if (style == PlaylistPathStyle::MusicFolder || style == PlaylistPathStyle::Windows) {
             const auto key = entry.toCaseFolded();
             const auto found = exported.constFind(key);
             if (found != exported.cend() && found.value() != track.path)
                 return {};
             exported.insert(key, track.path);
         }
-        if (entry.startsWith('#') || entry.section('/', 0, 0).contains(':'))
+        if (entry.trimmed().startsWith('#') || entry.section('/', 0, 0).contains(':'))
             entry.prepend("./");
+        if (style == PlaylistPathStyle::Windows)
+            entry.replace('/', '\\');
         if (entry.length() > maxLine)
             return {};
         output.append(entry.toUtf8()).append('\n');

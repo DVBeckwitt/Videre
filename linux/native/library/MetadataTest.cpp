@@ -404,6 +404,28 @@ void albumEdits(const QTemporaryDir &dir, int version) {
           "remove only the chosen album fields");
 }
 
+void releaseDates(const QTemporaryDir &dir) {
+    const auto path = dir.filePath("release.mp3");
+    const auto preserved = text("TIT2", "Title") + text("TDRC", "2020-03-25") + text("TDOR", "1982");
+    save(path, tag(preserved) + payload());
+    const auto original = read(path);
+    auto changed = original;
+    changed.date = "2024-02";
+    QString error;
+    check(writeTags(original, changed, &error), "add partial release date", error);
+    const auto written = bytes(path);
+    check(written.contains(preserved) && written.contains(text("TDRL", "2024-02")) && written.endsWith(payload()),
+          "release date preserves recording and original dates");
+    const auto updated = read(path);
+    check(updated.date == changed.date, "display release date before recording date", updated.date);
+    auto cleared = updated;
+    cleared.date.clear();
+    check(writeTags(updated, cleared, &error), "clear release date", error);
+    const auto removed = bytes(path);
+    check(removed.contains(preserved) && !removed.contains("TDRL") && read(path).date == original.date,
+          "clearing a release date leaves the original recording date");
+}
+
 void cancelledEdits(const QTemporaryDir &dir) {
     const auto path = dir.filePath("cancel.mp3");
     const auto original = tag(text("TALB", "Original")) + payload();
@@ -427,6 +449,14 @@ void cancelledEdits(const QTemporaryDir &dir) {
     check(!writeTagsAndArtwork(track, edited, picture(qRgb(10, 20, 30)), &error, token) && !error.isEmpty() &&
               fileRevision(path) == track.revision && bytes(path) == original,
           "a cancelled album edit cannot start", error);
+    error.clear();
+    check(!writeEmbeddedLyrics(track, "Cancelled", &error, token) && !error.isEmpty() &&
+              fileRevision(path) == track.revision && bytes(path) == original,
+          "cancelled embedding preserves the source", error);
+    error.clear();
+    check(!renameTrack(track, "cancelled.mp3", &error, token) && !error.isEmpty() &&
+              fileRevision(path) == track.revision && !QFile::exists(dir.filePath("cancelled.mp3")),
+          "cancelled rename leaves the old name", error);
     check(QDir(dir.path()).entryList({".videre-*"}, QDir::Files | QDir::Hidden).isEmpty(),
           "cancelled writes leave no temporary files");
 }
@@ -550,6 +580,7 @@ int main(int argc, char **argv) {
         flac(dir);
         edits(dir, 3);
         edits(dir, 4);
+        releaseDates(dir);
         cancelledEdits(dir);
         coverOnly(dir);
         positionEdits(dir, 3);

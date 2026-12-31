@@ -5,8 +5,10 @@
 #include "core/modules.h"
 
 #include <QApplication>
+#include <QDialogButtonBox>
 #include <QLineEdit>
 #include <QMessageBox>
+#include <QPlainTextEdit>
 #include <QPointer>
 #include <QProgressDialog>
 #include <QPushButton>
@@ -358,7 +360,14 @@ class AlbumBatchTest final : public QObject {
             QVERIFY(fileRevision(track.path) == track.revision);
     }
 
+    void switchAfterCommitBeforeDelivery_data() {
+        QTest::addColumn<bool>("close");
+        QTest::newRow("switch profile") << false;
+        QTest::newRow("close library") << true;
+    }
+
     void switchAfterCommitBeforeDelivery() {
+        QFETCH(bool, close);
         const auto original = store->profileId();
         const auto alternate = store->addProfile("Other");
         const auto first = localItem(songs.first());
@@ -373,13 +382,22 @@ class AlbumBatchTest final : public QObject {
         QVERIFY(saved);
         QCOMPARE(saved->album, "Shared album");
         QCOMPARE(app->source().item.album, "Original");
-        QVERIFY(store->switchProfile(alternate));
-        QTRY_VERIFY(!widget->findChild<QProgressDialog *>("albumEditProgress"));
-        QVERIFY(!widget->findChild<QMessageBox *>("albumEditResults"));
-        QVERIFY(app->queue().isEmpty());
-        QVERIFY(store->items("playbackQueue").isEmpty());
-        QVERIFY(store->items("favorites").isEmpty());
-        QVERIFY(store->switchProfile(original));
+        if (close) {
+            widget.reset();
+            QCOMPARE(app->queue().size(), 2);
+            QVERIFY(matchesFile(app->queue().first(), {songs.first().root}));
+            auto *model = openLibrary();
+            QVERIFY(model);
+            QTRY_COMPARE(model->rowCount(), 3);
+        } else {
+            QVERIFY(store->switchProfile(alternate));
+            QTRY_VERIFY(!widget->findChild<QProgressDialog *>("albumEditProgress"));
+            QVERIFY(!widget->findChild<QMessageBox *>("albumEditResults"));
+            QVERIFY(app->queue().isEmpty());
+            QVERIFY(store->items("playbackQueue").isEmpty());
+            QVERIFY(store->items("favorites").isEmpty());
+            QVERIFY(store->switchProfile(original));
+        }
         const auto favorites = store->items("favorites");
         QCOMPARE(favorites.size(), 1);
         QCOMPARE(app->queue().size(), 2);
@@ -394,6 +412,142 @@ class AlbumBatchTest final : public QObject {
         app->playIndex(0);
         QTRY_COMPARE(app->source().url, first.url);
         QCOMPARE(app->source().item.album, "Shared album");
+    }
+
+    void interruptSingleEdit_data() {
+        QTest::addColumn<QString>("action");
+        QTest::addColumn<bool>("queued");
+        QTest::addColumn<bool>("close");
+        for (const auto *action : {"title", "rename", "lyrics"}) {
+            QTest::addRow("%s queued switch", action) << QString(action) << true << false;
+            QTest::addRow("%s committed switch", action) << QString(action) << false << false;
+            QTest::addRow("%s queued close", action) << QString(action) << true << true;
+            QTest::addRow("%s committed close", action) << QString(action) << false << true;
+        }
+    }
+
+    void interruptSingleEdit() {
+        QFETCH(QString, action);
+        QFETCH(bool, queued);
+        QFETCH(bool, close);
+        const auto original = store->profileId();
+        const auto alternate = store->addProfile("Other");
+        const auto track = songs.first();
+        const auto first = localItem(track);
+        const auto renamed = track.root + "/Renamed.mp3";
+        const auto destination = action == "rename" ? renamed : track.path;
+        store->save("favorites", first);
+        store->replace("playlist:Repeat", {first, first});
+        store->setSetting("music-lyrics-timing-" + first.id, 125);
+        app->play(first);
+        QTRY_COMPARE(app->source().url, first.url);
+        QPushButton *embed = nullptr;
+        if (action == "lyrics") {
+            emit widget->lyricsRequested(track);
+            QTRY_VERIFY(widget->findChild<QPushButton *>("embedLyrics"));
+            embed = widget->findChild<QPushButton *>("embedLyrics");
+            auto *editor = widget->findChild<QPlainTextEdit *>("lyricsEditor");
+            QVERIFY(editor && embed->isEnabled());
+            editor->setPlainText("Generated lyrics");
+        }
+        auto *pool = QThreadPool::globalInstance();
+        QVERIFY(pool->waitForDone(5000));
+        {
+            const int previous = pool->maxThreadCount();
+            QSemaphore occupied;
+            QSemaphore resume;
+            const auto restore = qScopeGuard([&] {
+                resume.release();
+                pool->waitForDone();
+                pool->setMaxThreadCount(previous);
+            });
+            if (queued) {
+                pool->setMaxThreadCount(1);
+                pool->start([&] {
+                    occupied.release();
+                    resume.acquire();
+                });
+                QTRY_COMPARE(occupied.available(), 1);
+            }
+            QObject context;
+            bool submitted = false;
+            QTimer::singleShot(0, &context, [&] {
+                QPointer<QDialog> dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+                QVERIFY(dialog);
+                const auto dismiss = qScopeGuard([&] {
+                    if (dialog && dialog->isVisible())
+                        dialog->reject();
+                });
+                if (action == "lyrics") {
+                    auto *box = qobject_cast<QMessageBox *>(dialog.data());
+                    QVERIFY(box && box->button(QMessageBox::Yes));
+                    box->button(QMessageBox::Yes)->click();
+                } else {
+                    auto *input = action == "rename" ? dialog->findChild<QLineEdit *>()
+                                                      : dialog->findChild<QLineEdit *>("songTitle");
+                    auto *buttons = dialog->findChild<QDialogButtonBox *>();
+                    QVERIFY(input && buttons);
+                    input->setText(action == "rename" ? "Renamed" : "Updated title");
+                    auto *save = buttons->button(QDialogButtonBox::Save);
+                    QVERIFY(save && save->isEnabled());
+                    save->click();
+                }
+                submitted = true;
+            });
+            if (embed)
+                embed->click();
+            else if (action == "rename")
+                emit widget->renameRequested(track);
+            else
+                emit widget->editRequested(track);
+            QVERIFY(submitted);
+            if (!queued) {
+                QVERIFY(pool->waitForDone(5000));
+                QVERIFY(fileRevision(destination) != track.revision);
+                QVERIFY(!matchesFile(store->items("favorites").first(), {track.root}));
+            }
+            if (close)
+                widget.reset();
+            else
+                QVERIFY(store->switchProfile(alternate));
+        }
+        if (close) {
+            QCOMPARE(app->queue().size(), 1);
+            QVERIFY(matchesFile(app->queue().first(), {track.root}));
+        } else {
+            QCoreApplication::sendPostedEvents();
+            QVERIFY(store->items("favorites").isEmpty());
+            QVERIFY(store->items("playlist:Repeat").isEmpty());
+            QVERIFY(app->queue().isEmpty());
+            QVERIFY(store->switchProfile(original));
+        }
+        auto *library = openLibrary();
+        QVERIFY(library);
+        QTRY_COMPARE(library->rowCount(), 3);
+        const auto saved = readMetadata(queued ? track.path : destination);
+        QVERIFY(saved);
+        if (queued) {
+            QVERIFY(saved->revision == track.revision);
+            QVERIFY(!QFile::exists(renamed));
+        } else if (action == "rename") {
+            QVERIFY(!QFile::exists(track.path));
+            QVERIFY(!store->setting("music-lyrics-timing-" + first.id).isValid());
+        } else if (action == "lyrics") {
+            QCOMPARE(readEmbeddedLyrics(*saved), "Generated lyrics");
+        } else {
+            QCOMPARE(saved->title, "Updated title");
+        }
+        QCOMPARE(store->setting("music-lyrics-timing-" + localId(*saved)).toInt(), 125);
+        const auto favorites = store->items("favorites");
+        const auto playlist = store->items("playlist:Repeat");
+        QCOMPARE(favorites.size(), 1);
+        QCOMPARE(playlist.size(), 2);
+        QCOMPARE(app->queue().size(), 1);
+        for (const auto &item : {favorites.first(), playlist.first(), playlist.last(), app->queue().first()}) {
+            QCOMPARE(item.id, localId(*saved));
+            QCOMPARE(item.title, saved->title);
+            QVERIFY(matchesFile(item, {track.root}));
+        }
     }
 
     void stopAfterFirstWritePreservesNextSong_data() {

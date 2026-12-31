@@ -17,6 +17,7 @@ add_library(videre_library STATIC
     LibraryWidget.cpp LibraryWidget.h
     MusicMetadata.cpp MusicMetadata.h MusicEdits.cpp Track.h
     Collections.cpp Collections.h
+    PlaylistReview.cpp PlaylistReview.h
     LocalDocuments.cpp LocalDocuments.h
     LocalLyrics.cpp LocalLyrics.h
     VideoPairings.cpp VideoPairings.h

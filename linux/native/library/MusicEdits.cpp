@@ -183,10 +183,9 @@ class Id3Tag {
             if (!parsed.isValid() || parsed.toString(Qt::ISODate) != full)
                 return false;
         }
-        const bool release = find("TDRL") != -1;
         if (version == 4)
-            return setText(release ? "TDRL" : "TDRC", date);
-        if (release || find("TDRC") != -1)
+            return setText("TDRL", date);
+        if (find("TDRL") != -1 || find("TDRC") != -1)
             return false;
         return setText("TYER", date.left(4)) &&
                setText("TDAT", date.size() == 10 ? date.right(2) + date.mid(5, 2) : QString());
@@ -458,15 +457,17 @@ bool writeTags(const Track &before, const Track &after, QString *error) {
     return writeTagsAndArtwork(before, after, std::nullopt, error);
 }
 
-bool writeEmbeddedLyrics(const Track &before, const QString &text, QString *error) {
-    return editTag(before, [&](Id3Tag &tag) { return tag.lyrics(text); }, error);
+bool writeEmbeddedLyrics(const Track &before, const QString &text, QString *error, std::stop_token stop) {
+    return editTag(before, [&](Id3Tag &tag) { return tag.lyrics(text); }, error, stop);
 }
 
 bool writeArtwork(const Track &before, const QByteArray &image, QString *error) {
     return writeTagsAndArtwork(before, before, image, error);
 }
 
-bool renameTrack(const Track &track, const QString &newName, QString *error) {
+bool renameTrack(const Track &track, const QString &newName, QString *error, std::stop_token stop) {
+    if (stop.stop_requested())
+        return fail(error, QObject::tr("Rename cancelled."));
     if (error)
         error->clear();
     const QFileInfo info(track.path);
@@ -486,6 +487,8 @@ bool renameTrack(const Track &track, const QString &newName, QString *error) {
     const auto old = QFile::encodeName(info.fileName());
     if (!sameRevision(directory, old, track.revision) || !permitted(track))
         return fail(error, "This file changed. Refresh the music folder.");
+    if (stop.stop_requested())
+        return fail(error, QObject::tr("Rename cancelled."));
     if (::renameat2(directory, old.constData(), directory, name.constData(), RENAME_NOREPLACE))
         return fail(error, errno == EEXIST ? "A file already has that name." : "Cannot rename the file.");
     if (!sameRevision(directory, name, track.revision)) {

@@ -15,6 +15,7 @@
 #include <cerrno>
 #include <dirent.h>
 #include <limits>
+#include <poll.h>
 #include <sqlite3.h>
 #include <stdexcept>
 #include <sys/inotify.h>
@@ -379,10 +380,55 @@ void detectMoves(Scan &scan, const QHash<QString, CachedFile> &missing)
     }
 }
 
+constexpr uint32_t directoryEvents = IN_ONLYDIR | IN_DONT_FOLLOW | IN_CREATE | IN_DELETE | IN_MOVED_FROM
+    | IN_MOVED_TO | IN_MOVE_SELF | IN_DELETE_SELF | IN_CLOSE_WRITE | IN_ATTRIB;
+
+class ScanWatches {
+    Q_DISABLE_COPY(ScanWatches)
+public:
+    explicit ScanWatches(const QHash<QString, int> &existing) : existing(existing) {}
+    ~ScanWatches() { release(); }
+
+    bool release()
+    {
+        if (descriptor < 0)
+            return false;
+        ::close(descriptor);
+        descriptor = -1;
+        failed = true;
+        return true;
+    }
+
+    void watch(const QString &path)
+    {
+        if (failed || existing.contains(path))
+            return;
+        if (descriptor < 0)
+            descriptor = ::inotify_init1(IN_CLOEXEC | IN_NONBLOCK);
+        if (descriptor < 0 || ::inotify_add_watch(descriptor, QFile::encodeName(path).constData(), directoryEvents) < 0)
+            failed = true;
+    }
+
+    bool changed(bool installed) const
+    {
+        if (failed && installed)
+            return true;
+        if (descriptor < 0)
+            return false;
+        pollfd pending{descriptor, POLLIN, 0};
+        return ::poll(&pending, 1, 0) != 0;
+    }
+
+private:
+    const QHash<QString, int> existing;
+    int descriptor = -1;
+    bool failed = false;
+};
+
 class Scanner {
 public:
-    Scanner(QPromise<Scan> &promise, const QString &privateDirectory)
-        : promise(promise), privateDirectory(privateDirectory) {}
+    Scanner(QPromise<Scan> &promise, const QString &privateDirectory, ScanWatches *watches)
+        : promise(promise), privateDirectory(privateDirectory), watches(watches) {}
 
     void run(const QString &databasePath, const QStringList &folders, bool force)
     {
@@ -441,6 +487,8 @@ private:
     {
         if (!validDirectory(path))
             return false;
+        if (watches)
+            watches->watch(path);
         std::unique_ptr<DIR, CloseDirectory> directory(::opendir(QFile::encodeName(path).constData()));
         if (!directory)
             return false;
@@ -535,6 +583,7 @@ private:
 
     QPromise<Scan> &promise;
     QString privateDirectory;
+    ScanWatches *watches;
     Scan scan;
     QHash<QString, CachedFile> cache;
     QSet<QString> failedRoots;
@@ -543,9 +592,9 @@ private:
 };
 
 void scanFolders(QPromise<Scan> &promise, const QString &databasePath, const QStringList &folders,
-                 const QString &privateDirectory, bool force)
+                 const QString &privateDirectory, bool force, ScanWatches *watches)
 {
-    Scanner(promise, privateDirectory).run(databasePath, folders, force);
+    Scanner(promise, privateDirectory, watches).run(databasePath, folders, force);
 }
 
 class DirectoryMonitor {
@@ -561,46 +610,97 @@ public:
             ::close(descriptor);
         descriptor = -1;
         watches.clear();
+        filters.clear();
     }
 
-    void update(const QStringList &directories)
+    std::unique_ptr<ScanWatches> prepare() const
     {
-        if (directories.isEmpty()) {
+        auto covered = watches;
+        if (!filters.isEmpty())
+            covered.removeIf([&](auto item) { return filters.contains(item.value()); });
+        return std::make_unique<ScanWatches>(covered);
+    }
+
+    bool update(const QStringList &directories, const QStringList &folders, ScanWatches *initial = nullptr)
+    {
+        if (folders.isEmpty()) {
             clear();
-            return;
+            return false;
         }
         if (descriptor < 0) {
             descriptor = ::inotify_init1(IN_CLOEXEC | IN_NONBLOCK);
+            if (descriptor < 0 && errno == EMFILE && initial && initial->release())
+                descriptor = ::inotify_init1(IN_CLOEXEC | IN_NONBLOCK);
             if (descriptor < 0) {
                 emit index.error(QStringLiteral("Could not start music folder monitoring."));
-                return;
+                return false;
             }
             notifier = std::make_unique<QSocketNotifier>(descriptor, QSocketNotifier::Read);
             QObject::connect(notifier.get(), &QSocketNotifier::activated, &index, [this] { processEvents(); });
         }
         const QSet<QString> current(directories.begin(), directories.end());
-        for (auto it = watches.begin(); it != watches.end();) {
-            if (!current.contains(it.key())) {
+        QHash<QString, QSet<QByteArray>> missing;
+        for (const auto &folder : folders) {
+            if (current.contains(folder))
+                continue;
+            QFileInfo child(folder);
+            while (child.isAbsolute() && !child.isRoot()) {
+                const auto parent = child.absolutePath();
+                if (current.contains(parent))
+                    break;
+                if (validDirectory(parent)) {
+                    missing[parent].insert(QFile::encodeName(child.fileName()));
+                    break;
+                }
+                child.setFile(parent);
+            }
+        }
+        for (auto it = watches.cbegin(); it != watches.cend();) {
+            if (!current.contains(it.key()) && !missing.contains(it.key())) {
                 ::inotify_rm_watch(descriptor, it.value());
                 it = watches.erase(it);
             } else {
                 ++it;
             }
         }
-        constexpr uint32_t events = IN_ONLYDIR | IN_DONT_FOLLOW | IN_CREATE | IN_DELETE | IN_MOVED_FROM
-            | IN_MOVED_TO | IN_MOVE_SELF | IN_DELETE_SELF | IN_CLOSE_WRITE | IN_ATTRIB;
         int failed = 0;
-        for (const auto &path : directories) {
-            if (watches.contains(path))
-                continue;
-            const int id = ::inotify_add_watch(descriptor, QFile::encodeName(path).constData(), events);
+        auto watch = [&](const QString &path) {
+            if (const auto it = watches.constFind(path); it != watches.cend())
+                return it.value();
+            const auto name = QFile::encodeName(path);
+            int id = ::inotify_add_watch(descriptor, name.constData(), directoryEvents);
+            if (id < 0 && errno == ENOSPC && initial && initial->release())
+                id = ::inotify_add_watch(descriptor, name.constData(), directoryEvents);
             if (id < 0)
                 ++failed;
             else
                 watches.insert(path, id);
+            return id;
+        };
+        const auto prior = watches.size();
+        for (const auto &path : directories)
+            watch(path);
+        const bool added = watches.size() > prior;
+        QHash<int, QSet<QByteArray>> nextFilters;
+        bool restored = false;
+        for (auto it = missing.cbegin(); it != missing.cend(); ++it) {
+            const auto id = watch(it.key());
+            if (id < 0)
+                continue;
+            nextFilters.insert(id, it.value());
+            const auto previous = filters.value(id);
+            for (const auto &name : it.value()) {
+                if (!initial || previous.contains(name))
+                    continue;
+                const auto path = QDir(it.key()).filePath(QFile::decodeName(name));
+                if (validDirectory(path) && ::access(QFile::encodeName(path).constData(), R_OK | X_OK) == 0)
+                    restored = true;
+            }
         }
+        filters = std::move(nextFilters);
         if (failed)
             emit index.error(QStringLiteral("Unable to monitor %1 music folders. Refresh manually.").arg(failed));
+        return restored || (initial && initial->changed(added));
     }
 
 private:
@@ -622,7 +722,13 @@ private:
                 const auto *event = reinterpret_cast<const inotify_event *>(buffer.data() + offset);
                 offset += sizeof(inotify_event) + event->len;
                 if (event->mask & IN_IGNORED) {
+                    filters.remove(event->wd);
                     watches.removeIf([&](auto item) { return item.value() == event->wd; });
+                    continue;
+                }
+                if (const auto it = filters.constFind(event->wd); it != filters.cend() && event->len) {
+                    if (it->contains(QByteArray(event->name)))
+                        changed = true;
                     continue;
                 }
                 if (event->mask & (IN_MOVE_SELF | IN_Q_OVERFLOW))
@@ -640,6 +746,7 @@ private:
             for (int id : std::as_const(watches))
                 ::inotify_rm_watch(descriptor, id);
             watches.clear();
+            filters.clear();
         }
         if (changed)
             index.refresh();
@@ -648,6 +755,7 @@ private:
     LibraryIndex &index;
     int descriptor = -1;
     QHash<QString, int> watches;
+    QHash<int, QSet<QByteArray>> filters;
     std::unique_ptr<QSocketNotifier> notifier;
 };
 }
@@ -727,7 +835,8 @@ public:
         pendingForce = false;
         const bool starting = !active;
         active = true;
-        worker.setFuture(QtConcurrent::run(scanFolders, databasePath, folders, privateDirectory, force));
+        initial = automatic ? monitor.prepare() : nullptr;
+        worker.setFuture(QtConcurrent::run(scanFolders, databasePath, folders, privateDirectory, force, initial.get()));
         if (starting)
             emit owner.scanningChanged(true);
     }
@@ -738,19 +847,20 @@ public:
             Scan result = worker.result();
             if (result.error.isEmpty()) {
                 snapshot = std::move(result);
-                if (automatic)
-                    monitor.update(snapshot.directories);
+                if (automatic && monitor.update(snapshot.directories, folders, initial.get()))
+                    pending = true;
                 emit owner.changed();
             } else {
                 emit owner.error(result.error);
             }
         }
+        initial.reset();
         if (pending && !folders.isEmpty()) {
             begin(pendingForce);
             return;
         }
         if (aborted && automatic)
-            monitor.update(snapshot.directories);
+            monitor.update(snapshot.directories, folders);
         active = false;
         reclaimEmptyIndex();
         emit owner.scanningChanged(false);
@@ -758,6 +868,7 @@ public:
 
     LibraryIndex &owner;
     DirectoryMonitor monitor;
+    std::unique_ptr<ScanWatches> initial;
     QFutureWatcher<Scan> worker;
     std::unique_ptr<Database> database;
     QString databasePath;
@@ -857,8 +968,12 @@ void LibraryIndex::removeFolder(const QString &path)
     cancel();
     state->folders.removeAll(folder);
     state->reclaimEmptyIndex();
-    state->monitor.clear();
-    state->snapshot.directories.clear();
+    state->snapshot.directories.removeIf([&](const QString &path) {
+        return std::none_of(state->folders.cbegin(), state->folders.cend(),
+                            [&](const QString &root) { return inDirectory(path, root); });
+    });
+    if (state->automatic)
+        state->monitor.update(state->snapshot.directories, state->folders);
     state->snapshot.collections.clear();
     state->snapshot.moves.clear();
     state->snapshot.report = {};
@@ -877,7 +992,7 @@ void LibraryIndex::setAutomaticScan(bool enabled)
         return;
     state->automatic = enabled;
     if (enabled) {
-        state->monitor.update(state->snapshot.directories);
+        state->monitor.update(state->snapshot.directories, state->folders);
         refresh();
     } else {
         state->monitor.clear();

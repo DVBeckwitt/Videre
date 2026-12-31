@@ -43,12 +43,14 @@ public:
 
 signals:
     void playRequested(const Tracks &tracks, int index);
+    void playNextRequested(const Tracks &tracks);
     void queueRequested(const Tracks &tracks);
     void addFolderRequested(const QString &path);
     void removeFolderRequested(const QString &path);
     void refreshRequested(bool force);
     void cancelRequested();
     void repairRequested();
+    void repairSavedRequested(const Track &track);
     void hideRequested(const Tracks &rows);
     void restoreRequested();
     void excludeRequested(const QString &folder);
@@ -76,6 +78,7 @@ private:
     void rebuildScopes();
     void applyScope();
     void rebuildGroups();
+    void applySortScope();
     void updateSummary();
     void updateLayout();
     void showActions(int row, const QPoint &point);
@@ -113,6 +116,8 @@ private:
     QAction *artwork;
     QAction *hideExplicit;
     ScanReport report;
+    enum class SortScope { Library, Album, Playlist };
+    SortScope sortScope = SortScope::Library;
     int hidden = 0;
     int sortColumn = 0;
     Qt::SortOrder sortDirection = Qt::AscendingOrder;

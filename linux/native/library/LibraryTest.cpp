@@ -6,11 +6,13 @@
 #include "LocalLyrics.h"
 #include "LyricsDialog.h"
 #include "MusicMetadata.h"
+#include "PlaylistReview.h"
 #include "VideoFile.h"
 #include "core/modules.h"
 #include "core/sources.h"
 #include "recovery.h"
 
+#include <QAction>
 #include <QApplication>
 #include <QCheckBox>
 #include <QComboBox>
@@ -25,6 +27,7 @@
 #include <QJsonDocument>
 #include <QLabel>
 #include <QLineEdit>
+#include <QListView>
 #include <QListWidget>
 #include <QMessageBox>
 #include <QPlainTextEdit>
@@ -188,6 +191,203 @@ class LibraryTest : public QObject {
         revoked.app.play(chosen);
         QTRY_COMPARE(revoked.app.state().status, PlaybackStatus::Error);
         QCOMPARE(revoked.table->model()->rowCount(), 0);
+    }
+
+    void playNextStartsAnEmptyQueueAndPreservesTheTail() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto music = dir.filePath("music");
+        const auto profile = dir.filePath("profile");
+        QVERIFY(QDir().mkpath(music));
+        Tracks tracks;
+        for (const auto *file : {"a.wav", "b.wav", "c.wav"}) {
+            const auto path = music + '/' + file;
+            QVERIFY(audio(path));
+            auto track = readMetadata(path);
+            QVERIFY(track);
+            track->root = music;
+            tracks.append(*track);
+        }
+        const Tracks expected{tracks[0], tracks[1], tracks[0], tracks[1], tracks[2], tracks[2]};
+        {
+            Session session(profile);
+            QSignalSpy network(&session.app, &App::resolveRequested);
+            QSignalSpy playing(&session.app, &App::playRequested);
+            emit session.widget->addFolderRequested(music);
+            QTRY_COMPARE(session.table->model()->rowCount(), 3);
+            emit session.widget->playNextRequested({tracks[0], tracks[2]});
+            emit session.widget->playNextRequested({tracks[1], tracks[0], tracks[1]});
+            emit session.widget->queueRequested({tracks[2]});
+            QTRY_COMPARE(session.app.queue().size(), expected.size());
+            QCOMPARE(session.app.currentIndex(), 0);
+            QCOMPARE(playing.size(), 1);
+            QCOMPARE(session.app.source().url.toLocalFile(), tracks.first().path);
+            for (qsizetype i = 0; i < expected.size(); ++i)
+                QCOMPARE(session.app.queue().at(i).url.toLocalFile(), expected.at(i).path);
+            QVERIFY(network.isEmpty());
+        }
+        Session restored(profile);
+        QCOMPARE(restored.app.queue().size(), expected.size());
+        for (qsizetype i = 0; i < expected.size(); ++i)
+            QCOMPARE(restored.app.queue().at(i).url.toLocalFile(), expected.at(i).path);
+        restored.app.playIndex(1);
+        QTRY_COMPARE(restored.app.source().url.toLocalFile(), tracks[1].path);
+    }
+
+    void addingChangedTracksKeepsTheCurrentQueue_data() {
+        QTest::addColumn<bool>("next");
+        QTest::newRow("append") << false;
+        QTest::newRow("play next") << true;
+    }
+
+    void addingChangedTracksKeepsTheCurrentQueue() {
+        QFETCH(bool, next);
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto music = dir.filePath("music");
+        QVERIFY(QDir().mkpath(music));
+        Tracks tracks;
+        for (const auto *file : {"a.wav", "b.wav"}) {
+            const auto path = music + '/' + file;
+            QVERIFY(audio(path));
+            auto track = readMetadata(path);
+            QVERIFY(track);
+            track->root = music;
+            tracks.append(*track);
+        }
+        Session session(dir.filePath("profile"));
+        emit session.widget->addFolderRequested(music);
+        QTRY_COMPARE(session.table->model()->rowCount(), 2);
+        session.app.play(localItem(tracks.first()));
+        QTRY_COMPARE(session.app.source().url.toLocalFile(), tracks.first().path);
+        auto *notice = session.widget->findChild<QLabel *>("libraryNotice");
+        QVERIFY(notice);
+        QVERIFY(notice->text().isEmpty());
+        QVERIFY(QFile::remove(tracks.last().path));
+        QSignalSpy changed(&session.app, &App::queueChanged);
+        if (next)
+            emit session.widget->playNextRequested(tracks);
+        else
+            emit session.widget->queueRequested(tracks);
+        QTRY_VERIFY(!notice->text().isEmpty() || !changed.isEmpty());
+        QVERIFY(!notice->text().isEmpty());
+        QVERIFY(changed.isEmpty());
+        QCOMPARE(session.app.queue().size(), 1);
+        QCOMPARE(session.app.queue().first().url.toLocalFile(), tracks.first().path);
+    }
+
+    void restoredArtworkPreferenceInvalidatesPendingImages() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto folder = dir.filePath("album");
+        QVERIFY(QDir().mkpath(folder));
+        const auto song = folder + "/song.wav";
+        QVERIFY(audio(song));
+        QImage image(QSize(24, 24), QImage::Format_RGB32);
+        image.fill(Qt::magenta);
+        QVERIFY(image.save(folder + "/cover.png"));
+        auto track = readMetadata(song);
+        QVERIFY(track);
+        track->root = folder;
+        const auto item = localItem(*track);
+        Session session(dir.filePath("profile"));
+        emit session.widget->addFolderRequested(folder);
+        QTRY_COMPARE(session.table->model()->rowCount(), 1);
+        QSignalSpy ready(&session.app, &App::imageReady);
+        emit session.app.localImageRequested(1, item, image.size());
+        QVERIFY(QThreadPool::globalInstance()->waitForDone(5000));
+        QVERIFY(ready.isEmpty());
+        session.store.setSetting("localMusicArtwork", false);
+        emit session.app.localImageRequested(2, item, image.size());
+        QCOMPARE(ready.size(), 1);
+        QCOMPARE(ready.first().first().toULongLong(), 2u);
+        QVERIFY(qvariant_cast<QImage>(ready.first().last()).isNull());
+        auto *show = session.widget->findChild<QAction *>("showMusicArtwork");
+        QVERIFY(show && !show->isChecked());
+        session.store.setSetting("localMusicArtwork", true);
+        QVERIFY(show->isChecked());
+        QTRY_COMPARE(ready.size(), 2);
+        QCOMPARE(ready.last().first().toULongLong(), 1u);
+        QVERIFY(qvariant_cast<QImage>(ready.last().last()).isNull());
+        emit session.app.localImageRequested(3, item, image.size());
+        QTRY_COMPARE(ready.size(), 3);
+        QCOMPARE(ready.last().first().toULongLong(), 3u);
+        QCOMPARE(qvariant_cast<QImage>(ready.last().last()).pixelColor(0, 0), QColor(Qt::magenta));
+        show->trigger();
+        QVERIFY(!session.store.setting("localMusicArtwork", true).toBool());
+        session.store.setSetting("localMusicArtwork", {});
+        QVERIFY(show->isChecked());
+    }
+
+    void playlistReviewIncludesOnlyApprovedMatches() {
+        const auto song = QStringLiteral("/library/original.wav");
+        const auto suggestion = QStringLiteral("/library/another.wav");
+        const auto chosen = QStringLiteral("/library/My song.wav");
+        using Match = PlaylistEntry::Match;
+        const QList<PlaylistEntry> entries{{"D:/missing/another.wav", suggestion, Match::Suggested},
+                                           {"original.wav", song, Match::Exact},
+                                           {"ambiguous.wav", {}, Match::Missing},
+                                           {"D:/missing/another.wav", suggestion, Match::Suggested},
+                                           {"https://example.invalid/test.wav", {}, Match::Unsupported}};
+        Tracks catalog;
+        for (const auto &path : {song, suggestion, chosen}) {
+            Track track;
+            track.path = path;
+            catalog.append(track);
+        }
+        PlaylistReview review(nullptr, entries, catalog);
+        review.show();
+        auto *table = review.findChild<QTableView *>("playlistMatches");
+        auto *choose = review.findChild<QPushButton *>("choosePlaylistSong");
+        auto *include = review.findChild<QPushButton *>("includeSuggestions");
+        auto *buttons = review.findChild<QDialogButtonBox *>();
+        QVERIFY(table && choose && include && buttons);
+        auto *save = buttons->button(QDialogButtonBox::Save);
+        QVERIFY(save);
+        auto *model = table->model();
+        QCOMPARE(review.selectedPaths(), QStringList{song});
+        QVERIFY(model->setData(model->index(1, 0), Qt::Unchecked, Qt::CheckStateRole));
+        QVERIFY(review.selectedPaths().isEmpty());
+        QVERIFY(!save->isEnabled());
+        QVERIFY(model->setData(model->index(3, 0), Qt::Checked, Qt::CheckStateRole));
+        QVERIFY(save->isEnabled());
+        QCOMPARE(review.selectedPaths(), QStringList({suggestion, suggestion}));
+        QCOMPARE(model->index(0, 0).data(Qt::CheckStateRole).toInt(), int(Qt::Checked));
+        QVERIFY(model->setData(model->index(0, 0), Qt::Unchecked, Qt::CheckStateRole));
+        QVERIFY(review.selectedPaths().isEmpty());
+        table->selectRow(4);
+        QVERIFY(!choose->isEnabled());
+        QVERIFY(!model->setData(model->index(4, 0), Qt::Checked, Qt::CheckStateRole));
+        table->selectRow(2);
+        QVERIFY(choose->isEnabled());
+        table->selectionModel()->setCurrentIndex(model->index(0, 1), QItemSelectionModel::NoUpdate);
+        QCOMPARE(table->selectionModel()->selectedRows().value(0).row(), 2);
+        QTimer::singleShot(0, &review, [] {
+            auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+            QVERIFY(dialog);
+            const auto finish = qScopeGuard([dialog] {
+                if (dialog->isVisible())
+                    dialog->reject();
+            });
+            auto *search = dialog->findChild<QLineEdit *>("findPlaylistSong");
+            auto *songs = dialog->findChild<QListView *>("playlistSongs");
+            auto *buttons = dialog->findChild<QDialogButtonBox *>();
+            QVERIFY(search && songs && buttons);
+            QCOMPARE(songs->editTriggers(), QAbstractItemView::NoEditTriggers);
+            search->setText("My song");
+            QCOMPARE(songs->model()->rowCount(), 1);
+            songs->setCurrentIndex(songs->model()->index(0, 0));
+            search->clear();
+            songs->selectionModel()->setCurrentIndex(songs->model()->index(0, 0),
+                                                     QItemSelectionModel::NoUpdate);
+            buttons->button(QDialogButtonBox::Ok)->click();
+        });
+        choose->click();
+        QCOMPARE(review.selectedPaths(), QStringList{chosen});
+        include->click();
+        QCOMPARE(review.selectedPaths(), QStringList({suggestion, chosen, suggestion}));
+        save->click();
+        QCOMPARE(review.result(), int(QDialog::Accepted));
     }
 
     void preventsLatePlayAndProfileLeaks() {
@@ -500,17 +700,24 @@ class LibraryTest : public QObject {
 
     void replacingSongsPreservesPlaylistMetadataAndRejectsStaleConfirmation_data() {
         QTest::addColumn<bool>("externalChange");
-        QTest::newRow("replace songs only") << false;
-        QTest::newRow("playlist changed while confirming") << true;
+        QTest::addColumn<bool>("changedFile");
+        QTest::newRow("replace songs only") << false << false;
+        QTest::newRow("playlist changed while confirming") << true << false;
+        QTest::newRow("song changed after validation") << false << true;
     }
 
     void replacingSongsPreservesPlaylistMetadataAndRejectsStaleConfirmation() {
         QFETCH(bool, externalChange);
+        QFETCH(bool, changedFile);
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
         Session session(dir.filePath("profile"));
-        const auto path = dir.filePath("song.wav");
+        const auto music = dir.filePath("music");
+        QVERIFY(QDir().mkpath(music));
+        const auto path = music + "/song.wav";
         QVERIFY(audio(path));
+        emit session.widget->addFolderRequested(music);
+        QTRY_COMPARE(session.table->model()->rowCount(), 1);
         auto song = readMetadata(path);
         QVERIFY(song);
         MediaItem header;
@@ -540,19 +747,132 @@ class LibraryTest : public QObject {
             });
             input->accept();
         });
+        QSignalSpy notices(&session.app, &App::notification);
         emit session.widget->savePlaylistRequested({*song, *song});
+        if (changedFile) {
+            QVERIFY(QThreadPool::globalInstance()->waitForDone(5000));
+            QVERIFY(audio(path, 1, true));
+            QTRY_VERIFY(!notices.isEmpty());
+            QVERIFY(notices.last().first().toString().contains("changed"));
+        } else if (!externalChange) {
+            QTRY_COMPARE(session.store.count(header.id), 2);
+        }
         QCOMPARE(session.store.count("playlists"), 1);
         QCOMPARE(session.store.items("playlists").first().toJson(), header.toJson());
         QCOMPARE(session.store.count("playlist:mix"), 0);
         const auto result = session.store.items(header.id);
-        if (externalChange) {
+        if (externalChange || changedFile) {
             QCOMPARE(result.size(), 1);
-            QCOMPARE(result.first().toJson(), intervening.toJson());
+            QCOMPARE(result.first().toJson(), (externalChange ? intervening : previous).toJson());
         } else {
             QCOMPARE(result.size(), 2);
             for (const auto &row : result)
                 QCOMPARE(row.toJson(), localItem(*song).toJson());
         }
+    }
+
+    void savingPlaylistChecksFiles_data() {
+        QTest::addColumn<bool>("clip");
+        QTest::addColumn<bool>("changeAudio");
+        QTest::addColumn<bool>("changeSheet");
+        QTest::newRow("changed song") << false << true << false;
+        QTest::newRow("changed CUE backing") << true << true << false;
+        QTest::newRow("changed CUE sheet") << true << false << true;
+        QTest::newRow("valid CUE") << true << false << false;
+    }
+
+    void savingPlaylistChecksFiles() {
+        QFETCH(bool, clip);
+        QFETCH(bool, changeAudio);
+        QFETCH(bool, changeSheet);
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto music = dir.filePath("music");
+        QVERIFY(QDir().mkpath(music));
+        const auto path = music + "/song.wav";
+        QVERIFY(audio(path));
+        QFile cue(music + "/album.cue");
+        QVERIFY(cue.open(QIODevice::WriteOnly));
+        QVERIFY(cue.write("FILE \"song.wav\" WAVE\nTRACK 01 AUDIO\nTITLE \"Part\"\nINDEX 01 00:00:30\n") > 0);
+        cue.close();
+        Session session(dir.filePath("profile"));
+        emit session.widget->addFolderRequested(music);
+        QTRY_COMPARE(session.table->model()->rowCount(), 2);
+        auto song = readMetadata(path);
+        QVERIFY(song);
+        song->root = music;
+        const auto parts = readCollections({cue.fileName()}, {*song}).cues;
+        QCOMPARE(parts.size(), 1);
+        const auto &selected = clip ? parts.first() : *song;
+        if (changeAudio)
+            QVERIFY(audio(path, 1, true));
+        if (changeSheet) {
+            QVERIFY(cue.open(QIODevice::Append));
+            QVERIFY(cue.write("REM changed\n") > 0);
+            cue.close();
+        }
+        QSignalSpy notices(&session.app, &App::notification);
+        enterNewName(session.widget.get(), "Mix");
+        emit session.widget->savePlaylistRequested({selected});
+        QTRY_VERIFY(!notices.isEmpty());
+        if (changeAudio || changeSheet) {
+            QCOMPARE(session.store.count("playlist:Mix"), 0);
+            QCOMPARE(session.store.count("playlists"), 0);
+            QVERIFY(notices.last().first().toString().contains("changed"));
+        } else {
+            QCOMPARE(session.store.count("playlists"), 1);
+            QCOMPARE(session.store.count("playlist:Mix"), 1);
+            QCOMPARE(session.store.items("playlist:Mix").first().toJson(), localItem(selected).toJson());
+        }
+    }
+
+    void pendingPlaylistSaveRespectsChanges_data() {
+        QTest::addColumn<QString>("change");
+        for (const auto *change : {"songs", "headers", "profile", "library"})
+            QTest::newRow(change) << QString::fromLatin1(change);
+    }
+
+    void pendingPlaylistSaveRespectsChanges() {
+        QFETCH(QString, change);
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto music = dir.filePath("music");
+        QVERIFY(QDir().mkpath(music));
+        const auto path = music + "/song.wav";
+        QVERIFY(audio(path));
+        Session session(dir.filePath("profile"));
+        emit session.widget->addFolderRequested(music);
+        QTRY_COMPARE(session.table->model()->rowCount(), 1);
+        auto song = readMetadata(path);
+        QVERIFY(song);
+        song->root = music;
+        const auto profile = session.store.profileId();
+        enterNewName(session.widget.get(), "Mix");
+        emit session.widget->savePlaylistRequested({*song});
+        MediaItem other;
+        other.kind = Kind::Playlist;
+        other.id = "playlist:Other";
+        other.title = "Other";
+        if (change == "songs")
+            session.store.replace("playlist:mix", {localItem(*song)});
+        else if (change == "headers")
+            session.store.replace("playlists", {other});
+        else if (change == "profile")
+            QVERIFY(session.store.switchProfile(session.store.addProfile("Next")));
+        else
+            emit session.widget->removeFolderRequested(music);
+        QVERIFY(QThreadPool::globalInstance()->waitForDone(5000));
+        QCoreApplication::processEvents();
+        QCOMPARE(session.store.count("playlist:Mix"), 0);
+        if (change == "profile") {
+            QCOMPARE(session.store.count("playlists"), 0);
+            QVERIFY(session.store.switchProfile(profile));
+            QCOMPARE(session.store.count("playlist:Mix"), 0);
+        }
+        QCOMPARE(session.store.count("playlist:mix"), change == "songs" ? 1 : 0);
+        QCOMPARE(session.store.count("playlists"), change == "headers" ? 1 : 0);
+        if (change == "headers")
+            QCOMPARE(session.store.items("playlists").first().toJson(), other.toJson());
     }
 
     void caseAmbiguousPlaylistCannotBeReplaced() {
@@ -924,6 +1244,154 @@ class LibraryTest : public QObject {
         QVERIFY(session.store.setting("localMusicMoves").toMap().isEmpty());
     }
 
+    void savedLinksRequireApprovalAfterRestart_data() {
+        QTest::addColumn<QString>("action");
+        for (const auto *action :
+             {"confirm", "cancel", "profile", "file", "queue", "playlist", "mixed", "currentInQueue"})
+            QTest::newRow(action) << QString::fromLatin1(action);
+    }
+
+    void savedLinksRequireApprovalAfterRestart() {
+        QFETCH(QString, action);
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto music = dir.filePath("music");
+        const auto profile = dir.filePath("profile");
+        const auto path = music + "/before.wav";
+        QVERIFY(QDir().mkpath(music));
+        QVERIFY(audio(path));
+        const auto original = readMetadata(path);
+        QVERIFY(original);
+        auto old = localItem(*original);
+        old.extra.insert("playlistTitle", "Retained context");
+        auto clip = *original;
+        clip.cuePath = music + "/record.cue";
+        clip.cueStartUs = 0;
+        const auto segment = localItem(clip);
+        const auto list = QStringLiteral("playlist:Repeat");
+        {
+            Session seed(profile);
+            emit seed.widget->addFolderRequested(music);
+            QTRY_COMPARE(seed.table->model()->rowCount(), 1);
+            seed.store.replace(list, {old, segment, old});
+            seed.store.save("favorites", old);
+            seed.app.enqueue(old);
+        }
+        if (action == "mixed") {
+            QVERIFY(QFile::rename(path, path + ".old"));
+            QVERIFY(audio(path, 1));
+            auto middle = readMetadata(path);
+            QVERIFY(middle);
+            Store store(profile);
+            store.save("watchLater", localItem(*middle));
+        }
+        QVERIFY(audio(path, 2, true));
+        auto updated = readMetadata(path);
+        QVERIFY(updated);
+        updated->root = music;
+        const auto replacement = localItem(*updated);
+        QVERIFY(!matchesFile(old, {music}));
+        {
+            Session current(profile);
+            QTRY_COMPARE(current.table->model()->rowCount(), 1);
+            const auto active = current.store.profileId();
+            QCOMPARE(current.app.queue().size(), 1);
+            QCOMPARE(current.app.queue().first().extra.value("revision"), old.extra.value("revision"));
+            auto fresh = replacement;
+            fresh.extra["label"] = "Keep this copy";
+            if (action == "confirm")
+                current.store.replace("playlist:Mixed", {old, fresh});
+            if (action == "currentInQueue")
+                current.app.enqueue(fresh);
+            QSignalSpy messages(&current.app, &App::notification);
+            emit current.widget->repairSavedRequested(*updated);
+            QPointer<QMessageBox> prompt = current.widget->findChild<QMessageBox *>("repairSavedLinks");
+            if (action == "mixed" || action == "currentInQueue") {
+                QVERIFY(!prompt);
+                QVERIFY(!messages.isEmpty());
+            } else {
+                QVERIFY(prompt && prompt->isVisible());
+                QVERIFY(prompt->defaultButton() == prompt->button(QMessageBox::Cancel));
+                QCOMPARE(prompt->textFormat(), Qt::PlainText);
+                QVERIFY(prompt->text().contains(old.title));
+                QVERIFY(prompt->text().contains(replacement.title));
+                if (action == "profile") {
+                    QVERIFY(current.store.switchProfile(current.store.addProfile("New")));
+                    QVERIFY(!prompt || !prompt->isVisible());
+                    QCOMPARE(current.store.count(list), 0);
+                    QVERIFY(current.store.switchProfile(active));
+                } else {
+                    if (action == "file")
+                        QVERIFY(audio(path, 3));
+                    if (action == "queue")
+                        current.app.enqueue(old);
+                    if (action == "playlist")
+                        current.store.replace(list, {old, segment});
+                    prompt->button(action == "cancel" ? QMessageBox::Cancel : QMessageBox::Yes)->click();
+                }
+            }
+            if (action == "currentInQueue")
+                QCOMPARE(current.app.queue().last().toJson(), fresh.toJson());
+            if (action == "confirm") {
+                const auto mixed = current.store.items("playlist:Mixed");
+                QCOMPARE(mixed.size(), 2);
+                QVERIFY(matchesFile(mixed.first(), {music}));
+                QCOMPARE(mixed.last().toJson(), fresh.toJson());
+            }
+            const auto expected = action == "confirm" ? replacement : old;
+            QCOMPARE(current.app.queue().first().extra.value("revision"), expected.extra.value("revision"));
+            QCOMPARE(current.store.items("favorites").first().extra.value("revision"),
+                     expected.extra.value("revision"));
+            const auto songs = current.store.items(list);
+            QCOMPARE(songs.size(), action == "playlist" ? 2 : 3);
+            QCOMPARE(songs.at(1).toJson(), segment.toJson());
+            for (int i = 0; i < songs.size(); i += 2) {
+                QCOMPARE(songs.at(i).extra.value("revision"), expected.extra.value("revision"));
+                QCOMPARE(songs.at(i).extra.value("playlistTitle").toString(), "Retained context");
+            }
+        }
+        Session replay(profile);
+        QCOMPARE(replay.app.queue().size(), action == "queue" || action == "currentInQueue" ? 2 : 1);
+        QCOMPARE(matchesFile(replay.app.queue().first(), {music}), action == "confirm");
+        QSignalSpy played(&replay.app, &App::playRequested);
+        QSignalSpy requests(&replay.app, &App::resolveRequested);
+        replay.app.playIndex(0);
+        if (action == "confirm") {
+            QTRY_COMPARE(played.size(), 1);
+            QCOMPARE(replay.app.source().url, replacement.url);
+        } else {
+            QTRY_COMPARE(replay.app.state().status, PlaybackStatus::Error);
+            QCOMPARE(played.size(), 0);
+        }
+        QCOMPARE(requests.size(), 0);
+    }
+
+    void replacedMoveDestinationWithdrawsRepairOffer() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto music = dir.filePath("music");
+        QVERIFY(QDir().mkpath(music));
+        const auto old = music + "/before.wav";
+        const auto destination = music + "/after.wav";
+        QVERIFY(audio(old));
+        auto track = readMetadata(old);
+        QVERIFY(track);
+        Session session(dir.filePath("profile"));
+        emit session.widget->addFolderRequested(music);
+        QTRY_COMPARE(session.table->model()->rowCount(), 1);
+        session.store.save("favorites", localItem(*track));
+        const auto saved = session.store.items("favorites").first();
+        QVERIFY(saved.extra.value("savedAt").toInteger() > 0);
+        QVERIFY(QFile::rename(old, destination));
+        emit session.widget->refreshRequested(false);
+        QTRY_VERIFY(session.store.setting("localMusicMoves").toMap().contains(old));
+        QVERIFY(audio(destination, 1, true));
+        emit session.widget->refreshRequested(false);
+        QTRY_COMPARE(session.table->model()->index(0, 0).data().toString(), "Echo");
+        QVERIFY(session.store.setting("localMusicMoves").toMap().isEmpty());
+        QCOMPARE(session.store.items("favorites").first().toJson(), saved.toJson());
+    }
+
     void onlineLyricsRequiresActionAndKeepsUnsavedChanges() {
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
@@ -1285,7 +1753,8 @@ class LibraryTest : public QObject {
         QVERIFY(audio(music + "/album.wav"));
         QFile sheet(music + "/album.cue");
         QVERIFY(sheet.open(QIODevice::WriteOnly));
-        const QByteArray cues = "FILE \"album.wav\" WAVE\nTRACK 01 AUDIO\nTITLE \"Part\"\nINDEX 01 00:00:30\n";
+        const QByteArray cues =
+            "FILE \"album.wav\" WAVE\nTRACK 01 AUDIO\nTITLE \"Part\"\nINDEX 01 00:00:30\n";
         QCOMPARE(sheet.write(cues), cues.size());
         sheet.close();
         QFile sidecar(music + "/album.lrc");

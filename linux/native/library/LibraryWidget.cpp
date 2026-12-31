@@ -44,6 +44,7 @@ enum Browse { Songs, Albums, Artists, Genres, Folders, AlbumArtists };
 
 struct Group {
     QString label;
+    QString location;
     QSet<int> songs;
     int count = 0;
 };
@@ -60,11 +61,24 @@ const QString &preferred(const QString &sort, const QString &label) {
     return sort.isEmpty() ? label : sort;
 }
 
-int compare(const Track &a, const Track &b, int column) {
-    auto text = [](const QString &left, const QString &right) {
-        return left.compare(right, Qt::CaseInsensitive);
+int discPosition(const Track &track) {
+    if (track.discNumber > 0) return track.discNumber;
+    return track.trackNumber > 0 ? 1 : 0;
+}
+
+int compare(const Track &a, const Track &b, int column, bool descending) {
+    auto text = [descending](const QString &left, const QString &right) {
+        if (left.isEmpty() != right.isEmpty()) return left.isEmpty() ? 1 : -1;
+        return descending ? right.compare(left, Qt::CaseInsensitive) : left.compare(right, Qt::CaseInsensitive);
     };
-    auto number = [](qint64 left, qint64 right) { return (left > right) - (left < right); };
+    auto number = [descending](qint64 left, qint64 right) {
+        if (descending) std::swap(left, right);
+        return (left > right) - (left < right);
+    };
+    auto positive = [&](qint64 left, qint64 right) {
+        if (left <= 0 || right <= 0) return (left <= 0) - (right <= 0);
+        return number(left, right);
+    };
     switch (column) {
     case Artist:
         if (int order = text(preferred(a.artistSort, a.artist), preferred(b.artistSort, b.artist))) return order;
@@ -74,13 +88,15 @@ int compare(const Track &a, const Track &b, int column) {
         if (int order = text(preferred(a.albumArtistSort, a.albumArtist), preferred(b.albumArtistSort, b.albumArtist))) return order;
         [[fallthrough]];
     case Number:
-        if (int order = number(a.discNumber, b.discNumber)) return order;
-        return number(a.trackNumber, b.trackNumber);
+        if (int order = positive(discPosition(a), discPosition(b))) return order;
+        return positive(a.trackNumber, b.trackNumber);
     case Year: return text(a.date, b.date);
     case Genre: return text(a.genre, b.genre);
     case Format: return text(a.codec, b.codec);
-    case Length: return number(a.durationMs, b.durationMs);
-    case Size: return number(a.isCue() ? 0 : a.revision.bytes, b.isCue() ? 0 : b.revision.bytes);
+    case Length: return positive(a.durationMs, b.durationMs);
+    case Size:
+        if (a.isCue() || b.isCue()) return a.isCue() - b.isCue();
+        return number(a.revision.bytes, b.revision.bytes);
     case Modified: return number(a.revision.modifiedNs, b.revision.modifiedNs);
     default: return text(preferred(a.titleSort, a.title), preferred(b.titleSort, b.title));
     }
@@ -112,28 +128,30 @@ QStringList tagValues(const QString &text, const QString &separators) {
     return values;
 }
 
-bool matchesTag(const QString &tag, const QString &term, const QString &separators) {
-    if (tag.contains(term, Qt::CaseInsensitive)) return true;
-    if (separators.isEmpty() || !tag.contains('\\')) return false;
-    const auto values = tagValues(tag, separators);
-    return std::any_of(values.cbegin(), values.cend(), [&](const QString &value) {
-        return value.contains(term, Qt::CaseInsensitive);
-    });
+QString searchKey(const QString &text) {
+    const auto lower = text.toCaseFolded();
+    if (std::all_of(lower.cbegin(), lower.cend(), [](QChar c) { return c.unicode() < 128; }))
+        return lower;
+    const auto decomposed = lower.normalized(QString::NormalizationForm_D);
+    QString folded;
+    folded.reserve(decomposed.size());
+    bool latin = false;
+    for (const auto c : decomposed) {
+        if (latin && c.combiningClass() != 0) continue;
+        latin = c.script() == QChar::Script_Latin;
+        folded += c;
+    }
+    return folded.normalized(QString::NormalizationForm_C);
 }
 
-bool matches(const Track &song, const QStringList &terms, const QString &separators) {
-    for (const QString &term : terms) {
-        if (!song.title.contains(term, Qt::CaseInsensitive) &&
-            !matchesTag(song.artist, term, separators) &&
-            !song.album.contains(term, Qt::CaseInsensitive) &&
-            !matchesTag(song.albumArtist, term, separators) &&
-            !matchesTag(song.genre, term, separators) &&
-            !song.date.contains(term) &&
-            !song.codec.contains(term, Qt::CaseInsensitive) &&
-            !song.path.contains(term, Qt::CaseInsensitive))
-            return false;
+QString songSearchKey(const Track &song, const QString &separators) {
+    QStringList fields{song.title, song.artist, song.album, song.albumArtist, song.genre,
+                       song.date, song.codec, song.path};
+    if (!separators.isEmpty()) {
+        for (const auto *tag : {&song.artist, &song.albumArtist, &song.genre})
+            if (tag->contains('\\')) fields.append(tagValues(*tag, separators));
     }
-    return true;
+    return searchKey(fields.join(QChar::Null));
 }
 
 }
@@ -203,6 +221,7 @@ public:
         if (mode == category) return;
         beginResetModel();
         category = mode;
+        searchCache.clear();
         groupKey.clear();
         buildGroups();
         filterRows();
@@ -218,6 +237,7 @@ public:
         if (separators == value) return;
         beginResetModel();
         separators = value;
+        searchCache.clear();
         buildGroups();
         filterRows();
         endResetModel();
@@ -227,15 +247,17 @@ public:
         if (key == groupKey) return;
         beginResetModel();
         groupKey = key;
+        searchCache.clear();
         filterRows();
         endResetModel();
     }
 
     void setQuery(const QString &text) {
-        const auto next = text.simplified().split(' ', Qt::SkipEmptyParts);
+        const auto next = searchKey(text.simplified()).split(' ', Qt::SkipEmptyParts);
         if (next == terms) return;
         beginResetModel();
         terms = next;
+        if (terms.isEmpty()) searchCache.clear();
         filterRows();
         endResetModel();
     }
@@ -245,6 +267,7 @@ public:
         folder = root;
         entries = members;
         ordered = playlist;
+        searchCache.clear();
         refresh(true);
     }
 
@@ -262,11 +285,12 @@ private:
     void buildGroups() {
         grouped.clear();
         if (category == Songs) return;
-        auto add = [this](int index, const QString &key, const QString &label) {
+        auto add = [this](int index, const QString &key, const QString &label) -> Group & {
             auto &group = grouped[key];
             group.label = label;
             group.songs.insert(index);
             ++group.count;
+            return group;
         };
         for (int index : std::as_const(sorted)) {
             const auto &song = songs.at(index);
@@ -278,10 +302,14 @@ private:
                     path = QFileInfo(path).absolutePath();
                 }
             } else if (category == Albums) {
-                const auto &artist = preferred(song.albumArtist, song.artist);
+                const auto &artist = song.isCue() ? song.albumArtist : preferred(song.albumArtist, song.artist);
+                const auto location = song.isCue() ? song.cuePath : QFileInfo(song.path).absolutePath();
                 auto label = song.album.isEmpty() ? tr("Unknown album") : song.album;
                 if (!artist.isEmpty()) label += " — " + artist;
-                add(index, song.album.toCaseFolded() + QChar::Null + artist.toCaseFolded(), label);
+                auto key = song.album.toCaseFolded() + QChar::Null;
+                if (!song.isCue()) key += artist.toCaseFolded();
+                key += QChar::Null + location;
+                add(index, key, label).location = location;
             } else {
                 const auto &tag = category == Genres ? song.genre
                     : category == AlbumArtists ? preferred(song.albumArtist, song.artist) : song.artist;
@@ -298,6 +326,7 @@ private:
         if (replacement) {
             songs = *replacement;
             paths.clear();
+            searchCache.clear();
         }
         sorted.clear();
         if (ordered) {
@@ -321,13 +350,29 @@ private:
             std::stable_sort(sorted.begin(), sorted.end(), [this](int left, int right) {
                 const auto &a = songs.at(left);
                 const auto &b = songs.at(right);
-                int result = compare(a, b, column);
-                if (!result && column != Title) result = compare(a, b, Title);
-                return descending ? result > 0 : result < 0;
+                int result = compare(a, b, column, descending);
+                if (!result && column != Title && column != Number)
+                    result = compare(a, b, Title, descending);
+                return result < 0;
             });
         }
         filterRows();
         endResetModel();
+    }
+
+    bool matches(int index) {
+        QString fresh;
+        const auto *key = searchCache.object(index);
+        if (!key) {
+            fresh = songSearchKey(songs.at(index), separators);
+            const qsizetype cost = sizeof(QString) + fresh.capacity() * sizeof(QChar);
+            if (cost <= searchCache.maxCost() - searchCache.totalCost())
+                searchCache.insert(index, new QString(fresh), cost);
+            key = &fresh;
+        }
+        return std::all_of(terms.cbegin(), terms.cend(), [key](const QString &term) {
+            return key->contains(term);
+        });
     }
 
     void filterRows() {
@@ -337,7 +382,7 @@ private:
         for (int i : std::as_const(sorted)) {
             if (active != grouped.cend() && !active->songs.contains(i)) continue;
             const auto &song = songs.at(i);
-            if (!matches(song, terms, separators)) continue;
+            if (!terms.isEmpty() && !matches(i)) continue;
             order.append(i);
             total += song.durationMs;
         }
@@ -350,6 +395,7 @@ private:
     QList<int> sorted;
     QList<int> order;
     QHash<QString, int> paths;
+    QCache<int, QString> searchCache{16 * 1024 * 1024};
     QStringList terms;
     QString separators;
     QString folder;
@@ -644,6 +690,7 @@ LibraryWidget::LibraryWidget(QWidget *parent) : QWidget(parent) {
     watch = new QAction(tr("Monitor folders for changes"), this);
     watch->setCheckable(true);
     artwork = new QAction(tr("Show cover art"), this);
+    artwork->setObjectName("showMusicArtwork");
     artwork->setCheckable(true);
     artwork->setChecked(true);
     hideExplicit = new QAction(tr("Hide explicit songs in this profile"), this);
@@ -832,6 +879,7 @@ LibraryWidget::LibraryWidget(QWidget *parent) : QWidget(parent) {
     });
     connect(group, &QComboBox::currentIndexChanged, this, [this] {
         model->selectGroup(group->currentData().toString());
+        applySortScope();
         group->setToolTip(group->currentText());
     });
     connect(reverseSort, &QToolButton::clicked, this, [this] {
@@ -847,7 +895,7 @@ LibraryWidget::LibraryWidget(QWidget *parent) : QWidget(parent) {
         sort->setCurrentIndex(column + 1);
         reverseSort->setEnabled(column >= 0);
         reverseSort->setIcon(style()->standardIcon(order == Qt::AscendingOrder ? QStyle::SP_ArrowUp : QStyle::SP_ArrowDown));
-        if (changingSort || scope->property("playlist").toBool()) return;
+        if (changingSort || sortScope != SortScope::Library) return;
         sortColumn = column;
         sortDirection = order;
         emit sortingChanged(column, order);
@@ -977,18 +1025,27 @@ void LibraryWidget::rebuildScopes() {
 void LibraryWidget::applyScope() {
     const auto index = scope->currentIndex();
     const bool playlist = index > folders.size();
-    const bool wasPlaylist = scope->property("playlist").toBool();
-    scope->setProperty("playlist", playlist);
-    if (playlist != wasPlaylist) {
-        QScopedValueRollback guard(changingSort, true);
-        table->sortByColumn(playlist ? -1 : sortColumn, playlist ? Qt::AscendingOrder : sortDirection);
-    }
     if (playlist) model->filter({}, playlists.at(index - folders.size() - 1).members, true);
     else model->filter(scope->currentData().toString(), {}, false);
     rebuildGroups();
 }
 
+void LibraryWidget::applySortScope() {
+    auto next = SortScope::Library;
+    if (scope->currentIndex() > folders.size()) next = SortScope::Playlist;
+    else if (browse->currentIndex() == Albums && !model->activeGroup().isEmpty()) next = SortScope::Album;
+    if (next == sortScope) return;
+    sortScope = next;
+    QScopedValueRollback guard(changingSort, true);
+    switch (sortScope) {
+    case SortScope::Library: table->sortByColumn(sortColumn, sortDirection); break;
+    case SortScope::Album: table->sortByColumn(Number, Qt::AscendingOrder); break;
+    case SortScope::Playlist: table->sortByColumn(-1, Qt::AscendingOrder); break;
+    }
+}
+
 void LibraryWidget::rebuildGroups() {
+    applySortScope();
     QSignalBlocker block(group);
     group->clear();
     group->setVisible(browse->currentIndex() != Songs);
@@ -998,9 +1055,16 @@ void LibraryWidget::rebuildGroups() {
     keys.sort(Qt::CaseInsensitive);
     group->addItem(tr("All %1 (%2)").arg(browse->currentText().toLower()).arg(groups.size()));
     const auto active = model->activeGroup();
+    QHash<QString, int> albumLabels;
+    if (browse->currentIndex() == Albums) {
+        for (const auto &entry : groups) ++albumLabels[entry.label.toCaseFolded()];
+    }
     for (const auto &key : std::as_const(keys)) {
         const auto &entry = *groups.constFind(key);
-        group->addItem(tr("%1 · %2").arg(entry.label).arg(entry.count), key);
+        auto label = entry.label;
+        if (!entry.location.isEmpty() && albumLabels.value(label.toCaseFolded()) > 1)
+            label += " · " + entry.location;
+        group->addItem(tr("%1 · %2").arg(label).arg(entry.count), key);
         if (key == active) group->setCurrentIndex(group->count() - 1);
     }
     group->setToolTip(group->currentText());
@@ -1016,7 +1080,7 @@ void LibraryWidget::setSorting(int column, Qt::SortOrder direction) {
     QScopedValueRollback guard(changingSort, true);
     sortColumn = column;
     sortDirection = direction;
-    if (!scope->property("playlist").toBool()) table->sortByColumn(column, direction);
+    if (sortScope == SortScope::Library) table->sortByColumn(column, direction);
 }
 
 void LibraryWidget::setScanReport(const ScanReport &value) {
@@ -1295,6 +1359,9 @@ void LibraryWidget::showActions(int row, const QPoint &point) {
         }
         menu->addAction(tr("Rename file…"), this, [this, song] { emit renameRequested(song); })
             ->setEnabled(!song.isCue());
+        if (!song.isCue())
+            menu->addAction(tr("Repair saved links…"), this, [this, song] { emit repairSavedRequested(song); })
+                ->setObjectName("repairSavedLinksAction");
         menu->addAction(tr("Show containing folder"), this, [this, song] {
             if (!QDesktopServices::openUrl(QUrl::fromLocalFile(QFileInfo(song.path).absolutePath())))
                 showError(tr("Could not open the containing folder."));
@@ -1313,6 +1380,8 @@ void LibraryWidget::showActions(int row, const QPoint &point) {
         menu->addSeparator();
     }
     if (model->rowCount() > 0) {
+        menu->addAction(tr("Play next"), this, [this] { emit playNextRequested(selectedOrAll()); })
+            ->setObjectName("playNextMusic");
         menu->addAction(tr("Add to queue"), this, [this] { emit queueRequested(selectedOrAll()); });
         menu->addAction(tr("Save as playlist…"), this, [this] { emit savePlaylistRequested(selectedOrAll()); });
         menu->addAction(tr("Export playlist…"), this, [this] { emit exportRequested(selectedOrAll()); });

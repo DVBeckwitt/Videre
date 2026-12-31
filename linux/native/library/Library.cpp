@@ -4,6 +4,7 @@
 #include "AlbumTags.h"
 #include "Collections.h"
 #include "CompactLyrics.h"
+#include "FileRevision.h"
 #include "LibraryDialogs.h"
 #include "LibraryIndex.h"
 #include "LibraryMedia.h"
@@ -12,6 +13,7 @@
 #include "LocalDocuments.h"
 #include "LyricsDialog.h"
 #include "MusicMetadata.h"
+#include "PlaylistReview.h"
 #include "RecoveryDialog.h"
 #include "VideoDialog.h"
 #include "VideoFile.h"
@@ -42,9 +44,33 @@ constexpr auto artworkKey = "localMusicArtwork";
 constexpr auto moveKey = "localMusicMoves";
 constexpr auto separatorsKey = "localMusicTagSeparators";
 
+bool holdsLocalSongs(const QString &bucket, bool includeQueue) {
+    return bucket == "history" || bucket == "favorites" || bucket == "watchLater" ||
+           bucket.startsWith("playlist:") || bucket.startsWith("namedQueue:") ||
+           bucket.startsWith(recovery::deletedPrefix) || (includeQueue && bucket == "playbackQueue");
+}
+
+struct SavedLinks {
+    QString revision;
+    QString previous;
+    QMap<QString, int> saved;
+    int queued = 0;
+    bool operator==(const SavedLinks &) const = default;
+};
+
+QString songSummary(const MediaItem &item) {
+    const auto duration = QStringLiteral("%1:%2")
+                              .arg(item.durationMs / 60000)
+                              .arg(item.durationMs / 1000 % 60, 2, 10, QLatin1Char('0'));
+    return QStringList{item.title, item.author, duration}.join(QStringLiteral(" · "));
+}
+
+enum class QueueMode { Play, Append, Next };
+
 struct QueueAction {
     Tracks tracks;
-    int playIndex = -1;
+    QueueMode mode;
+    int playIndex = 0;
 };
 
 struct VideoProbe {
@@ -55,6 +81,14 @@ struct VideoProbe {
 struct Update {
     QString error;
     std::optional<Track> replacement;
+};
+
+struct SingleEdit {
+    QString original;
+    quint64 owner = 0;
+    std::stop_source stop;
+    QFuture<Update> pending;
+    std::shared_ptr<std::atomic_bool> started = std::make_shared<std::atomic_bool>(false);
 };
 
 struct AlbumBatch {
@@ -124,12 +158,13 @@ class Library final : public QObject {
             return localItem(*track);
         };
         connect(view, &QObject::destroyed, this, [this] {
-            interruptAlbum();
+            view.clear();
+            interruptEdits();
             index.cancel();
         });
-        connect(QCoreApplication::instance(), &QCoreApplication::aboutToQuit, this, &Library::interruptAlbum);
+        connect(QCoreApplication::instance(), &QCoreApplication::aboutToQuit, this, &Library::interruptEdits);
         connect(&store, &Store::profileAboutToChange, this, [this] {
-            interruptAlbum();
+            interruptEdits();
             ++profileEpoch;
             cancelQueueActions();
         });
@@ -162,10 +197,11 @@ class Library final : public QObject {
         connect(view, &LibraryWidget::refreshRequested, &index, &LibraryIndex::refresh);
         connect(view, &LibraryWidget::cancelRequested, &index, &LibraryIndex::cancel);
         connect(view, &LibraryWidget::automaticScanRequested, &index, &LibraryIndex::setAutomaticScan);
-        connect(view, &LibraryWidget::setArtworkEnabledRequested, this, [this](bool enabled) {
-            store.setSetting(artworkKey, enabled);
-            showArtwork = enabled;
-            view->setArtworkEnabled(enabled);
+        connect(view, &LibraryWidget::setArtworkEnabledRequested, this,
+                [this](bool enabled) { store.setSetting(artworkKey, enabled); });
+        connect(&store, &Store::settingChanged, this, [this](const QString &key) {
+            if (view && key == artworkKey)
+                loadArtworkPreference();
         });
         connect(view, &LibraryWidget::hideRequested, this, [this](const Tracks &rows) {
             catalog.hide(rows);
@@ -190,13 +226,10 @@ class Library final : public QObject {
                              QVariantMap{{"column", column}, {"descending", order == Qt::DescendingOrder}});
         });
         connect(view, &LibraryWidget::playRequested, this, &Library::play);
-        connect(view, &LibraryWidget::queueRequested, this, [this](const Tracks &tracks) {
-            if (tracks.isEmpty())
-                return;
-            requests.enqueue({tracks});
-            if (requests.size() == 1)
-                prepareQueue();
-        });
+        connect(view, &LibraryWidget::queueRequested, this,
+                [this](const Tracks &tracks) { queue({tracks, QueueMode::Append}); });
+        connect(view, &LibraryWidget::playNextRequested, this,
+                [this](const Tracks &tracks) { queue({tracks, QueueMode::Next}); });
         connect(view, &LibraryWidget::importRequested, this, &Library::importList);
         connect(view, &LibraryWidget::exportRequested, this, &Library::exportList);
         connect(view, &LibraryWidget::savePlaylistRequested, this,
@@ -216,6 +249,7 @@ class Library final : public QObject {
         connect(view, &LibraryWidget::editAlbumRequested, this, &Library::editAlbum);
         connect(view, &LibraryWidget::renameRequested, this, &Library::rename);
         connect(view, &LibraryWidget::repairRequested, this, &Library::repair);
+        connect(view, &LibraryWidget::repairSavedRequested, this, &Library::repairSaved);
         folders();
         loadProfile();
     }
@@ -237,6 +271,8 @@ class Library final : public QObject {
     }
 
     ~Library() override {
+        if (single)
+            single->stop.request_stop();
         if (album)
             album->stop.request_stop();
     }
@@ -256,7 +292,9 @@ class Library final : public QObject {
     bool changingQueue = false;
     quint64 profileEpoch = 0;
     bool showArtwork = true;
+    quint64 artworkEpoch = 0;
     bool updating = false;
+    std::optional<SingleEdit> single;
     std::optional<AlbumBatch> album;
     bool shufflePending = false;
     QVariantMap moves;
@@ -268,14 +306,19 @@ class Library final : public QObject {
         view->setAutomaticScan(index.automaticScan());
     }
 
+    void loadArtworkPreference() {
+        ++artworkEpoch;
+        showArtwork = store.setting(artworkKey, true).toBool();
+        view->setArtworkEnabled(showArtwork);
+    }
+
     void loadProfile() {
         if (!view)
             return;
         QString error;
         if (!purgePlaylists(store, &error))
             app.notice(error);
-        showArtwork = store.setting(artworkKey, true).toBool();
-        view->setArtworkEnabled(showArtwork);
+        loadArtworkPreference();
         view->setTagSeparators(store.setting(separatorsKey).toString());
         moves = store.setting(moveKey).toMap();
         updatedPaths.clear();
@@ -344,8 +387,11 @@ class Library final : public QObject {
         view->setScanReport(report);
         for (auto it = pending.begin(); it != pending.end();) {
             const auto offered = MediaItem::fromJson(QJsonObject::fromVariantMap(it.value().toMap()));
-            if (find(it.key()) ||
-                (!find(offered.url.toLocalFile()) && scanned && report.unavailableFolders.isEmpty()))
+            const auto *destination = find(offered.url.toLocalFile());
+            const bool replaced = destination && localItem(*destination).extra.value("revision") !=
+                                                     offered.extra.value("revision");
+            if (find(it.key()) || replaced ||
+                (!destination && scanned && report.unavailableFolders.isEmpty()))
                 it = pending.erase(it);
             else
                 ++it;
@@ -396,8 +442,15 @@ class Library final : public QObject {
             return;
         }
         cancelQueueActions();
-        requests.enqueue({tracks, selected});
-        prepareQueue();
+        queue({tracks, QueueMode::Play, selected});
+    }
+
+    void queue(QueueAction action) {
+        if (action.tracks.isEmpty())
+            return;
+        requests.enqueue(std::move(action));
+        if (requests.size() == 1)
+            prepareQueue();
     }
 
     void cancelQueueActions() {
@@ -409,21 +462,34 @@ class Library final : public QObject {
     void prepareQueue() {
         const auto token = playEpoch;
         background(
-            this, [tracks = requests.head().tracks] { return media(tracks); },
+            this,
+            [action = requests.head()] {
+                if (action.mode != QueueMode::Play) {
+                    for (const auto &track : action.tracks) {
+                        if (fileRevision(track.path) != track.revision ||
+                            (track.isCue() &&
+                             (!track.cueRevision || fileRevision(track.cuePath) != track.cueRevision)))
+                            return Items{};
+                    }
+                }
+                return media(action.tracks);
+            },
             [this, token](const Items &items) {
                 if (!view || token != playEpoch)
                     return;
                 const auto action = requests.dequeue();
-                const int selected = action.playIndex;
-                if (selected >= 0 && !current(action.tracks.at(selected))) {
-                    view->showError(tr("This track has changed. Refresh the folder."));
+                const bool next = action.mode == QueueMode::Next;
+                const bool start = action.mode == QueueMode::Play || (next && app.queue().isEmpty());
+                if (items.isEmpty() || (start && !current(action.tracks.at(action.playIndex)))) {
+                    view->showError(tr("A selected track has changed. Refresh the folder."));
                 } else {
                     QScopedValueRollback guard(changingQueue, true);
-                    if (selected >= 0)
-                        app.playQueue(items, selected);
+                    if (start)
+                        app.playQueue(items, action.playIndex);
                     else {
-                        app.enqueue(items);
-                        app.notice(tr("Added %n track(s) to the queue.", nullptr, int(items.size())));
+                        app.enqueue(items, next);
+                        app.notice(next ? tr("Playing %n track(s) next.", nullptr, int(items.size()))
+                                        : tr("Added %n track(s) to the queue.", nullptr, int(items.size())));
                     }
                 }
                 if (!requests.isEmpty() && token == playEpoch)
@@ -572,14 +638,14 @@ class Library final : public QObject {
             return;
         }
         const auto revision = generation;
-        const auto owner = profileEpoch;
+        const auto epoch = artworkEpoch;
         background(
             this,
             [track = *track, side = std::clamp(std::max(size.width(), size.height()), 1, 1024)] {
                 return readArtwork(track, side);
             },
-            [this, id, revision, owner](const QImage &image) {
-                emit app.imageReady(id, view && showArtwork && revision == generation && owner == profileEpoch
+            [this, id, revision, epoch](const QImage &image) {
+                emit app.imageReady(id, view && showArtwork && revision == generation && epoch == artworkEpoch
                                             ? image
                                             : QImage{});
             });
@@ -603,7 +669,9 @@ class Library final : public QObject {
                     [this, track](const QString &text, std::function<void(bool)> done) {
                         update(
                             track,
-                            [track, text](QString *error) { return writeEmbeddedLyrics(track, text, error); },
+                            [track, text](QString *error, std::stop_token stop) {
+                                return writeEmbeddedLyrics(track, text, error, stop);
+                            },
                             {}, std::move(done));
                     });
             });
@@ -666,51 +734,105 @@ class Library final : public QObject {
             if (confirm.exec() != QMessageBox::Yes || owner != profileEpoch || revision != generation)
                 return;
         }
-        QMap<QString, Items> changes{{collection, media(rows)}};
+        const auto stale =
+            tr("A selected file changed or is unavailable. Refresh the library and try again.");
+        for (const auto &track : rows) {
+            const auto *song = find(track.path);
+            if (!song || song->revision != track.revision || (track.isCue() && !catalog.allowsClip(track))) {
+                app.notice(stale);
+                return;
+            }
+        }
         if (needsHeader) {
             MediaItem playlist;
             playlist.kind = Kind::Playlist;
             playlist.title = title;
             playlist.id = collection;
             playlists.prepend(playlist);
-            changes.insert("playlists", playlists);
         }
-        QString error;
-        const auto saved = store.replaceCollections(profile, changes, &error);
-        if (owner == profileEpoch)
-            app.notice(saved ? tr("Saved %n track(s) to %1.", nullptr, int(rows.size())).arg(title) : error);
+        const auto changed = std::make_shared<bool>(false);
+        const auto guard =
+            connect(&store, &Store::collectionChanged, this, [collection, changed](const QString &key) {
+                if (key == "playlists" || key.compare(collection, Qt::CaseInsensitive) == 0)
+                    *changed = true;
+            });
+        background(
+            this,
+            [rows, folders = index.folders()] {
+                Items items;
+                items.reserve(rows.size());
+                for (const auto &track : rows) {
+                    auto item = localItem(track);
+                    if (!matchesFile(item, folders))
+                        return Items{};
+                    items.append(std::move(item));
+                }
+                return items;
+            },
+            [this, owner, revision, profile, collection, title, needsHeader, playlists, changed, guard, stale,
+             replacing = exists ? rows : Tracks{}](const Items &items) {
+                disconnect(guard);
+                if (!view || owner != profileEpoch)
+                    return;
+                if (revision != generation || *changed) {
+                    app.notice(tr("The library or playlist changed. Save the playlist again."));
+                    return;
+                }
+                const auto outdated = [](const Track &track) {
+                    return fileRevision(track.path) != track.revision ||
+                           (track.isCue() && fileRevision(track.cuePath) != track.cueRevision);
+                };
+                if (items.isEmpty() || std::any_of(replacing.cbegin(), replacing.cend(), outdated)) {
+                    app.notice(stale);
+                    return;
+                }
+                QMap<QString, Items> changes{{collection, items}};
+                if (needsHeader)
+                    changes.insert("playlists", playlists);
+                QString error;
+                const auto saved = store.replaceCollections(profile, changes, &error);
+                if (owner == profileEpoch)
+                    app.notice(saved ? tr("Saved %n track(s) to %1.", nullptr, int(items.size())).arg(title)
+                                     : error);
+            });
     }
 
     void importList() {
         const auto owner = profileEpoch;
         const auto path = QFileDialog::getOpenFileName(view, tr("Import local playlist"), {},
                                                        tr("Playlists (*.m3u *.m3u8 *.pls)"));
-        if (path.isEmpty() || owner != profileEpoch)
+        if (path.isEmpty() || !view || owner != profileEpoch)
             return;
+        if (catalog.tracks().isEmpty()) {
+            view->showError(tr("Add a music folder before importing a playlist."));
+            return;
+        }
         const auto revision = generation;
         background(
             this, [path, tracks = catalog.tracks()] { return readCollections({path}, tracks, true); },
-            [this, owner, revision](const CollectionResult &result) {
+            [this, path, owner, revision](const CollectionResult &result) {
                 if (!view || profileEpoch != owner || generation != revision)
                     return;
-                if (result.playlists.isEmpty()) {
-                    view->showError(tr("No matching songs. Add the music folders and check the playlist."));
+                if (result.preview.isEmpty()) {
+                    view->showError(tr("Choose a readable local M3U, M3U8 or PLS playlist."));
                     return;
                 }
+                PlaylistReview review(view, result.preview, catalog.tracks());
+                connect(&store, &Store::profileAboutToChange, &review, &QDialog::reject);
+                connect(&index, &LibraryIndex::changed, &review, &QDialog::reject);
+                if (review.exec() != QDialog::Accepted || !view || owner != profileEpoch ||
+                    revision != generation)
+                    return;
                 Tracks rows;
-                const auto &playlist = result.playlists.first();
-                for (const auto &member : playlist.members)
-                    if (const auto *track = find(member))
-                        rows.append(*track);
-                const auto review = tr("Matched %1 entries, including repeats. %2 entries could not be "
-                                       "resolved. Save these matches?")
-                                        .arg(rows.size())
-                                        .arg(result.unmatched);
-                if (QMessageBox::question(view, tr("Review playlist"), review,
-                                          QMessageBox::Save | QMessageBox::Cancel,
-                                          QMessageBox::Cancel) == QMessageBox::Save &&
-                    owner == profileEpoch && revision == generation)
-                    savePlaylist(rows, playlist.name);
+                for (const auto &member : review.selectedPaths()) {
+                    const auto *track = find(member);
+                    if (!track) {
+                        view->showError(tr("The music library changed. Import the playlist again."));
+                        return;
+                    }
+                    rows.append(*track);
+                }
+                savePlaylist(rows, QFileInfo(path).completeBaseName());
             });
     }
 
@@ -729,10 +851,12 @@ class Library final : public QObject {
             return;
         const auto relative = tr("Relative paths (*.m3u8)");
         const auto portable = tr("Music folder paths (*.m3u8)");
+        const auto absolute = tr("Absolute Linux paths (*.m3u8)");
+        const auto windows = tr("Windows relative paths (*.m3u8)");
+        const auto filters = QStringList{relative, portable, absolute, windows}.join(";;");
         QString filter = relative;
-        auto path = QFileDialog::getSaveFileName(view, tr("Export playlist"), "Playlist.m3u8",
-                                                 relative + ";;" + portable, &filter,
-                                                 QFileDialog::DontConfirmOverwrite);
+        auto path = QFileDialog::getSaveFileName(view, tr("Export playlist"), "Playlist.m3u8", filters,
+                                                 &filter, QFileDialog::DontConfirmOverwrite);
         if (path.isEmpty() || owner != profileEpoch || revision != generation)
             return;
         if (!path.endsWith(".m3u8", Qt::CaseInsensitive))
@@ -744,7 +868,14 @@ class Library final : public QObject {
             return;
         if (owner != profileEpoch || revision != generation)
             return;
-        const auto data = exportPlaylist(rows, path, filter == portable);
+        auto style = PlaylistPathStyle::Relative;
+        if (filter == portable)
+            style = PlaylistPathStyle::MusicFolder;
+        else if (filter == absolute)
+            style = PlaylistPathStyle::Absolute;
+        else if (filter == windows)
+            style = PlaylistPathStyle::Windows;
+        const auto data = exportPlaylist(rows, path, style);
         if (!data) {
             view->showError(tr("These tracks cannot be exported within the playlist format limits."));
             return;
@@ -763,8 +894,8 @@ class Library final : public QObject {
         auto change = editTrackDialog(view, track);
         if (!change || owner != profileEpoch)
             return;
-        update(track, [track, change = std::move(*change)](QString *error) {
-            return writeTagsAndArtwork(track, change.track, change.artwork, error);
+        update(track, [track, change = std::move(*change)](QString *error, std::stop_token stop) {
+            return writeTagsAndArtwork(track, change.track, change.artwork, error, stop);
         });
     }
 
@@ -807,7 +938,21 @@ class Library final : public QObject {
         QMetaObject::invokeMethod(this, &Library::saveNextSong, Qt::QueuedConnection);
     }
 
-    void interruptAlbum() {
+    void interruptEdits() {
+        if (single) {
+            auto edit = std::move(*single);
+            single.reset();
+            edit.stop.request_stop();
+            if (edit.owner == profileEpoch && edit.started->load()) {
+                const auto result = edit.pending.result();
+                if (result.replacement) {
+                    const auto item = localItem(*result.replacement);
+                    if (authorized(item))
+                        reconcile(edit.original, item, true);
+                }
+            }
+            updating = false;
+        }
         if (!album)
             return;
         album->stop.request_stop();
@@ -818,11 +963,15 @@ class Library final : public QObject {
             album->started.reset();
             if (result.replacement) {
                 const auto item = localItem(*result.replacement);
-                if (authorized(item))
+                if (authorized(item)) {
                     album->saved.insert(item.url, item);
+                    if (!view)
+                        app.replaceLocalFile(item.url, item);
+                }
             }
         }
-        replaceReferences(std::exchange(album->saved, {}), true);
+        if (album->owner == profileEpoch)
+            replaceReferences(std::exchange(album->saved, {}), true);
     }
 
     void saveNextSong() {
@@ -910,7 +1059,11 @@ class Library final : public QObject {
             return;
         const auto path = QFileInfo(track.path).dir().filePath(*name);
         update(
-            track, [track, name = *name](QString *error) { return renameTrack(track, name, error); }, path);
+            track,
+            [track, name = *name](QString *error, std::stop_token stop) {
+                return renameTrack(track, name, error, stop);
+            },
+            path);
     }
 
     template <class Operation>
@@ -926,12 +1079,25 @@ class Library final : public QObject {
             path = track.path;
         const auto owner = profileEpoch;
         updating = true;
-        background(
+        auto &edit = single.emplace();
+        edit.owner = owner;
+        edit.original = track.path;
+        const auto stop = edit.stop.get_token();
+        edit.pending = background(
             this,
-            [operation = std::move(operation), path, root = track.root] {
-                return updateFile(path, root, operation);
+            [operation = std::move(operation), path, root = track.root, stop, started = edit.started] {
+                started->store(true);
+                if (stop.stop_requested())
+                    return Update{};
+                return updateFile(path, root, [&](QString *error) { return operation(error, stop); });
             },
-            [this, owner, track, done = std::move(done)](const Update &result) {
+            [this, owner, track, stop, done = std::move(done)](const Update &result) {
+                if (stop.stop_requested()) {
+                    if (view && result.replacement)
+                        index.refresh();
+                    return;
+                }
+                single.reset();
                 updating = false;
                 if (!view)
                     return;
@@ -958,6 +1124,110 @@ class Library final : public QObject {
                 if (done)
                     done(success);
             });
+    }
+
+    bool activeFile(const QUrl &url) const {
+        const auto status = app.state().status;
+        return status != PlaybackStatus::Stopped && status != PlaybackStatus::Error &&
+               (activeTrack().url == url || app.source().url == url);
+    }
+
+    std::optional<SavedLinks> savedLinks(const MediaItem &song) const {
+        SavedLinks links;
+        auto count = [&](const Items &rows, int &total) {
+            for (const auto &item : rows) {
+                if (item.url != song.url || !item.extra.value("libraryPath").toBool() ||
+                    item.extra.contains("cuePath"))
+                    continue;
+                const auto revision = item.extra.value("revision").toString();
+                if (item.kind != Kind::LocalAudio || item.id != song.id || revision.isEmpty())
+                    return false;
+                if (revision == song.extra.value("revision").toString())
+                    continue;
+                if (links.revision.isEmpty()) {
+                    links.revision = revision;
+                    links.previous = songSummary(item);
+                } else if (revision != links.revision) {
+                    return false;
+                }
+                ++total;
+            }
+            return true;
+        };
+        if (!count(app.queue(), links.queued))
+            return {};
+        if (links.queued && std::any_of(app.queue().cbegin(), app.queue().cend(), [&](const auto &row) {
+                return row.url == song.url && row.extra.value("libraryPath").toBool() &&
+                       !row.extra.contains("cuePath") && row.extra.value("revision") != links.revision;
+            }))
+            return {};
+        const auto key = song.key();
+        for (const auto &bucket : store.collections()) {
+            if (!holdsLocalSongs(bucket, true))
+                continue;
+            int total = 0;
+            if (!count(store.itemsByKeys(bucket, {key}), total))
+                return {};
+            if (total)
+                links.saved.insert(bucket, total);
+        }
+        return links;
+    }
+
+    void repairSaved(const Track &track) {
+        if (!view || track.isCue() || updating)
+            return;
+        if (!current(track)) {
+            app.notice(tr("Refresh the music folder before repairing saved songs."));
+            return;
+        }
+        const auto song = localItem(track);
+        if (activeFile(song.url)) {
+            app.notice(tr("Stop playing this song before repairing saved links."));
+            return;
+        }
+        const auto links = savedLinks(song);
+        if (!links) {
+            app.notice(tr("Saved links refer to different versions of this song. Review them individually."));
+            return;
+        }
+        if (links->revision.isEmpty()) {
+            app.notice(tr("This song has no outdated links in the current profile."));
+            return;
+        }
+        const auto owner = profileEpoch;
+        const auto version = generation;
+        const auto message =
+            tr("This file has changed and may contain a different recording. Update saved links in this "
+               "profile to use the current file?\n\nPrevious song\n%1\n\nCurrent song\n%2\n\n%3\n\n"
+               "Saved lists  %4\nCurrent queue entries  %5")
+                .arg(links->previous, songSummary(song), track.path, QString::number(links->saved.size()),
+                     QString::number(links->queued));
+        auto *prompt = new QMessageBox(QMessageBox::Question, tr("Repair saved links"), message,
+                                       QMessageBox::Yes | QMessageBox::Cancel, view);
+        prompt->setObjectName("repairSavedLinks");
+        prompt->setAttribute(Qt::WA_DeleteOnClose);
+        prompt->setTextFormat(Qt::PlainText);
+        prompt->setDefaultButton(QMessageBox::Cancel);
+        connect(&store, &Store::profileAboutToChange, prompt, &QDialog::reject);
+        connect(&index, &LibraryIndex::changed, prompt, &QDialog::reject);
+        connect(prompt, &QDialog::finished, this, [this, owner, version, song, links](int answer) {
+            if (answer != QMessageBox::Yes || !view || owner != profileEpoch)
+                return;
+            if (updating || generation != version || !authorized(song) || activeFile(song.url) ||
+                savedLinks(song) != links) {
+                app.notice(tr("The song or its saved links changed. Review them again."));
+                return;
+            }
+            if (links->queued)
+                app.replaceLocalFile(song.url, song);
+            if (owner != profileEpoch)
+                return;
+            replaceReferences({{song.url, song}}, true, links->revision);
+            if (owner == profileEpoch)
+                app.notice(tr("Repaired saved links for %1.").arg(song.title));
+        });
+        prompt->open();
     }
 
     void repair() {
@@ -997,7 +1267,7 @@ class Library final : public QObject {
         }
     }
 
-    QString reconcile(const QString &path, const MediaItem &replacement) {
+    QString reconcile(const QString &path, const MediaItem &replacement, bool interrupted = false) {
         const auto owner = profileEpoch;
         QString warning;
         const auto previous = QUrl::fromLocalFile(path);
@@ -1027,10 +1297,11 @@ class Library final : public QObject {
                     return {};
             }
         }
-        app.replaceLocalFile(previous, replacement);
+        if (!interrupted || !view)
+            app.replaceLocalFile(previous, replacement);
         if (owner != profileEpoch)
             return {};
-        replaceReferences({{previous, replacement}});
+        replaceReferences({{previous, replacement}}, interrupted);
         if (owner == profileEpoch && moves.remove(path)) {
             store.setSetting(moveKey, moves);
             if (view && owner == profileEpoch)
@@ -1039,7 +1310,8 @@ class Library final : public QObject {
         return warning;
     }
 
-    void replaceReferences(const QHash<QUrl, MediaItem> &replacements, bool includeSavedQueue = false) {
+    void replaceReferences(const QHash<QUrl, MediaItem> &replacements, bool includeSavedQueue = false,
+                           const QString &previousRevision = {}) {
         if (replacements.isEmpty())
             return;
         MediaItem old;
@@ -1053,10 +1325,7 @@ class Library final : public QObject {
         for (const auto &bucket : buckets) {
             if (owner != profileEpoch)
                 return;
-            if (bucket != "history" && bucket != "favorites" && bucket != "watchLater" &&
-                !bucket.startsWith("playlist:") && !bucket.startsWith("namedQueue:") &&
-                !bucket.startsWith(recovery::deletedPrefix) &&
-                !(includeSavedQueue && bucket == "playbackQueue"))
+            if (!holdsLocalSongs(bucket, includeSavedQueue))
                 continue;
             if (replacements.size() == 1 && !store.contains(bucket, old))
                 continue;
@@ -1068,6 +1337,9 @@ class Library final : public QObject {
                     continue;
                 const auto replacement = replacements.constFind(row.url);
                 if (replacement == replacements.cend())
+                    continue;
+                if (!previousRevision.isEmpty() &&
+                    (row.id != replacement->id || row.extra.value("revision").toString() != previousRevision))
                     continue;
                 const auto previousExtra = row.extra;
                 row = replacement.value();

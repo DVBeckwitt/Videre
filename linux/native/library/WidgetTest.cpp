@@ -89,6 +89,170 @@ private slots:
         for (const auto &track : queued) QVERIFY(played.contains(track));
     }
 
+    void accentSearchPreservesScriptsAndUpdatesAfterChanges() {
+        LibraryWidget page;
+        auto first = song("São Paulo", "Cafe\u0301", 1, 10000);
+        first.genre = "Été";
+        first.albumArtist = "Björk";
+        const auto second = song("東京", "ガラス", 2, 20000);
+        const auto third = song("Київ", "Київ", 3, 30000);
+        page.setTracks({first, second, third});
+        auto *search = page.findChild<QLineEdit *>("localMusicSearch");
+        auto *model = page.findChild<QTableView *>("musicTable")->model();
+        search->setText("CAFE   sao ete bjork");
+        QCOMPARE(model->rowCount(), 1);
+        QCOMPARE(model->index(0, 0).data().toString(), first.title);
+        search->setText("Café");
+        QCOMPARE(model->rowCount(), 1);
+        first.artist = "Guest";
+        page.setTracks({first, second, third});
+        QCOMPARE(model->rowCount(), 0);
+        search->setText("ガラス 東京");
+        QCOMPARE(model->rowCount(), 1);
+        search->setText("カラス");
+        QCOMPARE(model->rowCount(), 0);
+        search->setText("КИЇВ");
+        QCOMPARE(model->rowCount(), 1);
+        search->setText("Киів");
+        QCOMPARE(model->rowCount(), 0);
+        first.artist = "Café\\/Club";
+        search->setText("cafe/club");
+        page.setTracks({first, second, third});
+        QCOMPARE(model->rowCount(), 0);
+        page.setTagSeparators("/");
+        QCOMPARE(model->rowCount(), 1);
+        page.setTagSeparators({});
+        QCOMPARE(model->rowCount(), 0);
+        search->clear();
+        QCOMPARE(model->rowCount(), 3);
+    }
+
+    void missingValuesStayLastInBothDirections() {
+        LibraryWidget page;
+        auto early = song("Zulu", "A", 2, 9000);
+        early.revision.bytes = 900;
+        early.date = "1998";
+        auto late = song("Alpha", "B", 12, 13000);
+        late.revision.bytes = 12000;
+        late.date = "2023";
+        auto unknown = song("Missing", {}, 0, 0);
+        unknown.cuePath = "/generated/Source.cue";
+        unknown.cueStartUs = 0;
+        unknown.revision.bytes = 5000;
+        page.setTracks({unknown, late, early});
+        auto *sort = page.findChild<QComboBox *>("musicSort");
+        auto *reverse = page.findChild<QToolButton *>("reverseMusicSort");
+        auto *play = page.findChild<QToolButton *>("playMusic");
+        Tracks played;
+        connect(&page, &LibraryWidget::playRequested, this, [&](const Tracks &tracks) { played = tracks; });
+        for (const auto *column : {"Artist", "Track", "Year", "Time", "Size"}) {
+            sort->setCurrentText(column);
+            play->click();
+            QCOMPARE(played, Tracks({early, late, unknown}));
+            reverse->click();
+            play->click();
+            QCOMPARE(played, Tracks({late, early, unknown}));
+        }
+    }
+
+    void playNextUsesDisplayedOccurrences_data() {
+        QTest::addColumn<bool>("selection");
+        QTest::newRow("visible playlist") << false;
+        QTest::newRow("selected copies") << true;
+    }
+
+    void playNextUsesDisplayedOccurrences() {
+        QFETCH(bool, selection);
+        LibraryWidget page;
+        const auto first = song("Zulu", "Artist", 1, 90000);
+        const auto second = song("Alpha", "Artist", 2, 60000);
+        page.setTracks({first, second});
+        page.setPlaylists({{"Set", "set.m3u", {first.path, second.path, first.path}}});
+        page.findChild<QComboBox *>("musicScope")->setCurrentIndex(1);
+        auto *table = page.findChild<QTableView *>("musicTable");
+        if (selection) {
+            table->selectRow(2);
+            table->selectionModel()->select(table->model()->index(0, 0),
+                                            QItemSelectionModel::Select | QItemSelectionModel::Rows);
+        }
+        Tracks next;
+        connect(&page, &LibraryWidget::playNextRequested, this, [&](const Tracks &rows) { next = rows; });
+        page.findChild<QToolButton *>("musicActions")->click();
+        auto *action = page.findChild<QAction *>("playNextMusic");
+        QVERIFY(action);
+        action->trigger();
+        QCOMPARE(next, selection ? Tracks({first, first}) : Tracks({first, second, first}));
+    }
+
+    void separateAlbumFoldersAndCueSheets() {
+        LibraryWidget page;
+        auto first = song("Home", "Band", 1, 90000);
+        first.path = "/generated/Original/Home.mp3";
+        auto copy = first;
+        copy.path = "/generated/Remaster/Home.mp3";
+        auto clip = first;
+        clip.cuePath = "/generated/Original/Set.cue";
+        clip.cueStartUs = 0;
+        auto guest = clip;
+        guest.artist = "Guest";
+        guest.trackNumber = 2;
+        guest.cueStartUs = 5000000;
+        auto alternate = clip;
+        alternate.cuePath = "/generated/Original/Alternate.cue";
+        page.setTracks({first, copy, clip, guest, alternate});
+        page.findChild<QComboBox *>("browseMusic")->setCurrentText("Albums");
+        auto *group = page.findChild<QComboBox *>("musicGroup");
+        QCOMPARE(group->count(), 5);
+        QSet<QString> labels;
+        QList<Tracks> releases;
+        connect(&page, &LibraryWidget::playRequested, this, [&](const Tracks &tracks) { releases.append(tracks); });
+        for (int i = 1; i < group->count(); ++i) {
+            group->setCurrentIndex(i);
+            labels.insert(group->currentText());
+            page.findChild<QToolButton *>("playMusic")->click();
+        }
+        QCOMPARE(labels.size(), 4);
+        QVERIFY(releases.contains({first}));
+        QVERIFY(releases.contains({copy}));
+        QVERIFY(releases.contains({clip, guest}));
+        QVERIFY(releases.contains({alternate}));
+    }
+
+    void albumOrderRespectsExplicitSortAndPlaylistOrder() {
+        LibraryWidget page;
+        auto first = song("Zulu", "Band", 1, 90000);
+        auto second = song("Beta", "Band", 2, 60000);
+        second.discNumber = 1;
+        auto later = song("Alpha", "Band", 1, 100000);
+        later.discNumber = 2;
+        const auto unnumbered = song("Bonus", "Band", 0, 20000);
+        page.setTracks({later, unnumbered, second, first});
+        auto *sort = page.findChild<QComboBox *>("musicSort");
+        auto *group = page.findChild<QComboBox *>("musicGroup");
+        auto *play = page.findChild<QToolButton *>("playMusic");
+        Tracks played;
+        connect(&page, &LibraryWidget::playRequested, this, [&](const Tracks &tracks) { played = tracks; });
+        page.findChild<QComboBox *>("browseMusic")->setCurrentText("Albums");
+        group->setCurrentIndex(1);
+        play->click();
+        QCOMPARE(played, Tracks({first, second, later, unnumbered}));
+        page.findChild<QToolButton *>("reverseMusicSort")->click();
+        play->click();
+        QCOMPARE(played, Tracks({later, second, first, unnumbered}));
+        sort->setCurrentText("Time");
+        play->click();
+        QCOMPARE(played, Tracks({unnumbered, second, first, later}));
+        group->setCurrentIndex(0);
+        QCOMPARE(sort->currentText(), "Title");
+        play->click();
+        QCOMPARE(played, Tracks({later, second, unnumbered, first}));
+        page.setPlaylists({{"Set", "set.m3u", {second.path, first.path, second.path}}});
+        page.findChild<QComboBox *>("musicScope")->setCurrentIndex(1);
+        group->setCurrentIndex(1);
+        play->click();
+        QCOMPARE(played, Tracks({second, first, second}));
+    }
+
     void playlistOrderAndRemovedRoots() {
         LibraryWidget page;
         const auto first = song("Zephyr", "Café", 1, 90000);
@@ -376,6 +540,12 @@ private slots:
         connect(&page, &LibraryWidget::pairVideoRequested, this, [&](const Track &row) { pairing = row; });
         pair->trigger();
         QVERIFY(pairing == track);
+        auto *repair = page.findChild<QAction *>("repairSavedLinksAction");
+        QVERIFY(repair);
+        Track repaired;
+        connect(&page, &LibraryWidget::repairSavedRequested, this, [&](const Track &row) { repaired = row; });
+        repair->trigger();
+        QVERIFY(repaired == track);
         auto *hide = page.findChild<QAction *>("hideSelection");
         auto *exclude = page.findChild<QAction *>("excludeFolder");
         QVERIFY(hide && exclude);
