@@ -173,7 +173,7 @@ void verifyAudioTags(const QJsonObject &media) {
     const auto formatTags = media["format"].toObject()["tags"].toObject();
     QMap<QString, QString> tags;
     for (const auto &entries : {streamTags, formatTags})
-        for (auto it = entries.cbegin(); it != entries.cend(); ++it) {
+        for (auto it = entries.constBegin(); it != entries.constEnd(); ++it) {
             QVERIFY(!it.value().toString().contains("Source-only"));
             tags.insert(it.key().toLower(), it.value().toString());
         }
