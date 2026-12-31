@@ -493,12 +493,12 @@ private:
             s.seekable = sleepHere && s.seekable;
             app_.updateState(s);
             if (sleepHere) {
+                app_.finished(false);
                 app_.notice(tr("Sleep timer ended"));
             } else {
                 const auto delay = sound_->pauseAfterMs();
-                if (delay > 0 &&
-                    (app_.repeat() == Repeat::One ||
-                     (app_.canGoNext() && app_.store().setting("autoplayNext", true).toBool()))) {
+                if (delay > 0 && app_.store().setting("autoplayNext", true).toBool() &&
+                    (app_.repeat() == Repeat::One || app_.canGoNext())) {
                     songPause_.start(delay);
                     status_->setText(tr("Between songs"));
                 } else {

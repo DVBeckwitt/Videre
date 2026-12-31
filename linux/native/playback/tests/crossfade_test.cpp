@@ -30,7 +30,7 @@ constexpr int songSeconds = 3;
 constexpr int fadeSeconds = 1;
 constexpr int fadeMs = fadeSeconds * 1000;
 constexpr int timeoutMs = 3 * songSeconds * 1000;
-enum class Transition { Crossfade = 3, Gapless = 4 };
+enum class Transition { Pause = 1, Crossfade = 3, Gapless = 4 };
 
 MediaItem tone(const QTemporaryDir &root, const QString &id, int frequency) {
     QFile file(root.filePath(id + ".wav"));
@@ -398,7 +398,13 @@ private slots:
         auto clip = second;
         clip.durationMs = 750;
         clip.extra["cueEndUs"] = clip.durationMs * 1000;
+        int completedClips = 0;
         Player player(profile.path(), clip);
+        connect(&PlaybackSources::forApp(player.app), &PlaybackSources::progressRecorded, &player.app,
+                [&](const MediaItem &item, qint64, qint64, bool completed) {
+                    if (completed && item.id == clip.id)
+                        ++completedClips;
+                });
         player.views.player->show();
         player.app.playQueue({first, clip});
         QTRY_COMPARE(player.app.state().status, PlaybackStatus::Playing);
@@ -427,6 +433,8 @@ private slots:
                                  player.app.state().status == PlaybackStatus::Paused &&
                                  player.app.state().positionMs == clip.durationMs, timeoutMs);
         QCOMPARE(player.requests, 3);
+        QCOMPARE(player.store.progress(clip), qint64(0));
+        QCOMPARE(completedClips, 2);
         QCOMPARE(player.app.state().volume, .42);
         QCOMPARE(player.store.setting("volume").toDouble(), .42);
         player.app.toggle();
@@ -532,6 +540,28 @@ private slots:
         QCOMPARE(player.preflightChecks, 1);
         QCOMPARE(player.playbackChecks, 0);
         QCOMPARE(player.firstPlayingMs, -1);
+    }
+
+    void disabledAutoplayStopsBeforeRepeatPause() {
+        QTemporaryDir profile;
+        QVERIFY(profile.isValid());
+        Player player(profile.path(), first, Transition::Pause);
+        player.store.setSetting("autoplayNext", false);
+        player.app.setRepeat(Repeat::One);
+        auto clip = first;
+        clip.durationMs = 750;
+        clip.extra["cueEndUs"] = clip.durationMs * 1000;
+        player.app.playQueue({clip, second});
+        QTRY_VERIFY_WITH_TIMEOUT(player.firstPlayingMs >= 0 || !player.error.isEmpty(), timeoutMs);
+        QVERIFY2(player.error.isEmpty(), qPrintable(player.error));
+        QTRY_VERIFY_WITH_TIMEOUT(player.requests > 1 ||
+                                 player.app.state().status == PlaybackStatus::Stopped ||
+                                 (player.app.state().status == PlaybackStatus::Paused &&
+                                  player.app.state().positionMs == clip.durationMs), timeoutMs);
+        QCOMPARE(player.app.state().status, PlaybackStatus::Stopped);
+        QCOMPARE(player.app.state().positionMs, clip.durationMs);
+        QCOMPARE(player.app.currentIndex(), 0);
+        QCOMPARE(player.requests, 1);
     }
 
     void disableAutoplayAfterPreflight() {
