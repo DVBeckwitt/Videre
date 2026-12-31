@@ -10,6 +10,7 @@
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QRandomGenerator>
+#include <QScopedValueRollback>
 #include <QSet>
 #include <QTimer>
 #include <algorithm>
@@ -60,6 +61,10 @@ public:
     bool retiring = false;
     bool started = false;
     bool queueDirty = false;
+    bool savingQueue = false;
+    bool retainQueue = true;
+    qsizetype persistedPrefix = 0;
+    qsizetype changedEnd = -1;
     bool privateQueue = false;
     bool privatePlayback = false;
     bool historyEnabled = false;
@@ -84,14 +89,24 @@ public:
         persistTimer.setInterval(350);
     }
 
+    void forgetQueue() {
+        retainQueue = false;
+        queueDirty = false;
+        persistTimer.stop();
+    }
+
+    void resetQueuePrivacy() {
+        privateQueue = !historyEnabled;
+        retainQueue = historyEnabled && store.setting("rememberQueue", true).toBool();
+    }
+
     void updatePrivacy() {
         historyEnabled = !store.setting("incognito", false).toBool() &&
                          store.setting("rememberHistory", true).toBool();
         if (!historyEnabled) {
             privatePlayback = true;
             privateQueue = true;
-            queueDirty = false;
-            persistTimer.stop();
+            forgetQueue();
         }
     }
 
@@ -99,15 +114,14 @@ public:
         source = {};
         state = {};
         privatePlayback = false;
-        privateQueue = false;
         updatePrivacy();
+        resetQueuePrivacy();
         state.volume = std::clamp(store.setting("volume", 1.).toDouble(), 0., 1.);
         state.muted = store.setting("muted", false).toBool();
         state.rate = std::clamp(store.setting("rate", 1.).toDouble(), .1, 6.);
         repeat = static_cast<Repeat>(std::clamp(store.setting("repeatMode", 0).toInt(), 0, 2));
         shuffle = store.setting("shuffle", false).toBool();
-        queue = historyEnabled && store.setting("rememberQueue", true).toBool()
-                    ? store.items(queueName) : Items{};
+        queue = retainQueue ? store.items(queueName) : Items{};
         index = queue.isEmpty() ? -1 : qBound(0, store.setting("queueIndex", 0).toInt(), int(queue.size() - 1));
         if (index >= 0) {
             state.item = queue.at(index);
@@ -117,6 +131,7 @@ public:
         previous.clear();
         remaining.clear();
         queueDirty = false;
+        persistedPrefix = queue.size();
         retiring = false;
         emit app.queueChanged();
         emit app.stateChanged(state);
@@ -126,30 +141,32 @@ public:
         persistTimer.stop();
         if (!queueDirty)
             return;
-        if (historyEnabled && !privateQueue && store.setting("rememberQueue", true).toBool()) {
-            Items saved;
-            saved.reserve(queue.size());
-            int selected = 0;
-            for (int i = 0; i < queue.size(); ++i) {
-                if (transient(queue.at(i)))
-                    continue;
-                if (i == index)
-                    selected = int(saved.size());
-                saved.append(storedPlaybackItem(queue.at(i)));
-            }
-            store.replace(queueName, saved);
-            store.setSetting("queueIndex", selected);
-        }
         queueDirty = false;
+        if (retainQueue && !privateQueue) {
+            QScopedValueRollback saving(savingQueue, true);
+            const auto profile = store.profileId();
+            const auto saved = store.savePlaybackQueue(queue, index, persistedPrefix, changedEnd);
+            if (!queueDirty && retainQueue && profile == store.profileId())
+                persistedPrefix = saved;
+        }
     }
 
-    void altered() {
-        if (!historyEnabled)
-            privateQueue = true;
-        if (!privateQueue) {
+    void dirtyQueue(qsizetype firstChanged, qsizetype end = -1) {
+        if (end == -1)
+            changedEnd = -1;
+        else if (!queueDirty)
+            changedEnd = persistedPrefix == queue.size() ? end : -1;
+        else if (changedEnd >= 0)
+            changedEnd = qMax(changedEnd, end);
+        persistedPrefix = qMin(persistedPrefix, firstChanged);
+        if (retainQueue && !privateQueue) {
             queueDirty = true;
             persistTimer.start();
         }
+    }
+
+    void altered(qsizetype firstChanged = 0, qsizetype end = -1) {
+        dirtyQueue(firstChanged, end);
         previous.clear();
         remaining.clear();
         emit app.queueChanged();
@@ -220,9 +237,9 @@ public:
         state.positionMs = start;
         state.durationMs = item.durationMs;
         state.status = PlaybackStatus::Loading;
-        if (!transient(item) && !privatePlayback && !queueDirty &&
-            store.setting("rememberQueue", true).toBool()) {
-            const auto offset = std::count_if(queue.cbegin(), queue.cbegin() + index, transient);
+        if (!transient(item) && !privatePlayback && !queueDirty && retainQueue) {
+            const auto offset = index <= persistedPrefix ? 0 :
+                std::count_if(queue.cbegin() + persistedPrefix, queue.cbegin() + index, transient);
             store.setSetting("queueIndex", index - int(offset));
         }
         resolving = app.resolve(item, item.isAudio());
@@ -281,7 +298,9 @@ public:
     }
 
     bool playRelated() {
-        if (privatePlayback || !source.item.isPublic || source.item.url.isLocalFile() ||
+        if (privatePlayback || (source.item.kind != Kind::Video && source.item.kind != Kind::Song) ||
+            !source.item.isPublic || restrictedPlaybackOrigin(source.item) ||
+            source.item.url.isLocalFile() ||
             !store.setting("autoplayRecommendations", false).toBool())
             return false;
         const auto related = source.extra.value("recommendations").toArray();
@@ -293,11 +312,11 @@ public:
         Items candidates;
         for (const auto &json : related) {
             auto candidate = MediaItem::fromJson(json.toObject());
-            if (!candidate.isPublic || candidate.id.isEmpty() || seen.contains(candidate.id) ||
+            if (!candidate.isPublic || restrictedPlaybackOrigin(candidate) ||
+                candidate.id.isEmpty() || seen.contains(candidate.id) ||
                 (candidate.kind != Kind::Song && candidate.kind != Kind::Video) || candidate.live)
                 continue;
-            if (source.item.kind == Kind::Song)
-                candidate.kind = Kind::Song;
+            candidate.kind = source.item.kind;
             candidates.append(candidate);
             seen.insert(candidate.id);
         }
@@ -307,7 +326,9 @@ public:
         auto next = ranked.first();
         next.extra["source"] = "autoplay";
         queue.append(next);
-        altered();
+        dirtyQueue(queue.size() - 1);
+        if (shuffle)
+            previous.append(index);
         load(int(queue.size()) - 1, 0);
         return true;
     }
@@ -378,8 +399,10 @@ App::App(Store &store, QObject *parent) : QObject(parent), d(std::make_unique<Im
             }
         }
         if ((key == "rememberHistory" || key == "rememberQueue") &&
-            !d->store.setting(key, true).toBool())
+            !d->store.setting(key, true).toBool()) {
+            d->forgetQueue();
             d->store.clear(queueName);
+        }
     });
     connect(&store, &Store::historyErased, this, [this](const QString &videoId) {
         if (videoId.isEmpty() || (d->state.item.kind == Kind::Video && d->state.item.id == videoId))
@@ -390,8 +413,7 @@ App::App(Store &store, QObject *parent) : QObject(parent), d(std::make_unique<Im
                 return musicTrack(item) && (trackId.isEmpty() || item.id == trackId);
             })) {
             d->privateQueue = true;
-            d->queueDirty = false;
-            d->persistTimer.stop();
+            d->forgetQueue();
         }
         if (!musicTrack(d->state.item) || (!trackId.isEmpty() && d->state.item.id != trackId))
             return;
@@ -400,10 +422,14 @@ App::App(Store &store, QObject *parent) : QObject(parent), d(std::make_unique<Im
             d->privatePlayback = true;
     });
     connect(&store, &Store::collectionChanged, this, [this](const QString &name) {
-        if (name == queueName && !d->store.count(name)) {
-            d->privateQueue = !d->queue.isEmpty();
-            d->persistTimer.stop();
-            d->queueDirty = false;
+        if (name == queueName && !d->savingQueue) {
+            d->persistedPrefix = 0;
+            d->changedEnd = -1;
+            if (!d->store.count(name)) {
+                if (d->store.setting("rememberQueue", true).toBool())
+                    d->privateQueue = !d->queue.isEmpty();
+                d->forgetQueue();
+            }
         }
         if ((name == "history" || name == "searchHistory") && !d->store.count(name))
             clearProfileSignals(d->store, name == "searchHistory");
@@ -443,8 +469,13 @@ App::App(Store &store, QObject *parent) : QObject(parent), d(std::make_unique<Im
             d->state.positionMs = d->start;
         }
         d->pendingResume = false;
-        if (d->index >= 0 && d->index < d->queue.size())
+        if (d->index >= 0 && d->index < d->queue.size()) {
+            if (d->retainQueue && (!d->queueDirty || d->index < d->persistedPrefix ||
+                                   (d->changedEnd >= 0 && d->index >= d->changedEnd)) &&
+                storedPlaybackItem(d->queue.at(d->index)).toJson() != storedPlaybackItem(d->source.item).toJson())
+                d->dirtyQueue(d->index, d->index + 1);
             d->queue[d->index] = d->source.item;
+        }
         emit playRequested(d->source, d->start);
     });
     if (auto *application = QCoreApplication::instance())
@@ -502,6 +533,7 @@ void App::replaceLocalFile(const QUrl &previous, const MediaItem &replacement) {
                 updated.extra.insert(field, context.value(field));
         }
         d->queue[i] = std::move(updated);
+        d->persistedPrefix = qMin(d->persistedPrefix, qsizetype(i));
         changed = true;
         if (i == d->index)
             active = true;
@@ -534,10 +566,7 @@ void App::replaceLocalFile(const QUrl &previous, const MediaItem &replacement) {
         emit stateChanged(d->state);
     }
     if (changed) {
-        if (d->historyEnabled && !d->privateQueue) {
-            d->queueDirty = true;
-            d->persistTimer.start();
-        }
+        d->dirtyQueue(d->persistedPrefix);
         emit queueChanged();
     }
 }
@@ -632,7 +661,7 @@ void App::play(const MediaItem &item, qint64 startMs) {
         return;
     }
     d->queue = {item};
-    d->privateQueue = !d->historyEnabled;
+    d->resetQueuePrivacy();
     d->index = 0;
     d->altered();
     d->load(0, startMs);
@@ -655,7 +684,7 @@ void App::resumeQueue(const Items &items, int index, qint64 startMs) {
         return;
     }
     d->queue = items;
-    d->privateQueue = !d->historyEnabled;
+    d->resetQueuePrivacy();
     d->index = index;
     d->altered();
     d->load(index, startMs);
@@ -674,9 +703,9 @@ void App::enqueue(const Items &items, bool next) {
     if (added.isEmpty())
         return;
     if (d->queue.isEmpty())
-        d->privateQueue = !d->historyEnabled;
-    const int offset = d->index + 1;
-    if (next && offset < d->queue.size()) {
+        d->resetQueuePrivacy();
+    const auto offset = next ? d->index + 1 : d->queue.size();
+    if (offset < d->queue.size()) {
         auto trailing = d->queue.mid(offset);
         d->queue.resize(offset);
         d->queue.append(added);
@@ -686,7 +715,7 @@ void App::enqueue(const Items &items, bool next) {
     }
     if (d->index < 0)
         d->index = 0;
-    d->altered();
+    d->altered(offset);
 }
 
 void App::removeAt(int index) {
@@ -700,17 +729,19 @@ void App::removeAt(int index) {
     const bool active = d->state.status == PlaybackStatus::Playing ||
                         d->state.status == PlaybackStatus::Loading;
     d->queue.removeAt(index);
+    d->persistedPrefix = qMin(d->persistedPrefix, qsizetype(index));
     if (index < d->index || d->index == d->queue.size())
         --d->index;
-    if (current && active)
+    if (current && active) {
+        d->dirtyQueue(index);
         d->load(d->index);
-    else if (current) {
+    } else if (current) {
         d->retire();
         d->state.item = d->queue.at(d->index);
         d->state.durationMs = d->state.item.durationMs;
         emit stateChanged(d->state);
     }
-    d->altered();
+    d->altered(index);
 }
 
 void App::move(int from, int to) {
@@ -723,7 +754,7 @@ void App::move(int from, int to) {
         --d->index;
     else if (from > d->index && to <= d->index)
         ++d->index;
-    d->altered();
+    d->altered(qMin(from, to), qMax(from, to) + 1);
 }
 
 void App::playIndex(int index) {
@@ -737,7 +768,7 @@ void App::playIndex(int index) {
 void App::clearQueue() {
     d->retire();
     d->queue.clear();
-    d->privateQueue = !d->historyEnabled;
+    d->resetQueuePrivacy();
     d->index = -1;
     d->altered();
     emit stateChanged(d->state);
@@ -930,8 +961,8 @@ Items catalogRecommendations(const App &app, const Items &candidates, bool music
     const auto interests = store.setting(music ? "musicInterests" : "interests").toStringList();
     const auto visible = discoveryFilter(app, music);
     return rankRecommendations(candidates,
-                               options.learningEnabled ? visible(store.items("history", 500)) : Items{},
-                               options.learningEnabled ? visible(store.items("favorites", 500)) : Items{},
+                               options.learningEnabled ? visible(store.discoveryItems("history", music)) : Items{},
+                               options.learningEnabled ? visible(store.discoveryItems("favorites", music)) : Items{},
                                visible(store.items("subscriptions")), interests, limit, options);
 }
 

@@ -261,6 +261,24 @@ private slots:
         QCOMPARE(p.cancelled.size(), 1);
     }
 
+    void musicHistoryDoesNotDisplaceVideos() {
+        Profile p;
+        auto clip = video(510);
+        clip.extra["watchedAt"] = QDateTime::currentDateTimeUtc().addSecs(-50).toString(Qt::ISODateWithMs);
+        Items rows;
+        for (int i = 1; i <= 500; ++i) {
+            auto song = video(i);
+            song.kind = Kind::Song;
+            rows.append(song);
+        }
+        rows.append(clip);
+        p.store.replace("history", rows);
+        p.store.setSetting("discoveryRelated", true);
+        p.start();
+        QCOMPARE(p.queries.size(), 1);
+        QCOMPARE(p.query(0).id, clip.id);
+    }
+
     void artistDiscoveryUsesChosenNamesAndLimitsSongCount() {
         Profile p;
         p.store.setSetting("discoveryMusic", true);

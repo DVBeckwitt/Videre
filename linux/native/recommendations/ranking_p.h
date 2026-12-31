@@ -41,10 +41,18 @@ struct Event {
 
 using Events = std::vector<Event>;
 
+class LocalPeriod {
+public:
+    explicit LocalPeriod(qint64 now);
+    bool includes(qint64 timestamp) const;
+
+private:
+    int bucket;
+};
+
 QString fold(const QString &text);
 QString creator(const MediaItem &item);
 QString genre(const MediaItem &track);
-int timeBucket(qint64 timestamp);
 MusicShelves buildShelves(const Events &events, qint64 now, const RecommendationOptions &options);
 QStringList discoverTopics(const Events &events, const Items &subscriptions,
                            const RecommendationOptions &options);

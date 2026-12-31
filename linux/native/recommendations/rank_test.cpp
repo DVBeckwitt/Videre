@@ -1,6 +1,7 @@
 #include "recommendations/rank.h"
 #include "recommendations/learning.h"
 #include "recommendations/shelves.h"
+#include "ranking_p.h"
 #include "words.h"
 
 #include <QDateTime>
@@ -71,6 +72,25 @@ double score(const MediaItem &item) {
 class RankingTest : public QObject {
     Q_OBJECT
 private slots:
+    void localPeriodsMatchCalendarBoundaries() {
+        const auto reference = [](qint64 time) {
+            const auto local = QDateTime::fromMSecsSinceEpoch(time);
+            return std::pair(local.date().dayOfWeek() >= 6, local.time().hour() / 6);
+        };
+        for (const QDate date : {QDate(2026, 3, 6), QDate(2026, 10, 30), QDate(2026, 12, 31)}) {
+            const auto start = QDateTime(date, QTime(0, 0)).toMSecsSinceEpoch();
+            for (int shift = 0; shift < 8; ++shift) {
+                const auto anchor = start + shift * 6 * hour;
+                const auto expected = reference(anchor);
+                const ranking::LocalPeriod period(anchor);
+                for (qint64 at = start; at <= start + 4 * day; at += 30 * minute) {
+                    QCOMPARE(period.includes(at - 1), reference(at - 1) == expected);
+                    QCOMPARE(period.includes(at), reference(at) == expected);
+                }
+            }
+        }
+    }
+
     void filtersPrecedeLimit() {
         const Items feed = {video("blocked", "blocked-channel"), video("watched"), video("followed", "followed"),
                             video("blocked-topic", {}, "An example of car racing"), video("hidden"),

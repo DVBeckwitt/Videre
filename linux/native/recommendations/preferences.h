@@ -14,6 +14,7 @@ namespace videre {
 namespace preferences {
 
 inline constexpr qint64 earliestEventMs = 1;
+inline constexpr auto musicViewsKey = "ranking/musicViews";
 inline const QString ignored = QStringLiteral("ignoredMusic");
 inline const QString starters = QStringLiteral("music-starter-artists-v1");
 inline const QString excluded = QStringLiteral("ranking/excludedPlaylists");
@@ -99,6 +100,13 @@ inline bool setMusicIgnored(Store &store, const MediaItem &item, bool ignored) {
     if ((item.kind != Kind::Song && item.kind != Kind::LocalAudio) || !validRecordingId(item.id) ||
         item.live || store.setting("incognito", false).toBool())
         return false;
+    const auto owner = store.profileId();
+    auto views = store.setting(preferences::musicViewsKey).toMap();
+    if (views.remove(item.id)) {
+        store.setSetting(preferences::musicViewsKey, views.isEmpty() ? QVariant{} : QVariant{views});
+        if (store.profileId() != owner || store.setting("incognito", false).toBool())
+            return false;
+    }
     if (ignored) {
         MediaItem row;
         row.kind = item.kind;

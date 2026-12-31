@@ -2,6 +2,7 @@
 #include "core/durable.h"
 #include "core/portable.h"
 #include "recommendations/preferences.h"
+#include "recommendations/profile_signals.h"
 
 #include <QDir>
 #include <QDateTime>
@@ -14,12 +15,18 @@
 #include <QSqlQuery>
 #include <QSqlRecord>
 #include <QUuid>
+#include <algorithm>
 #include <limits>
 #include <stdexcept>
 #include <utility>
 
 namespace videre {
 namespace {
+
+const QString discoveryKind = QStringLiteral("CASE substr(media_key,1,2) "
+    "WHEN '%1:' THEN 0 WHEN '%2:' THEN 0 WHEN '%3:' THEN 1 WHEN '%4:' THEN 1 END")
+    .arg(int(Kind::Video)).arg(int(Kind::LocalVideo)).arg(int(Kind::Song)).arg(int(Kind::LocalAudio));
+const QString discoveryBuckets = QStringLiteral("bucket IN ('history','favorites')");
 
 QString uuid() {
     return QUuid::createUuid().toString(QUuid::WithoutBraces);
@@ -102,7 +109,7 @@ QJsonArray recentPlays(const QJsonObject &previous, const MediaItem &current) {
         extra.value("playedMs").toInteger() > 0) {
         QJsonObject play{{"timeMs", timestamp.toMSecsSinceEpoch()},
                          {"playedMs", extra.value("playedMs")},
-                         {"durationMs", previous.value("durationMs")},
+                         {"durationMs", previous.value("durationMs").toInteger()},
                          {"source", extra.value("source").toString()},
                          {"skipped", extra.value("skipped").toBool()}};
         if (!extra.value("playlistId").toString().isEmpty())
@@ -149,7 +156,13 @@ void writeSetting(const QSqlDatabase &db, const QString &profile, const QString 
 }
 
 QJsonObject storedItem(const MediaItem &item) {
-    auto json = item.toJson();
+    auto json = profile::archiveItem(item);
+    if (!item.thumbnail.isEmpty())
+        json["thumbnail"] = item.thumbnail.toString(QUrl::FullyEncoded);
+    if (!item.url.isEmpty())
+        json["url"] = item.url.toString(QUrl::FullyEncoded);
+    if (!item.instanceId.isEmpty())
+        json["instanceId"] = item.instanceId;
     auto extra = item.extra;
     for (const auto key : {"recommendationReason", "recommendationSignal", "recommendationScore"})
         extra.remove(key);
@@ -231,33 +244,71 @@ bool trimSearchHistory(const QSqlDatabase &db, const QString &profile, int limit
                {profile, limit}).numRowsAffected() > 0;
 }
 
+enum class WriteMode { Replace, Merge, Append };
+
 void writeItems(const QSqlDatabase &db, const QString &profile, const QString &bucket,
-                const Items &items, bool merge = false) {
-    if (!merge)
+                const Items &items, WriteMode mode = WriteMode::Replace) {
+    if (mode == WriteMode::Replace)
         run(db, "DELETE FROM media WHERE profile=? AND bucket=?", {profile, bucket});
+    if (items.isEmpty())
+        return;
     QSqlQuery insert(db);
-    if (!insert.prepare("INSERT INTO media(profile,bucket,media_key,data) VALUES(?,?,?,?)"))
+    const bool append = mode == WriteMode::Append;
+    const auto sql = append
+        ? "INSERT INTO media(profile,bucket,media_key,data,seq) VALUES(?,?,?,?,?)"
+        : "INSERT INTO media(profile,bucket,media_key,data) VALUES(?,?,?,?)";
+    if (!insert.prepare(sql))
         fail(insert.lastError());
     QSet<QString> existing;
-    if (merge) {
+    if (mode == WriteMode::Merge) {
         auto query = run(db, "SELECT media_key FROM media WHERE profile=? AND bucket=?",
                          {profile, bucket});
         while (query.next())
             existing.insert(query.value(0).toString());
     }
-    for (auto it = items.crbegin(); it != items.crend(); ++it) {
-        const QString key = it->key();
+    const auto firstSequence = append ? scalar(db, "SELECT min(seq)-? FROM media", {items.size()}).toLongLong() : 0;
+    for (qsizetype i = 0; i < items.size(); ++i) {
+        const auto &item = items.at(items.size() - 1 - i);
+        const QString key = item.key();
         if (existing.contains(key))
             continue;
         insert.bindValue(0, profile);
         insert.bindValue(1, bucket);
         insert.bindValue(2, key);
-        insert.bindValue(3, QJsonDocument(storedItem(*it)).toJson(QJsonDocument::Compact));
+        insert.bindValue(3, QJsonDocument(storedItem(item)).toJson(QJsonDocument::Compact));
+        if (append)
+            insert.bindValue(4, firstSequence + i);
         if (!insert.exec())
             fail(insert.lastError());
     }
 }
 
+bool updateQueueRange(const QSqlDatabase &db, const QString &profile, const Items &items,
+                      qsizetype first, qsizetype end) {
+    auto query = run(db, "SELECT seq FROM media WHERE profile=? AND bucket='playbackQueue' "
+                         "ORDER BY seq DESC LIMIT ? OFFSET ?", {profile, end - first, first});
+    QList<qint64> rows;
+    rows.reserve(end - first);
+    while (query.next()) {
+        if (items.at(first + rows.size()).extra.value("openedFile").toBool())
+            return false;
+        rows.append(query.value(0).toLongLong());
+    }
+    if (rows.size() != end - first)
+        return false;
+    QSqlQuery update(db);
+    if (!update.prepare("UPDATE media SET media_key=?,data=? WHERE seq=?"))
+        fail(update.lastError());
+    for (qsizetype i = 0; i < rows.size(); ++i) {
+        const auto item = storedPlaybackItem(items.at(first + i));
+        update.bindValue(0, item.key());
+        update.bindValue(1, QJsonDocument(storedItem(item)).toJson(QJsonDocument::Compact));
+        update.bindValue(2, rows.at(i));
+        if (!update.exec())
+            fail(update.lastError());
+    }
+    return true;
+}
 
 }
 
@@ -292,6 +343,8 @@ Store::Store(const QString &root, QObject *parent)
              "media_key TEXT NOT NULL,data BLOB NOT NULL)");
     run(db_, "CREATE INDEX IF NOT EXISTS by_position ON media(profile,bucket,seq DESC)");
     run(db_, "CREATE INDEX IF NOT EXISTS by_key ON media(profile,bucket,media_key)");
+    run(db_, "CREATE INDEX IF NOT EXISTS by_discovery ON media(profile,bucket," +
+             discoveryKind + ",seq DESC) WHERE " + discoveryBuckets);
     prepareProgress(db_);
     run(db_, "INSERT INTO profiles(id,name) SELECT 'default','Default' WHERE NOT EXISTS (SELECT 1 FROM profiles)");
     profile_ = scalar(db_, "SELECT id FROM profiles WHERE id=(SELECT profile FROM active WHERE id=1)").toString();
@@ -379,6 +432,8 @@ QVariant Store::setting(const QString &key, const QVariant &fallback) const {
     if (!stored.isValid())
         return fallback;
     const auto value = decode(stored);
+    if (key == "incognito" && !value.isBool())
+        return true;
     if (value.isUndefined())
         return fallback;
     if (fallback.metaType() == QMetaType::fromType<QByteArray>())
@@ -397,7 +452,8 @@ void Store::setSetting(const QString &key, const QVariant &value) {
         const auto stored = value.metaType() == QMetaType::fromType<QByteArray>()
                                 ? QJsonValue(QString::fromLatin1(value.toByteArray().toBase64()))
                                 : QJsonValue::fromVariant(value);
-        if (QJsonValue::fromVariant(setting(key)) == stored)
+        const auto previous = scalar(db_, "SELECT value FROM settings WHERE profile=? AND name=?", {profile_, key});
+        if (previous.isValid() && decode(previous) == stored)
             return;
         writeSetting(db_, profile_, key, stored);
     }
@@ -445,6 +501,18 @@ Items Store::items(const QString &bucket, int limit, int offset) const {
     while (query.next())
         result.append(MediaItem::fromJson(QJsonDocument::fromJson(query.value(0).toByteArray()).object()));
     return result;
+}
+
+Items Store::discoveryItems(const QString &bucket, bool music, int limit) const {
+    if ((bucket != "history" && bucket != "favorites") || limit <= 0)
+        return {};
+    auto query = run(db_, "SELECT data FROM media WHERE profile=? AND bucket=? AND " +
+                     discoveryBuckets + " AND " + discoveryKind + "=? ORDER BY seq DESC LIMIT ?",
+                     {profile_, bucket, int(music), limit});
+    Items rows;
+    while (query.next())
+        rows.append(MediaItem::fromJson(QJsonDocument::fromJson(query.value(0).toByteArray()).object()));
+    return rows;
 }
 
 Items Store::itemsByKeys(const QString &bucket, const QStringList &keys) const {
@@ -675,6 +743,57 @@ void Store::removeMusicHistory(const QString &trackId, qint64 playedAt, const QS
     emit collectionChanged("history");
 }
 
+qsizetype Store::savePlaybackQueue(const Items &items, int selected, qsizetype unchangedPrefix,
+                                   qsizetype changedEnd) {
+    if (selected < -1 || selected >= items.size() || (selected < 0 && !items.isEmpty()) ||
+        unchangedPrefix < 0 || unchangedPrefix > items.size() ||
+        (changedEnd != -1 && (changedEnd <= unchangedPrefix || changedEnd > items.size())))
+        throw std::invalid_argument("Invalid playback queue boundaries");
+
+    Transaction transaction(db_);
+    const bool patched = changedEnd >= 0 && updateQueueRange(db_, profile_, items, unchangedPrefix, changedEnd);
+    if (patched)
+        unchangedPrefix = items.size();
+    else if (unchangedPrefix > 0) {
+        const auto boundary = scalar(db_, "SELECT seq FROM media WHERE profile=? AND bucket='playbackQueue' "
+                                         "ORDER BY seq DESC LIMIT 1 OFFSET ?", {profile_, unchangedPrefix - 1});
+        if (boundary.isValid())
+            run(db_, "DELETE FROM media WHERE profile=? AND bucket='playbackQueue' AND seq<?",
+                {profile_, boundary});
+        else
+            unchangedPrefix = 0;
+    }
+    Items tail;
+    tail.reserve(items.size() - unchangedPrefix);
+    int position = selected < unchangedPrefix ? selected : 0;
+    qsizetype reusable = items.size();
+    for (qsizetype i = unchangedPrefix; i < items.size(); ++i) {
+        if (items.at(i).extra.value("openedFile").toBool()) {
+            reusable = qMin(reusable, i);
+            continue;
+        }
+        if (i == selected)
+            position = int(unchangedPrefix + tail.size());
+        tail.append(storedPlaybackItem(items.at(i)));
+    }
+    writeItems(db_, profile_, "playbackQueue", tail, unchangedPrefix ? WriteMode::Append : WriteMode::Replace);
+    const auto old = setting("queueIndex");
+    const bool empty = unchangedPrefix == 0 && tail.isEmpty();
+    const bool changed = empty ? old.isValid() : !old.isValid() || old.toInt() != position;
+    if (changed) {
+        if (empty)
+            run(db_, "DELETE FROM settings WHERE profile=? AND name='queueIndex'", {profile_});
+        else
+            writeSetting(db_, profile_, "queueIndex", position);
+    }
+    transaction.commit();
+    const auto profile = profile_;
+    emit collectionChanged("playbackQueue");
+    if (changed && profile == profile_)
+        emit settingChanged("queueIndex");
+    return reusable;
+}
+
 void Store::replace(const QString &bucket, const Items &items) {
     Transaction transaction(db_);
     writeItems(db_, profile_, bucket, items);
@@ -731,6 +850,10 @@ bool Store::replaceCollections(const QString &expectedProfile, const QMap<QStrin
 }
 
 void Store::clear(const QString &bucket) {
+    if (bucket == "playbackQueue") {
+        savePlaybackQueue({}, -1, 0);
+        return;
+    }
     Transaction transaction(db_);
     const auto removed = run(db_, "DELETE FROM media WHERE profile=? AND bucket=?", {profile_, bucket})
                              .numRowsAffected();
@@ -865,7 +988,7 @@ QJsonObject importedSettings(const QJsonObject &data, bool replace) {
 bool writeProfile(const QSqlDatabase &db, const QString &id, const QJsonObject &data,
                   const QMap<QString, Items> &incoming, const QJsonObject &settings, bool replace) {
     for (auto it = incoming.cbegin(); it != incoming.cend(); ++it)
-        writeItems(db, id, it.key(), it.value(), !replace);
+        writeItems(db, id, it.key(), it.value(), replace ? WriteMode::Replace : WriteMode::Merge);
     for (auto it = settings.begin(); it != settings.end(); ++it)
         writeSetting(db, id, it.key(), it.value(), replace);
     const auto positions = data.value("progress").toObject();
@@ -960,9 +1083,13 @@ bool Store::importProfile(const QJsonObject &data, bool replace, QString *error)
             }
             auto old = run(db_, "SELECT name,value FROM settings WHERE profile=?", {profile_});
             QStringList oldKeys;
-            while (old.next())
-                if (profile::portableSetting(old.value(0).toString(), decode(old.value(1))))
-                    oldKeys.append(old.value(0).toString());
+            while (old.next()) {
+                const auto name = old.value(0).toString();
+                const bool signal = std::any_of(profile_signals::ledgers.begin(), profile_signals::ledgers.end(),
+                    [&](const auto *ledger) { return name == QLatin1String(ledger->name); });
+                if (signal || profile::portableSetting(name, decode(old.value(1))))
+                    oldKeys.append(name);
+            }
             for (const auto &key : oldKeys) {
                 run(db_, "DELETE FROM settings WHERE profile=? AND name=?", {profile_, key});
                 if (!preferences.contains(key))

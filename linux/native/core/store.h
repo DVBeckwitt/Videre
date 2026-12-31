@@ -27,6 +27,7 @@ public:
     QList<Instance> instances() const;
     void setInstances(const QList<Instance> &instances);
     Items items(const QString &collection, int limit = -1, int offset = 0) const;
+    Items discoveryItems(const QString &collection, bool music, int limit = 500) const;
     Items itemsByKeys(const QString &collection, const QStringList &mediaKeys) const;
     QHash<QString, qint64> progress(const Items &items) const;
     QStringList collections() const;
@@ -35,6 +36,8 @@ public:
     void save(const QString &collection, const MediaItem &item);
     void remove(const QString &collection, const MediaItem &item);
     void replace(const QString &collection, const Items &items);
+    qsizetype savePlaybackQueue(const Items &items, int selected, qsizetype unchangedPrefix,
+                                qsizetype changedEnd = -1);
     bool replaceCollections(const QString &expectedProfile, const QMap<QString, Items> &collections,
                             QString *error, const QString &moveFrom = {}, const QString &moveTo = {});
     void clear(const QString &collection);

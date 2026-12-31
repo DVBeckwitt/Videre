@@ -29,7 +29,7 @@ inline MusicShelves musicShelvesFor(const App &app) {
         return {};
     loadMusicShelfSignals(store, options);
     const auto visible = discoveryFilter(app, true);
-    return musicShelves(visible(store.items("history", 500)), visible(store.items("favorites", 500)), options);
+    return musicShelves(visible(store.discoveryItems("history", true)), visible(store.discoveryItems("favorites", true)), options);
 }
 
 inline QStringList videoDiscoveryQueriesFor(const App &app) {
@@ -38,7 +38,7 @@ inline QStringList videoDiscoveryQueriesFor(const App &app) {
     if (!options.learningEnabled)
         return {};
     const auto visible = discoveryFilter(app, false);
-    return videoDiscoveryQueries(visible(store.items("history", 500)), visible(store.items("favorites", 500)),
+    return videoDiscoveryQueries(visible(store.discoveryItems("history", false)), visible(store.discoveryItems("favorites", false)),
                                  visible(store.items("subscriptions")),
                                  store.setting("interests").toStringList(), options);
 }

@@ -208,14 +208,14 @@ struct MusicModel {
     double appetite = neutralDiscovery;
     double totalInBucket = 0;
 
-    void learn(const Event &event, int bucket) {
+    void learn(const Event &event, const LocalPeriod *rankingPeriod) {
         if (!event.favorite && event.elapsed == 0)
             return;
         const auto &item = *event.item;
         const QString key = creator(item);
         const bool autoplay = event.autoplay;
         if (!event.favorite && event.fraction < 0.15) {
-            if (!autoplay && event.timestamp > 0 && event.skipped
+            if (rankingPeriod && !autoplay && event.timestamp > 0 && event.skipped
                 && event.elapsed >= 1000 && event.elapsed <= 30'000) {
                 auto &skips = actions.skips[item.id];
                 if (!skips.used || skips.values[skips.used - 1] < event.timestamp)
@@ -253,19 +253,21 @@ struct MusicModel {
         }
         if (counted && event.timestamp > 0)
             ++artist.counted;
-        artist.decayRotation(event.timestamp);
-        artist.rotation += (1.0 - artist.rotation) * 0.35 * weight;
-        appetite += (neutralDiscovery - appetite) * 0.02 * weight;
-        if (novel)
-            appetite = std::min(0.95, appetite + 0.03 * weight);
+        if (rankingPeriod) {
+            artist.decayRotation(event.timestamp);
+            artist.rotation += (1.0 - artist.rotation) * 0.35 * weight;
+            appetite += (neutralDiscovery - appetite) * 0.02 * weight;
+            if (novel)
+                appetite = std::min(0.95, appetite + 0.03 * weight);
 
-        const auto style = genre(item);
-        if (!style.isEmpty()) {
-            auto &affinity = genres[style];
-            affinity += (1.0 - affinity) * alpha;
-            if (event.timestamp > 0 && timeBucket(event.timestamp) == bucket) {
-                context[style] += weight;
-                totalInBucket += weight;
+            const auto style = genre(item);
+            if (!style.isEmpty()) {
+                auto &affinity = genres[style];
+                affinity += (1.0 - affinity) * alpha;
+                if (event.timestamp > 0 && rankingPeriod->includes(event.timestamp)) {
+                    context[style] += weight;
+                    totalInBucket += weight;
+                }
             }
         }
         if (!event.favorite && lastAt > 0 && key != lastArtist && event.timestamp - lastAt < sessionGapMs)
@@ -395,9 +397,9 @@ void spreadArtists(Order &order, const Order &batch, int maxRun) {
 
 void rankMusic(Order &order, const Events &events, qint64 now, const RecommendationOptions &options) {
     MusicModel model;
-    const int bucket = timeBucket(now);
+    const LocalPeriod period(now);
     for (const auto &event : events)
-        model.learn(event, bucket);
+        model.learn(event, &period);
     if (options.learningEnabled && !options.musicActions.isEmpty())
         model.actions.learn(options.musicActions, now);
     for (auto &artist : model.artists)
@@ -506,9 +508,9 @@ QList<MusicMix> dailyMixes(const MusicModel &model, QStringList artists,
 
 MusicShelves buildShelves(const Events &events, qint64 now, const RecommendationOptions &options) {
     MusicModel model;
-    const int bucket = timeBucket(now);
+    const LocalPeriod period(now);
     for (const auto &event : events)
-        model.learn(event, bucket);
+        model.learn(event, nullptr);
 
     std::vector<Selection> tracks;
     tracks.reserve(model.tracks.size());
@@ -519,7 +521,7 @@ MusicShelves buildShelves(const Events &events, qint64 now, const Recommendation
             continue;
         int inBucket = 0;
         for (size_t i = 0; i < plays.used; ++i)
-            inBucket += timeBucket(plays.values[i]) == bucket;
+            inBucket += period.includes(plays.values[i]);
         tracks.push_back({&item, key, plays.values[plays.used - 1], plays.used, inBucket, plays.activation(now)});
     }
 

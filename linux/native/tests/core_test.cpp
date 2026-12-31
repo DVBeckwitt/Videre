@@ -62,7 +62,9 @@ class CoreTest : public QObject {
 private slots:
     void malformedOriginRemainsRestricted() {
         for (const auto &value : QJsonArray{QJsonValue::Null, "false", 0, 1, QJsonArray{}, QJsonObject{}}) {
-            for (const auto *field : {"authenticated", "isListed", "private", "isUnlisted"}) {
+            for (const auto *field : {"authenticated", "isListed", "private", "isUnlisted", "isPrivate",
+                                      "isPublic", "isMembersOnly", "membersOnly", "paid", "premium",
+                                      "privacy", "visibility"}) {
                 auto item = video("private-row");
                 item.isPublic = true;
                 item.extra[field] = value;
@@ -76,6 +78,25 @@ private slots:
         }
         QVERIFY(!restrictedPlaybackOrigin(QJsonObject{}));
         QVERIFY(!restrictedPlaybackOrigin(QJsonObject{{"authenticated", false}, {"isListed", true}}));
+        QVERIFY(!restrictedPlaybackOrigin(QJsonObject{{"privacy", " PUBLIC "}, {"visibility", "Public"},
+                                                      {"isPublic", true}, {"paid", false}, {"isPrivate", false}}));
+        QVERIFY(restrictedPlaybackOrigin(QJsonObject{{"privacy", "unlisted"}}));
+        QVERIFY(restrictedPlaybackOrigin(QJsonObject{{"visibility", "private"}}));
+    }
+
+    void malformedIncognitoSettingRequiresExplicitRepair() {
+        Session s;
+        QVERIFY(!s.store.setting("incognito", false).toBool());
+        for (const auto &value : QVariantList{0, false, "false", 1, QVariantList{}}) {
+            s.store.setSetting("incognito", value);
+            const auto malformed = value.metaType() != QMetaType::fromType<bool>();
+            QCOMPARE(s.store.setting("incognito", false).toBool(), malformed);
+            QSignalSpy changed(&s.store, &Store::settingChanged);
+            s.store.setSetting("incognito", true);
+            QCOMPARE(changed.size(), 1);
+            s.store.setSetting("incognito", false);
+            QVERIFY(!s.store.setting("incognito", false).toBool());
+        }
     }
 
     void settingTypeCanBeRepairedEvenWhenValuesCompareEqual() {
@@ -871,6 +892,119 @@ private slots:
         QVERIFY(remote.isEmpty());
     }
 
+    void queueSelectionAndRowsBecomeVisibleTogether() {
+        Session s;
+        QList<int> observed;
+        connect(&s.store, &Store::collectionChanged, &s.app, [&](const QString &name) {
+            if (name == "playbackQueue")
+                observed.append(s.store.setting("queueIndex", -1).toInt());
+        });
+        s.app.playQueue({video("a"), video("b"), video("c")}, 2);
+        QTRY_COMPARE(observed.size(), 1);
+        QCOMPARE(observed.first(), 2);
+        s.app.move(2, 0);
+        QTRY_COMPARE(observed.size(), 2);
+        QCOMPARE(observed.last(), 0);
+        s.app.clearQueue();
+        QTRY_COMPARE(observed.size(), 3);
+        QCOMPARE(observed.last(), -1);
+    }
+
+    void appendKeepsPreviouslyPersistedRows() {
+        Session s;
+        s.app.playQueue({video("a"), video("b"), video("a")}, 1);
+        QTRY_COMPARE(s.store.count("playbackQueue"), 3);
+        {
+            auto monitor = QSqlDatabase::addDatabase("QSQLITE", "queueChanges");
+            monitor.setDatabaseName(s.dir.filePath("videre.sqlite"));
+            QVERIFY(monitor.open());
+            QSqlQuery sql(monitor);
+            QVERIFY(sql.exec("CREATE TABLE deletedRows(seq INTEGER)"));
+            QVERIFY(sql.exec("CREATE TRIGGER observeDelete AFTER DELETE ON media "
+                             "WHEN OLD.bucket='playbackQueue' BEGIN INSERT INTO deletedRows VALUES(OLD.seq); END"));
+            QVERIFY(sql.exec("CREATE TABLE updatedRows(seq INTEGER)"));
+            QVERIFY(sql.exec("CREATE TRIGGER observeUpdate AFTER UPDATE ON media "
+                             "WHEN OLD.bucket='playbackQueue' BEGIN INSERT INTO updatedRows VALUES(OLD.seq); END"));
+            s.app.enqueue({video("b"), video("e")});
+            QTRY_COMPARE(s.store.count("playbackQueue"), 5);
+            s.app.move(0, 1);
+            s.app.move(2, 3);
+            QTRY_COMPARE(s.store.items("playbackQueue").value(0).id, "b");
+            QCOMPARE(s.store.items("playbackQueue").value(2).id, "b");
+            QCOMPARE(s.store.setting("queueIndex").toInt(), 0);
+            QVERIFY(sql.exec("SELECT count(*) FROM deletedRows"));
+            QVERIFY(sql.next());
+            QCOMPARE(sql.value(0).toInt(), 0);
+            QVERIFY(sql.exec("SELECT count(*) FROM updatedRows"));
+            QVERIFY(sql.next());
+            QCOMPARE(sql.value(0).toInt(), 4);
+        }
+        QSqlDatabase::removeDatabase("queueChanges");
+        s.app.enqueue(video("next"), true);
+        s.app.move(0, 4);
+        s.app.removeAt(5);
+        s.app.enqueue(video("last"));
+        QTRY_COMPARE(s.store.count("playbackQueue"), 6);
+        const auto saved = s.store.items("playbackQueue");
+        QCOMPARE(saved.size(), s.app.queue().size());
+        for (int i = 0; i < saved.size(); ++i)
+            QCOMPARE(saved.at(i).toJson(), s.app.queue().at(i).toJson());
+        QCOMPARE(s.store.setting("queueIndex").toInt(), s.app.currentIndex());
+    }
+
+    void disabledQueueRetentionCancelsPendingSaveAndIndex() {
+        QTemporaryDir directory;
+        Store store(directory.path());
+        {
+            App app(store);
+            store.setSetting("queueIndex", 2);
+            app.playQueue({video("first"), video("second")}, 1);
+            store.setSetting("rememberQueue", false);
+            store.setSetting("rememberQueue", true);
+            app.enqueue(video("another"));
+            app.playIndex(0);
+            QVERIFY(!store.setting("queueIndex").isValid());
+        }
+        QCOMPARE(store.count("playbackQueue"), 0);
+        QVERIFY(!store.setting("queueIndex").isValid());
+        {
+            App app(store);
+            app.play(video("new"));
+        }
+        QCOMPARE(store.items("playbackQueue").value(0).id, "new");
+    }
+
+    void transientQueueDoesNotPreventSavingNormalItems() {
+        Session s;
+        auto file = track("/tmp/transient");
+        file.extra = {{"openedFile", true}};
+        s.app.play(video("before"));
+        QTRY_COMPARE(s.store.count("playbackQueue"), 1);
+        s.app.play(file);
+        QTRY_COMPARE(s.store.count("playbackQueue"), 0);
+        s.app.enqueue(video("after"));
+        s.app.removeAt(0);
+        QTRY_COMPARE(s.store.items("playbackQueue").value(0).id, "after");
+    }
+
+    void lateResolutionUpdatesOnlyTheStoredPlaybackOrigin() {
+        Session s;
+        auto item = video("late");
+        item.isPublic = true;
+        QSignalSpy requests(&s.app, &App::resolveRequested);
+        s.app.play(item);
+        QTRY_COMPARE(s.store.count("playbackQueue"), 1);
+        QCOMPARE(requests.size(), 1);
+        QVERIFY(s.store.items("playbackQueue").first().isPublic);
+        Source source;
+        source.item = item;
+        source.item.extra["isPrivate"] = true;
+        source.url = QUrl("https://example.invalid/video");
+        emit s.app.resolved(requests.first().first().toULongLong(), source);
+        QTRY_VERIFY(!s.store.items("playbackQueue").value(0).isPublic);
+        QVERIFY(restrictedPlaybackOrigin(s.store.items("playbackQueue").first()));
+    }
+
     void queueNavigationKeepsActiveIdentity() {
         Session s;
         s.allowRemote();
@@ -1174,6 +1308,41 @@ private slots:
             return CommunityView{false, {"Label"}};
         };
         QVERIFY(!s.app.recommend({candidate}, 1).isEmpty());
+    }
+
+    void shuffleStopsAfterTheLastRecommendation() {
+        Session s;
+        auto a = video("a");
+        auto b = video("b");
+        a.isPublic = b.isPublic = true;
+        b.author = "Another";
+        b.authorId = "Creator";
+        b.durationMs = 240000;
+        s.store.setSetting("autoplayRecommendations", true);
+        s.app.setShuffle(true);
+        QObject::connect(&s.app, &App::resolveRequested, &s.app, [&](quint64 id, const MediaItem &item) {
+            Source source;
+            source.item = item;
+            source.url = QUrl("http://127.0.0.1/" + item.id);
+            if (item.id == a.id)
+                source.extra["recommendations"] = QJsonArray{b.toJson()};
+            emit s.app.resolved(id, source);
+        });
+        s.app.play(a);
+        for (const auto &item : {a, b}) {
+            QTRY_VERIFY(!s.app.source().url.isEmpty());
+            QCOMPARE(s.app.state().item.id, item.id);
+            s.advance(item.durationMs);
+            s.app.finished();
+        }
+        QCOMPARE(s.app.state().status, PlaybackStatus::Stopped);
+        QCOMPARE(s.app.state().item.id, b.id);
+        QVERIFY(!s.app.canGoNext());
+        QVERIFY(s.app.canGoPrevious());
+        s.app.previous();
+        QCOMPARE(s.app.state().item.id, a.id);
+        s.app.next();
+        QCOMPARE(s.app.state().item.id, b.id);
     }
 
     void optInAutoplayRespectsExistingQueueAndSkipsDuplicates() {

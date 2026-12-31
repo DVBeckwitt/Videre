@@ -80,6 +80,110 @@ private slots:
         QVERIFY(optionsFor(store, false, now + 14 * day).impressions.isEmpty());
     }
 
+    void ignoredAndPausedMusicImpressionsStayOutOfTheLedger() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        Store store(dir.path());
+        const auto hidden = track("track123456");
+        const auto saved = track("album123456");
+        const auto video = track(hidden.id, Kind::Video);
+        recordRecommendationImpressions(store, true, {hidden, saved}, now);
+        recordRecommendationImpressions(store, false, {video}, now);
+        QCOMPARE(optionsFor(store, true).impressions.size(), 2);
+        QVERIFY(setMusicIgnored(store, hidden, true));
+        recordRecommendationImpressions(store, true, {hidden, saved}, now + 31 * minute);
+        auto views = store.setting(profile_signals::musicViews.name).toMap();
+        QVERIFY(!views.contains(hidden.id));
+        QVERIFY(views.contains(saved.id));
+        QVERIFY(setMusicIgnored(store, hidden, false));
+        QCOMPARE(optionsFor(store, true, now + 31 * minute).impressions.size(), 1);
+        store.setSetting("musicHistoryRecordingPaused", true);
+        recordRecommendationImpressions(store, true, {hidden, saved}, now + 62 * minute);
+        QCOMPARE(store.setting(profile_signals::musicViews.name).toMap(), views);
+        QVERIFY(optionsFor(store, true, now + 62 * minute).impressions.isEmpty());
+        QCOMPARE(optionsFor(store, false, now + 62 * minute).impressions.value(video.id), now);
+        store.setSetting("musicHistoryRecordingPaused", false);
+        const auto resumed = optionsFor(store, true, now + 62 * minute);
+        QCOMPARE(resumed.impressions.size(), 1);
+        QCOMPARE(resumed.impressionCounts.value(saved.id), 2);
+    }
+
+    void excludedSourcesAndPlaylistDestinationsDoNotAddSignals() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        Store store(dir.path());
+        MediaItem list;
+        list.id = "playlist:Evening";
+        list.kind = Kind::Playlist;
+        list.extra["portablePlaylistId"] = "local:imported";
+        store.save("playlists", list);
+        store.setSetting(preferences::excluded, QStringList{
+            preferences::playlistKey("local:imported"), preferences::playlistKey("PLhidden")});
+        auto song = track("recording");
+        recordMusicPlaylistAdd(store, song, list.id, now);
+        song.extra["playlistId"] = "PLhidden";
+        recordMusicPlaylistAdd(store, song, "playlist:Public", now);
+        recordMusicSave(store, song, false, now);
+        QVERIFY(optionsFor(store, true).musicActions.isEmpty());
+        song.extra.remove("playlistId");
+        recordMusicPlaylistAdd(store, song, "playlist:Public", now);
+        QCOMPARE(optionsFor(store, true).musicActions.size(), 1);
+        QCOMPARE(optionsFor(store, true).musicActions.first().type, MusicAction::Type::PlaylistAdd);
+    }
+
+    void importedTimelineGatesOlderSearchAndExposureEvidence() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        Store store(dir.path());
+        const auto earlier = track("earlier");
+        const auto paused = track("paused");
+        const auto recent = track("recent");
+        recordRecommendationImpressions(store, true, {earlier}, now - 4 * minute);
+        recordRecommendationImpressions(store, true, {paused}, now - 2 * minute);
+        recordRecommendationImpressions(store, true, {recent}, now);
+        for (const int minutes : {4, 2, 0})
+            search(store, "Night sky", now - minutes * minute);
+        store.setSetting(preferences::timelineKey(true),
+                         QVariantMap{{"reset", now - 4 * minute},
+                                     {"ranges", QVariantList{QVariant{QVariantList{now - 3 * minute, now}}}}});
+        const auto options = optionsFor(store, true);
+        QCOMPARE(options.musicActions.size(), 1);
+        QCOMPARE(options.musicActions.first().timeMs, now);
+        QCOMPARE(options.impressions.size(), 1);
+        QCOMPARE(options.impressions.value(recent.id), now);
+    }
+
+    void discoveryUsesTheLatestRowsOfEachDomain() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        Store store(dir.path());
+        App app(store);
+        const auto time = QDateTime::currentMSecsSinceEpoch() - minute;
+        auto heard = track("older-music");
+        heard.extra["watchedAt"] = time;
+        heard.extra["playedMs"] = 90'000;
+        auto watched = track("older-watch", Kind::Video);
+        watched.title = "Astronomy physics";
+        watched.extra = heard.extra;
+        Items songs, videos;
+        for (int i = 0; i < 500; ++i) {
+            songs.append(track("song" + QString::number(i)));
+            videos.append(track("video" + QString::number(i), Kind::Video));
+        }
+        store.replace("history", songs + Items{watched});
+        auto other = track("unseen", Kind::Video);
+        const auto ranked = app.recommend({watched, other});
+        QCOMPARE(ranked.size(), 1);
+        QCOMPARE(ranked.first().id, other.id);
+        QVERIFY(videoDiscoveryQueriesFor(app).contains("astronomy"));
+        store.replace("history", videos + Items{heard});
+        const auto shelves = musicShelvesFor(app);
+        QCOMPARE(shelves.onRepeat.size(), 1);
+        QCOMPARE(shelves.onRepeat.first().id, heard.id);
+        const auto music = app.recommend({track("unrelated"), heard});
+        QCOMPARE(music.first().id, heard.id);
+    }
+
     void exposureLimitsRetainRecentRows() {
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
@@ -246,6 +350,47 @@ private slots:
         clearProfileSignals(store);
         QVERIFY(optionsFor(store, true).musicActions.isEmpty());
         QVERIFY(optionsFor(store, true).impressions.isEmpty());
+    }
+
+    void onlyReplacingAProfileRetiresAllOfItsSignalLedgers() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        Store store(dir.path());
+        const auto original = store.profileId();
+        const auto other = store.addProfile("Other");
+        const auto song = track("recording");
+        const auto video = track("video", Kind::Video);
+        recordRecommendationImpressions(store, true, {song}, now);
+        recordRecommendationImpressions(store, false, {video}, now);
+        recordMusicSave(store, song, false, now);
+        recordMusicPlaylistAdd(store, song, "playlist:Saved", now);
+        recordRecommendationHide(store, song, now);
+        search(store, "Night sky", now);
+        QVERIFY(setRecordingRating(store, "private_123", 4, true));
+        QVERIFY(store.switchProfile(other));
+        store.save("history", track("other"));
+        store.setSetting("musicInterests", QStringList{"Guitar"});
+        recordRecommendationImpressions(store, false, {video}, now);
+        const auto replacement = store.exportProfile();
+        QVERIFY(store.switchProfile(original));
+        for (const auto *ledger : profile_signals::ledgers)
+            QVERIFY2(!store.setting(ledger->name).toMap().isEmpty(), ledger->name);
+        QString error;
+        QVERIFY2(store.importProfile(replacement, false, &error), qPrintable(error));
+        for (const auto *ledger : profile_signals::ledgers)
+            QVERIFY2(!store.setting(ledger->name).toMap().isEmpty(), ledger->name);
+        auto invalid = replacement;
+        invalid["settings"] = QJsonObject{{"volume", 5.0}};
+        QVERIFY(!store.importProfile(invalid, true, &error));
+        for (const auto *ledger : profile_signals::ledgers)
+            QVERIFY2(!store.setting(ledger->name).toMap().isEmpty(), ledger->name);
+        QVERIFY2(store.importProfile(replacement, true, &error), qPrintable(error));
+        for (const auto *ledger : profile_signals::ledgers)
+            QVERIFY2(!store.setting(ledger->name).isValid(), ledger->name);
+        QCOMPARE(store.setting("musicInterests").toStringList(), QStringList{"Guitar"});
+        QCOMPARE(recordingRatings(store).value("private_123"), 4);
+        QVERIFY(store.switchProfile(other));
+        QCOMPARE(optionsFor(store, false).impressions.value(video.id), now);
     }
 
     void explanationsStayOnTheCurrentFeed() {

@@ -350,7 +350,7 @@ struct VideoModel {
     int sessionCount = 0;
     double categoryCount = 0;
 
-    void learn(const Event &event, Words &words, int bucket, qint64 now) {
+    void learn(const Event &event, Words &words, const LocalPeriod &period, qint64 now) {
         const auto rate = learningRate(event);
         if (rate == 0)
             return;
@@ -364,7 +364,7 @@ struct VideoModel {
         recent.learn(data, adjusted);
         if (isShort)
             shorts.learn(data, rate);
-        if (event.timestamp > 0 && timeBucket(event.timestamp) == bucket) {
+        if (event.timestamp > 0 && period.includes(event.timestamp)) {
             context.learn(data, adjusted);
             ++contextCount;
         }
@@ -671,9 +671,9 @@ void rankVideos(Order &order, const Events &events, const Items &subscriptions, 
                 qint64 now, const RecommendationOptions &options) {
     Words words(options.videoLanguage);
     VideoModel model;
-    const int bucket = timeBucket(now);
+    const LocalPeriod period(now);
     for (const auto &event : events)
-        model.learn(event, words, bucket, now);
+        model.learn(event, words, period, now);
     model.prepare(subscriptions, words);
 
     QHash<QString, QString> chosen, imported;

@@ -30,6 +30,7 @@ MediaItem channel() {
     item.id = channelId;
     item.kind = Kind::Channel;
     item.title = "Astronomy club";
+    item.isPublic = true;
     return item;
 }
 
@@ -228,6 +229,60 @@ private slots:
         QVERIFY(preferences::subscriptionSuggestions(store, false).isEmpty());
     }
 
+    void subscriptionPreviewsRequirePublicUnblockedCreators() {
+        ControlsFixture f;
+        for (const auto kind : {Kind::Channel, Kind::Artist}) {
+            auto item = channel();
+            item.kind = kind;
+            item.isPublic = false;
+            f.store.replace("subscriptions", {item});
+            QVERIFY(preferences::subscriptionSuggestions(f.store, false).isEmpty());
+            QVERIFY(preferences::subscriptionSuggestions(f.store, true).isEmpty());
+            QVERIFY(preferences::artistSuggestions(f.store).isEmpty());
+            item.isPublic = true;
+            item.id = "unverified-id";
+            f.store.replace("subscriptions", {item});
+            QVERIFY(preferences::subscriptionSuggestions(f.store, true).isEmpty());
+            QVERIFY(preferences::artistSuggestions(f.store).isEmpty());
+            item.id = channelId;
+            f.store.replace("subscriptions", {item});
+            QCOMPARE(preferences::subscriptionSuggestions(f.store, true), QStringList{item.title});
+            QCOMPARE(preferences::subscriptionSuggestions(f.store, false).isEmpty(), kind == Kind::Artist);
+            QCOMPARE(preferences::artistSuggestions(f.store).isEmpty(), kind != Kind::Artist);
+            f.store.setSetting("blockedTopics", QStringList{"astronomy"});
+            QVERIFY(preferences::subscriptionSuggestions(f.store, true).isEmpty());
+            QVERIFY(preferences::artistSuggestions(f.store).isEmpty());
+            f.store.setSetting("blockedTopics", {});
+        }
+    }
+
+    void otherDomainCannotCrowdOutReviewedSuggestions() {
+        ControlsFixture f;
+        f.store.save("subscriptions", channel());
+        for (const bool music : {false, true}) {
+            Items rows;
+            for (int i = 0; i < 500; ++i) {
+                auto other = song();
+                other.kind = music ? Kind::Video : Kind::Song;
+                other.id = QString("other%1").arg(i, 6, 10, QChar('0'));
+                rows.append(other);
+            }
+            auto older = song();
+            older.kind = music ? Kind::Song : Kind::Video;
+            older.extra["keywords"] = QJsonArray{"Optics"};
+            rows.append(older);
+            f.store.replace("history", rows);
+            QCOMPARE(f.store.items("history", 500).last().id, rows.at(499).id);
+            const auto terms = preferences::subscriptionSuggestions(f.store, music);
+            QVERIFY(terms.contains(music ? older.author : "Optics"));
+            if (music) {
+                const auto artists = preferences::artistSuggestions(f.store);
+                QCOMPARE(artists.size(), 1);
+                QCOMPARE(artists.first().id, older.authorId);
+            }
+        }
+    }
+
     void pausedOrResetPlaysCannotRepopulateOnboarding() {
         ControlsFixture f;
         f.store.save("subscriptions", channel());
@@ -314,6 +369,79 @@ private slots:
         QVERIFY(!store.setting(preferences::excluded).toStringList().join("").contains(id));
         preferences::setPlaylistExclusion(store, id, false);
         QVERIFY(profileOptions(store, true).excludedPlaylists.isEmpty());
+    }
+
+    void inlineInterestRoutesValidateBothListsBeforeSaving() {
+        ControlsFixture f;
+        f.store.save("subscriptions", channel());
+        f.store.setSetting("interests", QStringList{"Space"});
+        f.store.setSetting("musicInterests", QStringList{"Jazz"});
+        QPointer<QDialog> dialog = f.open("watch-interests");
+        QVERIFY(dialog);
+        auto *tabs = dialog->findChild<QTabWidget *>("preferenceTabs");
+        auto *personal = dialog->findChild<QPlainTextEdit *>("interests");
+        auto *keywords = dialog->findChild<QPlainTextEdit *>(preferences::importedKey(false));
+        auto *save = dialog->findChild<QPushButton *>("saveWatch");
+        QVERIFY(tabs && personal && keywords && save);
+        QCOMPARE(tabs->currentIndex(), 0);
+        QCOMPARE(personal->toPlainText(), "Space");
+        personal->setPlainText(" Astronomy   club \nASTRONOMY CLUB\nNight sky ");
+        dialog->findChild<QPushButton *>("suggestWatch")->click();
+        QVERIFY(keywords->toPlainText().isEmpty());
+        keywords->setPlainText("https://example.invalid");
+        save->click();
+        QCOMPARE(f.store.setting("interests").toStringList(), QStringList{"Space"});
+        keywords->setPlainText("Orbits\nORbits");
+        personal->setPlainText(QString(81, 'a'));
+        save->click();
+        QVERIFY(f.store.setting(preferences::importedKey(false)).toStringList().isEmpty());
+        personal->setPlainText(" Astronomy   club \nASTRONOMY CLUB\nNight sky ");
+        save->click();
+        QCOMPARE(f.store.setting("interests").toStringList(), QStringList({"Astronomy club", "Night sky"}));
+        QCOMPARE(f.store.setting(preferences::importedKey(false)).toStringList(), QStringList{"Orbits"});
+        QCOMPARE(f.open("music-interests"), dialog.data());
+        QCOMPARE(tabs->currentIndex(), 1);
+        auto *music = dialog->findChild<QPlainTextEdit *>("musicInterests");
+        QVERIFY(music);
+        QCOMPARE(music->toPlainText(), "Jazz");
+        music->setPlainText("Jazz\nFunk");
+        dialog->findChild<QPushButton *>("saveMusic")->click();
+        QCOMPARE(f.store.setting("musicInterests").toStringList(), QStringList({"Jazz", "Funk"}));
+        QCOMPARE(f.store.setting("interests").toStringList(), QStringList({"Astronomy club", "Night sky"}));
+        f.store.setSetting("incognito", true);
+        QTRY_VERIFY(!dialog);
+        QVERIFY(!f.open("watch-interests"));
+        QVERIFY(!f.open("music-interests"));
+    }
+
+    void interestDraftsCannotOverwriteNewerEditsOrImportAnOldRoster() {
+        ControlsFixture f;
+        f.store.save("subscriptions", channel());
+        auto *dialog = f.open("watch-interests");
+        QVERIFY(dialog);
+        auto *personal = dialog->findChild<QPlainTextEdit *>("interests");
+        auto *keywords = dialog->findChild<QPlainTextEdit *>(preferences::importedKey(false));
+        auto *save = dialog->findChild<QPushButton *>("saveWatch");
+        auto *reload = dialog->findChild<QPushButton *>("reloadWatch");
+        QVERIFY(personal && keywords && save && reload);
+        personal->setPlainText("Orbits");
+        f.store.setSetting("interests", QStringList{"External"});
+        save->click();
+        QCOMPARE(f.store.setting("interests").toStringList(), QStringList{"External"});
+        reload->click();
+        QCOMPARE(personal->toPlainText(), "External");
+        dialog->findChild<QPushButton *>("suggestWatch")->click();
+        QCOMPARE(keywords->toPlainText(), "Astronomy club");
+        f.store.remove("subscriptions", channel());
+        save->click();
+        QVERIFY(f.store.setting(preferences::importedKey(false)).toStringList().isEmpty());
+        reload->click();
+        QVERIFY(keywords->toPlainText().isEmpty());
+        f.store.save("subscriptions", channel());
+        dialog->findChild<QPushButton *>("suggestWatch")->click();
+        emit f.app.accountSessionChanged("fixture", false);
+        save->click();
+        QVERIFY(f.store.setting(preferences::importedKey(false)).toStringList().isEmpty());
     }
 
     void desktopSettingsAndProfileSwitch() {

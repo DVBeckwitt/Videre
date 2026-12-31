@@ -103,7 +103,7 @@ QList<Query> requests(const App &app, const QString &instanceId, bool music) {
             add(QueryType::Channel, id);
     }
     if (related) {
-        const auto id = relatedVideo(app, options, store.items("history", 500));
+        const auto id = relatedVideo(app, options, store.discoveryItems("history", false));
         if (!id.isEmpty())
             add(QueryType::Video, id);
     }

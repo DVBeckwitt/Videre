@@ -5,6 +5,7 @@
 #include "core/discovery.h"
 
 #include <QJsonArray>
+#include <optional>
 
 namespace videre::preferences {
 namespace {
@@ -14,10 +15,31 @@ constexpr int recentLimit = 500;
 QString cleanTerm(const QString &text) {
     static const QRegularExpression word(R"(\p{L})");
     const auto label = text.simplified();
-    if (label.isEmpty() || label.size() > keywordLength || label.contains("://") ||
-        label.contains('@') || label.startsWith('/') || !word.match(label).hasMatch())
+    if (label.isEmpty() || label.size() > keywordLength || !word.match(label).hasMatch())
+        return {};
+    const auto normalized = label.normalized(QString::NormalizationForm_KC);
+    if (normalized.contains(":/") || normalized.contains('@') || normalized.contains('\\') ||
+        normalized.startsWith('/') || normalized.startsWith("file:", Qt::CaseInsensitive))
         return {};
     return label;
+}
+
+std::optional<QStringList> checkedTerms(const QStringList &terms, bool personal) {
+    QStringList labels;
+    QSet<QString> seen;
+    for (const auto &term : terms) {
+        const auto label = personal ? term.simplified() : cleanTerm(term);
+        if (label.size() > keywordLength || (label.isEmpty() && !term.trimmed().isEmpty()))
+            return std::nullopt;
+        const auto key = label.toCaseFolded();
+        if (!label.isEmpty() && !seen.contains(key)) {
+            if (labels.size() == keywordCount)
+                return std::nullopt;
+            labels.append(label);
+            seen.insert(key);
+        }
+    }
+    return labels;
 }
 
 bool usable(const MediaItem &item, const RecommendationOptions &options) {
@@ -25,10 +47,12 @@ bool usable(const MediaItem &item, const RecommendationOptions &options) {
            !options.ignoredSongs.contains(item.id);
 }
 
-Items eligibleRows(const Store &store, bool favorite, int limit, const RecommendationOptions &options) {
+Items eligibleRows(const Store &store, const QString &bucket, bool music, int limit,
+                   const RecommendationOptions &options) {
     if (!options.learningEnabled)
         return {};
-    auto rows = store.items(favorite ? "favorites" : "history", limit);
+    const bool favorite = bucket == "favorites";
+    auto rows = store.discoveryItems(bucket, music, limit);
     const auto now = QDateTime::currentMSecsSinceEpoch();
     rows.removeIf([&](const MediaItem &item) {
         const auto start = eventTime(item, now, favorite);
@@ -92,11 +116,10 @@ QStringList subscriptionSuggestions(const Store &store, bool music) {
     const auto options = profileOptions(store, music);
     QSet<QString> followed;
     QStringList names;
-    for (const auto &channel : store.items("subscriptions", recentLimit)) {
-        if ((!music && channel.kind == Kind::Artist) || restrictedSuggestion(channel) ||
-            options.hiddenIds.contains(channel.id) ||
-            options.blockedCreators.contains(channel.id) || channel.id.isEmpty())
-            continue;
+    const auto subscriptions = store.items("subscriptions", recentLimit);
+    const auto creators = music ? eligibleMusicSubscriptions(subscriptions, options)
+                                : eligibleVideoSubscriptions(subscriptions, options);
+    for (const auto &channel : creators) {
         followed.insert(channel.id);
         names.append(channel.title);
     }
@@ -106,8 +129,8 @@ QStringList subscriptionSuggestions(const Store &store, bool music) {
     QHash<QString, int> tags;
     QHash<QString, int> titles;
     if (options.learningEnabled) {
-        auto rows = eligibleRows(store, false, recentLimit, options);
-        rows.append(eligibleRows(store, true, recentLimit, options));
+        auto rows = eligibleRows(store, "history", music, recentLimit, options);
+        rows.append(eligibleRows(store, "favorites", music, recentLimit, options));
         for (const auto &item : filterRecommendations(rows, options)) {
             if (item.kind != (music ? Kind::Song : Kind::Video) || !followed.contains(item.authorId))
                 continue;
@@ -169,11 +192,11 @@ QList<StarterArtist> artistSuggestions(const Store &store) {
         }
         names.append({name, channel});
     };
-    for (const auto &artist : store.items("subscriptions", sourceLimit))
-        if (artist.kind == Kind::Artist && !restrictedSuggestion(artist) && !options.hiddenIds.contains(artist.id))
+    for (const auto &artist : eligibleMusicSubscriptions(store.items("subscriptions", sourceLimit), options))
+        if (artist.kind == Kind::Artist)
             add(artist.title, artist.id);
-    auto songs = eligibleRows(store, true, sourceLimit, options);
-    songs.append(eligibleRows(store, false, sourceLimit, options));
+    auto songs = eligibleRows(store, "favorites", true, sourceLimit, options);
+    songs.append(eligibleRows(store, "history", true, sourceLimit, options));
     constexpr int playlistTrackLimit = 250;
     int remaining = playlistTrackLimit;
     for (const auto &list : store.items("playlists", sourceLimit)) {
@@ -233,23 +256,26 @@ bool saveStarterArtists(Store &store, const QList<StarterArtist> &picks) {
 }
 
 bool saveImport(Store &store, bool music, const QStringList &terms) {
-    if (store.setting("incognito", false).toBool())
+    const auto labels = checkedTerms(terms, false);
+    if (!labels || store.setting("incognito", false).toBool())
         return false;
-    QStringList labels;
-    QSet<QString> seen;
-    for (const auto &term : terms) {
-        const auto label = cleanTerm(term);
-        if (label.isEmpty() && !term.trimmed().isEmpty())
-            return false;
-        const auto key = label.toCaseFolded();
-        if (!label.isEmpty() && !seen.contains(key)) {
-            labels.append(label);
-            seen.insert(key);
-        }
-    }
-    if (labels.size() > keywordCount)
+    store.setSetting(importedKey(music), *labels);
+    return true;
+}
+
+bool saveInterests(Store &store, bool music, const QStringList &interests, const QStringList &imported) {
+    const auto personal = checkedTerms(interests, true);
+    const auto suggestions = checkedTerms(imported, false);
+    if (!personal || !suggestions || store.setting("incognito", false).toBool())
         return false;
-    store.setSetting(importedKey(music), labels);
+    const auto owner = store.profileId();
+    const auto key = music ? "musicInterests" : "interests";
+    if (store.setting(key).toStringList() != *personal)
+        store.setSetting(key, *personal);
+    if (store.profileId() != owner || store.setting("incognito", false).toBool())
+        return false;
+    if (store.setting(importedKey(music)).toStringList() != *suggestions)
+        store.setSetting(importedKey(music), *suggestions);
     return true;
 }
 

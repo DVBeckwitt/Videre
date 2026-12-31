@@ -9,6 +9,7 @@
 #include <QCryptographicHash>
 #include <QDateTime>
 #include <algorithm>
+#include <array>
 
 namespace videre {
 namespace profile_signals {
@@ -23,11 +24,12 @@ struct Ledger {
 };
 
 inline constexpr Ledger watchViews{"ranking/watchViews", 500, 14 * day};
-inline constexpr Ledger musicViews{"ranking/musicViews", 256, 2 * day};
+inline constexpr Ledger musicViews{preferences::musicViewsKey, 256, 2 * day};
 inline constexpr Ledger searches{"ranking/musicSearches", 80, 14 * day};
 inline constexpr Ledger saves{"ranking/musicSaves", 200, 90 * day};
 inline constexpr Ledger playlists{"ranking/musicPlaylists", 200, 90 * day};
 inline constexpr Ledger feedback{"ranking/musicFeedback", 200, 14 * day};
+inline constexpr std::array ledgers{&searches, &watchViews, &musicViews, &saves, &playlists, &feedback};
 
 inline bool enabled(const Store &store, bool music = false) {
     return !store.setting("incognito", false).toBool() && preferences::learningAllowed(store, music);
@@ -75,9 +77,29 @@ inline bool eligible(const MediaItem &item, bool music) {
     });
 }
 
-inline void addTrack(Store &store, const MediaItem &item, const Ledger &ledger, qint64 now) {
+inline QString playlistId(const Store &store, const QString &id) {
+    if (!id.startsWith("playlist:"))
+        return id;
+    MediaItem list;
+    list.kind = Kind::Playlist;
+    list.id = id;
+    const auto saved = store.itemsByKeys("playlists", {list.key()});
+    return recommendationPlaylistId(saved.isEmpty() ? list : saved.first());
+}
+
+inline void addTrack(Store &store, const MediaItem &item, const Ledger &ledger, qint64 now,
+                     const QString &destination = {}) {
     if (!eligible(item, true) || !enabled(store, true) || musicIgnored(store, item))
         return;
+    const auto source = item.extra.value("playlistId").toString();
+    if (&ledger != &feedback && (!source.isEmpty() || !destination.isEmpty())) {
+        const auto excluded = store.setting(preferences::excluded).toStringList();
+        if (!excluded.isEmpty()) {
+            for (const auto &id : {source, destination})
+                if (!id.isEmpty() && excluded.contains(preferences::playlistKey(playlistId(store, id))))
+                    return;
+        }
+    }
     auto entries = read(store, ledger, now);
     if (&ledger != &feedback && entries.contains(item.id))
         return;
@@ -109,7 +131,7 @@ inline void addSearchEvidence(const Store &store, RecommendationOptions &options
         const auto times = records.take(searchKey(item)).toList();
         for (const auto &time : times) {
             const auto at = time.toLongLong();
-            if (current(at, now, searches))
+            if (current(at, now, searches) && preferences::accepts(options, at))
                 options.musicActions.append({MusicAction::Type::Search, at, {}, {}, item.title});
         }
     }
@@ -136,14 +158,25 @@ inline void addMusicFeedback(const Store &store, RecommendationOptions &options,
 
 inline void recordRecommendationImpressions(Store &store, bool music, const Items &visible, qint64 at = -1) {
     using namespace profile_signals;
-    if (visible.isEmpty() || !enabled(store, music))
+    if (visible.isEmpty() || !enabled(store, music) ||
+        (music && store.setting("musicHistoryRecordingPaused", false).toBool()))
         return;
+    QSet<QString> ignored;
+    if (music && store.count(preferences::ignored)) {
+        QStringList keys;
+        keys.reserve(visible.size());
+        for (const auto &item : visible)
+            if (item.kind == Kind::Song)
+                keys.append(item.key());
+        for (const auto &row : store.itemsByKeys(preferences::ignored, keys))
+            ignored.insert(row.id);
+    }
     const auto now = timestamp(at);
     const auto &ledger = music ? musicViews : watchViews;
     auto entries = read(store, ledger, now);
     bool changed = false;
     for (const auto &item : visible) {
-        if (!eligible(item, music))
+        if (!eligible(item, music) || ignored.contains(item.id))
             continue;
         const auto previous = entries.value(item.id).toList();
         if (previous.size() == 2 && now - previous.last().toLongLong() < 30 * minute)
@@ -159,6 +192,11 @@ inline void recordRecommendationImpressions(Store &store, bool music, const Item
 inline void recordMusicSave(Store &store, const MediaItem &item, bool playlist, qint64 at = -1) {
     using namespace profile_signals;
     addTrack(store, item, playlist ? playlists : saves, timestamp(at));
+}
+
+inline void recordMusicPlaylistAdd(Store &store, const MediaItem &item, const QString &destination, qint64 at = -1) {
+    using namespace profile_signals;
+    addTrack(store, item, playlists, timestamp(at), destination);
 }
 
 inline void recordRecommendationHide(Store &store, const MediaItem &item, qint64 at = -1) {
@@ -217,12 +255,13 @@ inline void loadProfileSignals(const Store &store, bool music, RecommendationOpt
     if (!options.learningEnabled || !enabled(store, music))
         return;
     const auto now = timestamp(options.nowMs);
-    const auto views = read(store, music ? musicViews : watchViews, now);
+    const auto views = music && store.setting("musicHistoryRecordingPaused", false).toBool()
+        ? QVariantMap{} : read(store, music ? musicViews : watchViews, now);
     for (auto it = views.cbegin(); it != views.cend(); ++it) {
         if (music && options.ignoredSongs.contains(it.key()))
             continue;
         const auto fields = it.value().toList();
-        if (fields.size() != 2)
+        if (fields.size() != 2 || !preferences::accepts(options, fields[1].toLongLong()))
             continue;
         options.impressions.insert(it.key(), fields[1].toLongLong());
         options.impressionCounts.insert(it.key(), fields[0].toInt());
@@ -251,11 +290,9 @@ inline void loadProfileSignals(const Store &store, bool music, RecommendationOpt
 
 inline void clearProfileSignals(Store &store, bool searchOnly = false) {
     using namespace profile_signals;
-    store.setSetting(searches.name, {});
-    if (!searchOnly) {
-        for (const auto *ledger : {&watchViews, &musicViews, &saves, &playlists, &feedback})
+    for (const auto *ledger : ledgers)
+        if (!searchOnly || ledger == &searches)
             store.setSetting(ledger->name, {});
-    }
 }
 
 }

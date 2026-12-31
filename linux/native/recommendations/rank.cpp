@@ -12,7 +12,10 @@
 #include <QJsonArray>
 #include <algorithm>
 #include <array>
+#include <chrono>
+#include <ctime>
 #include <optional>
+#include <utility>
 
 namespace videre::ranking {
 using namespace Qt::StringLiterals;
@@ -23,9 +26,27 @@ QString fold(const QString &text) {
     return text.normalized(QString::NormalizationForm_KC).toCaseFolded().simplified();
 }
 
-int timeBucket(qint64 timestamp) {
+static int timeBucket(qint64 timestamp) {
+    const auto seconds = std::chrono::floor<std::chrono::seconds>(std::chrono::milliseconds(timestamp)).count();
+    if (std::in_range<std::time_t>(seconds)) {
+        const auto time = static_cast<std::time_t>(seconds);
+        std::tm parts{};
+        if (::localtime_r(&time, &parts)) {
+            const bool weekend = parts.tm_wday == 0 || parts.tm_wday == 6;
+            return (weekend ? 4 : 0) + parts.tm_hour / 6;
+        }
+    }
     const auto local = QDateTime::fromMSecsSinceEpoch(timestamp);
     return (local.date().dayOfWeek() >= 6 ? 4 : 0) + local.time().hour() / 6;
+}
+
+LocalPeriod::LocalPeriod(qint64 now) {
+    ::tzset();
+    bucket = timeBucket(now);
+}
+
+bool LocalPeriod::includes(qint64 timestamp) const {
+    return timeBucket(timestamp) == bucket;
 }
 
 QString genre(const MediaItem &track) {
@@ -266,7 +287,8 @@ struct Subscriptions {
     Items visibleChannels;
 };
 
-Subscriptions subscriptionsFor(const Items &subscriptions, const RecommendationOptions &options, BlockedTopics &blocked) {
+Subscriptions subscriptionsFor(const Items &subscriptions, const RecommendationOptions &options, BlockedTopics &blocked,
+                               bool includeArtists = false) {
     Subscriptions result;
     for (const auto &item : subscriptions) {
         const QString id = item.id.isEmpty() ? item.authorId : item.id;
@@ -275,10 +297,10 @@ Subscriptions subscriptionsFor(const Items &subscriptions, const RecommendationO
             continue;
         if (item.kind == Kind::Artist || item.extra.value("isMusic"_L1).toBool())
             result.artists.insert(id);
-        if (item.kind != Kind::Artist) {
+        if (item.kind != Kind::Artist)
             result.channels.insert(id);
+        if (item.kind != Kind::Artist || includeArtists)
             result.visibleChannels.append(item);
-        }
     }
     return result;
 }
@@ -544,12 +566,15 @@ static bool canSuggest(const QString &text) {
 }
 
 static Items publicChannels(const Items &subscriptions, const RecommendationOptions &options,
-                            ranking::BlockedTopics &blocked) {
-    auto channels = ranking::subscriptionsFor(subscriptions, options, blocked).visibleChannels;
-    QSet<QString> seen;
+                            ranking::BlockedTopics &blocked, bool includeArtists = false) {
+    auto channels = ranking::subscriptionsFor(subscriptions, options, blocked, includeArtists).visibleChannels;
+    QSet<QString> seenChannels, seenArtists;
     channels.removeIf([&](const MediaItem &item) {
-        if (item.kind != Kind::Channel || !item.isPublic || preferences::restrictedSuggestion(item) ||
-            !preferences::validChannel(item.id) || seen.contains(item.id))
+        if ((item.kind != Kind::Channel && !(includeArtists && item.kind == Kind::Artist)) ||
+            !item.isPublic || preferences::restrictedSuggestion(item) || !preferences::validChannel(item.id))
+            return true;
+        auto &seen = item.kind == Kind::Artist ? seenArtists : seenChannels;
+        if (seen.contains(item.id))
             return true;
         seen.insert(item.id);
         return false;
@@ -562,6 +587,13 @@ Items eligibleVideoSubscriptions(const Items &subscriptions, const Recommendatio
         return {};
     ranking::BlockedTopics blocked(options);
     return publicChannels(subscriptions, options, blocked);
+}
+
+Items eligibleMusicSubscriptions(const Items &subscriptions, const RecommendationOptions &options) {
+    if (!options.learningEnabled)
+        return {};
+    ranking::BlockedTopics blocked(options);
+    return publicChannels(subscriptions, options, blocked, true);
 }
 
 QStringList videoDiscoveryQueries(const Items &history, const Items &favorites, const Items &subscriptions,
