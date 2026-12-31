@@ -5,6 +5,7 @@
 #include "Subscriptions.h"
 #include "core/community.h"
 #include "core/durable.h"
+#include "core/portable.h"
 #include "core/sources.h"
 #include "core/watch.h"
 #include "recommendations/learning.h"
@@ -412,13 +413,17 @@ QString timecode(qint64 ms) {
         + ":" + padded(seconds % 60);
 }
 
+bool canSeekOriginal(const PlayerState &state, const MediaItem &item) {
+    return state.seekable && state.item.kind == item.kind && !item.id.isEmpty() && state.item.id == item.id
+        && !profile::editedTimeline(state.item.extra) && !profile::editedTimeline(item.extra);
+}
+
 void playTimestamp(App &app, const MediaItem &item, const QUrl &url) {
     bool valid;
     const auto position = url.path().toLongLong(&valid);
-    if (url.scheme() != "timestamp" || !valid || position < 0)
+    if (url.scheme() != "timestamp" || !valid || position < 0 || profile::editedTimeline(item.extra))
         return;
-    const auto &state = app.state();
-    if (state.item.key() == item.key() && state.seekable)
+    if (canSeekOriginal(app.state(), item))
         emit app.seekRequested(position);
     else
         app.play(item, position);
@@ -578,8 +583,8 @@ private:
 
     bool canSeek() const {
         const auto &state = app_.state();
-        return state.seekable && state.hasVideo && state.item.kind == Kind::Video && !state.item.live
-            && !state.item.extra.value("isUpcoming").toBool() && state.item.id == item_.id
+        return canSeekOriginal(state, item_) && state.hasVideo && state.item.kind == Kind::Video && !state.item.live
+            && !state.item.extra.value("isUpcoming").toBool()
             && (state.status == PlaybackStatus::Playing || state.status == PlaybackStatus::Paused);
     }
 
@@ -1425,7 +1430,7 @@ void Details::displayNotes() {
 
 void Details::editNote(const MediaItem &existing) {
     const auto &state = app_.state();
-    const bool sameVideo = state.item.key() == item_.key() && state.seekable;
+    const bool sameVideo = canSeekOriginal(state, item_);
     const auto position = existing.extra.value("positionMs").toInteger(sameVideo ? state.positionMs : -1);
     auto *dialog = new QDialog(this);
     noteEditor_ = dialog;

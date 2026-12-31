@@ -870,6 +870,59 @@ private slots:
         QVERIFY(!resume->isVisible());
     }
 
+    void resumePlaylistRejectsChangedTimeline_data() {
+        QTest::addColumn<bool>("editedHistory");
+        QTest::newRow("original-history-edited-playlist") << false;
+        QTest::newRow("edited-history-original-playlist") << true;
+    }
+
+    void resumePlaylistRejectsChangedTimeline() {
+        QFETCH(bool, editedHistory);
+        Fixture f;
+        MediaItem playlist;
+        playlist.kind = Kind::Playlist;
+        playlist.id = "playlist:Recent";
+        playlist.title = "Recent";
+        auto original = songs(1).first();
+        original.id = "song1234567";
+        original.isPublic = true;
+        original.durationMs = 60000;
+        auto edited = original;
+        edited.url = QUrl::fromLocalFile(f.dir.filePath("edited.m4a"));
+        edited.durationMs = 45000;
+        edited.extra = {{"downloaded", true}, {"sponsorSegmentsRemoved", true},
+                        {"sponsorEditId", "594a364b-e668-4176-ab5b-945cddcee69a"}};
+        QCOMPARE(original.key(), edited.key());
+        f.store.save("downloads", edited);
+        f.store.save("playlists", playlist);
+        f.store.replace(playlist.id, {original});
+        const auto record = [&](MediaItem item, qint64 position) {
+            item.extra["playlistId"] = recommendationPlaylistId(playlist);
+            f.store.save("history", item);
+            f.store.setProgress(item, position);
+        };
+        record(original, 12000);
+        f.browser.open(playlist.id);
+        auto *options = f.button("Options");
+        QVERIFY(options && options->menu());
+        emit options->menu()->aboutToShow();
+        auto *resume = f.action("Resume playlist");
+        QVERIFY(resume && resume->isVisible());
+
+        if (editedHistory) {
+            record(edited, 8000);
+            QCOMPARE(f.store.progress(edited), 8000);
+        } else {
+            f.store.replace(playlist.id, {edited});
+        }
+        QCOMPARE(f.store.progress(original), 12000);
+        QCOMPARE(f.model->rowCount(), 1);
+        resume->trigger();
+        QVERIFY(f.app.queue().isEmpty());
+        emit options->menu()->aboutToShow();
+        QVERIFY(!resume->isVisible());
+    }
+
     void staleDeleteConfirmationCannotEraseAReplacementPlaylist() {
         Fixture f;
         const QString collection = "playlist:Test";

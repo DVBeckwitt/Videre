@@ -38,6 +38,19 @@ MediaItem video(const QString &id = "testvideo01") {
     return item;
 }
 
+PlayerState playingSponsorCut(MediaItem item) {
+    item.extra["sponsorSegmentsRemoved"] = true;
+    item.extra["downloaded"] = true;
+    item.durationMs -= 30000;
+    PlayerState state;
+    state.item = item;
+    state.status = PlaybackStatus::Playing;
+    state.seekable = state.hasVideo = true;
+    state.durationMs = item.durationMs;
+    state.positionMs = 12345;
+    return state;
+}
+
 QPushButton *button(QWidget &view, const QString &label) {
     for (auto *candidate : view.findChildren<QPushButton *>())
         if (candidate->isVisible() && candidate->text() == label)
@@ -458,6 +471,16 @@ private slots:
         panel->verticalScrollBar()->setValue(panel->verticalScrollBar()->maximum());
         follow->click();
         QCOMPARE(panel->verticalScrollBar()->value(), 0);
+        f.app.updateState(playingSponsorCut(item));
+        QVERIFY(!follow->isEnabled() && !follow->isChecked());
+        QVERIFY(panel->extraSelections().isEmpty());
+        QVERIFY(!panel->document()->find("0:10").charFormat().isAnchor());
+        emit panel->anchorClicked(QUrl("timestamp:10000"));
+        QCOMPARE(seek.size(), 1);
+        QVERIFY(resolve.isEmpty());
+        f.app.updateState(state);
+        QVERIFY(follow->isEnabled());
+        follow->click();
         state.item.id = "testvideo02";
         f.app.updateState(state);
         QVERIFY(!follow->isEnabled() && !follow->isChecked());
@@ -500,6 +523,55 @@ private slots:
         f.tabs->setCurrentIndex(2);
         QCOMPARE(sort->findData("timed"), -1);
         QVERIFY(!button(f.view, "Follow playback"));
+    }
+
+    void originalTimestampsOpenOriginalDuringSponsorCut_data() {
+        QTest::addColumn<QString>("panelName");
+        QTest::newRow("description") << QString("Description");
+        QTest::newRow("transcript") << QString("Transcript");
+    }
+
+    void originalTimestampsOpenOriginalDuringSponsorCut() {
+        QFETCH(QString, panelName);
+        Fixture f;
+        auto item = video();
+        item.description = "0:40 Intro";
+        item.extra["captions"] = QJsonArray{QJsonObject{{"label", "English"}}};
+        f.app.updateState(playingSponsorCut(item));
+        QCOMPARE(f.app.state().item.key(), item.key());
+        f.view.showVideo(item);
+        QTRY_COMPARE(f.queries.size(), 1);
+        Result metadata;
+        metadata.items = {item};
+        f.respond(metadata);
+        if (panelName == "Transcript") {
+            f.tabs->setCurrentIndex(3);
+            QTRY_COMPARE(f.queries.size(), 2);
+            QCOMPARE(f.query().type, QueryType::Lyrics);
+            Result transcript;
+            transcript.extra["lines"] = QJsonArray{QJsonObject{{"startMs", 40000}, {"text", "Intro"}}};
+            f.respond(transcript);
+        }
+        auto *panel = control<QTextBrowser>(f.view, panelName);
+        QVERIFY(panel && panel->isVisible());
+        const auto href = panel->document()->find("0:40").charFormat().anchorHref();
+        QCOMPARE(href, "timestamp:40000");
+        QSignalSpy seek(&f.app, &App::seekRequested);
+        QSignalSpy resolve(&f.app, &App::resolveRequested);
+        QSignalSpy play(&f.app, &App::playRequested);
+        emit panel->anchorClicked(QUrl(href));
+        QVERIFY(seek.isEmpty());
+        QTRY_COMPARE(resolve.size(), 1);
+        Source source;
+        source.item = resolve.first().at(1).value<MediaItem>();
+        QCOMPARE(source.item.key(), item.key());
+        QVERIFY(!source.item.extra.value("sponsorSegmentsRemoved").toBool());
+        QVERIFY(!source.item.extra.value("downloaded").toBool());
+        source.url = QUrl("https://fixture.invalid/original");
+        emit f.app.resolved(resolve.first().first().toULongLong(), source);
+        QCOMPARE(play.size(), 1);
+        QCOMPARE(play.first().at(1).toLongLong(), 40000);
+        QVERIFY(seek.isEmpty());
     }
 
     void transcriptAndStaleResponses() {
@@ -1031,6 +1103,28 @@ private slots:
         const auto rows = f.store.exportProfile().value("collections").toObject().value("notes").toArray();
         QCOMPARE(rows.size(), 1);
         QCOMPARE(MediaItem::fromJson(rows.first().toObject()).extra.value("videoId").toString(), "testvideo01");
+    }
+
+    void originalNotesOmitSponsorCutPosition() {
+        Fixture f;
+        const auto item = video();
+        f.app.updateState(playingSponsorCut(item));
+        f.view.showVideo(item);
+        f.tabs->setCurrentIndex(4);
+        auto *add = button(f.view, "Add note");
+        QVERIFY(add);
+        add->click();
+        auto *dialog = QApplication::activeModalWidget();
+        QVERIFY(dialog);
+        auto *editor = dialog->findChild<QPlainTextEdit *>();
+        auto *buttons = dialog->findChild<QDialogButtonBox *>();
+        QVERIFY(editor && buttons);
+        editor->setPlainText("Original video note");
+        buttons->button(QDialogButtonBox::Save)->click();
+        QCOMPARE(f.store.count("notes"), 1);
+        const auto note = f.store.items("notes").first();
+        QCOMPARE(note.extra.value("videoId").toString(), item.id);
+        QVERIFY(!note.extra.contains("positionMs"));
     }
 
     void notesCapturePositionAndFollowTheProfile() {

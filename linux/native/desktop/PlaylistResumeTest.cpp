@@ -85,6 +85,36 @@ private slots:
         QVERIFY(playlistPosition(store, id));
     }
 
+    void editedBookmarkRequiresTheSameDownloadEdit() {
+        QTemporaryDir root;
+        QVERIFY(root.isValid());
+        Store store(root.path());
+        const QString id = "local:exercise";
+        const QString bucket = "playlist:Exercise";
+        const auto original = track("music000001", id, Kind::Song);
+        auto cut = original;
+        cut.extra["sponsorSegmentsRemoved"] = true;
+        cut.extra["sponsorEditId"] = "0546b25b-ab35-468b-99b5-970df90c1acf";
+        cut.url = QUrl::fromLocalFile(root.filePath("cut.m4a"));
+        store.save("downloads", cut);
+        store.save(bucket, cut);
+        store.save("history", cut);
+        store.setProgress(cut, 15000);
+        const auto position = playlistPosition(store, id, bucket);
+        QVERIFY(position);
+        QCOMPARE(position->positionMs, 15000);
+        QVERIFY(position->matches(cut));
+        QVERIFY(!position->matches(original));
+        store.replace(bucket, {original, cut});
+        QVERIFY(playlistPosition(store, id, bucket));
+
+        auto different = cut;
+        different.extra["sponsorEditId"] = "8d89789c-b0bc-4187-9bfc-e5b262ec5170";
+        QVERIFY(!position->matches(different));
+        store.replace(bucket, {different});
+        QVERIFY(!playlistPosition(store, id, bucket));
+    }
+
     void newestMatchingHistoryEntryOwnsTheBookmark() {
         QTemporaryDir root;
         QVERIFY(root.isValid());

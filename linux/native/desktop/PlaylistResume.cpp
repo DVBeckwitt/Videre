@@ -1,10 +1,21 @@
 #include "PlaylistResume.h"
 #include "core/durable.h"
+#include "core/portable.h"
 #include "core/store.h"
 
 #include <QRegularExpression>
 
+#include <algorithm>
+
 namespace videre {
+
+bool PlaylistPosition::matches(const MediaItem &item) const {
+    if (item.key() != itemKey)
+        return false;
+    if (!profile::editedTimeline(item.extra))
+        return sponsorEditId.isEmpty();
+    return !sponsorEditId.isEmpty() && item.extra.value("sponsorEditId").toString() == sponsorEditId;
+}
 
 MediaItem withoutPlaybackContext(MediaItem item) {
     for (const auto key : {"watchedAt", "positionMs", "playedMs", "skipped", "musicPlays", "source",
@@ -36,13 +47,25 @@ std::optional<PlaylistPosition> playlistPosition(const Store &store, const QStri
                 continue;
             if (!item.isPlayable() || item.kind == Kind::Episode || item.live || item.durationMs <= 0
                 || item.id.isEmpty() || restrictedPlaybackOrigin(item)
-                || (item.isAudio() && store.setting("musicHistoryRecordingPaused", false).toBool())
-                || (!collection.isEmpty() && !store.contains(collection, item)))
+                || (item.isAudio() && store.setting("musicHistoryRecordingPaused", false).toBool()))
                 return {};
             const auto position = store.progress(item);
             if (position <= 0 || position >= item.durationMs - item.durationMs / 10)
                 return {};
-            return PlaylistPosition{item.key(), item.title.isEmpty() ? item.id : item.title, position};
+            PlaylistPosition checkpoint{item.key(), item.title.isEmpty() ? item.id : item.title, position, {}};
+            if (profile::editedTimeline(item.extra)) {
+                checkpoint.sponsorEditId = item.extra.value("sponsorEditId").toString();
+                if (checkpoint.sponsorEditId.isEmpty())
+                    return {};
+            }
+            if (!collection.isEmpty()) {
+                const auto members = store.itemsByKeys(collection, {checkpoint.itemKey});
+                if (std::none_of(members.cbegin(), members.cend(), [&](const MediaItem &member) {
+                        return checkpoint.matches(member);
+                    }))
+                    return {};
+            }
+            return checkpoint;
         }
         if (history.size() < limit)
             break;

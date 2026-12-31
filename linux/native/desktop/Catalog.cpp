@@ -1275,7 +1275,7 @@ void Catalog::setRoute(const QString &id, const MediaItem &listing) {
             if (bucket.isEmpty()) {
                 bool loaded = false;
                 for (int row = 0; row < model_->rowCount() && !loaded; ++row)
-                    loaded = model_->item(model_->index(row)).key() == position->itemKey;
+                    loaded = position->matches(model_->item(model_->index(row)));
                 if (!loaded)
                     return;
             }
@@ -1296,7 +1296,7 @@ void Catalog::setRoute(const QString &id, const MediaItem &listing) {
                     const auto &item = model_->item(model_->index(row));
                     if (!item.isPlayable())
                         continue;
-                    if (current < 0 && item.key() == position->itemKey)
+                    if (current < 0 && position->matches(item))
                         current = items.size();
                     items.append(playbackItem(item));
                 }

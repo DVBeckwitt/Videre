@@ -12,6 +12,9 @@ struct PlaylistPosition {
     QString itemKey;
     QString title;
     qint64 positionMs;
+    QString sponsorEditId;
+
+    bool matches(const MediaItem &item) const;
 };
 
 MediaItem withoutPlaybackContext(MediaItem item);
