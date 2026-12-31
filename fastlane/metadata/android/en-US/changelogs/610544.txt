@@ -1,0 +1,3 @@
+- Switch playback instances for public videos opened from saved public playlists or server history.
+- Pull down to retry missing playlist covers. Watch and Music can use another thumbnail if one is damaged.
+- Import a self-signed server certificate or a private CA’s public certificate for cookie sign-in, playback and downloads. Check the fingerprint before confirming.

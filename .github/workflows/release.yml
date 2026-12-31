@@ -9,9 +9,15 @@ on:
      - '*'
 
   workflow_dispatch:
+    inputs:
+      fdroid:
+        description: Build the F-Droid variant without the Google Cast SDK
+        type: boolean
+        default: false
 
 env:
   ANDROID_KEY_FILE: /tmp/key.properties
+  VIDERE_FDROID_BUILD: ${{ ((startsWith(github.ref, 'refs/tags/') && endsWith(github.ref_name, '-fdroid')) || (!startsWith(github.ref, 'refs/tags/') && github.event_name == 'workflow_dispatch' && inputs.fdroid)) && '1' || '0' }}
 
 jobs:
   build:
@@ -178,6 +184,13 @@ jobs:
                           sys.exit(f"{path}: expected {compression} JNI entry {entry.filename}")
           PY
             "$build_tools/zipalign" -c -P 16 4 "$apk"
+            manifest=$("$build_tools/aapt" dump xmltree "$apk" AndroidManifest.xml)
+            cast_options='com.google.android.gms.cast.framework.OPTIONS_PROVIDER_CLASS_NAME'
+            if [[ "$VIDERE_FDROID_BUILD" == 1 && "$manifest" == *"$cast_options"* ]] ||
+               [[ "$VIDERE_FDROID_BUILD" != 1 && "$manifest" != *"$cast_options"* ]]; then
+              echo "APK Cast configuration does not match the selected variant: $apk" >&2
+              exit 1
+            fi
             # Dart passes these notification and media action icons by name.
             resources=$("$build_tools/aapt2" dump resources "$apk" | awk '$1 == "resource" {print $3}')
             for icon in app_icon music_widget_like music_widget_liked audio_service_{playlist_add,radio,fast_forward,fast_rewind,pause,play_arrow,skip_next,skip_previous,stop}; do
@@ -215,7 +228,7 @@ jobs:
             build/release-assets/SHA256SUMS
             build/release-assets/dart-symbols-*.zip
       - name: Publish GitHub release
-        if: startsWith(github.ref, 'refs/tags/')
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -232,6 +245,9 @@ jobs:
           fi
 
           notes_file="docs/releases/$GITHUB_REF_NAME.md"
+          if [[ "$GITHUB_REF_NAME" == *-fdroid ]]; then
+            notes_file="docs/releases/${GITHUB_REF_NAME%-fdroid}.md"
+          fi
           if [[ -f "$notes_file" ]]; then
             release_args+=(--notes-file "$notes_file")
           else

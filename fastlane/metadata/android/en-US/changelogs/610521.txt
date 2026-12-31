@@ -1,0 +1,4 @@
+- Use Android voice search and review the words before searching online.
+- Find songs even with a small spelling mistake. Tap an artist’s name to explore their music.
+- Refresh Discover for a new selection. Browse recent songs in Keep listening and compare chart recordings in Versions.
+- Open comments and browse more search results with less waiting.
