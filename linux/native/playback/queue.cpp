@@ -10,12 +10,16 @@
 #include <QLabel>
 #include <QListView>
 #include <QMenu>
+#include <QMessageBox>
 #include <QMimeData>
 #include <QPainter>
+#include <QPointer>
 #include <QScopedValueRollback>
 #include <QStyledItemDelegate>
+#include <QTimer>
 #include <QVBoxLayout>
 #include <algorithm>
+#include <utility>
 
 namespace videre {
 namespace {
@@ -23,6 +27,7 @@ namespace {
 enum Role { Current = Qt::UserRole, Subtitle, Duration };
 constexpr auto lockSetting = "queueLocked";
 constexpr auto queueRow = "application/x-videre-queue-row";
+constexpr int undoWindowMs = 10'000;
 
 class QueueDrag final : public QMimeData {
 public:
@@ -213,15 +218,48 @@ public:
         setMouseTracking(true);
         setUniformItemSizes(true);
         setFrameShape(QFrame::NoFrame);
-        setSelectionMode(SingleSelection);
+        setSelectionMode(ExtendedSelection);
         setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
         setVerticalScrollMode(ScrollPerPixel);
         setDragDropMode(InternalMove);
         setDefaultDropAction(Qt::MoveAction);
         setDropIndicatorShown(true);
+        undo = new QAction(tr("Undo removal"), this);
+        undo->setObjectName("queueUndo");
+        undo->setShortcut(QKeySequence::Undo);
+        undo->setShortcutContext(Qt::WidgetWithChildrenShortcut);
+        undo->setEnabled(false);
+        parent->addAction(undo);
+        expiry.setSingleShot(true);
+        expiry.setTimerType(Qt::PreciseTimer);
+        connect(&expiry, &QTimer::timeout, this, &QueueList::clearUndo);
+        connect(undo, &QAction::triggered, this, &QueueList::restore);
+        connect(&entries, &QAbstractItemModel::modelAboutToBeReset, this, &QueueList::forgetRemoval);
+        connect(&app.store(), &Store::profileAboutToChange, this, &QueueList::forgetRemoval);
+        connect(&app.store(), &Store::historyErased, this, &QueueList::forgetRemoval);
+        connect(&app.store(), &Store::musicHistoryErased, this, &QueueList::forgetRemoval);
+        connect(&app.store(), &Store::settingChanged, this, [this](const QString &key) {
+            if (key == "incognito" || key == "rememberHistory" || key == "rememberQueue" ||
+                key == "musicHistoryRecordingPaused")
+                forgetRemoval();
+        });
         connect(this, &QListView::activated, this, &QueueList::play);
         connect(&app, &App::queueChanged, this, &QueueList::refresh);
         refresh();
+    }
+
+    QAction *undo;
+
+    int selectedCount() const {
+        int count = 0;
+        const auto ranges = selectionModel()->selection();
+        for (const auto &range : ranges) count += range.height();
+        return count;
+    }
+
+    bool canRemove() const {
+        const int count = selectedCount();
+        return !entries.locked && (count == 1 || (count > 1 && !inactiveSongs().isEmpty()));
     }
 
     bool isCurrent() const {
@@ -229,7 +267,7 @@ public:
     }
 
     void play() {
-        if (!currentIndex().isValid()) return;
+        if (!selectionModel()->isSelected(currentIndex())) return;
         if (isCurrent()) {
             const auto status = app.state().status;
             if (status == PlaybackStatus::Loading) return;
@@ -240,6 +278,7 @@ public:
     }
 
     void setLocked(bool locked) {
+        if (entries.locked != locked) forgetRemoval();
         entries.locked = locked;
         setDragDropMode(locked ? NoDragDrop : InternalMove);
     }
@@ -247,7 +286,7 @@ public:
     void reveal(int row) {
         const auto index = entries.index(row);
         if (!index.isValid()) return;
-        setCurrentIndex(index);
+        selectionModel()->setCurrentIndex(index, QItemSelectionModel::ClearAndSelect);
         scrollTo(index, PositionAtCenter);
         setFocus();
     }
@@ -278,10 +317,38 @@ public:
     }
 
     void remove() {
-        if (!entries.locked && currentIndex().isValid()) app.removeAt(currentIndex().row());
+        if (entries.locked || confirmation || !selectionModel()->hasSelection()) return;
+        const auto rows = inactiveSongs();
+        if (selectedCount() == 1) {
+            if (rows.isEmpty()) return app.removeAt(selectionModel()->selection().first().top());
+            return removeSongs(rows);
+        }
+        if (rows.isEmpty()) return;
+        const auto prompt = rows.size() == 1 ? tr("Remove 1 song from the queue?")
+                                             : tr("Remove %1 songs from the queue?").arg(rows.size());
+        auto *dialog = new QMessageBox(QMessageBox::Question, tr("Remove from queue"), prompt,
+                                       QMessageBox::Yes | QMessageBox::Cancel, this);
+        confirmation = dialog;
+        dialog->setObjectName("queueRemoveConfirm");
+        dialog->setAttribute(Qt::WA_DeleteOnClose);
+        dialog->setDefaultButton(QMessageBox::Cancel);
+        dialog->button(QMessageBox::Yes)->setText(tr("Remove"));
+        const auto cancel = [this, dialog] {
+            if (confirmation == dialog) dialog->reject();
+        };
+        connect(&app, &App::queueChanged, dialog, cancel);
+        connect(selectionModel(), &QItemSelectionModel::selectionChanged, dialog, cancel);
+        connect(dialog, &QDialog::finished, this, [this, rows, dialog](int result) {
+            if (confirmation != dialog) return;
+            confirmation.clear();
+            if (result == QMessageBox::Yes && !entries.locked && inactiveSongs() == rows)
+                removeSongs(rows);
+        });
+        dialog->open();
     }
 
     void moveBy(int delta) {
+        if (selectedCount() != 1 || !selectionModel()->isSelected(currentIndex())) return;
         const int row = currentIndex().row();
         entries.move(row, row + delta);
     }
@@ -293,6 +360,8 @@ protected:
             moveBy(key == Qt::Key_Up ? -1 : 1);
         else if (key == Qt::Key_Delete)
             remove();
+        else if (event->matches(QKeySequence::Undo))
+            undo->trigger();
         else if (key == Qt::Key_Escape)
             emit app.windowRequested("queue");
         else
@@ -303,7 +372,10 @@ protected:
         const bool keyboard = event->reason() == QContextMenuEvent::Keyboard;
         const auto row = keyboard ? currentIndex() : indexAt(event->pos());
         if (!row.isValid()) return;
-        setCurrentIndex(row);
+        selectionModel()->setCurrentIndex(row, selectionModel()->isSelected(row)
+                                                   ? QItemSelectionModel::NoUpdate
+                                                   : QItemSelectionModel::ClearAndSelect);
+        const bool single = selectedCount() == 1;
         auto *menu = new QMenu(this);
         menu->setAttribute(Qt::WA_DeleteOnClose);
         const auto status = app.state().status;
@@ -318,16 +390,89 @@ protected:
         }
         menu->addSeparator();
         menu->addAction(tr("Move up"), this, [this] { moveBy(-1); })
-            ->setEnabled(!entries.locked && row.row() > 0);
+            ->setEnabled(single && !entries.locked && row.row() > 0);
         menu->addAction(tr("Move down"), this, [this] { moveBy(1); })
-            ->setEnabled(!entries.locked && row.row() + 1 < entries.rowCount());
+            ->setEnabled(single && !entries.locked && row.row() + 1 < entries.rowCount());
         menu->addSeparator();
-        menu->addAction(tr("Remove from queue"), this, &QueueList::remove)->setEnabled(!entries.locked);
+        menu->addAction(tr("Remove from queue"), this, &QueueList::remove)->setEnabled(canRemove());
         connect(&app, &App::queueChanged, menu, &QMenu::close);
         menu->popup(keyboard ? viewport()->mapToGlobal(visualRect(row).center()) : event->globalPos());
     }
 
 private:
+    struct RemovedSong {
+        int row;
+        MediaItem item;
+    };
+
+    QList<int> inactiveSongs() const {
+        QList<int> rows;
+        const auto ranges = selectionModel()->selection();
+        for (const auto &range : ranges) {
+            for (int row = range.top(); row <= range.bottom(); ++row) {
+                if (row == app.currentIndex() || row >= app.queue().size()) continue;
+                const auto kind = app.queue().at(row).kind;
+                if (kind == Kind::Song || kind == Kind::LocalAudio) rows.append(row);
+            }
+        }
+        std::sort(rows.begin(), rows.end());
+        return rows;
+    }
+
+    void forgetRemoval() {
+        if (confirmation) confirmation->reject();
+        clearUndo();
+    }
+
+    void clearUndo() {
+        expiry.stop();
+        removed = {};
+        undo->setEnabled(false);
+    }
+
+    void removeSongs(const QList<int> &rows) {
+        const auto &queue = app.queue();
+        int current = app.currentIndex();
+        Items kept;
+        kept.reserve(queue.size() - rows.size());
+        QList<RemovedSong> pending;
+        pending.reserve(rows.size());
+        for (int row = 0; row < queue.size(); ++row) {
+            if (pending.size() < rows.size() && rows.at(pending.size()) == row) {
+                pending.append({row, queue.at(row)});
+                if (row < app.currentIndex()) --current;
+            } else {
+                kept.append(queue.at(row));
+            }
+        }
+        if (!app.editQueue(kept, current) || entries.locked || app.queue().constData() != kept.constData())
+            return;
+        removed = std::move(pending);
+        expiry.start(undoWindowMs);
+        undo->setEnabled(true);
+    }
+
+    void restore() {
+        if (entries.locked || expiry.remainingTime() <= 0 || removed.isEmpty())
+            return clearUndo();
+        const auto &queue = app.queue();
+        int current = app.currentIndex();
+        Items restored;
+        restored.reserve(queue.size() + removed.size());
+        int kept = 0;
+        for (const auto &song : std::as_const(removed)) {
+            while (restored.size() < song.row) restored.append(queue.at(kept++));
+            if (song.row <= current) ++current;
+            restored.append(song.item);
+        }
+        while (kept < queue.size()) restored.append(queue.at(kept++));
+        if (!app.editQueue(restored, current)) forgetRemoval();
+    }
+
+    QList<RemovedSong> removed;
+    QTimer expiry;
+    QPointer<QMessageBox> confirmation;
+
     void refresh() {
         int row = currentIndex().row();
         if (entries.moveDestination() >= 0)
@@ -336,9 +481,10 @@ private:
             row = app.currentIndex();
         playing = app.currentIndex();
         entries.refresh();
-        if (entries.rowCount()) {
+        if (entries.rowCount() && selectedCount() < 2) {
             const auto selection = entries.index(qBound(0, row, entries.rowCount() - 1));
-            if (selection != currentIndex()) setCurrentIndex(selection);
+            if (selection != currentIndex())
+                selectionModel()->setCurrentIndex(selection, QItemSelectionModel::ClearAndSelect);
         }
     }
 
@@ -377,6 +523,7 @@ public:
         auto *menu = new QMenu(options);
         menu->setObjectName("queueMenu");
         auto *list = new QueueList(app, this);
+        list->setToolTip(tr("Use Ctrl or Shift to select songs, then Delete to remove them."));
         auto *find = menu->addAction(tr("Find in queue…"), list, &QueueList::find);
         find->setObjectName("queueFind");
         auto *jump = menu->addAction(tr("Jump to current"), list, [list, &app] { list->reveal(app.currentIndex()); });
@@ -450,6 +597,14 @@ public:
         empty->setAlignment(Qt::AlignCenter);
         layout->addWidget(empty, 1);
         layout->addWidget(list, 1);
+        auto *undo = new QToolButton(this);
+        undo->setDefaultAction(list->undo);
+        undo->setToolButtonStyle(Qt::ToolButtonTextOnly);
+        undo->hide();
+        connect(list->undo, &QAction::changed, undo, [undo] {
+            undo->setVisible(undo->defaultAction()->isEnabled());
+        });
+        layout->addWidget(undo, 0, Qt::AlignHCenter);
         auto *actions = new QHBoxLayout;
         auto *play = new TransportButton(TransportButton::Play, tr("Play selected"), this, 32);
         play->setObjectName("queuePlay");
@@ -483,7 +638,8 @@ public:
             const bool pause = active && status == PlaybackStatus::Playing;
             play->setActionIcon(pause ? TransportButton::Pause : TransportButton::Play,
                                 pause ? tr("Pause") : tr("Play selected"));
-            play->setEnabled(list->currentIndex().isValid() && !(active && status == PlaybackStatus::Loading));
+            play->setEnabled(list->selectionModel()->isSelected(list->currentIndex()) &&
+                             !(active && status == PlaybackStatus::Loading));
         };
         connect(&app, &App::stateChanged, this,
                 [updatePlay, last = app.state().status](const PlayerState &state) mutable {
@@ -494,7 +650,9 @@ public:
         const auto refresh = [=] {
             const int size = list->model()->rowCount();
             const int selected = list->currentIndex().row();
-            count->setText(QString::number(size));
+            const int selectedCount = list->selectedCount();
+            count->setText(selectedCount > 1 ? tr("%1 of %2").arg(selectedCount).arg(size)
+                                             : QString::number(size));
             empty->setVisible(size == 0);
             list->setVisible(size > 0);
             const bool editable = !lock->isChecked();
@@ -502,13 +660,16 @@ public:
             jump->setEnabled(size > 0);
             clear->setEnabled(editable && size > 0);
             updatePlay();
-            remove->setEnabled(editable && selected >= 0);
-            up->setEnabled(editable && selected > 0);
-            down->setEnabled(editable && selected >= 0 && selected + 1 < size);
+            remove->setEnabled(list->canRemove());
+            const bool movable = editable && selectedCount == 1 &&
+                                 list->selectionModel()->isSelected(list->currentIndex());
+            up->setEnabled(movable && selected > 0);
+            down->setEnabled(movable && selected + 1 < size);
         };
         connect(lock, &QAction::toggled, this, refresh);
         connect(&app, &App::queueChanged, this, refresh);
         connect(list->selectionModel(), &QItemSelectionModel::currentChanged, this, refresh);
+        connect(list->selectionModel(), &QItemSelectionModel::selectionChanged, this, refresh);
         connect(play, &QToolButton::clicked, list, &QueueList::play);
         connect(remove, &QToolButton::clicked, list, &QueueList::remove);
         connect(up, &QToolButton::clicked, list, [list] { list->moveBy(-1); });

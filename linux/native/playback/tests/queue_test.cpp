@@ -8,6 +8,7 @@
 #include <QInputDialog>
 #include <QListView>
 #include <QMenu>
+#include <QMessageBox>
 #include <QMimeData>
 #include <QPointer>
 #include <QSignalSpy>
@@ -366,6 +367,108 @@ private slots:
         QCOMPARE(changed.size(), 2);
         QCOMPARE(changed.at(0).first().toModelIndex().row(), 0);
         QCOMPARE(changed.at(1).first().toModelIndex().row(), 4999);
+    }
+
+    void removeDuplicateSongsAndUndo() {
+        QTemporaryDir root;
+        QVERIFY(root.isValid());
+        videre::Store store(root.path());
+        videre::App app(store);
+        connect(&app, &videre::App::resolveRequested, &app, [&app](quint64 id, const videre::MediaItem &item) {
+            videre::Source source;
+            source.item = item;
+            if (item.id == "West") source.item.title = "Updated title";
+            source.url = QUrl("https://example.invalid/media");
+            emit app.resolved(id, source);
+        });
+        const auto songs = tracks();
+        const videre::Items original{songs[0], songs[1], songs[0], songs[2], songs[0]};
+        app.playQueue(original, 2);
+        QTRY_COMPARE(app.source().item.id, "North");
+        auto state = app.state();
+        state.status = videre::PlaybackStatus::Playing;
+        state.positionMs = 5200;
+        app.updateState(state);
+        std::unique_ptr<QWidget> queue(videre::createQueue(app));
+        auto *list = queue->findChild<QListView *>("queueList");
+        auto *undo = queue->findChild<QAction *>("queueUndo");
+        QVERIFY(list && undo && !undo->isEnabled());
+        queue->show();
+        QCOMPARE(list->selectionMode(), QAbstractItemView::ExtendedSelection);
+        for (int row : {0, 2, 4})
+            list->selectionModel()->select(list->model()->index(row, 0), QItemSelectionModel::Select);
+        QSignalSpy changes(&app, &videre::App::queueChanged);
+        QSignalSpy stops(&app, &videre::App::stopRequested);
+        QSignalSpy resolves(&app, &videre::App::resolveRequested);
+        QTest::keyClick(list, Qt::Key_Delete);
+        auto *box = queue->findChild<QMessageBox *>("queueRemoveConfirm");
+        QVERIFY(box && box->isVisible() && box->button(QMessageBox::Yes) && box->button(QMessageBox::Cancel));
+        QVERIFY(changes.isEmpty());
+        box->button(QMessageBox::Yes)->click();
+        QCoreApplication::processEvents();
+        QCOMPARE(changes.size(), 1);
+        QVERIFY(stops.isEmpty() && resolves.isEmpty() && undo->isEnabled());
+        QCOMPARE(app.queue().size(), 3);
+        QCOMPARE(app.queue().first().id, "East");
+        QCOMPARE(app.queue().last().id, "West");
+        QCOMPARE(app.currentIndex(), 1);
+        QVERIFY(list->model()->index(1, 0).data(Qt::UserRole).toBool());
+        QCOMPARE(app.state().positionMs, 5200);
+        app.next();
+        QTRY_COMPARE(app.source().item.id, "West");
+        changes.clear();
+        stops.clear();
+        resolves.clear();
+        QVERIFY(undo->isEnabled());
+        QTest::keyClick(list, Qt::Key_Z, Qt::ControlModifier);
+        QCoreApplication::processEvents();
+        QCOMPARE(changes.size(), 1);
+        QVERIFY(stops.isEmpty() && resolves.isEmpty() && !undo->isEnabled());
+        QCOMPARE(app.queue().size(), original.size());
+        auto restored = original;
+        restored[3].title = "Updated title";
+        for (int i = 0; i < restored.size(); ++i)
+            QCOMPARE(app.queue().at(i).toJson(), restored.at(i).toJson());
+        QCOMPARE(app.currentIndex(), 3);
+        QCOMPARE(app.state().item.id, "West");
+    }
+
+    void rejectStaleQueueEdits_data() {
+        QTest::addColumn<QString>("change");
+        for (const auto *change : {"reorder", "replacement", "reuse", "lock", "privacy", "profile"})
+            QTest::newRow(change) << QString(change);
+    }
+
+    void rejectStaleQueueEdits() {
+        QFETCH(QString, change);
+        QTemporaryDir root;
+        QVERIFY(root.isValid());
+        videre::Store store(root.path());
+        videre::App app(store);
+        app.enqueue(tracks() + tracks());
+        std::unique_ptr<QWidget> queue(videre::createQueue(app));
+        auto *list = queue->findChild<QListView *>("queueList");
+        auto *remove = queue->findChild<QAbstractButton *>("queueRemove");
+        auto *undo = queue->findChild<QAction *>("queueUndo");
+        QVERIFY(list && remove && undo);
+        queue->show();
+        list->selectionModel()->setCurrentIndex(list->model()->index(2, 0), QItemSelectionModel::ClearAndSelect);
+        QCOMPARE(list->selectionModel()->selectedRows().size(), 1);
+        remove->click();
+        QCOMPARE(app.queue().size(), 5);
+        QVERIFY(undo->isEnabled());
+        list->selectAll();
+        remove->click();
+        QPointer<QMessageBox> box = queue->findChild<QMessageBox *>("queueRemoveConfirm");
+        QVERIFY(box && box->isVisible());
+        if (change == "reorder") app.move(1, 2);
+        else if (change == "replacement") app.playQueue(tracks(), 1);
+        else if (change == "reuse") app.playQueue(app.queue(), 1);
+        else if (change == "lock") store.setSetting("queueLocked", true);
+        else if (change == "privacy") store.setSetting("incognito", true);
+        else QVERIFY(store.switchProfile(store.addProfile("Other")));
+        QTRY_VERIFY(!box || !box->isVisible());
+        QVERIFY(!undo->isEnabled());
     }
 
     void dragMoveAndStaleDrop() {
