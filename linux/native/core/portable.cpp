@@ -123,9 +123,14 @@ bool portableSetting(const QString &key, const QJsonValue &value) {
         "autoplayNext", "autoplayRecommendations", "sponsorBlock", "muted", "shuffle", "pauseAtZero", "resumeOnRise",
         "compactSidebar", "blackBackground", "closeToTray", "showThumbnails", "showComments", "showRelated", "reduceMotion",
         "rememberQueue", "recommendations", "watchLearningEnabled", "musicLearningEnabled", "hideLive", "hideShorts",
+        "music-lyrics-multiline", "music-lyrics-trim", "miniPlayerLyrics",
         "feedNotifications", "podcastNotifications", "downloadNotifications", "musicHistoryRecordingPaused"};
     if (switches.contains(key))
         return value.isBool();
+    if (key == "music-lyrics-text-size")
+        return QStringList{"small", "medium", "large"}.contains(value.toString());
+    if (key == "music-lyrics-text-alignment")
+        return QStringList{"start", "center"}.contains(value.toString());
     if (key == "community-exceptions-aislist" || key == "community-exceptions-aimusic")
         return value.isArray() && community::parseExceptions(value.toArray()).has_value();
     if (key == "playbackPerformance")

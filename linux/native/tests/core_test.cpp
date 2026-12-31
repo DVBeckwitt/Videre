@@ -186,6 +186,27 @@ private slots:
         QCOMPARE(groups.first().extra.value("channelIds"), group.extra.value("channelIds"));
     }
 
+    void archiveCarriesLyricsAppearanceWithoutTrackData() {
+        Session s;
+        const QVariantMap appearance{{"music-lyrics-text-size", "large"}, {"music-lyrics-text-alignment", "center"},
+                                     {"music-lyrics-multiline", true}, {"music-lyrics-trim", false},
+                                     {"miniPlayerLyrics", true}};
+        for (auto it = appearance.begin(); it != appearance.end(); ++it)
+            s.store.setSetting(it.key(), it.value());
+        s.store.setSetting("music-lyrics-timing-id123456789", 900);
+        s.store.setSetting("music-lyrics-id123456789", "private text");
+        const auto settings = s.store.exportProfile().value("settings").toObject();
+        for (auto it = appearance.begin(); it != appearance.end(); ++it)
+            QCOMPARE(settings.value(it.key()), QJsonValue::fromVariant(it.value()));
+        QVERIFY(!settings.contains("music-lyrics-timing-id123456789"));
+        QVERIFY(!settings.contains("music-lyrics-id123456789"));
+        for (auto it = appearance.begin(); it != appearance.end(); ++it)
+            s.store.setSetting(it.key(), "invalid");
+        const auto invalid = s.store.exportProfile().value("settings").toObject();
+        for (auto it = appearance.begin(); it != appearance.end(); ++it)
+            QVERIFY(!invalid.contains(it.key()));
+    }
+
     void archiveRestoresFiltersFoldersAndLearningBoundaries() {
         Session s;
         auto row = video("rule-1");
