@@ -80,11 +80,15 @@ private:
         updateVisibility();
     }
 
+    bool fits() const {
+        const auto margins = bar_.layout()->contentsMargins();
+        const int height = bar_.height() - margins.top() - margins.bottom() - timeline_.sizeHint().height();
+        return height >= 2 * bar_.fontMetrics().height();
+    }
+
     void updateVisibility(bool hidden = false) {
-        const bool visible = !hidden && enabled_ && !casting_ && bar_.isVisible() && !bar_.window()->isMinimized() &&
-                             bar_.width() >= 640 &&
-                             bar_.layout()->contentsRect().height() - timeline_.sizeHint().height() >=
-                                 2 * bar_.fontMetrics().height();
+        const bool visible = !hidden && enabled_ && !casting_ && bar_.isVisible() &&
+                             !bar_.window()->isMinimized() && bar_.width() >= 640 && fits();
         if (available_ == visible)
             return;
         available_ = visible;
