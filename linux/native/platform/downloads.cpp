@@ -370,7 +370,7 @@ QVariant Downloads::data(const QModelIndex &index, int role) const {
         case State::Failed:
             return tr("Failed");
         case State::Queued:
-            if (job.wifiOnly && waitingReason_.isEmpty() && !wifiWaitingReason_.isEmpty())
+            if (requiresWifi(job) && waitingReason_.isEmpty() && !wifiWaitingReason_.isEmpty())
                 return wifiWaitingReason_;
             return waitingReason_.isEmpty() ? tr("Queued") : waitingReason_;
         case State::Resolving:
@@ -484,6 +484,7 @@ void Downloads::resetProfile() {
     beginResetModel();
     jobs_.clear();
     rows_.clear();
+    playlistWifiOnly_.clear();
     loaded_ = false;
     endResetModel();
     updateReason();
@@ -603,8 +604,11 @@ void Downloads::loadProfile() {
             continue;
         const auto owner = it->extra.value("automaticOwner").toString();
         if (row >= 0) {
-            if (state(row) == State::Paused)
-                jobs_[row].automaticOwner = owner;
+            if (state(row) == State::Paused) {
+                auto &job = jobs_[row];
+                job.automaticOwner = owner;
+                job.wifiOnly = job.wifiOnly || it->extra.value("downloadWifiOnly").toBool();
+            }
             continue;
         }
         Job job;
@@ -840,6 +844,18 @@ void Downloads::pausePlaylist(const QSet<QString> &keys) {
         });
 }
 
+void Downloads::updatePlaylistPolicy(QSet<QString> wifiOnly, const QSet<QString> &released) {
+    const bool changed = playlistWifiOnly_ != wifiOnly;
+    playlistWifiOnly_ = std::move(wifiOnly);
+    pausePlaylist(released);
+    if (!changed || (!active_.isValid() && queue_.isEmpty()))
+        return;
+    refreshNetworkRequirements();
+    applyPolicy(false);
+    if (rowCount())
+        emit dataChanged(index(0, Status), index(rowCount() - 1, Status));
+}
+
 void Downloads::pauseAutomaticEpisodes(const QString &showId) {
     pauseMatching([&showId](const Job &job) {
         return job.item.kind == Kind::Episode && !job.automaticOwner.isEmpty() &&
@@ -1024,9 +1040,13 @@ void Downloads::configurePolicy() {
     applyPolicy(previous != quotaBytes_);
 }
 
+bool Downloads::requiresWifi(const Job &job) const {
+    return job.wifiOnly || (job.automaticOwner == "playlist" && playlistWifiOnly_.contains(job.item.key()));
+}
+
 bool Downloads::queuedWifiOnly(const QString &key) const {
     const int row = rows_.value(key, -1);
-    return row >= 0 && jobs_.at(row).wifiOnly;
+    return row >= 0 && requiresWifi(jobs_.at(row));
 }
 
 void Downloads::refreshNetworkRequirements() {
@@ -1036,14 +1056,14 @@ void Downloads::refreshNetworkRequirements() {
             break;
         queue_.dequeue();
     }
-    const bool checkWifi = wifiOnly_ || (active_.isValid() && jobs_.at(active_.row()).wifiOnly) ||
+    const bool checkWifi = wifiOnly_ || (active_.isValid() && requiresWifi(jobs_.at(active_.row()))) ||
                            (!queue_.isEmpty() && queuedWifiOnly(queue_.head()));
     const QSignalBlocker guard(policy_);
     policy_->setRequirements(checkWifi, chargingOnly_);
 }
 
 void Downloads::applyPolicy(bool sizeChanged) {
-    const bool wifiRequired = wifiOnly_ || (active_.isValid() && jobs_.at(active_.row()).wifiOnly);
+    const bool wifiRequired = wifiOnly_ || (active_.isValid() && requiresWifi(jobs_.at(active_.row())));
     const bool blocked = wifiRequired ? !policy_->allowed() : !policy_->powerReason().isEmpty();
     if (active_.isValid() && (blocked || sizeChanged) && state(active_.row()) != State::Muxing) {
         const auto interrupted = active_;
@@ -1125,7 +1145,7 @@ void Downloads::resolveNext() {
         const bool local = !job.removeSponsors && job.hasInputs() &&
                            (!job.videoBytes || completeFile(pathFor(job.item, "part"), job.videoBytes)) &&
                            (!job.audioBytes || completeFile(pathFor(job.item, job.part()), job.audioBytes));
-        if (!local && (!waitingReason_.isEmpty() || (job.wifiOnly && !wifiWaitingReason_.isEmpty()))) {
+        if (!local && (!waitingReason_.isEmpty() || (requiresWifi(job) && !wifiWaitingReason_.isEmpty()))) {
             ++offset;
             continue;
         }
@@ -1664,6 +1684,7 @@ void Downloads::changePauseState(int row, bool withoutSponsorBlock) {
     const bool missing = resume && job.item.url.isLocalFile();
     if (resume && (QFileInfo(directory_.absolutePath()).isSymLink() || !directory_.mkpath(".")))
         return app_.notice(tr("Cannot write to the downloads folder."));
+    job.wifiOnly = requiresWifi(job);
     job.automaticOwner.clear();
     if (withoutSponsorBlock) {
         job.removeSponsors = false;

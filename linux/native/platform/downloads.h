@@ -43,6 +43,7 @@ public:
     bool enqueueUpcoming(const QString &profileId, const Items &songs, const QString &format,
                          MusicQuality quality, bool wifiOnly, bool removeSponsors = false);
     void pausePlaylist(const QSet<QString> &keys);
+    void updatePlaylistPolicy(QSet<QString> wifiOnly, const QSet<QString> &released);
     void pauseAutomaticEpisodes(const QString &showId);
     QString waitingReason() const { return waitingReason_; }
     void togglePaused(int row);
@@ -93,6 +94,7 @@ private:
     };
     bool addRequests(QString profileId, const Items &items, bool batch, const QString &musicOverride = {},
                      std::optional<UpcomingOptions> upcoming = {});
+    bool requiresWifi(const Job &job) const;
     bool queuedWifiOnly(const QString &key) const;
     void refreshNetworkRequirements();
     void pauseMatching(const std::function<bool(const Job &)> &matches);
@@ -135,6 +137,7 @@ private:
     QList<Job> jobs_;
     QHash<QString, int> rows_;
     QQueue<QString> queue_;
+    QSet<QString> playlistWifiOnly_;
     QPersistentModelIndex active_;
     QPersistentModelIndex failedAlert_;
     int progressMilestone_ = -1;

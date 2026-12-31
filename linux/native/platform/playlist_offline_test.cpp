@@ -1,8 +1,10 @@
 #include "playlist_offline.h"
 #include "downloads.h"
+#include "download_policy.h"
 #include "core/sources.h"
 #include "recommendations/preferences.h"
 
+#include <QCheckBox>
 #include <QComboBox>
 #include <QDialog>
 #include <QPushButton>
@@ -42,7 +44,8 @@ struct Fixture {
     QTemporaryDir dir;
     Store store{dir.filePath("store")};
     App app{store};
-    Downloads downloads{app};
+    DownloadPolicy policy{QDBusConnection("missing-bus")};
+    Downloads downloads{app, nullptr, &policy};
     PlaylistOffline offline{app, downloads};
     QSignalSpy requests{&app, &App::resolveRequested};
     QString profile = store.profileId();
@@ -160,6 +163,126 @@ private slots:
         QCOMPARE(f.store.count("downloadQueue"), 3);
     }
 
+    void sharedSongUsesStrictestWifiPolicy_data() {
+        QTest::addColumn<bool>("strictFirst");
+        QTest::addColumn<bool>("alreadyResolving");
+        QTest::newRow("strict first") << true << false;
+        QTest::newRow("unrestricted first") << false << false;
+        QTest::newRow("already resolving") << false << true;
+    }
+
+    void sharedSongUsesStrictestWifiPolicy() {
+        QFETCH(bool, strictFirst);
+        QFETCH(bool, alreadyResolving);
+        Fixture f;
+        f.add(first, {a, b});
+        f.add(second, {a, c});
+        QSignalSpy cancellations(&f.app, &App::cancelRequested);
+        if (strictFirst)
+            QVERIFY(f.offline.setEnabled(f.profile, second.id, true, "original", true));
+        QVERIFY(f.offline.setEnabled(f.profile, first.id, true));
+        if (alreadyResolving) {
+            QTRY_COMPARE(f.requests.size(), 1);
+            QCOMPARE(f.requests.first().at(1).value<MediaItem>().key(), a.key());
+        }
+        if (!strictFirst)
+            QVERIFY(f.offline.setEnabled(f.profile, second.id, true, "original", true));
+        QTRY_COMPARE(f.downloads.rowCount(), 3);
+        QTRY_COMPARE(f.requests.size(), alreadyResolving ? 2 : 1);
+        QCOMPARE(f.requests.last().at(1).value<MediaItem>().key(), b.key());
+        QCOMPARE(cancellations.size(), alreadyResolving ? 1 : 0);
+        if (alreadyResolving)
+            QCOMPARE(cancellations.first().first(), f.requests.first().first());
+        Source failed;
+        failed.error = "Fixture transfer stopped";
+        emit f.app.resolved(f.requests.last().first().toULongLong(), failed);
+        QTRY_VERIFY(!f.downloads.waitingReason().isEmpty());
+        QVERIFY(!f.policy.allowed());
+        QVERIFY(f.offline.setEnabled(f.profile, second.id, false));
+        QTRY_COMPARE(f.requests.size(), alreadyResolving ? 3 : 2);
+        QCOMPARE(f.requests.last().at(1).value<MediaItem>().key(), a.key());
+        const auto released = f.store.itemsByKeys("downloadQueue", {c.key()});
+        QCOMPARE(released.size(), 1);
+        QVERIFY(!released.first().extra.value("resume").toBool());
+        QVERIFY(!f.store.setting("downloadWifiOnly").isValid());
+    }
+
+    void wifiPinSurvivesRestartAndNewSongs() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto root = dir.filePath("store");
+        {
+            Store store(root);
+            store.save("playlists", first);
+            store.replace(first.id, {a});
+            App app(store);
+            DownloadPolicy policy{QDBusConnection("missing-bus")};
+            Downloads downloads(app, nullptr, &policy);
+            PlaylistOffline offline(app, downloads);
+            QVERIFY(offline.setEnabled(store.profileId(), first.id, true, "original", true));
+            QTRY_COMPARE(downloads.rowCount(), 1);
+            QVERIFY(store.setting("offlinePlaylists").toList().value(0).toMap().value("wifiOnly").toBool());
+            QVERIFY(store.items("downloadQueue").first().extra.value("resume").toBool());
+        }
+        Store store(root);
+        App app(store);
+        QSignalSpy requests(&app, &App::resolveRequested);
+        DownloadPolicy policy{QDBusConnection("missing-bus")};
+        Downloads downloads(app, nullptr, &policy);
+        PlaylistOffline offline(app, downloads);
+        QVERIFY(offline.playlists().value(0).wifiOnly);
+        QTRY_COMPARE(downloads.state(0), Downloads::State::Queued);
+        QVERIFY(!policy.allowed());
+        store.replace(first.id, {a, b});
+        QTRY_COMPARE(downloads.rowCount(), 2);
+        QCOMPARE(downloads.state(1), Downloads::State::Queued);
+        QVERIFY(requests.isEmpty());
+        downloads.togglePaused(0);
+        QCOMPARE(downloads.state(0), Downloads::State::Paused);
+        const auto held = store.itemsByKeys("downloadQueue", {a.key()}).first();
+        QVERIFY(held.extra.value("downloadWifiOnly").toBool());
+        QVERIFY(!held.extra.value("resume").toBool());
+        QCOMPARE(downloads.state(1), Downloads::State::Queued);
+        QVERIFY(!policy.allowed());
+    }
+
+    void manualRetryKeepsWifiWithStaleProgressMarker() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        Store store(dir.filePath("store"));
+        App app(store);
+        DownloadPolicy policy{QDBusConnection("missing-bus")};
+        {
+            Downloads downloads(app, nullptr, &policy);
+            downloads.enqueue(a);
+            downloads.togglePaused(0);
+        }
+        const QDir directory(store.profileDir() + "/downloads");
+        QCOMPARE(directory.entryList({"*.pending"}).size(), 1);
+        auto retry = store.items("downloadQueue").first();
+        retry.extra["downloadWifiOnly"] = true;
+        store.save("downloadQueue", retry);
+        Downloads downloads(app, nullptr, &policy);
+        downloads.togglePaused(0);
+        QCOMPARE(downloads.state(0), Downloads::State::Queued);
+        QVERIFY(!policy.allowed());
+    }
+
+    void wifiPinLeavesManualJobAlone() {
+        Fixture f;
+        f.downloads.enqueue(a);
+        QTRY_COMPARE(f.requests.size(), 1);
+        const auto original = f.store.items("downloadQueue").first().toJson();
+        f.add(first, {a, b});
+        QVERIFY(f.offline.setEnabled(f.profile, first.id, true, "original", true));
+        QTRY_COMPARE(f.downloads.rowCount(), 2);
+        QCOMPARE(f.store.itemsByKeys("downloadQueue", {a.key()}).first().toJson(), original);
+        QCOMPARE(f.downloads.state(0), Downloads::State::Resolving);
+        f.downloads.togglePaused(0);
+        QCOMPARE(f.downloads.state(1), Downloads::State::Queued);
+        QVERIFY(!f.policy.allowed());
+    }
+
     void releaseLargePlaylistWithOneQueueWrite() {
         Fixture f;
         f.downloads.enqueue(a);
@@ -223,8 +346,20 @@ private slots:
         QCOMPARE(f.requests.size(), 1);
     }
 
+    void manageOnlyAfterConsent_data() {
+        QTest::addColumn<bool>("profileWifi");
+        QTest::addColumn<bool>("pinWifi");
+        QTest::newRow("default") << false << false;
+        QTest::newRow("playlist") << false << true;
+        QTest::newRow("profile") << true << false;
+    }
+
     void manageOnlyAfterConsent() {
+        QFETCH(bool, profileWifi);
+        QFETCH(bool, pinWifi);
         Fixture f;
+        if (profileWifi)
+            f.store.setSetting("downloadWifiOnly", true);
         f.add(first, {a});
         QWidget parent;
         QTimer::singleShot(0, &parent, [&] {
@@ -234,17 +369,30 @@ private slots:
             auto *format = dialog->findChild<QComboBox *>("offlinePlaylistFormat");
             auto *toggle = dialog->findChild<QPushButton *>("keepPlaylistOffline");
             auto *sync = dialog->findChild<QPushButton *>("syncMissingSongs");
-            QVERIFY(format && toggle && sync);
+            auto *wifiOnly = dialog->findChild<QCheckBox *>("offlinePlaylistWifiOnly");
+            QVERIFY(format && toggle && sync && wifiOnly);
+            QCOMPARE(wifiOnly->isEnabled(), !profileWifi);
+            QCOMPARE(wifiOnly->isChecked(), profileWifi);
             QVERIFY(!sync->isEnabled());
             QVERIFY(format->isEnabled());
             QCOMPARE(f.store.count("downloadQueue"), 0);
             format->setCurrentIndex(format->findData("m4a"));
+            if (pinWifi)
+                wifiOnly->click();
             toggle->click();
+            QCOMPARE(wifiOnly->isChecked(), profileWifi || pinWifi);
+            QVERIFY(!wifiOnly->isEnabled());
             QVERIFY(!format->isEnabled());
         });
         f.offline.manage(&parent);
         QTRY_COMPARE(f.downloads.rowCount(), 1);
         QCOMPARE(f.store.items("downloadQueue").first().extra["downloadFormat"].toString(), "m4a");
+        QCOMPARE(f.offline.playlists().first().wifiOnly, pinWifi);
+        QCOMPARE(f.policy.allowed(), !profileWifi && !pinWifi);
+        if (profileWifi) {
+            f.store.setSetting("downloadWifiOnly", false);
+            QTRY_COMPARE(f.requests.size(), 1);
+        }
     }
 
     void queueWriteFailureKeepsNewSongsEligible() {

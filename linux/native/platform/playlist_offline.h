@@ -14,6 +14,7 @@ struct OfflinePlaylist {
     QString title;
     QString format;
     bool enabled = false;
+    bool wifiOnly = false;
     int total = 0;
     int available = 0;
     int edited = 0;
@@ -27,7 +28,7 @@ public:
     PlaylistOffline(App &app, Downloads &downloads);
     QList<OfflinePlaylist> playlists() const;
     bool setEnabled(const QString &profileId, const QString &id, bool enabled,
-                    const QString &format = QStringLiteral("original"));
+                    const QString &format = QStringLiteral("original"), bool wifiOnly = false);
     void sync(const QString &profileId, const QString &id);
     bool protects(const QString &key) const;
     void manage(QWidget *parent);
@@ -41,10 +42,12 @@ private:
         QString identity;
         QString format;
         QStringList songs;
+        bool wifiOnly = false;
         bool operator==(const Pin &) const = default;
     };
 
     void load();
+    void updateMembership();
     void schedule();
     QList<Pin> activePins() const;
     void suspend();

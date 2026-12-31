@@ -1,5 +1,6 @@
 #include "platform/download_policy.h"
 #include "platform/downloads.h"
+#include "platform/playlist_offline.h"
 
 #include <QDBusMessage>
 #include <QDBusVirtualObject>
@@ -191,6 +192,41 @@ private slots:
         QTRY_VERIFY(policy.allowed());
         QVERIFY(server_.unregisterService(network_.name));
         QTRY_VERIFY(policy.reason().contains("NetworkManager"));
+    }
+
+    void offlinePlaylistFollowsWifiOnRetry() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        Store store(dir.filePath("store"));
+        network_.values["PrimaryConnectionType"] = ethernet;
+        MediaItem song;
+        song.kind = Kind::Song;
+        song.id = "abcdefghijk";
+        song.title = "First song";
+        song.isPublic = true;
+        store.replace("playlist:Songs", {song});
+        App app(store);
+        DownloadPolicy policy(client_);
+        Downloads downloads(app, nullptr, &policy);
+        PlaylistOffline offline(app, downloads);
+        QSignalSpy requests(&app, &App::resolveRequested);
+        QVERIFY(offline.setEnabled(store.profileId(), "playlist:Songs", true, "original", true));
+        QTRY_COMPARE(downloads.waitingReason(), QString("Waiting for Wi-Fi."));
+        QCOMPARE(requests.size(), 0);
+        QVERIFY(!store.setting("downloadWifiOnly").isValid());
+        QVERIFY(network_.change(server_, {{"PrimaryConnectionType", wifi}}));
+        QTRY_COMPARE(requests.size(), 1);
+        Source failed;
+        failed.error = "Fixture download failed";
+        emit app.resolved(requests.first().first().toULongLong(), failed);
+        QTRY_COMPARE(downloads.state(0), Downloads::State::Failed);
+        QCoreApplication::sendPostedEvents(&downloads, QEvent::MetaCall);
+        QVERIFY(network_.change(server_, {{"PrimaryConnectionType", ethernet}}));
+        downloads.togglePaused(0);
+        QTRY_COMPARE(downloads.waitingReason(), QString("Waiting for Wi-Fi."));
+        QCOMPARE(requests.size(), 1);
+        QVERIFY(network_.change(server_, {{"PrimaryConnectionType", wifi}}));
+        QTRY_COMPARE(requests.size(), 2);
     }
 
     void wifiOnlySongsDoNotBlockOtherJobs() {

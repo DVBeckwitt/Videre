@@ -4,6 +4,7 @@
 #include "core/sources.h"
 #include "recommendations/preferences.h"
 
+#include <QCheckBox>
 #include <QComboBox>
 #include <QDialog>
 #include <QDialogButtonBox>
@@ -122,17 +123,31 @@ void PlaylistOffline::load() {
     for (const auto &entry : list) {
         const auto map = entry.toMap();
         Pin pin{map.value("id").toString(), map.value("identity").toString(), map.value("format").toString(),
-                map.value("songs").toStringList()};
+                map.value("songs").toStringList(), map.value("wifiOnly").toBool()};
         if (!local(pin.id) || !pin.identity.startsWith("local:") || !formats.contains(pin.format) ||
             seen.contains(pin.id))
             continue;
         seen.insert(pin.id);
         pins_.append(pin);
-        for (const auto &key : pin.songs)
-            protected_.insert(key);
     }
+    updateMembership();
     reconcile();
     emit changed();
+}
+
+void PlaylistOffline::updateMembership() {
+    QSet<QString> held;
+    QSet<QString> wifiOnly;
+    for (const auto &pin : pins_) {
+        for (const auto &key : pin.songs) {
+            held.insert(key);
+            if (pin.wifiOnly)
+                wifiOnly.insert(key);
+        }
+    }
+    const auto released = protected_ - held;
+    protected_ = std::move(held);
+    downloads_.updatePlaylistPolicy(std::move(wifiOnly), released);
 }
 
 bool PlaylistOffline::protects(const QString &key) const {
@@ -166,13 +181,12 @@ bool PlaylistOffline::save(const QList<Pin> &pins) {
     if (pins == pins_)
         return true;
     QVariantList records;
-    QSet<QString> held;
-    for (const auto &pin : pins) {
-        records.append(QVariantMap{
-            {"id", pin.id}, {"identity", pin.identity}, {"format", pin.format}, {"songs", pin.songs}});
-        for (const auto &key : pin.songs)
-            held.insert(key);
-    }
+    for (const auto &pin : pins)
+        records.append(QVariantMap{{"id", pin.id},
+                                   {"identity", pin.identity},
+                                   {"format", pin.format},
+                                   {"songs", pin.songs},
+                                   {"wifiOnly", pin.wifiOnly}});
     const auto generation = ++generation_;
     scheduled_ = false;
     try {
@@ -183,17 +197,14 @@ bool PlaylistOffline::save(const QList<Pin> &pins) {
     }
     if (generation != generation_ || profile_ != app_.store().profileId())
         return false;
-    const auto released = protected_ - held;
     pins_ = pins;
-    protected_ = std::move(held);
-    if (!released.isEmpty())
-        downloads_.pausePlaylist(released);
+    updateMembership();
     emit changed();
     return generation == generation_;
 }
 
 bool PlaylistOffline::setEnabled(const QString &profileId, const QString &id, bool enabled,
-                                 const QString &format) {
+                                 const QString &format, bool wifiOnly) {
     auto &store = app_.store();
     if (profileId != profile_ || profileId != store.profileId() || !local(id))
         return false;
@@ -207,7 +218,7 @@ bool PlaylistOffline::setEnabled(const QString &profileId, const QString &id, bo
             return false;
         if (found != updated.end())
             return true;
-        updated.append({id, recommendationPlaylistId(item), format, {}});
+        updated.append({id, recommendationPlaylistId(item), format, {}, wifiOnly});
     } else {
         if (found == updated.end())
             return false;
@@ -327,6 +338,7 @@ QList<OfflinePlaylist> PlaylistOffline::playlists() const {
             if (pin.id == list.id && pin.identity == recommendationPlaylistId(list)) {
                 row.enabled = true;
                 row.format = pin.format;
+                row.wifiOnly = pin.wifiOnly;
                 break;
             }
         }
@@ -390,6 +402,9 @@ void PlaylistOffline::manage(QWidget *parent) {
     format->addItem("MP3", "mp3");
     format->setCurrentIndex(qMax(0, format->findData(store.setting("downloadMusicFormat"))));
     form->addRow(tr("Audio format"), format);
+    auto *wifi = new QCheckBox;
+    wifi->setObjectName("offlinePlaylistWifiOnly");
+    form->addRow(wifi);
     layout->addLayout(form);
     auto *status = new QLabel;
     status->setObjectName("offlinePlaylistStatus");
@@ -417,6 +432,11 @@ void PlaylistOffline::manage(QWidget *parent) {
         if (row.enabled)
             format->setCurrentIndex(format->findData(row.format));
         format->setEnabled(present && !row.enabled && !incognito);
+        const bool profileWifi = store.setting("downloadWifiOnly", false).toBool();
+        wifi->setText(profileWifi ? tr("Wi-Fi only (required by this profile)") : tr("Download on Wi-Fi only"));
+        if (profileWifi || row.enabled)
+            wifi->setChecked(profileWifi || row.wifiOnly);
+        wifi->setEnabled(format->isEnabled() && !profileWifi);
         toggle->setText(row.enabled ? tr("Stop keeping offline") : tr("Keep offline"));
         toggle->setEnabled(present && (row.enabled || !incognito));
         syncMissing->setEnabled(row.enabled && !incognito &&
@@ -449,13 +469,21 @@ void PlaylistOffline::manage(QWidget *parent) {
     refreshTimer.setSingleShot(true);
     connect(&refreshTimer, &QTimer::timeout, &dialog, refresh);
     connect(this, &PlaylistOffline::changed, &dialog, [&] { refreshTimer.start(); });
+    connect(&store, &Store::settingChanged, &dialog, [&](const QString &key) {
+        if (key == "downloadWifiOnly") {
+            wifi->setChecked(false);
+            update();
+        }
+    });
     connect(playlist, &QComboBox::currentIndexChanged, &dialog, [&] {
+        wifi->setChecked(false);
         format->setCurrentIndex(qMax(0, format->findData(store.setting("downloadMusicFormat"))));
         update();
     });
     connect(toggle, &QPushButton::clicked, &dialog, [&] {
         const auto row = rows.value(playlist->currentIndex());
-        if (setEnabled(profile, row.id, !row.enabled, format->currentData().toString()))
+        if (setEnabled(profile, row.id, !row.enabled, format->currentData().toString(),
+                       wifi->isEnabled() && wifi->isChecked()))
             refresh();
     });
     connect(syncMissing, &QPushButton::clicked, &dialog,
