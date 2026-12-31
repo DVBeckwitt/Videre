@@ -347,6 +347,15 @@ private:
     int playing = -1;
 };
 
+bool hasUpcomingSongs(const App &app) {
+    const auto &queue = app.queue();
+    const int first = app.currentIndex() + 1;
+    if (first <= 0 || first >= queue.size() || !app.canSaveQueue()) return false;
+    return std::any_of(queue.cbegin() + first, queue.cend(), [](const MediaItem &item) {
+        return item.kind == Kind::Song && item.isPublic && !item.live;
+    });
+}
+
 class QueuePanel final : public QWidget {
 public:
     explicit QueuePanel(App &app) {
@@ -390,11 +399,30 @@ public:
             read();
             return action;
         };
-        setting(tr("Play the next item automatically"), "autoplayNext", true);
+        auto *autoplay = setting(tr("Play the next item automatically"), "autoplayNext", true);
+        auto *recommendations = setting(tr("Autoplay recommendations after the queue"),
+                                        "autoplayRecommendations", false);
+        recommendations->setEnabled(autoplay->isChecked());
+        connect(autoplay, &QAction::toggled, recommendations, &QAction::setEnabled);
         auto *lock = setting(tr("Lock queue edits"), lockSetting, false);
         list->setLocked(lock->isChecked());
         connect(lock, &QAction::toggled, list, &QueueList::setLocked);
         menu->addSeparator();
+        auto *download = menu->addAction(tr("Download upcoming songs…"), &app, [&app] {
+            if (hasUpcomingSongs(app)) emit app.windowRequested("download-upcoming");
+        });
+        download->setObjectName("queueDownloadUpcoming");
+        download->setEnabled(false);
+        connect(menu, &QMenu::aboutToShow, download, [&app, download] {
+            download->setEnabled(hasUpcomingSongs(app));
+        });
+        connect(&app, &App::queueChanged, download, [&app, menu, download] {
+            if (menu->isVisible()) download->setEnabled(hasUpcomingSongs(app));
+        });
+        connect(&app.store(), &Store::profileAboutToChange, menu, &QMenu::close);
+        connect(&app.store(), &Store::settingChanged, menu, [menu](const QString &key) {
+            if (key == "incognito" || key == "rememberHistory") menu->close();
+        });
         auto *saved = menu->addAction(tr("Saved queues…"), &app, [&app] {
             emit app.windowRequested("saved-queues");
         });

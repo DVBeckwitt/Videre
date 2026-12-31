@@ -52,6 +52,7 @@ class CompactWindow final : public QDialog {
         setObjectName("compactLyrics");
         setWindowTitle(tr("Compact lyrics · Videre"));
         setAttribute(Qt::WA_DeleteOnClose);
+        setAttribute(Qt::WA_QuitOnClose, false);
         setSizeGripEnabled(true);
         auto *layout = new QVBoxLayout(this);
         heading = new QLabel;
@@ -129,6 +130,7 @@ class CompactWindow final : public QDialog {
         font.setBold(true);
         line->setFont(font);
         line->setText(cue);
+        line->setAccessibleDescription(cue);
         line->setVisible(!cue.isEmpty());
         if (!text.isEmpty())
             style.applyTo(plain);
@@ -352,7 +354,8 @@ class Displays final : public QObject {
             }
             return;
         }
-        if (!sameSong(state.item, current)) {
+        if (!sameSong(state.item, current) ||
+            lyricTimingAvailable(state.item) != lyricTimingAvailable(current)) {
             reset();
             current = state.item;
             mediaKey = state.item.key();
@@ -428,6 +431,14 @@ class Displays final : public QObject {
         plainText = lines.isEmpty() ? prefs.formatText(data.text) : QString();
         message = lines.isEmpty() && plainText.isEmpty() ? tr("No local lyrics. Open the reader to add some.")
                                                          : QString();
+        if (!lines.isEmpty() && !lyricTimingAvailable(current)) {
+            QStringList text;
+            for (const auto &line : std::as_const(lines))
+                text.append(line.text);
+            plainText = prefs.formatText(text.join('\n'));
+            lines.clear();
+            message = tr("Sync is off for this edited download.");
+        }
         active = currentCue(app.state().positionMs);
         present();
     }

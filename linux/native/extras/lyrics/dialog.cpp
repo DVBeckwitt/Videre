@@ -123,6 +123,11 @@ public:
         share->setEnabled(false);
         tools->addWidget(share);
         layout->addLayout(tools);
+        editedNotice = new QLabel(tr("Sync, seeking and timestamps are off for this edited download."));
+        editedNotice->setObjectName("editedLyricsNotice");
+        editedNotice->setWordWrap(true);
+        editedNotice->hide();
+        layout->addWidget(editedNotice);
         panels = new QStackedWidget;
         plain = new QPlainTextEdit;
         plain->setReadOnly(true);
@@ -184,7 +189,7 @@ public:
         });
         connect(timed, &QListWidget::itemActivated, this, [this](QListWidgetItem *line) {
             const auto &state = this->app.state();
-            if (state.seekable && current(state)) {
+            if (state.seekable && current(state) && library::lyricTimingAvailable(state.item)) {
                 const auto at = qMax<qint64>(0, lines.at(timed->row(line)).startMs + prefs.delay);
                 if (state.durationMs > 0 && at > state.durationMs) {
                     status->setText(tr("This line starts after the end of the song."));
@@ -231,6 +236,7 @@ private:
     QPushButton *search;
     QComboBox *choices;
     QLabel *status;
+    QLabel *editedNotice;
     QStackedWidget *panels;
     QPlainTextEdit *plain;
     QListWidget *timed;
@@ -262,8 +268,17 @@ private:
     void sync(const PlayerState &state) {
         if (lines.isEmpty())
             return;
+        const auto playing = current(state);
+        const bool edited = !library::lyricTimingAvailable(playing ? state.item : item);
+        const bool noticeVisible = !editedNotice->isHidden();
+        if (edited != noticeVisible) {
+            editedNotice->setVisible(edited);
+            timed->setAccessibleName(edited ? tr("Original lyric lines. Sync unavailable.")
+                                            : tr("Timed lyrics. Activate a line to seek."));
+            selectionChanged();
+        }
         int index = -1;
-        if (current(state)) {
+        if (playing && !edited) {
             const auto next = std::upper_bound(lines.cbegin(), lines.cend(), state.positionMs - prefs.delay,
                                                [](qint64 ms, const auto &line) { return ms < line.startMs; });
             index = int(next - lines.cbegin()) - 1;
@@ -287,7 +302,7 @@ private:
 
     void selectionChanged() {
         const bool selectedLines = timed->selectionModel()->hasSelection();
-        follow->setVisible(selectedLines);
+        follow->setVisible(selectedLines && editedNotice->isHidden());
         share->setEnabled(selectedLines || plain->textCursor().hasSelection());
     }
 
@@ -355,6 +370,10 @@ private:
         lines = index < 0 || matches.at(index).synced ? library::parseTimedLyrics(selected, "lrc")
                                                       : QList<library::LyricLine>{};
         active = -1;
+        if (lines.isEmpty()) {
+            editedNotice->hide();
+            timed->setAccessibleName(tr("Timed lyrics. Activate a line to seek."));
+        }
         timed->clear();
         plain->clear();
         selectionChanged();
@@ -387,6 +406,8 @@ private:
         qint64 duration = item.durationMs;
         if (duration <= 0 && current(app.state()))
             duration = app.state().durationMs;
+        if (!library::lyricTimingAvailable(current(app.state()) ? app.state().item : item))
+            duration = 0;
         status->setText(tr("Searching LRCLIB…"));
         lookup.search({title->text(), artist->text(), album->text(), duration});
         controls();

@@ -63,7 +63,8 @@ public:
 
 private:
     static bool eligible(const PlayerState &state) {
-        return !state.casting && (state.item.kind == Kind::Song || state.item.kind == Kind::LocalAudio) &&
+        return !state.casting && !state.item.extra["sponsorSegmentsRemoved"].toBool() &&
+               (state.item.kind == Kind::Song || state.item.kind == Kind::LocalAudio) &&
                (state.status == PlaybackStatus::Playing || state.status == PlaybackStatus::Paused);
     }
 

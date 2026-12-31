@@ -185,6 +185,111 @@ private slots:
         menu->close();
     }
 
+    void downloadUpcomingFollowsDisplayedOrder() {
+        QTemporaryDir root;
+        QVERIFY(root.isValid());
+        videre::Store store(root.path());
+        videre::App app(store);
+        std::unique_ptr<QWidget> queue(videre::createQueue(app));
+        auto *options = queue->findChild<QAbstractButton *>("queueOptions");
+        auto *menu = queue->findChild<QMenu *>("queueMenu");
+        auto *download = queue->findChild<QAction *>("queueDownloadUpcoming");
+        QVERIFY(options && menu && download);
+        queue->show();
+        QSignalSpy windows(&app, &videre::App::windowRequested);
+        QSignalSpy resolves(&app, &videre::App::resolveRequested);
+        QSignalSpy singles(&app, &videre::App::downloadRequested);
+        QSignalSpy batches(&app, &videre::App::downloadBatchRequested);
+        int lookups = 0;
+        videre::PlaybackSources::forApp(app).download = [&](const videre::MediaItem &) {
+            ++lookups;
+            return std::optional<videre::MediaItem>{};
+        };
+        auto items = tracks();
+        for (auto &item : items) item.isPublic = true;
+        items[1].kind = videre::Kind::Video;
+        options->click();
+        QVERIFY(menu->isVisible());
+        QVERIFY(!download->isEnabled());
+        app.enqueue(items);
+        app.setShuffle(true);
+        QVERIFY(download->isEnabled());
+        app.move(2, 0);
+        QCOMPARE(app.currentIndex(), 1);
+        QVERIFY(!download->isEnabled());
+        app.move(0, 2);
+        QCOMPARE(app.currentIndex(), 0);
+        QVERIFY(download->isEnabled());
+        QCoreApplication::processEvents();
+        QVERIFY(windows.isEmpty() && resolves.isEmpty() && singles.isEmpty() && batches.isEmpty());
+        QCOMPARE(lookups, 0);
+        download->trigger();
+        QCOMPARE(windows.count(), 1);
+        QCOMPARE(windows.takeFirst().first().toString(), "download-upcoming");
+        QCOMPARE(app.queue().at(2).id, items.last().id);
+        QCOMPARE(app.currentIndex(), 0);
+        menu->close();
+        store.setSetting("incognito", true);
+        options->click();
+        QVERIFY(!download->isEnabled());
+        store.setSetting("incognito", false);
+        options->click();
+        QVERIFY(!download->isEnabled());
+        app.clearQueue();
+        items[0].extra["openedFile"] = true;
+        app.enqueue(items);
+        QVERIFY(!download->isEnabled());
+        QCOMPARE(lookups, 0);
+        QVERIFY(resolves.isEmpty() && singles.isEmpty() && batches.isEmpty() && windows.isEmpty());
+    }
+
+    void optionalRecommendationsContinueMusic() {
+        QTemporaryDir root;
+        QVERIFY(root.isValid());
+        videre::Store store(root.path());
+        videre::App app(store);
+        std::unique_ptr<QWidget> queue(videre::createQueue(app));
+        auto *autoplay = queue->findChild<QAction *>("autoplayNext");
+        auto *recommend = queue->findChild<QAction *>("autoplayRecommendations");
+        QVERIFY(autoplay && recommend && recommend->isEnabled());
+        QVERIFY(!recommend->isChecked());
+        recommend->trigger();
+        QVERIFY(store.setting("autoplayRecommendations", false).toBool());
+        autoplay->trigger();
+        QVERIFY(!recommend->isEnabled());
+        autoplay->trigger();
+        queue.reset(videre::createQueue(app));
+        recommend = queue->findChild<QAction *>("autoplayRecommendations");
+        QVERIFY(recommend && recommend->isEnabled() && recommend->isChecked());
+
+        auto first = tracks().first();
+        first.isPublic = true;
+        auto related = tracks().last();
+        related.kind = videre::Kind::Video;
+        related.author = "Another artist";
+        related.authorId = "creator";
+        related.isPublic = true;
+        connect(&app, &videre::App::resolveRequested, &app,
+                [&app, related](quint64 id, const videre::MediaItem &item) {
+            videre::Source source;
+            source.item = item;
+            source.url = QUrl("https://example.invalid/media");
+            source.extra["recommendations"] = QJsonArray{related.toJson()};
+            emit app.resolved(id, source);
+        });
+        app.play(first);
+        QTRY_VERIFY(!app.source().url.isEmpty());
+        auto state = app.state();
+        state.status = videre::PlaybackStatus::Playing;
+        state.positionMs = state.durationMs;
+        app.updateState(state);
+        app.finished();
+        QCOMPARE(app.queue().size(), 2);
+        QCOMPARE(app.state().item.id, related.id);
+        QCOMPARE(app.state().item.kind, videre::Kind::Song);
+        QCOMPARE(app.state().item.extra["source"].toString(), "autoplay");
+    }
+
     void savedAndSharedQueues() {
         QTemporaryDir root;
         QVERIFY(root.isValid());

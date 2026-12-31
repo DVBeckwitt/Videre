@@ -14,6 +14,7 @@ add_library(videre_playback STATIC
   sound_panel.cpp sound_panel.h
   transport.cpp transport.h
   transport_button.cpp transport_button.h
+  upcoming_track.h
   video_surface.cpp video_surface.h
   waveform_slider.cpp waveform_slider.h)
 target_link_libraries(videre_playback PUBLIC videre_core PRIVATE

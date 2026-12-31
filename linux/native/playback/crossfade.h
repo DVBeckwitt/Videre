@@ -3,6 +3,7 @@
 #include "engine.h"
 #include "local_revision.h"
 #include "sound_panel.h"
+#include "upcoming_track.h"
 
 #include <QElapsedTimer>
 #include <QPointer>
@@ -49,14 +50,11 @@ public:
             return;
         if (!attempted_) {
             attempted_ = true;
-            const auto index = app_.currentIndex() + 1;
-            if (index <= 0 || index >= app_.queue().size())
+            const auto *next = upcomingTrack(app_);
+            if (!next || (!fadeMs && (!state.item.url.isLocalFile() || !sound.gaplessFor(*next))))
                 return;
-            const auto &next = app_.queue().at(index);
-            if (fadeMs == 0 && (!state.item.url.isLocalFile() || !sound.gaplessFor(next)))
-                return;
-            item_ = next;
-            if (!stillNext() || !item_.url.isLocalFile() || (fadeMs && item_.kind != Kind::LocalAudio) ||
+            item_ = *next;
+            if (!item_.url.isLocalFile() || (fadeMs && item_.kind != Kind::LocalAudio) ||
                 item_.durationMs < 2 * fadeMs || !app_.store().setting("autoplayNext", true).toBool() ||
                 app_.store().progress(item_) > 0)
                 return;
@@ -175,11 +173,8 @@ private:
     }
 
     bool stillNext() const {
-        const auto index = app_.currentIndex() + 1;
-        if (index <= 0 || index >= app_.queue().size() || app_.shuffled() ||
-            app_.repeat() == Repeat::One)
-            return false;
-        return matches(app_.queue().at(index));
+        const auto *next = upcomingTrack(app_);
+        return next && matches(*next);
     }
 
     void prepare(quint64 id, const Source &source) {

@@ -181,6 +181,15 @@ private slots:
         p.store.setSetting("incognito", false);
         send();
         QVERIFY(line->isVisible());
+        p.state.item.extra["sponsorSegmentsRemoved"] = true;
+        p.app.updateState(p.state);
+        send();
+        QVERIFY(line->isHidden());
+        QVERIFY(line->text().isEmpty());
+        p.state.item.extra.remove("sponsorSegmentsRemoved");
+        p.app.updateState(p.state);
+        send();
+        QVERIFY(line->isVisible());
         p.state.item.id = "next";
         p.app.updateState(p.state);
         QVERIFY(line->isHidden());

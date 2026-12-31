@@ -1,5 +1,6 @@
 #include "reader.h"
 
+#include "library/CompactLyrics.h"
 #include "library/LyricsDialog.h"
 #include <QDialog>
 #include <QDialogButtonBox>
@@ -84,13 +85,13 @@ private:
     void playback(const PlayerState &state) {
         stamp->setEnabled(
             (state.status == PlaybackStatus::Playing || state.status == PlaybackStatus::Paused) &&
-            state.item.key() == recording);
+            state.item.key() == recording && library::lyricTimingAvailable(state.item));
     }
 
     void stampLine() {
         const auto &state = app.state();
-        if (state.item.key() != recording || state.positionMs < 0 ||
-            state.positionMs > library::maxLyricTimeMs)
+        if (state.item.key() != recording || !library::lyricTimingAvailable(state.item) ||
+            state.positionMs < 0 || state.positionMs > library::maxLyricTimeMs)
             return;
         if (!library::stampLyricLine(edit, state.positionMs - delay))
             status->setText(tr("Choose a lyric line and check the file offset and song delay."));

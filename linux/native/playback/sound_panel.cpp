@@ -30,7 +30,8 @@ QString outputKey(const QString &name) {
 }
 
 bool localAlbumTrack(const MediaItem &item) {
-    return !item.live && item.url.isLocalFile() && item.url.authority().isEmpty() &&
+    return !item.live && !item.extra["sponsorSegmentsRemoved"].toBool() && item.url.isLocalFile() &&
+           item.url.authority().isEmpty() &&
            (item.kind == Kind::LocalAudio || (item.kind == Kind::Song && item.extra["downloaded"].toBool()));
 }
 

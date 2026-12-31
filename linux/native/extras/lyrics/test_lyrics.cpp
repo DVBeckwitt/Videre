@@ -604,6 +604,7 @@ private slots:
         emit app.windowRequested("compact-lyrics");
         QPointer<QDialog> widget = dialog("compactLyrics");
         QVERIFY(widget && !widget->parentWidget());
+        QVERIFY(!widget->testAttribute(Qt::WA_QuitOnClose));
         QVERIFY(widget->windowFlags().testFlag(Qt::WindowStaysOnTopHint));
         auto *line = widget->findChild<QLabel *>("timedLyrics");
         auto *plain = widget->findChild<QPlainTextEdit *>("plainLyrics");
@@ -611,6 +612,7 @@ private slots:
         auto *restore = widget->findChild<QPushButton *>("compactRestore");
         QVERIFY(line && plain && toggle && restore);
         QCOMPARE(line->text(), "Cue A");
+        QCOMPARE(line->accessibleDescription(), "Cue A");
         QVERIFY(line->isVisible() && !plain->isVisible());
         QVERIFY(toggle->isEnabled() && restore->isEnabled());
         emit app.windowRequested("compact-lyrics");
@@ -639,6 +641,7 @@ private slots:
         state.item.title = "Another song";
         app.updateState(state);
         QVERIFY(!line->isVisible() && line->text().isEmpty());
+        QVERIFY(line->accessibleDescription().isEmpty());
         QVERIFY(!plain->isVisible());
         QCOMPARE(inlineLines.last().first().toString(), state.item.key());
         QVERIFY(inlineLines.last().last().toString().isEmpty());
@@ -656,6 +659,21 @@ private slots:
         app.updateState(state);
         QVERIFY(line->text().isEmpty() && !restore->isEnabled() && !toggle->isEnabled());
         state.item = song;
+        app.updateState(state);
+        QCOMPARE(line->text(), "Cue A");
+        Source replacement;
+        replacement.item = song;
+        const auto updates = inlineLines.size();
+        emit app.playRequested(replacement, state.positionMs);
+        emit sources.localVideoChanged();
+        QTRY_VERIFY(inlineLines.size() > updates);
+        QCOMPARE(inlineLines.last().last().toString(), "Cue A");
+        emit sources.localVideoChanged();
+        state.status = PlaybackStatus::Stopped;
+        app.updateState(state);
+        QCoreApplication::processEvents();
+        QVERIFY(line->text().isEmpty() && !restore->isEnabled() && !toggle->isEnabled());
+        state.status = PlaybackStatus::Paused;
         app.updateState(state);
         QCOMPARE(line->text(), "Cue A");
         store.setSetting("incognito", true);
@@ -676,6 +694,95 @@ private slots:
         QTRY_VERIFY(widget.isNull());
         QVERIFY(!store.setting(key).isValid());
         QVERIFY(!inlineLines.isEmpty() && inlineLines.last().last().toString().isEmpty());
+    }
+
+    void compactWindowClosesWithApp() {
+        QTemporaryDir folder;
+        Store store(folder.path());
+        QPointer<QDialog> compact;
+        {
+            App app(store);
+            installLyrics(app);
+            PlayerState state;
+            state.item.kind = Kind::Song;
+            state.item.id = "Synthetic01";
+            state.status = PlaybackStatus::Paused;
+            store.setSetting(library::lyricStorageKey(state.item), "[00:00.000]Fixture");
+            store.setSetting("miniPlayerLyrics", true);
+            app.updateState(state);
+            emit app.windowRequested("mini-lyrics-show");
+            emit app.windowRequested("compact-lyrics");
+            compact = dialog("compactLyrics");
+            QVERIFY(compact && compact->isVisible());
+        }
+        QTRY_VERIFY(compact.isNull());
+    }
+
+    void editedDownloadUsesOriginalTextWithoutTiming() {
+        QTemporaryDir folder;
+        Store store(folder.path());
+        App app(store);
+        installLyrics(app);
+        auto &sources = PlaybackSources::forApp(app);
+        PlayerState state;
+        state.item.kind = Kind::Song;
+        state.item.id = "Synthetic01";
+        state.status = PlaybackStatus::Playing;
+        state.positionMs = 2750;
+        state.durationMs = 30000;
+        state.seekable = true;
+        const auto key = library::lyricStorageKey(state.item);
+        const auto original = QStringLiteral("[00:00.000]First cue\n[00:02.000]Second cue");
+        store.setSetting(key, original);
+        store.setSetting("miniPlayerLyrics", true);
+        app.updateState(state);
+        QSignalSpy lines(&sources, &PlaybackSources::lyricLineChanged);
+        QSignalSpy seeks(&app, &App::seekRequested);
+        emit app.windowRequested("mini-lyrics-show");
+        emit sources.lyricsRequested(state.item);
+        QPointer<QDialog> reader = dialog("onlineLyrics");
+        QVERIFY(reader);
+        auto *timed = reader->findChild<QListWidget *>("timedLyrics");
+        QVERIFY(timed);
+        QCOMPARE(timed->currentRow(), 1);
+        emit app.windowRequested("compact-lyrics");
+        QPointer<QDialog> widget = dialog("compactLyrics");
+        QVERIFY(widget);
+        auto *cue = widget->findChild<QLabel *>("timedLyrics");
+        auto *plain = widget->findChild<QPlainTextEdit *>("plainLyrics");
+        QVERIFY(cue && plain);
+        QCOMPARE(cue->text(), "Second cue");
+        state.item.extra["downloaded"] = true;
+        state.item.extra["sponsorSegmentsRemoved"] = true;
+        app.updateState(state);
+        QCOMPARE(timed->currentRow(), -1);
+        auto *notice = reader->findChild<QLabel *>("editedLyricsNotice");
+        QVERIFY(notice && notice->isVisible());
+        QVERIFY(!cue->isVisible() && cue->text().isEmpty());
+        QVERIFY(plain->isVisible() && plain->toPlainText().contains("First cue"));
+        QVERIFY(!plain->toPlainText().contains("[00:"));
+        QVERIFY(lines.last().last().toString().isEmpty());
+        emit timed->itemActivated(timed->item(0));
+        QVERIFY(seeks.isEmpty());
+        reader->findChild<QPushButton *>("editLyrics")->click();
+        QPointer<QDialog> editor = reader->findChild<QDialog *>("editSongLyrics");
+        QVERIFY(editor);
+        auto *stamp = editor->findChild<QPushButton *>("stampLyrics");
+        QVERIFY(stamp && !stamp->isEnabled());
+        state.item.extra = {};
+        app.updateState(state);
+        QCOMPARE(timed->currentRow(), 1);
+        QVERIFY(!notice->isVisible());
+        QCOMPARE(cue->text(), "Second cue");
+        QCOMPARE(lines.last().last().toString(), "Second cue");
+        QVERIFY(stamp->isEnabled());
+        editor->reject();
+        emit timed->itemActivated(timed->item(0));
+        QCOMPARE(seeks.size(), 1);
+        QCOMPARE(store.setting(key).toString(), original);
+        reader->close();
+        widget->close();
+        QTRY_VERIFY(reader.isNull() && widget.isNull());
     }
 
     void compactReaderRequiresAuthorizedLocalTrack() {

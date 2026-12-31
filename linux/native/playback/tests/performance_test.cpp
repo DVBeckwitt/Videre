@@ -101,20 +101,50 @@ private slots:
         QVERIFY(network.isEmpty());
     }
 
+    void boundedRepeatPrefetch() {
+        QTemporaryDir root;
+        QVERIFY(root.isValid());
+        const auto queue = songs(root, 3);
+        QCOMPARE(queue.size(), 3);
+        Store store(root.filePath("profile"));
+        PlaybackPreferences options;
+        options.localPrefetch = 5;
+        options.save(store);
+        App app(store);
+        QStringList validated;
+        app.setLocalValidator([&](const MediaItem &item) {
+            validated.append(item.id);
+            return true;
+        });
+        simulatePlayback(app);
+        LocalPrefetch prefetch(app);
+        QSignalSpy hints(&prefetch, &LocalPrefetch::requested);
+        app.playQueue(queue, 2);
+        QTRY_COMPARE(app.state().status, PlaybackStatus::Playing);
+        QCOMPARE(validated, QStringList{"2"});
+        app.setRepeat(Repeat::All);
+        QTRY_COMPARE(hints.size(), 2);
+        QCOMPARE(hints.first().at(0).toUrl(), queue.first().url);
+        QCOMPARE(hints.last().at(0).toUrl(), queue.at(1).url);
+        QCOMPARE(validated, QStringList({"2", "0", "1"}));
+    }
+
     void skipReplacedDownloads() {
         QTemporaryDir root;
         QVERIFY(root.isValid());
-        auto queue = songs(root, 4);
-        QCOMPARE(queue.size(), 4);
+        auto queue = songs(root, 6);
+        QCOMPARE(queue.size(), 6);
         for (int i = 1; i < queue.size(); ++i) {
             auto &song = queue[i];
             song.kind = Kind::Song;
             song.extra = {{"downloaded", true}, {"downloadFormat", "wav"},
                           {"downloadBytes", QFile(song.url.toLocalFile()).size()}};
         }
+        queue[4].extra["sponsorSegmentsRemoved"] = true;
+        queue[4].extra["sponsorEditId"] = "first-edit";
         Store store(root.filePath("profile"));
         PlaybackPreferences options;
-        options.localPrefetch = 3;
+        options.localPrefetch = 5;
         options.save(store);
         App app(store);
         app.setLocalValidator([](const MediaItem &) { return true; });
@@ -123,6 +153,10 @@ private slots:
                 current.extra["downloadBytes"] = 2000;
             if (current.id == "2")
                 current.extra["downloadFormat"] = "flac";
+            if (current.id == "3")
+                current.extra["sponsorSegmentsRemoved"] = true;
+            if (current.id == "4")
+                current.extra["sponsorEditId"] = "replacement";
             return std::optional{current};
         };
         simulatePlayback(app);

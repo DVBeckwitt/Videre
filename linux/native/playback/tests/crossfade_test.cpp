@@ -81,7 +81,7 @@ struct Player {
         app.setLocalValidator([this, id = second.id](const MediaItem &item) {
             if (item.id != id)
                 return true;
-            if (app.currentIndex() == 0)
+            if (app.queue().at(app.currentIndex()).id != id)
                 ++preflightChecks;
             else
                 ++playbackChecks;
@@ -214,6 +214,9 @@ private slots:
         next.live = true;
         QVERIFY(!panel->gaplessFor(next));
         next.live = false;
+        next.extra["sponsorSegmentsRemoved"] = true;
+        QVERIFY(!panel->gaplessFor(next));
+        next.extra.remove("sponsorSegmentsRemoved");
         next.extra["cueStartUs"] = 0;
         QVERIFY(!panel->gaplessFor(next));
         next.extra.remove("cueStartUs");
@@ -260,6 +263,25 @@ private slots:
         QCOMPARE_GE(player.firstPlayingMs, resumeMs);
         QTRY_VERIFY(player.app.state().seekable && player.app.state().positionMs > resumeMs);
         QCOMPARE(player.preflightChecks, 1);
+        QCOMPARE(player.playbackChecks, 1);
+        QCOMPARE(player.requests, 2);
+    }
+
+    void repeatAlbumFromLastTrack() {
+        QTemporaryDir profile;
+        QVERIFY(profile.isValid());
+        Player player(profile.path(), first, Transition::Gapless);
+        player.app.setRepeat(Repeat::All);
+        player.app.playQueue(album(), 1);
+        QTRY_VERIFY_WITH_TIMEOUT(player.preflightChecks > 0 || player.requests > 1, timeoutMs);
+        QCOMPARE(player.requests, 1);
+        QCOMPARE(player.preflightChecks, 1);
+        QCOMPARE(player.app.currentIndex(), 1);
+        QTRY_VERIFY_WITH_TIMEOUT(player.firstPlayingMs >= 0 || !player.error.isEmpty(), timeoutMs);
+        QVERIFY2(player.error.isEmpty(), qPrintable(player.error));
+        QCOMPARE(player.app.currentIndex(), 0);
+        QCOMPARE(player.app.state().item.id, first.id);
+        QCOMPARE(player.secondStart, 0);
         QCOMPARE(player.playbackChecks, 1);
         QCOMPARE(player.requests, 2);
     }

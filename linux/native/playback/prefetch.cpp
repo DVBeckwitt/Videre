@@ -1,5 +1,6 @@
 #include "prefetch.h"
 #include "performance.h"
+#include "upcoming_track.h"
 
 #include <QFile>
 #include <QScopeGuard>
@@ -104,7 +105,7 @@ void LocalPrefetch::cancel() {
 
 void LocalPrefetch::refresh() {
     cancel();
-    if (!limit_ || app_.shuffled() || app_.repeat() == Repeat::One) {
+    if (!limit_ || !upcomingTrack(app_)) {
         prepared_.clear();
         return;
     }
@@ -114,16 +115,18 @@ void LocalPrefetch::refresh() {
         queue.at(index).key() != app_.state().item.key() || !app_.canSaveQueue())
         return;
     QHash<QUrl, LocalRevision> retained;
-    for (int i = index + 1; i < queue.size() && i <= index + limit_; ++i) {
-        const auto &item = queue.at(i);
-        if (!localSong(item))
+    for (int distance = 1; distance <= limit_; ++distance) {
+        const auto *item = upcomingTrack(app_, distance);
+        if (!item)
+            break;
+        if (!localSong(*item))
             continue;
-        const auto revision = localRevision(item);
-        const auto old = prepared_.constFind(item.url);
+        const auto revision = localRevision(*item);
+        const auto old = prepared_.constFind(item->url);
         if (old != prepared_.cend() && old.value() == revision)
-            retained.insert(item.url, revision);
+            retained.insert(item->url, revision);
         else
-            upcoming_.append(item);
+            upcoming_.append(*item);
     }
     prepared_ = std::move(retained);
     next();
