@@ -103,11 +103,26 @@ bool soundOptions(const QJsonValue &value) {
     return true;
 }
 
+}
+
 bool playlistContext(const QJsonValue &id) {
     static const QRegularExpression playlist(R"(\A(?:local:|PL|UU|LL|FL|RD|OLAK5uy_)[A-Za-z0-9_-]{1,240}\z)");
     return playlist.match(id.toString()).hasMatch();
 }
 
+void copyPlaylistContext(const QJsonObject &source, QJsonObject &target) {
+    const auto id = source.value("playlistId");
+    if (!playlistContext(id)) {
+        target.remove("playlistId");
+        target.remove("playlistOccurrence");
+        return;
+    }
+    target.insert("playlistId", id);
+    const int occurrence = source.value("playlistOccurrence").toInt(-1);
+    if (occurrence >= 0)
+        target.insert("playlistOccurrence", occurrence);
+    else
+        target.remove("playlistOccurrence");
 }
 
 bool portableBucket(const QString &name) {
@@ -283,9 +298,9 @@ bool portableMedia(MediaItem &item, const QString &bucket) {
         if (item.extra.value(key).isBool())
             meta.insert(key, item.extra.value(key));
     }
+    if (item.kind == Kind::Song || (item.kind == Kind::Video && bucket == "history"))
+        copyPlaylistContext(item.extra, meta);
     if (item.kind == Kind::Song) {
-        if (playlistContext(item.extra.value("playlistId")))
-            meta.insert("playlistId", item.extra.value("playlistId"));
         const auto records = item.extra.value("musicPlays").toArray();
         QJsonArray plays;
         for (qsizetype index = qMax<qsizetype>(0, records.size() - 8); index < records.size(); ++index) {
@@ -297,8 +312,7 @@ bool portableMedia(MediaItem &item, const QString &bucket) {
                 !QDateTime::fromMSecsSinceEpoch(at).isValid())
                 continue;
             QJsonObject clean{{"timeMs", at}, {"playedMs", heard}, {"durationMs", length}};
-            if (playlistContext(play.value("playlistId")))
-                clean.insert("playlistId", play.value("playlistId"));
+            copyPlaylistContext(play, clean);
             if (play.value("source") == "autoplay")
                 clean["source"] = "autoplay";
             if (play.value("skipped").toBool())

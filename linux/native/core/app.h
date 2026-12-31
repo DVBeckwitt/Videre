@@ -34,6 +34,7 @@ public:
                           const std::function<bool(const MediaItem &)> &matchesOriginal = {});
     void setEpisodeResolver(std::function<std::optional<MediaItem>(const QString &)> resolver);
     void removeAt(int index);
+    bool editQueue(const Items &items, int currentIndex);
     void move(int from, int to);
     void playIndex(int index);
     void clearQueue();

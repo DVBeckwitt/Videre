@@ -62,7 +62,8 @@ inline MediaItem storedPlaybackItem(MediaItem item) {
     QJsonObject extra;
     for (const auto key : {"libraryPath", "downloaded", "mime", "artist", "genre", "isShort", "published",
                            "viewCount", "likeCount", "keywords", "watchedAt", "positionMs", "source",
-                           "syncTimelineId", "artistCredits", "albumPlaylistId", "playlistId", "playlistTitle"}) {
+                           "syncTimelineId", "artistCredits", "albumPlaylistId", "playlistId", "playlistTitle",
+                           "playlistOccurrence"}) {
         if (item.extra.contains(key))
             extra.insert(key, item.extra.value(key));
     }

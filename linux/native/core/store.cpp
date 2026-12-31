@@ -129,8 +129,7 @@ QJsonArray recentPlays(const QJsonObject &previous, const MediaItem &current) {
                          {"durationMs", previous.value("durationMs").toInteger()},
                          {"source", extra.value("source").toString()},
                          {"skipped", extra.value("skipped").toBool()}};
-        if (!extra.value("playlistId").toString().isEmpty())
-            play["playlistId"] = extra.value("playlistId");
+        profile::copyPlaylistContext(extra, play);
         if (authenticatedOrigin(extra))
             play["authenticated"] = true;
         if (unlistedOrigin(extra))
@@ -761,7 +760,8 @@ void Store::removeMusicHistory(const QString &trackId, qint64 playedAt, const QS
                 extra["watchedAt"] = at.toString(Qt::ISODateWithMs);
                 extra["positionMs"] = 0;
                 extra.remove("playlistTitle");
-                for (auto key : {"playedMs", "source", "skipped", "playlistId", "authenticated", "isListed"})
+                profile::copyPlaylistContext(prior, extra);
+                for (auto key : {"playedMs", "source", "skipped", "authenticated", "isListed"})
                     extra.insert(key, prior.value(key));
                 if (restrictedPlaybackOrigin(extra))
                     data["isPublic"] = false;

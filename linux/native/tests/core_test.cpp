@@ -326,10 +326,11 @@ private slots:
         s.store.save("ignoredMusic", ignored);
         auto heard = video("id987654321");
         heard.kind = Kind::Song;
-        heard.extra = {{"playlistId", "local:old"}, {"playedMs", 3000},
+        heard.extra = {{"playlistId", "local:old"}, {"playlistOccurrence", 0}, {"playedMs", 3000},
                        {"watchedAt", "2026-01-01T04:12:17.000Z"}};
         s.store.save("history", heard);
         heard.extra.insert("playlistId", "local:new");
+        heard.extra.insert("playlistOccurrence", 1);
         heard.extra.insert("watchedAt", "2026-12-31T04:12:17.000Z");
         s.store.save("history", heard);
         const QString hash(64, 'a');
@@ -354,7 +355,9 @@ private slots:
         QCOMPARE(s.store.items("ignoredMusic").value(0).id, ignored.id);
         const auto extra = s.store.items("history").value(0).extra;
         QCOMPARE(extra.value("playlistId").toString(), "local:new");
+        QCOMPARE(extra.value("playlistOccurrence").toInt(-1), 1);
         QCOMPARE(extra.value("musicPlays").toArray().at(0).toObject().value("playlistId").toString(), "local:old");
+        QCOMPARE(extra.value("musicPlays").toArray().at(0).toObject().value("playlistOccurrence").toInt(-1), 0);
         QCOMPARE(s.store.setting("ranking/excludedPlaylists").toStringList(), QStringList{hash});
         QCOMPARE(s.store.setting("ranking/musicTimeline").toMap(), timeline);
         QVERIFY(!s.store.setting("watchLearningEnabled", true).toBool());
@@ -641,7 +644,8 @@ private slots:
         for (int i = 1; i <= 3; ++i) {
             const auto playedAt = QDateTime::fromMSecsSinceEpoch(i * 1000).toUTC().toString(Qt::ISODateWithMs);
             song.extra = {{"watchedAt", playedAt}, {"playedMs", i * 500},
-                          {"playlistId", QString("local:%1").arg(i)}, {"playlistTitle", "set"}};
+                          {"playlistId", QString("local:%1").arg(i)}, {"playlistTitle", "set"},
+                          {"playlistOccurrence", i - 1}};
             s.store.save("history", song);
             auto event = video(QString::number(i));
             event.kind = Kind::Song;
@@ -657,6 +661,7 @@ private slots:
         s.store.removeMusicHistory(song.id, 3000);
         QCOMPARE(s.store.items("history").first().extra.value("playedMs").toInt(), 500);
         QCOMPARE(s.store.items("history").first().extra.value("playlistId").toString(), "local:1");
+        QCOMPARE(s.store.items("history").first().extra.value("playlistOccurrence").toInt(-1), 0);
         QVERIFY(!s.store.items("history").first().extra.contains("playlistTitle"));
         const auto savedAt = QDateTime::currentMSecsSinceEpoch();
         s.store.save("favorites", song);
@@ -1160,6 +1165,135 @@ private slots:
         emit s.app.resolved(requests.first().first().toULongLong(), source);
         QTRY_VERIFY(!s.store.items("playbackQueue").value(0).isPublic);
         QVERIFY(restrictedPlaybackOrigin(s.store.items("playbackQueue").first()));
+    }
+
+    void playlistVideoPositionSurvivesProfileTransfer() {
+        Session s;
+        auto selected = video("video123456");
+        selected.isPublic = true;
+        selected.extra = {{"playlistId", "PLvideos"}, {"playlistOccurrence", 1}};
+        s.store.save("history", selected);
+        s.store.setProgress(selected, 9000);
+        Session restored;
+        QString error;
+        QVERIFY2(restored.store.importProfile(s.store.exportProfile(), true, &error), qPrintable(error));
+        const auto saved = restored.store.items("history").first();
+        QCOMPARE(saved.extra.value("playlistId").toString(), "PLvideos");
+        QCOMPARE(saved.extra.value("playlistOccurrence").toInt(-1), 1);
+        QCOMPARE(restored.store.progress(saved), 9000);
+        selected.extra["playlistOccurrence"] = -1;
+        s.store.save("history", selected);
+        const auto rows = s.store.exportProfile().value("collections").toObject().value("history").toArray();
+        QVERIFY(!rows.first().toObject().value("extra").toObject().contains("playlistOccurrence"));
+    }
+
+    void resolvedPlaylistRetainsTheSelectedOccurrenceOnlyForTheSamePublicSong() {
+        Session s;
+        auto selected = catalogSong();
+        selected.extra = {{"playlistId", "local:mix"}, {"playlistTitle", "Mix"}, {"playlistOccurrence", 1}};
+        QSignalSpy requests(&s.app, &App::resolveRequested);
+        for (bool restricted : {false, true}) {
+            s.app.play(selected);
+            QTRY_COMPARE(requests.size(), 1);
+            Source source;
+            source.item = catalogSong();
+            source.item.extra["authenticated"] = restricted;
+            source.url = QUrl("https://example.invalid/music");
+            emit s.app.resolved(requests.takeFirst().first().toULongLong(), source);
+            s.advance(6000);
+            const auto saved = s.store.items("history").first();
+            QCOMPARE(saved.extra.value("playlistOccurrence").toInt(-1), restricted ? -1 : 1);
+            QCOMPARE(saved.extra.contains("playlistId"), !restricted);
+            s.app.stop();
+        }
+    }
+
+    void replacingQueueWithSameStorageInvalidatesOldSelection() {
+        Session s;
+        s.app.enqueue({catalogSong(), video("next")});
+        const auto before = s.app.queue();
+        s.app.playQueue(before);
+        QVERIFY(s.app.queue().constData() != before.constData());
+        QCOMPARE(s.app.queue().at(0).key(), before.at(0).key());
+    }
+
+    void editingPrivateQueueKeepsThePlayingOccurrence() {
+        Session s;
+        s.allowRemote();
+        auto first = catalogSong();
+        first.extra = {{"playlistId", "PLsongs"}, {"playlistTitle", "Songs"}, {"playlistOccurrence", 0}};
+        auto current = first;
+        current.extra["playlistOccurrence"] = 1;
+        s.store.setSetting("incognito", true);
+        s.app.playQueue({first, current, video("old")}, 1);
+        QTRY_VERIFY(!s.app.source().url.isEmpty());
+        s.advance(12500);
+        s.store.setSetting("incognito", false);
+        const auto url = s.app.source().url;
+        QSignalSpy changed(&s.app, &App::queueChanged);
+        QSignalSpy stopped(&s.app, &App::stopRequested);
+        QVERIFY(!s.app.editQueue({first, current}, 0));
+        QVERIFY(changed.isEmpty());
+        QVERIFY(s.app.editQueue({first, video("new"), current}, 2));
+        QCOMPARE(changed.size(), 1);
+        QVERIFY(stopped.isEmpty());
+        QCOMPARE(s.app.currentIndex(), 2);
+        QCOMPARE(s.app.queue().at(0).toJson(), first.toJson());
+        QCOMPARE(s.app.queue().at(1).id, "new");
+        QCOMPARE(s.app.queue().at(2).toJson(), current.toJson());
+        QCOMPARE(s.app.source().url, url);
+        QCOMPARE(s.app.source().item.toJson(), current.toJson());
+        QCOMPARE(s.app.state().status, PlaybackStatus::Playing);
+        QCOMPARE(s.app.state().positionMs, 12500);
+        QVERIFY(!s.app.canSaveQueue());
+        s.advance(15000, PlaybackStatus::Paused);
+        QCOMPARE(s.store.progress(current), 0);
+        QCOMPARE(s.store.count("history"), 0);
+    }
+
+    void invalidOrLockedQueueEditsAreAtomic() {
+        Session s;
+        const auto active = video("current");
+        const auto other = video("other");
+        auto channel = video("channel");
+        channel.kind = Kind::Channel;
+        s.app.enqueue({active, other});
+        QSignalSpy changed(&s.app, &App::queueChanged);
+        QVERIFY(!s.app.editQueue({active}, -1));
+        QVERIFY(!s.app.editQueue({active}, 1));
+        QVERIFY(!s.app.editQueue({other, active}, 0));
+        QVERIFY(!s.app.editQueue({active, channel}, 0));
+        QVERIFY(changed.isEmpty());
+        s.store.setSetting("queueLocked", true);
+        changed.clear();
+        QVERIFY(!s.app.editQueue({other, active}, 1));
+        QVERIFY(changed.isEmpty());
+        QCOMPARE(s.app.currentIndex(), 0);
+        QCOMPARE(s.app.queue().size(), 2);
+        QCOMPARE(s.app.queue().first().id, active.id);
+        QCOMPARE(s.app.queue().last().id, other.id);
+    }
+
+    void stoppedQueueEditRestoresTheSelectedDuplicate() {
+        QTemporaryDir dir;
+        Store store(dir.path());
+        const auto song = catalogSong();
+        {
+            App app(store);
+            app.enqueue({song, song, video("last")});
+            QSignalSpy started(&app, &App::playRequested);
+            QVERIFY(app.editQueue({video("first"), song, song}, 2));
+            QVERIFY(started.isEmpty());
+            QCOMPARE(app.state().status, PlaybackStatus::Stopped);
+            QCOMPARE(app.currentIndex(), 2);
+        }
+        App restored(store);
+        QCOMPARE(restored.currentIndex(), 2);
+        QCOMPARE(restored.queue().size(), 3);
+        QCOMPARE(restored.queue().first().id, "first");
+        QCOMPARE(restored.queue().at(1).id, song.id);
+        QCOMPARE(restored.queue().last().id, song.id);
+        QCOMPARE(restored.state().item.id, song.id);
     }
 
     void queueNavigationKeepsActiveIdentity() {

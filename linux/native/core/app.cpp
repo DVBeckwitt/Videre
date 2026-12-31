@@ -46,6 +46,17 @@ bool musicTrack(const MediaItem &item) {
     return item.kind == Kind::Song || item.kind == Kind::LocalAudio;
 }
 
+void preservePlaylist(const MediaItem &requested, MediaItem &resolved) {
+    if (!requested.extra.contains("playlistId") || requested.key() != resolved.key() || resolved.live ||
+        resolved.kind == Kind::Episode || restrictedPlaybackOrigin(requested) || restrictedPlaybackOrigin(resolved) ||
+        requested.extra.value("sponsorEditId") != resolved.extra.value("sponsorEditId"))
+        return;
+    profile::copyPlaylistContext(requested.extra, resolved.extra);
+    const auto title = requested.extra.value("playlistTitle");
+    if (resolved.extra.contains("playlistId") && title.isString())
+        resolved.extra["playlistTitle"] = title.toString().left(512);
+}
+
 }
 
 class App::Impl {
@@ -459,6 +470,7 @@ App::App(Store &store, QObject *parent) : QObject(parent), d(std::make_unique<Im
             d->source.item = d->state.item;
         if (d->state.item.extra.value("source") == "autoplay")
             d->source.item.extra["source"] = "autoplay";
+        preservePlaylist(d->state.item, d->source.item);
         d->state.item = d->source.item;
         if (d->pendingResume && !d->privatePlayback && !d->state.item.live &&
             d->state.item.durationMs > 0) {
@@ -531,7 +543,7 @@ void App::replaceLocalFile(const QUrl &previous, const MediaItem &replacement,
             continue;
         const auto context = d->queue.at(i).extra;
         auto updated = replacement;
-        for (const auto field : {"source", "playlistId", "playlistTitle"}) {
+        for (const auto field : {"source", "playlistId", "playlistTitle", "playlistOccurrence"}) {
             if (context.contains(field))
                 updated.extra.insert(field, context.value(field));
         }
@@ -547,7 +559,7 @@ void App::replaceLocalFile(const QUrl &previous, const MediaItem &replacement,
             const auto metadata = d->history.extra;
             d->history = storedPlaybackItem(current);
             for (const auto field : {"watchedAt", "positionMs", "playedMs", "skipped", "musicPlays",
-                                     "source", "playlistId", "playlistTitle"}) {
+                                     "source", "playlistId", "playlistTitle", "playlistOccurrence"}) {
                 if (metadata.contains(field))
                     d->history.extra.insert(field, metadata.value(field));
             }
@@ -686,7 +698,10 @@ void App::resumeQueue(const Items &items, int index, qint64 startMs) {
         notice(tr("The queue contains an item that cannot be played."));
         return;
     }
-    d->queue = items;
+    if (d->queue.constData() == items.constData())
+        d->queue.detach();
+    else
+        d->queue = items;
     d->resetQueuePrivacy();
     d->index = index;
     d->altered();
@@ -745,6 +760,18 @@ void App::removeAt(int index) {
         emit stateChanged(d->state);
     }
     d->altered(index);
+}
+
+bool App::editQueue(const Items &items, int currentIndex) {
+    if (d->index < 0 || d->index >= d->queue.size() || currentIndex < 0 || currentIndex >= items.size() ||
+        store().setting("queueLocked", false).toBool() ||
+        items.at(currentIndex).toJson() != d->queue.at(d->index).toJson() ||
+        !std::all_of(items.cbegin(), items.cend(), [](const auto &item) { return item.isPlayable(); }))
+        return false;
+    d->queue = items;
+    d->index = currentIndex;
+    d->altered();
+    return true;
 }
 
 void App::move(int from, int to) {
