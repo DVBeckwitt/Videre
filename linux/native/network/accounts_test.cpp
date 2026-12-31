@@ -15,6 +15,7 @@
 #include <QPushButton>
 #include <QScopeGuard>
 #include <QSignalSpy>
+#include <QSpinBox>
 #include <QTemporaryDir>
 #include <QTest>
 #include <QTimer>
@@ -26,6 +27,18 @@ namespace {
 
 Instance account(const QString &id, QJsonObject options = {}) {
     return {id, id, QUrl("https://" + id + ".example"), options};
+}
+
+template <typename Inspect> void inspectEditor(Accounts &accounts, Inspect inspect) {
+    QTimer::singleShot(0, &accounts, [&] {
+        auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+        QVERIFY(dialog);
+        const auto close = qScopeGuard([dialog] { dialog->reject(); });
+        auto *buttons = dialog->findChild<QDialogButtonBox *>();
+        QVERIFY(buttons && buttons->button(QDialogButtonBox::Apply));
+        inspect(*dialog, *buttons->button(QDialogButtonBox::Apply));
+    });
+    accounts.edit(nullptr);
 }
 
 QStringList ids(const QList<Instance> &instances) {
@@ -129,6 +142,247 @@ private slots:
         QVERIFY(profileProxy(store) == accounts.proxy());
         QCOMPARE(accounts.proxy().port(), 1080);
         QCOMPARE(accounts.instance("other").id, "other");
+    }
+
+    void invalidProxyPortRequiresCorrection_data() {
+        QTest::addColumn<QJsonValue>("savedPort");
+        QTest::newRow("zero") << QJsonValue(0);
+        QTest::newRow("too-large") << QJsonValue(65536);
+        QTest::newRow("fraction") << QJsonValue(9050.5);
+        QTest::newRow("string") << QJsonValue("9050");
+        QTest::newRow("boolean") << QJsonValue(true);
+    }
+
+    void invalidProxyPortRequiresCorrection() {
+        QFETCH(QJsonValue, savedPort);
+        QTemporaryDir root;
+        Store store(root.path());
+        store.setInstances({account("primary")});
+        store.setSetting("network/proxyEnabled", true);
+        store.setSetting("network/proxyPort", savedPort.toVariant());
+        Accounts accounts(store);
+        QVERIFY(!profileProxy(store));
+        QSignalSpy changes(&store, &Store::settingChanged);
+        inspectEditor(accounts, [&](QDialog &dialog, QPushButton &apply) {
+            auto *port = dialog.findChild<QSpinBox *>();
+            QVERIFY(port);
+            apply.click();
+            QVERIFY(changes.isEmpty());
+            QVERIFY(!profileProxy(store));
+            QVERIFY(accounts.routes(false, true).isEmpty());
+            port->setValue(1080);
+            apply.click();
+            QCOMPARE(accounts.proxy().port(), 1080);
+            QCOMPARE(accounts.instance({}).id, "primary");
+        });
+    }
+
+    void malformedProxyChoiceRequiresConfirmation_data() {
+        QTest::addColumn<QJsonValue>("invalid");
+        QTest::addColumn<bool>("corrected");
+        QTest::newRow("string") << QJsonValue("false") << false;
+        QTest::newRow("number") << QJsonValue(1) << true;
+    }
+
+    void malformedProxyChoiceRequiresConfirmation() {
+        QFETCH(QJsonValue, invalid);
+        QFETCH(bool, corrected);
+        QTemporaryDir root;
+        Store store(root.path());
+        store.setInstances({account("primary")});
+        store.setSetting("network/proxyEnabled", invalid.toVariant());
+        Accounts accounts(store);
+        QVERIFY(!profileProxy(store));
+        QVERIFY(accounts.routes(false, true).isEmpty());
+        QSignalSpy changes(&store, &Store::settingChanged);
+        inspectEditor(accounts, [&](QDialog &dialog, QPushButton &apply) {
+            auto *enabled = dialog.findChild<QCheckBox *>("proxyEnabled");
+            QVERIFY(enabled);
+            apply.click();
+            QVERIFY(changes.isEmpty());
+            enabled->setChecked(corrected);
+            apply.click();
+            QVERIFY(profileProxy(store));
+            QCOMPARE(accounts.proxy().type(),
+                     corrected ? QNetworkProxy::Socks5Proxy : QNetworkProxy::NoProxy);
+            QCOMPARE(accounts.instance({}).id, "primary");
+        });
+    }
+
+    void malformedApprovalFlagsStayOff() {
+        QTemporaryDir root;
+        Store store(root.path());
+        store.setSetting("discoveryCache", "off");
+        store.setSetting("network/rankWatch", "true");
+        store.setSetting("network/rankMusic", 1);
+        Accounts accounts(store);
+        inspectEditor(accounts, [&](QDialog &dialog, QPushButton &apply) {
+            auto *cache = dialog.findChild<QCheckBox *>("discoveryCache");
+            QVERIFY(cache && !cache->isChecked());
+            QVERIFY(!accounts.ranked(false));
+            QVERIFY(!accounts.ranked(true));
+            apply.click();
+            QVERIFY(!accounts.ranked(false));
+            QVERIFY(!accounts.ranked(true));
+        });
+    }
+
+    void backupCannotBecomeImplicitPrimary() {
+        QTemporaryDir root;
+        Store store(root.path());
+        store.setInstances(
+            {account("backup", {{"watchBackup", 1}, {"downloadBackup", 2}}), account("other")});
+        Accounts accounts(store);
+        QVERIFY(accounts.routes(false, false).isEmpty());
+        QVERIFY(accounts.routes(false, true).isEmpty());
+        QVERIFY(accounts.downloadRoutes(true).isEmpty());
+        QCOMPARE(ids(accounts.routes(true, false)), QStringList{"backup"});
+        inspectEditor(accounts, [&](QDialog &dialog, QPushButton &apply) {
+            auto *watch = dialog.findChild<QComboBox *>("watchPrimary");
+            auto *downloads = dialog.findChild<QComboBox *>("downloadPrimary");
+            QVERIFY(watch && downloads);
+            watch->setCurrentIndex(watch->findData("other"));
+            downloads->setCurrentIndex(downloads->findData("other"));
+            apply.click();
+            QCOMPARE(ids(accounts.routes(false, false)), QStringList{"other"});
+            QCOMPARE(ids(accounts.routes(false, true)), QStringList({"other", "backup"}));
+            QCOMPARE(ids(accounts.downloadRoutes(true)), QStringList({"other", "backup"}));
+        });
+    }
+
+    void malformedRoutesRequireExplicitRepair() {
+        QTemporaryDir root;
+        Store store(root.path());
+        store.setInstances(
+            {account("first"),
+             account("second", {{"watchPrimary", "true"}, {"musicBackup", "1"}, {"downloadPrimary", 1}}),
+             account("third", {{"musicBackup", 2}})});
+        Accounts accounts(store);
+        QSignalSpy changes(&store, &Store::settingChanged);
+        inspectEditor(accounts, [&](QDialog &dialog, QPushButton &apply) {
+            auto *watch = dialog.findChild<QComboBox *>("watchPrimary");
+            auto *music = dialog.findChild<QComboBox *>("musicBackup1");
+            auto *downloads = dialog.findChild<QComboBox *>("downloadPrimary");
+            QVERIFY(watch && music && downloads);
+            apply.click();
+            QVERIFY(changes.isEmpty());
+            QVERIFY(accounts.routes(false, false).isEmpty());
+            QVERIFY(accounts.downloadRoutes(true).isEmpty());
+            QCOMPARE(ids(accounts.routes(true, true)), QStringList({"first", "third"}));
+            QCOMPARE(watch->currentIndex(), -1);
+            QCOMPARE(music->currentIndex(), -1);
+            QCOMPARE(downloads->currentIndex(), -1);
+            watch->setCurrentIndex(watch->findData("second"));
+            music->setCurrentIndex(0);
+            downloads->setCurrentIndex(0);
+            apply.click();
+            QCOMPARE(ids(accounts.routes(false, false)), QStringList{"second"});
+            QCOMPARE(ids(accounts.routes(true, true)), QStringList({"first", "third"}));
+            QCOMPARE(ids(accounts.downloadRoutes(true)), QStringList{"first"});
+        });
+    }
+
+    void malformedAccountIdsBlockPartialSave_data() {
+        QTest::addColumn<QString>("staleId");
+        QTest::newRow("missing") << QString();
+        QTest::newRow("duplicate") << QString("first");
+    }
+
+    void malformedAccountIdsBlockPartialSave() {
+        QFETCH(QString, staleId);
+        QTemporaryDir root;
+        Store store(root.path());
+        store.setSetting("instances",
+                         QVariantList{QVariantMap{{"id", "first"}, {"url", "https://first.example"}},
+                                      QVariantMap{{"id", staleId}, {"url", "https://stale.example"}}});
+        Accounts accounts(store);
+        QSignalSpy changes(&store, &Store::settingChanged);
+        inspectEditor(accounts, [&](QDialog &dialog, QPushButton &apply) {
+            auto *list = dialog.findChild<QListWidget *>("accountList");
+            auto *audio = dialog.findChild<QComboBox *>("network/audioKbps");
+            QVERIFY(list && audio);
+            audio->setCurrentIndex(audio->findData(128));
+            apply.click();
+            QVERIFY(changes.isEmpty());
+            auto *remove = dialog.findChild<QPushButton *>("removeInstance");
+            QVERIFY(remove);
+            list->setCurrentRow(1);
+            remove->click();
+            apply.click();
+            QCOMPARE(store.instances().size(), 1);
+            QCOMPARE(accounts.instance({}).id, "first");
+            QCOMPARE(accounts.playbackQuality().audioKbps, 128);
+        });
+    }
+
+    void removingDuplicateDoesNotTransferRouteConsent() {
+        QTemporaryDir root;
+        Store store(root.path());
+        store.setSetting(
+            "instances",
+            QVariantList{QVariantMap{{"id", "first"}, {"url", "https://first.example"}},
+                         QVariantMap{{"id", "second"}, {"url", "https://second.example"}},
+                         QVariantMap{{"id", "second"},
+                                     {"url", "https://stale.example"},
+                                     {"options", QVariantMap{{"watchPrimary", true}, {"musicBackup", 1}}}}});
+        Accounts accounts(store);
+        inspectEditor(accounts, [&](QDialog &dialog, QPushButton &apply) {
+            auto *list = dialog.findChild<QListWidget *>("accountList");
+            auto *remove = dialog.findChild<QPushButton *>("removeInstance");
+            auto *watch = dialog.findChild<QComboBox *>("watchPrimary");
+            auto *backup = dialog.findChild<QComboBox *>("musicBackup1");
+            QVERIFY(list && remove && watch && backup);
+            list->setCurrentRow(2);
+            remove->click();
+            apply.click();
+            QCOMPARE(store.instances().size(), 3);
+            QCOMPARE(watch->currentIndex(), -1);
+            QCOMPARE(backup->currentIndex(), -1);
+            watch->setCurrentIndex(0);
+            backup->setCurrentIndex(0);
+            apply.click();
+            QCOMPARE(store.instances().size(), 2);
+            QCOMPARE(ids(accounts.routes(false, true)), QStringList{"first"});
+            QCOMPARE(ids(accounts.routes(true, true)), QStringList{"first"});
+        });
+    }
+
+    void profileSwitchDuringApply_data() {
+        QTest::addColumn<QString>("trigger");
+        QTest::newRow("early-setting") << QString("country");
+        QTest::newRow("last-write") << QString("instances");
+    }
+
+    void profileSwitchDuringApply() {
+        QFETCH(QString, trigger);
+        QTemporaryDir root;
+        Store store(root.path());
+        const auto original = store.profileId();
+        const auto other = store.addProfile("Other");
+        QVERIFY(store.switchProfile(other));
+        store.setInstances({account("other")});
+        store.setSetting("network/audioKbps", 96);
+        QVERIFY(store.switchProfile(original));
+        store.setInstances({account("first")});
+        Accounts accounts(store);
+        connect(&store, &Store::settingChanged, &accounts, [&](const QString &key) {
+            if (key == trigger && store.profileId() == original)
+                QVERIFY(store.switchProfile(other));
+        });
+        inspectEditor(accounts, [&](QDialog &dialog, QPushButton &apply) {
+            auto *cache = dialog.findChild<QCheckBox *>("discoveryCache");
+            auto *address = dialog.findChild<QLineEdit *>("instanceAddress");
+            QVERIFY(cache && address);
+            address->setText("added.example");
+            cache->setChecked(true);
+            apply.click();
+            QVERIFY(!dialog.isVisible());
+        });
+        QCOMPARE(store.profileId(), other);
+        QCOMPARE(ids(store.instances()), QStringList{"other"});
+        QVERIFY(!store.setting("discoveryCache").isValid());
+        QCOMPARE(accounts.instance({}).id, "other");
+        QCOMPARE(accounts.playbackQuality().audioKbps, 96);
     }
 
     void profileSwitchAndRestart() {

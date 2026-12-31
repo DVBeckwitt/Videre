@@ -1,10 +1,13 @@
 #include "network.h"
+#include "core/durable.h"
+#include "core/instance_presets.h"
 #include "core/modules.h"
 
 #include "accounts.h"
 #include "actions.h"
 #include "catalog.h"
 #include "discovery_cache.h"
+#include "download_policy.h"
 #include "streams.h"
 #include "transport.h"
 
@@ -31,21 +34,17 @@ QUrl sponsorSegmentUrl(const Query &query, const Source &source, const Store &st
     const auto &item = source.item;
     if (query.type != QueryType::SponsorSegments || !source.lease || source.instanceId.isEmpty() ||
         (item.kind != Kind::Video && item.kind != Kind::Song) || !item.isPublic || item.live ||
-        item.id != query.id || !videoId.match(query.id).hasMatch() ||
-        !store.setting("sponsorBlock", false).toBool() || store.setting("incognito", false).toBool())
+        item.id != query.id || !videoId.match(query.id).hasMatch() || restrictedPlaybackOrigin(item) ||
+        !QJsonValue::fromVariant(store.setting("sponsorBlock")).toBool() ||
+        QJsonValue::fromVariant(store.setting("incognito", false)).toBool(true))
         return {};
     const auto categories = catalog::sponsorCategories(query);
-    const auto saved = store.setting("sponsorBlockPolicies", QVariantMap{});
-    if (categories.isEmpty() || !saved.canConvert<QVariantMap>())
+    if (categories.isEmpty())
         return {};
-    const auto policies = saved.toMap();
-    for (const auto &value : categories) {
-        const auto category = value.toString();
-        const bool selected = category == "sponsor" || category == "music_offtopic";
-        const auto policy = policies.value(category, selected ? "skip" : "off").toString();
-        if (policy != "prompt" && policy != "skip")
+    const auto policies = sponsorPolicies(store);
+    for (const auto &value : categories)
+        if (policies.value(value.toString(), SponsorPolicy::Off) == SponsorPolicy::Off)
             return {};
-    }
     QUrl url("https://sponsor.ajay.app/api/skipSegments");
     QUrlQuery params;
     params.addQueryItem("videoID", query.id);
@@ -68,15 +67,11 @@ bool publicFeed(const Query &query) {
            query.type == QueryType::MusicHome;
 }
 
-bool restrictedOrigin(const MediaItem &item) {
-    return item.extra.value("authenticated").toBool() || !item.extra.value("isListed").toBool(true);
-}
-
 bool fromPublicListing(const Query &query) {
     return query.type == QueryType::Video && !query.instanceId.isEmpty() && query.text.isEmpty() &&
            query.page == 1 && query.continuation.isEmpty() && query.options.value("knownPublic").toBool() &&
            query.options.value("knownPublicId").toString() == query.id &&
-           !query.options.value("authenticated").toBool();
+           !restrictedPlaybackOrigin(query.options);
 }
 
 QImage decodeThumbnail(const QByteArray &bytes, const QSize &wanted) {
@@ -105,6 +100,7 @@ struct Job {
     QList<Instance> routes;
     bool resolving = false;
     QSharedPointer<QTimer> awaitingKey;
+    std::shared_ptr<Source> downloadSource;
     bool publicDetails = false;
     quint64 discoveryEpoch = 0;
     bool offlineAllowed = true;
@@ -113,6 +109,10 @@ struct Job {
     bool download = false;
     int index = 0;
     QDeadlineTimer budget;
+
+    bool wantsEditedAudio() const {
+        return download && audioOnly && item.extra.contains("downloadSponsorCategories");
+    }
 };
 
 struct Artwork {
@@ -131,8 +131,9 @@ struct Decode {
 
 class Network final : public QObject {
   public:
-    Network(App &app, SessionVault &vault, int requestBudgetMs)
+    Network(App &app, SessionVault &vault, int requestBudgetMs, QNetworkAccessManager *sponsorManager)
         : QObject(&app), app(app), accounts(app.store(), nullptr, vault), requestBudgetMs(requestBudgetMs) {
+        sponsorClient = sponsorManager ? sponsorManager : &metadata;
         imageWorkers.setMaxThreadCount(qMin(2, qMax(1, QThread::idealThreadCount())));
         installAccountActions(app, accounts);
         connect(&app, &App::stateChanged, this, &Network::playbackChanged);
@@ -153,7 +154,7 @@ class Network final : public QObject {
         connect(&accounts, &Accounts::discoveryCleared, this, [this] { ++discoveryEpoch; });
         connect(&accounts, &Accounts::sessionChanged, this, [this] { ++discoveryEpoch; });
         connect(&app.store(), &Store::collectionChanged, this, [this](const QString &collection) {
-            if (collection != "subscriptions" || !this->app.store().setting("discoveryCache").toBool())
+            if (collection != "subscriptions" || !discoveryCacheEnabled(this->app.store()))
                 return;
             ++discoveryEpoch;
             if (!discovery.clearChannels())
@@ -163,13 +164,14 @@ class Network final : public QObject {
         connect(&app.store(), &Store::settingChanged, this, [this](const QString &key) {
             if (key == "discoveryCache" || key == "incognito")
                 ++discoveryEpoch;
-            if (key != "sponsorBlock" && key != "sponsorBlockPolicies" && key != "incognito")
+            if (key != "sponsorBlock" && key != "sponsorBlockPolicies" && key != "incognito" &&
+                key != "downloadRemoveSponsors")
                 return;
             const auto ids = jobs.keys();
             for (auto id : ids) {
                 const auto it = jobs.constFind(id);
                 if (it != jobs.cend() && it->query.type == QueryType::SponsorSegments &&
-                    segmentUrl(it->query).isEmpty()) {
+                    segmentUrl(*it).isEmpty()) {
                     transport.cancel(id);
                     fail(id, tr("Segment lookup cancelled."));
                 }
@@ -177,6 +179,16 @@ class Network final : public QObject {
         });
         connect(&app, &App::accountsRequested, this,
                 [this] { accounts.edit(QApplication::activeWindow(), &transport); });
+        connect(&app, &App::windowRequested, this, [this](const QString &action) {
+            if (!action.startsWith("add-instance:") || !this->app.store().instances().isEmpty())
+                return;
+            for (const auto &preset : instancePresets()) {
+                if (action == "add-instance:" + preset.key) {
+                    accounts.edit(QApplication::activeWindow(), &transport, preset.key);
+                    return;
+                }
+            }
+        });
         connect(&app, &App::queryRequested, this, [this](quint64 id, const Query &query) {
             Job job;
             job.query = query;
@@ -193,15 +205,16 @@ class Network final : public QObject {
                         emit this->app.resolved(id, source);
                         return;
                     }
-                    if (item.extra.value("authenticated").toBool() && item.instanceId.isEmpty())
-                        return error(id, true, tr("This account item has no original instance."));
+                    if (restrictedPlaybackOrigin(item) && item.instanceId.isEmpty())
+                        return error(id, true, tr("This private item has no original instance."));
                     Job job;
                     job.item = item;
-                    if (restrictedOrigin(item))
-                        job.item.isPublic = false;
+                    preserveOrigin(job.item, item);
                     job.resolving = true;
                     job.audioOnly = audioOnly;
                     job.download = download;
+                    if (job.wantsEditedAudio() && !download_policy::eligible(job.item))
+                        return error(id, true, tr("SponsorBlock removal requires a public recording."));
                     job.query.type = QueryType::Video;
                     job.query.id = item.id;
                     if (item.kind == Kind::Song)
@@ -267,8 +280,8 @@ class Network final : public QObject {
     bool discoveryRequested(const Query &query) const {
         if (!query.options.value("discoveryCache").toBool() || query.page != 1 ||
             !query.continuation.isEmpty() || !query.text.isEmpty() ||
-            query.options.value("authenticated").toBool() ||
-            !app.store().setting("discoveryCache").toBool() || app.store().setting("incognito").toBool())
+            restrictedPlaybackOrigin(query.options) || !discoveryCacheEnabled(app.store()) ||
+            app.store().setting("incognito").toBool())
             return false;
         if (publicFeed(query))
             return query.id.isEmpty();
@@ -281,7 +294,7 @@ class Network final : public QObject {
         const auto rows = app.store().itemsByKeys("subscriptions", {channel.key()});
         return std::any_of(rows.cbegin(), rows.cend(), [&](const MediaItem &entry) {
             return entry.id == query.id && entry.kind == Kind::Channel && entry.isPublic &&
-                   entry.url.isEmpty() && !restrictedOrigin(entry) &&
+                   entry.url.isEmpty() && !restrictedPlaybackOrigin(entry) &&
                    accounts.instance(entry.instanceId).id == query.instanceId;
         });
     }
@@ -337,6 +350,9 @@ class Network final : public QObject {
             job.plan = catalog::request(query, accounts.region(), accounts.language());
             if (!job.plan.error.isEmpty())
                 return fail(id, job.plan.error);
+            if (query.instanceId.isEmpty() && restrictedPlaybackOrigin(query.options) &&
+                !(job.plan.authenticated && query.id.isEmpty()))
+                return fail(id, tr("This private item has no original instance."));
             if (!query.instanceId.isEmpty() || job.plan.authenticated) {
                 const auto selected = accounts.instance(query.instanceId);
                 if (!selected.id.isEmpty())
@@ -386,32 +402,60 @@ class Network final : public QObject {
         });
     }
 
-    QUrl segmentUrl(const Query &query) const {
-        const auto &source = app.source();
-        if (accounts.instance(source.instanceId).id.isEmpty())
+    QUrl segmentUrl(const Job &job) const {
+        const auto &source = job.downloadSource ? *job.downloadSource : app.source();
+        if (!sponsorClient || accounts.instance(source.instanceId).id.isEmpty())
             return {};
-        return sponsorSegmentUrl(query, source, app.store());
+        if (job.downloadSource) {
+            const auto &item = job.item;
+            if (!job.download || !job.audioOnly || !download_policy::eligible(item) ||
+                !download_policy::eligible(source.item) || source.item.durationMs <= 0 ||
+                source.instanceId != source.item.instanceId || source.item.id != item.id ||
+                (!item.extra.value("downloadSponsorExplicit").toBool() &&
+                 !QJsonValue::fromVariant(app.store().setting("downloadRemoveSponsors")).toBool()))
+                return {};
+            const auto requested = job.query.options.value("categories").toArray();
+            const auto selected = download_policy::skipCategories(app.store());
+            if (selected.isEmpty() || requested.size() != selected.size() ||
+                !std::all_of(selected.cbegin(), selected.cend(),
+                             [&](const QJsonValue &category) { return requested.contains(category); }))
+                return {};
+        }
+        return sponsorSegmentUrl(job.query, source, app.store());
     }
 
     void sponsorSegments(quint64 id, Job &job) {
-        const auto url = segmentUrl(job.query);
+        const auto url = segmentUrl(job);
         if (url.isEmpty())
-            return fail(id, tr("Segment lookup is unavailable."));
-        job.query.options.insert("durationMs", app.source().item.durationMs);
-        transport.get(id, metadata, {}, url, {}, false, false, Transport::idleMs,
-                      [this](quint64 token, const Response &response) {
-                          const auto job = jobs.take(token);
-                          Result result;
-                          if (segmentUrl(job.query).isEmpty())
-                              result.error = tr("The recording changed.");
-                          else if (response.status == 404)
-                              result.extra.insert("segments", QJsonArray{});
-                          else if (!response.error.isEmpty())
-                              result.error = response.error;
-                          else
-                              result = catalog::parse(job.query, {}, QJsonDocument::fromJson(response.body));
-                          emit app.queryFinished(token, result);
-                      });
+            return fail(id,
+                        tr("Segment lookup is unavailable. Check the recording and SponsorBlock settings."));
+        const auto remaining = job.budget.remainingTime();
+        if (remaining <= 0)
+            return fail(id, tr("The segment request timed out."));
+        const auto &source = job.downloadSource ? *job.downloadSource : app.source();
+        job.query.options.insert("durationMs", source.item.durationMs);
+        transport.get(
+            id, *sponsorClient, {}, url, {}, false, false, int(qMin<qint64>(remaining, Transport::idleMs)),
+            [this](quint64 token, const Response &response) {
+                auto job = jobs.take(token);
+                Result result;
+                if (segmentUrl(job).isEmpty())
+                    result.error = tr("The recording or SponsorBlock settings changed.");
+                else if (response.status == 404 && !response.refused)
+                    result.extra.insert("segments", QJsonArray{});
+                else if (!response.error.isEmpty())
+                    result.error = response.error;
+                else
+                    result = catalog::parse(job.query, {}, QJsonDocument::fromJson(response.body));
+                if (!job.downloadSource) {
+                    emit app.queryFinished(token, result);
+                    return;
+                }
+                if (!result.error.isEmpty())
+                    return error(token, true, result.error);
+                job.downloadSource->extra.insert("downloadSponsorSegments", result.extra.value("segments"));
+                emit app.resolved(token, *job.downloadSource);
+            });
     }
 
     void request(quint64 id, Job &job) {
@@ -504,8 +548,9 @@ class Network final : public QObject {
         if (canSave && response.discoveryExpiry) {
             if (restricted || !result.error.isEmpty() || result.items.isEmpty() ||
                 result.extra.value("receivedCount").toInteger(result.items.size()) != result.items.size() ||
-                std::any_of(result.items.cbegin(), result.items.cend(),
-                            [](const MediaItem &item) { return !item.isPublic || restrictedOrigin(item); }))
+                std::any_of(result.items.cbegin(), result.items.cend(), [](const MediaItem &item) {
+                    return !item.isPublic || restrictedPlaybackOrigin(item);
+                }))
                 discardPage(job);
             else
                 discovery.save(job.query, instance, job.plan.relative, result, response.discoveryExpiry);
@@ -516,9 +561,11 @@ class Network final : public QObject {
             return advance(id, job, result.error);
         }
         if (!job.resolving) {
-            if (job.publicDetails && !restricted && !result.items.isEmpty() &&
-                result.items.first().id == job.query.id)
-                result.items.first().isPublic = true;
+            if (!result.items.isEmpty() && result.items.first().id == job.query.id) {
+                if (job.publicDetails && !restricted)
+                    result.items.first().isPublic = true;
+                preserveOrigin(result.items.first(), job.query.options);
+            }
             jobs.erase(it);
             emit app.queryFinished(id, result);
             return;
@@ -534,17 +581,11 @@ class Network final : public QObject {
             item.album = job.item.album;
         if (item.thumbnail.isEmpty() && job.item.instanceId == instance.id)
             item.thumbnail = job.item.thumbnail;
-        if (restrictedOrigin(job.item)) {
-            item.isPublic = false;
-            if (job.item.extra.value("authenticated").toBool())
-                item.extra.insert("authenticated", true);
-            if (!job.item.extra.value("isListed").toBool(true))
-                item.extra.insert("isListed", false);
-        } else if (!restricted && job.item.isPublic) {
+        if (!restricted && job.item.isPublic)
             item.isPublic = true;
-        }
+        preserveOrigin(item, job.item);
         if (item.kind == Kind::Song && !job.download && item.isPublic && !restricted &&
-            !restrictedOrigin(item)) {
+            !restrictedPlaybackOrigin(item)) {
             static const QRegularExpression playlistId(
                 R"(\A(?:local:|PL|UU|LL|FL|RD|OLAK5uy_)[A-Za-z0-9_-]{1,240}\z)");
             const auto playlist = job.item.extra.value("playlistId").toString();
@@ -577,6 +618,17 @@ class Network final : public QObject {
                 related.append(result.items.at(index).toJson());
             if (!related.isEmpty())
                 source.extra.insert("recommendations", related);
+        }
+        if (job.wantsEditedAudio()) {
+            const auto metadata = data.object();
+            for (const auto *flag : {"liveNow", "isUpcoming"})
+                if (metadata.contains(flag) && metadata.value(flag).toBool(true))
+                    return fail(id, tr("Could not verify the recording for SponsorBlock removal."));
+            job.downloadSource = std::make_shared<Source>(std::move(source));
+            job.query.type = QueryType::SponsorSegments;
+            job.query.options = {{"categories", job.item.extra.value("downloadSponsorCategories")},
+                                 {"requireValidSegments", true}};
+            return sponsorSegments(id, job);
         }
         if (!job.download)
             performance.insert({musicQuery(job.query), instance.id}, response.elapsedMs);
@@ -666,6 +718,7 @@ class Network final : public QObject {
     quint64 discoveryEpoch = 1;
     const int requestBudgetMs;
     QNetworkAccessManager metadata;
+    QPointer<QNetworkAccessManager> sponsorClient;
     QNetworkAccessManager media;
     QNetworkAccessManager images;
     QNetworkAccessManager publishers;
@@ -681,8 +734,9 @@ class Network final : public QObject {
 
 }
 
-void installNetworkWithVault(App &app, SessionVault &vault, int requestBudgetMs) {
-    new Network(app, vault, requestBudgetMs);
+void installNetworkWithVault(App &app, SessionVault &vault, int requestBudgetMs,
+                             QNetworkAccessManager *sponsorManager) {
+    new Network(app, vault, requestBudgetMs, sponsorManager);
 }
 
 void installNetwork(App &app) {

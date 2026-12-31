@@ -4,6 +4,7 @@
 #include "core/store.h"
 
 #include <QHostAddress>
+#include <QJsonValue>
 #include <QNetworkProxy>
 #include <QRegularExpression>
 #include <optional>
@@ -32,12 +33,28 @@ inline bool proxyHostValid(const QString &host) {
            !canonicalHost(host).endsWith(".onion");
 }
 
+inline QJsonValue profileProxyChoice(const Store &store) {
+    return QJsonValue::fromVariant(store.setting("network/proxyEnabled", false));
+}
+
+inline QString profileProxyHost(const Store &store) {
+    return QJsonValue::fromVariant(store.setting("network/proxyHost", "127.0.0.1")).toString();
+}
+
+inline int profileProxyPort(const Store &store) {
+    const auto port = QJsonValue::fromVariant(store.setting("network/proxyPort", 9050)).toInteger();
+    return port >= 1 && port <= 65535 ? int(port) : 0;
+}
+
 inline std::optional<QNetworkProxy> profileProxy(const Store &store) {
-    if (!store.setting("network/proxyEnabled", false).toBool())
+    const auto enabled = profileProxyChoice(store);
+    if (!enabled.isBool())
+        return std::nullopt;
+    if (!enabled.toBool())
         return QNetworkProxy(QNetworkProxy::NoProxy);
-    const auto host = store.setting("network/proxyHost", "127.0.0.1").toString();
-    const int port = store.setting("network/proxyPort", 9050).toInt();
-    if (!proxyHostValid(host) || port < 1 || port > 65535)
+    const auto host = profileProxyHost(store);
+    const auto port = profileProxyPort(store);
+    if (!proxyHostValid(host) || !port)
         return std::nullopt;
     return QNetworkProxy(QNetworkProxy::Socks5Proxy, host, quint16(port));
 }

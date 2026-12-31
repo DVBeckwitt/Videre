@@ -16,6 +16,7 @@ struct Response {
     int status = 0;
     bool retryable = false;
     bool cooldown = false;
+    bool refused = false;
     quint64 discoveryEpoch = 0;
     qint64 discoveryExpiry = 0;
 };

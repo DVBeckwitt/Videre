@@ -101,6 +101,35 @@ class DiscoveryCacheTest final : public QObject {
         QVERIFY(f.dir().entryList(QDir::Files).isEmpty());
     }
 
+    void malformedConsentCannotSaveOrRead() {
+        Fixture f;
+        f.enable();
+        f.save();
+        QCOMPARE(f.read().items.size(), 1);
+        f.result.items.first().title = "Ignored";
+        for (const auto &invalid : QVariantList{"off", "true", 1, 2.5}) {
+            f.store.setSetting("discoveryCache", invalid);
+            QVERIFY(f.read().items.isEmpty());
+            f.save();
+        }
+        f.store.setSetting("discoveryCache", true);
+        QCOMPARE(f.read().items.first().title, "Fixture recording");
+    }
+
+    void malformedProvenanceNeverCached() {
+        Fixture f;
+        f.enable();
+        const auto valid = f.result;
+        for (const auto *key : {"isListed", "authenticated"}) {
+            for (const auto &invalid : QJsonArray{QJsonValue::Null, "true", 1}) {
+                f.result = valid;
+                f.result.items.first().extra.insert(key, invalid);
+                f.save();
+                QVERIFY(f.read().items.isEmpty());
+            }
+        }
+    }
+
     void stripsRemoteFieldsAcrossRestart() {
         Fixture f;
         f.enable();

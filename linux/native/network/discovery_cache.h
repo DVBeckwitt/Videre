@@ -4,6 +4,10 @@
 
 namespace videre {
 
+inline bool discoveryCacheEnabled(const Store &store) {
+    return QJsonValue::fromVariant(store.setting("discoveryCache")).toBool();
+}
+
 class DiscoveryCache final {
   public:
     explicit DiscoveryCache(Store &store);

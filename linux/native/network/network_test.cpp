@@ -1,16 +1,24 @@
 #include "core/modules.h"
 #include "network/network.h"
+#include "network/session_vault.h"
 #include "network/transport.h"
 #include <QUrlQuery>
 
+#include <QApplication>
 #include <QBuffer>
+#include <QCheckBox>
+#include <QComboBox>
 #include <QDateTime>
+#include <QDialog>
+#include <QDialogButtonBox>
 #include <QElapsedTimer>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QLocale>
 #include <QNetworkProxy>
 #include <QNetworkReply>
+#include <QPushButton>
+#include <QScopeGuard>
 #include <QSignalSpy>
 #include <QTcpServer>
 #include <QTcpSocket>
@@ -18,6 +26,7 @@
 #include <QTest>
 #include <QTimer>
 #include <algorithm>
+#include <memory>
 
 using namespace videre;
 
@@ -107,6 +116,114 @@ class Site final : public QTcpServer {
     QList<QByteArray> requests;
     bool stall = false;
     int closed = 0;
+};
+
+class NoVault final : public SessionVault {
+  public:
+    void request(Action, const QString &, const QString &, const QByteArray &, QObject *, Completion) override {
+        QFAIL("Public browsing and route repair must not access the desktop keyring.");
+    }
+};
+
+class SponsorManager final : public QNetworkAccessManager {
+  public:
+    QList<QNetworkRequest> requests;
+    int status = 200;
+    QByteArray body = "[]";
+    QByteArray contentType = "application/json";
+    bool stall = false;
+    bool retryAfter = false;
+    int aborted = 0;
+
+  private:
+    QNetworkReply *createRequest(Operation operation, const QNetworkRequest &request, QIODevice *data) override;
+};
+
+class SponsorReply final : public QNetworkReply {
+  public:
+    SponsorReply(SponsorManager &manager, const QNetworkRequest &request)
+        : QNetworkReply(&manager), aborted(manager.aborted) {
+        setUrl(request.url());
+        setRequest(request);
+        setAttribute(QNetworkRequest::HttpStatusCodeAttribute, manager.status);
+        setRawHeader("Content-Type", manager.contentType);
+        setHeader(QNetworkRequest::ContentLengthHeader, manager.body.size());
+        if (manager.retryAfter)
+            setRawHeader("Retry-After", "60");
+        buffer.setData(manager.body);
+        buffer.open(ReadOnly);
+        open(ReadOnly | Unbuffered);
+        QTimer::singleShot(0, this, [this, stall = manager.stall] {
+            if (isFinished())
+                return;
+            emit metaDataChanged();
+            if (stall || isFinished())
+                return;
+            emit readyRead();
+            if (!isFinished()) {
+                setFinished(true);
+                emit finished();
+            }
+        });
+    }
+
+    void abort() override {
+        if (isFinished())
+            return;
+        ++aborted;
+        setError(OperationCanceledError, "Cancelled");
+        setFinished(true);
+        emit finished();
+    }
+    qint64 bytesAvailable() const override { return buffer.bytesAvailable() + QNetworkReply::bytesAvailable(); }
+
+  private:
+    qint64 readData(char *data, qint64 size) override { return buffer.read(data, size); }
+    QBuffer buffer;
+    int &aborted;
+};
+
+QNetworkReply *SponsorManager::createRequest(Operation operation, const QNetworkRequest &request,
+                                             QIODevice *data) {
+    if (operation != GetOperation || data)
+        QTest::qFail("Expected a read-only SponsorBlock lookup", __FILE__, __LINE__);
+    requests.append(request);
+    return new SponsorReply(*this, request);
+}
+
+struct SponsorFixture {
+    QTemporaryDir root;
+    Site site;
+    Store store{root.path()};
+    NoVault vault;
+    SponsorManager sponsor;
+    std::unique_ptr<App> app = std::make_unique<App>(store);
+    QSignalSpy resolved{app.get(), &App::resolved};
+    MediaItem item = recording(true);
+
+    SponsorFixture() {
+        store.setInstances({site.instance("a")});
+        store.setSetting("sponsorBlock", true);
+        item.instanceId = "a";
+        item.extra["downloadSponsorCategories"] = QJsonArray{"sponsor", "music_offtopic"};
+        site.answer = response(R"({
+            "videoId":"QAfixture01","title":"Fixture","isListed":true,"lengthSeconds":60,
+            "adaptiveFormats":[{"type":"audio/mp4","url":"/videoplayback?itag=140","bitrate":128000}]
+        })");
+        installNetworkWithVault(*app, vault, Transport::deadlineMs, &sponsor);
+    }
+
+    Source source() const { return resolved.first().at(1).value<Source>(); }
+
+    void checkRejected() const {
+        const auto rejected = source();
+        QVERIFY(!rejected.error.isEmpty());
+        QVERIFY(!rejected.lease);
+        QVERIFY(rejected.url.isEmpty());
+        QVERIFY(rejected.audioUrl.isEmpty());
+        QVERIFY(rejected.formats.isEmpty());
+        QVERIFY(!rejected.extra.contains("downloadSponsorSegments"));
+    }
 };
 
 struct Fixture {
@@ -334,6 +451,261 @@ class NetworkTest final : public QObject {
         QVERIFY(url().isEmpty());
     }
 
+    void segmentRequestsRequirePublicOriginAndBooleanConsent_data() {
+        QTest::addColumn<QJsonObject>("markers");
+        QTest::addColumn<QJsonValue>("consent");
+        QTest::newRow("account") << QJsonObject{{"authenticated", true}} << QJsonValue(true);
+        QTest::newRow("malformed-account") << QJsonObject{{"authenticated", "true"}} << QJsonValue(true);
+        QTest::newRow("unlisted") << QJsonObject{{"isListed", false}} << QJsonValue(true);
+        QTest::newRow("malformed-listed") << QJsonObject{{"isListed", 0}} << QJsonValue(true);
+        QTest::newRow("text-off") << QJsonObject{} << QJsonValue("off");
+        QTest::newRow("text-true") << QJsonObject{} << QJsonValue("true");
+        QTest::newRow("number") << QJsonObject{} << QJsonValue(1);
+    }
+
+    void segmentRequestsRequirePublicOriginAndBooleanConsent() {
+        QFETCH(QJsonObject, markers);
+        QFETCH(QJsonValue, consent);
+        QTemporaryDir root;
+        Store store(root.path());
+        store.setSetting("sponsorBlock", consent.toVariant());
+        Query query;
+        query.type = QueryType::SponsorSegments;
+        query.id = videoId;
+        for (bool music : {false, true}) {
+            Source source;
+            source.item = recording(music);
+            source.item.instanceId = source.instanceId = "a";
+            source.item.extra = markers;
+            source.lease = std::make_shared<int>(0);
+            QVERIFY(sponsorSegmentUrl(query, source, store).isEmpty());
+        }
+    }
+
+    void downloadSponsorResults_data() {
+        QTest::addColumn<bool>("perBatch");
+        QTest::addColumn<bool>("video");
+        QTest::addColumn<int>("status");
+        QTest::addColumn<QByteArray>("body");
+        QTest::addColumn<QJsonArray>("expected");
+        const QByteArray body = R"([{"category":"sponsor","actionType":"skip","segment":[1.25,2.5]}])";
+        const QJsonArray expected{QJsonObject{{"category", "sponsor"}, {"startMs", 1250}, {"endMs", 2500}}};
+        QTest::newRow("saved") << false << false << 200 << body << expected;
+        QTest::newRow("batch") << true << false << 200 << body << expected;
+        QTest::newRow("standalone-audio") << false << true << 200 << body << expected;
+        QTest::newRow("empty") << false << false << 200 << QByteArray("[]") << QJsonArray{};
+        QTest::newRow("missing") << true << false << 404 << QByteArray("Not found") << QJsonArray{};
+    }
+
+    void downloadSponsorResults() {
+        QFETCH(bool, perBatch);
+        QFETCH(bool, video);
+        QFETCH(int, status);
+        QFETCH(QByteArray, body);
+        QFETCH(QJsonArray, expected);
+        SponsorFixture f;
+        if (perBatch) {
+            f.store.setSetting("sponsorBlockPolicies", QVariantMap{{"music_offtopic", "off"}});
+            f.item.extra["downloadSponsorExplicit"] = true;
+            f.item.extra["downloadSponsorCategories"] = QJsonArray{"sponsor"};
+        } else {
+            f.store.setSetting("downloadRemoveSponsors", true);
+        }
+        if (video)
+            f.item.kind = Kind::Video;
+        f.sponsor.status = status;
+        f.sponsor.body = body;
+        const auto id = f.app->resolve(f.item, true, true);
+        QVERIFY(f.resolved.wait());
+        QCOMPARE(f.resolved.size(), 1);
+        QCOMPARE(f.resolved.first().first().toULongLong(), id);
+        const auto source = f.source();
+        QVERIFY2(source.error.isEmpty(), qPrintable(source.error));
+        QVERIFY(source.lease);
+        QCOMPARE(source.url.host(), "127.0.0.1");
+        QCOMPARE(source.item.kind, f.item.kind);
+        QCOMPARE(source.item.durationMs, 60000);
+        QCOMPARE(source.extra.value("downloadSponsorSegments"), QJsonValue(expected));
+        QVERIFY(!source.item.extra.contains("downloadSponsorCategories"));
+        QVERIFY(!source.item.extra.contains("downloadSponsorExplicit"));
+        QCOMPARE(f.site.requests.size(), 1);
+        QCOMPARE(f.sponsor.requests.size(), 1);
+        const auto &request = f.sponsor.requests.first();
+        QCOMPARE(request.url().adjusted(QUrl::RemoveQuery), QUrl("https://sponsor.ajay.app/api/skipSegments"));
+        const QUrlQuery query(request.url());
+        QCOMPARE(query.queryItems().size(), 2);
+        QCOMPARE(query.queryItemValue("videoID"), f.item.id);
+        const auto categories = query.queryItemValue("categories", QUrl::FullyDecoded);
+        QCOMPARE(QJsonDocument::fromJson(categories.toUtf8()).array(),
+                 f.item.extra.value("downloadSponsorCategories").toArray());
+        QCOMPARE(request.attribute(QNetworkRequest::RedirectPolicyAttribute).toInt(),
+                 int(QNetworkRequest::ManualRedirectPolicy));
+        for (const auto control : {QNetworkRequest::CookieLoadControlAttribute,
+                                   QNetworkRequest::CookieSaveControlAttribute,
+                                   QNetworkRequest::AuthenticationReuseAttribute})
+            QCOMPARE(request.attribute(control).toInt(), int(QNetworkRequest::Manual));
+        for (const auto *header : {"Cookie", "Authorization", "X-Invidious-Token"})
+            QVERIFY(!request.hasRawHeader(header));
+    }
+
+    void downloadSponsorInvalidReply_data() {
+        QTest::addColumn<int>("status");
+        QTest::addColumn<QByteArray>("body");
+        QTest::newRow("malformed") << 200 << QByteArray("[");
+        QTest::newRow("wrong-shape") << 200 << QByteArray("{}");
+        QTest::newRow("mixed") << 200 << QByteArray(R"([
+            {"category":"sponsor","actionType":"skip","segment":[1,2]},
+            {"category":"sponsor","actionType":"skip","segment":[59,61]}])");
+        QTest::newRow("unselected") << 200 << QByteArray(
+            R"([{"category":"intro","actionType":"skip","segment":[1,2]}])");
+        QTest::newRow("wrong-action") << 200 << QByteArray(
+            R"([{"category":"sponsor","actionType":"mute","segment":[1,2]}])");
+        QTest::newRow("invalid-duration") << 200 << QByteArray(
+            R"([{"category":"sponsor","actionType":"skip","segment":[1,2],"videoDuration":"60"}])");
+        QTest::newRow("unavailable") << 503 << QByteArray("[]");
+        QTest::newRow("rate-limited-missing") << 404 << QByteArray("[]");
+        QTest::newRow("html-missing") << 404 << QByteArray("<html>Sign in</html>");
+    }
+
+    void downloadSponsorInvalidReply() {
+        QFETCH(int, status);
+        QFETCH(QByteArray, body);
+        SponsorFixture f;
+        f.store.setSetting("downloadRemoveSponsors", true);
+        f.sponsor.status = status;
+        if (status == 404) {
+            if (body.startsWith("<html>"))
+                f.sponsor.contentType = "text/html";
+            else
+                f.sponsor.retryAfter = true;
+        }
+        f.sponsor.body = body;
+        f.app->resolve(f.item, true, true);
+        QVERIFY(f.resolved.wait());
+        f.checkRejected();
+        QCOMPARE(f.sponsor.requests.size(), 1);
+        QCOMPARE(f.site.requests.size(), 1);
+    }
+
+    void downloadSponsorDenied_data() {
+        QTest::addColumn<QString>("reason");
+        for (const auto *reason : {"default", "disabled", "prompt", "mismatch", "unknown", "empty",
+                                   "malformed", "duplicate", "private", "unlisted", "account", "duration",
+                                   "incognito", "malformed-setting", "malformed-batch", "isPrivate",
+                                   "visibility", "isUpcoming", "fresh-live", "fresh-upcoming"})
+            QTest::newRow(reason) << QString(reason);
+    }
+
+    void downloadSponsorDenied() {
+        QFETCH(QString, reason);
+        SponsorFixture f;
+        if (reason == "malformed-setting")
+            f.store.setSetting("downloadRemoveSponsors", "true");
+        else if (reason != "default" && reason != "malformed-batch")
+            f.store.setSetting("downloadRemoveSponsors", true);
+        if (reason == "malformed-batch")
+            f.item.extra["downloadSponsorExplicit"] = "true";
+        if (reason == "disabled")
+            f.store.setSetting("sponsorBlock", false);
+        if (reason == "prompt")
+            f.store.setSetting("sponsorBlockPolicies", QVariantMap{{"sponsor", "prompt"}});
+        if (reason == "mismatch")
+            f.item.extra["downloadSponsorCategories"] = QJsonArray{"sponsor"};
+        if (reason == "unknown")
+            f.item.extra["downloadSponsorCategories"] = QJsonArray{"sponsor", "unknown"};
+        if (reason == "empty")
+            f.item.extra["downloadSponsorCategories"] = QJsonArray{};
+        if (reason == "malformed")
+            f.item.extra["downloadSponsorCategories"] = "sponsor";
+        if (reason == "duplicate")
+            f.item.extra["downloadSponsorCategories"] = QJsonArray{"sponsor", "music_offtopic", "sponsor"};
+        if (reason == "private")
+            f.item.isPublic = false;
+        if (reason == "unlisted")
+            f.site.answer = metadata(false);
+        if (reason == "account")
+            f.item.extra["authenticated"] = true;
+        if (reason == "isPrivate")
+            f.item.extra["isPrivate"] = true;
+        if (reason == "visibility")
+            f.item.extra["visibility"] = "private";
+        if (reason == "isUpcoming")
+            f.item.extra["isUpcoming"] = "false";
+        if (reason == "fresh-live" || reason == "fresh-upcoming") {
+            QJsonObject json{{"videoId", videoId}, {"title", "Fixture"}, {"isListed", true},
+                             {"lengthSeconds", 60}, {"adaptiveFormats", QJsonArray{QJsonObject{
+                                 {"type", "audio/mp4"}, {"url", "/videoplayback?itag=140"}}}}};
+            json[reason == "fresh-live" ? "liveNow" : "isUpcoming"] = "false";
+            f.site.answer = response(QJsonDocument(json).toJson(QJsonDocument::Compact));
+        }
+        if (reason == "duration") {
+            f.item.durationMs = 60000;
+            f.site.answer = response(R"({"videoId":"QAfixture01","title":"Fixture","isListed":true,
+                "adaptiveFormats":[{"type":"audio/mp4","url":"/videoplayback?itag=140","bitrate":128000}]})");
+        }
+        if (reason == "incognito")
+            f.store.setSetting("incognito", true);
+        f.app->resolve(f.item, true, true);
+        QVERIFY(f.resolved.wait());
+        f.checkRejected();
+        QVERIFY(f.sponsor.requests.isEmpty());
+        QVERIFY(f.site.requests.size() <= 1);
+    }
+
+    void noImplicitDownloadSponsorLookup() {
+        SponsorFixture f;
+        f.store.setSetting("downloadRemoveSponsors", true);
+        for (bool download : {false, true}) {
+            auto item = f.item;
+            if (download)
+                item.extra.remove("downloadSponsorCategories");
+            f.app->resolve(item, true, download);
+            QVERIFY(f.resolved.wait());
+            const auto source = f.resolved.last().at(1).value<Source>();
+            QVERIFY2(source.error.isEmpty(), qPrintable(source.error));
+            QVERIFY(source.lease);
+            QVERIFY(!source.extra.contains("downloadSponsorSegments"));
+            QVERIFY(f.sponsor.requests.isEmpty());
+        }
+    }
+
+    void cancelDownloadSponsor_data() {
+        QTest::addColumn<QString>("action");
+        for (const auto *action : {"cancel", "profile", "teardown", "incognito", "disable", "policy"})
+            QTest::newRow(action) << QString(action);
+    }
+
+    void cancelDownloadSponsor() {
+        QFETCH(QString, action);
+        SponsorFixture f;
+        f.store.setSetting("downloadRemoveSponsors", true);
+        f.sponsor.stall = true;
+        const auto id = f.app->resolve(f.item, true, true);
+        QTRY_COMPARE(f.sponsor.requests.size(), 1);
+        QVERIFY(f.resolved.isEmpty());
+        if (action == "cancel")
+            f.app->cancel(id);
+        else if (action == "profile")
+            QVERIFY(f.store.switchProfile(f.store.addProfile("Other")));
+        else if (action == "teardown")
+            f.app.reset();
+        else if (action == "incognito")
+            f.store.setSetting("incognito", true);
+        else if (action == "disable")
+            f.store.setSetting("downloadRemoveSponsors", false);
+        else
+            f.store.setSetting("sponsorBlockPolicies", QVariantMap{{"sponsor", "prompt"}});
+        QTRY_COMPARE(f.sponsor.aborted, 1);
+        if (action == "cancel" || action == "profile" || action == "teardown")
+            QVERIFY(f.resolved.isEmpty());
+        else {
+            QCOMPARE(f.resolved.size(), 1);
+            f.checkRejected();
+        }
+        QCOMPARE(f.site.requests.size(), 1);
+        QCOMPARE(f.sponsor.requests.size(), 1);
+    }
+
     void cachedDiscovery_data() {
         QTest::addColumn<int>("type");
         QTest::newRow("Home") << int(QueryType::Popular);
@@ -536,6 +908,83 @@ class NetworkTest final : public QObject {
         QCOMPARE(f.primary.requests.size(), 1);
     }
 
+    void repairStaleProfileThroughAccountsDialog_data() {
+        QTest::addColumn<QString>("fault");
+        for (const auto *name : {"proxy-port", "proxy-choice", "primary-type", "backup-without-primary"})
+            QTest::newRow(name) << QString(name);
+    }
+
+    void repairStaleProfileThroughAccountsDialog() {
+        QFETCH(QString, fault);
+        QTemporaryDir root;
+        Site alternate, owner;
+        {
+            Store saved(root.path());
+            auto first = alternate.instance("alternate");
+            auto second = owner.instance("owner");
+            if (fault == "proxy-port") {
+                saved.setSetting("network/proxyPort", 0);
+                saved.setSetting("network/proxyEnabled", true);
+            } else if (fault == "proxy-choice") {
+                saved.setSetting("network/proxyEnabled", "false");
+            } else if (fault == "primary-type") {
+                second.options.insert("watchPrimary", "true");
+            } else {
+                first.options.insert("watchBackup", 1);
+            }
+            saved.setInstances({first, second});
+        }
+
+        Store store(root.path());
+        NoVault vault;
+        App app(store);
+        installNetworkWithVault(app, vault, Transport::deadlineMs);
+        QSignalSpy pages(&app, &App::queryFinished);
+        Query direct;
+        direct.type = QueryType::Video;
+        direct.id = videoId;
+        app.query(direct);
+        QVERIFY(pages.wait());
+        QVERIFY(!pages.first().at(1).value<Result>().error.isEmpty());
+        QVERIFY(alternate.requests.isEmpty());
+        QVERIFY(owner.requests.isEmpty());
+
+        bool repaired = false;
+        QTimer::singleShot(0, &app, [&] {
+            auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+            QVERIFY(dialog);
+            const auto close = qScopeGuard([dialog] {
+                if (dialog->isVisible())
+                    dialog->reject();
+            });
+            auto *proxy = dialog->findChild<QCheckBox *>("proxyEnabled");
+            auto *primary = dialog->findChild<QComboBox *>("watchPrimary");
+            auto *buttons = dialog->findChild<QDialogButtonBox *>();
+            QVERIFY(proxy && primary && buttons);
+            proxy->setChecked(false);
+            const auto index = primary->findData("owner");
+            QVERIFY(index > 0);
+            primary->setCurrentIndex(index);
+            buttons->button(QDialogButtonBox::Save)->click();
+            repaired = dialog->result() == QDialog::Accepted;
+        });
+        emit app.accountsRequested();
+        QVERIFY(repaired);
+        QVERIFY(alternate.requests.isEmpty());
+        QVERIFY(owner.requests.isEmpty());
+        owner.answer = discoveryListing("Repaired");
+        Query home;
+        home.type = QueryType::Popular;
+        app.query(home);
+        QVERIFY(pages.wait());
+        const auto result = pages.last().at(1).value<Result>();
+        QVERIFY2(result.error.isEmpty(), qPrintable(result.error));
+        QCOMPARE(result.instanceId, "owner");
+        QCOMPARE(result.items.value(0).title, "Repaired");
+        QCOMPARE(owner.requests.size(), 1);
+        QVERIFY(alternate.requests.isEmpty());
+    }
+
     void authenticatedOriginRequiresItsInstanceId() {
         Fixture f;
         auto item = recording();
@@ -561,6 +1010,100 @@ class NetworkTest final : public QObject {
             QVERIFY(f.primary.requests.isEmpty());
             QCOMPARE(f.first.requests.size(), 1);
         }
+    }
+
+    void malformedPlaybackOrigin_data() {
+        QTest::addColumn<bool>("music");
+        QTest::addColumn<bool>("download");
+        QTest::addColumn<QJsonObject>("markers");
+        QTest::newRow("watch-account") << false << false << QJsonObject{{"authenticated", "true"}};
+        QTest::newRow("music-account") << true << false << QJsonObject{{"authenticated", 1}};
+        QTest::newRow("download-account") << false << true << QJsonObject{{"authenticated", QJsonValue::Null}};
+        QTest::newRow("watch-listed") << false << false << QJsonObject{{"isListed", "false"}};
+        QTest::newRow("music-listed") << true << false << QJsonObject{{"isListed", 0}};
+        QTest::newRow("download-listed") << true << true << QJsonObject{{"isListed", QJsonValue::Null}};
+    }
+
+    void malformedPlaybackOrigin() {
+        QFETCH(bool, music);
+        QFETCH(bool, download);
+        QFETCH(QJsonObject, markers);
+        Fixture f;
+        auto backup = f.first.instance("b", 1);
+        backup.options.insert("downloadBackup", 1);
+        f.store.setInstances({f.primary.instance("a"), backup, f.last.instance("c", 2)});
+        auto item = recording(music);
+        item.instanceId = "b";
+        item.extra = markers;
+        f.app.resolve(MediaItem::fromJson(item.toJson()), music, download);
+        QVERIFY(f.resolved.wait());
+        QVERIFY(f.primary.requests.isEmpty());
+        QVERIFY(f.last.requests.isEmpty());
+        QCOMPARE(f.first.requests.size(), 1);
+        const auto source = f.source();
+        QVERIFY2(source.error.isEmpty(), qPrintable(source.error));
+        QCOMPARE(source.instanceId, "b");
+        QVERIFY(!source.item.isPublic);
+        QVERIFY(source.extra.value("noRetry").toBool());
+        if (markers.contains("authenticated"))
+            QVERIFY(source.item.extra.value("authenticated").toBool());
+        else
+            QVERIFY(!source.item.extra.value("isListed").toBool(true));
+
+        f.first.answer = "HTTP/1.1 503 Offline\r\nContent-Length: 0\r\n\r\n";
+        f.app.resolve(item, music, download);
+        QVERIFY(f.resolved.wait());
+        QVERIFY(!f.resolved.last().at(1).value<Source>().error.isEmpty());
+        QCOMPARE(f.first.requests.size(), 2);
+        item.instanceId.clear();
+        f.app.resolve(item, music, download);
+        QVERIFY(f.resolved.wait());
+        QVERIFY(!f.resolved.last().at(1).value<Source>().error.isEmpty());
+        QCOMPARE(f.first.requests.size(), 2);
+        QVERIFY(f.primary.requests.isEmpty());
+        QVERIFY(f.last.requests.isEmpty());
+    }
+
+    void conflictingDetailPrivacy_data() {
+        QTest::addColumn<QJsonObject>("markers");
+        QTest::newRow("account-string") << QJsonObject{{"authenticated", "true"}};
+        QTest::newRow("account-number") << QJsonObject{{"authenticated", 0}};
+        QTest::newRow("account-null") << QJsonObject{{"authenticated", QJsonValue::Null}};
+        QTest::newRow("unlisted") << QJsonObject{{"isListed", false}};
+        QTest::newRow("listed-string") << QJsonObject{{"isListed", "true"}};
+        QTest::newRow("listed-number") << QJsonObject{{"isListed", 0}};
+        QTest::newRow("listed-null") << QJsonObject{{"isListed", QJsonValue::Null}};
+    }
+
+    void conflictingDetailPrivacy() {
+        QFETCH(QJsonObject, markers);
+        Fixture f;
+        Query query;
+        query.type = QueryType::Video;
+        query.id = videoId;
+        query.instanceId = "b";
+        query.options = markers;
+        query.options.insert("knownPublic", true);
+        query.options.insert("knownPublicId", videoId);
+        f.first.answer = "HTTP/1.1 503 Offline\r\nContent-Length: 0\r\n\r\n";
+        const auto denied = f.browse(query);
+        QVERIFY(!denied.error.isEmpty());
+        QVERIFY(f.primary.requests.isEmpty());
+        QVERIFY(f.last.requests.isEmpty());
+        if (markers.contains("authenticated")) {
+            QVERIFY(f.first.requests.isEmpty());
+            return;
+        }
+        QCOMPARE(f.first.requests.size(), 1);
+        f.first.answer = metadata();
+        const auto result = f.browse(query);
+        QVERIFY(result.error.isEmpty());
+        QCOMPARE(result.instanceId, "b");
+        QCOMPARE(result.items.size(), 1);
+        QVERIFY(!result.items.first().isPublic);
+        QCOMPARE(f.first.requests.size(), 2);
+        QVERIFY(f.primary.requests.isEmpty());
+        QVERIFY(f.last.requests.isEmpty());
     }
 
     void playlistContextStaysLocalOnMatchingPublicMusic() {
@@ -1090,5 +1633,5 @@ class NetworkTest final : public QObject {
     }
 };
 
-QTEST_GUILESS_MAIN(NetworkTest)
+QTEST_MAIN(NetworkTest)
 #include "network_test.moc"

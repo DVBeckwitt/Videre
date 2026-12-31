@@ -221,6 +221,24 @@ class CatalogTest final : public QObject {
         QVERIFY(!unknown.items.first().isPublic);
     }
 
+    void explicitPrivacyOutlivesPublicListingFlags() {
+        auto row = video();
+        row.insert("isPrivate", true);
+        row.insert("isListed", true);
+        auto related = video(other);
+        related.insert("isListed", true);
+        row.insert("recommendedVideos", QJsonArray{related});
+        const auto detail = parse(query(QueryType::Video, id), QJsonDocument(row));
+        const auto listing = parse(query(QueryType::Popular), QJsonDocument(QJsonArray{row}));
+        QCOMPARE(detail.items.size(), 2);
+        QCOMPARE(listing.items.size(), 1);
+        for (auto item : detail.items + listing.items) {
+            QVERIFY(!item.isPublic);
+            QVERIFY(!profile::portableMedia(item, "favorites"));
+            QVERIFY(!item.extra.value("isListed").toBool(true));
+        }
+    }
+
     void deniedListingRowsStayOnTheirOrigin() {
         auto denied = video();
         denied.insert("isListed", true);

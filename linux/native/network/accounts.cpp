@@ -1,4 +1,5 @@
 #include "network/accounts.h"
+#include "core/instance_presets.h"
 #include "network/account_client.h"
 #include "network/backup_checks.h"
 #include "network/companions.h"
@@ -137,7 +138,7 @@ Accounts::Accounts(Store &store, QObject *parent, SessionVault &vault, Remembere
             if (activeHeaders)
                 emit changed();
         }
-        if (key == "discoveryCache" && !this->store.setting(key).toBool() && !clearDiscovery())
+        if (key == "discoveryCache" && !discoveryCacheEnabled(this->store) && !clearDiscovery())
             emit warning(tr("Could not remove all saved discovery pages. Check your profile folder."));
         if (key == "country" || key.startsWith("network/"))
             reload();
@@ -182,8 +183,8 @@ bool Accounts::refreshSettings() {
     selectedLanguage = store.setting("network/language").toString();
     if (!validLanguage(selectedLanguage))
         selectedLanguage = "en";
-    rankWatch = store.setting("network/rankWatch", false).toBool();
-    rankMusic = store.setting("network/rankMusic", false).toBool();
+    rankWatch = QJsonValue::fromVariant(store.setting("network/rankWatch")).toBool();
+    rankMusic = QJsonValue::fromVariant(store.setting("network/rankMusic")).toBool();
     quality.videoHeight = preference(store, videoPreference, videoHeights);
     quality.audioKbps = preference(store, audioPreference, audioRates);
     instances = store.instances();
@@ -192,7 +193,7 @@ bool Accounts::refreshSettings() {
     if (hadConnection &&
         (currentProxy != std::get<0>(previous) || !validProxy ||
          !sameInstances(previousInstances, instances)) &&
-        store.setting("discoveryCache").toBool() && !clearDiscovery())
+        discoveryCacheEnabled(store) && !clearDiscovery())
         emit warning(tr("Could not remove all saved discovery pages. Check your profile folder."));
     saved.update(instances);
     if (previous ==
@@ -219,7 +220,7 @@ Instance Accounts::instance(const QString &id) const {
     if (!validProxy || instances.isEmpty())
         return {};
     const auto key = id.isEmpty() ? instances.first().id : id;
-    if (key.isEmpty())
+    if (key.trimmed().isEmpty())
         return {};
     const Instance *match = nullptr;
     for (const auto &candidate : instances) {
@@ -243,10 +244,13 @@ QList<Instance> Accounts::approved(const QString &activity, bool publicContent) 
     const auto backupKey = activity + "Backup";
     QSet<QString> ids;
     for (const auto &instance : instances) {
-        if (instance.id.isEmpty() || ids.contains(instance.id))
+        if (instance.id.trimmed().isEmpty() || ids.contains(instance.id))
             return {};
         ids.insert(instance.id);
-        if (instance.options.value(primaryKey).toBool()) {
+        const auto selected = instance.options.value(primaryKey);
+        if (!selected.isUndefined() && !selected.isBool())
+            return {};
+        if (selected.toBool()) {
             if (primary)
                 return {};
             primary = &instance;
@@ -263,8 +267,11 @@ QList<Instance> Accounts::approved(const QString &activity, bool publicContent) 
         return !instance.url.isEmpty() &&
                (!instance.url.host().endsWith(".onion") || currentProxy.type() == QNetworkProxy::Socks5Proxy);
     };
-    if (!primary)
+    if (!primary) {
+        if (instances.first().options.contains(backupKey))
+            return {};
         primary = &instances.first();
+    }
     if (!admitted(*primary))
         return {};
     QList<Instance> result{*primary};
@@ -511,7 +518,7 @@ void Accounts::signIn(const Instance &instance, QWidget *parent) {
     activate(instance, client);
 }
 
-void Accounts::edit(QWidget *parent, Transport *transport) {
+void Accounts::edit(QWidget *parent, Transport *transport, const QString &presetKey) {
     QDialog dialog(parent);
     dialog.setWindowTitle(tr("Instances and accounts"));
     dialog.resize(660, 550);
@@ -520,6 +527,9 @@ void Accounts::edit(QWidget *parent, Transport *transport) {
     layout->addWidget(tabs);
     auto *accounts = new QWidget;
     auto *listLayout = new QVBoxLayout(accounts);
+    auto *shortcuts = new QHBoxLayout;
+    shortcuts->addWidget(new QLabel(tr("Quick add")));
+    listLayout->addLayout(shortcuts);
     auto *list = new QListWidget;
     list->setObjectName("accountList");
     list->setAlternatingRowColors(true);
@@ -527,6 +537,7 @@ void Accounts::edit(QWidget *parent, Transport *transport) {
     auto *actions = new QHBoxLayout;
     auto *makeDefault = new QPushButton(tr("Make default"));
     auto *remove = new QPushButton(tr("Remove"));
+    remove->setObjectName("removeInstance");
     auto *companions = new QPushButton(tr("Media hosts…"));
     companions->setObjectName("mediaHosts");
     auto *authenticate = new QPushButton(tr("Sign in"));
@@ -579,7 +590,9 @@ void Accounts::edit(QWidget *parent, Transport *transport) {
     auto *nameRow = new QHBoxLayout;
     nameRow->addWidget(name);
     nameRow->addWidget(add);
-    newForm->addRow(tr("&Name"), nameRow);
+    auto *nameLabel = new QLabel(tr("&Name"));
+    nameLabel->setBuddy(name);
+    newForm->addRow(nameLabel, nameRow);
     listLayout->addWidget(addGroup);
     tabs->addTab(accounts, tr("Accounts"));
 
@@ -663,17 +676,27 @@ void Accounts::edit(QWidget *parent, Transport *transport) {
     options->addRow(tr("Language (e.g. en)"), locale);
     auto *enableProxy = new QCheckBox(tr("Use a SOCKS5 proxy for instance connections"));
     enableProxy->setObjectName("proxyEnabled");
-    enableProxy->setChecked(currentProxy.type() == QNetworkProxy::Socks5Proxy);
-    auto *host = new QLineEdit(store.setting("network/proxyHost", "127.0.0.1").toString());
+    const auto proxyChoice = profileProxyChoice(store);
+    if (proxyChoice.isBool())
+        enableProxy->setChecked(proxyChoice.toBool());
+    else
+        enableProxy->setCheckState(Qt::PartiallyChecked);
+    auto *host = new QLineEdit(profileProxyHost(store));
     host->setObjectName("proxyHost");
+    const auto savedPort = profileProxyPort(store);
     auto *port = new QSpinBox;
-    port->setRange(1, 65535);
-    port->setValue(store.setting("network/proxyPort", 9050).toInt());
+    port->setRange(savedPort ? 1 : 0, 65535);
+    if (!savedPort)
+        port->setSpecialValueText(tr("Choose a port"));
+    port->setValue(savedPort);
     options->addRow(enableProxy);
     options->addRow(tr("Proxy host"), host);
     options->addRow(tr("Port"), port);
     host->setEnabled(enableProxy->isChecked());
     port->setEnabled(enableProxy->isChecked());
+    if (!proxyChoice.isBool())
+        connect(enableProxy, &QCheckBox::clicked, enableProxy,
+                [enableProxy] { enableProxy->setTristate(false); });
     connect(enableProxy, &QCheckBox::toggled, host, &QWidget::setEnabled);
     connect(enableProxy, &QCheckBox::toggled, port, &QWidget::setEnabled);
     auto *proxyInfo = new QLabel(tr("Changing the proxy signs out accounts and forgets saved sign-ins. Onion "
@@ -686,7 +709,7 @@ void Accounts::edit(QWidget *parent, Transport *transport) {
     auto *offlineLayout = new QVBoxLayout(offline);
     auto *savePages = new QCheckBox(tr("Save public discovery pages on this device"));
     savePages->setObjectName("discoveryCache");
-    savePages->setChecked(store.setting("discoveryCache", false).toBool());
+    savePages->setChecked(discoveryCacheEnabled(store));
     auto *retention =
         new QLabel(tr("Show recent titles from Home, Trending, Music and on-device subscriptions "
                       "for up to 24 hours. Videre refreshes them when you browse. "
@@ -721,6 +744,7 @@ void Accounts::edit(QWidget *parent, Transport *transport) {
         new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Apply | QDialogButtonBox::Cancel);
     layout->addWidget(buttons);
     QList<Instance> draft = instances;
+    QSet<QString> invalidIds;
     QHash<QString, Headers> draftHeaders;
     for (auto it = sessions.cbegin(); it != sessions.cend(); ++it)
         draftHeaders[it.key()] = it->headers;
@@ -730,7 +754,8 @@ void Accounts::edit(QWidget *parent, Transport *transport) {
             QString::fromLatin1(draftHeaders.value(account.id).value(headerName->currentText().toLatin1())));
     };
     const auto proxyEdited = [&] {
-        return enableProxy->isChecked() != (currentProxy.type() == QNetworkProxy::Socks5Proxy) ||
+        return !validProxy ||
+               enableProxy->isChecked() != (currentProxy.type() == QNetworkProxy::Socks5Proxy) ||
                (enableProxy->isChecked() &&
                 (host->text().trimmed() != currentProxy.hostName() || port->value() != currentProxy.port()));
     };
@@ -745,14 +770,15 @@ void Accounts::edit(QWidget *parent, Transport *transport) {
             check->setEnabled(!proxyEdited());
         const int index = list->currentRow();
         const auto selected = draft.value(index);
+        const bool validAccount = index >= 0 && !invalidIds.contains(selected.id);
         const bool savedAccount =
-            std::any_of(instances.cbegin(), instances.cend(), [&](const Instance &account) {
+            validAccount && std::any_of(instances.cbegin(), instances.cend(), [&](const Instance &account) {
                 return account.id == selected.id && account.url == selected.url;
             });
         const bool loggedIn = authenticatedClient(selected) != nullptr;
-        makeDefault->setEnabled(index > 0);
+        makeDefault->setEnabled(validAccount && index > 0);
         remove->setEnabled(index >= 0);
-        companions->setEnabled(!companionFrontend(selected).isEmpty());
+        companions->setEnabled(validAccount && !companionFrontend(selected).isEmpty());
         const bool remembered = saved.remembered(selected.id);
         const bool privateMode = store.setting("incognito").toBool();
         const bool provider = providerInstance(selected);
@@ -768,11 +794,17 @@ void Accounts::edit(QWidget *parent, Transport *transport) {
         authenticate->setEnabled(loggedIn ||
                                  (admitted && !privateMode && !saved.pending(selected.id) && !proxyEdited() &&
                                   (provider || selected.url.scheme() == "https")));
-        headerName->setEnabled(index >= 0);
-        header->setEnabled(index >= 0);
+        headerName->setEnabled(validAccount);
+        header->setEnabled(validAccount);
         refreshHeader();
         if (index < 0)
-            hint->setText(tr("Add the address of an Invidious instance to get started."));
+            hint->setText(tr("Choose an instance above or enter your own address."));
+        else if (!validAccount)
+            hint->setText(tr("Remove the account with a missing or duplicate ID and add it again."));
+        else if (!savedAccount && provider)
+            hint->setText(tr("NerdVPN requires an API key. Choose Apply, then API key…"));
+        else if (!suggestedCompanions(selected.url).isEmpty() && approvedCompanions(selected).isEmpty())
+            hint->setText(tr("Choose Media hosts… to allow Choco playback servers, then Save."));
         else if (!savedAccount)
             hint->setText(tr("Choose Apply to save this account before signing in."));
         else if (privateMode)
@@ -798,13 +830,22 @@ void Accounts::edit(QWidget *parent, Transport *transport) {
     const auto refresh = [&](int index, bool initial = false) {
         {
             QSignalBlocker blocker(list);
+            invalidIds.clear();
+            QSet<QString> seen;
+            for (const auto &account : std::as_const(draft)) {
+                if (account.id.trimmed().isEmpty() || seen.contains(account.id))
+                    invalidIds.insert(account.id);
+                seen.insert(account.id);
+            }
             list->clear();
             for (const auto &account : std::as_const(draft)) {
                 auto label = account.name.isEmpty() ? account.url.toDisplayString()
                                                     : account.name + "  ·  " + account.url.toDisplayString();
                 if (label.isEmpty())
                     label = tr("Invalid instance address");
-                if (list->count() == 0)
+                if (invalidIds.contains(account.id))
+                    label += tr("  ·  Invalid account ID");
+                else if (list->count() == 0)
                     label += tr("  ·  Default");
                 if (authenticatedClient(account))
                     label += tr("  ·  Signed in");
@@ -813,8 +854,10 @@ void Accounts::edit(QWidget *parent, Transport *transport) {
             list->setCurrentRow(index);
         }
         for (int i = 0; i < 3; ++i) {
+            bool invalidBackup = false;
             for (int j = 0; j < 3; ++j) {
                 auto *selector = choices[i][j];
+                selector->setEnabled(invalidIds.isEmpty());
                 auto selected = selector->currentData().toString();
                 bool conflict = !initial && !draft.isEmpty() && selector->currentIndex() < 0;
                 selector->clear();
@@ -824,9 +867,17 @@ void Accounts::edit(QWidget *parent, Transport *transport) {
                     selector->addItem(label, account.id);
                     selector->setItemData(selector->count() - 1, account.url.toDisplayString(),
                                           Qt::ToolTipRole);
-                    if (initial && (j ? account.options.value(keys[i] + "Backup").toInt() == j
-                                      : account.options.value(keys[i] + "Primary").toBool())) {
-                        if (selected.isEmpty())
+                    if (!initial)
+                        continue;
+                    const auto value = account.options.value(keys[i] + (j ? "Backup" : "Primary"));
+                    if (value.isUndefined())
+                        continue;
+                    if (!j && !value.isBool())
+                        conflict = true;
+                    if (j && value.toInt() != 1 && value.toInt() != 2)
+                        invalidBackup = true;
+                    if (j ? value.toInt() == j : value.toBool()) {
+                        if (selected.isEmpty() && !invalidIds.contains(account.id))
                             selected = account.id;
                         else
                             conflict = true;
@@ -834,10 +885,39 @@ void Accounts::edit(QWidget *parent, Transport *transport) {
                 }
                 selector->setCurrentIndex(conflict ? -1 : qMax(0, selector->findData(selected)));
             }
+            if (invalidBackup) {
+                auto *slot = choices[i][1]->currentIndex() == 0 ? choices[i][1] : choices[i][2];
+                slot->setCurrentIndex(-1);
+            }
         }
         refreshSelection();
     };
     refresh(draft.isEmpty() ? -1 : 0, true);
+    const auto addPreset = [&](const InstancePreset &preset) {
+        const auto existing = std::find_if(draft.cbegin(), draft.cend(), [&](const Instance &account) {
+            return normalizedInstance(account.url.toString(QUrl::FullyEncoded)) == preset.url;
+        });
+        if (existing != draft.cend()) {
+            list->setCurrentRow(int(existing - draft.cbegin()));
+            status->setText(tr("This instance is already in the list."));
+            return;
+        }
+        draft.append({QUuid::createUuid().toString(QUuid::WithoutBraces), preset.name, preset.url, {}});
+        refresh(int(draft.size()) - 1);
+        status->clear();
+    };
+    for (const auto &preset : instancePresets()) {
+        auto *pick = new QPushButton(preset.name);
+        pick->setObjectName("addPreset-" + preset.key);
+        pick->setToolTip(preset.url.toDisplayString());
+        pick->setAccessibleDescription(preset.url.toDisplayString());
+        pick->setAutoDefault(false);
+        shortcuts->addWidget(pick);
+        connect(pick, &QPushButton::clicked, &dialog, [&, preset] { addPreset(preset); });
+        if (presetKey == preset.key)
+            addPreset(preset);
+    }
+    shortcuts->addStretch();
     connect(list, &QListWidget::currentRowChanged, &dialog, refreshSelection);
     connect(enableProxy, &QCheckBox::toggled, &dialog, refreshSelection);
     connect(host, &QLineEdit::textChanged, &dialog, refreshSelection);
@@ -890,6 +970,8 @@ void Accounts::edit(QWidget *parent, Transport *transport) {
             status->setText(tr("Choose Apply or Save to keep your media host changes."));
     });
     const auto profile = store.profileId();
+    const auto activeEditor = [&] { return dialog.isVisible() && store.profileId() == profile; };
+    connect(&store, &Store::profileAboutToChange, &dialog, &QDialog::reject);
     bool ownChange = false;
     connect(this, &Accounts::changed, &dialog, [&] {
         if (!ownChange || store.profileId() != profile)
@@ -940,6 +1022,23 @@ void Accounts::edit(QWidget *parent, Transport *transport) {
                 return false;
             }
         }
+        if (!invalidIds.isEmpty()) {
+            tabs->setCurrentWidget(accounts);
+            status->setText(tr("Remove accounts with missing or duplicate IDs before saving."));
+            return false;
+        }
+        if (enableProxy->checkState() == Qt::PartiallyChecked) {
+            tabs->setCurrentWidget(network);
+            enableProxy->setFocus();
+            status->setText(tr("Choose whether to use a SOCKS5 proxy before saving."));
+            return false;
+        }
+        if (enableProxy->isChecked() && !port->value()) {
+            tabs->setCurrentWidget(network);
+            port->setFocus();
+            status->setText(tr("Choose a proxy port from 1 to 65535 before saving."));
+            return false;
+        }
         const auto regionValue = country->text().trimmed().toUpper();
         const auto languageValue = locale->text().trimmed();
         const auto proxyHost = host->text().trimmed();
@@ -972,9 +1071,7 @@ void Accounts::edit(QWidget *parent, Transport *transport) {
                 if (choices[i][j]->currentIndex() < 0) {
                     tabs->setCurrentWidget(routing);
                     choices[i][j]->setFocus();
-                    status->setText(tr("More than one account claims this %1 route. Choose a route to "
-                                       "resolve the conflict.")
-                                        .arg(labels[i]));
+                    status->setText(tr("Choose a valid %1 route before saving.").arg(labels[i]));
                     return false;
                 }
                 const int row = choices[i][j]->currentIndex() - 1;
@@ -1001,26 +1098,37 @@ void Accounts::edit(QWidget *parent, Transport *transport) {
         QScopedValueRollback<bool> action(ownChange, true);
         try {
             QScopedValueRollback<bool> batch(saving, true);
-            store.setSetting("country", regionValue);
-            store.setSetting("network/language", languageValue);
-            store.setSetting("network/rankWatch", watchPriority->isChecked());
-            store.setSetting("network/rankMusic", musicPriority->isChecked());
-            if (savePages->isChecked() != store.setting("discoveryCache", false).toBool())
-                store.setSetting("discoveryCache", savePages->isChecked());
-            store.setSetting(videoPreference, video->currentData());
-            store.setSetting(audioPreference, audio->currentData());
+            const auto saveSetting = [&](const QString &key, const QVariant &value) {
+                if (activeEditor())
+                    store.setSetting(key, value);
+            };
+            saveSetting("country", regionValue);
+            saveSetting("network/language", languageValue);
+            saveSetting("network/rankWatch", watchPriority->isChecked());
+            saveSetting("network/rankMusic", musicPriority->isChecked());
+            if (savePages->isChecked() != discoveryCacheEnabled(store))
+                saveSetting("discoveryCache", savePages->isChecked());
+            saveSetting(videoPreference, video->currentData());
+            saveSetting(audioPreference, audio->currentData());
             if (proxyHostValid(proxyHost))
-                store.setSetting("network/proxyHost", proxyHost);
-            store.setSetting("network/proxyPort", port->value());
-            store.setSetting("network/proxyEnabled", enableProxy->isChecked());
-            if (!sameInstances(updated, instances))
+                saveSetting("network/proxyHost", proxyHost);
+            if (port->value())
+                saveSetting("network/proxyPort", port->value());
+            saveSetting("network/proxyEnabled", enableProxy->isChecked());
+            if (activeEditor() && !sameInstances(updated, instances))
                 store.setInstances(updated);
         } catch (const std::exception &) {
             reload();
             status->setText(tr("Could not save all settings. Check the profile and try again."));
             return false;
         }
+        if (!activeEditor()) {
+            reload();
+            return false;
+        }
         bool modified = refreshSettings();
+        if (!activeEditor())
+            return false;
         for (const auto &account : std::as_const(instances)) {
             const auto values = draftHeaders.value(account.id);
             if (values == sessions.value(account.id).headers)

@@ -30,7 +30,7 @@ public:
     bool needsProviderKey(const Instance &instance) const;
     bool restoring(const QString &id) const;
     QNetworkAccessManager *authenticatedClient(const Instance &instance) const;
-    void edit(QWidget *parent, Transport *transport = nullptr);
+    void edit(QWidget *parent, Transport *transport = nullptr, const QString &presetKey = {});
 
 signals:
     void changed();

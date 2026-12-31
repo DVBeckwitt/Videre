@@ -246,6 +246,7 @@ void Transport::get(quint64 id, QNetworkAccessManager &manager, const Instance &
             return;
         Response response;
         response.status = status;
+        response.refused = denied || html;
         response.error =
             status == 200 ? tr("The instance requested additional authentication.") : statusMessage(status);
         response.retryable =

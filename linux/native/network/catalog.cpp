@@ -66,7 +66,9 @@ bool mix(const Query &query) {
 
 Request request(const Query &query, const QString &region, const QString &language) {
     const auto invalid = [] { return Request{{}, false, translate("Invalid catalog request.")}; };
-    if (query.page < 1 || (query.options.value("authenticated").toBool() && !authenticated(query)))
+    const auto accountOption = query.options.value("authenticated");
+    if (query.page < 1 || (!accountOption.isUndefined() && !accountOption.isBool()) ||
+        (accountOption.toBool() && !authenticated(query)))
         return invalid();
 
     QString endpoint;
@@ -312,6 +314,10 @@ QUrl thumbnail(const Instance &instance, const QJsonArray &images) {
 QJsonObject details(const QJsonObject &data, Kind kind) {
     QJsonObject extra;
     if (kind != Kind::Comment) {
+        if (restricted(data))
+            extra.insert("isListed", false);
+        else if (data.contains("isListed"))
+            extra.insert("isListed", true);
         const auto authorUrl = community::canonicalAuthorUrl(data.value("authorUrl").toString());
         if (!authorUrl.isEmpty())
             extra.insert("authorUrl", authorUrl);
@@ -327,7 +333,7 @@ QJsonObject details(const QJsonObject &data, Kind kind) {
         if (!text.isEmpty())
             extra.insert(key, text);
     }
-    for (const auto key : {"isUpcoming", "authorVerified", "isShort", "isPinned", "isEdited", "isListed"}) {
+    for (const auto key : {"isUpcoming", "authorVerified", "isShort", "isPinned", "isEdited"}) {
         if (data.value(key).isBool())
             extra.insert(key, data.value(key));
     }
@@ -474,11 +480,11 @@ MediaItem video(const Instance &instance, const QJsonObject &data, bool asSong, 
     item.authorId = data.value("authorId").toString();
     item.description = description(data, "description");
     item.live = data.value("liveNow").toBool();
-    item.isPublic = (listing || data.value("isListed").toBool()) && !restricted(data);
     const auto seconds = integer(data.value("lengthSeconds"));
     if (seconds > 0 && seconds <= std::numeric_limits<qint64>::max() / 1000)
         item.durationMs = seconds * 1000;
     item.extra = details(data, item.kind);
+    item.isPublic = item.extra.value("isListed").toBool(listing);
     if (data.value("type").toString() == "shortVideo")
         item.extra.insert("isShort", true);
     const auto track = data.value("musicMetadata").toObject();
@@ -507,10 +513,10 @@ MediaItem channel(const Instance &instance, const QJsonObject &data, bool asArti
     item.title = item.author;
     item.kind = asArtist ? Kind::Artist : Kind::Channel;
     item.instanceId = instance.id;
-    item.isPublic = !restricted(data);
     item.description = description(data, "description");
     item.thumbnail = thumbnail(instance, data.value("authorThumbnails").toArray());
     item.extra = details(data, item.kind);
+    item.isPublic = item.extra.value("isListed").toBool(true);
     return item;
 }
 
@@ -524,7 +530,6 @@ MediaItem playlist(const Instance &instance, const QJsonObject &data, bool asMus
         return {};
     item.kind = asMusic && albumId(item.id) ? Kind::Album : Kind::Playlist;
     item.instanceId = instance.id;
-    item.isPublic = !account && !restricted(data);
     item.author = data.value("author").toString();
     item.authorId = data.value("authorId").toString();
     item.description = description(data, "description");
@@ -536,6 +541,7 @@ MediaItem playlist(const Instance &instance, const QJsonObject &data, bool asMus
                 thumbnail(instance, entries.first().toObject().value("videoThumbnails").toArray());
     }
     item.extra = details(data, item.kind);
+    item.isPublic = !account && item.extra.value("isListed").toBool(true);
     if (asMusic)
         item.extra.insert("music", true);
     if (account)
@@ -591,7 +597,9 @@ qint64 milliseconds(const QJsonValue &seconds) {
     return qRound64(value);
 }
 
-QJsonArray sponsorSegments(const QJsonArray &entries, const QJsonArray &categories, qint64 durationMs) {
+QJsonArray sponsorSegments(const QJsonArray &entries, const QJsonArray &categories, qint64 durationMs,
+                           bool strict) {
+    qsizetype accepted = 0;
     QMap<QPair<qint64, qsizetype>, qint64> spans;
     for (const auto &entry : entries) {
         const auto row = entry.toObject();
@@ -607,11 +615,14 @@ QJsonArray sponsorSegments(const QJsonArray &entries, const QJsonArray &categori
         const auto end = milliseconds(segment.last());
         const auto reported = milliseconds(row.value("videoDuration"));
         if (start < 0 || end <= start || (durationMs > 0 && end > durationMs) ||
-            (reported > 0 && end > reported))
+            (strict && row.contains("videoDuration") && reported < 0) || (reported > 0 && end > reported))
             continue;
+        ++accepted;
         auto &latest = spans[{start, category - categories.begin()}];
         latest = qMax(latest, end);
     }
+    if (strict && accepted != entries.size())
+        return {};
     QJsonArray result;
     for (auto it = spans.cbegin(); it != spans.cend(); ++it) {
         const auto &[start, category] = it.key();
@@ -714,7 +725,8 @@ Result parse(const Query &query, const Instance &instance, const QJsonDocument &
         if (!document.isArray())
             return invalid();
         const auto segments =
-            sponsorSegments(array, sponsorCategories(query), integer(query.options.value("durationMs")));
+            sponsorSegments(array, sponsorCategories(query), integer(query.options.value("durationMs")),
+                            query.options.value("requireValidSegments").toBool());
         if (!array.isEmpty() && segments.isEmpty())
             return invalid();
         result.extra.insert("segments", segments);
@@ -867,8 +879,11 @@ Result parse(const Query &query, const Instance &instance, const QJsonDocument &
         }
         if (item.id.isEmpty() && item.kind != Kind::Comment)
             continue;
-        if (restrictedPage || reportsError(row))
+        if (restrictedPage || reportsError(row)) {
             item.isPublic = false;
+            if (!account)
+                item.extra.insert("isListed", false);
+        }
         if (account && kind != Listing::Playlists)
             item.extra.insert("authenticated", true);
         if (query.type == QueryType::MusicSearch &&

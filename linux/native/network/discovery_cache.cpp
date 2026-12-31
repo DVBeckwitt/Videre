@@ -1,4 +1,5 @@
 #include "network/discovery_cache.h"
+#include "core/durable.h"
 #include "network/accounts.h"
 #include "network/catalog.h"
 #include "network/provider.h"
@@ -33,7 +34,7 @@ Slot slot(const Store &store, const Query &query, const Instance &instance, cons
     if (!query.options.value("discoveryCache").toBool() || query.page != 1 || !query.text.isEmpty() ||
         !query.continuation.isEmpty() || instance.id.isEmpty() ||
         (!query.instanceId.isEmpty() && query.instanceId != instance.id) || providerInstance(instance) ||
-        !store.setting("discoveryCache", false).toBool() || store.setting("incognito", false).toBool())
+        !discoveryCacheEnabled(store) || store.setting("incognito", false).toBool())
         return {};
 
     QString name;
@@ -125,10 +126,10 @@ QJsonObject encode(const MediaItem &item, const Query &query, const Instance &in
     static const QRegularExpression channelId(R"(\A[A-Za-z0-9_-]{1,128}\z)");
     if (!item.isPublic || item.live || item.instanceId != instance.id ||
         item.kind != (query.type == QueryType::MusicHome ? Kind::Song : Kind::Video) ||
-        item.extra.value("authenticated").toBool() || item.extra.value("isUpcoming").toBool() ||
-        !item.extra.value("isListed").toBool(true) || !videoId.match(item.id).hasMatch() ||
-        item.title.size() > 512 || item.author.size() > 256 || item.title.trimmed().isEmpty() ||
-        item.durationMs < 0 || (!item.authorId.isEmpty() && !channelId.match(item.authorId).hasMatch()) ||
+        restrictedPlaybackOrigin(item) || item.extra.value("isUpcoming").toBool() ||
+        !videoId.match(item.id).hasMatch() || item.title.size() > 512 || item.author.size() > 256 ||
+        item.title.trimmed().isEmpty() || item.durationMs < 0 ||
+        (!item.authorId.isEmpty() && !channelId.match(item.authorId).hasMatch()) ||
         (query.type == QueryType::Channel && !item.authorId.isEmpty() && item.authorId != query.id))
         return {};
 
@@ -222,11 +223,10 @@ void DiscoveryCache::save(const Query &query, const Instance &instance, const QU
     auto remaining = maxBytes - QJsonDocument(data).toJson(QJsonDocument::Compact).size();
     QJsonArray rows;
     const bool publicPage =
-        !result.extra.value("restricted").toBool() && !result.extra.value("authenticated").toBool() &&
+        !result.extra.value("restricted").toBool() && !restrictedPlaybackOrigin(result.extra) &&
         result.extra.value("receivedCount").toInteger(result.items.size()) == result.items.size() &&
         std::all_of(result.items.cbegin(), result.items.cend(), [&](const MediaItem &item) {
-            return item.isPublic && item.instanceId == instance.id &&
-                   !item.extra.value("authenticated").toBool() && item.extra.value("isListed").toBool(true);
+            return item.isPublic && item.instanceId == instance.id && !restrictedPlaybackOrigin(item);
         });
     if (expiry > now && publicPage) {
         for (const auto &item : result.items) {
