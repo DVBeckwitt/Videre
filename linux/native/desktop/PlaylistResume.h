@@ -13,6 +13,7 @@ struct PlaylistPosition {
     QString title;
     qint64 positionMs;
     QString sponsorEditId;
+    int occurrence = 0;
 
     bool matches(const MediaItem &item) const;
 };

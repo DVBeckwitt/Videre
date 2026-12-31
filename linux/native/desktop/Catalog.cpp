@@ -10,6 +10,7 @@
 #include "core/cover.h"
 #include "core/durable.h"
 #include "core/instance_presets.h"
+#include "core/portable.h"
 #include "core/watch.h"
 #include "recommendations/profile_signals.h"
 #include "recommendations/ratings.h"
@@ -227,6 +228,21 @@ public:
     QModelIndex indexForRow(int row) const { return index(rows_.indexOf(row)); }
     const MediaItem &item(const QModelIndex &index) const { return entries_.at(sourceRow(index)); }
 
+    int playlistOccurrence(const QModelIndex &index) {
+        const int row = sourceRow(index);
+        while (occurrences_.size() <= row) {
+            const auto &entry = entries_.at(occurrences_.size());
+            const bool edited = profile::editedTimeline(entry.extra);
+            const auto edit = edited ? entry.extra.value("sponsorEditId").toString() : QString{};
+            occurrences_.append(edited && edit.isEmpty() ? -1 : occurrenceCounts_[{entry.key(), edit}]++);
+        }
+        return occurrences_.at(row);
+    }
+
+    bool matchesPosition(const QModelIndex &index, const PlaylistPosition &position) {
+        return position.matches(item(index)) && playlistOccurrence(index) == position.occurrence;
+    }
+
     QVariant data(const QModelIndex &index, int role) const override {
         if (!index.isValid() || index.row() >= rows_.size())
             return {};
@@ -257,6 +273,8 @@ public:
         hiddenCount_ = 0;
         communityLabels_.clear();
         masked_.clear();
+        occurrences_.clear();
+        occurrenceCounts_.clear();
         entries_ = project(entries, 0);
         watch_ = watchStates(entries_);
         filter_.clear();
@@ -386,6 +404,8 @@ private:
     Items source_;
     Items entries_;
     QList<int> rows_;
+    QList<int> occurrences_;
+    QHash<QPair<QString, QString>, int> occurrenceCounts_;
     QString filter_;
     Order order_ = Order::Original;
 };
@@ -1065,7 +1085,7 @@ Catalog::Catalog(App &app, QWidget *parent)
             updateResults();
             return;
         }
-        emit activated(playbackItem(model_->item(index)));
+        emit activated(playbackItem(index));
     };
     view_->menu = [this](const QModelIndex &index, const QPoint &position) { showActions(index, position); };
     auto refreshThumbnails = [this] {
@@ -1275,7 +1295,7 @@ void Catalog::setRoute(const QString &id, const MediaItem &listing) {
             if (bucket.isEmpty()) {
                 bool loaded = false;
                 for (int row = 0; row < model_->rowCount() && !loaded; ++row)
-                    loaded = position->matches(model_->item(model_->index(row)));
+                    loaded = model_->matchesPosition(model_->index(row), *position);
                 if (!loaded)
                     return;
             }
@@ -1288,17 +1308,17 @@ void Catalog::setRoute(const QString &id, const MediaItem &listing) {
                 return;
             readRemaining([this, bucket, profile, key] {
                 const auto position = playlistPosition(app_.store(), key, bucket);
-                if (!position || key != controls_->playlistId || profile != app_.store().profileId())
+                if (!position || !model_->originalOrder() || key != controls_->playlistId || profile != app_.store().profileId())
                     return;
                 Items items;
                 int current = -1;
                 for (int row = 0; row < model_->rowCount(); ++row) {
-                    const auto &item = model_->item(model_->index(row));
-                    if (!item.isPlayable())
+                    const auto index = model_->index(row);
+                    if (!model_->item(index).isPlayable())
                         continue;
-                    if (current < 0 && position->matches(item))
+                    if (current < 0 && model_->matchesPosition(index, *position))
                         current = items.size();
-                    items.append(playbackItem(item));
+                    items.append(playbackItem(index));
                 }
                 if (current >= 0)
                     app_.resumeQueue(items, current, position->positionMs);
@@ -1590,14 +1610,19 @@ void Catalog::downloadAll() {
     });
 }
 
-MediaItem Catalog::playbackItem(MediaItem item) const {
+MediaItem Catalog::playbackItem(const QModelIndex &index) const {
+    auto item = model_->item(index);
     if (!item.isPlayable())
         return item;
     item = withoutPlaybackContext(std::move(item));
     if (controls_->rememberPlaylist && !controls_->playlistId.isEmpty() && item.kind != Kind::Episode && !item.live
         && !item.extra.value("mix").toBool() && !restrictedPlaybackOrigin(item)) {
+        const int occurrence = model_->playlistOccurrence(index);
+        if (occurrence < 0)
+            return item;
         item.extra["playlistId"] = controls_->playlistId;
         item.extra["playlistTitle"] = controls_->playlistTitle;
+        item.extra["playlistOccurrence"] = occurrence;
     }
     return item;
 }
@@ -1609,9 +1634,9 @@ void Catalog::playAll(bool shuffle) {
     }
     Items playable;
     for (int row = 0; row < model_->rowCount(); ++row) {
-        const auto &item = model_->item(model_->index(row));
-        if (item.isPlayable())
-            playable.append(playbackItem(item));
+        const auto index = model_->index(row);
+        if (model_->item(index).isPlayable())
+            playable.append(playbackItem(index));
     }
     if (!playable.isEmpty())
         emit playAllRequested(playable, shuffle);
@@ -1625,8 +1650,8 @@ void Catalog::showActions(const QModelIndex &index, const QPoint &position) {
     connect(&app_.store(), &Store::profileAboutToChange, menu, &QMenu::close);
     connect(&app_.store(), &Store::instancesChanged, menu, &QMenu::close);
     connect(&app_, &App::accountSessionChanged, menu, &QMenu::close);
+    const QPersistentModelIndex target(index);
     if (model_->masked(index)) {
-        const QPersistentModelIndex target(index);
         menu->addAction(tr("Reveal video"), this, [this, target] {
             if (target.isValid() && model_->masked(target))
                 view_->open(target);
@@ -1640,9 +1665,8 @@ void Catalog::showActions(const QModelIndex &index, const QPoint &position) {
         Items tracks;
         tracks.reserve(selected.size());
         for (const auto &row : selected) {
-            const auto &track = model_->item(row);
-            if (track.isPlayable())
-                tracks.append(playbackItem(track));
+            if (model_->item(row).isPlayable())
+                tracks.append(playbackItem(row));
         }
         if (!tracks.isEmpty()) {
             menu->addAction(tr("Play selection (%1)").arg(tracks.size()), this,
@@ -1654,18 +1678,23 @@ void Catalog::showActions(const QModelIndex &index, const QPoint &position) {
             return;
         }
     }
-    auto add = [this, menu, item](const QString &label, const QString &action) {
-        menu->addAction(label, this, [this, item, action] {
+    auto add = [this, menu, target](const QString &label, const QString &action) {
+        menu->addAction(label, this, [this, target, action] {
+            if (!target.isValid())
+                return;
             const bool replay = route_ == "history" || route_ == "account-history";
             const bool playback = action == "play" || action == "play-next" || action == "queue";
-            emit actionRequested(action, replay || playback ? playbackItem(item) : item);
+            emit actionRequested(action, replay || playback ? playbackItem(target) : model_->item(target));
         });
     };
     const bool query = route_ == "search-history";
     const bool playlist = route_.startsWith("playlist:");
     const bool local = item.kind == Kind::LocalAudio || item.kind == Kind::LocalVideo
         || item.id.startsWith("playlist:") || item.url.isLocalFile();
-    menu->addAction(query ? tr("Search again") : tr("Open"), this, [this, item] { emit activated(playbackItem(item)); });
+    menu->addAction(query ? tr("Search again") : tr("Open"), this, [this, target] {
+        if (target.isValid())
+            emit activated(playbackItem(target));
+    });
     if (item.isPlayable() && !query) {
         add(tr("Play now"), "play");
         add(tr("Play next"), "play-next");
@@ -1730,7 +1759,6 @@ void Catalog::showActions(const QModelIndex &index, const QPoint &position) {
                 add(tr("Delete account playlist…"), "account-playlist-delete");
         }
         if (model_->hasLabels(index)) {
-            const QPersistentModelIndex target(index);
             menu->addAction(tr("Community filters…"), this, [this, target] {
                 if (target.isValid() && model_->hasLabels(target))
                     emit CommunityServices::forApp(app_).itemSettingsRequested(model_->item(target), view_->music);

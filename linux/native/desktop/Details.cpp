@@ -1571,12 +1571,13 @@ void Details::displayMedia(const Result &result) {
                 detail.isPublic = false;
             detail.extra.remove("playlistId");
             detail.extra.remove("playlistTitle");
+            detail.extra.remove("playlistOccurrence");
             const auto playlist = item_.extra.value("playlistId").toString();
             if (!channel_ && detail.isPublic && validResumePlaylistId(playlist)
                 && !app_.store().setting("incognito", false).toBool()
                 && app_.store().setting("rememberHistory", true).toBool()
                 && !(item_.isAudio() && app_.store().setting("musicHistoryRecordingPaused", false).toBool())) {
-                detail.extra["playlistId"] = playlist;
+                profile::copyPlaylistContext(item_.extra, detail.extra);
                 detail.extra["playlistTitle"] = item_.extra.value("playlistTitle").toString();
             }
             item_ = detail;

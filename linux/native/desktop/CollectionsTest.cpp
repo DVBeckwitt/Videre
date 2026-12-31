@@ -740,6 +740,7 @@ private slots:
         QVERIFY(local.extra.value("playlistId").toString().startsWith("local:"));
         QVERIFY(!local.extra.value("playlistId").toString().contains("Local playlist"));
         QCOMPARE(local.extra.value("playlistTitle").toString(), "Local playlist");
+        QCOMPARE(local.extra.value("playlistOccurrence").toInt(-1), 0);
         QVERIFY(!f.store.items("playlist:Local playlist").first().extra.contains("playlistId"));
         MediaItem list;
         list.kind = Kind::Playlist;
@@ -761,7 +762,7 @@ private slots:
         f.browser.open("history");
         const auto replay = play();
         QCOMPARE(replay.id, song.id);
-        for (auto key : {"musicPlays", "positionMs", "playlistTitle", "playlistId", "watchedAt"})
+        for (auto key : {"musicPlays", "positionMs", "playlistTitle", "playlistId", "playlistOccurrence", "watchedAt"})
             QVERIFY(!replay.extra.contains(key));
     }
 
@@ -848,7 +849,13 @@ private slots:
         playlist.title = "Recent";
         auto items = songs(300);
         auto track = items.at(285);
+        items[0] = track;
+        items[1] = track;
+        items[1].extra["sponsorSegmentsRemoved"] = true;
+        items[2] = items[1];
+        items[2].extra["sponsorEditId"] = "0546b25b-ab35-468b-99b5-970df90c1acf";
         track.extra["playlistId"] = recommendationPlaylistId(playlist);
+        track.extra["playlistOccurrence"] = 1;
         f.store.save("playlists", playlist);
         f.store.replace(playlist.id, items);
         f.store.save("history", track);
@@ -865,9 +872,63 @@ private slots:
         QTRY_COMPARE(f.app.queue().size(), items.size());
         QCOMPARE(f.app.currentIndex(), 285);
         QCOMPARE(f.app.queue().at(285).key(), track.key());
+        QCOMPARE(f.app.queue().at(285).extra.value("playlistOccurrence").toInt(-1), 1);
+        QCOMPARE(f.app.queue().first().extra.value("playlistOccurrence").toInt(-1), 0);
+        QVERIFY(!f.app.queue().at(1).extra.contains("playlistOccurrence"));
+        QCOMPARE(f.app.queue().at(2).extra.value("playlistOccurrence").toInt(-1), 0);
         f.store.setSetting("incognito", true);
         emit options->menu()->aboutToShow();
         QVERIFY(!resume->isVisible());
+    }
+
+    void resumePlaylistFindsTheSelectedOccurrenceAcrossPages() {
+        Fixture f;
+        MediaItem playlist;
+        playlist.kind = Kind::Playlist;
+        playlist.id = "PLfixture";
+        playlist.title = "Reprises";
+        playlist.isPublic = true;
+        auto tracks = songs(3);
+        for (auto &track : tracks) {
+            track.id = "song123456" + track.id;
+            track.isPublic = true;
+            track.durationMs = 60000;
+        }
+        const Items firstPage{tracks[0], tracks[1]};
+        const Items secondPage{tracks[0], tracks[2]};
+        f.view.setRoute("playlist", playlist);
+        f.view.setPage(playlist.title, {}, firstPage);
+        f.view.appendItems(secondPage);
+        QCOMPARE(f.model->rowCount(), 4);
+        f.list->setCurrentIndex(f.model->index(2, 0));
+        QTest::keyClick(f.list, Qt::Key_Return);
+        QCOMPARE(f.app.queue().size(), 1);
+        const auto selected = f.app.queue().first();
+        QCOMPARE(selected.key(), tracks[0].key());
+        QCOMPARE(selected.extra.value("playlistId").toString(), playlist.id);
+        QCOMPARE(selected.extra.value("playlistOccurrence").toInt(-1), 1);
+        f.store.save("history", selected);
+        f.store.setProgress(selected, 12000);
+        f.app.clearQueue();
+
+        f.view.setPage(playlist.title, {}, firstPage);
+        f.view.setHasMore(true);
+        auto *options = f.button("Options");
+        QVERIFY(options && options->menu());
+        emit options->menu()->aboutToShow();
+        auto *resume = f.action("Resume playlist");
+        QVERIFY(resume && !resume->isVisible());
+        f.view.appendItems(secondPage);
+        emit options->menu()->aboutToShow();
+        QVERIFY(resume->isVisible());
+        QVERIFY(f.app.queue().isEmpty());
+        resume->trigger();
+        QCOMPARE(f.app.queue().size(), 4);
+        QCOMPARE(f.app.currentIndex(), 2);
+        QCOMPARE(f.app.state().positionMs, 12000);
+        QCOMPARE(f.app.state().item.extra.value("playlistOccurrence").toInt(-1), 1);
+        f.app.next();
+        QCOMPARE(f.app.state().item.key(), tracks[2].key());
     }
 
     void resumePlaylistRejectsChangedTimeline_data() {

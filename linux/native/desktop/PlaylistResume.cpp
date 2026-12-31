@@ -3,8 +3,6 @@
 #include "core/portable.h"
 #include "core/store.h"
 
-#include <QRegularExpression>
-
 #include <algorithm>
 
 namespace videre {
@@ -19,7 +17,7 @@ bool PlaylistPosition::matches(const MediaItem &item) const {
 
 MediaItem withoutPlaybackContext(MediaItem item) {
     for (const auto key : {"watchedAt", "positionMs", "playedMs", "skipped", "musicPlays", "source",
-                           "playlistId", "playlistTitle"}) {
+                           "playlistId", "playlistTitle", "playlistOccurrence"}) {
         if (item.extra.contains(key))
             item.extra.remove(key);
     }
@@ -27,8 +25,7 @@ MediaItem withoutPlaybackContext(MediaItem item) {
 }
 
 bool validResumePlaylistId(const QString &id) {
-    static const QRegularExpression pattern(R"(\A(?:local:|PL|UU|LL|FL|RD|OLAK5uy_)[A-Za-z0-9_-]{1,240}\z)");
-    return pattern.match(id).hasMatch();
+    return profile::playlistContext(id);
 }
 
 std::optional<PlaylistPosition> playlistPosition(const Store &store, const QString &playlistId,
@@ -53,6 +50,12 @@ std::optional<PlaylistPosition> playlistPosition(const Store &store, const QStri
             if (position <= 0 || position >= item.durationMs - item.durationMs / 10)
                 return {};
             PlaylistPosition checkpoint{item.key(), item.title.isEmpty() ? item.id : item.title, position, {}};
+            const auto occurrence = item.extra.value("playlistOccurrence");
+            if (!occurrence.isUndefined()) {
+                checkpoint.occurrence = occurrence.toInt(-1);
+                if (checkpoint.occurrence < 0)
+                    return {};
+            }
             if (profile::editedTimeline(item.extra)) {
                 checkpoint.sponsorEditId = item.extra.value("sponsorEditId").toString();
                 if (checkpoint.sponsorEditId.isEmpty())
@@ -60,9 +63,10 @@ std::optional<PlaylistPosition> playlistPosition(const Store &store, const QStri
             }
             if (!collection.isEmpty()) {
                 const auto members = store.itemsByKeys(collection, {checkpoint.itemKey});
-                if (std::none_of(members.cbegin(), members.cend(), [&](const MediaItem &member) {
-                        return checkpoint.matches(member);
-                    }))
+                const auto matches = std::count_if(members.cbegin(), members.cend(), [&](const MediaItem &member) {
+                    return checkpoint.matches(member);
+                });
+                if (matches <= checkpoint.occurrence)
                     return {};
             }
             return checkpoint;

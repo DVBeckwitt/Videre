@@ -53,7 +53,7 @@ private:
     void downloadAll();
     void showActions(const QModelIndex &index, const QPoint &position);
     void playAll(bool shuffle);
-    MediaItem playbackItem(MediaItem item) const;
+    MediaItem playbackItem(const QModelIndex &index) const;
     void resizeEvent(QResizeEvent *event) override;
 
     App &app_;

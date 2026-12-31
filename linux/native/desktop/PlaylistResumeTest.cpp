@@ -113,6 +113,18 @@ private slots:
         QVERIFY(!position->matches(different));
         store.replace(bucket, {different});
         QVERIFY(!playlistPosition(store, id, bucket));
+
+        cut.extra["playlistOccurrence"] = 1;
+        store.save("history", cut);
+        store.replace(bucket, {original, different, cut});
+        QVERIFY(!playlistPosition(store, id, bucket));
+        store.replace(bucket, {original, cut, different, cut});
+        const auto second = playlistPosition(store, id, bucket);
+        QVERIFY(second);
+        QCOMPARE(second->occurrence, 1);
+        cut.extra["playlistOccurrence"] = -1;
+        store.save("history", cut);
+        QVERIFY(!playlistPosition(store, id, bucket));
     }
 
     void newestMatchingHistoryEntryOwnsTheBookmark() {

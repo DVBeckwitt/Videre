@@ -886,9 +886,11 @@ private slots:
         item.isPublic = true;
         item.extra["playlistId"] = "PLexample";
         item.extra["playlistTitle"] = "A & B";
+        item.extra["playlistOccurrence"] = 2;
         auto detail = video();
         detail.isPublic = true;
         detail.title = "Refreshed recording";
+        detail.extra["playlistOccurrence"] = 7;
         Result metadata;
         metadata.items = {detail};
         f.view.showVideo(item);
@@ -902,6 +904,7 @@ private slots:
         QCOMPARE(refreshed.title, detail.title);
         QCOMPARE(refreshed.extra.value("playlistId").toString(), "PLexample");
         QCOMPARE(refreshed.extra.value("playlistTitle").toString(), "A & B");
+        QCOMPARE(refreshed.extra.value("playlistOccurrence"), QJsonValue(2));
 
         item.extra["playlistId"] = "IVPprivate";
         f.view.showVideo(item);
@@ -910,6 +913,7 @@ private slots:
         play->click();
         QCOMPARE(actions.size(), 2);
         QVERIFY(!actions.last().last().value<MediaItem>().extra.contains("playlistId"));
+        QVERIFY(!actions.last().last().value<MediaItem>().extra.contains("playlistOccurrence"));
         item.extra["playlistId"] = "local:example";
         f.store.setSetting("incognito", true);
         f.view.showVideo(item);
@@ -919,6 +923,27 @@ private slots:
         QCOMPARE(actions.size(), 3);
         QVERIFY(!actions.last().last().value<MediaItem>().extra.contains("playlistId"));
         QVERIFY(!actions.last().last().value<MediaItem>().extra.contains("playlistTitle"));
+        QVERIFY(!actions.last().last().value<MediaItem>().extra.contains("playlistOccurrence"));
+
+        f.store.setSetting("incognito", false);
+        item.extra["playlistId"] = "PLexample";
+        for (const QJsonValue &ordinal : {QJsonValue(0), QJsonValue(-1), QJsonValue(1.5),
+                                         QJsonValue("2"), QJsonValue(QJsonValue::Undefined)}) {
+            item.extra["playlistOccurrence"] = ordinal;
+            f.queries.clear();
+            actions.clear();
+            f.view.showVideo(item);
+            QTRY_COMPARE(f.queries.size(), 1);
+            f.respond(metadata);
+            play->click();
+            QCOMPARE(actions.size(), 1);
+            const auto extra = actions.first().last().value<MediaItem>().extra;
+            QCOMPARE(extra.value("playlistId").toString(), "PLexample");
+            if (ordinal == QJsonValue(0))
+                QCOMPARE(extra.value("playlistOccurrence"), ordinal);
+            else
+                QVERIFY(!extra.contains("playlistOccurrence"));
+        }
     }
 
     void metadataCannotDropPrivacyExclusionsForWatchServices() {
