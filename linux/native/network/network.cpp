@@ -644,7 +644,7 @@ class Network final : public QObject {
         request(id, job);
     }
 
-    void fail(quint64 id, const QString &message) {
+    void fail(quint64 id, QString message) {
         const bool resolving = jobs.take(id).resolving;
         error(id, resolving, message);
     }
