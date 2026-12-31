@@ -204,6 +204,23 @@ private slots:
         }
     }
 
+    void repairOwnerExecutePermission() {
+        QCOMPARE(apply(false), QString());
+        const auto before = hash(bin);
+        const auto permissions = QFile::permissions(bin) & ~(QFileDevice::ExeOwner | QFileDevice::ExeUser);
+        QVERIFY(QFile::setPermissions(bin, permissions));
+        QVERIFY(!QFileInfo(bin).isExecutable());
+        const auto state = inspect();
+        QVERIFY(state.installed);
+        QVERIFY(state.error.isEmpty());
+        QVERIFY(state.incomplete);
+        QCOMPARE(apply(false), QString());
+        QVERIFY(!inspect().incomplete);
+        QCOMPARE(hash(bin), before);
+        QVERIFY(QFileInfo(bin).permission(QFileDevice::ExeOwner));
+        QCOMPARE(process(bin, {"--music-home"}), 0);
+    }
+
     void repairUpdateAndRunningRemoval() {
         QCOMPARE(apply(false), QString());
         QVERIFY(QFile::remove(icon));

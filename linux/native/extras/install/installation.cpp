@@ -144,6 +144,8 @@ Plan plan() {
                                .arg(target.path);
             return result;
         }
+        if (target.mode.testFlag(QFileDevice::ExeOwner) && !info.permission(QFileDevice::ExeOwner))
+            status.incomplete = true;
     }
     return result;
 }
