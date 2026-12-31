@@ -1,5 +1,6 @@
 #include "core/modules.h"
 #include "desktop/translation.h"
+#include "extras/charts/charts.h"
 #include "extras/community/community.h"
 #include "extras/mixes/mixes.h"
 #include "extras/support/support.h"
@@ -51,6 +52,7 @@ int run(QApplication &application) {
     videre::installSupport(app, *window);
     videre::installRecommendationControls(app, *window);
     videre::installStats(app, *window);
+    videre::installCharts(app, *window);
     videre::installMixes(app, *window);
     videre::installSync(app, *window);
     window->show();

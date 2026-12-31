@@ -1,0 +1,495 @@
+#include "dialog.h"
+
+#include "core/app.h"
+#include "core/durable.h"
+#include "feeds.h"
+#include "network/proxy.h"
+#include <QCheckBox>
+#include <QComboBox>
+#include <QDialog>
+#include <QDialogButtonBox>
+#include <QElapsedTimer>
+#include <QFormLayout>
+#include <QFutureWatcher>
+#include <QHeaderView>
+#include <QLabel>
+#include <QMainWindow>
+#include <QNetworkReply>
+#include <QPushButton>
+#include <QScreen>
+#include <QScrollArea>
+#include <QSignalBlocker>
+#include <QStyle>
+#include <QTimer>
+#include <QTreeWidget>
+#include <QVBoxLayout>
+#include <QtConcurrentRun>
+#include <algorithm>
+#include <utility>
+
+namespace videre::charts {
+namespace {
+
+constexpr auto setting = "music/chartChoices";
+constexpr auto cacheLifetimeMs = 10 * 60 * 1000;
+constexpr auto cacheEntries = 8;
+constexpr auto requestTimeoutMs = 8000;
+constexpr auto publisher = "UCrKZcyOJVWnJ60zM1XWllNw";
+
+struct Cached {
+    QUrl url;
+    Snapshot chart;
+    qint64 expires;
+};
+
+class Dialog final : public QDialog {
+public:
+    Dialog(App &app, QMainWindow &window, std::unique_ptr<QNetworkAccessManager> network)
+        : QDialog(&window), app(app), store(app.store()), profile(store.profileId()),
+          manager(std::move(network)) {
+        setWindowTitle(tr("Music charts"));
+        setObjectName("musicCharts");
+        setAttribute(Qt::WA_DeleteOnClose);
+        auto size = screen()->availableGeometry().size();
+        size.rheight() -= style()->pixelMetric(QStyle::PM_TitleBarHeight);
+        resize(QSize(650, 520).boundedTo(size));
+        auto *frame = new QVBoxLayout(this);
+        auto *scroll = new QScrollArea;
+        scroll->setFrameShape(QFrame::NoFrame);
+        scroll->setWidgetResizable(true);
+        frame->addWidget(scroll, 1);
+        auto *body = new QWidget;
+        auto *layout = new QVBoxLayout(body);
+        layout->setContentsMargins(0, 0, 0, 0);
+        layout->setSizeConstraint(QLayout::SetMinAndMaxSize);
+        auto *form = new QFormLayout;
+        form->setRowWrapPolicy(QFormLayout::WrapLongRows);
+        form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
+        layout->addLayout(form);
+        provider = choice("chartProvider", tr("&Source"), form);
+        market = choice("chartMarket", tr("&Market"), form);
+        edition = choice("chartEdition", tr("&Chart"), form);
+        provider->addItem(tr("YouTube Music"), int(Provider::YouTube));
+        provider->addItem(tr("Spotify"), int(Provider::Spotify));
+        provider->addItem(tr("Apple Music"), int(Provider::Apple));
+        provider->addItem(tr("Amazon Music"), int(Provider::Amazon));
+        const auto saved = preferences()["provider"].toString();
+        for (int i = 0; i < provider->count(); ++i)
+            if (providerKey(Provider(provider->itemData(i).toInt())) == saved)
+                provider->setCurrentIndex(i);
+
+        description = note(layout);
+        consent = new QCheckBox(tr("Allow this chart and refreshes"));
+        consent->setObjectName("chartConsent");
+        layout->addWidget(consent);
+        table = new QTreeWidget;
+        table->setObjectName("chartRows");
+        table->setAccessibleName(tr("Ranked songs"));
+        table->setHeaderLabels({tr("Rank"), tr("Title"), tr("Artist")});
+        table->setRootIsDecorated(false);
+        table->setUniformRowHeights(true);
+        table->setMinimumHeight(120);
+        table->header()->setStretchLastSection(false);
+        table->header()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
+        table->header()->setSectionResizeMode(1, QHeaderView::Stretch);
+        table->header()->setSectionResizeMode(2, QHeaderView::Stretch);
+        layout->addWidget(table, 1);
+        status = note(layout);
+        status->setObjectName("chartStatus");
+        search = new QPushButton(tr("Search Music for selected song"));
+        search->setObjectName("chartSearch");
+        search->setAutoDefault(false);
+        search->setToolTip(tr("Send the selected title and artist to your Music instance."));
+        layout->addWidget(search);
+        scroll->setWidget(body);
+        auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close);
+        load = buttons->addButton(tr("Load chart"), QDialogButtonBox::ActionRole);
+        load->setObjectName("chartLoad");
+        load->setAutoDefault(false);
+        frame->addWidget(buttons);
+
+        elapsed.start();
+        timeout.setSingleShot(true);
+        connect(&timeout, &QTimer::timeout, this, [this] { fail(tr("The chart request timed out.")); });
+        connect(provider, &QComboBox::currentIndexChanged, this, &Dialog::chooseMarket);
+        connect(market, &QComboBox::currentIndexChanged, this, &Dialog::chooseEdition);
+        connect(edition, &QComboBox::currentIndexChanged, this, &Dialog::change);
+        connect(consent, &QCheckBox::toggled, this, [this](bool allowed) {
+            if (!allowed) {
+                reset();
+                cache.clear();
+            }
+            updateButtons();
+        });
+        connect(load, &QPushButton::clicked, this, &Dialog::request);
+        connect(search, &QPushButton::clicked, this, &Dialog::findSong);
+        connect(table, &QTreeWidget::itemActivated, this, &Dialog::findSong);
+        connect(table, &QTreeWidget::itemSelectionChanged, this, &Dialog::updateButtons);
+        connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
+        connect(this, &QDialog::finished, this, &Dialog::cancel);
+        connect(&store, &Store::profileAboutToChange, this, &QDialog::reject);
+        connect(&store, &Store::instancesChanged, this, &QDialog::reject);
+        connect(&store, &Store::settingChanged, this, [this](const QString &key) {
+            if (key == "country" || key == "incognito" || key.startsWith("network/"))
+                reject();
+        });
+        connect(&app, &App::queryFinished, this, &Dialog::playlistReceived);
+        chooseMarket();
+    }
+
+    ~Dialog() override { cancel(); }
+
+private:
+    App &app;
+    Store &store;
+    const QString profile;
+    std::unique_ptr<QNetworkAccessManager> manager;
+    QNetworkReply *reply = nullptr;
+    quint64 query = 0;
+    QTimer timeout;
+    QElapsedTimer elapsed;
+    QList<Cached> cache;
+    QHash<QString, qint64> retry;
+    QByteArray payload;
+    QFutureWatcher<Snapshot> *worker = nullptr;
+    QComboBox *provider;
+    QComboBox *market;
+    QComboBox *edition;
+    QLabel *description;
+    QCheckBox *consent;
+    QTreeWidget *table;
+    QLabel *status;
+    QPushButton *search;
+    QPushButton *load;
+    QList<Edition> choices;
+
+    QComboBox *choice(const QString &name, const QString &label, QFormLayout *form) {
+        auto *box = new QComboBox;
+        box->setObjectName(name);
+        box->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+        box->setMinimumContentsLength(12);
+        form->addRow(label, box);
+        return box;
+    }
+
+    QLabel *note(QVBoxLayout *layout) {
+        auto *label = new QLabel;
+        label->setTextFormat(Qt::PlainText);
+        label->setWordWrap(true);
+        label->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+        layout->addWidget(label);
+        return label;
+    }
+
+    QVariantMap preferences() const { return store.setting(setting).toMap(); }
+    Provider source() const { return Provider(provider->currentData().toInt()); }
+    const Edition &selected() const { return choices.at(edition->currentIndex()); }
+    bool current() const {
+        return isVisible() && profile == store.profileId() && !store.setting("incognito").toBool();
+    }
+
+    void remember() {
+        auto values = preferences();
+        const auto key = providerKey(source());
+        values["provider"] = key;
+        values[key] = QVariantMap{{"market", market->currentData()}, {"edition", edition->currentData()}};
+        store.setSetting(setting, values);
+    }
+
+    void chooseMarket() {
+        const QSignalBlocker block(market);
+        market->clear();
+        const auto regions = markets(source());
+        for (const auto &code : regions)
+            market->addItem(code == "GLOBAL" ? tr("Global") : code, code);
+        const auto saved = preferences()[providerKey(source())].toMap()["market"].toString();
+        for (const auto &code :
+             {saved, store.setting("country", "US").toString().toUpper(), QString("GLOBAL"), QString("US")}) {
+            if (regions.contains(code)) {
+                market->setCurrentIndex(regions.indexOf(code));
+                break;
+            }
+        }
+        market->setEnabled(regions.size() > 1);
+        chooseEdition();
+    }
+
+    void chooseEdition() {
+        const QSignalBlocker block(edition);
+        edition->clear();
+        choices = editions(source(), market->currentData().toString());
+        const auto saved = preferences()[providerKey(source())].toMap()["edition"].toString();
+        for (const auto &choice : std::as_const(choices))
+            edition->addItem(choice.label,
+                             choice.feed == Feed::Playlist ? choice.code : choice.url.toString());
+        const auto index = edition->findData(saved);
+        if (index >= 0)
+            edition->setCurrentIndex(index);
+        edition->setEnabled(choices.size() > 1);
+        change();
+    }
+
+    void change() {
+        reset();
+        const QSignalBlocker block(consent);
+        consent->setChecked(false);
+        const auto &choice = selected();
+        const bool local = choice.feed == Feed::Playlist;
+        consent->setVisible(!local);
+        description->setText(local
+                                 ? tr("Open this public YouTube Music playlist through your Music instance.")
+                                 : tr("Load public chart metadata from %1. Searching sends only the selected "
+                                      "title and artist to your Music instance.")
+                                       .arg(choice.url.host()));
+        if (store.setting("incognito").toBool())
+            status->setText(tr("Music charts are off in incognito mode."));
+        else if (!profileProxy(store))
+            status->setText(tr("Check the proxy settings before opening charts."));
+        updateButtons();
+    }
+
+    void updateButtons() {
+        const bool local = selected().feed == Feed::Playlist;
+        const bool busy = query || reply || worker;
+        const bool enabled = profile == store.profileId() && !store.setting("incognito").toBool() &&
+                             profileProxy(store) && (local || consent->isChecked());
+        load->setEnabled(enabled && !busy);
+        load->setText(busy                         ? tr("Loading…")
+                      : local                      ? tr("Open chart")
+                      : table->topLevelItemCount() ? tr("Refresh")
+                                                   : tr("Load chart"));
+        search->setEnabled(enabled && !busy && table->currentItem());
+    }
+
+    void findSong() {
+        auto *row = table->currentItem();
+        if (!current() || !consent->isChecked() || !row || !search->isEnabled())
+            return;
+        MediaItem item;
+        item.title = row->text(1) + " " + row->text(2);
+        item.extra.insert("music", true);
+        app.navigate(Page::Search, item);
+        accept();
+    }
+
+    void cancel() {
+        timeout.stop();
+        if (query)
+            app.cancel(std::exchange(query, 0));
+        if (auto *pending = std::exchange(reply, nullptr)) {
+            pending->disconnect(this);
+            if (!pending->isFinished())
+                pending->abort();
+            pending->deleteLater();
+        }
+        if (auto *watch = std::exchange(worker, nullptr)) {
+            watch->disconnect(this);
+            watch->deleteLater();
+        }
+        payload.clear();
+    }
+
+    void reset() {
+        cancel();
+        table->clear();
+        table->hide();
+        search->hide();
+        status->clear();
+    }
+
+    void fail(const QString &message) {
+        cancel();
+        status->setText(message);
+        updateButtons();
+    }
+
+    void openPlaylist(MediaItem item) {
+        item.kind = Kind::Playlist;
+        item.isPublic = true;
+        item.extra.insert("music", true);
+        app.navigate(Page::Details, item);
+        accept();
+    }
+
+    void playlistReceived(quint64 request, const Result &result) {
+        if (!query || request != query || !current())
+            return;
+        query = 0;
+        timeout.stop();
+        const auto item = MediaItem::fromJson(result.extra["playlist"].toObject());
+        if (!result.error.isEmpty() || item.id != selected().code || item.kind != Kind::Playlist ||
+            !item.isPublic || item.authorId != publisher || restrictedPlaybackOrigin(item)) {
+            fail(tr("Your Music instance could not confirm the public chart publisher."));
+            return;
+        }
+        openPlaylist(item);
+    }
+
+    void request() {
+        if (!current() || !load->isEnabled())
+            return;
+        const auto proxy = profileProxy(store);
+        if (!proxy)
+            return;
+        const auto choice = selected();
+        if (choice.feed != Feed::Playlist && !consent->isChecked())
+            return;
+        const bool refresh = table->topLevelItemCount() > 0;
+        reset();
+        remember();
+        if (!current())
+            return;
+        if (choice.feed == Feed::Playlist) {
+            if (choice.verifyPublisher) {
+                Query check;
+                check.type = QueryType::Playlist;
+                check.id = choice.code;
+                check.options.insert("music", true);
+                query = app.query(check);
+                updateButtons();
+                timeout.start(requestTimeoutMs);
+            } else {
+                MediaItem playlist;
+                playlist.id = choice.code;
+                playlist.title = market->currentText() + " · " + choice.label;
+                openPlaylist(playlist);
+            }
+            return;
+        }
+        const auto now = elapsed.elapsed();
+        cache.removeIf([&](const Cached &saved) {
+            return saved.expires <= now || (refresh && saved.url == choice.url);
+        });
+        for (const auto &saved : std::as_const(cache)) {
+            if (saved.url == choice.url) {
+                showChart(saved.chart);
+                return;
+            }
+        }
+        if (retry.value(choice.url.host()) > now) {
+            fail(tr("This source is limiting requests. Try again later."));
+            return;
+        }
+        if (!manager)
+            manager = std::make_unique<QNetworkAccessManager>();
+        manager->setProxy(*proxy);
+        QNetworkRequest request(choice.url);
+        request.setRawHeader("Accept", charts::accept(choice.feed));
+        request.setRawHeader("User-Agent", "Videre/" VIDERE_VERSION);
+        request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
+        request.setAttribute(QNetworkRequest::CookieLoadControlAttribute, QNetworkRequest::Manual);
+        request.setAttribute(QNetworkRequest::CookieSaveControlAttribute, QNetworkRequest::Manual);
+        request.setAttribute(QNetworkRequest::AuthenticationReuseAttribute, QNetworkRequest::Manual);
+        request.setAttribute(QNetworkRequest::CacheSaveControlAttribute, false);
+        request.setTransferTimeout(requestTimeoutMs);
+        reply = manager->get(request);
+        reply->setReadBufferSize(64 * 1024);
+        connect(reply, &QNetworkReply::readyRead, this, &Dialog::read);
+        connect(reply, &QNetworkReply::finished, this, &Dialog::finish);
+        timeout.start(requestTimeoutMs);
+        updateButtons();
+    }
+
+    void read() {
+        if (!reply)
+            return;
+        const auto limit = byteLimit(selected().feed);
+        const auto remaining = limit - payload.size();
+        if (reply->header(QNetworkRequest::ContentLengthHeader).toLongLong() > limit ||
+            reply->bytesAvailable() > remaining) {
+            fail(tr("This chart exceeds its metadata size limit."));
+            return;
+        }
+        payload.append(reply->read(remaining + 1));
+        if (payload.size() > limit)
+            fail(tr("This chart exceeds its metadata size limit."));
+    }
+
+    void finish() {
+        read();
+        if (!reply)
+            return;
+        timeout.stop();
+        const auto choice = selected();
+        const auto code = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        const auto mime = reply->rawHeader("Content-Type").split(';').first().trimmed().toLower();
+        if (code == 429) {
+            bool ok;
+            const auto seconds = reply->rawHeader("Retry-After").toLongLong(&ok);
+            retry.insert(choice.url.host(),
+                         elapsed.elapsed() + 1000 * std::clamp<qint64>(ok ? seconds : 60, 1, 86400));
+            fail(tr("This source is limiting requests. Try again later."));
+            return;
+        }
+        if (code != 200 || reply->error() != QNetworkReply::NoError ||
+            (mime != charts::accept(choice.feed).split(',').first() &&
+             !(choice.feed == Feed::Store && mime == "text/javascript"))) {
+            fail(tr("Could not read this chart. Check your connection and try again."));
+            return;
+        }
+        std::exchange(reply, nullptr)->deleteLater();
+        worker = new QFutureWatcher<Snapshot>(this);
+        connect(worker, &QFutureWatcher<Snapshot>::finished, this, [this, choice] {
+            const auto chart = worker->future().takeResult();
+            std::exchange(worker, nullptr)->deleteLater();
+            if (!current() || !consent->isChecked())
+                return;
+            if (chart.rows.isEmpty()) {
+                fail(tr("The source did not return a usable ranking for this chart."));
+                return;
+            }
+            if (choice.feed != Feed::Top50 || chart.rows.size() == maxEntries) {
+                if (cache.size() == cacheEntries)
+                    cache.removeFirst();
+                cache.append(Cached{choice.url, chart, elapsed.elapsed() + cacheLifetimeMs});
+            }
+            showChart(chart);
+        });
+        worker->setFuture(
+            QtConcurrent::run([choice, bytes = std::exchange(payload, {})] { return parse(choice, bytes); }));
+    }
+
+    void showChart(const Snapshot &chart) {
+        for (const auto &entry : chart.rows)
+            new QTreeWidgetItem(table, {QString::number(entry.rank), entry.title, entry.artist});
+        table->show();
+        search->show();
+        status->setText(chart.note);
+        table->setCurrentItem(table->topLevelItem(0));
+        updateButtons();
+        table->setFocus();
+    }
+};
+}
+
+QDialog *open(App &app, QMainWindow &window, std::unique_ptr<QNetworkAccessManager> network) {
+    auto *dialog = new Dialog(app, window, std::move(network));
+    dialog->show();
+    return dialog;
+}
+
+}
+
+namespace videre {
+
+void installCharts(App &app, QMainWindow &window) {
+    QObject::connect(&app, &App::windowRequested, &window, [&app, &window](const QString &action) {
+        if (action != "music-charts")
+            return;
+        if (app.store().setting("incognito").toBool()) {
+            app.notice(QObject::tr("Music charts are off in incognito mode."));
+            return;
+        }
+        for (auto *dialog : window.findChildren<QDialog *>("musicCharts", Qt::FindDirectChildrenOnly)) {
+            if (dialog->isVisible()) {
+                dialog->showNormal();
+                dialog->raise();
+                dialog->activateWindow();
+                return;
+            }
+        }
+        charts::open(app, window, {});
+    });
+}
+
+}
