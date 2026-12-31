@@ -10,6 +10,7 @@
 #include <QDir>
 #include <QFile>
 #include <QJsonDocument>
+#include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
 #include <QPushButton>
@@ -20,6 +21,7 @@
 #include <QTest>
 #include <QTimer>
 #include <QUuid>
+#include <algorithm>
 
 using namespace videre;
 
@@ -488,6 +490,63 @@ private slots:
         });
         accounts.edit(nullptr, &transport);
         QVERIFY(opened.isEmpty());
+    }
+
+    void applyingProxyChangeRetiresOldSessionHeaders() {
+        QTemporaryDir root;
+        Store store(root.path());
+        const auto first = account("first");
+        const auto second = account("second");
+        store.setInstances({first, second});
+        Accounts accounts(store);
+        inspectEditor(accounts, [&](QDialog &dialog, QPushButton &apply) {
+            auto *custom = dialog.findChild<QLineEdit *>("sessionHeader");
+            auto *list = dialog.findChild<QListWidget *>("accountList");
+            auto *proxy = dialog.findChild<QCheckBox *>("proxyEnabled");
+            QVERIFY(custom && list && proxy);
+            QTest::keyClicks(custom, "en-CA");
+            list->setCurrentRow(1);
+            QTest::keyClicks(custom, "en-US");
+            apply.click();
+            QCOMPARE(accounts.headers(first).value("Accept-Language"), "en-CA");
+            QCOMPARE(accounts.headers(second).value("Accept-Language"), "en-US");
+            proxy->setChecked(true);
+            custom->selectAll();
+            QTest::keyClicks(custom, "fr-CA");
+            apply.click();
+            QCOMPARE(accounts.proxy().type(), QNetworkProxy::Socks5Proxy);
+            QVERIFY(accounts.headers(first).isEmpty());
+            QCOMPARE(accounts.headers(second).value("Accept-Language"), "fr-CA");
+            list->setCurrentRow(0);
+            QVERIFY(custom->text().isEmpty());
+            apply.click();
+            QVERIFY(accounts.headers(first).isEmpty());
+            proxy->setChecked(false);
+            apply.click();
+            QVERIFY(accounts.headers(second).isEmpty());
+        });
+    }
+
+    void chocoHostHintDoesNotHideSignInRestrictions() {
+        QTemporaryDir root;
+        Store store(root.path());
+        auto choco = account("choco");
+        choco.url = QUrl("https://yt.chocolatemoo53.com");
+        store.setInstances({choco});
+        store.setSetting("incognito", true);
+        Accounts accounts(store);
+        inspectEditor(accounts, [](QDialog &dialog, QPushButton &) {
+            auto *signIn = dialog.findChild<QPushButton *>("signIn");
+            QVERIFY(signIn && !signIn->isEnabled());
+            const auto labels = dialog.findChildren<QLabel *>();
+            const auto visible = [&](const QString &text) {
+                return std::any_of(labels.cbegin(), labels.cend(), [&](QLabel *label) {
+                    return label->isVisible() && label->text().contains(text);
+                });
+            };
+            QVERIFY(visible("incognito"));
+            QVERIFY(visible("Media hosts"));
+        });
     }
 
     void signInIsSessionOnlyByDefaultAndUnavailableInIncognito() {

@@ -699,8 +699,8 @@ void Accounts::edit(QWidget *parent, Transport *transport, const QString &preset
                 [enableProxy] { enableProxy->setTristate(false); });
     connect(enableProxy, &QCheckBox::toggled, host, &QWidget::setEnabled);
     connect(enableProxy, &QCheckBox::toggled, port, &QWidget::setEnabled);
-    auto *proxyInfo = new QLabel(tr("Changing the proxy signs out accounts and forgets saved sign-ins. Onion "
-                                    "addresses require a Tor SOCKS5 proxy."));
+    auto *proxyInfo = new QLabel(tr("Changing the proxy signs out accounts, clears existing session headers "
+                                    "and forgets saved sign-ins. Onion addresses require a Tor SOCKS5 proxy."));
     proxyInfo->setWordWrap(true);
     options->addRow(proxyInfo);
     tabs->addTab(network, tr("Network"));
@@ -745,19 +745,18 @@ void Accounts::edit(QWidget *parent, Transport *transport, const QString &preset
     layout->addWidget(buttons);
     QList<Instance> draft = instances;
     QSet<QString> invalidIds;
-    QHash<QString, Headers> draftHeaders;
-    for (auto it = sessions.cbegin(); it != sessions.cend(); ++it)
-        draftHeaders[it.key()] = it->headers;
-    const auto refreshHeader = [&] {
-        const auto account = draft.value(list->currentRow());
-        header->setText(
-            QString::fromLatin1(draftHeaders.value(account.id).value(headerName->currentText().toLatin1())));
-    };
+    QHash<QString, Headers> headerEdits;
     const auto proxyEdited = [&] {
         return !validProxy ||
                enableProxy->isChecked() != (currentProxy.type() == QNetworkProxy::Socks5Proxy) ||
                (enableProxy->isChecked() &&
                 (host->text().trimmed() != currentProxy.hostName() || port->value() != currentProxy.port()));
+    };
+    const auto refreshHeader = [&] {
+        const auto id = draft.value(list->currentRow()).id;
+        const auto key = headerName->currentText().toLatin1();
+        const auto current = proxyEdited() ? QByteArray{} : sessions.value(id).headers.value(key);
+        header->setText(QString::fromLatin1(headerEdits.value(id).value(key, current)));
     };
     if (check) {
         connect(check, &QPushButton::clicked, &dialog, [this, transport, &dialog, &proxyEdited] {
@@ -801,14 +800,12 @@ void Accounts::edit(QWidget *parent, Transport *transport, const QString &preset
             hint->setText(tr("Choose an instance above or enter your own address."));
         else if (!validAccount)
             hint->setText(tr("Remove the account with a missing or duplicate ID and add it again."));
-        else if (!savedAccount && provider)
-            hint->setText(tr("NerdVPN requires an API key. Choose Apply, then API key…"));
-        else if (!suggestedCompanions(selected.url).isEmpty() && approvedCompanions(selected).isEmpty())
-            hint->setText(tr("Choose Media hosts… to allow Choco playback servers, then Save."));
-        else if (!savedAccount)
-            hint->setText(tr("Choose Apply to save this account before signing in."));
         else if (privateMode)
             hint->setText(tr("Account sign-ins are paused in incognito mode."));
+        else if (!savedAccount && provider)
+            hint->setText(tr("NerdVPN requires an API key. Choose Apply, then API key…"));
+        else if (!savedAccount)
+            hint->setText(tr("Choose Apply to save this account before signing in."));
         else if (!loggedIn && proxyEdited())
             hint->setText(tr("Apply your proxy changes before signing in."));
         else if (!admitted)
@@ -826,6 +823,10 @@ void Accounts::edit(QWidget *parent, Transport *transport, const QString &preset
                                      : tr("Signed in for this session."));
         else
             hint->setText(tr("Sign in to use your Invidious subscriptions and feed."));
+        if (validAccount && !suggestedCompanions(selected.url).isEmpty() &&
+            approvedCompanions(selected).isEmpty())
+            hint->setText(hint->text() + '\n' +
+                          tr("Choose Media hosts… to allow Choco playback servers, then Save."));
     };
     const auto refresh = [&](int index, bool initial = false) {
         {
@@ -924,12 +925,8 @@ void Accounts::edit(QWidget *parent, Transport *transport, const QString &preset
     connect(port, &QSpinBox::valueChanged, &dialog, refreshSelection);
     connect(headerName, &QComboBox::currentIndexChanged, &dialog, refreshHeader);
     connect(header, &QLineEdit::textEdited, &dialog, [&](const QString &text) {
-        auto &values = draftHeaders[draft.value(list->currentRow()).id];
-        const auto key = headerName->currentText().toLatin1();
-        if (text.trimmed().isEmpty())
-            values.remove(key);
-        else
-            values[key] = text.trimmed().toLatin1();
+        auto &edits = headerEdits[draft.value(list->currentRow()).id];
+        edits[headerName->currentText().toLatin1()] = text.trimmed().toLatin1();
     });
     connect(add, &QPushButton::clicked, &dialog, [&] {
         const auto url = normalizedInstance(address->text());
@@ -960,14 +957,16 @@ void Accounts::edit(QWidget *parent, Transport *transport, const QString &preset
     });
     connect(remove, &QPushButton::clicked, &dialog, [&] {
         const int row = list->currentRow();
-        draftHeaders.remove(draft.at(row).id);
+        headerEdits.remove(draft.at(row).id);
         draft.removeAt(row);
         refresh(qMin(row, int(draft.size()) - 1));
     });
     connect(companions, &QPushButton::clicked, &dialog, [&] {
         const int row = list->currentRow();
-        if (row >= 0 && editCompanions(draft[row], &dialog))
+        if (row >= 0 && editCompanions(draft[row], &dialog)) {
+            refreshSelection();
             status->setText(tr("Choose Apply or Save to keep your media host changes."));
+        }
     });
     const auto profile = store.profileId();
     const auto activeEditor = [&] { return dialog.isVisible() && store.profileId() == profile; };
@@ -1130,7 +1129,16 @@ void Accounts::edit(QWidget *parent, Transport *transport, const QString &preset
         if (!activeEditor())
             return false;
         for (const auto &account : std::as_const(instances)) {
-            const auto values = draftHeaders.value(account.id);
+            const auto edits = headerEdits.value(account.id);
+            if (edits.isEmpty())
+                continue;
+            auto values = sessions.value(account.id).headers;
+            for (auto it = edits.cbegin(); it != edits.cend(); ++it) {
+                if (it.value().isEmpty())
+                    values.remove(it.key());
+                else
+                    values[it.key()] = it.value();
+            }
             if (values == sessions.value(account.id).headers)
                 continue;
             auto &session = sessions[account.id];
@@ -1138,6 +1146,7 @@ void Accounts::edit(QWidget *parent, Transport *transport, const QString &preset
             session.headers = values;
             modified = true;
         }
+        headerEdits.clear();
         if (modified)
             emit changed();
         draft = instances;
