@@ -567,13 +567,29 @@ void Downloads::loadProfile() {
         }
         const bool finalizing = record.value("finalizing").toBool() && validExtension(job.progress.extension);
         const bool saved = app_.store().contains("downloads", job.item);
-        if (finalizing && completeFile(pathFor(job.item, job.progress.extension), job.progress.total)) {
+        const QFileInfo part(pathFor(job.item, job.part()));
+        if (finalizing && (job.hasInputs() || !part.exists()) &&
+            completeFile(pathFor(job.item, job.progress.extension), job.progress.total)) {
             job.progress.bytes = job.progress.total;
             job.resumeBlocked = true;
             job.state = saved ? State::Ready : State::Paused;
             publications.append(job);
         } else {
-            job.progress.bytes = QFileInfo(pathFor(job.item, job.part())).size();
+            if (finalizing && job.edited) {
+                job.edited = false;
+                job.progress.extension = record.value("sourceExtension").toString();
+                job.item.durationMs = record.value("sourceDurationMs").toInteger();
+                if (validExtension(job.progress.extension) && job.item.durationMs > 0) {
+                    job.progress.total = job.audioBytes;
+                } else {
+                    job.progress = {};
+                    job.audioBytes = 0;
+                    job.resourceKey.clear();
+                }
+            }
+            job.directComplete = record.value("directComplete").toBool() && !job.hasInputs() &&
+                                 validExtension(job.progress.extension);
+            job.progress.bytes = part.size();
             job.state = State::Paused;
         }
         if (saved)
@@ -652,17 +668,23 @@ void Downloads::loadProfile() {
     }
 }
 
-bool Downloads::savePending(const Job &job, bool finalizing) {
+bool Downloads::savePending(const Job &job, const Job *publicationSource) {
     const auto &progress = job.progress;
     QJsonObject record{{"item", persistentItem(job.item).toJson()},
                        {"total", progress.total},
                        {"videoMode", int(job.mode)},
                        {"format", downloadExtension(job.format)},
                        {"resource", QString::fromLatin1(job.resourceKey)},
-                       {"finalizing", finalizing},
+                       {"finalizing", publicationSource != nullptr},
                        {"paused", job.state == State::Paused || job.state == State::Failed},
                        {"etag", QString::fromLatin1(progress.etag.toBase64())},
                        {"extension", progress.extension}};
+    if (job.directComplete)
+        record.insert("directComplete", true);
+    if (publicationSource && job.edited) {
+        record.insert("sourceExtension", publicationSource->progress.extension);
+        record.insert("sourceDurationMs", publicationSource->item.durationMs);
+    }
     if (job.wifiOnly)
         record.insert("wifiOnly", true);
     if (job.removeSponsors) {
@@ -751,6 +773,9 @@ void Downloads::resumeInterrupted() {
             if (!offline || !offline->protects(it->key()))
                 continue;
         }
+        if (queue_.isEmpty() &&
+            (QFileInfo(directory_.absolutePath()).isSymLink() || !directory_.mkpath(".")))
+            return app_.notice(tr("Cannot write to the downloads folder."));
         jobs_[row].state = State::Queued;
         queue_.enqueue(it->key());
     }
@@ -1088,6 +1113,15 @@ void Downloads::resolveNext() {
             continue;
         }
         auto &job = jobs_[row];
+        if (job.directComplete) {
+            if (completeFile(pathFor(job.item, "part"), job.progress.total)) {
+                queue_.removeAt(offset);
+                active_ = index(row, Title);
+                job.progress.bytes = job.progress.total;
+                return finish({});
+            }
+            job.directComplete = false;
+        }
         const bool local = !job.removeSponsors && job.hasInputs() &&
                            (!job.videoBytes || completeFile(pathFor(job.item, "part"), job.videoBytes)) &&
                            (!job.audioBytes || completeFile(pathFor(job.item, job.part()), job.audioBytes));
@@ -1100,6 +1134,8 @@ void Downloads::resolveNext() {
         if (local && job.item.kind == Kind::Song && job.format == DownloadFormat::Original &&
             job.audioBytes > 0 && !job.videoBytes && job.trackPair.isEmpty()) {
             job.progress.bytes = job.progress.total = job.audioBytes;
+            job.audioBytes = 0;
+            job.directComplete = true;
             return finish({});
         }
         if (local)
@@ -1294,6 +1330,7 @@ void Downloads::startRequest(const QUrl &url, QSet<QUrl> visited) {
             job.progress.bytes = job.progress.total = job.audioBytes;
             if (job.format == DownloadFormat::Original && cuts_.isEmpty()) {
                 job.audioBytes = 0;
+                job.directComplete = true;
                 return finish({});
             }
             return startMux();
@@ -1414,6 +1451,7 @@ void Downloads::transferFinished(const QString &error) {
             job.format = downloadFormat(job.progress.extension);
             job.videoBytes = job.progress.bytes;
         } else {
+            job.directComplete = true;
             return finish({});
         }
     } else if (!job.videoBytes) {
@@ -1535,7 +1573,10 @@ void Downloads::finish(QString error, const QString &output, const QString &exte
         const auto input = output.isEmpty() ? pathFor(job.item, "part") : output;
         QFile file(input);
         const QString finalPath = pathFor(job.item, job.progress.extension);
-        if (!validExtension(job.progress.extension) || !savePending(job, true))
+        const QFileInfo destination(finalPath);
+        if (destination.exists() || destination.isSymLink())
+            error = tr("A file already exists at the download location.");
+        else if (!validExtension(job.progress.extension) || !savePending(job, &jobs_.at(target.row())))
             error = tr("Could not save download progress.");
         else if (!file.rename(finalPath))
             error = file.errorString();

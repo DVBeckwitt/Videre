@@ -27,6 +27,21 @@ bool local(const QString &id) {
     return id.startsWith(prefix) && !id.mid(prefix.size()).trimmed().isEmpty();
 }
 
+bool unrelatedRememberedAccount(const Store &store, const QString &id) {
+    if (store.setting("accountSessionBindings").toMap().value(id).toString().isEmpty())
+        return false;
+    const auto instances = store.instances();
+    const auto account = std::find_if(instances.cbegin(), instances.cend(),
+                                      [&](const Instance &instance) { return instance.id == id; });
+    if (account == instances.cend() || account == instances.cbegin() ||
+        account->options.contains("downloadPrimary") || account->options.contains("downloadBackup"))
+        return false;
+    const auto queue = store.items("downloadQueue");
+    return std::none_of(queue.cbegin(), queue.cend(), [&](const MediaItem &item) {
+        return item.instanceId == id && item.extra.value("automaticOwner").toString() == "playlist";
+    });
+}
+
 QMap<QString, MediaItem> localPlaylists(const Store &store) {
     QMap<QString, MediaItem> result;
     for (const auto &item : store.items("playlists"))
@@ -71,7 +86,11 @@ PlaylistOffline::PlaylistOffline(App &app, Downloads &downloads)
         protected_.clear();
     });
     connect(&store, &Store::profileChanged, this, &PlaylistOffline::load);
-    connect(&app_, &App::accountSessionChanged, this, &PlaylistOffline::suspend);
+    connect(&app_, &App::accountSessionChanged, this, [this](const QString &id, bool signedIn) {
+        if (signedIn && !protected_.isEmpty() && unrelatedRememberedAccount(app_.store(), id))
+            return;
+        suspend();
+    });
     connect(&store, &Store::settingChanged, this, [this](const QString &key) {
         if (key == "incognito") {
             if (app_.store().setting(key).toBool())

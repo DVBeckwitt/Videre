@@ -347,6 +347,62 @@ private slots:
         }
     }
 
+    void unrelatedRememberedSignInKeepsPlaylistResuming_data() {
+        QTest::addColumn<QString>("account");
+        QTest::addColumn<bool>("signedIn");
+        QTest::addColumn<bool>("resume");
+        QTest::newRow("unrelated restore") << QString("other") << true << true;
+        QTest::newRow("unrelated sign-out") << QString("other") << false << false;
+        QTest::newRow("selected account") << QString("selected") << true << false;
+        QTest::newRow("download primary") << QString("primary") << true << false;
+        QTest::newRow("download backup") << QString("backup") << true << false;
+        QTest::newRow("song origin") << QString("origin") << true << false;
+        QTest::newRow("new sign-in") << QString("new") << true << false;
+    }
+
+    void unrelatedRememberedSignInKeepsPlaylistResuming() {
+        QFETCH(QString, account);
+        QFETCH(bool, signedIn);
+        QFETCH(bool, resume);
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        Store store(dir.filePath("store"));
+        store.setInstances({{"selected", "Selected", QUrl("https://selected.invalid"), {}},
+                            {"primary", "Primary", QUrl("https://primary.invalid"), {{"downloadPrimary", true}}},
+                            {"backup", "Backup", QUrl("https://backup.invalid"), {{"downloadBackup", 1}}},
+                            {"origin", "Origin", QUrl("https://origin.invalid"), {}},
+                            {"other", "Other", QUrl("https://other.invalid"), {}},
+                            {"new", "New", QUrl("https://new.invalid"), {}}});
+        if (signedIn && account != "new")
+            store.setSetting("accountSessionBindings", QVariantMap{{account, "remembered"}});
+        auto track = a;
+        track.instanceId = "origin";
+        store.save("playlists", first);
+        store.replace(first.id, {track});
+        {
+            App app(store);
+            Downloads downloads(app);
+            PlaylistOffline offline(app, downloads);
+            QVERIFY(offline.setEnabled(store.profileId(), first.id, true));
+            QTRY_COMPARE(downloads.rowCount(), 1);
+        }
+
+        App app(store);
+        QSignalSpy requests(&app, &App::resolveRequested);
+        QSignalSpy cancellations(&app, &App::cancelRequested);
+        Downloads downloads(app);
+        PlaylistOffline offline(app, downloads);
+        QTRY_COMPARE(requests.size(), 1);
+        QCOMPARE(downloads.state(0), Downloads::State::Resolving);
+        emit app.accountSessionChanged(account, signedIn);
+        QCOMPARE(downloads.state(0), resume ? Downloads::State::Resolving : Downloads::State::Paused);
+        QCOMPARE(store.items("downloadQueue").first().extra["resume"].toBool(), resume);
+        QCOMPARE(cancellations.size(), resume ? 0 : 1);
+        store.setSetting("incognito", true);
+        QCOMPARE(downloads.state(0), Downloads::State::Paused);
+        QCOMPARE(cancellations.size(), 1);
+    }
+
     void restartAndRename() {
         QTemporaryDir temp;
         Store store(temp.filePath("store"));

@@ -2,6 +2,7 @@
 #include "platform/download_mux.h"
 #include "core/sources.h"
 
+#include <QCryptographicHash>
 #include <QFile>
 #include <QHostAddress>
 #include <QJsonArray>
@@ -550,6 +551,15 @@ private slots:
         App app(store);
         Downloads downloads(app);
         QSignalSpy requests(&app, &App::resolveRequested);
+        QJsonObject publication;
+        connect(&store, &Store::collectionChanged, &downloads, [&](const QString &collection) {
+            if (collection != "downloads")
+                return;
+            const QDir directory(store.profileDir() + "/downloads");
+            const auto records = directory.entryList({"*.pending"});
+            if (records.size() == 1)
+                publication = QJsonDocument::fromJson(contents(directory.filePath(records.first()))).object();
+        });
         if (scenario == "per request") {
             auto current = song;
             current.id = "12345678901";
@@ -631,6 +641,9 @@ private slots:
         QVERIFY(lookup(saved));
         QCOMPARE(bool(lookup(song)), !edited);
         if (edited) {
+            QVERIFY(publication.value("finalizing").toBool());
+            QCOMPARE(publication.value("sourceExtension").toString(), QString("m4a"));
+            QCOMPARE(publication.value("sourceDurationMs").toInteger(), song.durationMs);
             auto stale = saved;
             stale.extra.remove("sponsorSegmentsRemoved");
             QVERIFY(!lookup(stale));
@@ -656,6 +669,58 @@ private slots:
             QCOMPARE(contents(path), audio_);
         }
         QCOMPARE(contents(fixtures_.filePath("audio.mp4")), audio_);
+    }
+
+    void retryOriginalAfterInterruptedEditedPublication() {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        Store store(temp.filePath("store"));
+        store.setSetting("downloadNotifications", false);
+        auto song = videoItem();
+        song.kind = Kind::Song;
+        song.isPublic = true;
+        song.durationMs = 3000;
+        const QDir directory(store.profileDir() + "/downloads");
+        QVERIFY(directory.mkpath("."));
+        const auto hash = QCryptographicHash::hash(song.key().toUtf8(), QCryptographicHash::Sha256).toHex();
+        const auto stem = directory.filePath(QString::fromLatin1(hash));
+        const auto original = fixtures_.filePath("audio.webm");
+        const auto sourceBytes = QFileInfo(original).size();
+        QVERIFY(sourceBytes > 0);
+        QVERIFY(QFile::copy(original, stem + ".part"));
+        const QJsonObject marker{{"item", song.toJson()},
+                                 {"format", "original"},
+                                 {"finalizing", true},
+                                 {"removeSponsors", true},
+                                 {"edited", true},
+                                 {"extension", "ogg"},
+                                 {"total", sourceBytes * 3 / 4},
+                                 {"sourceExtension", "webm"},
+                                 {"sourceDurationMs", 4000},
+                                 {"audioBytes", sourceBytes}};
+        const auto bytes = QJsonDocument(marker).toJson();
+        QFile pending(stem + ".pending");
+        QVERIFY(pending.open(QIODevice::WriteOnly | QIODevice::NewOnly));
+        QCOMPARE(pending.write(bytes), bytes.size());
+        pending.close();
+
+        App app(store);
+        QSignalSpy requests(&app, &App::resolveRequested);
+        Downloads downloads(app);
+        QCOMPARE(downloads.state(0), State::Paused);
+        QVERIFY(downloads.canRetryWithoutSponsorBlock(0));
+        downloads.retryWithoutSponsorBlock(0);
+        QCOMPARE(downloads.state(0), State::Ready);
+        QVERIFY(requests.isEmpty());
+        const auto saved = downloads.media(0);
+        QCOMPARE(saved.url.toLocalFile(), stem + ".webm");
+        QCOMPARE(saved.durationMs, 4000);
+        QCOMPARE(contents(saved.url.toLocalFile()), contents(original));
+        QVERIFY(!saved.extra.contains("sponsorSegmentsRemoved"));
+        QVERIFY(!saved.extra.contains("sponsorEditId"));
+        QVERIFY(!pending.exists());
+        QVERIFY(!QFile::exists(stem + ".part"));
+        QVERIFY(!QFile::exists(stem + ".ogg"));
     }
 
     void retryWithoutSponsorBlockResumesPartialAudio() {

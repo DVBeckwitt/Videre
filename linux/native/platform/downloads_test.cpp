@@ -64,6 +64,25 @@ MediaItem video() {
     return item;
 }
 
+Source progressiveSource(QTcpServer &server, const MediaItem &item, const QByteArray &bytes) {
+    QObject::connect(&server, &QTcpServer::newConnection, &server, [&server, bytes] {
+        auto *socket = server.nextPendingConnection();
+        QObject::connect(socket, &QTcpSocket::readyRead, socket, [socket, bytes, headers = QByteArray{}]() mutable {
+            headers += socket->readAll();
+            if (!headers.contains("\r\n\r\n"))
+                return;
+            socket->write("HTTP/1.1 200 OK\r\nContent-Type: video/mp4\r\nContent-Length: " +
+                          QByteArray::number(bytes.size()) + "\r\nConnection: close\r\n\r\n" + bytes);
+            socket->disconnectFromHost();
+        });
+    });
+    Source source;
+    source.item = item;
+    source.lease = std::make_shared<int>(1);
+    source.url = QUrl(QString("http://127.0.0.1:%1/media").arg(server.serverPort()));
+    return source;
+}
+
 }
 
 class DownloadsTest : public QObject {
@@ -875,6 +894,97 @@ private slots:
         QVERIFY(!QJsonDocument(saved.toJson()).toJson().contains("temporary=1"));
     }
 
+    void resumeAfterMissingDownloadsDirectory() {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        Store store(temp.filePath("store"));
+        store.setSetting("downloadNotifications", false);
+        auto item = video();
+        item.isPublic = true;
+        {
+            App app(store);
+            Downloads downloads(app);
+            downloads.enqueue(item);
+            QCOMPARE(downloads.state(0), Downloads::State::Resolving);
+            QCOMPARE(store.count("downloadQueue"), 1);
+        }
+        const auto directory = store.profileDir() + "/downloads";
+        QVERIFY(QDir().rmdir(directory));
+        QTcpServer server;
+        QVERIFY(server.listen(QHostAddress::LocalHost));
+        const QByteArray bytes("automatic resume");
+        const auto source = progressiveSource(server, item, bytes);
+        App app(store);
+        QSignalSpy requests(&app, &App::resolveRequested);
+        Downloads downloads(app);
+        QTRY_COMPARE(requests.size(), 1);
+        QCOMPARE(requests.first().at(1).value<MediaItem>().key(), item.key());
+        emit app.resolved(requests.first().first().toULongLong(), source);
+        QTRY_COMPARE(downloads.state(0), Downloads::State::Ready);
+        QCOMPARE(contents(downloads.media(0).url.toLocalFile()), bytes);
+        QCOMPARE(store.count("downloadQueue"), 0);
+        QCOMPARE(requests.size(), 1);
+    }
+
+    void retryCompletedVideoAfterPublicationFailure_data() {
+        QTest::addColumn<bool>("restart");
+        QTest::newRow("same session") << false;
+        QTest::newRow("restored job") << true;
+    }
+
+    void retryCompletedVideoAfterPublicationFailure() {
+        QFETCH(bool, restart);
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        Store store(temp.filePath("store"));
+        store.setSetting("downloadNotifications", false);
+        store.setSetting("downloadQuotaMiB", 1);
+        auto item = video();
+        item.isPublic = true;
+        QTcpServer server;
+        QVERIFY(server.listen(QHostAddress::LocalHost));
+        const QByteArray bytes(1024 * 1024, 'v');
+        const auto source = progressiveSource(server, item, bytes);
+        App app(store);
+        QSignalSpy requests(&app, &App::resolveRequested);
+        auto downloads = std::make_unique<Downloads>(app);
+        downloads->enqueue(item);
+        QTRY_COMPARE(requests.size(), 1);
+        {
+            auto db = QSqlDatabase::addDatabase("QSQLITE", temp.path());
+            db.setDatabaseName(QDir(store.root()).filePath("videre.sqlite"));
+            QVERIFY(db.open());
+            QSqlQuery query(db);
+            QVERIFY(query.exec("CREATE TRIGGER deny_publication BEFORE INSERT ON media "
+                               "WHEN NEW.bucket = 'downloads' "
+                               "BEGIN SELECT RAISE(FAIL,'fixture write failure'); END"));
+            emit app.resolved(requests.first().first().toULongLong(), source);
+            QTRY_COMPARE(downloads->state(0), Downloads::State::Failed);
+            QCOMPARE(store.count("downloads"), 0);
+            QVERIFY(query.exec("DROP TRIGGER deny_publication"));
+        }
+        QSqlDatabase::removeDatabase(temp.path());
+        server.close();
+        const QDir files(store.profileDir() + "/downloads");
+        const auto parts = files.entryList({"*.part"});
+        QCOMPARE(parts.size(), 1);
+        QCOMPARE(contents(files.filePath(parts.first())), bytes);
+        if (restart) {
+            downloads.reset();
+            downloads = std::make_unique<Downloads>(app);
+            QCoreApplication::processEvents();
+            QCOMPARE(downloads->rowCount(), 1);
+            QCOMPARE(downloads->state(0), Downloads::State::Paused);
+        }
+        downloads->togglePaused(0);
+        QTRY_COMPARE(downloads->state(0), Downloads::State::Ready);
+        QCOMPARE(requests.size(), 1);
+        QCOMPARE(store.count("downloads"), 1);
+        QCOMPARE(store.count("downloadQueue"), 0);
+        QCOMPARE(contents(downloads->media(0).url.toLocalFile()), bytes);
+        QVERIFY(files.entryList({"*.part", "*.pending"}).isEmpty());
+    }
+
     void databaseWriteFailureDoesNotRestartFailedDownload() {
         QTemporaryDir temp;
         QVERIFY(temp.isValid());
@@ -1150,6 +1260,46 @@ private slots:
         QCOMPARE(downloads.state(0), Downloads::State::Paused);
         downloads.remove(0);
         QCOMPARE(downloads.rowCount(), 0);
+    }
+
+    void interruptedRenameCannotAdoptAnExistingFile() {
+        QTemporaryDir temporary;
+        QVERIFY(temporary.isValid());
+        Store store(temporary.filePath("store"));
+        App app(store);
+        {
+            Downloads downloads(app);
+            downloads.enqueue(video());
+            downloads.togglePaused(0);
+        }
+        const QDir directory(store.profileDir() + "/downloads");
+        const auto markers = directory.entryList({"*.pending"});
+        QCOMPARE(markers.size(), 1);
+        QFile record(directory.filePath(markers.first()));
+        const auto stem = directory.filePath(QFileInfo(record).completeBaseName());
+        QFile original(stem + ".mp4");
+        QVERIFY(original.open(QIODevice::WriteOnly | QIODevice::NewOnly));
+        QCOMPARE(original.write("old"), 3);
+        original.close();
+        QFile part(stem + ".part");
+        QVERIFY(part.open(QIODevice::WriteOnly | QIODevice::NewOnly));
+        QCOMPARE(part.write("new"), 3);
+        part.close();
+        auto pending = QJsonDocument::fromJson(contents(record.fileName())).object();
+        pending.insert("finalizing", true);
+        pending.insert("total", 3);
+        pending.insert("extension", "mp4");
+        QVERIFY(record.open(QIODevice::WriteOnly));
+        QVERIFY(record.write(QJsonDocument(pending).toJson()) > 0);
+        record.close();
+
+        Downloads recovered(app);
+        QCOMPARE(recovered.rowCount(), 1);
+        QCOMPARE(recovered.state(0), Downloads::State::Paused);
+        QCOMPARE(store.count("downloads"), 0);
+        QCOMPARE(contents(part.fileName()), QByteArray("new"));
+        recovered.remove(0);
+        QCOMPARE(contents(original.fileName()), QByteArray("old"));
     }
 
     void recoveredFinalFileAndMissingCopy_data() {

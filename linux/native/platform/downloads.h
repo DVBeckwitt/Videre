@@ -71,6 +71,7 @@ private:
         bool removeSponsors = false;
         bool explicitEdit = false;
         bool edited = false;
+        bool directComplete = false;
         QString error;
         QString automaticOwner;
 
@@ -120,7 +121,7 @@ private:
                 qint64 editedDurationMs = 0);
     void updateRow(int row);
     QString pathFor(const MediaItem &item, const QString &suffix) const;
-    bool savePending(const Job &job, bool finalizing = false);
+    bool savePending(const Job &job, const Job *publicationSource = nullptr);
     bool saveReady(Job &job);
     void copyMedia(const QString &from, const QString &to, const MediaItem &import);
 
