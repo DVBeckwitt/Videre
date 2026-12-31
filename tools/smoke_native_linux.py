@@ -85,8 +85,12 @@ def check(executable, env, wayland, path, second=None):
                     wait_for(app, lambda: bars(window), "visible video test pattern")
                 call(app, "org.mpris.MediaPlayer2.Player.Pause")
                 wait_for(app, lambda: "Paused" in player(app, "PlaybackStatus"), "pause")
-                call(app, "org.mpris.MediaPlayer2.Player.Seek", "3000000")
-                wait_for(app, lambda: position(app) >= 3000000, "seek")
+                paused = position(app)
+                seek_us = 3_000_000
+                call(app, "org.mpris.MediaPlayer2.Player.Seek", str(seek_us))
+                wait_for(app, lambda: abs(position(app) - paused - seek_us) <= 500_000, "relative seek")
+                if "Paused" not in player(app, "PlaybackStatus"):
+                    raise RuntimeError("Seeking unexpectedly resumed playback")
                 subprocess.run([executable, second.as_uri()], env=env, check=True, timeout=10)
                 assert_playing(app, second.stem)
                 if window and visible_window(app.pid) != window:

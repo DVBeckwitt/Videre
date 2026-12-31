@@ -1,0 +1,60 @@
+name: Linux native
+
+on:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  desktop:
+    name: Linux C++ desktop and playback
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      LIBGL_ALWAYS_SOFTWARE: '1'
+      LP_NUM_THREADS: '2'
+      CMAKE_BUILD_PARALLEL_LEVEL: '3'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install native and test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            g++ cmake ninja-build pkg-config qt6-base-dev qt6-qpa-plugins \
+            qt6-image-formats-plugins qt6-wayland libqt6sql6-sqlite \
+            libmpv-dev libavformat-dev libavcodec-dev libavutil-dev libsqlite3-dev \
+            libsecret-1-dev libarchive-dev libssl-dev libicu-dev libstemmer-dev zlib1g-dev libxml2-dev \
+            ffmpeg dbus-x11 libglib2.0-bin libgl1-mesa-dri pulseaudio pulseaudio-utils \
+            xvfb xauth xdotool desktop-file-utils fonts-dejavu-core python3
+      - name: Build app and tests
+        run: |
+          cmake -S linux/native -B build/native -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+          cmake --build build/native
+          cmake --install build/native --prefix "$PWD/build/Videre-Linux-x64" --strip
+      - name: Verify desktop integration and native playback
+        run: |
+          export XDG_RUNTIME_DIR="$RUNNER_TEMP/videre-session"
+          install -d -m 700 "$XDG_RUNTIME_DIR"
+          pulseaudio --daemonize=yes --exit-idle-time=-1 -n \
+            --load=module-native-protocol-unix --load="module-null-sink sink_name=videre_test"
+          trap 'pulseaudio --kill' EXIT
+          pactl list short sinks | grep -F videre_test
+          desktop-file-validate build/Videre-Linux-x64/share/applications/*.desktop
+          xvfb-run -a -s '-screen 0 1440x960x24 -noreset -nolisten tcp' dbus-run-session -- \
+            env QT_QPA_PLATFORM=offscreen ctest --test-dir build/native -j2 --timeout 150 --output-on-failure
+          xvfb-run -a -s '-screen 0 1440x960x24 -noreset -nolisten tcp' dbus-run-session -- \
+            python3 tools/smoke_native_linux.py build/Videre-Linux-x64/bin/videre
+      - name: Package the tested x86-64 installation
+        run: |
+          ln -s bin/videre build/Videre-Linux-x64/videre
+          tar -C build -czf videre-linux-x64.tar.gz Videre-Linux-x64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: videre-linux-x64
+          path: videre-linux-x64.tar.gz
+          if-no-files-found: error

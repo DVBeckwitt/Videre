@@ -1,10 +1,10 @@
 [![Videre with its GitHub star count and history](./assets/readme-banner.svg)](./docs/star-history.md)
 
-# Ad-free video and music for Android
+# Ad-free video and music for Android and Linux
 
 Watch YouTube through [Invidious](https://invidious.io) without a Google account. Videre **personalizes video and music recommendations on your device**.
 
-**[Download the APK](https://github.com/DVBeckwitt/Videre/releases/latest)** · Android 7.0+ · [Verify the APK](#verify-the-apk) · [Get started](./docs/using-videre.md#start-watching) · [Music guide](./docs/music.md) · [Matrix chat](https://matrix.to/#/#Videre:matrix.org)
+**[Download the APK](https://github.com/DVBeckwitt/Videre/releases/latest)** · Android 7.0+ · [Verify the APK](#verify-the-apk) · **[Linux desktop](./docs/using-videre.md#linux-desktop)** · [Get started](./docs/using-videre.md#start-watching) · [Music guide](./docs/music.md) · [Matrix chat](https://matrix.to/#/#Videre:matrix.org)
 
 <p align="center">
   <a href="./screenshots/readme-video.png"><img src="./screenshots/readme-video.png" width="30%" alt="For you video recommendations with Blender open movies"></a>&nbsp;

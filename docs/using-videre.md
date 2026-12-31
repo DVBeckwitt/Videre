@@ -124,25 +124,60 @@ In-app submission requires a configured feedback relay. Builds without one can s
 
 ## Build from source
 
-### Linux desktop preview
+### Linux desktop
 
-The desktop build shares Videre’s profiles, queues, instance selection, Music and download logic. Use **Ctrl+L** for search, **Ctrl+J** to open the queue, and **Ctrl+/** for all shortcuts. Drag the queue divider to resize it. Right-click a video or song for its actions.
+Videre for Linux uses C++20, Qt 6.4 or later and libmpv. It runs on X11 and Wayland. A new profile starts in **Dark** mode with **Classic purple** accents. Press **Ctrl+,** for settings, **Ctrl+L** to search, **Ctrl+O** to open a file, **Ctrl+J** for the queue, **Ctrl+Shift+P** for picture in picture or **Ctrl+/** for all shortcuts. Right-click a video or song for more actions.
 
-On Ubuntu 24.04 x86-64, install JDK 21, Gradle 8.7 and the following packages. Run these commands from the repository root with Gradle on your PATH.
+#### Run the Linux package
+
+The Linux build produces `videre-linux-x64.tar.gz` for Ubuntu 24.04 x86-64. It uses the system's shared libraries. Install the runtime dependencies, then extract the archive and start Videre from a graphical desktop session.
 
 ```sh
-sudo apt-get install clang cmake ninja-build pkg-config libstdc++-13-dev libgtk-3-dev \
-  libasound2-dev libmpv-dev libepoxy-dev libsqlite3-0 libsecret-1-dev libssl-dev ffmpeg
-git submodule update --init
-./submodules/flutter/bin/flutter config --enable-linux-desktop
-./submodules/flutter/bin/flutter pub get
-./submodules/flutter/bin/flutter build linux --release
-./build/linux/x64/release/bundle/videre
+sudo apt-get install libmpv2 ffmpeg libarchive13t64 libsecret-1-0 libssl3t64 \
+  libsqlite3-0 libqt6widgets6t64 libqt6network6t64 libqt6sql6-sqlite \
+  libqt6concurrent6t64 libqt6xml6t64 qt6-qpa-plugins qt6-image-formats-plugins \
+  qt6-wayland libicu74 libstemmer0d libxml2 zlib1g
+tar -xzf videre-linux-x64.tar.gz
+./Videre-Linux-x64/videre
 ```
 
-Keep the entire `bundle` directory together. The Linux build job also produces `videre-linux-x64.tar.gz`. Extract it and run `./bundle/videre` on a system with GTK 3, libmpv, SQLite, FFmpeg, libsecret and a desktop D-Bus session. A Java runtime for the shared recommendation engine is bundled. For the desktop launcher, put a symlink named `videre` on your PATH pointing to the executable in its permanent location and copy the contents of `bundle/share/` into `~/.local/share/`.
+#### Build the Linux app
 
-The preview supports local files, progressive streams and generated static DASH. Live HLS and arbitrary remote manifests are unavailable. Use a desktop keyring for Playback Sync and manual NerdVPN keys. Desktop notifications and periodic checks run while the app is open or minimized. Wi-Fi-only downloads need NetworkManager to confirm the active connection.
+Run these commands from the repository root. The desktop build needs the repository's bundled resources and translation files. You can leave the Flutter, Android and Java toolchains uninstalled.
+
+On Ubuntu 24.04, install the development packages.
+
+```sh
+sudo apt-get install g++ cmake ninja-build pkg-config qt6-base-dev qt6-qpa-plugins \
+  qt6-image-formats-plugins qt6-wayland libqt6sql6-sqlite libmpv-dev \
+  libavformat-dev libavcodec-dev libavutil-dev libsqlite3-dev libsecret-1-dev \
+  libarchive-dev libssl-dev libicu-dev libstemmer-dev zlib1g-dev libxml2-dev ffmpeg
+```
+
+On Arch Linux, use the corresponding system packages.
+
+```sh
+sudo pacman -S --needed base-devel cmake ninja pkgconf qt6-base qt6-imageformats \
+  qt6-wayland mpv ffmpeg sqlite libsecret libarchive openssl icu libstemmer zlib libxml2
+```
+
+Build and run the executable on either distribution.
+
+```sh
+cmake -S linux/native -B build/native -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF
+cmake --build build/native --parallel 2
+./build/native/videre
+```
+
+To add the launcher, icon and executable to your user account, run `cmake --install build/native --prefix "$HOME/.local" --strip` and include `$HOME/.local/bin` in your desktop session's PATH. Run `videre --help` to see file, URL and Music shortcuts. For example, `videre --music-library` opens the folder picker and library view.
+
+To run the native tests, configure with `-DBUILD_TESTING=ON`, rebuild and run `ctest --test-dir build/native --output-on-failure` in a desktop session. The [Linux workflow](../.github/workflows/linux-native.yml) also runs a playback check with generated video and audio, an isolated profile and a virtual audio device.
+
+#### Profiles and desktop services
+
+Videre stores native profiles in `$XDG_DATA_HOME/com.github.dvbeckwitt.videre/native`, normally `~/.local/share/com.github.dvbeckwitt.videre/native`. Earlier Flutter preview profiles stay separate. Use a backup to transfer supported library data and settings. Sign in again, grant access to local music folders and download offline media on the new device. Keep a copy of the original profile until you have checked the result.
+
+Your desktop D-Bus session provides media keys, MPRIS controls, notifications and single-window activation. A Secret Service keyring stores saved account and sync credentials. Wi-Fi-only downloads use NetworkManager. Periodic checks and transfers run while Videre is open, including when minimized to the tray. Quitting stops them. Google Cast uses a separate VLC window and VLC's renderer menu. Floating windows and always-on-top behavior depend on the window manager.
 
 ### Android
 
