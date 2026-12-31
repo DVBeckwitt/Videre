@@ -83,8 +83,24 @@ struct Update {
     std::optional<Track> replacement;
 };
 
+struct ReferenceUpdate {
+    MediaItem replacement;
+    QString originalId;
+    QString originalRevision;
+
+    bool matches(const MediaItem &row) const {
+        return row.kind == Kind::LocalAudio && row.id == originalId &&
+               (originalRevision.isEmpty() || row.extra.value("revision") == originalRevision);
+    }
+};
+
+ReferenceUpdate editedSong(const Track &original, const MediaItem &replacement) {
+    const auto before = localItem(original);
+    return {replacement, before.id, before.extra.value("revision").toString()};
+}
+
 struct SingleEdit {
-    QString original;
+    Track original;
     quint64 owner = 0;
     std::stop_source stop;
     QFuture<Update> pending;
@@ -99,7 +115,7 @@ struct AlbumBatch {
     QFuture<Update> pending;
     std::shared_ptr<std::atomic_bool> started;
     qsizetype next = 0;
-    QHash<QUrl, MediaItem> saved;
+    QHash<QUrl, ReferenceUpdate> saved;
     QStringList errors;
 };
 
@@ -770,7 +786,7 @@ class Library final : public QObject {
                 return items;
             },
             [this, owner, revision, profile, collection, title, needsHeader, playlists, changed, guard, stale,
-             replacing = exists ? rows : Tracks{}](const Items &items) {
+             rows](const Items &items) {
                 disconnect(guard);
                 if (!view || owner != profileEpoch)
                     return;
@@ -782,7 +798,7 @@ class Library final : public QObject {
                     return fileRevision(track.path) != track.revision ||
                            (track.isCue() && fileRevision(track.cuePath) != track.cueRevision);
                 };
-                if (items.isEmpty() || std::any_of(replacing.cbegin(), replacing.cend(), outdated)) {
+                if (items.isEmpty() || std::any_of(rows.cbegin(), rows.cend(), outdated)) {
                     app.notice(stale);
                     return;
                 }
@@ -948,7 +964,7 @@ class Library final : public QObject {
                 if (result.replacement) {
                     const auto item = localItem(*result.replacement);
                     if (authorized(item))
-                        reconcile(edit.original, item, true);
+                        reconcile(edit.original.path, editedSong(edit.original, item), true);
                 }
             }
             updating = false;
@@ -964,9 +980,11 @@ class Library final : public QObject {
             if (result.replacement) {
                 const auto item = localItem(*result.replacement);
                 if (authorized(item)) {
-                    album->saved.insert(item.url, item);
+                    const auto &track = album->changes.at(album->next - 1).original;
+                    const auto change = editedSong(track, item);
+                    album->saved.insert(item.url, change);
                     if (!view)
-                        app.replaceLocalFile(item.url, item);
+                        replaceLiveReferences(item.url, change);
                 }
             }
         }
@@ -1002,8 +1020,9 @@ class Library final : public QObject {
                         const auto &track = batch.changes.at(batch.next - 1).original;
                         const auto item = result.replacement ? localItem(*result.replacement) : MediaItem{};
                         if (result.replacement && authorized(item)) {
-                            batch.saved.insert(item.url, item);
-                            app.replaceLocalFile(item.url, item);
+                            const auto change = editedSong(track, item);
+                            batch.saved.insert(item.url, change);
+                            replaceLiveReferences(item.url, change);
                         } else if (!batch.stop.stop_requested()) {
                             const auto error = result.error.isEmpty() ? tr("The updated song is unavailable.")
                                                                       : result.error;
@@ -1081,7 +1100,7 @@ class Library final : public QObject {
         updating = true;
         auto &edit = single.emplace();
         edit.owner = owner;
-        edit.original = track.path;
+        edit.original = track;
         const auto stop = edit.stop.get_token();
         edit.pending = background(
             this,
@@ -1106,7 +1125,8 @@ class Library final : public QObject {
                     if (result.replacement && matchesFile(localItem(*result.replacement), index.folders())) {
                         if (track.path != result.replacement->path)
                             updatedPaths.insert(track.path, result.replacement->path);
-                        const auto warning = reconcile(track.path, localItem(*result.replacement));
+                        const auto warning =
+                            reconcile(track.path, editedSong(track, localItem(*result.replacement)));
                         success = owner == profileEpoch;
                         if (success) {
                             auto message =
@@ -1211,19 +1231,23 @@ class Library final : public QObject {
         prompt->setDefaultButton(QMessageBox::Cancel);
         connect(&store, &Store::profileAboutToChange, prompt, &QDialog::reject);
         connect(&index, &LibraryIndex::changed, prompt, &QDialog::reject);
-        connect(prompt, &QDialog::finished, this, [this, owner, version, song, links](int answer) {
+        const auto approved = std::make_shared<QMap<QString, int>>(links->saved);
+        connect(&store, &Store::collectionChanged, prompt,
+                [approved](const QString &bucket) { approved->remove(bucket); });
+        connect(prompt, &QDialog::finished, this, [this, owner, version, song, links, approved](int answer) {
             if (answer != QMessageBox::Yes || !view || owner != profileEpoch)
                 return;
             if (updating || generation != version || !authorized(song) || activeFile(song.url) ||
-                savedLinks(song) != links) {
+                *approved != links->saved || savedLinks(song) != links) {
                 app.notice(tr("The song or its saved links changed. Review them again."));
                 return;
             }
+            const ReferenceUpdate change{song, song.id, links->revision};
             if (links->queued)
-                app.replaceLocalFile(song.url, song);
+                replaceLiveReferences(song.url, change);
             if (owner != profileEpoch)
                 return;
-            replaceReferences({{song.url, song}}, true, links->revision);
+            replaceReferences({{song.url, change}}, true, approved.get());
             if (owner == profileEpoch)
                 app.notice(tr("Repaired saved links for %1.").arg(song.title));
         });
@@ -1255,7 +1279,9 @@ class Library final : public QObject {
             if (!view || owner != profileEpoch || choice == QMessageBox::Cancel)
                 return;
             if (choice == QMessageBox::Yes && available()) {
-                const auto warning = reconcile(previous, candidate);
+                Track original;
+                original.path = previous;
+                const auto warning = reconcile(previous, {candidate, localId(original), {}});
                 if (owner == profileEpoch && !warning.isEmpty())
                     app.notice(warning);
             } else if (choice == QMessageBox::No && moves.value(previous) == it.value()) {
@@ -1267,15 +1293,29 @@ class Library final : public QObject {
         }
     }
 
-    QString reconcile(const QString &path, const MediaItem &replacement, bool interrupted = false) {
+    void replaceLiveReferences(const QUrl &previous, const ReferenceUpdate &change) {
+        app.replaceLocalFile(previous, change.replacement,
+                             [&](const MediaItem &row) { return change.matches(row); });
+    }
+
+    QString reconcile(const QString &path, const ReferenceUpdate &change, bool interrupted = false) {
+        const auto &replacement = change.replacement;
         const auto owner = profileEpoch;
         QString warning;
         const auto previous = QUrl::fromLocalFile(path);
         Track previousTrack;
         previousTrack.path = path;
-        const auto old = localItem(previousTrack);
-        const auto position = store.progress(old);
-        if (replacement.id != old.id) {
+        auto old = localItem(previousTrack);
+        bool moveProfileData = replacement.id != old.id;
+        if (moveProfileData && !change.originalRevision.isEmpty()) {
+            old.extra["revision"] = change.originalRevision;
+            const auto links = savedLinks(old);
+            moveProfileData = links && links->revision.isEmpty();
+            if (!moveProfileData)
+                warning = tr("Links to a different recording and its data were left unchanged.");
+        }
+        if (moveProfileData) {
+            const auto position = store.progress(old);
             if (position > 0) {
                 store.setProgress(replacement, position);
                 store.setProgress(old, 0);
@@ -1298,10 +1338,10 @@ class Library final : public QObject {
             }
         }
         if (!interrupted || !view)
-            app.replaceLocalFile(previous, replacement);
+            replaceLiveReferences(previous, change);
         if (owner != profileEpoch)
             return {};
-        replaceReferences({{previous, replacement}}, interrupted);
+        replaceReferences({{previous, change}}, interrupted);
         if (owner == profileEpoch && moves.remove(path)) {
             store.setSetting(moveKey, moves);
             if (view && owner == profileEpoch)
@@ -1310,8 +1350,8 @@ class Library final : public QObject {
         return warning;
     }
 
-    void replaceReferences(const QHash<QUrl, MediaItem> &replacements, bool includeSavedQueue = false,
-                           const QString &previousRevision = {}) {
+    void replaceReferences(const QHash<QUrl, ReferenceUpdate> &replacements, bool includeSavedQueue = false,
+                           const QMap<QString, int> *approved = nullptr) {
         if (replacements.isEmpty())
             return;
         MediaItem old;
@@ -1325,7 +1365,7 @@ class Library final : public QObject {
         for (const auto &bucket : buckets) {
             if (owner != profileEpoch)
                 return;
-            if (!holdsLocalSongs(bucket, includeSavedQueue))
+            if (!holdsLocalSongs(bucket, includeSavedQueue) || (approved && !approved->contains(bucket)))
                 continue;
             if (replacements.size() == 1 && !store.contains(bucket, old))
                 continue;
@@ -1335,14 +1375,11 @@ class Library final : public QObject {
                 if (row.kind != Kind::LocalAudio || !row.extra.value("libraryPath").toBool() ||
                     row.extra.contains("cuePath"))
                     continue;
-                const auto replacement = replacements.constFind(row.url);
-                if (replacement == replacements.cend())
-                    continue;
-                if (!previousRevision.isEmpty() &&
-                    (row.id != replacement->id || row.extra.value("revision").toString() != previousRevision))
+                const auto change = replacements.constFind(row.url);
+                if (change == replacements.cend() || !change->matches(row))
                     continue;
                 const auto previousExtra = row.extra;
-                row = replacement.value();
+                row = change->replacement;
                 for (const auto field : {"watchedAt", "positionMs", "playedMs", "skipped", "musicPlays",
                                          "source", "playlistId", "playlistTitle", "savedAt"}) {
                     if (previousExtra.contains(field))

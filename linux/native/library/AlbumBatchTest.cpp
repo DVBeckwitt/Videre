@@ -283,6 +283,37 @@ class AlbumBatchTest final : public QObject {
         });
     }
 
+    void editsDoNotAdoptAnotherRecordingAtTheSamePath() {
+        const auto previous = localItem(songs.first());
+        app->enqueue(previous);
+        QVERIFY(writeFile(songs.first().path, taggedMp3("Other recording", 1)));
+        const auto current = readMetadata(songs.first().path);
+        QVERIFY(current);
+        songs.first() = *current;
+        songs.first().root = songs.last().root;
+        const auto replacement = localItem(songs.first());
+        QVERIFY(!matchesFile(previous, {songs.first().root}));
+        store->replace("playlist:Mixed", {previous, replacement, localItem(songs.last())});
+        auto *library = openLibrary();
+        QVERIFY(library);
+        QTRY_COMPARE(library->rowCount(), 3);
+        QSignalSpy notices(app.get(), &App::notification);
+        edit(songs, [](QDialog &, QPushButton &apply) { apply.click(); });
+        QTRY_VERIFY(!notices.isEmpty() && notices.last().first().toString().startsWith("Updated 2 MP3"));
+        library = openLibrary();
+        QVERIFY(library);
+        QTRY_COMPARE(library->rowCount(), 3);
+        const auto rows = store->items("playlist:Mixed");
+        QCOMPARE(rows.size(), 3);
+        QCOMPARE(rows.first().toJson(), previous.toJson());
+        QCOMPARE(app->queue().size(), 1);
+        QCOMPARE(app->queue().first().toJson(), previous.toJson());
+        for (const auto &item : {rows.at(1), rows.at(2)}) {
+            QCOMPARE(item.album, "Shared album");
+            QVERIFY(matchesFile(item, {songs.first().root}));
+        }
+    }
+
     void changedDuringReviewIsSkipped() {
         const auto replacement = taggedMp3("Externally replaced", 2);
         std::optional<FileRevision> revision;

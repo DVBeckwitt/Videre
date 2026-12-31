@@ -775,16 +775,20 @@ class LibraryTest : public QObject {
         QTest::addColumn<bool>("clip");
         QTest::addColumn<bool>("changeAudio");
         QTest::addColumn<bool>("changeSheet");
-        QTest::newRow("changed song") << false << true << false;
-        QTest::newRow("changed CUE backing") << true << true << false;
-        QTest::newRow("changed CUE sheet") << true << false << true;
-        QTest::newRow("valid CUE") << true << false << false;
+        QTest::addColumn<bool>("afterValidation");
+        QTest::newRow("changed song") << false << true << false << false;
+        QTest::newRow("changed CUE backing") << true << true << false << false;
+        QTest::newRow("changed CUE sheet") << true << false << true << false;
+        QTest::newRow("changed song after validation") << false << true << false << true;
+        QTest::newRow("changed CUE after validation") << true << false << true << true;
+        QTest::newRow("valid CUE") << true << false << false << false;
     }
 
     void savingPlaylistChecksFiles() {
         QFETCH(bool, clip);
         QFETCH(bool, changeAudio);
         QFETCH(bool, changeSheet);
+        QFETCH(bool, afterValidation);
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
         const auto music = dir.filePath("music");
@@ -804,6 +808,15 @@ class LibraryTest : public QObject {
         const auto parts = readCollections({cue.fileName()}, {*song}).cues;
         QCOMPARE(parts.size(), 1);
         const auto &selected = clip ? parts.first() : *song;
+        QSignalSpy notices(&session.app, &App::notification);
+        auto save = [&] {
+            enterNewName(session.widget.get(), "Mix");
+            emit session.widget->savePlaylistRequested({selected});
+        };
+        if (afterValidation) {
+            save();
+            QVERIFY(QThreadPool::globalInstance()->waitForDone(5000));
+        }
         if (changeAudio)
             QVERIFY(audio(path, 1, true));
         if (changeSheet) {
@@ -811,9 +824,8 @@ class LibraryTest : public QObject {
             QVERIFY(cue.write("REM changed\n") > 0);
             cue.close();
         }
-        QSignalSpy notices(&session.app, &App::notification);
-        enterNewName(session.widget.get(), "Mix");
-        emit session.widget->savePlaylistRequested({selected});
+        if (!afterValidation)
+            save();
         QTRY_VERIFY(!notices.isEmpty());
         if (changeAudio || changeSheet) {
             QCOMPARE(session.store.count("playlist:Mix"), 0);
@@ -1246,8 +1258,8 @@ class LibraryTest : public QObject {
 
     void savedLinksRequireApprovalAfterRestart_data() {
         QTest::addColumn<QString>("action");
-        for (const auto *action :
-             {"confirm", "cancel", "profile", "file", "queue", "playlist", "mixed", "currentInQueue"})
+        for (const auto *action : {"confirm", "cancel", "rename", "profile", "file", "queue", "playlist",
+                                   "reordered", "mixed", "currentInQueue"})
             QTest::newRow(action) << QString::fromLatin1(action);
     }
 
@@ -1275,6 +1287,10 @@ class LibraryTest : public QObject {
             QTRY_COMPARE(seed.table->model()->rowCount(), 1);
             seed.store.replace(list, {old, segment, old});
             seed.store.save("favorites", old);
+            if (action == "rename") {
+                seed.store.setProgress(old, 120);
+                seed.store.setSetting("localLyrics:" + old.id, "Original draft");
+            }
             seed.app.enqueue(old);
         }
         if (action == "mixed") {
@@ -1299,8 +1315,18 @@ class LibraryTest : public QObject {
             QCOMPARE(current.app.queue().first().extra.value("revision"), old.extra.value("revision"));
             auto fresh = replacement;
             fresh.extra["label"] = "Keep this copy";
-            if (action == "confirm")
+            QObject observer;
+            if (action == "confirm") {
                 current.store.replace("playlist:Mixed", {old, fresh});
+                current.store.replace("playlist:Edited", {old});
+                connect(
+                    &current.app, &App::queueChanged, &observer,
+                    [&] {
+                        current.store.replace("playlist:Late", {old});
+                        current.store.replace("playlist:Edited", {old, old});
+                    },
+                    Qt::SingleShotConnection);
+            }
             if (action == "currentInQueue")
                 current.app.enqueue(fresh);
             QSignalSpy messages(&current.app, &App::notification);
@@ -1327,7 +1353,26 @@ class LibraryTest : public QObject {
                         current.app.enqueue(old);
                     if (action == "playlist")
                         current.store.replace(list, {old, segment});
-                    prompt->button(action == "cancel" ? QMessageBox::Cancel : QMessageBox::Yes)->click();
+                    if (action == "reordered")
+                        current.store.replace(list, {old, old, segment});
+                    const bool decline = action == "cancel" || action == "rename";
+                    prompt->button(decline ? QMessageBox::Cancel : QMessageBox::Yes)->click();
+                    if (action == "rename") {
+                        current.store.replace("playlist:Current", {fresh});
+                        current.app.enqueue(fresh);
+                        enterNewName(current.widget.get(), "after");
+                        emit current.widget->renameRequested(*updated);
+                        QTRY_VERIFY(!messages.isEmpty());
+                        const auto renamed = current.store.items("playlist:Current").first();
+                        QCOMPARE(renamed.url.toLocalFile(), music + "/after.wav");
+                        QVERIFY(matchesFile(renamed, {music}));
+                        QCOMPARE(current.store.progress(old), 120);
+                        QCOMPARE(current.store.progress(renamed), 0);
+                        QCOMPARE(current.store.setting("localLyrics:" + old.id).toString(), "Original draft");
+                        QVERIFY(!current.store.setting("localLyrics:" + renamed.id).isValid());
+                        QCOMPARE(current.app.queue().last().url, renamed.url);
+                        QVERIFY(matchesFile(current.app.queue().last(), {music}));
+                    }
                 }
             }
             if (action == "currentInQueue")
@@ -1337,6 +1382,11 @@ class LibraryTest : public QObject {
                 QCOMPARE(mixed.size(), 2);
                 QVERIFY(matchesFile(mixed.first(), {music}));
                 QCOMPARE(mixed.last().toJson(), fresh.toJson());
+                QCOMPARE(current.store.items("playlist:Late").first().toJson(), old.toJson());
+                const auto edited = current.store.items("playlist:Edited");
+                QCOMPARE(edited.size(), 2);
+                for (const auto &entry : edited)
+                    QCOMPARE(entry.toJson(), old.toJson());
             }
             const auto expected = action == "confirm" ? replacement : old;
             QCOMPARE(current.app.queue().first().extra.value("revision"), expected.extra.value("revision"));
@@ -1344,14 +1394,20 @@ class LibraryTest : public QObject {
                      expected.extra.value("revision"));
             const auto songs = current.store.items(list);
             QCOMPARE(songs.size(), action == "playlist" ? 2 : 3);
-            QCOMPARE(songs.at(1).toJson(), segment.toJson());
-            for (int i = 0; i < songs.size(); i += 2) {
+            const int cue = action == "reordered" ? 2 : 1;
+            QCOMPARE(songs.at(cue).toJson(), segment.toJson());
+            for (int i = 0; i < songs.size(); ++i) {
+                if (i == cue)
+                    continue;
                 QCOMPARE(songs.at(i).extra.value("revision"), expected.extra.value("revision"));
                 QCOMPARE(songs.at(i).extra.value("playlistTitle").toString(), "Retained context");
             }
         }
         Session replay(profile);
-        QCOMPARE(replay.app.queue().size(), action == "queue" || action == "currentInQueue" ? 2 : 1);
+        const bool twoQueued = action == "queue" || action == "currentInQueue" || action == "rename";
+        QCOMPARE(replay.app.queue().size(), twoQueued ? 2 : 1);
+        if (action == "rename")
+            QVERIFY(matchesFile(replay.app.queue().last(), {music}));
         QCOMPARE(matchesFile(replay.app.queue().first(), {music}), action == "confirm");
         QSignalSpy played(&replay.app, &App::playRequested);
         QSignalSpy requests(&replay.app, &App::resolveRequested);
