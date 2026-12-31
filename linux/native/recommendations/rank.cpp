@@ -543,23 +543,42 @@ static bool canSuggest(const QString &text) {
         && !key.contains("~/") && !key.contains("./");
 }
 
+static Items publicChannels(const Items &subscriptions, const RecommendationOptions &options,
+                            ranking::BlockedTopics &blocked) {
+    auto channels = ranking::subscriptionsFor(subscriptions, options, blocked).visibleChannels;
+    QSet<QString> seen;
+    channels.removeIf([&](const MediaItem &item) {
+        if (item.kind != Kind::Channel || !item.isPublic || preferences::restrictedSuggestion(item) ||
+            !preferences::validChannel(item.id) || seen.contains(item.id))
+            return true;
+        seen.insert(item.id);
+        return false;
+    });
+    return channels;
+}
+
+Items eligibleVideoSubscriptions(const Items &subscriptions, const RecommendationOptions &options) {
+    if (!options.learningEnabled)
+        return {};
+    ranking::BlockedTopics blocked(options);
+    return publicChannels(subscriptions, options, blocked);
+}
+
 QStringList videoDiscoveryQueries(const Items &history, const Items &favorites, const Items &subscriptions,
                                   const QStringList &interests, const RecommendationOptions &options) {
     if (!options.learningEnabled)
         return {};
     const auto now = options.nowMs < 0 ? QDateTime::currentMSecsSinceEpoch() : options.nowMs;
     ranking::BlockedTopics blocked(options);
-    auto follows = ranking::subscriptionsFor(subscriptions, options, blocked);
-    follows.visibleChannels.removeIf([](const MediaItem &item) {
-        return item.kind != Kind::Channel || preferences::restrictedSuggestion(item) || !canSuggest(item.title);
-    });
+    auto channels = publicChannels(subscriptions, options, blocked);
+    channels.removeIf([](const MediaItem &item) { return !canSuggest(item.title); });
     auto events = ranking::eventsFor(false, history, favorites, now, options, blocked);
     std::erase_if(events, [](const auto &event) {
         const auto &item = *event.item;
         return item.kind != Kind::Video || !item.isPublic || preferences::restrictedSuggestion(item) ||
                !canSuggest(item.title);
     });
-    const auto learned = ranking::discoverTopics(events, follows.visibleChannels, options);
+    const auto learned = ranking::discoverTopics(events, channels, options);
     const auto rotate = [now](QStringList terms) {
         if (!terms.isEmpty()) {
             const auto offset = now / ranking::hourMs % terms.size();

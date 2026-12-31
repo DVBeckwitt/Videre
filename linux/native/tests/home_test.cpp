@@ -284,6 +284,118 @@ private slots:
         for (const auto &item : p.entries())
             QCOMPARE(item.kind, Kind::Song);
     }
+
+    void malformedDetailsCannotIntroduceRelatedResults() {
+        Profile p;
+        auto seed = video(1);
+        seed.extra["watchedAt"] = QDateTime::currentDateTimeUtc().addSecs(-50).toString(Qt::ISODateWithMs);
+        p.store.save("history", seed);
+        p.store.setSetting("discoveryRelated", true);
+        auto restricted = seed;
+        restricted.isPublic = false;
+        auto other = seed;
+        other.instanceId = "backup";
+        auto wrongType = seed;
+        wrongType.kind = Kind::Song;
+        for (const auto &detail : {restricted, other, wrongType, video(3)}) {
+            const auto queryCount = p.queries.size();
+            const auto pageCount = p.pages.size();
+            p.start();
+            QCOMPARE(p.queries.size(), queryCount + 1);
+            QCOMPARE(p.query(queryCount).id, seed.id);
+            p.respond(queryCount, {detail, video(2)});
+            QCOMPARE(p.pages.size(), pageCount + 1);
+            QVERIFY(p.entries().isEmpty());
+        }
+    }
+
+    void recheckRelatedHistoryAfterProgress_data() {
+        QTest::addColumn<QString>("change");
+        for (const auto *flag : {"authenticated", "isListed", "live", "hidden", "blocked", "filtered",
+                                 "notInterested", "isUpcoming"})
+            QTest::newRow(flag) << QString(flag);
+    }
+
+    void recheckRelatedHistoryAfterProgress() {
+        QFETCH(QString, change);
+        Profile p;
+        auto playing = video(7);
+        playing.extra["watchedAt"] = QDateTime::currentDateTimeUtc().addSecs(-20).toString(Qt::ISODateWithMs);
+        p.store.save("history", playing);
+        p.store.setSetting("discoveryRelated", true);
+        p.start();
+        QCOMPARE(p.queries.size(), 1);
+        QCOMPARE(p.query(0).type, QueryType::Video);
+        QCOMPARE(p.query(0).id, playing.id);
+        playing.extra["positionMs"] = 12000;
+        p.store.save("history", playing);
+        QVERIFY(p.cancelled.isEmpty());
+        QVERIFY(p.pages.isEmpty());
+        if (change == "live")
+            playing.live = true;
+        else
+            playing.extra[change] = change != "isListed";
+        p.store.save("history", playing);
+        QCOMPARE(p.cancelled.size(), 1);
+        QCOMPARE(p.cancelled.first().first(), p.queries.first().first());
+        QCOMPARE(p.pages.size(), 1);
+        QVERIFY(p.entries().isEmpty());
+        p.respond(0, {video(7), video(8)});
+        QCOMPARE(p.pages.size(), 1);
+        p.start();
+        QCOMPARE(p.queries.size(), 1);
+    }
+
+    void suppressedSubscriptionIsNotSentToTheServer() {
+        Profile p;
+        auto channel = video(1);
+        channel.kind = Kind::Channel;
+        channel.id = channel.authorId;
+        p.store.setSetting("discoverySubscriptions", true);
+        for (const QString flag : {"hidden", "blocked", "filtered", "notInterested"}) {
+            channel.extra = {{flag, true}};
+            p.store.replace("subscriptions", {channel});
+            p.start();
+            QVERIFY(p.queries.isEmpty());
+        }
+    }
+
+    void blockedCandidatesDoNotUseUpASupplementaryPage() {
+        Profile p;
+        p.topics();
+        auto &rules = CommunityServices::forApp(p.app);
+        rules.lookup = [](const MediaItem &item, bool) {
+            return CommunityView{item.id != video(41).id, {}};
+        };
+        p.start();
+        QCOMPARE(p.queries.size(), 1);
+        Items results;
+        for (int i = 1; i <= 41; ++i)
+            results.append(video(i));
+        p.respond(0, results);
+        QCOMPARE(p.entries().size(), 1);
+        QCOMPARE(p.entries().first().id, video(41).id);
+    }
+
+    void progressCheckpointsKeepActivePagesAndConsentChangesCancelThem() {
+        Profile p;
+        auto playing = video(5);
+        playing.extra["watchedAt"] = QDateTime::currentDateTimeUtc().addSecs(-20).toString(Qt::ISODateWithMs);
+        p.store.save("history", playing);
+        p.topics();
+        p.start();
+        QCOMPARE(p.queries.size(), 1);
+        playing.extra["positionMs"] = 20000;
+        p.store.save("history", playing);
+        QVERIFY(p.cancelled.isEmpty());
+        p.respond(0, {video(2)}, "2");
+        QVERIFY(p.discovery.hasMore());
+        p.discovery.more();
+        QTRY_COMPARE(p.queries.size(), 2);
+        p.store.clear("history");
+        QCOMPARE(p.cancelled.size(), 1);
+        QVERIFY(!p.discovery.hasMore());
+    }
 };
 
 QTEST_GUILESS_MAIN(HomeTest)

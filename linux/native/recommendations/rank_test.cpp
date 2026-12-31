@@ -588,6 +588,8 @@ private slots:
     void dailyMixRequiresRealCoListening() {
         auto a = played(song("one", "A"), 7 * minute);
         a.author = "Pianist";
+        a.extra["playlistId"] = "local:previous";
+        a.extra["playlistTitle"] = "Earlier playlist";
         auto b = played(song("two", "B"), minute);
         b.author = "Drummer";
         const auto options = fixedClock();
@@ -595,6 +597,9 @@ private slots:
         QCOMPARE(shelves.dailyMixes.size(), 1);
         QCOMPARE(shelves.dailyMixes.first().artists, QStringList({"Pianist", "Drummer"}));
         QCOMPARE(ids(shelves.dailyMixes.first().tracks), QStringList({"one", "two"}));
+        const auto &mixed = shelves.dailyMixes.first().tracks.first();
+        QVERIFY(!mixed.extra.contains("playlistId"));
+        QVERIFY(!mixed.extra.contains("playlistTitle"));
         auto automatic = b;
         automatic.extra["source"] = "autoplay";
         QVERIFY(musicShelves({automatic, a}, {}, options).dailyMixes.isEmpty());
@@ -652,6 +657,51 @@ private slots:
         const auto queries = videoDiscoveryQueries(events, {}, {}, {"user＠site.org", "file:///folder/file"}, fixedClock());
         QVERIFY(queries.isEmpty());
         QCOMPARE(videoDiscoveryQueries({}, {}, {}, {"AC/DC"}, fixedClock()), QStringList({"AC/DC"}));
+    }
+
+    void onlyPublicSubscriptionsCanSeedRemoteTopics() {
+        auto channel = video("UC" + QString(22, 'A'), {}, "Astronomy");
+        channel.kind = Kind::Channel;
+        auto options = fixedClock();
+        options.videoLanguage = "en";
+        QVERIFY(videoDiscoveryQueries({}, {}, {channel}, {}, options).isEmpty());
+        channel.isPublic = true;
+        QCOMPARE(videoDiscoveryQueries({}, {}, {channel}, {}, options), QStringList{"astronomy"});
+        channel.extra["authenticated"] = true;
+        QVERIFY(videoDiscoveryQueries({}, {}, {channel}, {}, options).isEmpty());
+        channel.extra = {{"isListed", false}};
+        QVERIFY(videoDiscoveryQueries({}, {}, {channel}, {}, options).isEmpty());
+    }
+
+    void subscriptionSourcesUseIdsAndRespectAllSuppressionRules() {
+        auto options = fixedClock();
+        auto channel = publicVideo("UC" + QString(22, 'X'), {}, "Night sky");
+        channel.kind = Kind::Channel;
+        auto renamed = channel;
+        renamed.title = "Stargazing";
+        QCOMPARE(ids(eligibleVideoSubscriptions({channel, renamed}, options)), QStringList{channel.id});
+        auto unknown = channel;
+        unknown.title.clear();
+        QCOMPARE(ids(eligibleVideoSubscriptions({unknown}, options)), QStringList{channel.id});
+        unknown.id = "not-a-channel";
+        QVERIFY(eligibleVideoSubscriptions({unknown}, options).isEmpty());
+        for (const auto key : {"hidden", "blocked", "notInterested", "filtered", "filterHide",
+                               "isUpcoming", "authenticated", "isUnlisted", "private", "openedFile"}) {
+            auto restricted = channel;
+            restricted.extra[key] = true;
+            QVERIFY(eligibleVideoSubscriptions({restricted}, options).isEmpty());
+        }
+        options.blockedCreators.insert(channel.id);
+        QVERIFY(eligibleVideoSubscriptions({renamed}, options).isEmpty());
+        options.blockedCreators.clear();
+        options.hiddenIds.insert(channel.id);
+        QVERIFY(eligibleVideoSubscriptions({renamed}, options).isEmpty());
+        options.hiddenIds.clear();
+        options.blockedTopics = {"night"};
+        QVERIFY(eligibleVideoSubscriptions({channel}, options).isEmpty());
+        options.blockedTopics.clear();
+        options.learningEnabled = false;
+        QVERIFY(eligibleVideoSubscriptions({channel}, options).isEmpty());
     }
 
     void querySourcesRotateAndStayBounded() {

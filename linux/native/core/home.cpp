@@ -37,9 +37,8 @@ bool publicItem(const MediaItem &item) {
     return item.isPublic && !preferences::restrictedSuggestion(item);
 }
 
-QString relatedVideo(const App &app, const RecommendationOptions &options) {
+QString relatedVideo(const App &app, const RecommendationOptions &options, Items rows) {
     const auto now = QDateTime::currentMSecsSinceEpoch();
-    auto rows = app.store().items("history", 500);
     rows.removeIf([&](const MediaItem &item) {
         return item.kind != Kind::Video || !publicItem(item) || item.live ||
                item.id.size() != 11 || !validRecordingId(item.id) ||
@@ -52,13 +51,8 @@ QString relatedVideo(const App &app, const RecommendationOptions &options) {
 }
 
 QString subscription(const App &app, const RecommendationOptions &options) {
-    auto rows = app.store().items("subscriptions");
-    rows.removeIf([&](const MediaItem &item) {
-        return item.kind != Kind::Channel || !publicItem(item) || !preferences::validChannel(item.id) ||
-               options.blockedCreators.contains(item.id) || options.hiddenIds.contains(item.id);
-    });
     const auto visible = discoveryFilter(app, false);
-    const auto channels = visible(std::move(rows));
+    const auto channels = visible(eligibleVideoSubscriptions(app.store().items("subscriptions"), options));
     if (channels.isEmpty())
         return {};
     const auto hour = QDateTime::currentSecsSinceEpoch() / 3600;
@@ -109,7 +103,7 @@ QList<Query> requests(const App &app, const QString &instanceId, bool music) {
             add(QueryType::Channel, id);
     }
     if (related) {
-        const auto id = relatedVideo(app, options);
+        const auto id = relatedVideo(app, options, store.items("history", 500));
         if (!id.isEmpty())
             add(QueryType::Video, id);
     }
@@ -233,19 +227,23 @@ public:
             page.failed = true;
             return;
         }
-        if (query.type == QueryType::Video &&
-            (result.items.isEmpty() || result.items.first().id != query.id ||
-             preferences::restrictedSuggestion(result.items.first()))) {
-            page.done = true;
-            return;
+        if (query.type == QueryType::Video) {
+            const auto &detail = result.items.value(0);
+            if (detail.id != query.id || detail.kind != Kind::Video || !publicItem(detail) ||
+                detail.instanceId != query.instanceId) {
+                page.done = true;
+                return;
+            }
         }
         QSet<QString> accepted;
         const auto limit = music ? musicLimit : videoLimit;
+        const auto &community = CommunityServices::forApp(app);
         for (const auto &item : result.items) {
             if (!publicItem(item) || item.kind != (music ? Kind::Song : Kind::Video) ||
                 item.id.size() != 11 || !validRecordingId(item.id) ||
                 (!item.instanceId.isEmpty() && item.instanceId != query.instanceId) ||
-                item.id == query.id || accepted.contains(item.id) || shown.contains(item.id))
+                item.id == query.id || accepted.contains(item.id) || shown.contains(item.id) ||
+                community.view(item, music).hidden)
                 continue;
             accepted.insert(item.id);
             page.rows.append(item);
@@ -319,15 +317,28 @@ HomeDiscovery::HomeDiscovery(App &app, QObject *parent) : QObject(parent), d(std
     connect(&app, &App::accountSessionChanged, this, [this] { d->reset(); });
     connect(&app.store(), &Store::profileAboutToChange, this, [this] { d->reset(); });
     connect(&app.store(), &Store::instancesChanged, this, [this] { d->reset(); });
+    connect(&app.store(), &Store::historyErased, this, [this] { d->reset(); });
     connect(&CommunityServices::forApp(app), &CommunityServices::changed, this, [this] { d->reset(); });
     connect(&app.store(), &Store::settingChanged, this, [this](const QString &key) {
         if (invalidatesDiscovery(key))
             d->reset();
     });
     connect(&app.store(), &Store::collectionChanged, this, [this](const QString &bucket) {
-        if (bucket == "history" || bucket == "subscriptions" || bucket == "hidden" || bucket == "filters" ||
+        if (bucket == "subscriptions" || bucket == "hidden" || bucket == "filters" ||
             bucket == "blockedChannels" || bucket == "favorites")
             d->reset();
+        if (bucket != "history")
+            return;
+        for (const auto &source : std::as_const(d->sources)) {
+            if (source.query.type != QueryType::Video)
+                continue;
+            MediaItem seed;
+            seed.id = source.query.id;
+            const auto current = d->store.itemsByKeys("history", {seed.key()});
+            if (current.isEmpty() || relatedVideo(d->app, profileOptions(d->store, false), current) != seed.id)
+                d->reset();
+            return;
+        }
     });
 }
 

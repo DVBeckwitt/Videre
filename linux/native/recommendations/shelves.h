@@ -18,6 +18,8 @@ struct MusicShelves {
 
 MusicShelves musicShelves(const Items &history, const Items &favorites, const RecommendationOptions &options = {});
 
+Items eligibleVideoSubscriptions(const Items &subscriptions, const RecommendationOptions &options);
+
 QStringList videoDiscoveryQueries(const Items &history, const Items &favorites, const Items &subscriptions,
                                   const QStringList &interests, const RecommendationOptions &options = {});
 
