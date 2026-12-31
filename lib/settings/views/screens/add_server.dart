@@ -4,6 +4,7 @@ import 'dart:async';
 import 'package:auto_route/auto_route.dart';
 import 'package:clipious/app/states/app.dart';
 import 'package:clipious/content_filter/community_filter.dart';
+import 'package:clipious/desktop/platform.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:clipious/l10n/generated/app_localizations.dart';
 import 'package:flutter/material.dart';
@@ -439,7 +440,9 @@ class AddServerScreen extends StatelessWidget {
                         builder: (context, _, __) => Text(cubit.usesNerdVpnOnion
                             ? locals.nerdVpnOnionSetup
                             : cubit.usesNerdVpn
-                                ? locals.nerdVpnAccessSignIn
+                                ? isLinuxDesktop
+                                    ? locals.nerdVpnKeyFallback
+                                    : locals.nerdVpnAccessSignIn
                                 : locals.instanceAddressDescription),
                       ),
                       const Gap(12),

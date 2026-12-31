@@ -3,11 +3,16 @@ import 'dart:convert';
 
 import 'package:audio_session/audio_session.dart';
 import 'package:clipious/app/states/app.dart';
+import 'package:clipious/downloads/models/download_formats.dart';
+import 'package:clipious/downloads/models/download_playback_provenance.dart';
 import 'package:clipious/downloads/models/downloaded_video.dart';
 import 'package:clipious/downloads/services/explicit_music_download.dart';
 import 'package:clipious/globals.dart';
 import 'package:clipious/home/models/db/home_layout.dart';
 import 'package:clipious/media_handler.dart';
+import 'package:clipious/music/services/local_music_library.dart';
+import 'package:clipious/music/services/music_local_source.dart';
+import 'package:clipious/music/services/music_saved_source.dart';
 import 'package:clipious/player/models/android_music_resumption.dart';
 import 'package:clipious/player/models/media_event.dart';
 import 'package:clipious/player/models/playback_session.dart';
@@ -19,6 +24,7 @@ import 'package:clipious/settings/models/db/settings.dart';
 import 'package:clipious/settings/models/instance_activity_preferences.dart';
 import 'package:clipious/settings/states/settings.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
+import 'package:clipious/videos/models/adaptive_format.dart';
 import 'package:clipious/videos/models/music_metadata.dart';
 import 'package:clipious/videos/models/video.dart';
 import 'package:clipious/videos/models/watch_video_selection.dart';
@@ -28,6 +34,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:just_audio/just_audio.dart' show PlayerException;
 import 'package:just_audio_platform_interface/just_audio_platform_interface.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 
@@ -68,10 +75,11 @@ class _Player extends PlayerCubit {
 class _OfflineAudioPlatform extends JustAudioPlatform {
   final loaded = Completer<LoadRequest>();
   final played = Completer<void>();
+  Future<void>? rejectLoad;
 
   @override
   Future<AudioPlayerPlatform> init(InitRequest request) async =>
-      _OfflineAudioPlayer(request.id, loaded, played);
+      _OfflineAudioPlayer(request.id, loaded, played, rejectLoad);
 
   @override
   Future<DisposeAllPlayersResponse> disposeAllPlayers(
@@ -87,8 +95,9 @@ class _OfflineAudioPlatform extends JustAudioPlatform {
 class _OfflineAudioPlayer extends AudioPlayerPlatform {
   final Completer<LoadRequest> loaded;
   final Completer<void> played;
+  final Future<void>? rejectLoad;
 
-  _OfflineAudioPlayer(super.id, this.loaded, this.played);
+  _OfflineAudioPlayer(super.id, this.loaded, this.played, this.rejectLoad);
 
   @override
   Stream<PlaybackEventMessage> get playbackEventMessageStream => Stream.value(
@@ -107,6 +116,10 @@ class _OfflineAudioPlayer extends AudioPlayerPlatform {
   @override
   Future<LoadResponse> load(LoadRequest request) async {
     if (!loaded.isCompleted) loaded.complete(request);
+    if (rejectLoad != null) {
+      await rejectLoad;
+      throw PlatformException(code: '0', message: 'Missing file');
+    }
     return LoadResponse(duration: const Duration(seconds: 120));
   }
 
@@ -537,6 +550,283 @@ void main() {
       expect(requests, isEmpty);
       expect(controller.state.hasVideo, isFalse);
       expect(controller.savedSession?.currentId, _second);
+    });
+
+    group('automatic catalog files', () {
+      const song = Video(
+        videoId: 'SavedSong01',
+        title: 'Second occurrence',
+        isListed: true,
+        lengthSeconds: 120,
+        musicMetadata:
+            MusicMetadata(title: 'Second occurrence', artist: 'Band'),
+      );
+      const deviceChannel =
+          MethodChannel('com.github.dvbeckwitt.videre/local_music');
+      const storageChannel = MethodChannel('videre/download_storage');
+      const folder = 'content://media/tree/music';
+      const trackUri = '$folder/document/song.webm';
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      final library = LocalMusicLibrary.instance;
+      final requests = <String>[];
+      var granted = true;
+      var descriptor = _proof;
+      var verified = true;
+      VoidCallback? onProbe;
+
+      setUp(() async {
+        granted = true;
+        descriptor = _proof;
+        verified = true;
+        onProbe = null;
+        requests.clear();
+        final client = MockClient((request) async {
+          requests.add(request.url.path);
+          return http.Response('[]', 200, request: request);
+        });
+        addTearDown(client.close);
+        service = Service(httpClient: client);
+        await settings.setUseSponsorBlock(false);
+        await settings.setMusicQueuePrefetchCount(0);
+        final previous = JustAudioPlatform.instance;
+        addTearDown(() => JustAudioPlatform.instance = previous);
+      });
+
+      Future<void> prepareDevice() async {
+        messenger.setMockMethodCallHandler(
+            deviceChannel,
+            (call) async => switch (call.method) {
+                  'getFolder' || 'pickFolder' => {
+                      'uri': folder,
+                      'name': 'Music',
+                      'selectionId': 'grant'
+                    },
+                  'checkFolderAccess' => granted,
+                  'listTracks' => [
+                      {
+                        'uri': trackUri,
+                        'title': 'Second occurrence',
+                        'artist': 'Band',
+                        'durationMs': 120000,
+                        'visibilityKey': descriptor,
+                        'modifiedMs': 1700000000000,
+                        'sizeBytes': 10000,
+                      }
+                    ],
+                  'listMovedFileRepairs' => <String, Object>{},
+                  'pendingRenames' => [],
+                  'forgetFolder' => null,
+                  _ => throw MissingPluginException(call.method),
+                });
+        addTearDown(() async {
+          await library.disable();
+          messenger.setMockMethodCallHandler(deviceChannel, null);
+        });
+        expect(await library.chooseFolder(), isTrue);
+      }
+
+      Future<void> prepareSaved() async {
+        const owner = Server(id: 'owner', url: 'https://saved.example');
+        await database.upsertServer(owner);
+        final audio = AdaptiveFormat(
+            null,
+            '128000',
+            null,
+            'https://saved.example/audio?itag=251',
+            '251',
+            'audio/webm',
+            '10000',
+            '1700000000000',
+            'RECTANGULAR',
+            'webm',
+            'opus',
+            null,
+            null);
+        await database.upsertDownload(_download.copyWith(
+          videoId: song.videoId,
+          accountId: owner.accountId,
+          container: DownloadContainer.webm,
+          playbackProvenance: DownloadPlaybackProvenance.create(
+            video: song.copyWith(adaptiveFormats: [audio]),
+            server: owner,
+            audioOnly: true,
+            container: DownloadContainer.webm,
+            audio: audio,
+            byteLength: 10000,
+            sha256: 'b' * 64,
+          )!,
+        ));
+        messenger.setMockMethodCallHandler(storageChannel, (call) async {
+          expect(call.method, 'probeMusicFiles');
+          onProbe?.call();
+          final file = (call.arguments['files'] as List).single as Map;
+          if (!verified && file['expectedSha256'] != null) return {};
+          return {
+            song.videoId: {'identity': descriptor, 'byteLength': 10000}
+          };
+        });
+        addTearDown(
+            () => messenger.setMockMethodCallHandler(storageChannel, null));
+      }
+
+      Future<_Player> reopen({required bool saved}) async {
+        if (saved) {
+          await prepareSaved();
+        } else {
+          await prepareDevice();
+        }
+        final platform = _OfflineAudioPlatform();
+        JustAudioPlatform.instance = platform;
+        final original = player();
+        original.audioSession = await AudioSession.instance;
+        await original.playVideo([
+          song.copyWith(queueEntryId: _first),
+          song.copyWith(queueEntryId: _second)
+        ], audio: true, fromMusic: true, startIndex: 1, startAt: _position);
+        expect(original.preferServerForCurrentMusic, isFalse);
+        await platform.played.future.timeout(const Duration(seconds: 5));
+        await original.close();
+        await PlaybackSessionPersistence.pendingWrites;
+        final raw = database.getSettings(playbackSessionSetting)!.value;
+        final checkpoint = PlaybackSession.decode(raw)!;
+        expect(checkpoint.currentId, _second);
+        expect(checkpoint.androidResumption?.source,
+            AndroidMusicResumeSource.automaticFile);
+        expect(raw, isNot(contains('content://')));
+        expect(requests, isEmpty);
+        JustAudioPlatform.instance = _OfflineAudioPlatform();
+        final restored = player();
+        restored.audioSession = await AudioSession.instance;
+        return restored;
+      }
+
+      for (final saved in [false, true]) {
+        final kind = saved ? 'saved' : 'matched';
+        test('system Play reopens the $kind file and keeps the catalog choice',
+            () async {
+          final restored = await reopen(saved: saved);
+          final platform = JustAudioPlatform.instance as _OfflineAudioPlatform;
+          expect((await restored.androidRecentMusic())?.title,
+              'Second occurrence');
+          expect(platform.loaded.isCompleted, isFalse);
+          expect(
+              await restored.resumeMusicFromAndroid(() async => true), isTrue);
+          await platform.played.future.timeout(const Duration(seconds: 5));
+          final load = await platform.loaded.future;
+          final playlist =
+              load.audioSourceMessage as ConcatenatingAudioSourceMessage;
+          final source = playlist.children.single as UriAudioSourceMessage;
+          expect(source.uri, saved ? _download.storageUri : trackUri);
+          expect(load.initialPosition, _position);
+          expect(restored.state.currentQueueId, _second);
+          final mounted = restored.state.currentlyPlaying!;
+          expect(mounted.playbackSourceId,
+              saved ? isA<SavedMusicFile>() : isA<MatchedMusicFile>());
+          expect(mounted.explicitMusicDownload, isNull);
+          expect(restored.preferServerForCurrentMusic, isFalse);
+          expect(requests, isEmpty);
+        });
+        test('system Play refuses replaced $kind file without streaming',
+            () async {
+          final restored = await reopen(saved: saved);
+          descriptor = 'c' * 64;
+          if (!saved) await library.refresh();
+          expect(await restored.androidRecentMusic(), isNull);
+          expect(
+              await restored.resumeMusicFromAndroid(() async => true), isFalse);
+          expect(restored.state.hasVideo, isFalse);
+          expect(requests, isEmpty);
+        });
+      }
+
+      test('system Play refuses an unchanged descriptor with a failed digest',
+          () async {
+        final restored = await reopen(saved: true);
+        verified = false;
+        expect(
+            await restored.resumeMusicFromAndroid(() async => true), isFalse);
+        expect(restored.state.hasVideo, isFalse);
+        expect(requests, isEmpty);
+      });
+      test('system Play cannot stream after a late local decoder failure',
+          () async {
+        final restored = await reopen(saved: true);
+        final platform = JustAudioPlatform.instance as _OfflineAudioPlatform;
+        final reject = Completer<void>();
+        platform.rejectLoad = reject.future;
+        final error = restored.stream
+            .firstWhere((state) => state.mediaEvent.state == MediaState.error);
+        expect(await restored.resumeMusicFromAndroid(() async => true), isTrue);
+        await platform.loaded.future.timeout(const Duration(seconds: 5));
+        restored.cancelPendingAndroidMusicResumption();
+        reject.complete();
+        await error.timeout(const Duration(seconds: 5));
+        expect(platform.played.isCompleted, isFalse);
+        expect(requests, isEmpty);
+      });
+      test('a decoder error after READY stays in the file-only resume',
+          () async {
+        final restored = await reopen(saved: true);
+        final platform = JustAudioPlatform.instance as _OfflineAudioPlatform;
+        onProbe = () {
+          if (!platform.loaded.isCompleted) return;
+          onProbe = null;
+          restored.cancelPendingAndroidMusicResumption();
+          restored.runtimeAudioDecoder!.onPlaybackError(
+              PlayerException(2002, 'Read failed', 0, backendRetryable: true));
+        };
+        final error = restored.stream
+            .firstWhere((state) => state.mediaEvent.state == MediaState.error);
+        expect(await restored.resumeMusicFromAndroid(() async => true), isTrue);
+        await error.timeout(const Duration(seconds: 5));
+        expect(onProbe, isNull);
+        expect(platform.played.isCompleted, isFalse);
+        expect(requests, isEmpty);
+      });
+      test('a video download cannot bypass fresh device file validation',
+          () async {
+        final restored = await reopen(saved: false);
+        await database.upsertDownload(
+            _download.copyWith(videoId: song.videoId, audioOnly: false));
+        descriptor = 'c' * 64;
+        expect(
+            await restored.resumeMusicFromAndroid(() async => true), isFalse);
+        expect(restored.state.hasVideo, isFalse);
+        expect(requests, isEmpty);
+      });
+      for (final changed in [false, true]) {
+        test(
+            'an incomplete private download leaves the device match subject '
+            'to revalidation, changed=$changed', () async {
+          final restored = await reopen(saved: false);
+          await database.upsertDownload(_download.copyWith(
+              videoId: song.videoId,
+              downloadComplete: false,
+              folderUri: null,
+              storageUri: null));
+          if (changed) descriptor = 'c' * 64;
+          expect(await restored.resumeMusicFromAndroid(() async => true),
+              !changed);
+          final platform = JustAudioPlatform.instance as _OfflineAudioPlatform;
+          if (changed) {
+            expect(platform.loaded.isCompleted, isFalse);
+          } else {
+            await platform.played.future.timeout(const Duration(seconds: 5));
+            expect(restored.state.currentlyPlaying?.playbackSourceId,
+                isA<MatchedMusicFile>());
+          }
+          expect(requests, isEmpty);
+        });
+      }
+      test('system Play refuses revoked device access', () async {
+        final restored = await reopen(saved: false);
+        granted = false;
+        expect(
+            await restored.resumeMusicFromAndroid(() async => true), isFalse);
+        expect(restored.state.hasVideo, isFalse);
+        expect(requests, isEmpty);
+      });
     });
 
     test('system Play loads the saved duplicate and exact offline position',

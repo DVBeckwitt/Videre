@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Videre
+GenericName=Video and Music Player
+Comment=Watch videos and listen to music through Invidious
+Exec=@BINARY_NAME@
+Icon=@APPLICATION_ID@
+StartupWMClass=@APPLICATION_ID@
+Terminal=false
+Categories=AudioVideo;Player;
+Keywords=Invidious;Video;Music;Podcasts;

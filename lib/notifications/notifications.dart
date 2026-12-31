@@ -2,6 +2,7 @@ import 'package:awesome_notifications/awesome_notifications.dart';
 import 'package:clipious/downloads/services/download_notifications.dart';
 import 'package:clipious/l10n/generated/app_localizations.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart' show MethodChannel;
 import 'package:clipious/globals.dart';
 import 'package:clipious/notifications/models/db/subscription_notifications.dart';
 import 'package:clipious/router.dart';
@@ -13,6 +14,7 @@ import '../settings/models/db/settings.dart';
 import '../settings/models/errors/no_server_selected.dart';
 import '../subscription_management/services/subscription_account.dart';
 import '../utils/models/paginated_list.dart';
+import 'linux_notifications.dart';
 
 final log = Logger('notifications');
 
@@ -78,9 +80,67 @@ final _notificationChannelsReady = ValueNotifier(false);
 ValueListenable<bool> get notificationChannelsReady =>
     _notificationChannelsReady;
 Future<void>? _notificationInitialization;
+final _desktop = LinuxNotifications(present: () async {
+  if (NotificationController.canHandleActions()) {
+    await const MethodChannel('videre/desktop').invokeMethod<void>('present');
+  }
+});
+bool get useDesktopNotifications =>
+    !kIsWeb && defaultTargetPlatform == TargetPlatform.linux;
+
+Future<bool> desktopNotificationsAvailable() async {
+  final available = await _desktop.initialize();
+  _notificationChannelsReady.value = available;
+  return available;
+}
+
+Future<void> dismissSessionNotifications() => useDesktopNotifications
+    ? _desktop.clear()
+    : AwesomeNotifications().dismissAllNotifications();
+
+Future<void> cancelNotification(int id) => useDesktopNotifications
+    ? _desktop.cancel(id)
+    : AwesomeNotifications().cancel(id);
+
+DownloadNotifications createLinuxDownloadNotifications(
+    AppLocalizations Function() locale,
+    {LinuxNotifications? notifications}) {
+  final desktop = notifications ?? _desktop;
+  return DownloadNotifications(
+    publish: (snapshot) {
+      final locals = locale();
+      final content = downloadNotificationContent(snapshot, locals);
+      final retry = downloadNotificationActions(snapshot, locals).firstOrNull;
+      return desktop.show(
+          id: downloadNotificationId(snapshot.target),
+          title: snapshot.title,
+          body: content.body ?? '',
+          progress: snapshot.percent,
+          silent: true,
+          action: downloadNotificationRetryKey,
+          label: locals.retry,
+          activate: retry == null
+              ? null
+              : () => NotificationController.onActionReceivedMethod(
+                    ReceivedAction().fromMap({
+                      'id': content.id,
+                      'channelKey': downloadNotificationChannelKey,
+                      'buttonKeyPressed': downloadNotificationRetryKey,
+                      'payload': content.payload,
+                    }),
+                  ));
+    },
+    cancel: (target) => desktop.cancel(downloadNotificationId(target)),
+    cancelAll: () => desktop.clear(fromId: downloadNotificationIdSpace),
+  );
+}
 
 Future<void> initializeNotifications(AppLocalizations locals) async {
   if (_notificationChannelsReady.value) return;
+  if (useDesktopNotifications) {
+    await desktopNotificationsAvailable();
+    return;
+  }
   await (_notificationInitialization ??=
       _initializeNotificationChannels(locals).whenComplete(() {
     _notificationInitialization = null;
@@ -131,6 +191,16 @@ class MusicPlaylistSaveNotification {
   static void Function(String)? onDismiss;
 
   static Future<void> show(String title, String ticket) async {
+    if (useDesktopNotifications) {
+      await _desktop.show(
+          id: _type.idSpace,
+          title: title,
+          body: '',
+          silent: true,
+          activate: () async => onOpen?.call(ticket),
+          dismiss: () => onDismiss?.call(ticket));
+      return;
+    }
     final notifications = AwesomeNotifications();
     if (!await notifications.isNotificationAllowed()) return;
     await notifications.createNotification(
@@ -141,8 +211,9 @@ class MusicPlaylistSaveNotification {
             payload: {_ticketKey: ticket}));
   }
 
-  static Future<void> dismiss() =>
-      AwesomeNotifications().dismiss(_type.idSpace);
+  static Future<void> dismiss() => useDesktopNotifications
+      ? _desktop.cancel(_type.idSpace)
+      : AwesomeNotifications().dismiss(_type.idSpace);
 }
 
 class NotificationController {
@@ -236,9 +307,12 @@ class NotificationController {
       // Old notifications must never open another person's private content.
       if (payload['profileId'] != null &&
           (payload['profileId'] != account.profileId ||
-              payload['accountId'] != account.accountId)) return;
-      if (payload['profileId'] == null && account.profileId != 'default')
+              payload['accountId'] != account.accountId)) {
         return;
+      }
+      if (payload['profileId'] == null && account.profileId != 'default') {
+        return;
+      }
       final notifications = fileDb.forAccount(account);
       if (receivedAction.channelKey == NotificationTypes.channel.id &&
           payload.containsKey(channelId) &&
@@ -260,7 +334,9 @@ class NotificationController {
         final current = await _selectedAccount();
         if (current == null ||
             current.profileId != account.profileId ||
-            current.accountId != account.accountId) return;
+            current.accountId != account.accountId) {
+          return;
+        }
         if (isTv) {
           appRouter
               .push(TvPlaylistRoute(playlist: value, canDeleteVideos: false));
@@ -301,6 +377,21 @@ Future<void> sendNotification(String title, String message,
     {required NotificationTypes type,
     Map<String, String>? payload,
     int id = 0}) async {
+  if (useDesktopNotifications) {
+    await _desktop.show(
+        id: type.idSpace + id,
+        title: title,
+        body: message,
+        silent: !type.playSound,
+        activate: () => NotificationController.onActionReceivedMethod(
+              ReceivedAction().fromMap({
+                'id': type.idSpace + id,
+                'channelKey': type.id,
+                'payload': payload,
+              }),
+            ));
+    return;
+  }
   await AwesomeNotifications().createNotification(
       content: NotificationContent(
           id: type.idSpace + id,

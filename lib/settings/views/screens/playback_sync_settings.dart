@@ -1,6 +1,6 @@
 import 'dart:async';
-import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 
@@ -15,7 +15,12 @@ import '../../../podcasts/services/podcast_progress_store.dart';
 
 Future<void> openPlaybackSyncSettings(BuildContext context) async {
   final sync = PlaybackSync.forDatabase(db);
-  if (!Platform.isAndroid || sync == null) return;
+  if (sync == null ||
+      kIsWeb ||
+      (defaultTargetPlatform != TargetPlatform.android &&
+          defaultTargetPlatform != TargetPlatform.linux)) {
+    return;
+  }
   final app = context.read<AppCubit>();
   await Navigator.of(context).push(MaterialPageRoute<void>(
       builder: (_) => PlaybackSyncSettings(sync: sync, app: app)));

@@ -12,6 +12,7 @@ import '../../network/media_companion.dart';
 import '../../network/nerdvpn_access.dart';
 import '../../network/network_proxy.dart';
 import '../../network/youtube_privacy.dart';
+import '../../utils/app_storage.dart';
 import '../../utils/invidious_image.dart';
 import '../models/db/server.dart';
 import '../models/errors/invidious_service_error.dart';
@@ -192,7 +193,8 @@ class AddServerCubit extends Cubit<AddServerState> {
           throw const NerdVpnApiKeyException(
               'Open NerdVPN in Tor Browser, enable API access in your preferences, then paste the API key here.');
         }
-        if (manualKey != null && !NerdVpnAccess.isValidKey(manualKey)) {
+        if ((manualSetup && manualKey == null) ||
+            (manualKey != null && !NerdVpnAccess.isValidKey(manualKey))) {
           throw const NerdVpnApiKeyException(
               'Enter the complete NerdVPN API key: nvpn_ followed by 32 letters or numbers.');
         }
@@ -399,7 +401,8 @@ class AddServerCubit extends Cubit<AddServerState> {
 
   bool get usesManualNerdVpnKey =>
       usesNerdVpn &&
-      (usesNerdVpnOnion ||
+      (usesLinuxStorage ||
+          usesNerdVpnOnion ||
           apiKeyController.text.trim().isNotEmpty ||
           state.headers.keys.any(NerdVpnAccess.isKeyHeader));
 

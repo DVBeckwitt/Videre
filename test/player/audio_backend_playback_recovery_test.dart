@@ -18,6 +18,7 @@ import 'package:clipious/home/models/db/home_layout.dart';
 import 'package:clipious/main.dart' as app_main;
 import 'package:clipious/l10n/generated/app_localizations.dart';
 import 'package:clipious/music/services/local_music_library.dart';
+import 'package:clipious/music/services/music_local_source.dart';
 import 'package:clipious/music/services/cached_music.dart';
 import 'package:clipious/music/services/music_catalog_service.dart';
 import 'package:clipious/music/models/music_alternate_upload.dart';
@@ -6922,16 +6923,21 @@ void main() {
     }
   });
 
-  test('device document IDs never select a network playlist decoder', () async {
+  const folder = 'content://media/tree/music';
+  const uri = '$folder/document/opaque.m3u8';
+  Future<LocalMusicLibrary> grantMusicFolder() async {
     const channel = MethodChannel('com.github.dvbeckwitt.videre/local_music');
-    const folder = 'content://media/tree/music';
-    const uri = '$folder/document/opaque.m3u8';
     messenger.setMockMethodCallHandler(
         channel,
         (call) async => switch (call.method) {
-              'getFolder' => {'uri': folder, 'name': 'Music'},
+              'getFolder' || 'pickFolder' => {'uri': folder, 'name': 'Music'},
               'listTracks' => [
-                  {'uri': uri, 'title': 'Audio file', 'durationMs': 60000}
+                  {
+                    'uri': uri,
+                    'title': 'Audio file',
+                    'artist': 'Band',
+                    'durationMs': 60000
+                  }
                 ],
               'forgetFolder' => null,
               _ => throw UnimplementedError(call.method),
@@ -6941,7 +6947,12 @@ void main() {
       await library.disable();
       messenger.setMockMethodCallHandler(channel, null);
     });
-    await library.refresh();
+    expect(await library.chooseFolder(), isTrue);
+    return library;
+  }
+
+  test('device document IDs never select a network playlist decoder', () async {
+    final library = await grantMusicFolder();
     final entry = localMusicPlaybackEntry(library.tracks.single, db.profileId)
         .copyWith(storageUri: 'https://other.example/playlist.m3u8');
     final native = _NativeAudio();
@@ -6956,6 +6967,54 @@ void main() {
     expect(source.playbackCache, isNull);
     expect(player.refreshCalls, 0);
   });
+
+  for (final revoke in [false, true]) {
+    test('matched Music falls back once on cold open (revoke grant: $revoke)',
+        () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      final library = await grantMusicFolder();
+      final remote = _video('DeviceSong1', preferred).copyWith(
+          queueEntryId: 'second-copy',
+          lengthSeconds: 60,
+          musicMetadata:
+              const MusicMetadata(title: 'Audio file', artist: 'Band'));
+      final local = (await prepareMatchedMusicFile(
+          database: db,
+          video: remote.copyWith(backendPlayback: null, formatStreams: null),
+          primary: preferred,
+          isCurrent: () => true))!;
+      player.refreshedVideo = remote;
+      final native = _NativeAudio();
+      final loading = Completer<void>();
+      final release = native.loadGate = Completer<void>();
+      native.onLoad = loading.complete;
+      if (!revoke) native.errors.add(PlayerException(1, 'Missing file', 0));
+      final audio = create(native, video: local);
+      const position = Duration(seconds: 19);
+      final opening = audio.playVideo(false, startAt: position);
+      await loading.future;
+      expect((native.sources.single as ProgressiveAudioSource).uri.toString(),
+          uri);
+      expect(player.refreshCalls, 0);
+      expect(native.playCalls, 0);
+      if (revoke) await library.disable();
+      native.onLoad = null;
+      release.complete();
+      await opening;
+
+      expect(player.refreshCalls, 1);
+      expect(native.sources, hasLength(2));
+      expect(
+          (native.sources.last as UriAudioSource).uri.path, '/DeviceSong1.mp4');
+      expect(native.sourcePositions, [position, position]);
+      expect(native.playCalls, 1);
+      expect(player.state.currentQueueId, 'second-copy');
+      expect(
+          player.state.currentlyPlaying?.musicMetadata, remote.musicMetadata);
+      expect(player.unavailableOccurrences, isEmpty);
+    });
+  }
 
   test('offline failures never request online metadata', () async {
     final native = _NativeAudio()..errors.add(_retryable());

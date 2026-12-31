@@ -54,7 +54,7 @@ typedef _ExternalTarget = ({
 enum ProfileRestoreResult { cancelled, opened, importedOnly }
 
 class AppCubit extends Cubit<AppState> with WidgetsBindingObserver {
-  late final StreamSubscription intentDataStreamSubscription;
+  StreamSubscription? intentDataStreamSubscription;
   Future<void>? _pendingServerSwitch;
   final FileDB _backgroundDatabase;
   final MusicArtworkCache _artworkCache;
@@ -134,7 +134,7 @@ class AppCubit extends Cubit<AppState> with WidgetsBindingObserver {
         ], fullStack: false),
         onError: _logIntakeError,
       );
-    } else {
+    } else if (!kIsWeb && defaultTargetPlatform == TargetPlatform.iOS) {
       final sharing = ReceiveSharingIntent.instance;
       intentDataStreamSubscription = sharing.getMediaStream().listen(
           (shared) => _openSharedContent(shared, fullStack: false),
@@ -359,7 +359,7 @@ class AppCubit extends Cubit<AppState> with WidgetsBindingObserver {
     WidgetsBinding.instance.removeObserver(this);
     _pendingExternalContent = null;
     final closed = super.close();
-    await intentDataStreamSubscription.cancel();
+    await intentDataStreamSubscription?.cancel();
     // Active work observes isClosed and restores its original selection;
     // queued work exits before mutating any database or invoking UI hooks.
     final switching = _pendingServerSwitch;

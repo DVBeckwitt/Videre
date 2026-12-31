@@ -14,7 +14,10 @@ import '../music/models/music_alternate_upload.dart';
 import '../music/services/browse_music_opening.dart';
 import '../music/services/cached_music.dart';
 import '../music/services/music_chart_playback.dart';
+import '../music/services/local_music_library.dart';
+import '../music/services/music_local_source.dart';
 import '../music/services/music_recommendation_playability.dart';
+import '../music/services/music_saved_source.dart';
 import '../music/models/replay_gain.dart';
 import '../music/models/local_music_track.dart';
 import '../network/media_companion.dart';
@@ -81,6 +84,27 @@ String? explicitAudioDownloadFingerprint(IdedVideo? entry) => switch (entry) {
     };
 
 bool audioPlaybackRouteIsCurrent(BackendPlayback route) => route.isAdmitted(db);
+
+bool isAutomaticMusicFile(Video? video) =>
+    video?.playbackSourceId is MatchedMusicFile ||
+    video?.playbackSourceId is SavedMusicFile;
+
+AudioSource _localMusicSource(IdedVideo entry, LocalMusicTrack track) {
+  // A provider's document name is opaque. Even a misleading suffix
+  // must never select a playlist decoder that opens nested URLs.
+  final tag =
+      (occurrenceId: playbackQueueId(entry), replayGain: track.replayGain);
+  final source = ProgressiveAudioSource(Uri.parse(track.uri), tag: tag);
+  final start = track.cueStartUs;
+  final end = track.cueEndUs;
+  return start == null
+      ? source
+      : ClippingAudioSource(
+          child: source,
+          start: Duration(microseconds: start),
+          end: end == null ? null : Duration(microseconds: end),
+          tag: tag);
+}
 
 bool samePreparedAudioSource(
         AudioPlaybackSources? prepared, AudioPlaybackSources active,
@@ -259,6 +283,26 @@ Future<AudioPlaybackSources?> resolveAudioPlaybackSources({
     // selected file as a single progressive audio source.
     sources.add(ProgressiveAudioSource(uri,
         tag: editedPin == null ? null : (editedPin: editedPin)));
+  } else if (offlineVideo == null &&
+      video != null &&
+      isAutomaticMusicFile(video)) {
+    if (!isCurrent()) return null;
+    if (!skipDownload &&
+        watchAudio == null &&
+        qualityPreference == null &&
+        !musicPrefersServer(db, video)) {
+      final database = db;
+      if (video.playbackSourceId is MatchedMusicFile) {
+        final track = await resolveMatchedMusicFile(video, database);
+        if (track != null) sources.add(_localMusicSource(video, track));
+      } else {
+        final uri = await resolveSavedMusicFile(video, database,
+            verifyCompletion: verifyPinnedCompletion);
+        if (uri != null) sources.add(ProgressiveAudioSource(uri));
+      }
+      if (!isCurrent() || !identical(db, database)) return null;
+      playbackRoute = video.playbackConnection;
+    }
   } else if (isLocalMusicPlaybackId(entry?.videoId)) {
     if (!isCurrent()) return null;
     final id = entry!.videoId;
@@ -268,23 +312,13 @@ Future<AudioPlaybackSources?> resolveAudioPlaybackSources({
     if (track == null ||
         (offlineVideo != null && offlineVideo.profileId != db.profileId) ||
         (offlineVideo == null &&
-            devicePlaylistFileProof(entry.videoId) == null)) {
+            devicePlaylistFileProof(entry.videoId) == null) ||
+        (usesLinuxMusicFolders &&
+            !await LocalMusicLibrary.instance.fileIsCurrent(track))) {
       throw StateError('Local music file is unavailable');
     }
-    // A provider's document name is opaque. Even a misleading suffix
-    // must never select a playlist decoder that opens nested URLs.
-    final tag =
-        (occurrenceId: playbackQueueId(entry), replayGain: track.replayGain);
-    final source = ProgressiveAudioSource(Uri.parse(track.uri), tag: tag);
-    final start = track.cueStartUs;
-    final end = track.cueEndUs;
-    sources.add(start == null
-        ? source
-        : ClippingAudioSource(
-            child: source,
-            start: Duration(microseconds: start),
-            end: end == null ? null : Duration(microseconds: end),
-            tag: tag));
+    if (!isCurrent()) return null;
+    sources.add(_localMusicSource(entry, track));
   } else if (offlineVideo != null) {
     // The local library can rename a managed document while this queue still
     // holds the previous provider URI. Resolve the current owned download on
@@ -310,8 +344,14 @@ Future<AudioPlaybackSources?> resolveAudioPlaybackSources({
     final uri = Uri.tryParse(path);
     // A saved file or document is a single source. Its name must not select
     // a manifest decoder that could follow nested URLs.
-    sources.add(ProgressiveAudioSource(
-        uri != null && uri.scheme == 'content' ? uri : Uri.file(path)));
+    sources.add(ProgressiveAudioSource(uri != null &&
+            (uri.scheme == 'content' ||
+                (usesLinuxMusicFolders &&
+                    uri.scheme == 'file' &&
+                    uri.host.isEmpty &&
+                    uri.hasAbsolutePath))
+        ? uri
+        : Uri.file(path)));
   } else {
     final alternate = video?.playbackSourceId;
     final isAlternate = alternate is MusicAlternateUpload;
@@ -363,6 +403,7 @@ Future<AudioPlaybackSources?> resolveAudioPlaybackSources({
             instanceFallback ||
             playback?.activityRoute?.isPlaybackChoice == true ||
             skipDownload ||
+            (music && musicPrefersServer(db, video)) ||
             (refreshCompanionMedia && !video.downloadPlaybackOnly) ||
             qualityPreference != null
         ? null

@@ -5,13 +5,17 @@ import 'package:sembast/sembast.dart';
 import 'package:uuid/uuid.dart';
 
 import '../network/connectivity.dart';
+import '../utils/app_storage.dart';
 import '../utils/interfaces/db.dart';
+import '../utils/linux_secret_store.dart';
 import '../utils/sembast_sqflite_database.dart';
 import 'checkpoint.dart';
 import 'webdav.dart';
 
 class PlaybackSync {
   static const _secrets = MethodChannel('videre/playback_sync');
+  static const _keyring = LinuxSecretStore.playbackSync;
+  static const _scope = 'webdav';
   static final _running = <String, Future<void>>{};
   static final _scheduledAgain = <String>{};
   static final _transports = <String, PlaybackWebDav>{};
@@ -52,6 +56,7 @@ class PlaybackSync {
 
   static Future<void> removeSecrets(String profileId) async {
     _transports[profileId]?.close();
+    if (usesLinuxStorage) return _keyring.remove(profileId, _scope);
     await _secrets.invokeMethod<void>('remove', {'profileId': profileId});
   }
 
@@ -70,14 +75,15 @@ class PlaybackSync {
     }
     final current = _activation.getSync(owner.db);
     if (current == null) return null;
-    final raw =
-        await _secrets.invokeMethod<String>('read', {'profileId': profileId});
+    final raw = usesLinuxStorage
+        ? await _keyring.read(profileId, _scope)
+        : await _secrets.invokeMethod<String>('read', {'profileId': profileId});
     if (!owner.isProfileAvailable || _configuring.contains(profileId)) {
       return null;
     }
     final activation = current['activation'];
     if (raw == null) {
-      // Android backup excludes the Keystore preferences. A restored database
+      // Backups exclude the secure pairing. A restored database
       // can still carry the old marker and writer ID. Neither can be reused
       // when the secret store confirms the key is absent.
       await owner.db.transaction((txn) async {
@@ -124,10 +130,14 @@ class PlaybackSync {
         final existing = await _store.record('identity').get(txn);
         final retained = existing?['group'] == config.pairing.collectionId;
         if (!retained) await _store.delete(txn);
-        await _secrets.invokeMethod<void>('write', {
-          'profileId': profileId,
-          'value': config.encode(),
-        });
+        if (usesLinuxStorage) {
+          await _keyring.write(profileId, _scope, config.encode());
+        } else {
+          await _secrets.invokeMethod<void>('write', {
+            'profileId': profileId,
+            'value': config.encode(),
+          });
+        }
         await _store.record('identity').put(txn, {
           'group': config.pairing.collectionId,
           'device': retained ? existing!['device'] : const Uuid().v4(),

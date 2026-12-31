@@ -571,6 +571,294 @@ void main() {
     }
   });
 
+  for (final activity in [InstanceActivity.music, InstanceActivity.video]) {
+    group('$activity public backup recovery', () {
+      const id = 'ABCDEFGHIJK';
+      const primary = Server(id: 'a', url: 'https://a.example');
+      const first = Server(id: 'b', url: 'https://b.example');
+      const last = Server(id: 'c', url: 'https://c.example');
+      final hosts = <String>[];
+      final waits = <Duration>[];
+
+      setUp(() async {
+        hosts.clear();
+        waits.clear();
+        final db = globals.db = await SembastSqfDb.createInMemory();
+        addTearDown(db.close);
+        for (final account in [primary, first, last]) {
+          await db.upsertServer(account);
+        }
+      });
+
+      Future<ActivityInstanceRoute> resolve({bool best = false}) async {
+        final db = globals.db;
+        await InstanceActivityPreferences.save(
+            db,
+            activity,
+            InstanceActivityPreference(
+                primaryChoice: InstanceActivityPreferences.choiceId(primary),
+                backups: best
+                    ? [InstanceActivityPreferences.bestSaved]
+                    : [first, last].map(InstanceActivityPreferences.choiceId)));
+        return ActivityInstanceRoute.resolve(db, activity, publicContent: true);
+      }
+
+      Service service(http.Client client) {
+        addTearDown(client.close);
+        return Service(
+            httpClient: client,
+            now: () => now,
+            wait: (delay) async => waits.add(delay));
+      }
+
+      Future<Video> backup(Service api, ActivityInstanceRoute route) async {
+        final original = Video(
+            videoId: id,
+            isListed: true,
+            playbackConnection:
+                BackendPlayback(route.primary, activityRoute: route));
+        final loaded = activity == InstanceActivity.video
+            ? await api.fetchWatchPlaybackInstanceFallback(original,
+                isCurrent: _current, onWatchDetails: (_) {})
+            : await api.fetchPlaybackInstanceFallback(original,
+                isCurrent: _current);
+        return loaded!;
+      }
+
+      Future<void> recover(
+          Service api, ActivityInstanceRoute plan, Matcher watchError) async {
+        final load = selected(() => api.getActivityVideo(id, plan,
+            loadObserver: VideoLoadObserver(
+                isCurrent: _current,
+                onRetry: _noRetry,
+                onWatchDetails:
+                    activity == InstanceActivity.video ? (_) {} : null)));
+        if (activity == InstanceActivity.video) {
+          await expectLater(load, throwsA(watchError));
+          await backup(api, plan);
+        } else {
+          await load;
+        }
+      }
+
+      test('one or two fast loads retain a conservative header deadline',
+          () async {
+        final route = await resolve();
+        BackendPlayback start() => BackendPlayback(route.primary,
+            health: health,
+            reliabilityOwner: globals.db,
+            metadataActivity: activity);
+        for (var count = 1; count <= 2; count++) {
+          start().recordSuccess(
+              metadataLatency: const Duration(milliseconds: 400));
+          expect(start().metadataSoftDeadline, isNull);
+          expect(
+              start().coldMetadataHeaderDeadline, const Duration(seconds: 6));
+        }
+        start()
+            .recordSuccess(metadataLatency: const Duration(milliseconds: 400));
+        expect(start().metadataSoftDeadline, isNotNull);
+        expect(start().coldMetadataHeaderDeadline, isNull);
+      });
+
+      test('best saved replaces a cooling candidate before primary dispatch',
+          () async {
+        final plan = await resolve(best: true);
+        final cooling = plan.backups.single;
+        final eligible = cooling.url == first.url ? last : first;
+        final api = service(MockClient((request) async {
+          hosts.add(request.url.origin);
+          if (request.url.origin == cooling.url) {
+            return http.Response('{}', 429,
+                request: request, headers: {'retry-after': '60'});
+          }
+          if (request.url.origin == primary.url) {
+            return http.Response('{}', 503, request: request);
+          }
+          return recording(request);
+        }));
+        final seed = ActivityInstanceRoute.forPlaybackChoice(
+            globals.db, activity, cooling);
+        await expectLater(
+            api.getActivityVideo(id, seed, loadObserver: observer),
+            throwsA(isA<InvidiousServiceError>()));
+        expect(
+            api.recordingRetryCooldown(cooling), const Duration(seconds: 60));
+        hosts.clear();
+        await recover(api, plan, isA<InvidiousServiceError>());
+        expect(hosts, [primary.url, eligible.url]);
+        expect(waits, isEmpty);
+        expect(plan.hasBackups, isFalse);
+      });
+
+      test('a failed connection advances without waiting for a duplicate GET',
+          () async {
+        final plan = await resolve();
+        final api = service(MockClient((request) async {
+          hosts.add(request.url.origin);
+          if (request.url.origin == primary.url) {
+            throw TimeoutException('connection timed out');
+          }
+          return recording(request);
+        }));
+        await recover(api, plan, isA<TimeoutException>());
+        expect(hosts, [primary.url, first.url]);
+        expect(waits, isEmpty);
+      });
+
+      for (final scenario in [
+        'eligible',
+        'removed',
+        if (activity == InstanceActivity.music) ...[
+          'paused history',
+          'request limit'
+        ],
+      ]) {
+        test('silent backup rechecks next choice and budget ($scenario)',
+            () async {
+          final route = await resolve();
+          final started = Completer<void>();
+          final release = Completer<void>();
+          var cancelled = false;
+          final api = service(MockClient((request) async {
+            hosts.add(request.url.origin);
+            if (request.url.origin == first.url) {
+              HttpRequestCancellation.current?.onCancel(() {
+                cancelled = true;
+                if (!release.isCompleted) release.complete();
+              });
+              started.complete();
+              await release.future;
+            }
+            return recording(request);
+          }));
+          final alarms = <Duration, void Function()>{};
+          final budget = MusicStartupBudget(
+              requestLimit: scenario == 'request limit' ? 1 : 2);
+          final load = runZoned(() => budget.run(() => backup(api, route)),
+              zoneSpecification: ZoneSpecification(
+                  createTimer: (self, parent, zone, duration, callback) {
+            final timer = parent.createTimer(zone, duration, callback);
+            alarms[duration] = () {
+              timer.cancel();
+              zone.run(callback);
+            };
+            return timer;
+          }));
+          await started.future;
+          if (scenario == 'removed') await globals.db.deleteServerById(last);
+          if (scenario == 'paused history') {
+            await globals.db.setMusicHistoryRecordingPaused(true);
+          }
+          final keepLast = scenario == 'eligible';
+          alarms[const Duration(seconds: 6)]?.call();
+          await Future<void>.delayed(Duration.zero);
+          if (!release.isCompleted) release.complete();
+          final result = await load;
+          expect(hosts, [first.url, if (keepLast) last.url]);
+          expect(cancelled, keepLast);
+          expect(api.backendHealth.hasRecentInstanceStartupFailure(first),
+              isFalse);
+          expect(result.playbackConnection?.server.url,
+              keepLast ? last.url : first.url);
+        });
+      }
+
+      for (final (status, retryAfter) in [
+        (403, false),
+        (429, false),
+        (429, true),
+        (503, true),
+      ]) {
+        test(
+            'HTTP $status with interrupted backup body stops rotation (cooldown=$retryAfter)',
+            () async {
+          final route = await resolve();
+          final api = service(MockClient.streaming((request, _) async {
+            hosts.add(request.url.origin);
+            if (request.url.origin == first.url) {
+              return http.StreamedResponse(
+                  Stream.error(TimeoutException('body interrupted')), status,
+                  request: request,
+                  headers: {if (retryAfter) 'retry-after': '60'});
+            }
+            return http.StreamedResponse(
+                Stream.value(recording(request as http.Request).bodyBytes), 200,
+                request: request);
+          }));
+          await expectLater(
+              backup(api, route),
+              throwsA(isA<InvidiousServiceError>()
+                  .having((error) => error.statusCode, 'HTTP status', status)));
+          expect(hosts, [first.url]);
+          if (retryAfter) {
+            expect(
+                api.recordingRetryCooldown(first), const Duration(seconds: 60));
+          }
+        });
+      }
+
+      if (activity == InstanceActivity.video) {
+        test(
+            'Watch keeps a refusal when ranked backups become available during the reply',
+            () async {
+          final plan = await resolve(best: true);
+          final api = service(MockClient.streaming((request, _) async {
+            hosts.add(request.url.origin);
+            if (request.url.origin != primary.url) {
+              return http.StreamedResponse(const Stream.empty(), 429,
+                  request: request, headers: {'retry-after': '60'});
+            }
+            now = now.add(const Duration(seconds: 2));
+            return http.StreamedResponse(
+                Stream.error(TimeoutException('interrupted refusal')), 403,
+                request: request);
+          }));
+          for (final account in [first, last]) {
+            final seed = ActivityInstanceRoute.forPlaybackChoice(
+                globals.db, activity, account);
+            await expectLater(
+                api.getActivityVideo(id, seed, loadObserver: observer),
+                throwsA(isA<InvidiousServiceError>()));
+          }
+          hosts.clear();
+          now = now.add(const Duration(seconds: 59));
+          await expectLater(
+              api.getActivityVideo(id, plan,
+                  loadObserver: VideoLoadObserver(
+                      isCurrent: _current,
+                      onRetry: _noRetry,
+                      onWatchDetails: (_) {})),
+              throwsA(isA<InvidiousServiceError>()
+                  .having((error) => error.statusCode, 'status', 403)));
+          expect(hosts, [primary.url]);
+          expect(waits, isEmpty);
+        });
+
+        test('Watch leaves a blocked media host for the player to explain',
+            () async {
+          debugDefaultTargetPlatformOverride = TargetPlatform.android;
+          addTearDown(() => debugDefaultTargetPlatformOverride = null);
+          final route = await resolve();
+          final api = service(MockClient((request) async {
+            hosts.add(request.url.origin);
+            return http.Response(
+                jsonEncode({
+                  'videoId': id,
+                  'isListed': true,
+                  'hlsUrl': 'https://unapproved.example/playlist/index.m3u8',
+                }),
+                200,
+                request: request);
+          }));
+          final result = await backup(api, route);
+          expect(hosts, [first.url]);
+          expect(result.playbackConnection?.server.url, first.url);
+        });
+      }
+    });
+  }
+
   for (final (scenario, hasAlternate, sendsHeaders) in [
     ('silent primary with alternate', true, false),
     ('primary sending a successful body', true, true),

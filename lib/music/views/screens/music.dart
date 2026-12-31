@@ -31,6 +31,7 @@ import 'package:clipious/music/services/local_music_library.dart';
 import 'package:clipious/music/services/music_catalog_service.dart';
 import 'package:clipious/music/services/music_library_search.dart';
 import 'package:clipious/music/services/music_library_service.dart';
+import 'package:clipious/music/services/music_local_source.dart';
 import 'package:clipious/music/services/music_library_search_preferences.dart';
 import 'package:clipious/music/services/music_online_recents.dart';
 import 'package:clipious/music/services/music_recording_matcher.dart'
@@ -2036,6 +2037,7 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
   @override
   void initState() {
     super.initState();
+    unawaited(warmMusicLibrary());
     _musicPrimary = _effectiveMusicPrimary(context.read<AppCubit>().state);
     InstanceActivityPreferences.revision.addListener(_musicPreferenceChanged);
     _musicOnlySearch = widget.initialMusicOnly;
@@ -3562,12 +3564,14 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
         }
         return;
       }
-      final saved = await prepareDownloadedPlaybackVideo(
-          database: owner,
-          video: Video(videoId: id),
-          server: session.server,
-          audioOnly: true,
-          isCurrent: current);
+      final saved = prefersServerForSong(owner, id)
+          ? null
+          : await prepareDownloadedPlaybackVideo(
+              database: owner,
+              video: Video(videoId: id),
+              server: session.server,
+              audioOnly: true,
+              isCurrent: current);
       if (!current()) return;
       final selected =
           session.server ?? saved?.playbackConnection?.preferredServer;

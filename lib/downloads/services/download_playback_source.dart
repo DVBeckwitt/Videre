@@ -7,6 +7,7 @@ import '../../player/models/playback_cache_identity.dart';
 import '../../player/models/backend_playback.dart';
 import '../../network/gateway_context.dart';
 import '../../settings/models/db/server.dart';
+import '../../utils/app_storage.dart';
 import '../../utils/interfaces/db.dart';
 import '../../videos/models/adaptive_format.dart';
 import '../../videos/models/video.dart';
@@ -14,6 +15,7 @@ import '../../videos/models/video_chapter.dart';
 import '../models/download_formats.dart';
 import '../models/download_playback_provenance.dart';
 import '../models/downloaded_video.dart';
+import 'download_storage.dart';
 
 /// Retain verified chapters for a matching legacy file without touching media.
 Future<void> backfillLegacyDownloadChapters(IDbClient library, Video video,
@@ -137,7 +139,10 @@ Future<Video?> prepareDownloadedPlaybackVideo({
   int? preferredQuality,
   void Function(DownloadPlaybackSource source)? onPrepared,
 }) async {
-  if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return null;
+  if (kIsWeb ||
+      (!usesLinuxStorage && defaultTargetPlatform != TargetPlatform.android)) {
+    return null;
+  }
   try {
     final download = database.getDownloadByVideoId(video.videoId);
     if (download == null ||
@@ -230,7 +235,7 @@ Future<DownloadPlaybackSource?> resolveDownloadPlaybackSource({
   int? preferredQuality,
 }) async {
   if (kIsWeb ||
-      defaultTargetPlatform != TargetPlatform.android ||
+      (!usesLinuxStorage && defaultTargetPlatform != TargetPlatform.android) ||
       !isCurrent() ||
       database.profileId != server.profileId ||
       video.liveNow == true) {
@@ -321,6 +326,11 @@ Future<DownloadPlaybackSource?> resolveDownloadPlaybackSource({
           sessionId: sessionId);
     }
     if (cache == null) return null;
+    if (usesLinuxStorage &&
+        (!isCurrent() ||
+            !await DownloadStorage().verifyLinuxDownload(download))) {
+      return null;
+    }
     final path = await download.effectivePath;
     if (!isCurrent() || database.profileId != server.profileId) return null;
     final saved = requireSelectedAccount

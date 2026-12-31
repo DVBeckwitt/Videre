@@ -1,7 +1,9 @@
 import 'package:clipious/app/states/app.dart';
+import 'package:clipious/desktop/platform.dart';
 import 'package:clipious/l10n/generated/app_localizations.dart';
 import 'package:clipious/music/services/music_playlist_covers.dart';
 import 'package:clipious/playlists/models/playlist.dart';
+import 'package:clipious/utils/linux_files.dart';
 import 'package:flutter/foundation.dart' show defaultTargetPlatform, kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -97,7 +99,9 @@ class _MusicPlaylistCoverEditorState extends State<MusicPlaylistCoverEditor> {
         changed =
             await source.covers.reset(source.playlistId, isCurrent: isCurrent);
       } else {
-        final bytes = await _files.invokeMethod<Uint8List>('openPlaylistCover');
+        final bytes = isLinuxDesktop
+            ? await LinuxFiles.openBytes(['jpg', 'jpeg', 'png', 'webp'])
+            : await _files.invokeMethod<Uint8List>('openPlaylistCover');
         if (bytes == null || !isCurrent()) return;
         changed = await source.covers
             .save(source.playlistId, bytes, isCurrent: isCurrent);
@@ -140,7 +144,8 @@ class _MusicPlaylistCoverEditorState extends State<MusicPlaylistCoverEditor> {
             fallback: const SizedBox.shrink(),
             size: 120,
           ),
-        if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android)
+        if (isLinuxDesktop ||
+            !kIsWeb && defaultTargetPlatform == TargetPlatform.android)
           Wrap(
             spacing: 8,
             children: [

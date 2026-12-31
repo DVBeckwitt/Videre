@@ -18,14 +18,15 @@ Future<void> showLocalMusicExclusions(
     return ListView(
       shrinkWrap: true,
       children: [
-        SwitchListTile(
-          autofocus: isTv,
-          value: library.excludesRecordings,
-          title: Text(locals.localMusicExcludeRecordings),
-          subtitle: Text(locals.localMusicExcludeRecordingsDescription),
-          onChanged: (value) => updateLocalMusicExclusions(context, library,
-              profile, () => library.setExcludeRecordings(value)),
-        ),
+        if (!usesLinuxMusicFolders)
+          SwitchListTile(
+            autofocus: isTv,
+            value: library.excludesRecordings,
+            title: Text(locals.localMusicExcludeRecordings),
+            subtitle: Text(locals.localMusicExcludeRecordingsDescription),
+            onChanged: (value) => updateLocalMusicExclusions(context, library,
+                profile, () => library.setExcludeRecordings(value)),
+          ),
         SwitchListTile(
           value: library.hideExplicitTracks,
           title: Text(locals.localMusicHideExplicitTracks),

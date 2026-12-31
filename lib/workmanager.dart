@@ -2,7 +2,7 @@ import 'dart:async';
 import 'dart:ui';
 
 import 'package:flutter/foundation.dart';
-import 'package:awesome_notifications/awesome_notifications.dart';
+import 'package:clipious/desktop/desktop_periodic_task.dart';
 import 'package:clipious/l10n/app_languages.dart';
 import 'package:clipious/l10n/generated/app_localizations.dart';
 import 'package:intl/intl.dart';
@@ -26,14 +26,44 @@ import 'service.dart';
 
 var log = Logger('background-task');
 const taskName = "Clipious background refresh task";
+final _desktopRefresh = DesktopPeriodicTask(taskName);
 
 Future<void> configureBackgroundService(SettingsCubit settings) async {
+  if (useDesktopNotifications) {
+    await setupTasks(settings);
+    return;
+  }
   if (settings.state.backgroundNotifications) {
     await Workmanager().initialize(callbackDispatcher);
   }
 }
 
 Future<void> setupTasks(SettingsCubit settings) async {
+  if (useDesktopNotifications) {
+    if (settings.isClosed || !settings.state.backgroundNotifications) {
+      _desktopRefresh.stop();
+      return;
+    }
+    final source = db;
+    final profile = source.profileId;
+    _desktopRefresh.start(
+        owner: (settings, source, profile),
+        interval: Duration(
+            hours: settings.state.backgroundNotificationFrequency.clamp(1, 24)),
+        run: (current) async {
+          bool enabled() =>
+              current() &&
+              !settings.isClosed &&
+              settings.state.backgroundNotifications &&
+              identical(db, source) &&
+              db.profileId == profile &&
+              NotificationController.canHandleActions();
+          if (enabled() && await desktopNotificationsAvailable() && enabled()) {
+            await checkForNewVideos(isActive: enabled);
+          }
+        });
+    return;
+  }
   try {
     await Workmanager().cancelByUniqueName(taskName);
   } catch (e) {
@@ -51,6 +81,10 @@ Future<void> setupTasks(SettingsCubit settings) async {
 }
 
 Future<void> stopTasks() async {
+  if (useDesktopNotifications) {
+    _desktopRefresh.stop();
+    return;
+  }
   await Workmanager().cancelByUniqueName(taskName);
 }
 
@@ -89,7 +123,7 @@ Future<void> _backgroundCheck() async {
 }
 
 @visibleForTesting
-Future<void> checkForNewVideos() async {
+Future<void> checkForNewVideos({bool Function()? isActive}) async {
   final source = db;
   final client = service;
   Server server;
@@ -99,14 +133,16 @@ Future<void> checkForNewVideos() async {
     // New profiles may not have an account yet.
     return;
   }
-  final check =
-      _NotificationCheck(source, client, server, fileDb.forAccount(server));
+  if (isActive != null && !isActive()) return;
+  final check = _NotificationCheck(
+      source, client, server, fileDb.forAccount(server),
+      isActive: isActive);
   try {
     final account = await _subscriptionNotificationAccount(source);
     if (account != null && account.profileId == server.profileId) {
       await _handleSubscriptionsNotifications(_NotificationCheck(
           source, client, account, fileDb.forAccount(account),
-          subscriptions: true));
+          subscriptions: true, isActive: isActive));
     }
   } catch (error) {
     log.warning(
@@ -144,9 +180,10 @@ class _NotificationCheck {
   final Server server;
   final FileDB files;
   final bool subscriptions;
+  final bool Function()? isActive;
 
   _NotificationCheck(this.source, this.client, this.server, this.files,
-      {this.subscriptions = false});
+      {this.subscriptions = false, this.isActive});
 
   (Object, StackTrace)? _requestFailure;
 
@@ -167,13 +204,14 @@ class _NotificationCheck {
   }
 
   Future<bool> isCurrent([Future<bool> Function()? stillUnread]) async {
-    if (!identical(db, source)) return false;
+    if (!identical(db, source) || isActive?.call() == false) return false;
     try {
       if (stillUnread != null && !await stillUnread()) return false;
       final selected = subscriptions
           ? await _subscriptionNotificationAccount(source)
           : await source.getCurrentlySelectedServer();
       return identical(db, source) &&
+          isActive?.call() != false &&
           selected != null &&
           selected.profileId == server.profileId &&
           selected.accountId == server.accountId &&
@@ -216,7 +254,7 @@ class _NotificationCheck {
         type: type, payload: payload(content), id: id);
     // A visit, a removed bell or a profile switch can race native publication.
     if (!await isCurrent(stillUnread)) {
-      await AwesomeNotifications().cancel(type.idSpace + id);
+      await cancelNotification(type.idSpace + id);
     }
   }
 }

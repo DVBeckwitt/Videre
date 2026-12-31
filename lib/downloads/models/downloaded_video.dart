@@ -9,13 +9,13 @@ import 'package:clipious/downloads/models/music_offline_policy.dart';
 import 'package:clipious/downloads/models/download_playback_provenance.dart';
 import 'package:clipious/downloads/models/download_source_plan.dart';
 import 'package:clipious/music/models/song_artwork.dart';
+import 'package:clipious/utils/app_storage.dart';
 import 'package:clipious/utils/models/image_object.dart';
 import 'package:clipious/videos/models/ided_video.dart';
 import 'package:clipious/videos/models/music_metadata.dart';
 import 'package:clipious/videos/models/sponsor_segment.dart';
 import 'package:clipious/videos/models/video_chapter.dart';
 import 'package:freezed_annotation/freezed_annotation.dart';
-import 'package:path_provider/path_provider.dart';
 import 'package:path/path.dart' as p;
 import 'package:crypto/crypto.dart' show sha256;
 
@@ -546,8 +546,8 @@ class PrivateDownloadPaths {
 
   Future<String> _resolveFolder() async {
     final segments = privateDownloadFolderSegments(profileId);
-    final documents = await getApplicationDocumentsDirectory();
-    final dir = Directory(p.joinAll([documents.path, ...segments]));
+    final storage = await appStorageDirectory();
+    final dir = Directory(p.joinAll([storage.path, ...segments]));
     if (createFolder && !await dir.exists()) await dir.create(recursive: true);
     return dir.path;
   }

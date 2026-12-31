@@ -20,7 +20,61 @@ extension AndroidMusicResumptionPlayer on PlayerCubit {
       ]);
 
   bool androidMusicResumeUsesRemote(Video? video) =>
-      video != null && _androidRemoteOccurrence == playbackQueueId(video);
+      video != null &&
+      !isAutomaticMusicFile(video) &&
+      _androidRemoteOccurrence == playbackQueueId(video);
+
+  bool androidMusicResumeRequiresFile(Video video) =>
+      _androidResumeStarting &&
+      _androidResumeSource?.source == AndroidMusicResumeSource.automaticFile &&
+      _androidResumeSource?.occurrence == playbackQueueId(video);
+
+  String? _automaticFileIdentity(Video video) {
+    final route = video.playbackConnection;
+    if (!video.downloadPlaybackOnly ||
+        route == null ||
+        !route.isAdmitted(_profileDatabase) ||
+        route.activityRoute?.hasCurrentPreference == false ||
+        musicPrefersServer(_profileDatabase, video)) {
+      return null;
+    }
+    final primary = route.preferredServer;
+    final current = _profileDatabase.getAccount(primary.accountId);
+    if (current == null ||
+        (current.inUse == false &&
+            route.activityRoute?.hasExplicitPrimary != true)) {
+      return null;
+    }
+    final fields = <Object?>[
+      video.videoId,
+      playbackQueueId(video),
+      _resumeServerIdentity(primary),
+      hasHistoryAccount(primary),
+    ];
+    switch (video.playbackSourceId) {
+      case MatchedMusicFile(:final track):
+        final library = LocalMusicLibrary.instance;
+        final root = library.approvedRootForTrack(track);
+        if (root == null ||
+            library.isProviderUnreachable(root) ||
+            !identical(library.visibleTrackById(track.playbackId), track) ||
+            (track.visibilityKey == null &&
+                (track.sizeBytes == null || track.dateModified == null))) {
+          return null;
+        }
+        return _resumeIdentity([
+          ...fields,
+          'matched',
+          root.selectionId,
+          _resumeDeviceIdentity(track),
+          track.visibilityKey
+        ]);
+      case SavedMusicFile(:final resumeIdentity):
+        return _resumeIdentity([...fields, 'saved', resumeIdentity]);
+      default:
+        return null;
+    }
+  }
 
   /// Called when the decoder has admitted the actual source, including a
   /// fallback from an opportunistic saved copy to a network stream.
@@ -59,6 +113,15 @@ extension AndroidMusicResumptionPlayer on PlayerCubit {
     }
 
     final id = video?.videoId ?? offlineVideo!.videoId;
+    if (video != null && isAutomaticMusicFile(video)) {
+      final identity = _automaticFileIdentity(video);
+      if (identity != null) {
+        _androidRemoteOccurrence = null;
+        record(AndroidMusicResumption(
+            occurrence, AndroidMusicResumeSource.automaticFile, identity));
+      }
+      return;
+    }
     if (isLocalMusicPlaybackId(id)) {
       final track = localMusicTrackForPlayback(id);
       if (track != null) {
@@ -253,6 +316,57 @@ extension AndroidMusicResumptionPlayer on PlayerCubit {
         : null;
   }
 
+  Future<Video?> _androidAutomaticFile(
+      Video entry, AndroidMusicResumption source, bool Function() current,
+      {required bool forPlayback}) async {
+    final database = _profileDatabase;
+    if (!isKnownPublicRecording(entry) ||
+        entry.musicMetadata == null ||
+        playbackQueueId(entry) != source.occurrence ||
+        musicPrefersServer(database, entry)) {
+      return null;
+    }
+    final route = await ActivityInstanceRoute.resolve(
+        database, InstanceActivity.music,
+        publicContent: true);
+    if (!current()) return null;
+    Future<Video?> prepare() => _prepareLocalPlayback(
+        database: database,
+        video: entry,
+        server: route.primary,
+        requireSelectedAccount: !route.hasExplicitPrimary,
+        audioOnly: true,
+        music: true,
+        isCurrent: current);
+    Video? local;
+    if (database.getDownloadByVideoId(entry.videoId)?.audioOnly == true) {
+      local = await prepare();
+      if (!current()) return null;
+    }
+    if (local == null || local.playbackSourceId is MatchedMusicFile) {
+      final library = LocalMusicLibrary.instance;
+      await library.initialize();
+      await library.revalidate();
+      if (!current() || !library.enabled || library.unavailable) return null;
+      if (!library.loaded || forPlayback) await library.refresh();
+      if (!current()) return null;
+      local = await prepare();
+    }
+    if (!current() || local == null || !isAutomaticMusicFile(local)) {
+      return null;
+    }
+    final resolved = local.copyWith(
+        playbackConnection:
+            BackendPlayback(route.primary, activityRoute: route));
+    if (_automaticFileIdentity(resolved) != source.identity) return null;
+    if (forPlayback &&
+        resolved.playbackSourceId is SavedMusicFile &&
+        await resolveSavedMusicFile(resolved, database) == null) {
+      return null;
+    }
+    return current() ? resolved : null;
+  }
+
   Future<MediaItem?> androidRecentMusic() async {
     final checkpoint = _androidResumeCheckpoint;
     if (checkpoint == null) return null;
@@ -278,6 +392,15 @@ extension AndroidMusicResumptionPlayer on PlayerCubit {
               await DownloadStorage().musicFileProof(file) ==
                   pinnedMusicDownloadFileProof(source.identity)) {
             music = file.musicMetadata;
+          }
+        case AndroidMusicResumeSource.automaticFile:
+          final entry = _restoredOnlineEntries(checkpoint)
+              .where((video) => playbackQueueId(video) == checkpoint.currentId)
+              .firstOrNull;
+          if (entry != null) {
+            music = (await _androidAutomaticFile(entry, source, current,
+                    forPlayback: false))
+                ?.musicMetadata;
           }
         case AndroidMusicResumeSource.online:
           final entry = _restoredOnlineEntries(checkpoint)
@@ -334,7 +457,7 @@ extension AndroidMusicResumptionPlayer on PlayerCubit {
     final scope = androidAutoSession;
     final revision = _androidResumeRevision;
     final generation = _videoSwitchGeneration;
-    bool Function()? onlineRouteCurrent;
+    bool Function()? sourceCurrent;
     bool allowed() =>
         scope != null &&
         androidAutoSession == scope &&
@@ -353,7 +476,7 @@ extension AndroidMusicResumptionPlayer on PlayerCubit {
           playing: true,
           namedId: checkpoint.namedQueueId,
           expandPlayer: false,
-          canCommit: () => allowed() && onlineRouteCurrent?.call() != false,
+          canCommit: () => allowed() && sourceCurrent?.call() != false,
           onCommit: () {
             _androidRemoteOccurrence =
                 source.source == AndroidMusicResumeSource.online
@@ -406,6 +529,15 @@ extension AndroidMusicResumptionPlayer on PlayerCubit {
                     ),
                   _ => null,
                 };
+              case AndroidMusicResumeSource.automaticFile:
+                if (entry is! Video) return null;
+                final resolved = await _androidAutomaticFile(
+                    entry, source, current,
+                    forPlayback: true);
+                if (resolved == null || !current()) return null;
+                sourceCurrent =
+                    () => _automaticFileIdentity(resolved) == source.identity;
+                return (entry: entry, resolved: resolved);
               case AndroidMusicResumeSource.online:
                 if (entry is! Video) return null;
                 final api = service;
@@ -413,7 +545,7 @@ extension AndroidMusicResumptionPlayer on PlayerCubit {
                 if (route == null || !current()) return null;
                 BackendPlayback? request;
                 Video? resolved;
-                onlineRouteCurrent = () =>
+                sourceCurrent = () =>
                     identical(service, api) &&
                     _androidResumeOnlineRouteIsCurrent(entry, source, route) &&
                     request?.isAdmitted(_profileDatabase) != false &&

@@ -1,5 +1,5 @@
 # Project-level configuration.
-cmake_minimum_required(VERSION 3.10)
+cmake_minimum_required(VERSION 3.13)
 project(runner LANGUAGES CXX)
 
 # The name of the executable created for the application. Change this to change
@@ -52,19 +52,27 @@ add_subdirectory(${FLUTTER_MANAGED_DIR})
 
 # System-level dependencies.
 find_package(PkgConfig REQUIRED)
-pkg_check_modules(GTK REQUIRED IMPORTED_TARGET gtk+-3.0)
+find_package(OpenSSL REQUIRED COMPONENTS Crypto)
+pkg_check_modules(GTK REQUIRED IMPORTED_TARGET gtk+-3.0>=3.22)
 
-add_definitions(-DAPPLICATION_ID="${APPLICATION_ID}")
+set(ICON_DIR "share/icons/hicolor/512x512/apps")
+configure_file(videre.desktop.in "${CMAKE_CURRENT_BINARY_DIR}/${APPLICATION_ID}.desktop" @ONLY)
+include(linux_plugins.cmake)
 
 # Define the application target. To change its name, change BINARY_NAME above,
 # not the value here, or `flutter run` will no longer work.
 #
 # Any new source files that you add to the application should be added here.
 add_executable(${BINARY_NAME}
+  "instance_certificate.cc"
   "main.cc"
   "my_application.cc"
-  "${FLUTTER_MANAGED_DIR}/generated_plugin_registrant.cc"
+  "${CMAKE_CURRENT_BINARY_DIR}/generated_plugin_registrant.cc"
 )
+target_include_directories(${BINARY_NAME} PRIVATE "${FLUTTER_MANAGED_DIR}")
+target_compile_definitions(${BINARY_NAME} PRIVATE
+  APPLICATION_ID="${APPLICATION_ID}"
+  ICON_PATH="${ICON_DIR}/${APPLICATION_ID}.png")
 
 # Apply the standard set of build settings. This can be removed for applications
 # that need different build settings.
@@ -73,6 +81,7 @@ apply_standard_settings(${BINARY_NAME})
 # Add dependency libraries. Add any application-specific dependencies here.
 target_link_libraries(${BINARY_NAME} PRIVATE flutter)
 target_link_libraries(${BINARY_NAME} PRIVATE PkgConfig::GTK)
+target_link_libraries(${BINARY_NAME} PRIVATE OpenSSL::Crypto)
 
 # Run the Flutter tool portions of the build. This must not be removed.
 add_dependencies(${BINARY_NAME} flutter_assemble)
@@ -88,7 +97,8 @@ set_target_properties(${BINARY_NAME}
 
 # Generated plugin build rules, which manage building the plugins and adding
 # them to the application.
-include(flutter/generated_plugins.cmake)
+set(MIMALLOC_USE_STATIC_LIBS OFF CACHE BOOL "Prefer system libraries for media_kit")
+include("${CMAKE_CURRENT_BINARY_DIR}/generated_plugins.cmake")
 
 
 # === Installation ===
@@ -107,8 +117,16 @@ install(CODE "
 set(INSTALL_BUNDLE_DATA_DIR "${CMAKE_INSTALL_PREFIX}/data")
 set(INSTALL_BUNDLE_LIB_DIR "${CMAKE_INSTALL_PREFIX}/lib")
 
+add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../packages/videre_recommendations/linux"
+  "${CMAKE_CURRENT_BINARY_DIR}/recommendations")
+
 install(TARGETS ${BINARY_NAME} RUNTIME DESTINATION "${CMAKE_INSTALL_PREFIX}"
   COMPONENT Runtime)
+
+install(FILES "${CMAKE_CURRENT_BINARY_DIR}/${APPLICATION_ID}.desktop"
+  DESTINATION "share/applications" COMPONENT Runtime)
+install(FILES "../assets/icon-with-background.png" DESTINATION "${ICON_DIR}"
+  RENAME "${APPLICATION_ID}.png" COMPONENT Runtime)
 
 install(FILES "${FLUTTER_ICU_DATA_FILE}" DESTINATION "${INSTALL_BUNDLE_DATA_DIR}"
   COMPONENT Runtime)
@@ -121,6 +139,11 @@ foreach(bundled_library ${PLUGIN_BUNDLED_LIBRARIES})
     DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
     COMPONENT Runtime)
 endforeach(bundled_library)
+
+set(NATIVE_ASSETS_DIR "${PROJECT_BUILD_DIR}native_assets/linux/")
+install(DIRECTORY "${NATIVE_ASSETS_DIR}"
+  DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
+  COMPONENT Runtime)
 
 # Fully re-copy the assets directory on each build to avoid having stale files
 # from a previous install.

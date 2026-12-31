@@ -1,6 +1,8 @@
 import 'dart:async';
 
 import 'package:audio_service/audio_service.dart';
+import 'package:clipious/desktop/desktop_shell.dart';
+import 'package:clipious/desktop/platform.dart';
 import 'package:clipious/music/services/music_media_save.dart';
 import 'package:clipious/music/views/components/music_library_actions.dart';
 import 'package:clipious/utils/motion.dart';
@@ -84,6 +86,11 @@ class _MainScreenState extends State<MainScreen> {
 
   @override
   Widget build(BuildContext context) {
+    if (isLinuxDesktop) {
+      return AutoRouter(
+        builder: (context, child) => DesktopShell(child: child),
+      );
+    }
     return LayoutBuilder(builder: (context, constraints) {
       final deviceType = getDeviceType();
       final orientation =

@@ -2,9 +2,11 @@ import 'package:clipious/utils/motion.dart';
 import 'dart:math';
 
 import 'package:clipious/app/states/app.dart';
+import 'package:clipious/desktop/platform.dart';
 import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/settings/models/db/settings.dart';
 import 'package:device_info_plus/device_info_plus.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
@@ -244,6 +246,7 @@ void showSharingSheet(BuildContext context, ShareLinks links,
 }
 
 DeviceType getDeviceType() {
+  if (isLinuxDesktop) return DeviceType.tablet;
   final data = MediaQueryData.fromView(
       WidgetsBinding.instance.platformDispatcher.implicitView!);
   return data.size.shortestSide < 600 ? DeviceType.phone : DeviceType.tablet;
@@ -251,6 +254,7 @@ DeviceType getDeviceType() {
 
 Future<bool> isDeviceTv() async {
   if (db.getSettings(forceTvUiSettingName)?.value == 'true') return true;
+  if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return false;
   try {
     final androidInfo = await DeviceInfoPlugin().androidInfo;
     return androidInfo.systemFeatures.contains('android.software.leanback');

@@ -81,6 +81,12 @@ class _VidereLoadRequest extends LoadRequest {
 
 JustAudioPlatform? _pluginPlatformCache;
 
+/// Allows a decoder awaiting its first audio samples to release the activation
+/// future before a replacement source needs the same platform instance.
+abstract interface class CancellableAudioLoad {
+  void cancelPendingAudioLoad();
+}
+
 JustAudioPlatform get _pluginPlatform {
   var pluginPlatform = JustAudioPlatform.instance;
   // If this is a new FlutterEngine or if we've just hot restarted an existing
@@ -1309,6 +1315,9 @@ class AudioPlayer {
   }) async {
     _pluginLoadRequest?.interrupted = true;
     if (_disposed) return null;
+    if (_platformValue case final CancellableAudioLoad decoder) {
+      decoder.cancelPendingAudioLoad();
+    }
     final cancelPreparedPlay = _pendingPreparedPlay != null ? pause() : null;
     _sourceLoadRevision++;
     final loadRequest = _pluginLoadRequest = _PluginLoadRequest(

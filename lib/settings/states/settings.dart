@@ -34,6 +34,8 @@ import '../../music/models/song_transition.dart';
 import '../../music/services/music_library_service.dart';
 import '../../network/network_proxy.dart';
 import '../../network/gateway_session_bridge.dart';
+import '../../notifications/notifications.dart'
+    show desktopNotificationsAvailable, useDesktopNotifications;
 import '../../player/models/music_audio_quality.dart';
 import '../../player/models/playback_pitch.dart';
 import '../../player/models/video_display_mode.dart';
@@ -51,6 +53,7 @@ import '../models/music_unavailable_song_action.dart';
 import '../models/theme_palette.dart';
 import '../models/video_left_hold.dart';
 import '../services/app_updates.dart';
+import '../services/backup_files.dart';
 import '../views/components/full_backup_dialogs.dart';
 
 part 'settings.freezed.dart';
@@ -300,7 +303,13 @@ class SettingsCubit extends Cubit<SettingsState> {
     bool current() => _isInteractiveSession(profile, session);
     if (!current()) return EnableBackGroundNotificationResponse.cancelled;
 
-    if (enabled) {
+    if (enabled && useDesktopNotifications) {
+      final available = await desktopNotificationsAvailable();
+      if (!current()) return EnableBackGroundNotificationResponse.cancelled;
+      if (!available) {
+        return EnableBackGroundNotificationResponse.notificationsNotAllowed;
+      }
+    } else if (enabled) {
       final notifications = AwesomeNotifications();
       final alreadyAllowed = await notifications.isNotificationAllowed();
       if (!current()) return EnableBackGroundNotificationResponse.cancelled;
@@ -356,7 +365,7 @@ class SettingsCubit extends Cubit<SettingsState> {
     if (isClosed || _backupBusy) return;
     _backupBusy = true;
     final locals = AppLocalizations.of(context)!;
-    const files = MethodChannel('videre/files');
+    const files = BackupFiles();
     final source = db;
     final profile = source.profileId;
     final session = appCubit.state.sessionRevision;
@@ -378,17 +387,14 @@ class SettingsCubit extends Cubit<SettingsState> {
         final date = DateTime.now().toIso8601String().split('T').first;
         final name =
             fullBackup ? 'videre-full-$date.json' : 'videre-$date.json';
-        final saved = await files.invokeMethod<bool>('save', {
-          'name': name,
-          'text': encoded,
-        });
-        if (saved == true && isCurrent() && context.mounted) {
+        final saved = await files.save(name, encoded, isCurrent);
+        if (saved && isCurrent() && context.mounted) {
           ScaffoldMessenger.of(context)
               .showSnackBar(SnackBar(content: Text(locals.backupSaved)));
         }
         return;
       }
-      final text = await files.invokeMethod<String>('open');
+      final text = await files.open(isCurrent);
       if (text == null || !isCurrent() || !context.mounted) return;
       fullBackup = FullBackup.isEncrypted(text);
       if (fullBackup) {

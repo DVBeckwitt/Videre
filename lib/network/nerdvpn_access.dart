@@ -1,7 +1,9 @@
 import 'package:flutter/services.dart';
 
 import '../settings/models/db/server.dart';
+import '../utils/app_storage.dart';
 import 'gateway_context.dart';
+import 'linux_nerdvpn_access.dart';
 import 'nerdvpn_origin.dart';
 
 export 'nerdvpn_origin.dart';
@@ -81,8 +83,8 @@ class NerdVpnAccessRequired implements Exception {
       };
 }
 
-/// Keys and recovery credentials are held by the Android Keystore-backed store.
-/// Only the native transport obtains a request-scoped copy of an API key.
+/// Android manages authorization natively. Linux uses a manual API key in
+/// the system keyring and never starts an embedded sign-in browser.
 class NerdVpnAccess {
   static final instance = NerdVpnAccess();
   static final _keyPattern = RegExp(r'^nvpn_[A-Za-z0-9]{32}$');
@@ -118,6 +120,9 @@ class NerdVpnAccess {
   Future<NerdVpnAccessStatus> _call(
       String method, Map<String, dynamic> arguments) async {
     try {
+      if (usesLinuxStorage) {
+        return await LinuxNerdVpnAccess.call(method, arguments);
+      }
       final value =
           await channel.invokeMapMethod<String, dynamic>(method, arguments);
       if (value == null) throw const NerdVpnAccessRequired('unavailable');

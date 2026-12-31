@@ -1,6 +1,7 @@
 import 'package:clipious/utils/motion.dart';
 import 'package:auto_route/auto_route.dart';
 import 'package:clipious/app/states/app.dart';
+import 'package:clipious/desktop/platform.dart';
 import 'package:clipious/videos/models/video.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
@@ -116,6 +117,11 @@ class VideoListItem extends StatelessWidget {
         .whenComplete(() => WatchCardPreparation.cancel(selection));
   }
 
+  VoidCallback? _menuAction(BuildContext context, Video? current) =>
+      allowModalSheet && current?.filtered == false && video?.isUpcoming != true
+          ? () => _openMenu(context)
+          : null;
+
   void _openMenu(BuildContext context) {
     final cubit = context.read<VideoInListCubit>();
     final current = _displayedVideo(cubit.state);
@@ -181,12 +187,9 @@ class VideoListItem extends StatelessWidget {
               : InkWell(
                   borderRadius: BorderRadius.circular(radius),
                   onTap: () => openVideo(context),
-                  onLongPress: (video?.isUpcoming ?? false) ||
-                          !allowModalSheet ||
-                          state.video == null ||
-                          state.video!.filtered
-                      ? null
-                      : () => _openMenu(context),
+                  onLongPress: _menuAction(context, state.video),
+                  onSecondaryTap:
+                      isLinuxDesktop ? _menuAction(context, state.video) : null,
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     mainAxisSize: MainAxisSize.min,
@@ -440,9 +443,7 @@ class VideoListItem extends StatelessWidget {
                                 tooltip: MaterialLocalizations.of(context)
                                     .moreButtonTooltip,
                                 visualDensity: VisualDensity.standard,
-                                onPressed: (state.video?.filtered ?? true)
-                                    ? null
-                                    : () => _openMenu(context),
+                                onPressed: _menuAction(context, state.video),
                                 icon: const Icon(Icons.more_vert, size: 22),
                               )
                           ],
@@ -457,9 +458,7 @@ class VideoListItem extends StatelessWidget {
   }
 
   Widget _compactCard(BuildContext context, Video current) {
-    final showMenu =
-        allowModalSheet && !current.filtered && current.isUpcoming != true;
-    void openMenu() => _openMenu(context);
+    final openMenu = _menuAction(context, current);
 
     // Flow VideoCardRow.kt uses the same video action on both presentations.
     return CompactVideo(
@@ -467,8 +466,9 @@ class VideoListItem extends StatelessWidget {
       showChannel: showChannel && !current.filtered,
       showCommunityLabels: showCommunityLabels,
       onTap: () => openVideo(context),
-      onLongPress: showMenu ? openMenu : null,
-      trailing: showMenu
+      onLongPress: openMenu,
+      onSecondaryTap: openMenu,
+      trailing: openMenu != null
           ? [
               IconButton(
                 tooltip: MaterialLocalizations.of(context).moreButtonTooltip,

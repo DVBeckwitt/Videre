@@ -1,16 +1,41 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 
+import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
+import 'package:file_selector/file_selector.dart' show getDirectoryPath;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+import 'package:path/path.dart' as p;
+import 'package:uuid/uuid.dart';
 
 import '../../music/models/music_file_audio_format.dart';
 import '../models/downloaded_video.dart';
+import '../../utils/app_storage.dart';
+import 'linux_media_tools.dart';
+
+part 'linux_download_storage.dart';
 
 const downloadFolderSetting = 'download-folder';
 
-/// Android's persisted document-tree grant, stored only on this device.
+Future<({int byteLength, String sha256})> localDownloadIntegrity(String path) =>
+    Isolate.run(() async {
+      final file = File(path);
+      final before = await file.stat();
+      final digest = await sha256.bind(file.openRead()).first;
+      final after = await file.stat();
+      if (before.type != FileSystemEntityType.file ||
+          before.size <= 0 ||
+          before.size != after.size ||
+          before.modified != after.modified ||
+          before.changed != after.changed) {
+        throw const FileSystemException('The downloaded file changed');
+      }
+      return (byteLength: after.size, sha256: digest.toString());
+    });
+
+/// A device-local Android document tree or Linux directory.
 class DownloadFolder {
   final String uri;
   final String name;
@@ -22,6 +47,11 @@ class DownloadFolder {
       return null;
     }
     final uri = Uri.tryParse(value['uri'] as String);
+    if (usesLinuxStorage) {
+      return _LinuxStorage.path(value['uri'] as String) == null
+          ? null
+          : DownloadFolder(value['uri'] as String, value['name'] as String);
+    }
     return uri?.scheme == 'content' && uri!.hasAuthority
         ? DownloadFolder(value['uri'] as String, value['name'] as String)
         : null;
@@ -151,6 +181,16 @@ class DownloadStorage {
     return proofs.firstOrNull?.identity;
   }
 
+  Future<bool> verifyLinuxDownload(DownloadedVideo file) async {
+    if (!usesLinuxStorage || !_readyDownloadFile(file, file.profileId)) {
+      return false;
+    }
+    final checks = await _probeFiles(file.profileId, [file],
+        expectedSha256:
+            file.verifiedEditedSha256 ?? file.playbackProvenance?.sha256);
+    return checks.isNotEmpty;
+  }
+
   /// Checks that completed owned files are still readable and captures an
   /// opaque native descriptor identity without reading their audio bytes.
   Future<List<MusicFileProbe>> probeMusicFiles(
@@ -172,6 +212,16 @@ class DownloadStorage {
     return probes.map((probe) => probe.download).toList();
   }
 
+  /// Shared audio can appear in the device index even without Music tags.
+  Future<List<MusicFileProbe>> probeSharedAudioFiles(
+          String profileId, Iterable<DownloadedVideo> downloads) =>
+      _probeFiles(
+          profileId,
+          downloads.where((file) =>
+              file.audioOnly &&
+              file.storageUri != null &&
+              _readyDownloadFile(file, profileId)));
+
   /// Reads audio properties from the verified file for a single inspector.
   Future<
           ({
@@ -185,7 +235,8 @@ class DownloadStorage {
       inspectMusicFile(DownloadedVideo file, {String? expectedIdentity}) async {
     final profileId = file.profileId;
     if (kIsWeb ||
-        defaultTargetPlatform != TargetPlatform.android ||
+        (!usesLinuxStorage &&
+            defaultTargetPlatform != TargetPlatform.android) ||
         !_readyMusicFile(file, profileId) ||
         !DownloadedVideo.isSafeFileId(profileId) ||
         (file.storageUri == null) != (file.folderUri == null) ||
@@ -197,6 +248,25 @@ class DownloadStorage {
     try {
       final uri = file.storageUri ??
           await PrivateDownloadPaths(profileId, createFolder: false).uri(file);
+      if (usesLinuxStorage) {
+        final proof = await _LinuxStorage.probe(file, uri, includeDates: true);
+        if (proof == null ||
+            (expectedIdentity != null && proof.identity != expectedIdentity)) {
+          return null;
+        }
+        final format = await _LinuxStorage.audioFormat(uri);
+        final checked =
+            await _LinuxStorage.probe(file, uri, includeDates: false);
+        if (checked?.identity != proof.identity) return null;
+        return (
+          uri: uri,
+          identity: proof.identity,
+          byteLength: proof.byteLength,
+          dateAdded: proof.dateAdded,
+          dateModified: proof.dateModified,
+          audioFormat: format,
+        );
+      }
       final expectedLength = file.playbackProvenance?.byteLength;
       final available = await _channel.invokeMapMethod<String, Object?>(
         'probeMusicFiles',
@@ -271,7 +341,11 @@ class DownloadStorage {
   Future<List<DownloadFileProbe>> _probeFiles(
       String profileId, Iterable<DownloadedVideo> downloads,
       {bool includeFileDates = false, String? expectedSha256}) async {
-    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return [];
+    if (kIsWeb ||
+        (!usesLinuxStorage &&
+            defaultTargetPlatform != TargetPlatform.android)) {
+      return [];
+    }
     final paths = PrivateDownloadPaths(profileId, createFolder: false);
     final files = downloads.toList(growable: false);
     final result = <DownloadFileProbe>[];
@@ -281,6 +355,12 @@ class DownloadStorage {
         try {
           if ((file.storageUri == null) != (file.folderUri == null)) continue;
           final uri = file.storageUri ?? await paths.uri(file);
+          if (usesLinuxStorage) {
+            final proof = await _LinuxStorage.probe(file, uri,
+                includeDates: includeFileDates, expectedSha256: expectedSha256);
+            if (proof != null) result.add(proof);
+            continue;
+          }
           batch[file.videoId] = (file: file, uri: uri);
         } on Exception {
           // A missing private destination does not affect other downloads.
@@ -395,16 +475,20 @@ class DownloadStorage {
 
   /// Android 10+ can publish app-owned songs with no storage permission.
   /// Earlier versions need a folder grant through the system picker.
-  Future<String?> sharedMusicFolder() =>
-      _channel.invokeMethod<String>('sharedMusicFolder');
+  Future<String?> sharedMusicFolder() => usesLinuxStorage
+      ? Future.value(null)
+      : _channel.invokeMethod<String>('sharedMusicFolder');
 
   Future<DownloadFolder?> pickFolder(String? initialUri) async =>
-      DownloadFolder.fromJson(await _channel
-          .invokeMethod<dynamic>('pickFolder', {'initialUri': initialUri}));
+      usesLinuxStorage
+          ? await _LinuxStorage.pick(initialUri)
+          : DownloadFolder.fromJson(await _channel
+              .invokeMethod<dynamic>('pickFolder', {'initialUri': initialUri}));
 
   /// Returns the free bytes and backing volume for a local path or a
   /// destination Android can identify. A provider may leave capacity unknown.
   Future<DownloadCapacity?> capacityFor(String pathOrUri) async {
+    if (usesLinuxStorage) return _LinuxStorage.capacity(pathOrUri);
     try {
       final value = await _channel.invokeMapMethod<String, Object?>(
           'downloadCapacity', {'pathOrUri': pathOrUri});
@@ -425,17 +509,37 @@ class DownloadStorage {
 
   /// False means the file is missing or empty. A provider/grant failure throws.
   Future<bool> isDocumentPlayable(String uri, {String? folderUri}) async {
+    if (usesLinuxStorage) {
+      try {
+        final file = await _LinuxStorage.document(uri, folderUri);
+        if (!await file.exists()) return false;
+        final input = await file.open();
+        try {
+          return await input.length() > 0;
+        } finally {
+          await input.close();
+        }
+      } on FileSystemException {
+        throw _LinuxStorage.inaccessible;
+      }
+    }
     final playable = await _channel.invokeMethod<bool>(
         'isDocumentPlayable', {'uri': uri, 'folderUri': folderUri});
     if (playable == null) throw PlatformException(code: 'DOWNLOAD_STORAGE');
     return playable;
   }
 
-  Future<void> checkFolder(String uri) =>
-      _channel.invokeMethod<void>('checkFolder', {'uri': uri});
+  Future<void> checkFolder(String uri) async {
+    if (usesLinuxStorage) {
+      await _LinuxStorage.folder(uri);
+      return;
+    }
+    await _channel.invokeMethod<void>('checkFolder', {'uri': uri});
+  }
 
   Future<String> prepareDocument(
       String folder, String? existing, String name, String mimeType) async {
+    if (usesLinuxStorage) return _LinuxStorage.reserve(folder, existing, name);
     final uri = await _channel.invokeMethod<String>('prepareDocument', {
       'folder': folder,
       'existing': existing,
@@ -449,20 +553,31 @@ class DownloadStorage {
   }
 
   Future<void> writeDocument(String source, String uri, CancelToken token,
-          {bool pendingOnly = false}) =>
-      _transfer<void>(
-          'writeDocument',
-          {
-            'source': source,
-            'uri': uri,
-            if (pendingOnly) 'pendingOnly': true,
-          },
-          token);
+      {bool pendingOnly = false, String? folderUri}) async {
+    if (usesLinuxStorage) {
+      return _LinuxStorage.transfer(
+          File(source), await _LinuxStorage.document(uri, folderUri), token,
+          reserved: true);
+    }
+    await _transfer<void>(
+        'writeDocument',
+        {
+          'source': source,
+          'uri': uri,
+          if (pendingOnly) 'pendingOnly': true,
+        },
+        token);
+  }
 
   Future<void> readDocument(
-          String uri, String folder, String destination, CancelToken token) =>
-      _transfer<void>('readDocument',
-          {'uri': uri, 'folderUri': folder, 'destination': destination}, token);
+      String uri, String folder, String destination, CancelToken token) async {
+    if (usesLinuxStorage) {
+      return _LinuxStorage.transfer(
+          await _LinuxStorage.document(uri, folder), File(destination), token);
+    }
+    await _transfer<void>('readDocument',
+        {'uri': uri, 'folderUri': folder, 'destination': destination}, token);
+  }
 
   Future<T?> _transfer<T>(
       String method, Map<String, Object> arguments, CancelToken token) async {
@@ -495,13 +610,23 @@ class DownloadStorage {
     }
   }
 
-  Future<void> deleteDocument(String uri, {bool pendingOnly = false}) =>
-      _channel.invokeMethod<void>(
-          'deleteDocument', {'uri': uri, if (pendingOnly) 'pendingOnly': true});
+  Future<void> deleteDocument(String uri,
+          {bool pendingOnly = false,
+          String? folderUri,
+          String? expectedSha256}) =>
+      usesLinuxStorage
+          ? _LinuxStorage.remove(uri, folderUri,
+              pendingOnly: pendingOnly, expectedSha256: expectedSha256)
+          : _channel.invokeMethod<void>('deleteDocument',
+              {'uri': uri, if (pendingOnly) 'pendingOnly': true});
 
   /// Metadata only. Zero includes confirmed absence. An inaccessible document
   /// or a provider without a size is unknown.
   Future<int?> documentSize(String uri, String folderUri) async {
+    if (usesLinuxStorage) {
+      final file = await _LinuxStorage.document(uri, folderUri);
+      return await file.exists() ? await file.length() : 0;
+    }
     final size = await _channel.invokeMethod<Object?>(
         'documentSize', {'uri': uri, 'folderUri': folderUri});
     return size is int && size >= 0 ? size : null;
@@ -510,6 +635,7 @@ class DownloadStorage {
   /// A provisional MediaStore receipt also returns false for an owned pending row.
   Future<bool> exportExists(String uri, String folderUri,
       {bool provisional = false}) async {
+    if (usesLinuxStorage) return isDocumentPlayable(uri, folderUri: folderUri);
     final exists = await _channel.invokeMethod<bool>('exportExists', {
       'uri': uri,
       'folderUri': folderUri,
@@ -523,6 +649,14 @@ class DownloadStorage {
   Future<({int byteLength, String sha256})?> inspectDocument(
       String uri, String folderUri,
       {CancelToken? cancelToken}) async {
+    if (usesLinuxStorage) {
+      if (cancelToken?.isCancelled == true) throw cancelToken!.cancelError!;
+      final file = await _LinuxStorage.document(uri, folderUri);
+      if (!await file.exists() || await file.length() == 0) return null;
+      final integrity = await localDownloadIntegrity(file.path);
+      if (cancelToken?.isCancelled == true) throw cancelToken!.cancelError!;
+      return integrity;
+    }
     final arguments = {'uri': uri, 'folderUri': folderUri};
     final value = cancelToken == null
         ? await _channel.invokeMethod<Object?>('inspectDocument', arguments)

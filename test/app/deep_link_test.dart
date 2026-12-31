@@ -845,6 +845,25 @@ void main() {
     expect(appRouter.current.argsAs<TvVideoRouteArgs>().videoId, 'dQw4w9WgXcQ');
   });
 
+  test('Linux starts and closes without a mobile share intent subscription',
+      () async {
+    final originalSharing = ReceiveSharingIntent.instance;
+    final shares = StreamController<List<SharedMediaFile>>.broadcast();
+    debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+    ReceiveSharingIntent.setMockValues(
+      initialMedia: const [],
+      mediaStream: shares.stream,
+    );
+    final receiver = AppCubit(AppState(0, null, HomeLayout()));
+    addTearDown(() async {
+      await receiver.close();
+      await shares.close();
+      ReceiveSharingIntent.instance = originalSharing;
+      debugDefaultTargetPlatformOverride = null;
+    });
+    expect(shares.hasListener, isFalse);
+  });
+
   test('Fallback plugin opens cold and warm text shares', () async {
     final originalSharing = ReceiveSharingIntent.instance;
     final originalService = service;

@@ -327,9 +327,11 @@ class MusicVideoRecording {
         song);
   }
 
+  String get audioTitle =>
+      _recordingTitle(_song.musicMetadata!.title, _artistNames, audio: true);
+
   /// Title of the composition without a labeled performance or release edition.
-  String get workTitle => _stripVersionQualifiers(
-      _recordingTitle(_song.musicMetadata!.title, _artistNames, audio: true));
+  String get workTitle => _stripVersionQualifiers(audioTitle);
 
   /// Chart rows can identify a composition before the catalog supplies its ID.
   static MusicVideoRecording? fromArtistTitle(

@@ -20,6 +20,8 @@ import 'package:clipious/media_handler.dart';
 import 'package:clipious/music/models/music_library_entry.dart';
 import 'package:clipious/music/models/music_catalog_search.dart';
 import 'package:clipious/music/services/invidious_music_catalog_service.dart';
+import 'package:clipious/music/services/local_music_library.dart';
+import 'package:clipious/music/services/music_local_source.dart';
 import 'package:clipious/music/models/music_artist.dart';
 import 'package:clipious/music/models/music_alternate_upload.dart';
 import 'package:clipious/music/models/music_mix.dart';
@@ -122,7 +124,7 @@ class _ArtworkFailurePlayer extends TestPlayerCubit {
 
 class _SessionPlayer extends PlayerCubit {
   _SessionPlayer(super.initialState, super.settings,
-      {super.musicPrefetchNetworkPolicy});
+      {super.musicPrefetchNetworkPolicy, super.playbackRecoveryDelay});
 
   bool engineOwned = false;
 
@@ -499,6 +501,293 @@ void main() {
     await settings.close();
     await app.close();
     await db.close();
+  });
+
+  group('catalog song source', () {
+    const song = Video(
+        videoId: 'song1234567',
+        title: 'Night Drive',
+        isListed: true,
+        lengthSeconds: 180,
+        musicMetadata: MusicMetadata(title: 'Night Drive', artist: 'Band'));
+    const channel = MethodChannel('com.github.dvbeckwitt.videre/local_music');
+    const folder = 'content://media/tree/music';
+    final library = LocalMusicLibrary.instance;
+    late Service previous;
+    late bool offerAudio;
+    final requests = <String>[];
+
+    setUp(() async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      previous = service;
+      offerAudio = true;
+      requests.clear();
+      await db.saveSetting(SettingsValue(
+          SponsorSegmentType.musicOffTopic.settingsName(), 'false'));
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(
+          channel,
+          (call) async => switch (call.method) {
+                'pickFolder' || 'getFolder' => {'uri': folder, 'name': 'Music'},
+                'listTracks' => [
+                    {
+                      'uri': '$folder/document/song',
+                      'title': 'Night Drive',
+                      'artist': 'Band',
+                      'durationMs': 180000
+                    }
+                  ],
+                'forgetFolder' => null,
+                _ => throw UnimplementedError(call.method),
+              });
+      expect(await library.chooseFolder(), isTrue);
+      final client = MockClient((request) async {
+        requests.add(request.url.path);
+        return http.Response(
+            jsonEncode({
+              'videoId': song.videoId,
+              'title': song.title,
+              'isListed': true,
+              'lengthSeconds': 180,
+              'adaptiveFormats': [
+                if (offerAudio)
+                  {
+                    'itag': '140',
+                    'type': 'audio/mp4',
+                    'encoding': 'aac',
+                    'container': 'm4a',
+                    'bitrate': '72000',
+                    'clen': '10000',
+                    'lmt': '1796000000000',
+                    'projectionType': 'RECTANGULAR',
+                    'url':
+                        '${request.url.origin}/videoplayback?id=${song.videoId}&itag=140',
+                  }
+              ],
+              'formatStreams': [],
+              'captions': []
+            }),
+            200,
+            headers: {'content-type': 'application/json'});
+      });
+      addTearDown(client.close);
+      service = Service(httpClient: client);
+    });
+
+    tearDown(() async {
+      await library.disable();
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, null);
+      service = previous;
+      debugDefaultTargetPlatformOverride = null;
+    });
+
+    test(
+        'a catalog tap prefers a device file and remembers server per song and profile',
+        () async {
+      Future<void> select() =>
+          player.playVideo([song, videos.last], audio: true, fromMusic: true);
+      await select();
+      final occurrence = player.state.currentQueueId;
+      final remaining = player.state.playQueue.toList();
+      expect(player.state.currentlyPlaying?.playbackSourceId,
+          isA<MatchedMusicFile>());
+      expect(player.preferServerForCurrentMusic, isFalse);
+      expect(requests, isEmpty);
+      expect(await player.setPreferServerForCurrentMusic(true), isTrue);
+      expect(player.state.currentQueueId, occurrence);
+      expect(player.state.playQueue, remaining);
+      expect(player.preferServerForCurrentMusic, isTrue);
+      expect(player.state.currentlyPlaying?.downloadPlaybackOnly, isFalse);
+      expect(requests, ['/api/v1/videos/${song.videoId}']);
+      final other = await db.createProfile('Other listener');
+      expect(musicPrefersServer(db.forProfile(other.id), song), isFalse);
+      expect(musicPrefersServer(db, song.copyWith(videoId: 'other')), isFalse);
+      await player.playVideo(videos);
+      expect(player.preferServerForCurrentMusic, isNull);
+      await select();
+      expect(player.preferServerForCurrentMusic, isTrue);
+      expect(player.state.currentlyPlaying?.downloadPlaybackOnly, isFalse);
+      final beforeUndo = requests.length;
+      expect(await player.setPreferServerForCurrentMusic(false), isTrue);
+      expect(player.state.currentlyPlaying?.playbackSourceId,
+          isA<MatchedMusicFile>());
+      expect(musicPrefersServer(db, song), isFalse);
+      expect(requests, hasLength(beforeUndo));
+    });
+
+    test('empty server audio leaves a working file and preference intact',
+        () async {
+      offerAudio = false;
+      await player.playVideo([song], audio: true, fromMusic: true);
+      final playing = player.state.currentlyPlaying;
+      expect(playing?.playbackSourceId, isA<MatchedMusicFile>());
+      expect(await player.setPreferServerForCurrentMusic(true), isFalse);
+      expect(player.state.currentlyPlaying, same(playing));
+      expect(musicPrefersServer(db, song), isFalse);
+    });
+
+    test('a title without duration waits for verified metadata before matching',
+        () async {
+      await player.playVideo([song.copyWith(lengthSeconds: null)],
+          audio: true, fromMusic: true);
+      expect(requests, ['/api/v1/videos/${song.videoId}']);
+      expect(player.state.currentlyPlaying?.playbackSourceId,
+          isA<MatchedMusicFile>());
+    });
+
+    test('an unrelated incomplete shared download does not veto a local file',
+        () async {
+      await db.upsertDownload(const DownloadedVideo(
+          videoId: 'anotherId01',
+          title: 'Other',
+          audioOnly: true,
+          storageUri: 'content://other/document/partial',
+          folderUri: 'content://other/tree/music',
+          lengthSeconds: 240,
+          quality: 'audio'));
+      await player.playVideo([song], audio: true, fromMusic: true);
+      expect(player.state.currentlyPlaying?.playbackSourceId,
+          isA<MatchedMusicFile>());
+      expect(requests, isEmpty);
+    });
+
+    test('an unavailable server leaves the local choice intact', () async {
+      final catalog = _AdjacentService()
+        ..failures[song.videoId] = StateError('offline');
+      service = catalog;
+      await player.playVideo([song], audio: true, fromMusic: true);
+      final original = player.state.currentlyPlaying;
+      expect(player.preferServerForCurrentMusic, isFalse);
+      expect(await player.setPreferServerForCurrentMusic(true), isFalse);
+      expect(catalog.requests, [song.videoId]);
+      expect(player.state.currentlyPlaying, same(original));
+      expect(musicPrefersServer(db, song), isFalse);
+      await Future<void>.microtask(() {});
+      expect(MusicStartupPriority.active.value, isFalse);
+    });
+
+    test('a vanished file gets its first network request without retry delay',
+        () async {
+      await player.close();
+      final delays = <Duration>[];
+      player = _SessionPlayer(PlayerState.init(null), settings,
+          playbackRecoveryDelay: (delay) async => delays.add(delay));
+      player.audioSession = await AudioSession.instance;
+      app_main.mediaHandler = handler = MediaHandler(player);
+      await PlaybackInstanceFallback.saveBackendRetries(db, 0);
+      await player.playVideo([song], audio: true, fromMusic: true);
+      final local = player.state.currentlyPlaying!;
+      expect(local.playbackSourceId, isA<MatchedMusicFile>());
+      expect(requests, isEmpty);
+      final remote =
+          await player.refreshCurrentPlayback(local, isCurrent: () => true);
+      expect(delays, isEmpty);
+      expect(requests, ['/api/v1/videos/${song.videoId}']);
+      expect(remote?.downloadPlaybackOnly, isFalse);
+      expect(remote?.musicMetadata, song.musicMetadata);
+      expect(player.state.currentQueueId, playbackQueueId(local));
+    });
+
+    test('an incomplete audio download leaves an independent file available',
+        () async {
+      await db.upsertDownload(const DownloadedVideo(
+          videoId: 'song1234567',
+          title: 'Night Drive',
+          audioOnly: true,
+          downloadFailed: true,
+          lengthSeconds: 180,
+          quality: 'audio'));
+      await player.playVideo([song], audio: true, fromMusic: true);
+      expect(player.state.currentlyPlaying?.playbackSourceId,
+          isA<MatchedMusicFile>());
+      expect(requests, isEmpty);
+    });
+
+    test('a video-only download does not hide a separately indexed song',
+        () async {
+      await db.upsertDownload(const DownloadedVideo(
+          videoId: 'song1234567',
+          title: 'Night Drive',
+          downloadComplete: true,
+          lengthSeconds: 180,
+          quality: '720p'));
+      await player.playVideo([song], audio: true, fromMusic: true);
+      expect(player.state.currentlyPlaying?.playbackSourceId,
+          isA<MatchedMusicFile>());
+      expect(requests, isEmpty);
+    });
+
+    test('a standby match keeps its decoder identity when the queue advances',
+        () async {
+      await player.close();
+      final policy = MusicPrefetchNetworkPolicy()
+        ..value = MusicPrefetchAdmission.allowed;
+      player = _SessionPlayer(PlayerState.init(null), settings,
+          musicPrefetchNetworkPolicy: policy);
+      player.audioSession = await AudioSession.instance;
+      app_main.mediaHandler = handler = MediaHandler(player);
+      final first = videos.first.copyWith(
+          playbackConnection:
+              BackendPlayback(await db.getCurrentlySelectedServer()),
+          musicMetadata: const MusicMetadata(title: 'First', artist: 'Artist'));
+      final ready = Completer<Video>();
+      void remember(List<IdedVideo> items) {
+        for (final candidate in items.whereType<Video>()) {
+          if (candidate.videoId == song.videoId && !ready.isCompleted) {
+            ready.complete(candidate);
+          }
+        }
+      }
+
+      player.addAdjacentMusicListener(remember);
+      addTearDown(() => player.removeAdjacentMusicListener(remember));
+      await player.playVideo([first, song], audio: true, fromMusic: true);
+      player.setEvent(const MediaEvent(
+          state: MediaState.playing, type: MediaEventType.play));
+      player.confirmMusicStartup(player.state.currentlyPlaying!,
+          generation: player.backendPlaybackGeneration);
+      final staged = await ready.future.timeout(const Duration(seconds: 3));
+      expect(staged.playbackSourceId, isA<MatchedMusicFile>());
+      final advanced =
+          player.stream.firstWhere((s) => s.currentQueueId == song.videoId);
+      player.playNext();
+      final active = (await advanced.timeout(const Duration(seconds: 3)))
+          .currentlyPlaying!;
+      expect(active.playbackSourceId, same(staged.playbackSourceId));
+      expect(active.playbackConnection, same(staged.playbackConnection));
+      expect(requests, isEmpty);
+    });
+
+    test('an unverified shared download cannot be adopted by title', () async {
+      await db.upsertDownload(const DownloadedVideo(
+          videoId: 'anotherId01',
+          title: 'Night Drive',
+          audioOnly: true,
+          downloadComplete: true,
+          folderUri: 'content://other/tree/downloads',
+          storageUri: 'content://other/document/song',
+          lengthSeconds: 180,
+          quality: 'audio'));
+      await player.playVideo([song], audio: true, fromMusic: true);
+      expect(player.state.currentlyPlaying?.downloadPlaybackOnly, isFalse);
+      expect(player.preferServerForCurrentMusic, isNull);
+      expect(requests, ['/api/v1/videos/${song.videoId}']);
+    });
+
+    test('a late server choice cannot replace a newer song', () async {
+      final pending = _PendingMetadataService();
+      service = pending;
+      await player.playVideo([song], audio: true, fromMusic: true);
+      final change = player.setPreferServerForCurrentMusic(true);
+      await pending.started.future.timeout(const Duration(seconds: 3));
+      await player.playVideo(videos);
+      pending.response.complete(song);
+      expect(await change, isFalse);
+      expect(player.state.currentQueueId, 'a');
+      expect(musicPrefersServer(db, song), isFalse);
+    });
   });
 
   Future<void> mountQueueButton(WidgetTester tester, List<Video> choices,

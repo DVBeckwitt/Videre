@@ -76,6 +76,7 @@ typedef _MetadataRoute = (InstanceActivity activity, String scope, int option);
 /// quarantine a backend; an item, account or network failure says nothing
 /// about whether that backend can serve the next video.
 class BackendHealth {
+  static const coldHeaderDeadline = Duration(seconds: 6);
   static const _maximumEntries = 256;
   static const _latencyLifetime = Duration(minutes: 5);
   static const _latencyMinimumSamples = 3;
@@ -286,6 +287,21 @@ class BackendHealth {
     }
   }
 
+  int _metadataDeadlineMs(_MetadataRoute route, int upper) =>
+      upper * 2 + (route.$1 == InstanceActivity.music ? 250 : 350);
+
+  Duration? _coldHeaderDeadline(_MetadataRoute route) {
+    if (_byProxy == null || _metadataLatencyBand(route) != null) return null;
+    final samples = _metadataLatencies[route];
+    if (samples != null &&
+        samples.any((sample) =>
+            _metadataDeadlineMs(route, sample.$2) >
+            coldHeaderDeadline.inMilliseconds)) {
+      return null;
+    }
+    return coldHeaderDeadline;
+  }
+
   Duration? _metadataSoftDeadline(_MetadataRoute route) {
     if (_byProxy == null) return null;
     final music = route.$1 == InstanceActivity.music;
@@ -294,7 +310,7 @@ class BackendHealth {
       // Wait at least twice the recent upper band plus dispatch and parse
       // headroom. When the primary is consistently slow, retain its original
       // request budget instead of treating its normal latency as an outage.
-      final deadline = band.upper * 2 + (music ? 250 : 350);
+      final deadline = _metadataDeadlineMs(route, band.upper);
       if (deadline > (music ? 3000 : 4500)) return null;
       return Duration(milliseconds: deadline.clamp(music ? 750 : 1100, 4500));
     }
@@ -559,17 +575,11 @@ class BackendPlayback {
       ? _budget.health!._metadataSoftDeadline(_metadataRoute)
       : null;
 
-  /// One recent timing leaves the first request its normal budget until
-  /// there are enough samples for an adaptive deadline.
+  /// Keep the cold deadline while gathering samples, unless even one sample
+  /// needs more headroom. A trained route uses only its adaptive deadline.
   Duration? get coldMetadataHeaderDeadline {
     if (!observesMetadataLatency || retryIndex != 0) return null;
-    final health = _budget.health!;
-    if (health._byProxy == null) return null;
-    health._metadataLatencyBand(_metadataRoute);
-    if (health._metadataLatencies[_metadataRoute]?.isNotEmpty == true) {
-      return null;
-    }
-    return const Duration(seconds: 6);
+    return _budget.health!._coldHeaderDeadline(_metadataRoute);
   }
 
   void recordMetadataOutage() {

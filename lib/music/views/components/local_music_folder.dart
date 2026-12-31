@@ -48,8 +48,7 @@ import 'device_music_song_actions.dart';
 import 'music_song_hold.dart';
 import 'music_selection_row.dart';
 
-bool get supportsLocalMusicFolders =>
-    !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+bool get supportsLocalMusicFolders => supportsLocalMusicFiles;
 
 /// Renames a file still owned by the selected device library.
 Future<void> renameLocalMusicTrack(
@@ -746,8 +745,9 @@ class _LocalMusicFolderState extends State<LocalMusicFolder>
                         null => locals.localMusicAddFolder,
                       }),
                     ),
-                    if (systemRoot == null ||
-                        _library.isRootUnavailable(systemRoot))
+                    if (!usesLinuxMusicFolders &&
+                        (systemRoot == null ||
+                            _library.isRootUnavailable(systemRoot)))
                       TextButton.icon(
                         onPressed:
                             sourceAvailable ? _library.chooseSystem : null,
@@ -829,12 +829,13 @@ class _LocalMusicFolderState extends State<LocalMusicFolder>
                   subtitle: Text(locals.localMusicFolderAccess),
                   onTap: sourceAvailable ? _library.chooseFolder : null,
                 ),
-                ListTile(
-                  leading: const Icon(Icons.library_music_outlined),
-                  title: Text(locals.localMusicUseAndroidLibrary),
-                  subtitle: Text(locals.localMusicAndroidLibraryAccess),
-                  onTap: sourceAvailable ? _library.chooseSystem : null,
-                ),
+                if (!usesLinuxMusicFolders)
+                  ListTile(
+                    leading: const Icon(Icons.library_music_outlined),
+                    title: Text(locals.localMusicUseAndroidLibrary),
+                    subtitle: Text(locals.localMusicAndroidLibraryAccess),
+                    onTap: sourceAvailable ? _library.chooseSystem : null,
+                  ),
                 ListTile(
                   leading: const Icon(Icons.folder_copy_outlined),
                   title: Text(locals.localMusicManageLocations),
@@ -911,7 +912,9 @@ class _LocalMusicFolderState extends State<LocalMusicFolder>
         key: const ValueKey('local-music-automatic-scan'),
         secondary: const Icon(Icons.sync),
         title: Text(locals.localMusicAutomaticScan),
-        subtitle: Text(locals.localMusicAutomaticScanDescription),
+        subtitle: usesLinuxMusicFolders
+            ? null
+            : Text(locals.localMusicAutomaticScanDescription),
         value: _library.automaticScan,
         onChanged: _ready && !_library.savingScanPreference
             ? (value) async {

@@ -7,6 +7,7 @@ import 'package:clipious/podcasts/services/podcast_feed_service.dart';
 import 'package:clipious/podcasts/services/podcast_library_service.dart';
 import 'package:clipious/utils/journal_sqlite_factory.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite/sqflite.dart' as sqflite;
 import 'package:workmanager/workmanager.dart';
@@ -243,6 +244,23 @@ void main() {
     expect(
         scheduler.cancelled, [podcastRefreshTaskName, podcastRefreshTaskName]);
     expect(publisher.calls, hasLength(1));
+  });
+
+  test('Linux schedules and stops RSS without the Android worker', () async {
+    final scheduler = mockScheduler();
+    debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    final library = PodcastLibraryService.forProfile(
+        database, database.profileId,
+        feedService: publisher);
+    final feed = await library.subscribe('https://publisher.example/rss');
+    await syncPodcastRefreshSchedule(database);
+    await library.setRefreshInterval(feed.id, 0);
+    await syncPodcastRefreshSchedule(database);
+    expect(scheduler.initializations, 0);
+    expect(scheduler.registered, isEmpty);
+    expect(scheduler.cancelled, isEmpty);
+    expect(publisher.calls, [feed.feedUrl]);
   });
 
   test(

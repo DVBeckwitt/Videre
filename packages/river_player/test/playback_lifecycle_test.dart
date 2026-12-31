@@ -1,7 +1,9 @@
 import 'dart:async';
-import 'dart:ui' show AppLifecycleState;
+import 'dart:ui' show AppLifecycleState, Size;
 
+import 'package:flutter/services.dart' show PlatformException;
 import 'package:flutter_test/flutter_test.dart';
+import 'package:media_kit/media_kit.dart' as kit;
 import 'package:river_player/river_player.dart';
 import 'package:river_player/src/video_player/video_player.dart';
 
@@ -139,6 +141,59 @@ Future<void> trackTimers(Future<void> Function(List<Timer>) body) async {
   }
 }
 
+class _LinuxDecoder extends kit.PlatformPlayer {
+  _LinuxDecoder({required super.configuration});
+
+  late kit.Media media;
+  bool closed = false;
+
+  @override
+  Future<void> open(kit.Playable playable, {bool play = true}) async {
+    media = playable as kit.Media;
+    state = state.copyWith(
+        playing: play,
+        duration: const Duration(minutes: 2),
+        width: 640,
+        height: 360);
+    widthController.add(state.width);
+    heightController.add(state.height);
+    durationController.add(state.duration);
+  }
+
+  void finish() => completedController.add(true);
+  void fail() => errorController.add('Private decoder details');
+  void buffer(Duration end) {
+    bufferingController.add(true);
+    bufferController.add(end);
+    bufferingController.add(false);
+  }
+
+  @override
+  Future<void> play() async => state = state.copyWith(playing: true);
+  @override
+  Future<void> pause() async => state = state.copyWith(playing: false);
+  @override
+  Future<void> seek(Duration duration) async =>
+      state = state.copyWith(position: duration);
+  @override
+  Future<void> setVolume(double volume) async =>
+      state = state.copyWith(volume: volume);
+  @override
+  Future<void> setRate(double rate) async => state = state.copyWith(rate: rate);
+  @override
+  Future<void> setPitch(double pitch) async =>
+      state = state.copyWith(pitch: pitch);
+  @override
+  Future<void> setPlaylistMode(kit.PlaylistMode playlistMode) async =>
+      state = state.copyWith(playlistMode: playlistMode);
+
+  @override
+  Future<void> dispose() async {
+    closed = true;
+    await super.dispose();
+  }
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   final platform = _DelayedPlayPlatform();
@@ -166,6 +221,201 @@ void main() {
     await Future<void>.delayed(Duration.zero);
     await Future<void>.delayed(Duration.zero);
   }
+
+  group('Linux video', () {
+    late LinuxVideoPlayer linux;
+    late int id;
+    final decoders = <_LinuxDecoder>[];
+    final events = <VideoEvent>[];
+    final failures = <PlatformException>[];
+    final released = <String>[];
+    final originalRoute = LinuxVideoPlayer.openMedia;
+
+    setUp(() async {
+      decoders.clear();
+      events.clear();
+      failures.clear();
+      released.clear();
+      linux = LinuxVideoPlayer(playerFactory: (configuration) {
+        final decoder = _LinuxDecoder(configuration: configuration);
+        decoders.add(decoder);
+        return kit.Player(platformPlayer: decoder);
+      });
+      id = await linux.create();
+      linux.videoEventsFor(id).listen(events.add,
+          onError: (Object error) => failures.add(error as PlatformException));
+      LinuxVideoPlayer.openMedia = null;
+    });
+
+    tearDown(() async {
+      LinuxVideoPlayer.openMedia = originalRoute;
+      await linux.dispose(id);
+    });
+
+    test('only scoped media reaches the decoder, preserving load identity',
+        () async {
+      final local = Uri.parse('http://127.0.0.1:12345/manifest.mpd');
+      LinuxVideoPlayer.openMedia =
+          (uri, headers, current, manifest, podcast) async {
+        expect(headers, {'X-Fixture': 'route'});
+        expect(podcast, isFalse);
+        expect(current(), isTrue);
+        expect(manifest, '<MPD/>');
+        return (
+          uri: local,
+          close: () async => released.add(uri.path),
+          isRetryableFailure: () => true
+        );
+      };
+      await linux.setVolume(id, 0.25);
+      await linux.setLooping(id, true);
+      await linux.setDataSource(
+          id,
+          DataSource(
+              sourceType: DataSourceType.network,
+              uri: 'https://host.example/media',
+              headers: {'X-Fixture': 'route'},
+              formatHint: VideoFormat.dash,
+              inlineDashManifest: '<MPD/>',
+              loadId: 3));
+      await flush();
+      final decoder = decoders.single;
+      expect(decoder.media.httpHeaders, isEmpty);
+      expect(decoder.media.uri, local.toString());
+      expect(decoder.state.volume, 25);
+      expect(decoder.state.playlistMode, kit.PlaylistMode.single);
+      expect(decoder.state.playing, isFalse);
+      expect(events.single.eventType, VideoEventType.initialized);
+      expect(events.single.size, const Size(640, 360));
+      await linux.play(id);
+      expect(decoder.state.playing, isTrue);
+      await linux.setSpeed(id, 1.5);
+      await linux.setPitch(id, 0.75);
+      await linux.seekTo(id, const Duration(seconds: 11));
+      expect(await linux.getPosition(id), const Duration(seconds: 11));
+      expect(decoder.state.rate, 1.5);
+      expect(decoder.state.pitch, 0.75);
+      await linux.pause(id);
+      expect(decoder.state.playing, isFalse);
+      decoder.buffer(const Duration(seconds: 20));
+      await flush();
+      expect(events.map((e) => e.eventType), [
+        VideoEventType.initialized,
+        VideoEventType.bufferingStart,
+        VideoEventType.bufferingUpdate,
+        VideoEventType.bufferingEnd,
+      ]);
+      expect(events[2].buffered!.single.end, const Duration(seconds: 20));
+      expect(events.every((e) => e.key == 'load:3'), isTrue);
+      decoder.fail();
+      await flush();
+      expect(failures.single.details, containsPair('instanceRetryable', true));
+      expect(failures.single.details, containsPair('key', 'load:3'));
+      expect(failures.single.message, isNot(contains('Private')));
+      expect(released, ['/media']);
+      expect(decoder.closed, isTrue);
+    });
+
+    test('publisher routes are explicit and cannot carry account headers',
+        () async {
+      LinuxVideoPlayer.openMedia =
+          (uri, headers, current, manifest, podcast) async {
+        expect(podcast, isTrue);
+        expect(headers, isEmpty);
+        expect(manifest, isNull);
+        return (
+          uri: Uri.parse('http://127.0.0.1:12345/enclosure'),
+          close: () async => released.add(uri.path),
+          isRetryableFailure: () => false
+        );
+      };
+      for (final sendHeaders in [true, false]) {
+        await linux.setDataSource(
+            id,
+            DataSource(
+                sourceType: DataSourceType.network,
+                uri: 'https://publisher.example/podcast.mp4',
+                podcast: true,
+                headers: sendHeaders ? {'X-Fixture': 'route'} : null,
+                loadId: sendHeaders ? 1 : 2));
+      }
+      await flush();
+      expect(failures.single.details, containsPair('key', 'load:1'));
+      expect(events.single.key, 'load:2');
+      expect(decoders.single.media.httpHeaders, isEmpty);
+    });
+
+    test('a pending route cannot replace a later local file', () async {
+      final started = Completer<void>();
+      final ready = Completer<void>();
+      LinuxVideoPlayer.openMedia =
+          (uri, headers, current, manifest, podcast) async {
+        started.complete();
+        await ready.future;
+        expect(current(), isFalse);
+        return (
+          uri: Uri.parse('http://127.0.0.1:12345/first'),
+          close: () async => released.add(uri.path),
+          isRetryableFailure: () => false
+        );
+      };
+      final first = linux.setDataSource(
+          id,
+          DataSource(
+              sourceType: DataSourceType.network,
+              uri: 'https://host.example/first',
+              loadId: 1));
+      await started.future;
+      await linux.setDataSource(
+          id,
+          DataSource(
+              sourceType: DataSourceType.file,
+              uri: 'file:///tmp/test%20video.mp4',
+              loadId: 2));
+      ready.complete();
+      await first;
+      await flush();
+      expect(released, ['/first']);
+      expect(events.single.key, 'load:2');
+      expect(decoders.single.configuration.protocolWhitelist, ['file']);
+      decoders.single.finish();
+      await flush();
+      expect(events.last.eventType, VideoEventType.completed);
+      expect(failures, isEmpty);
+      await linux.dispose(id);
+      expect(decoders.single.closed, isTrue);
+    });
+
+    test(
+        'network playback needs a loopback route and never opens a remote manifest',
+        () async {
+      final source = DataSource(
+          sourceType: DataSourceType.network,
+          uri: 'https://host.example/media',
+          loadId: 1);
+      await linux.setDataSource(id, source);
+      LinuxVideoPlayer.openMedia =
+          (uri, headers, current, manifest, podcast) async => (
+                uri: uri,
+                close: () async => released.add(uri.path),
+                isRetryableFailure: () => false
+              );
+      await linux.setDataSource(id, source);
+      await linux.setDataSource(
+          id,
+          DataSource(
+              sourceType: DataSourceType.network,
+              uri: 'https://host.example/manifest',
+              formatHint: VideoFormat.dash,
+              loadId: 2));
+      await flush();
+      expect(released, ['/media']);
+      expect(decoders, isEmpty);
+      expect(failures, hasLength(3));
+      expect(failures.map((e) => e.details['instanceRetryable']),
+          everyElement(isFalse));
+    });
+  });
 
   for (final chooseBeforeReady in [false, true]) {
     test('inline audio waits for native creation ($chooseBeforeReady)',

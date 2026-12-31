@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 
 import '../../../home/models/phone_navigation.dart';
+import '../../../desktop/platform.dart';
 import '../../../l10n/generated/app_localizations.dart';
 import '../../../player/states/player.dart';
 import '../../../player/views/components/mini_player_aware.dart';
@@ -438,8 +439,18 @@ class _MusicModeScreenState extends State<MusicModeScreen> {
                       alignment: AlignmentDirectional.centerStart,
                       child: SingleChildScrollView(
                         scrollDirection: Axis.horizontal,
-                        padding: const EdgeInsets.symmetric(horizontal: 12),
+                        padding: EdgeInsets.symmetric(
+                            horizontal: isLinuxDesktop ? 20 : 12,
+                            vertical: isLinuxDesktop ? 14 : 0),
                         child: Row(children: [
+                          if (isLinuxDesktop)
+                            Padding(
+                              padding:
+                                  const EdgeInsetsDirectional.only(end: 24),
+                              child: Text(locals.music,
+                                  style:
+                                      Theme.of(context).textTheme.titleLarge),
+                            ),
                           for (final destination in _order)
                             Padding(
                               key: ValueKey(destination),

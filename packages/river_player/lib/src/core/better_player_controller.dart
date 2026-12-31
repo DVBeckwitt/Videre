@@ -660,6 +660,11 @@ class BetterPlayerController {
           initialAudioTrackSelector}) async {
     final sourceGeneration = _sourceGeneration;
     final manifest = source.inlineDashManifest;
+    if (!kIsWeb &&
+        defaultTargetPlatform == TargetPlatform.linux &&
+        manifest == null) {
+      return;
+    }
     final companionPolicy = source.mediaCompanions;
     // Native Media3 owns companion routing. Dart discovery may inspect the
     // selected frontend's manifest, but cannot contact companion addresses.

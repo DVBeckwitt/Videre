@@ -25,6 +25,7 @@ import '../../music/models/song_transition.dart';
 import '../../music/services/cached_music.dart';
 import '../../music/services/browse_music_opening.dart';
 import '../../music/services/local_music_library.dart';
+import '../../music/services/music_local_source.dart';
 import '../../music/services/music_waveform.dart';
 import '../../music/services/music_prefetch_network_policy.dart';
 import '../../music/services/music_queue_preparation.dart';
@@ -558,9 +559,13 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
       return null;
     }
     // A queue entry can outlive the Device music grant or its file mapping.
-    if (isLocalMusicPlaybackId(entry.videoId) &&
-        localMusicTrackForPlayback(entry.videoId)?.uri !=
-            source.uri.toString()) {
+    final deviceId = switch (entry) {
+      Video(playbackSourceId: MatchedMusicFile(:final track)) =>
+        track.playbackId,
+      _ => entry.videoId,
+    };
+    if (isLocalMusicPlaybackId(deviceId) &&
+        localMusicTrackForPlayback(deviceId)?.uri != source.uri.toString()) {
       return null;
     }
     final duration = (clip ?? source).duration;
@@ -590,7 +595,8 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
     player.removeAdjacentMusicListener(_updateAdjacents);
     player.musicSound.removeListener(_refreshMusicGain);
     LocalMusicLibrary.instance.removeListener(_replayGainCatalogChanged);
-    player.sleepTimerGain.removeListener(_refreshSleepVolume);
+    player.sleepTimerGain.removeListener(_refreshPlaybackVolume);
+    player.desktopVolume.removeListener(_refreshPlaybackVolume);
     try {
       await stopForProxyChange();
     } finally {
@@ -612,7 +618,8 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
     playVideo(state.offlineVideo != null, startAt: player.state.startAt);
     player.addAdjacentMusicListener(_updateAdjacents);
     _gapless.listen();
-    player.sleepTimerGain.addListener(_refreshSleepVolume);
+    player.sleepTimerGain.addListener(_refreshPlaybackVolume);
+    player.desktopVolume.addListener(_refreshPlaybackVolume);
     player.musicSound.addListener(_refreshMusicGain);
     if (player.musicSound.replayGainSupported) {
       _replayGainQueueChanges = player.stream
@@ -704,8 +711,8 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
     if (identical(_skipSilenceUpdate, update)) _skipSilenceUpdate = null;
   }
 
-  void _refreshSleepVolume() {
-    if (_ownsParentPlayback) _transition.refreshSleepVolume();
+  void _refreshPlaybackVolume() {
+    if (_ownsParentPlayback) _transition.refreshVolume();
   }
 
   @override
@@ -866,9 +873,10 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
                     backBufferDuration: Duration(seconds: 90))
                 : const AndroidLoadControl(
                     backBufferDuration: Duration(seconds: 90))),
-        // Preserve the selected instance origin for Android's native transport.
-        useProxyForRequestHeaders:
-            kIsWeb || defaultTargetPlatform != TargetPlatform.android);
+        // Both transports validate the original instance before routing media.
+        useProxyForRequestHeaders: kIsWeb ||
+            (defaultTargetPlatform != TargetPlatform.android &&
+                defaultTargetPlatform != TargetPlatform.linux));
     return decoder;
   }
 
@@ -2259,6 +2267,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
         (!unplayableMusicRendition &&
             !hasRemainingFormat &&
             !staleWatchManifest &&
+            !isAutomaticMusicFile(state.video) &&
             state.video?.playbackSourceId is! ReusedMusicAudio &&
             !_retryableAudioFailure(error) &&
             !_networkAudioFailure(error)) ||
@@ -2988,6 +2997,8 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
     final browseAudio = standby?.browse;
     _abRepeat.detach();
     var video = state.video;
+    final requireResumeFile =
+        video != null && player.androidMusicResumeRequiresFile(video);
     final offlineVideo = state.offlineVideo;
     final entry = offline ? offlineVideo : video;
     final fingerprint = explicitAudioDownloadFingerprint(entry);
@@ -3101,6 +3112,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
       final connection = (instanceFallback ?? video)?.playbackConnection;
       final route = connection?.isInstanceFallback == true ||
               connection?.activityRoute != null ||
+              isAutomaticMusicFile(video) ||
               video?.playbackSourceId is ReusedMusicAudio ||
               video?.playbackSourceId is PreparedMusicSource ||
               video?.playbackSourceId is MusicAlternateUpload
@@ -3245,6 +3257,10 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
         }
         if (failure != null) {
           final source = instanceFallback ?? video;
+          if (source != null && isAutomaticMusicFile(source)) {
+            if (requireResumeFile) throw failure;
+            _downloadReuseFailed = true;
+          }
           final route = source?.backendPlayback ?? source?.playbackConnection;
           final canRecoverRoute = selectionRoute == null &&
               watchSelection == null &&
@@ -3277,6 +3293,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
                   !refusedOpening &&
                   !recoverWatchManifest &&
                   !refreshPrepared &&
+                  !isAutomaticMusicFile(source) &&
                   source?.playbackSourceId is! ReusedMusicAudio &&
                   !missingBackupRendition &&
                   !missingBackendRendition) ||
@@ -3437,13 +3454,14 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
               : null;
           if (watchSelection != null && watch == null) return false;
           final warmSource = warmPlan?.sources.firstOrNull;
+          final sessionId =
+              '${identityHashCode(this)}:$generation:${DateTime.now().microsecondsSinceEpoch}';
           final plan = manual?.admittedPlan ??
               await resolveAudioPlaybackSources(
                 video: cachedQuality?.video ?? instanceFallback ?? video,
                 offlineVideo: offline ? offlineVideo : null,
                 openedAudioTrack: player.openedAudioTrack,
-                sessionId:
-                    '${identityHashCode(this)}:$generation:${DateTime.now().microsecondsSinceEpoch}',
+                sessionId: sessionId,
                 isCurrent: active,
                 qualityRoute: selectionRoute,
                 qualityPreference: _qualityPreference,
@@ -3921,7 +3939,9 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
             await current.setSpeed(_playbackSpeed);
           }
           if (!active()) return false;
-          if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+          if (!kIsWeb &&
+              (defaultTargetPlatform == TargetPlatform.android ||
+                  defaultTargetPlatform == TargetPlatform.linux)) {
             final pitch = pitchFactorForSemitones(_playbackPitchSemitones);
             if (!tuningInitialized || current.pitch != pitch) {
               await current.setPitch(pitch);
@@ -3977,6 +3997,19 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
             if (_pendingSeek != null) {
               await applyPendingSeeks();
               if (!active()) return false;
+            }
+            if (isAutomaticMusicFile(video)) {
+              final confirmed = await resolveAudioPlaybackSources(
+                  video: video,
+                  offlineVideo: null,
+                  sessionId: sessionId,
+                  isCurrent: active,
+                  verifyPinnedCompletion: false);
+              if (!active() || !identical(database, db)) return false;
+              if (confirmed == null ||
+                  !samePreparedAudioSource(plan, confirmed)) {
+                throw UnavailableLocalMusicSource('Music file changed');
+              }
             }
             if (entry != null && selectedPin != null) {
               final lookup =
@@ -4138,7 +4171,9 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
           _sourceAdmitted = true;
           if (_setupPlaybackError case final error?) {
             _setupPlaybackError = null;
-            if (watchSelection != null || cachedQuality != null) {
+            if (requireResumeFile ||
+                watchSelection != null ||
+                cachedQuality != null) {
               throw error;
             }
             final revision = _sourceLoadRevision;
@@ -4999,7 +5034,11 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
 
   @override
   void setPitchSemitones(int semitones) {
-    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return;
+    if (kIsWeb ||
+        (defaultTargetPlatform != TargetPlatform.android &&
+            defaultTargetPlatform != TargetPlatform.linux)) {
+      return;
+    }
     _playbackPitchSemitones = clampPitchSemitones(semitones);
     player.rememberPlaybackTuning(state.video ?? state.offlineVideo,
         pitch: _playbackPitchSemitones);

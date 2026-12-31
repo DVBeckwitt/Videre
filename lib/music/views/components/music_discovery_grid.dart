@@ -2,20 +2,30 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
+import '../../../desktop/platform.dart';
 import '../../../l10n/generated/app_localizations.dart';
 import '../../../utils/motion.dart';
 import 'music_catalog_cards.dart';
 
 const musicDiscoveryPageSize = 9;
 const musicDiscoveryPageCount = 5;
-const _maximumGridWidth = 608.0;
-const _columns = 3;
+double get _maximumGridWidth => isLinuxDesktop ? 1728 : 608;
 
 double musicDiscoveryHorizontalPadding(double width) => width < 600 ? 12 : 24;
 
-({double gap, double width}) _gridLayout(double available) {
+({int columns, double gap, double width}) _gridLayout(double available) {
   final gap = available < 420 ? 10.0 : 16.0;
-  return (gap: gap, width: (available - 2 * gap) / _columns);
+  const minimumDesktopCard = 164.0;
+  final columns = isLinuxDesktop
+      ? ((available + gap) / (minimumDesktopCard + gap))
+          .floor()
+          .clamp(3, musicDiscoveryPageSize)
+      : 3;
+  return (
+    columns: columns,
+    gap: gap,
+    width: (available - (columns - 1) * gap) / columns
+  );
 }
 
 double musicDiscoveryArtworkSize(double width, double ratio) {
@@ -92,14 +102,14 @@ class _MusicDiscoveryGridState extends State<MusicDiscoveryGrid> {
   @override
   Widget build(BuildContext context) => Center(
         child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: _maximumGridWidth),
+          constraints: BoxConstraints(maxWidth: _maximumGridWidth),
           child: LayoutBuilder(builder: (context, constraints) {
-            final (:gap, :width) = _gridLayout(constraints.maxWidth);
+            final (:columns, :gap, :width) = _gridLayout(constraints.maxWidth);
             final height = MusicCatalogCard.compactHeight(context, width);
             final rows = (math.min(widget.itemCount, musicDiscoveryPageSize) +
-                    _columns -
+                    columns -
                     1) ~/
-                _columns;
+                columns;
             return Column(
               mainAxisSize: MainAxisSize.min,
               children: [

@@ -4,9 +4,11 @@ import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 
 import '../../../app/states/app.dart';
+import '../../../desktop/platform.dart';
 import '../../../globals.dart';
 import '../../../l10n/generated/app_localizations.dart';
 import '../../../utils/motion.dart';
+import '../../../utils/linux_files.dart';
 import '../../services/music_history_transfer.dart';
 import '../../services/music_listening_history.dart';
 import '../../services/spotify_music_history_candidates.dart';
@@ -79,13 +81,16 @@ Future<void> showMusicHistoryTransfer(BuildContext context) async {
       );
       if (!active()) return;
       final date = DateTime.now().toIso8601String().split('T').first;
-      final saved = await files.invokeMethod<bool>('save', {
-        'name': isCsv
-            ? 'videre-music-play-counts-$date.csv'
-            : 'videre-music-history-$date.json',
-        'text': text,
-        if (isCsv) 'mimeType': 'text/csv',
-      });
+      final name = isCsv
+          ? 'videre-music-play-counts-$date.csv'
+          : 'videre-music-history-$date.json';
+      final saved = isLinuxDesktop
+          ? await LinuxFiles.saveText(name, text, active)
+          : await files.invokeMethod<bool>('save', {
+              'name': name,
+              'text': text,
+              if (isCsv) 'mimeType': 'text/csv',
+            });
       if (saved == true) {
         notify(
           isCsv
@@ -96,7 +101,9 @@ Future<void> showMusicHistoryTransfer(BuildContext context) async {
       return;
     }
 
-    final text = await files.invokeMethod<String>('open');
+    final text = isLinuxDesktop
+        ? await LinuxFiles.openText(['json'])
+        : await files.invokeMethod<String>('open');
     if (!context.mounted || text == null || !active()) return;
     if (action == _Transfer.importSpotify) {
       Future<SpotifyMusicHistoryPreview> preparePreview() async {

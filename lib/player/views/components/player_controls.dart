@@ -5,6 +5,7 @@ import 'package:clipious/utils/motion.dart';
 import 'package:clipious/utils/views/components/motion_animation.dart';
 
 import 'package:clipious/globals.dart';
+import 'package:clipious/desktop/platform.dart';
 import 'package:clipious/main.dart';
 import 'package:clipious/player/states/interfaces/media_player.dart';
 import 'package:clipious/player/states/player.dart';
@@ -649,7 +650,8 @@ class _PlayerControlsState extends State<PlayerControls> {
                 : 0.0;
 
             Widget seekSide({required bool forward}) {
-              final adjust = screenControlsEnabled &&
+              final adjust = !isLinuxDesktop &&
+                  screenControlsEnabled &&
                   fullscreen &&
                   !playerState.displayControls &&
                   (forward || fullscreenVideo);

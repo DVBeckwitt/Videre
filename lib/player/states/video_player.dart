@@ -197,8 +197,9 @@ List<BetterPlayerDataSource> _buildPlaybackDataSources(
   String? admit(String? value, {bool adaptive = false}) =>
       proxiedPlaybackMediaUrl(value, server,
           adaptive: adaptive, onBlockedMediaOrigin: onBlockedMediaOrigin);
+  final linux = !kIsWeb && defaultTargetPlatform == TargetPlatform.linux;
   final dash = admit(video.dashUrl, adaptive: true);
-  final hls = admit(video.hlsUrl, adaptive: true);
+  final hls = linux ? null : admit(video.hlsUrl, adaptive: true);
   final manifestUri = dash == null ? null : Uri.parse(dash);
   final chocolateIndexes = chocolateMooWatchIndexes(video, server, dash,
       allowStandardAudio:
@@ -334,6 +335,37 @@ List<BetterPlayerDataSource> _buildPlaybackDataSources(
       : null;
 
   void addDash() {
+    if (linux) {
+      // The Linux transport can rewrite a generated static MPD. A published
+      // manifest might contain references outside the selected instance.
+      if (video.liveNow == true ||
+          video.isUpcoming == true ||
+          crossProfileIsCurrent != null ||
+          video.adaptiveFormats == null) {
+        return;
+      }
+      final base = manifestUri ??
+          Uri.parse(server.url)
+              .resolve('/api/manifest/dash/id/${video.videoId}');
+      final ids = watchAdaptiveAudioIds(video);
+      if (ids.length > 1 && !ids.contains(preferredProgressiveTrack)) return;
+      final selected = ids.length <= 1
+          ? video
+          : video.copyWith(
+              adaptiveFormats: video.adaptiveFormats!
+                  .where((format) =>
+                      !format.type.toLowerCase().startsWith('audio/') ||
+                      watchAudioTrackId(format.audioTrack) ==
+                          preferredProgressiveTrack)
+                  .toList());
+      final content = buildWatchDashManifest(selected, server, base,
+          onBlockedMediaOrigin: onBlockedMediaOrigin);
+      if (content != null) {
+        add(base.toString(), BetterPlayerVideoFormat.dash,
+            inlineManifest: content);
+      }
+      return;
+    }
     if (dash == null ||
         (indexedManifest == null && avoidPublishedChocolateMooDash)) {
       return;
@@ -989,6 +1021,7 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
   }
 
   VideoPlayerCubit(super.initialState, super.player, this.settings) {
+    player.desktopVolume.addListener(_refreshDesktopVolume);
     _subtitleSizeSubscription = settings.stream
         .map((state) => state.subtitleSize)
         .distinct()
@@ -1059,6 +1092,7 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
 
   @override
   Future<void> close() async {
+    player.desktopVolume.removeListener(_refreshDesktopVolume);
     player.unregisterWatchPositionReader(_watchPositionReader);
     // Retire native callbacks before awaiting teardown. A new Watch decoder
     // can mount for the same queue occurrence after a quick mode round trip.
@@ -2407,6 +2441,7 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
     AppLifecycleListener? startupLifecycle;
     StreamSubscription<Object?>? startupOwner;
     final earlyStartEligible = nativeStart != null &&
+        player.desktopVolume.value == 1 &&
         sourceIndex == 0 &&
         allowEarlyStart &&
         !_recoveringInitializedPlayback &&
@@ -2662,6 +2697,14 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
         return;
       }
       try {
+        if (player.desktopVolume.value != 1) {
+          await _applyDesktopVolume();
+          if (!_isCurrentAttempt(generation, sourceIndex) ||
+              _backendRecoveryPending ||
+              _terminalErrorSent) {
+            return;
+          }
+        }
         if (_shouldPlay) {
           await videoController?.play();
         } else {
@@ -2873,7 +2916,12 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
       _waitingForInitialSeek = _playbackStartAt > Duration.zero;
       if (offline) {
         final downloaded = newState.offlineVideo!;
-        final videoPath = await downloaded.effectivePath;
+        final path = await downloaded.effectivePath;
+        final videoPath = !kIsWeb &&
+                defaultTargetPlatform == TargetPlatform.linux &&
+                path.startsWith('file:')
+            ? Uri.parse(path).toFilePath(windows: false)
+            : path;
         if (!_isCurrentAttempt(generation, 0)) return;
 
         _playbackSources = [
@@ -4448,7 +4496,20 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
 
   @override
   void toggleVolume(bool soundOn) {
-    videoController?.setVolume(soundOn ? 1 : 0);
+    videoController?.setVolume(soundOn ? player.desktopVolume.value : 0);
+  }
+
+  Future<void> _applyDesktopVolume() async {
+    final controller = videoController;
+    if (controller?.videoPlayerController?.value.initialized != true) return;
+    await controller!
+        .setVolume(player.state.muted ? 0 : player.desktopVolume.value);
+  }
+
+  void _refreshDesktopVolume() {
+    unawaited(_applyDesktopVolume().catchError((Object error) {
+      log.fine('Could not set playback volume (${error.runtimeType})');
+    }));
   }
 
   /// Plays backward while held, then continues from the displayed position.

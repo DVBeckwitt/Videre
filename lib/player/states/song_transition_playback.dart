@@ -75,6 +75,7 @@ class _SongTransitionPlayback {
   double _volumeAt(double gain, {required bool music}) => muted
       ? 0
       : gain *
+          owner.player.desktopVolume.value *
           owner.player.sleepTimerGain.value *
           (music ? owner.settings.state.musicPlaybackVolume : 1);
 
@@ -117,8 +118,6 @@ class _SongTransitionPlayback {
     _gain(owner.audioPlayer, _primaryGain * duckGain, music: primaryIsMusic);
     _gain(incoming?.decoder, _secondaryGain * duckGain);
   }
-
-  void refreshSleepVolume() => refreshVolume();
 
   void setMuted(bool value) {
     muted = value;

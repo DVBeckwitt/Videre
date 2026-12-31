@@ -10,6 +10,7 @@ import 'package:flutter/widgets.dart';
 // Flutter imports:
 import 'package:river_player/src/configuration/better_player_buffering_configuration.dart';
 
+import 'linux_video_player.dart';
 import 'method_channel_video_player.dart';
 
 /// The interface that implementations of video_player must implement.
@@ -28,7 +29,10 @@ abstract class VideoPlayerPlatform {
   @visibleForTesting
   bool get isMock => false;
 
-  static VideoPlayerPlatform _instance = MethodChannelVideoPlayer();
+  static VideoPlayerPlatform _instance =
+      !kIsWeb && defaultTargetPlatform == TargetPlatform.linux
+          ? LinuxVideoPlayer()
+          : MethodChannelVideoPlayer();
 
   /// The default instance of [VideoPlayerPlatform] to use.
   ///
@@ -36,7 +40,7 @@ abstract class VideoPlayerPlatform {
   /// platform-specific class that extends [VideoPlayerPlatform] when they
   /// register themselves.
   ///
-  /// Defaults to [MethodChannelVideoPlayer].
+  /// Linux uses libmpv. Other platforms use [MethodChannelVideoPlayer].
   static VideoPlayerPlatform get instance => _instance;
 
   // TODO(amirh): Extract common platform interface logic.

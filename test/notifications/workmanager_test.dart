@@ -783,6 +783,21 @@ void main() {
     expect(completed, isTrue);
   });
 
+  test('stopping a desktop schedule during a request suppresses its alert',
+      () async {
+    await fileDb.upsertPlaylistNotification(
+        PlaylistNotification('playlist', 5, 123, 'A playlist'));
+    var active = true;
+    notificationService.beforePlaylist = () async {
+      active = false;
+    };
+
+    await checkForNewVideos(isActive: () => active);
+
+    expect(active, isFalse);
+    expect(sent, isEmpty);
+  });
+
   test('native publication after a playlist bell is removed is withdrawn',
       () async {
     final bell = PlaylistNotification('playlist', 5, 123, 'A playlist');

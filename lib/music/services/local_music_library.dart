@@ -15,11 +15,14 @@ import '../models/local_music_root.dart';
 import '../models/local_music_scan_report.dart';
 import '../models/local_music_track.dart';
 import '../models/music_file_audio_format.dart';
+import 'linux_music_folders.dart';
 import 'local_music_album_editions.dart';
 import 'local_music_visibility.dart';
 import 'm3u_playlist.dart';
 
 export '../models/local_music_root.dart';
+export 'linux_music_folders.dart'
+    show supportsLocalMusicFiles, usesLinuxMusicFolders;
 export '../models/local_music_repair.dart'
     show LocalMusicMissingTrack, LocalMusicMoveCandidate, LocalMusicMoveReason;
 export 'local_music_visibility.dart' show HiddenLocalMusicTrack;
@@ -155,7 +158,7 @@ class LocalMusicArtworkEdit {
   final Uint8List? image;
 }
 
-/// Library for the Android music sources the listener has approved.
+/// Library for the music sources the listener has approved.
 class LocalMusicLibrary extends ChangeNotifier with WidgetsBindingObserver {
   static final instance = LocalMusicLibrary(visibilityDatabase: () => db);
   static const _channel =
@@ -170,9 +173,14 @@ class LocalMusicLibrary extends ChangeNotifier with WidgetsBindingObserver {
   static int _nextWatchId = 0;
   static int _nextShareId = 0;
 
-  LocalMusicLibrary({IDbClient Function()? visibilityDatabase})
-      : _visibilityDatabase = visibilityDatabase;
+  LocalMusicLibrary(
+      {IDbClient Function()? visibilityDatabase,
+      LinuxMusicFolders? linuxFolders})
+      : _visibilityDatabase = visibilityDatabase,
+        _linux = linuxFolders ??
+            (usesLinuxMusicFolders ? LinuxMusicFolders() : null);
 
+  final LinuxMusicFolders? _linux;
   final IDbClient Function()? _visibilityDatabase;
   LocalMusicVisibility? _profileVisibility;
   _Selection _selection = (roots: const [], id: null);
@@ -349,6 +357,13 @@ class LocalMusicLibrary extends ChangeNotifier with WidgetsBindingObserver {
         .where(
             (root) => root.uri == current.sourceUri && !isRootUnavailable(root))
         .firstOrNull;
+  }
+
+  Future<bool> fileIsCurrent(LocalMusicTrack track) async {
+    if (_linux == null) return true;
+    return await LinuxMusicFolders.current(track) &&
+        approvedRootForTrack(track) != null &&
+        identical(trackById(track.playbackId), track);
   }
 
   /// Returns an empty result for readable audio without supported lyrics.
@@ -808,6 +823,16 @@ class LocalMusicLibrary extends ChangeNotifier with WidgetsBindingObserver {
         .where((file) => file.download.storageUri != null)
         .toList(growable: false);
     if (documents.isEmpty || snapshot.isEmpty) return {};
+    if (_linux != null) {
+      return LinuxMusicFolders.aliases(
+          documents,
+          snapshot,
+          () =>
+              identical(selection.roots, roots) &&
+              identical(snapshot, _tracks) &&
+              acceptsSessionSelection(selection.id) &&
+              isCurrent?.call() != false);
+    }
 
     final indexed = _representativeByUri;
     final matches = <String, Set<LocalMusicTrack>>{};
@@ -866,7 +891,7 @@ class LocalMusicLibrary extends ChangeNotifier with WidgetsBindingObserver {
     return restored;
   }
 
-  // The Android side reads only its stored selection here. It never queries
+  // Initialization reads only the stored selection. It never queries
   // documents, opens audio or invokes the picker when initializing settings.
   Future<void> initialize() => _initialization ??= _initialize();
 
@@ -882,8 +907,9 @@ class LocalMusicLibrary extends ChangeNotifier with WidgetsBindingObserver {
     }
     final revision = _revision;
     try {
-      final saved = await _channel
-          .invokeMethod<dynamic>('getFolder', {'includeScanPreference': true});
+      final saved = await (_linux?.read() ??
+          _channel.invokeMethod<dynamic>(
+              'getFolder', {'includeScanPreference': true}));
       if (!_current(revision) || _disabling != null) return;
       final folder =
           saved is Map && saved.containsKey('folder') ? saved['folder'] : saved;
@@ -945,8 +971,9 @@ class LocalMusicLibrary extends ChangeNotifier with WidgetsBindingObserver {
 
   Future<bool> _saveAutomaticScan(bool enabled) async {
     try {
-      await _channel
-          .invokeMethod<void>('setAutomaticScan', {'enabled': enabled});
+      await (_linux?.setAutomaticScan(enabled) ??
+          _channel
+              .invokeMethod<void>('setAutomaticScan', {'enabled': enabled}));
     } on PlatformException {
       return false;
     } on MissingPluginException {
@@ -964,7 +991,7 @@ class LocalMusicLibrary extends ChangeNotifier with WidgetsBindingObserver {
 
   void _syncWatcher() {
     final previous = _watchId;
-    if (_canWatch && previous == null) {
+    if (_canWatch && previous == null && _linux == null) {
       _watchCallbacks.remove(previous);
       final id = _watchId = ++_nextWatchId;
       _watchCallbacks[id] = (source) {
@@ -975,11 +1002,13 @@ class LocalMusicLibrary extends ChangeNotifier with WidgetsBindingObserver {
       };
       _channel.setMethodCallHandler(_handleNativeCall);
       unawaited(_setNativeWatcher(id));
-    } else if (!_canWatch && previous != null) {
-      _watchCallbacks.remove(previous);
-      _watchId = null;
+    } else if (!_canWatch) {
       _clearAutomaticRefresh();
-      unawaited(_setNativeWatcher(null));
+      if (previous != null) {
+        _watchCallbacks.remove(previous);
+        _watchId = null;
+        unawaited(_setNativeWatcher(null));
+      }
     }
     if (_canWatch &&
         roots.any((root) => !root.isSystem && !isRootUnavailable(root))) {
@@ -1041,8 +1070,10 @@ class LocalMusicLibrary extends ChangeNotifier with WidgetsBindingObserver {
   Future<void> _revalidateRoot(LocalMusicRoot root, int revision) async {
     bool? available;
     try {
-      available = await _channel.invokeMethod<bool>(
-          'checkFolderAccess', {'treeUri': root.uri.toString()});
+      available = _linux != null
+          ? await LinuxMusicFolders.accessible(root.uri)
+          : await _channel.invokeMethod<bool>(
+              'checkFolderAccess', {'treeUri': root.uri.toString()});
     } on PlatformException {
       return;
     } on MissingPluginException {
@@ -1118,9 +1149,20 @@ class LocalMusicLibrary extends ChangeNotifier with WidgetsBindingObserver {
     return (roots: List.unmodifiable([root]), id: root.selectionId);
   }
 
-  static LocalMusicRoot _parseRoot(dynamic result) {
+  LocalMusicRoot _parseRoot(dynamic result) {
     if (result is Map && result['uri'] is String && result['name'] is String) {
       final uri = Uri.tryParse(result['uri'] as String);
+      if (_linux != null) {
+        if (uri == null ||
+            !LinuxMusicFolders.validFileUri(uri) ||
+            result['selectionId'] is! String) {
+          throw const FormatException('Invalid music folder');
+        }
+        return LocalMusicRoot(
+            uri: uri,
+            name: result['name'] as String,
+            selectionId: result['selectionId'] as String);
+      }
       if (uri != null &&
           uri.scheme == 'content' &&
           uri.authority.isNotEmpty &&
@@ -1235,8 +1277,10 @@ class LocalMusicLibrary extends ChangeNotifier with WidgetsBindingObserver {
               !root.isSystem &&
               root.isDocumentProvider == (method == 'pickProviderFolder'))
           .firstOrNull;
-      _picker = _channel.invokeMethod<dynamic>(
-          method, {'initialUri': (initialUri ?? folder?.uri)?.toString()});
+      if (_linux != null && method != 'pickFolder') return false;
+      _picker = _linux?.choose(initialUri ?? folder?.uri) ??
+          _channel.invokeMethod<dynamic>(
+              method, {'initialUri': (initialUri ?? folder?.uri)?.toString()});
       final result = await _picker;
       _picker = null;
       if (!_current(revision) || result == null) return false;
@@ -1279,8 +1323,8 @@ class LocalMusicLibrary extends ChangeNotifier with WidgetsBindingObserver {
     await _startScan(_revision, force: force);
   }
 
-  /// Resolve paths only from roots which Android affirmatively authorized
-  /// after a scan. The paths are never used to open an audio file.
+  /// Resolve paths only from approved roots after a scan. Playlist text
+  /// cannot grant access to audio files outside the visible library.
   Future<M3uIndexSnapshot?> m3uIndex() async {
     await initialize();
     final revision = _revision;
@@ -1306,6 +1350,11 @@ class LocalMusicLibrary extends ChangeNotifier with WidgetsBindingObserver {
     for (final root in roots) {
       if (isRootUnavailable(root) || !_loadedRoots.contains(root.uri)) continue;
       final rootRevision = _rootRevisions[root.uri];
+      if (_linux != null) {
+        checked[root.uri] = rootRevision;
+        rootsByVolume['linux'] = '';
+        continue;
+      }
       final data =
           await _channel.invokeMapMethod<String, Object?>('playlistLocations', {
         'treeUri': root.uri.toString(),
@@ -1327,13 +1376,15 @@ class LocalMusicLibrary extends ChangeNotifier with WidgetsBindingObserver {
         checked.entries.every((root) => _rootRevisions[root.key] == root.value);
 
     if (checked.isEmpty || !isCurrent()) return null;
+    M3uLocation? locationFor(LocalMusicTrack track) => _linux != null
+        ? linuxM3uLocation(Uri.parse(track.uri))
+        : m3uLocation(locations[track.sourceUri]?[track.uri]);
     return (
       index: M3uTrackIndex(
         [
           for (final track in visibleTracks)
             if (!track.isCueTrack && devicePlaylistVideo(track) != null)
-              if (m3uLocation(locations[track.sourceUri]?[track.uri])
-                  case final location?)
+              if (locationFor(track) case final location?)
                 (track: track, location: location),
         ],
         rootsByVolume,
@@ -1378,7 +1429,7 @@ class LocalMusicLibrary extends ChangeNotifier with WidgetsBindingObserver {
     active.cancelled = true;
     _notify();
     final scanId = active.rootScanId;
-    if (scanId == null) return;
+    if (scanId == null || _linux != null) return;
     try {
       await _channel.invokeMethod<void>('cancelScan', {'scanId': scanId});
     } on PlatformException {
@@ -1481,20 +1532,43 @@ class LocalMusicLibrary extends ChangeNotifier with WidgetsBindingObserver {
       _notify();
     }
 
-    _channel.setMethodCallHandler(_handleNativeCall);
-    _batchCallbacks[scanId] = (documents) {
-      // Provider listings can report a partial directory before an outage.
-      // Publish the new membership only when the listing completes.
-      if (!active() || scan.cancelled || root.isDocumentProvider) return;
-      _collectTracks(documents, root, pending);
+    void scheduleBatch() {
       // Show the first rows immediately, then group bursts of native updates.
       if (identical(_tracksByRoot[root.uri], previous)) {
         publishBatch();
       } else {
         batchTimer ??= Timer(const Duration(milliseconds: 64), publishBatch);
       }
-    };
+    }
+
     try {
+      if (_linux case final linux?) {
+        final result = await linux.scan(root,
+            previous: previous?.values ?? const [],
+            active: () => active() && !scan.cancelled,
+            force: scan.force,
+            onBatch: (batch) {
+              for (final track in batch) {
+                pending[track.playbackId] = track;
+              }
+              scheduleBatch();
+            });
+        if (result == null || !active() || scan.cancelled) return null;
+        _tracksByRoot[root.uri] = result.tracks;
+        _loadedRoots.add(root.uri);
+        if (result.partial) _error ??= 'SCAN_PARTIAL';
+        _publish();
+        published = true;
+        _notify();
+        return (report: result.report, partial: result.partial);
+      }
+      _channel.setMethodCallHandler(_handleNativeCall);
+      _batchCallbacks[scanId] = (documents) {
+        // A provider may report a partial directory before an outage.
+        if (!active() || scan.cancelled || root.isDocumentProvider) return;
+        _collectTracks(documents, root, pending);
+        scheduleBatch();
+      };
       final result = await _channel.invokeMethod<dynamic>('listTracks', {
         'treeUri': root.uri.toString(),
         'scanId': scanId,
@@ -2014,7 +2088,7 @@ class LocalMusicLibrary extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   Future<void> _reconcileDownloadRenames() {
-    if (!identical(this, instance)) return Future.value();
+    if (_linux != null || !identical(this, instance)) return Future.value();
     return _downloadRenameSync = _downloadRenameSync.then((_) async {
       try {
         final pending =
@@ -2065,8 +2139,9 @@ class LocalMusicLibrary extends ChangeNotifier with WidgetsBindingObserver {
     try {
       await _rememberDocumentProofs();
       if (!_current(revision)) return false;
-      final result = await _channel.invokeMethod<dynamic>(
-          'forgetFolder', {'treeUri': root.uri.toString()});
+      final result = await (_linux?.forget(root.uri) ??
+          _channel.invokeMethod<dynamic>(
+              'forgetFolder', {'treeUri': root.uri.toString()}));
       if (!_current(revision)) return false;
       final selection = _parseSelection(result);
       if (selection.roots.any((selected) => selected.uri == root.uri)) {
@@ -2099,6 +2174,14 @@ class LocalMusicLibrary extends ChangeNotifier with WidgetsBindingObserver {
 
   Future<void> _forget() async {
     try {
+      if (_linux case final linux?) {
+        try {
+          await _picker;
+        } finally {
+          await linux.forget();
+        }
+        return;
+      }
       if (_usesMultipleRoots) {
         await _channel.invokeMethod<void>('forgetFolders');
         return;

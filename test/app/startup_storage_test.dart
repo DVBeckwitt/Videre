@@ -2,11 +2,14 @@ import 'dart:async';
 
 import 'package:clipious/app/views/components/startup_storage.dart';
 import 'package:clipious/globals.dart' as globals;
+import 'package:clipious/network/connectivity.dart';
+import 'package:clipious/network/linux_wifi.dart';
 import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/settings/models/db/settings.dart';
 import 'package:clipious/settings/models/errors/no_server_selected.dart';
 import 'package:clipious/utils.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -70,6 +73,41 @@ void main() {
           show: (_) => fail('A headless engine cannot display Retry'),
         ),
         (server: _savedServer, television: false));
+  });
+
+  test('Linux startup does not probe Android device or connectivity channels',
+      () async {
+    TestWidgetsFlutterBinding.ensureInitialized();
+    debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    debugLinuxWifi =
+        LinuxWifi(connect: () => throw StateError('No system bus'));
+    addTearDown(() => debugLinuxWifi = null);
+    final database = await SembastSqfDb.createInMemory();
+    globals.db = database;
+    addTearDown(database.close);
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final calls = <String>[];
+    for (final name in [
+      'dev.fluttercommunity.plus/device_info',
+      'videre/network',
+      'videre/network_changes',
+    ]) {
+      final channel = MethodChannel(name);
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        calls.add('$name.${call.method}');
+        throw MissingPluginException();
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    }
+    expect(await isDeviceTv(), isFalse);
+    expect(await readDownloadConnectivity(), (wifi: false, online: true));
+    expect(await isNetworkConnected(), isNull);
+    expect(await readNetworkRoute(), isNull);
+    final subscriber = networkConnectivityChanges.listen((_) {});
+    await subscriber.cancel();
+    expect(calls, isEmpty);
   });
 
   testWidgets('slow storage draws a frame without starting account work',

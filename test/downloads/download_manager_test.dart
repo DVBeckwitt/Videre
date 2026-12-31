@@ -59,6 +59,7 @@ import 'package:path/path.dart' as p;
 import 'package:sembast/sembast.dart';
 import 'package:sembast/sembast_io.dart' show databaseFactoryIo;
 
+import '../support/fake_linux_network_manager.dart';
 import '../support/media_companion_transport.dart';
 
 class _Player extends Fake implements PlayerCubit {
@@ -500,6 +501,30 @@ void main() {
     expect(manager.state.waitingForWifi, true);
     expect(manager.state.downloadProgresses, isEmpty);
     expect(manager.state.totalProgress, 0);
+  });
+
+  test('Linux downloads and Music prefetch observe the primary connection',
+      () async {
+    await manager.close();
+    await db.deleteDownload(video);
+    final network = FakeLinuxNetworkManager();
+    final policy = MusicPrefetchNetworkPolicy();
+    addTearDown(policy.dispose);
+    manager = DownloadManagerCubit(const DownloadManagerState(), _Player(),
+        musicPrefetchPolicy: policy);
+    addTearDown(manager.close);
+    await manager.stream.firstWhere((state) => state.waitingForWifi);
+    expect(manager.state.waitingForWifi, isTrue);
+    expect(policy.value, MusicPrefetchAdmission.waitingForWifi);
+    final resumed = manager.stream.firstWhere((state) => state.wifiConnected);
+    network.setType('802-11-wireless');
+    await resumed;
+    expect(manager.state.waitingForWifi, isFalse);
+    expect(policy.value, MusicPrefetchAdmission.allowed);
+    final paused = manager.stream.firstWhere((state) => state.waitingForWifi);
+    network.setType('802-3-ethernet');
+    await paused;
+    expect(policy.value, MusicPrefetchAdmission.waitingForWifi);
   });
 
   test('Music prefetch follows live Wi-Fi and the active profile preference',

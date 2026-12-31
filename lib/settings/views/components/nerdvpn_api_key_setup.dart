@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../../../desktop/platform.dart';
 import '../../../l10n/generated/app_localizations.dart';
 import '../../../network/nerdvpn_access.dart';
 import '../../../utils/views/components/external_link.dart';
@@ -108,15 +109,19 @@ class _NerdVpnApiKeySetupState extends State<NerdVpnApiKeySetup> {
                 enableIMEPersonalizedLearning: false,
                 keyboardType: TextInputType.visiblePassword,
               ),
-            const SizedBox(height: 8),
-            Text(
-                onion ? locals.nerdVpnOnionKeyHelp : locals.nerdVpnKeySetupHelp,
-                style: Theme.of(context).textTheme.bodySmall),
+            if (onion || !isLinuxDesktop) ...[
+              const SizedBox(height: 8),
+              Text(
+                  onion
+                      ? locals.nerdVpnOnionKeyHelp
+                      : locals.nerdVpnKeySetupHelp,
+                  style: Theme.of(context).textTheme.bodySmall),
+            ],
           ],
         ),
       ),
     );
-    return onion
+    return onion || isLinuxDesktop
         ? content
         : ExpansionTile(
             title: Text(locals.nerdVpnKeyFallback),

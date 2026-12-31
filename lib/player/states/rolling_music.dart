@@ -265,7 +265,8 @@ extension _RollingMusic on _AdjacentMusicPreparation {
         : await _downloadedOpening(entry, database, activity, current);
     if (!current()) return MusicPreparationStatus.deferred;
     final stored = admittedMusicDownload(saved);
-    if (stored != null && await _downloadProof(song, stored, token) != null) {
+    if (isAutomaticMusicFile(saved) ||
+        stored != null && await _downloadProof(song, stored, token) != null) {
       if (!current()) return MusicPreparationStatus.deferred;
       song.source = saved;
       song.stage = true;

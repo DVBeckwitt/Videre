@@ -248,6 +248,7 @@ class _RecommendedVideosState extends State<RecommendedVideos> {
                   video: item,
                   builder: (display) => CompactVideo(
                     video: display,
+                    onSecondaryTap: () => _openWatchMenu(context, display),
                     onTap: item.isUpcoming == true
                         ? null
                         : () => _openWatchRelated(context, display),

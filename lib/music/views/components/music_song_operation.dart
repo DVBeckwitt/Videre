@@ -386,8 +386,9 @@ class _MusicSongOperationState extends State<MusicSongOperation>
         final decoder = sample.decoder = audio.AudioPlayer(
             handleInterruptions: false,
             handleAudioSessionActivation: false,
-            useProxyForRequestHeaders:
-                kIsWeb || defaultTargetPlatform != TargetPlatform.android);
+            useProxyForRequestHeaders: kIsWeb ||
+                (defaultTargetPlatform != TargetPlatform.android &&
+                    defaultTargetPlatform != TargetPlatform.linux));
         final outcome = Completer<Object?>();
         void finish(Object? result) {
           if (!outcome.isCompleted) outcome.complete(result);

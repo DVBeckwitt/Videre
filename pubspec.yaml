@@ -5,7 +5,9 @@ description: Client for invidious.
 environment: 
   sdk: '>=3.3.0 <4.0.0'
 dependencies: 
+  archive: 4.0.2
   audio_service: 0.18.18
+  audio_service_mpris: 0.2.1
   audio_service_platform_interface: 0.1.3
   audio_session: 0.2.2
   auto_route: 10.1.1
@@ -19,6 +21,7 @@ dependencies:
   copy_with_extension: 9.1.0
   crypto: 3.0.6
   cryptography: 2.9.0
+  dbus: 0.7.11
   device_info_plus: 11.5.0
   diacritic: 0.1.6
   dio: 5.9.0
@@ -28,10 +31,13 @@ dependencies:
   feedback: 3.2.0
   ffmpeg_kit_flutter_new_audio: 2.5.8
   file: 7.0.1
+  file_selector: 1.0.3
   flutter_animate: 4.5.2
   flutter_bloc: 9.1.1
   flutter_displaymode: 0.6.0
   flutter_linkify: 6.0.0
+  flutter_secure_storage_linux: 3.0.3
+  flutter_secure_storage_platform_interface: ^2.0.1
   flutter_volume_controller: 1.3.3
   freezed_annotation: 3.1.0
   gap: 3.0.1
@@ -41,7 +47,10 @@ dependencies:
   json_annotation: 4.9.0
   just_audio:
     path: packages/just_audio
+  just_audio_platform_interface: 4.6.0
   logging: 1.3.0
+  media_kit: ^1.2.6
+  media_kit_libs_linux: 1.2.1
   package_info_plus: 8.3.1
   path: any
   path_provider: any
@@ -58,6 +67,8 @@ dependencies:
   settings_ui: 2.0.2
   share_plus: 11.1.0
   sqflite: 2.4.2
+  sqflite_common_ffi: 2.3.6
+  sqlite3: ^2.7.5
   unorm_dart: 0.3.3
   uuid: 4.5.1
   visibility_detector: 0.4.0+2
@@ -78,7 +89,6 @@ dependencies:
   videre_recommendations:
     path: packages/videre_recommendations
 dev_dependencies: 
-  archive: 4.0.2
   auto_route_generator: any
   build_runner: ^2.7.0
   copy_with_extension_gen: any
@@ -87,7 +97,6 @@ dev_dependencies:
   flutter_native_splash: 2.4.6
   freezed: 3.2.0
   json_serializable: 6.10.0
-  just_audio_platform_interface: 4.6.0
   native_stack_traces: 0.6.1
   url_launcher_platform_interface: 2.3.2
   flutter_test: 

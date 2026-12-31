@@ -8,13 +8,13 @@ import 'package:clipious/network/connectivity.dart';
 import 'package:clipious/podcasts/models/podcast.dart';
 import 'package:clipious/podcasts/services/podcast_http.dart';
 import 'package:clipious/settings/models/db/settings.dart';
+import 'package:clipious/utils/app_storage.dart';
 import 'package:clipious/utils/interfaces/db.dart';
 import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
 import 'package:dio/io.dart';
 import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
-import 'package:path_provider/path_provider.dart';
 
 const podcastDownloadsSetting = 'podcast-downloads-v1';
 
@@ -102,7 +102,7 @@ class PodcastDownloads extends ChangeNotifier {
           () => PodcastDownloads._(
               database.forProfile(profileId),
               client,
-              documentsDirectory ?? getApplicationDocumentsDirectory,
+              documentsDirectory ?? appStorageDirectory,
               wifiConnected,
               networkChanges));
 
@@ -136,7 +136,7 @@ class PodcastDownloads extends ChangeNotifier {
 
   Future<bool> _onWifi() async {
     if (_wifiConnected != null) return _wifiConnected();
-    if (!Platform.isAndroid) return false;
+    if (!Platform.isAndroid && !usesLinuxStorage) return false;
     return isWifiConnected();
   }
 
@@ -300,7 +300,9 @@ class PodcastDownloads extends ChangeNotifier {
       if (await localEpisodePath(episode) != null) return;
       if (token.isCancelled) return;
       final network = _networkChanges ??
-          (Platform.isAndroid ? wifiConnectivityChanges : null);
+          (Platform.isAndroid || usesLinuxStorage
+              ? wifiConnectivityChanges
+              : null);
       void networkChanged(bool connected) {
         if (!connected && _wifiOnly && !token.isCancelled) {
           _errors[episode.id] = _wifiMessage;

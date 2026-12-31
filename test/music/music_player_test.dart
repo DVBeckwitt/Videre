@@ -428,6 +428,21 @@ class _Player extends TestPlayerCubit {
   int nextCalls = 0;
   final uploadChoices = ValueNotifier<List<Video>>(const []);
   final alternateReady = ValueNotifier(false);
+  bool? serverPreference;
+  final sourceChanges = <bool>[];
+  Future<bool>? sourceChangeResult;
+
+  @override
+  bool? get preferServerForCurrentMusic => serverPreference;
+
+  @override
+  Future<bool> setPreferServerForCurrentMusic(bool preferServer) async {
+    sourceChanges.add(preferServer);
+    if (await sourceChangeResult == false) return false;
+    serverPreference = preferServer;
+    return true;
+  }
+
   bool stagedUpload = false;
   Video? chosenUpload;
   (Video, Video, String)? chosenPerformance;
@@ -1604,6 +1619,85 @@ void main() {
     expect(
         player.chosenPerformance, (playing, coverPerformance, 'occurrence-7'));
     catalog.searches.single.complete([coverPerformance]);
+  });
+
+  final sourceSwitch = find.byKey(const ValueKey('music-player-source-switch'));
+
+  testWidgets('Music source switch follows a local match on the same song',
+      (tester) async {
+    await pump(tester);
+    expect(sourceSwitch, findsNothing);
+    player.serverPreference = false;
+    await player
+        .seed(player.state.copyWith(position: const Duration(seconds: 31)));
+    await tester.pumpAndSettle();
+    expect(find.text('Play from server').hitTestable(), findsOneWidget);
+    await tester.tap(sourceSwitch);
+    await tester.pumpAndSettle();
+    expect(player.sourceChanges, [true]);
+    expect(find.text('Server preferred'), findsOneWidget);
+    expect(find.text('Use local copy').hitTestable(), findsOneWidget);
+    await tester.tap(sourceSwitch);
+    await tester.pumpAndSettle();
+    expect(player.sourceChanges, [true, false]);
+    expect(find.text('Play from server'), findsOneWidget);
+    player.serverPreference = null;
+    await player
+        .seed(player.state.copyWith(position: const Duration(seconds: 32)));
+    await tester.pumpAndSettle();
+    expect(sourceSwitch, findsNothing);
+  });
+
+  testWidgets('Music source switch waits for a result and allows retry',
+      (tester) async {
+    final result = Completer<bool>();
+    player.serverPreference = false;
+    player.sourceChangeResult = result.future;
+    await pump(tester);
+    await tester.tap(sourceSwitch);
+    await tester.pump();
+    expect(tester.widget<TextButton>(sourceSwitch).onPressed, isNull);
+    result.complete(false);
+    await tester.pumpAndSettle();
+    final failure = find.text('Could not switch playback sources. Try again.');
+    expect(failure, findsOneWidget);
+    player.sourceChangeResult = null;
+    await tester.tap(sourceSwitch);
+    await tester.pumpAndSettle();
+    expect(player.sourceChanges, [true, true]);
+    expect(failure, findsNothing);
+    expect(find.text('Use local copy'), findsOneWidget);
+  });
+
+  testWidgets('Music source switch ignores a previous profile or song',
+      (tester) async {
+    player.serverPreference = false;
+    await pump(tester);
+    final first = tester.widget<TextButton>(sourceSwitch).onPressed!;
+    await player.seed(player.state.copyWith(currentlyPlaying: next));
+    first();
+    await tester.pumpAndSettle();
+    final second = tester.widget<TextButton>(sourceSwitch).onPressed!;
+    app.profileChanged('other');
+    second();
+    await tester.pumpAndSettle();
+    expect(player.sourceChanges, isEmpty);
+    expect(sourceSwitch, findsNothing);
+  });
+
+  testWidgets('Music source switch can restore local playback with TV Select',
+      (tester) async {
+    player.serverPreference = true;
+    await pump(tester,
+        size: const Size(960, 640), child: const MusicPlayer(television: true));
+    final focus = Focus.of(tester.element(find.text('Use local copy')));
+    focus.requestFocus();
+    await tester.pump();
+    expect(focus.hasPrimaryFocus, isTrue);
+    await tester.sendKeyEvent(LogicalKeyboardKey.select);
+    await tester.pumpAndSettle();
+    expect(player.sourceChanges, [false]);
+    expect(find.text('Play from server'), findsOneWidget);
   });
 
   testWidgets('alternate upload readiness is shown in both Music players',

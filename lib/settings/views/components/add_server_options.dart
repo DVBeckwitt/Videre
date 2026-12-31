@@ -3,6 +3,7 @@ import 'package:flutter_animate/flutter_animate.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:gap/gap.dart';
 
+import '../../../desktop/platform.dart';
 import '../../../globals.dart';
 import '../../../l10n/generated/app_localizations.dart';
 import '../../../network/instance_certificates.dart';
@@ -97,10 +98,11 @@ class AddServerOptions extends StatelessWidget {
                 loading: state.loading,
                 television: television,
               ),
-            if (!cubit.usesNerdVpn ||
-                (state.protectedServer &&
-                    !state.showAdvanced &&
-                    !cubit.usesManualNerdVpnKey))
+            if (!isLinuxDesktop &&
+                (!cubit.usesNerdVpn ||
+                    (state.protectedServer &&
+                        !state.showAdvanced &&
+                        !cubit.usesManualNerdVpnKey)))
               gatewaySwitch,
           ]),
         ),
@@ -124,7 +126,9 @@ class AddServerOptions extends StatelessWidget {
                   listenable: Listenable.merge(
                       [credentials, InstanceCertificates.instance]),
                   builder: (context, _) {
-                    if (cubit.usesNerdVpn && !cubit.usesManualNerdVpnKey) {
+                    if (!isLinuxDesktop &&
+                        cubit.usesNerdVpn &&
+                        !cubit.usesManualNerdVpnKey) {
                       return gatewaySwitch;
                     }
                     final url =
@@ -198,10 +202,11 @@ class AddServerOptions extends StatelessWidget {
                     )))
                 : ListenableBuilder(
                     listenable: credentials,
-                    builder: (context, _) => Text(
-                        cubit.usesNerdVpn && !cubit.usesManualNerdVpnKey
-                            ? locals.nerdVpnSignInAndAdd
-                            : locals.testAndAddServer),
+                    builder: (context, _) => Text(!isLinuxDesktop &&
+                            cubit.usesNerdVpn &&
+                            !cubit.usesManualNerdVpnKey
+                        ? locals.nerdVpnSignInAndAdd
+                        : locals.testAndAddServer),
                   )),
         ListenableBuilder(
           listenable: credentials,

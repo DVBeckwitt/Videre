@@ -354,6 +354,50 @@ void main() {
     expect(await deviceA.configuration(), isNotNull);
   });
 
+  test('Linux keyring isolates pairings and preserves a locked profile',
+      () async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+    const keyring =
+        MethodChannel('plugins.it_nomads.com/flutter_secure_storage');
+    final values = <String, String>{};
+    var locked = false;
+    addTearDown(() {
+      debugDefaultTargetPlatformOverride = null;
+      messenger.setMockMethodCallHandler(keyring, null);
+    });
+    messenger.setMockMethodCallHandler(keyring, (call) async {
+      if (locked) throw PlatformException(code: 'KeyringLocked');
+      final args = call.arguments as Map;
+      final key = args['key'] as String;
+      switch (call.method) {
+        case 'write':
+          values[key] = args['value'] as String;
+        case 'read':
+          return values[key];
+        case 'delete':
+          values.remove(key);
+        default:
+          throw MissingPluginException();
+      }
+      return null;
+    });
+    final one = await connectDevice(first, 'Linux A');
+    final two = await connectDevice(first, 'Linux B');
+    expect(values.length, 2);
+    expect(secure.containsKey(one.profileId), isFalse);
+    expect(await one.configuration(), isNotNull);
+    locked = true;
+    await expectLater(one.configuration(), throwsA(isA<PlatformException>()));
+    await expectLater(one.disable(), throwsA(isA<PlatformException>()));
+    expect(one.enabled, isTrue);
+    locked = false;
+    await first.deleteProfile(one.profileId);
+    expect(values.length, 1);
+    expect(await two.configuration(), isNotNull);
+    await two.disable();
+    expect(values.isEmpty, isTrue);
+  });
+
   test('a stale missing result cannot retire a matching newly enabled pairing',
       () async {
     final started = Completer<void>();

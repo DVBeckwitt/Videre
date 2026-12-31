@@ -8,10 +8,12 @@ import 'package:clipious/globals.dart';
 import 'package:clipious/home/models/db/home_layout.dart';
 import 'package:clipious/media_handler.dart';
 import 'package:clipious/music/services/android_music_output.dart';
+import 'package:clipious/network/activity_instance_route.dart';
 import 'package:clipious/network/network_proxy.dart';
 import 'package:clipious/network/connectivity.dart';
 import 'package:clipious/network/playback_network_handoff.dart';
 import 'package:clipious/player/audio_playback_sources.dart';
+import 'package:clipious/player/models/backend_playback.dart';
 import 'package:clipious/player/models/media_command.dart';
 import 'package:clipious/player/models/media_event.dart';
 import 'package:clipious/player/models/music_startup_budget.dart';
@@ -757,6 +759,65 @@ void main() {
     expect(player.state.recoveringPlayback, isFalse);
     expect(await refresh(original), isNull);
   });
+
+  for (final activity in [InstanceActivity.video, InstanceActivity.music]) {
+    for (final allowRefresh in [false, true]) {
+      test(
+          '${activity.name} skips refresh delays for attempts reserved for backups, first refresh allowed=$allowRefresh',
+          () async {
+        const first = Server(id: 'first', url: 'https://first.example');
+        const second = Server(id: 'second', url: 'https://second.example');
+        await database.upsertServer(first);
+        await database.upsertServer(second);
+        await InstanceActivityPreferences.save(
+            database,
+            activity,
+            InstanceActivityPreference(
+                primaryChoice: InstanceActivityPreferences.choiceId(_server),
+                backups: [
+                  InstanceActivityPreferences.choiceId(first),
+                  InstanceActivityPreferences.choiceId(second),
+                ]));
+        final route = await ActivityInstanceRoute.resolve(database, activity,
+            publicContent: true);
+        respond = (request) async =>
+            _response(request, 200, metadata: {'isListed': true});
+        final music = activity == InstanceActivity.music;
+        final source = (await api.getActivityVideo(_id, route)).copyWith(
+            queueEntryId: original.queueEntryId,
+            musicMetadata: music
+                ? const MusicMetadata(title: 'Song', artist: 'Artist')
+                : null);
+        player.seed(player.state.copyWith(
+            currentlyPlaying: source, videos: [source], isAudio: music));
+        for (var i = 0; i < (allowRefresh ? 2 : 3); i++) {
+          expect(route.reserveSameInstanceRetry(), isTrue);
+        }
+        expect(route.canRetrySameInstance, allowRefresh);
+        requests.clear();
+        respond = (request) async => _response(
+            request, request.url.origin == second.url ? 200 : 503,
+            metadata: {'isListed': true, 'dashUrl': '${second.url}/manifest'});
+
+        await expectLater(
+            refresh(source),
+            throwsA(allowRefresh
+                ? isA<InvidiousServiceError>()
+                    .having((error) => error.statusCode, 'status', 503)
+                : isA<BackendPlaybackFailure>()));
+        expect(player.state.recoveringPlayback, isFalse);
+        final backup = await player.tryPlaybackInstanceFallback(source,
+            isCurrent: () => true);
+        expect(backup!.playbackConnection!.server.url, second.url);
+        expect(player.commitPlaybackInstanceFallback(source, backup), isTrue);
+        expect(player.state.currentQueueId, original.queueEntryId);
+        expect(player.state.position, const Duration(seconds: 42));
+        expect(requests.map((request) => request.url.origin),
+            [if (allowRefresh) _server.url, first.url, second.url]);
+        expect(delays, [if (allowRefresh) const Duration(seconds: 1)]);
+      });
+    }
+  }
 
   for (final audioOnly in [false, true]) {
     test(

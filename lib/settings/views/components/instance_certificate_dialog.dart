@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../../../desktop/platform.dart';
 import '../../../l10n/generated/app_localizations.dart';
 import '../../../network/instance_certificates.dart';
 import '../../../utils.dart' show selectKeyShortcuts;
@@ -161,7 +162,9 @@ class _InstanceCertificateDialogState
               if (confirming)
                 Text(locals.instanceCertificateScope)
               else ...[
-                Text(locals.instanceCertificateHelp),
+                Text(isLinuxDesktop
+                    ? locals.desktopCertificateHelp
+                    : locals.instanceCertificateHelp),
                 OutlinedButton.icon(
                   autofocus: true,
                   onPressed: busy ? null : () => readCertificate(paste: false),

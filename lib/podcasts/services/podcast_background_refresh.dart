@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import 'package:logging/logging.dart';
 import 'package:workmanager/workmanager.dart';
 
+import '../../desktop/desktop_periodic_task.dart';
 import '../../globals.dart';
 import '../../network/native_proxy_http_client.dart';
 import '../../utils/sembast_sqflite_database.dart';
@@ -17,14 +18,19 @@ const podcastRefreshTaskName = 'Videre RSS feed refresh';
 const _refreshPortName = 'videre.podcast-library-changed';
 const _pollInterval = Duration(minutes: 15);
 final _log = Logger('PodcastBackgroundRefresh');
+final _desktopRefresh = DesktopPeriodicTask(podcastRefreshTaskName);
 ReceivePort? _refreshPort;
 Future<void> _scheduleWrites = Future.value();
 
 /// The foreground engine installs the library hook even if no feeds exist
 /// yet. KEEP leaves an existing worker's timer untouched on each app launch.
 Future<void> startPodcastBackgroundRefresh() async {
-  if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return;
-  if (_refreshPort == null) {
+  if (kIsWeb ||
+      (defaultTargetPlatform != TargetPlatform.android &&
+          defaultTargetPlatform != TargetPlatform.linux)) {
+    return;
+  }
+  if (defaultTargetPlatform == TargetPlatform.android && _refreshPort == null) {
     final port = ReceivePort();
     // A restarted foreground engine can leave its port name in the VM.
     IsolateNameServer.removePortNameMapping(_refreshPortName);
@@ -63,6 +69,18 @@ Future<void> syncPodcastRefreshSchedule(SembastSqfDb database) async {
       enabled = true;
       break;
     }
+  }
+  if (!kIsWeb && defaultTargetPlatform == TargetPlatform.linux) {
+    if (!enabled) {
+      _desktopRefresh.stop();
+    } else {
+      _desktopRefresh.start(
+          owner: database,
+          interval: _pollInterval,
+          run: (current) => refreshDuePodcasts(database,
+              feedService: PodcastFeedService(), isCurrent: current));
+    }
+    return;
   }
   final scheduler = Workmanager();
   if (!enabled) {
@@ -111,7 +129,8 @@ Future<bool> runPodcastBackgroundTask() async {
 
 @visibleForTesting
 Future<void> refreshDuePodcasts(SembastSqfDb database,
-    {required PodcastFeedService feedService}) async {
+    {required PodcastFeedService feedService,
+    bool Function()? isCurrent}) async {
   final now = DateTime.now().toUtc();
   final due = <({PodcastLibraryService library, String id, DateTime dueAt})>[];
   for (final profile in await database.readExistingProfiles()) {
@@ -131,9 +150,10 @@ Future<void> refreshDuePodcasts(SembastSqfDb database,
   // Android's worker deadline. Oldest due feeds get the next turn.
   Future<void> drain() async {
     while (next < due.length && elapsed.elapsed < const Duration(minutes: 7)) {
+      if (isCurrent != null && !isCurrent()) return;
       final entry = due[next++];
       try {
-        await entry.library.refreshIfDue(entry.id);
+        await entry.library.refreshIfDue(entry.id, isCurrent: isCurrent);
       } catch (error) {
         // The library retains its cached episodes and records a retry deadline.
         // One unavailable publisher never stops another profile's subscriptions.

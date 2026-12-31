@@ -2021,6 +2021,8 @@ void main() {
 
   testWidgets('an unavailable device track stays in its saved playlist',
       (tester) async {
+    final devices = LocalMusicLibrary(visibilityDatabase: () => db);
+    addTearDown(devices.dispose);
     const playlistTitle = 'Local files';
     const title = 'Missing file';
     final device = Video(
@@ -2028,7 +2030,7 @@ void main() {
         musicMetadata: const MusicMetadata(title: title, artist: ''));
     final id = await tester.runAsync(
         () => service.createLocalPlaylistWithEntries(playlistTitle, [device]));
-    await show(tester);
+    await show(tester, body: MusicLibraryPage(deviceLibrary: devices));
     await tapAndSettle(tester, find.text(playlistTitle));
 
     expect(find.text('File unavailable'), findsOneWidget);
@@ -2725,6 +2727,8 @@ void main() {
   testWidgets(
       'the Music Library opens the on-device setup without launching a picker',
       (tester) async {
+    final devices = LocalMusicLibrary(visibilityDatabase: () => db);
+    addTearDown(devices.dispose);
     const channel = MethodChannel('com.github.dvbeckwitt.videre/local_music');
     final messenger =
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
@@ -2734,7 +2738,7 @@ void main() {
       return null;
     });
     addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
-    await show(tester);
+    await show(tester, body: MusicLibraryPage(deviceLibrary: devices));
     expect(nativeCalls, isEmpty);
     final device = find.byKey(const ValueKey('music-library-tab-onDevice'));
     await tester.ensureVisible(device);

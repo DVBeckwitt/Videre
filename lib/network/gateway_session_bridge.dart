@@ -2,7 +2,10 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 import '../settings/models/db/server.dart';
+import '../utils/app_storage.dart';
 import 'gateway_context.dart';
+import 'linux_nerdvpn_access.dart';
+import 'nerdvpn_access.dart';
 
 class GatewayAuthenticationRequired implements Exception {
   const GatewayAuthenticationRequired();
@@ -48,7 +51,11 @@ class GatewaySessionBridge {
       {this.channel = const MethodChannel('videre/gateway_sessions')});
 
   GatewayRequestContext? _backupContext(Server server) {
-    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return null;
+    if (kIsWeb ||
+        defaultTargetPlatform != TargetPlatform.android &&
+            !(usesLinuxStorage && NerdVpnAccess.supports(server))) {
+      return null;
+    }
     return GatewayRequestContext.forAccount(
         server.profileId, server.accountId, server.url);
   }
@@ -58,6 +65,10 @@ class GatewaySessionBridge {
   Future<Map<String, Object?>> exportBackup(Server server) async {
     final context = _backupContext(server);
     if (context == null) return const {};
+    if (usesLinuxStorage) {
+      final session = await resolve(context.encoded, context.origin);
+      return {if (session.apiKey != null) 'nerdVpnKey': session.apiKey};
+    }
     final data =
         await channel.invokeMapMethod<String, Object?>('exportBackup', {
       'context': context.encoded,
@@ -72,6 +83,12 @@ class GatewaySessionBridge {
     final context = _backupContext(server);
     if (context == null) return false;
     try {
+      if (usesLinuxStorage) {
+        final key = session['nerdVpnKey'];
+        if (key is! String || !NerdVpnAccess.isValidKey(key)) return false;
+        await NerdVpnAccess.instance.setKey(server, key, expectedRevision: 0);
+        return session.length == 1;
+      }
       return await channel.invokeMethod<bool>('restoreBackup', {
             'context': context.encoded,
             if (session.containsKey('gatewayCookies'))
@@ -82,6 +99,8 @@ class GatewaySessionBridge {
               'nerdVpnToken': session['nerdVpnToken'],
           }) ==
           true;
+    } on NerdVpnAccessRequired {
+      return false;
     } on PlatformException {
       return false;
     } on MissingPluginException {
@@ -93,6 +112,16 @@ class GatewaySessionBridge {
       {bool readOnly = false}) async {
     final context = GatewayRequestContext.tryParse(encodedContext);
     if (context == null) throw const GatewayTransportUnavailable();
+    if (usesLinuxStorage) {
+      try {
+        return await LinuxNerdVpnAccess.resolve(context, url,
+            readOnly: readOnly);
+      } on PlatformException {
+        throw const GatewayTransportUnavailable();
+      } on NerdVpnAccessRequired {
+        throw const GatewayTransportUnavailable();
+      }
+    }
     if (!context.allows(url) ||
         kIsWeb ||
         defaultTargetPlatform != TargetPlatform.android) {

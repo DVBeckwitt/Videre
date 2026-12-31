@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:logging/logging.dart';
+import 'package:videre_recommendations/videre_recommendations.dart';
 
 import '../content_filter/community_filter.dart';
 import '../globals.dart' as globals;
@@ -45,7 +46,7 @@ class RecommendationService extends ChangeNotifier {
       bool Function()? isCurrent})
       : _root = database,
         _database = database.forProfile(profileId),
-        _bridge = bridge ?? _nativeEvaluate,
+        _bridge = bridge ?? VidereRecommendations.evaluate,
         _clock = clock ?? DateTime.now,
         _extraCurrent = isCurrent {
     try {
@@ -58,7 +59,6 @@ class RecommendationService extends ChangeNotifier {
   static final _owners = Expando<Map<String, RecommendationService>>();
   static final _live = <RecommendationService>{};
   static int _sessionGeneration = 0;
-  static const _channel = MethodChannel('videre/recommendations');
   static final _log = Logger('RecommendationService');
 
   factory RecommendationService.forProfile(
@@ -585,15 +585,6 @@ class RecommendationService extends ChangeNotifier {
       if (identical(_pending, work)) _pending = null;
     }));
     return completer.future;
-  }
-
-  static Future<Map<String, dynamic>> _nativeEvaluate(
-      Map<String, Object?> request) async {
-    final value = await _channel.invokeMethod<Object?>('evaluate', request);
-    if (value is! Map) {
-      throw const FormatException('Invalid recommendation response');
-    }
-    return jsonDecode(jsonEncode(value)) as Map<String, dynamic>;
   }
 
   Future<RecommendationResult<Video>> rankVideos(List<Video> videos,

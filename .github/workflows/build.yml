@@ -2,7 +2,7 @@ name: Build
 
 on:
   push:
-    branches: [master]
+    branches: [master, linux/desktop]
     paths-ignore:
       - '**/README.md'
   pull_request:
@@ -39,6 +39,69 @@ jobs:
           python-version: '3.13'
       - name: Test APK signing identity verification
         run: python -m unittest discover -s tools -p test_apk_signing.py -v
+
+  linux:
+    name: Linux desktop build and playback
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      LIBGL_ALWAYS_SOFTWARE: '1'
+      GDK_BACKEND: x11
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      - uses: actions/setup-java@v6
+        with:
+          java-version: '21'
+          distribution: temurin
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+      - name: Set up Linux build and headless media dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang cmake ninja-build pkg-config libstdc++-13-dev libgtk-3-dev \
+            libasound2-dev libmpv-dev libepoxy-dev libsqlite3-0 libsecret-1-dev libssl-dev ffmpeg \
+            dbus-x11 desktop-file-utils libgl1-mesa-dri libglib2.0-bin pulseaudio xvfb xauth xdotool
+          install -D -m 644 .github/ci/flutter-maven-central.gradle "${GRADLE_USER_HOME:-$HOME/.gradle}/init.d/videre-flutter-maven.gradle"
+      - name: Build Linux x64 release with the pinned SDK
+        run: |
+          ./submodules/flutter/bin/flutter config --no-analytics --enable-linux-desktop
+          ./submodules/flutter/bin/flutter pub get
+          ./submodules/flutter/bin/flutter build linux --release --no-pub
+      - name: Check the bundled recommendation engine
+        run: |
+          gradle -p packages/videre_recommendations/linux \
+            --project-cache-dir "$PWD/build/linux/x64/release/recommendations/gradle" \
+            -PoutputDir="$PWD/build/linux/x64/release/recommendations/engine" test
+          ./submodules/flutter/bin/dart packages/videre_recommendations/linux/worker_smoke.dart build/linux/x64/release/bundle/lib/recommendations
+      - name: Verify GTK launch, local storage and media controls
+        run: dbus-run-session -- xvfb-run -a python3 tools/smoke_linux.py build/linux/x64/release/bundle
+      - name: Exercise native playback with a generated local fixture
+        shell: bash
+        run: |
+          ffmpeg -nostdin -loglevel error -f lavfi -i testsrc2=size=320x180:rate=24 \
+            -f lavfi -i sine=frequency=440 -t 4 -c:v mpeg4 -c:a aac -shortest "$RUNNER_TEMP/fixture.mp4"
+          ./submodules/flutter/bin/flutter build linux --debug --no-pub \
+            --dart-define=VIDERE_VIDEO_FIXTURE="$RUNNER_TEMP/fixture.mp4" \
+            -t packages/river_player/test/linux_video_smoke.dart
+          export XDG_RUNTIME_DIR="$(mktemp -d)"
+          pulseaudio --daemonize=yes --exit-idle-time=-1 -n \
+            --load=module-native-protocol-unix --load=module-null-sink
+          trap 'pulseaudio --kill' EXIT
+          timeout 60s dbus-run-session -- xvfb-run -a python3 tools/smoke_linux.py \
+            --playback build/linux/x64/debug/bundle 2>&1 | tee "$RUNNER_TEMP/video-smoke.log"
+          grep -F 'VIDERE_LINUX_AUDIO_READY' "$RUNNER_TEMP/video-smoke.log"
+          grep -F 'VIDERE_LINUX_VIDEO_OK' "$RUNNER_TEMP/video-smoke.log"
+      - name: Preserve the relocatable Linux bundle and executable bits
+        run: tar -C build/linux/x64/release -czf videre-linux-x64.tar.gz bundle
+      - uses: actions/upload-artifact@v4
+        with:
+          name: videre-linux-x64
+          path: videre-linux-x64.tar.gz
+          if-no-files-found: error
 
   build:
     name: flutter analyze and build

@@ -41,3 +41,4 @@ export 'src/subtitles/better_player_subtitles_source_type.dart';
 export 'src/video_player/video_player.dart'
     show initializedVideoPlayerPlatform, VideoPlayerValue;
 export 'src/video_player/video_player_platform_interface.dart';
+export 'src/video_player/linux_video_player.dart' show LinuxVideoPlayer;

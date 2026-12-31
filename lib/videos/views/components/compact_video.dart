@@ -1,5 +1,6 @@
 import 'package:clipious/utils/motion.dart';
 import 'dart:math' as math;
+import 'package:clipious/desktop/platform.dart';
 import 'package:clipious/videos/models/video.dart';
 import 'package:flutter/material.dart';
 import 'package:clipious/downloads/models/downloaded_video.dart';
@@ -28,6 +29,7 @@ double compactVideoRowHeight(BuildContext context) {
 class CompactVideo extends StatelessWidget {
   final Function()? onTap;
   final VoidCallback? onLongPress;
+  final VoidCallback? onSecondaryTap;
   final bool showChannel;
   final bool showCommunityLabels;
   final bool musicArtwork;
@@ -40,6 +42,7 @@ class CompactVideo extends StatelessWidget {
       {super.key,
       this.onTap,
       this.onLongPress,
+      this.onSecondaryTap,
       this.showChannel = true,
       this.showCommunityLabels = false,
       this.musicArtwork = false,
@@ -67,6 +70,7 @@ class CompactVideo extends StatelessWidget {
     return InkWell(
         onTap: onTap,
         onLongPress: onLongPress,
+        onSecondaryTap: isLinuxDesktop ? onSecondaryTap : null,
         borderRadius: BorderRadius.circular(14),
         child: Padding(
           padding: const EdgeInsets.only(bottom: innerHorizontalPadding),

@@ -2738,6 +2738,46 @@ void main() {
       pending: 0,
     );
 
+    test(
+        'an in-flight song can still win after a foreground connection failure',
+        () async {
+      const backup = Server(id: 'b', url: 'https://backup.example');
+      await db.upsertServer(backup);
+      await InstanceActivityPreferences.save(
+          db,
+          InstanceActivity.music,
+          InstanceActivityPreference(
+              backups: [InstanceActivityPreferences.choiceId(backup)]));
+      final plan = await ActivityInstanceRoute.resolve(
+          db, InstanceActivity.music,
+          publicContent: true);
+      final held = holdFirstResponse();
+      final preparing = prepare();
+      final first = await held.started;
+      final failed = Completer<void>();
+      responder = (request) async {
+        if (request.url.origin == primary.url) {
+          failed.complete();
+          throw TimeoutException('connection timed out');
+        }
+        return response(request);
+      };
+      final selection = pendingSelection(() => MusicPlaybackTrace.withRole(
+          MusicRequestRole.selected,
+          () => api.getActivityVideo(id, plan, loadObserver: tap)));
+      await selection.scheduled;
+      selection.expire();
+      await failed.future;
+      await Future<void>.delayed(Duration.zero);
+      held.complete(response(first));
+      await preparing;
+      expect((await selection.result).playbackSourceId,
+          isA<PreparedMusicSource>());
+      expect(requests.map((request) => request.origin),
+          [primary.url, primary.url]);
+      expect(plan.peekNextBackup()?.url, backup.url);
+    });
+
     test('stalled preparation spends only the bounded join window', () async {
       measurePreloads();
       final logs = <String>[];

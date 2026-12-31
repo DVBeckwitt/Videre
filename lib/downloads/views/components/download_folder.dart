@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:clipious/l10n/generated/app_localizations.dart';
+import '../../../utils/app_storage.dart';
 import '../../states/download_manager.dart';
 
 Future<void> showDownloadFolder(BuildContext context) => showDialog<void>(
@@ -76,7 +77,7 @@ class _DownloadFolderDialogState extends State<_DownloadFolderDialog> {
         final uri = audioOnly ? state.audioFolderUri : state.folderUri;
         final destination = uri != null
             ? _Destination.custom
-            : audioOnly && !state.usePrivateAudioStorage
+            : audioOnly && !usesLinuxStorage && !state.usePrivateAudioStorage
                 ? _Destination.standard
                 : _Destination.private;
         return (
@@ -109,7 +110,7 @@ class _DownloadFolderDialogState extends State<_DownloadFolderDialog> {
             header: true,
             child:
                 Text(heading, style: Theme.of(context).textTheme.titleMedium)),
-        if (audioOnly)
+        if (audioOnly && !usesLinuxStorage)
           option(_Destination.standard, locals.downloadFolderDefault,
               locals.downloadFolderDefaultDetails),
         option(_Destination.private, locals.downloadFolderPrivate,

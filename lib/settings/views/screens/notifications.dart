@@ -1,6 +1,9 @@
 import 'package:auto_route/annotations.dart';
 import 'package:flutter/material.dart';
 import 'package:clipious/l10n/generated/app_localizations.dart';
+import 'package:clipious/notifications/notifications.dart'
+    show useDesktopNotifications;
+import 'package:clipious/settings/states/settings.dart';
 import 'package:clipious/settings/views/components/channel_notifications.dart';
 import 'package:clipious/settings/views/components/playlist_notifications.dart';
 import 'package:clipious/settings/views/components/settings_page.dart';
@@ -34,10 +37,24 @@ class NotificationSettingsScreen extends StatelessWidget {
                         tiles: [
                           SettingsTile.switchTile(
                             initialValue: state.backgroundNotifications,
-                            onToggle: cubit.setBackgroundNotifications,
+                            onToggle: (enabled) async {
+                              final result = await cubit
+                                  .setBackgroundNotifications(enabled);
+                              if (context.mounted &&
+                                  useDesktopNotifications &&
+                                  result ==
+                                      EnableBackGroundNotificationResponse
+                                          .notificationsNotAllowed) {
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                    SnackBar(
+                                        content: Text(locals
+                                            .desktopNotificationsUnavailable)));
+                              }
+                            },
                             title: Text(locals.notifications),
-                            description:
-                                Text(locals.enableNotificationDescriptions),
+                            description: Text(useDesktopNotifications
+                                ? locals.desktopNotificationsDescription
+                                : locals.enableNotificationDescriptions),
                           ),
                           CustomSettingsTile(
                             child: Padding(

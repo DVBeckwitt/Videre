@@ -4,16 +4,21 @@ import 'package:clipious/downloads/models/downloaded_video.dart';
 import 'package:clipious/downloads/services/download_playback_source.dart';
 import 'package:clipious/globals.dart';
 import 'package:clipious/music/services/cached_music.dart';
+import 'package:clipious/music/services/local_music_library.dart';
+import 'package:clipious/music/services/music_local_source.dart';
+import 'package:clipious/music/services/music_saved_source.dart';
 import 'package:clipious/player/audio_playback_sources.dart';
 import 'package:clipious/player/models/music_audio_quality.dart';
 import 'package:clipious/settings/models/db/app_logs.dart';
 import 'package:clipious/settings/models/db/server.dart';
+import 'package:clipious/settings/models/db/settings.dart';
 import 'package:clipious/utils/interfaces/db.dart';
 import 'package:clipious/videos/models/adaptive_format.dart';
 import 'package:clipious/videos/models/format_stream.dart';
 import 'package:clipious/videos/models/music_metadata.dart';
 import 'package:clipious/videos/models/video.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:just_audio/just_audio.dart';
 
@@ -55,6 +60,27 @@ Iterable<String> _paths(AudioPlaybackSources plan) =>
 
 class _Library extends Fake implements IDbClient {
   DownloadedVideo? downloaded;
+  Server primary = _server;
+  final settings = <String, SettingsValue>{};
+
+  @override
+  SettingsValue? getSettings(String name) => settings[name];
+
+  @override
+  Future<void> saveSetting(SettingsValue setting) async {
+    settings[setting.name] = setting;
+  }
+
+  @override
+  Future<void> deleteSetting(String name) async {
+    settings.remove(name);
+  }
+
+  @override
+  Server? getAccount(String accountId) {
+    if (accountId == primary.accountId) return primary.copyWith(inUse: true);
+    return accountId == _server.accountId ? _server : null;
+  }
 
   @override
   Future<void> upsertServer(Server server) =>
@@ -68,7 +94,7 @@ class _Library extends Fake implements IDbClient {
   String get profileId => _server.profileId;
 
   @override
-  Future<Server> getCurrentlySelectedServer() async => _server;
+  Future<Server> getCurrentlySelectedServer() async => primary;
 
   @override
   IDbClient forProfile(String id) => this;
@@ -76,6 +102,10 @@ class _Library extends Fake implements IDbClient {
   @override
   DownloadedVideo? getDownloadByVideoId(String videoId) =>
       downloaded?.videoId == videoId ? downloaded : null;
+
+  @override
+  List<DownloadedVideo> getAllDownloads() =>
+      [if (downloaded != null) downloaded!];
 
   void save(Video video, AdaptiveFormat audio) {
     downloaded = DownloadedVideo(
@@ -239,6 +269,100 @@ void main() {
     expect(_paths(preferred).first, '/audio-4');
     expect(_paths(preferred).last, '/combined');
     expect(preferred.sources, hasLength(10));
+  });
+
+  test('server preference skips automatic download reuse for the same song',
+      () async {
+    final audio = _audio('stream');
+    final song = _song.copyWith(adaptiveFormats: [audio], isListed: true);
+    library.save(song, audio);
+    expect(_uris(await resolve(song)).first.uri.toString(), _savedUri);
+
+    await setMusicPrefersServer(library, song, true);
+    expect(_paths(await resolve(song.copyWith(queueEntryId: 'repeat'))),
+        ['/stream']);
+    await setMusicPrefersServer(library, song, false);
+    expect(_uris(await resolve(song)).first.uri.toString(), _savedUri);
+  });
+
+  test('matched files keep the catalog occurrence and reject revoked access',
+      () async {
+    const channel = MethodChannel('com.github.dvbeckwitt.videre/local_music');
+    const folder = 'content://media/tree/music';
+    const uri = '$folder/document/song.m3u8';
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(
+        channel,
+        (call) async => switch (call.method) {
+              'getFolder' => {'uri': folder, 'name': 'Music'},
+              'listTracks' => [
+                  {
+                    'uri': uri,
+                    'title': 'Song',
+                    'artist': 'Artist',
+                    'durationMs': 120000
+                  }
+                ],
+              'forgetFolder' => null,
+              'canSeekProviderTrack' => true,
+              _ => throw UnimplementedError(call.method),
+            });
+    final device = LocalMusicLibrary.instance;
+    addTearDown(() async {
+      await device.disable();
+      messenger.setMockMethodCallHandler(channel, null);
+    });
+    await device.refresh();
+    final song = (await prepareMatchedMusicFile(
+        database: library,
+        video: _song.copyWith(isListed: true, queueEntryId: 'repeat'),
+        primary: _server,
+        isCurrent: () => true))!;
+    final source =
+        (await resolve(song)).sources.single as ProgressiveAudioSource;
+    expect(source.uri.toString(), uri);
+    expect((source.tag as LocalMusicSourceTag).occurrenceId, 'repeat');
+    expect(source.playbackCache, isNull);
+    expect(source.headers, isNull);
+
+    await setMusicPrefersServer(library, song, true);
+    expect((await resolve(song)).sources, isEmpty);
+    await setMusicPrefersServer(library, song, false);
+    await device.disable();
+    expect((await resolve(song)).sources, isEmpty);
+  });
+
+  test('verified public Music files open locally after an instance change',
+      () async {
+    const channel = MethodChannel('videre/download_storage');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final song = _song.copyWith(videoId: 'SavedSong01', isListed: true);
+    final audio = _audio('saved');
+    library.save(song.copyWith(adaptiveFormats: [audio]), audio);
+    library.downloaded = library.downloaded!
+        .copyWith(folderUri: 'content://music.test/downloads');
+    library.primary = const Server(url: 'https://second.example');
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      expect(call.method, 'probeMusicFiles');
+      return {
+        song.videoId: {'identity': 'a' * 64, 'byteLength': 10000}
+      };
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    final saved = (await prepareSavedMusicSource(
+        database: library,
+        video: song,
+        primary: library.primary,
+        isCurrent: () => true))!;
+    final source =
+        (await resolve(saved)).sources.single as ProgressiveAudioSource;
+    expect(source.uri.toString(), _savedUri);
+    expect(source.headers, isNull);
+    expect(source.playbackCache, isNull);
+    await setMusicPrefersServer(library, song, true);
+    expect((await resolve(saved)).sources, isEmpty);
   });
 
   test('saved copies must match the online Music track', () async {

@@ -6,7 +6,6 @@
 
 package com.github.dvbeckwitt.videre.recommendations.video
 
-import java.text.BreakIterator
 import java.text.Normalizer
 import java.util.Locale
 
@@ -15,9 +14,9 @@ internal fun interface WordBreaker {
     fun split(chunk: String): List<String>
 }
 
-/** `java.text.BreakIterator`; ICU on Android. */
+/** Use ICU word dictionaries on both platforms. */
 internal object PlatformWordBreaker : WordBreaker {
-    private val wordBreaks = ThreadLocal.withInitial { BreakIterator.getWordInstance(Locale.ROOT) }
+    private val wordBreaks = ThreadLocal.withInitial { PlatformBreakIterator.getWordInstance(Locale.ROOT) }
 
     override fun split(chunk: String): List<String> {
         val breaks = requireNotNull(wordBreaks.get())
@@ -25,7 +24,7 @@ internal object PlatformWordBreaker : WordBreaker {
         val tokens = ArrayList<String>()
         var start = breaks.first()
         var end = breaks.next()
-        while (end != BreakIterator.DONE) {
+        while (end != PlatformBreakIterator.DONE) {
             tokens += chunk.substring(start, end)
             start = end
             end = breaks.next()

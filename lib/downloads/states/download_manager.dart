@@ -1,12 +1,11 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:isolate';
 import 'dart:math' as math;
 
 import 'package:bloc/bloc.dart';
-import 'package:dio/dio.dart';
 import 'package:crypto/crypto.dart';
+import 'package:dio/dio.dart';
 import 'package:downloadsfolder/downloadsfolder.dart';
 import 'package:flutter/foundation.dart'
     show Listenable, ValueNotifier, listEquals;
@@ -62,6 +61,7 @@ import 'resumable_download.dart';
 import '../services/download_rename.dart';
 import '../services/download_recovery.dart';
 import '../services/download_storage.dart';
+import '../../utils/app_storage.dart';
 import '../services/download_stop_pending.dart';
 import '../services/download_space.dart';
 import '../services/download_transfer_rate.dart';
@@ -94,22 +94,6 @@ const _discoveryPolicy = MusicOfflinePolicy(
 
 Future<int> _configuredDiscoveryBudget() async =>
     (await PlaybackCache.status()).maxBytes;
-
-Future<({int byteLength, String sha256})> _privateDownloadIntegrity(
-        String path) =>
-    Isolate.run(() async {
-      final file = File(path);
-      final before = await file.stat();
-      final digest = await sha256.bind(file.openRead()).first;
-      final after = await file.stat();
-      if (before.type != FileSystemEntityType.file ||
-          before.size <= 0 ||
-          before.size != after.size ||
-          before.modified != after.modified) {
-        throw const FileSystemException('The downloaded file changed');
-      }
-      return (byteLength: after.size, sha256: digest.toString());
-    });
 
 // The catalog only admits decoder-confirmed WebM or MP4 audio. Older entries
 // lack MIME metadata. Identify WebM by its EBML header and let the MP4
@@ -249,14 +233,16 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
         _discoveryBudgetBytes =
             discoveryBudgetBytes ?? _configuredDiscoveryBudget,
         _readConnectivity = readConnectivity ??
-            (wifiConnected != null || wifiChanges != null || !Platform.isAndroid
+            (wifiConnected != null ||
+                    wifiChanges != null ||
+                    !(Platform.isAndroid || usesLinuxStorage)
                 ? () async =>
                     (wifi: await wifiConnected?.call() ?? false, online: true)
                 : readDownloadConnectivity),
         _networkChanges = connectivityChanges ??
             (wifiChanges != null
                 ? wifiChanges.map((wifi) => (wifi: wifi, online: true))
-                : Platform.isAndroid &&
+                : (Platform.isAndroid || usesLinuxStorage) &&
                         wifiConnected == null &&
                         readConnectivity == null
                     ? downloadConnectivityChanges
@@ -1556,6 +1542,7 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
     File? staged;
     File? publishedFile;
     String? publishedDocument;
+    String? publishedFolder;
     var committed = false;
     try {
       final destination = _folders.audio;
@@ -1609,7 +1596,9 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
       } else {
         publishedDocument = await storage.prepareDocument(
             folder!, null, download.fileName, download.mimeType);
-        await storage.writeDocument(staged.path, publishedDocument, token);
+        publishedFolder = folder;
+        await storage.writeDocument(staged.path, publishedDocument, token,
+            folderUri: folder);
         download = download.copyWith(storageUri: publishedDocument);
       }
       if (!current()) return KeepCachedMusicResult.unavailable;
@@ -1633,7 +1622,8 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
       _keepingCachedMusic = null;
       if (!committed && publishedDocument != null) {
         try {
-          await storage.deleteDocument(publishedDocument);
+          await storage.deleteDocument(publishedDocument,
+              folderUri: publishedFolder);
         } on Exception catch (error) {
           log.warning('Could not clean up cached Music (${error.runtimeType})');
         }
@@ -2734,7 +2724,8 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
             video = video.copyWith(storageUri: uri, container: container);
             await library.upsertDownload(video);
             if (token.isCancelled) throw token.cancelError!;
-            await storage.writeDocument(output, uri, token);
+            await storage.writeDocument(output, uri, token,
+                folderUri: video.folderUri);
           }
           if (token.isCancelled) throw token.cancelError!;
           // Muzza reads saved media before its evictable playback cache. Our
@@ -2757,7 +2748,7 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
             try {
               final integrity = editedIntegrity ??
                   (video.storageUri == null
-                      ? await _privateDownloadIntegrity(mediaPath)
+                      ? await localDownloadIntegrity(mediaPath)
                       : await storage.inspectDocument(
                           video.storageUri!, video.folderUri!,
                           cancelToken: token));
@@ -3012,7 +3003,7 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
       if (!edit.matchesDownloadOutput(edited, video)) {
         throw const DownloadSponsorEditFailed();
       }
-      final integrity = await _privateDownloadIntegrity(output);
+      final integrity = await localDownloadIntegrity(output);
       return (
         integrity: integrity,
         seconds: math.max(1, (edited.duration.inMilliseconds / 1000).round()),
@@ -3194,7 +3185,8 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
               captionLabel: saved.audioOnly ? null : captionLabel);
           if (saved.storageUri != null &&
               saved.extension != replacement.extension) {
-            await storage.deleteDocument(saved.storageUri!);
+            await storage.deleteDocument(saved.storageUri!,
+                folderUri: saved.folderUri);
           }
           await _deleteParts(saved);
           if (!current()) return false;
@@ -3611,13 +3603,18 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
           // Once it begins, finish the same record under the deletion lock.
           if (cancelToken?.isCancelled == true) return false;
           if (video.exportedMusic case final copy? when !copy.complete) {
-            await storage.deleteDocument(copy.uri, pendingOnly: true);
+            await storage.deleteDocument(copy.uri,
+                pendingOnly: true, folderUri: copy.folder);
           }
           if (removeEdit) {
-            await storage.deleteDocument(pendingEdit.uri);
+            await storage.deleteDocument(pendingEdit.uri,
+                folderUri: pendingEdit.folder);
           }
           if (video.storageUri != null) {
-            await storage.deleteDocument(video.storageUri!);
+            await storage.deleteDocument(video.storageUri!,
+                folderUri: video.folderUri,
+                expectedSha256: video.verifiedEditedSha256 ??
+                    video.playbackProvenance?.sha256);
           }
           await _deleteParts(video);
           for (final path in [
@@ -3728,6 +3725,11 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
                 inaccessible[video] = error;
                 continue;
               }
+            }
+            if (playable &&
+                usesLinuxStorage &&
+                !await storage.verifyLinuxDownload(video)) {
+              continue;
             }
             final current = _currentDownload(video);
             if (current == null) continue;
@@ -3924,7 +3926,7 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
             sourceDuration: source.duration,
             segments: saved.sponsorSegments,
             categories: categories);
-        final integrity = await _privateDownloadIntegrity(input);
+        final integrity = await localDownloadIntegrity(input);
         final provenance = saved.playbackProvenance;
         if (provenance != null &&
             !provenance.matchesOutput(
@@ -3980,7 +3982,7 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
         if (!edit.matchesOutput(output, format)) {
           throw const FormatException('The edited audio did not verify');
         }
-        editedOutput = await _privateDownloadIntegrity(stageOutput.path);
+        editedOutput = await localDownloadIntegrity(stageOutput.path);
         await _deleteStagedMux(stageInput.path);
         await checkDownloadSpace(storage, {folder: editedOutput.byteLength});
         input = stageOutput.path;
@@ -4002,10 +4004,12 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
         }
         // A lingering provisional file failed the verified-completion check.
         // Start a new document rather than writing over a moved or stale URI.
-        await storage.deleteDocument(pendingEdit.uri);
+        await storage.deleteDocument(pendingEdit.uri,
+            folderUri: pendingEdit.folder);
         if (!current()) return false;
       } else if (previous != null && !previous.complete && !sameTarget) {
-        await storage.deleteDocument(previous.uri, pendingOnly: true);
+        await storage.deleteDocument(previous.uri,
+            pendingOnly: true, folderUri: previous.folder);
         if (!current()) return false;
       }
       final name = signature == null
@@ -4036,7 +4040,8 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
             expectedSource: edited ? saved : null);
         hasReceipt = true;
         if (!current()) return false;
-        await storage.writeDocument(input, uri, token, pendingOnly: true);
+        await storage.writeDocument(input, uri, token,
+            pendingOnly: true, folderUri: folder);
         if (!current()) return false;
         if (editedOutput != null) {
           final published =
@@ -4063,7 +4068,8 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
         // a missing document, which a later retry handles without overwriting.
         if (!complete && (edited || !hasReceipt)) {
           try {
-            await storage.deleteDocument(uri, pendingOnly: !invalidEdit);
+            await storage.deleteDocument(uri,
+                pendingOnly: !invalidEdit, folderUri: folder);
           } catch (error, trace) {
             log.warning(
                 'Could not remove an incomplete Music export', error, trace);

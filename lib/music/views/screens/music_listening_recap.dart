@@ -5,12 +5,14 @@ import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 
 import '../../../app/states/app.dart';
+import '../../../desktop/platform.dart';
 import '../../../globals.dart';
 import '../../../l10n/generated/app_localizations.dart';
 import '../../../main.dart' show isTv;
 import '../../../settings/models/db/settings.dart';
 import '../../../utils.dart' show selectKeyShortcuts;
 import '../../../utils/interfaces/db.dart';
+import '../../../utils/linux_files.dart';
 import '../../../utils/motion.dart';
 import '../../../utils/views/tv/components/tv_overscan.dart';
 import '../../models/music_listening_rankings.dart';
@@ -104,10 +106,13 @@ class _MusicListeningRecapPageState extends State<MusicListeningRecapPage> {
     if (recap == null) return;
     setState(() => _saving = true);
     try {
-      final saved = await _files.invokeMethod<bool>('save', {
-        'name': 'videre-music-recap-${period.fileSuffix}.json',
-        'text': const JsonEncoder.withIndent('  ').convert(recap.toJson()),
-      });
+      final name = 'videre-music-recap-${period.fileSuffix}.json';
+      final text = const JsonEncoder.withIndent('  ').convert(recap.toJson());
+      final saved = isLinuxDesktop
+          ? await LinuxFiles.saveText(
+              name, text, () => mounted && _isCurrent && _enabled)
+          : await _files
+              .invokeMethod<bool>('save', {'name': name, 'text': text});
       if (saved == true) _notify(locals.musicListeningRecapSaved);
     } catch (_) {
       _notify(locals.musicListeningRecapSaveFailed);

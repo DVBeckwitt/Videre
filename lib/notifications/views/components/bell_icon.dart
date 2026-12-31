@@ -4,6 +4,8 @@ import 'package:flutter_animate/flutter_animate.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:clipious/l10n/generated/app_localizations.dart';
 import 'package:clipious/notifications/state/bell_icon.dart';
+import 'package:clipious/notifications/notifications.dart'
+    show useDesktopNotifications;
 import 'package:clipious/settings/states/settings.dart';
 
 import '../../../utils.dart';
@@ -26,11 +28,23 @@ class BellIcon<T> extends StatelessWidget {
       case TurnOnStatus.needToEnableBackGroundServices:
         if (context.mounted) {
           var locals = AppLocalizations.of(context)!;
-          okCancelDialog(context, locals.askToEnableBackgroundServiceTitle,
-              locals.askToEnableBackgroundServiceContent, () async {
+          okCancelDialog(
+              context,
+              locals.askToEnableBackgroundServiceTitle,
+              useDesktopNotifications
+                  ? locals.desktopNotificationsDescription
+                  : locals.askToEnableBackgroundServiceContent, () async {
             var settings = context.read<SettingsCubit>();
-            await settings.setBackgroundNotifications(true);
-            if (context.mounted && settings.state.backgroundNotifications) {
+            final result = await settings.setBackgroundNotifications(true);
+            if (!context.mounted) return;
+            if (useDesktopNotifications &&
+                result ==
+                    EnableBackGroundNotificationResponse
+                        .notificationsNotAllowed) {
+              ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(
+                  content: Text(locals.desktopNotificationsUnavailable)));
+            } else if (result == EnableBackGroundNotificationResponse.ok &&
+                settings.state.backgroundNotifications) {
               await toggleNotifications(context);
             }
           });

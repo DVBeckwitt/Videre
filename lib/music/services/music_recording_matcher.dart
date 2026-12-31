@@ -152,6 +152,9 @@ bool _sameCredits(List<String> artists, String expected) {
 
 String musicRecordingLabel(String value) => _label(value);
 
+bool hasMusicRecordingEdition(String album) =>
+    _releaseEdition(_label(album)) != null;
+
 final _chartArtistSeparator = RegExp(
     r',\s+|\s+(?:&|x|×|feat\.?|ft\.?|featuring|with)\s+',
     caseSensitive: false);

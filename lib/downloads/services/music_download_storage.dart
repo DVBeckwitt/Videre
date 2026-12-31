@@ -2,8 +2,8 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:path/path.dart' as p;
-import 'package:path_provider/path_provider.dart';
 
+import '../../utils/app_storage.dart';
 import '../models/downloaded_video.dart';
 import 'download_storage.dart';
 
@@ -33,7 +33,12 @@ Future<MusicDownloadStorageUsage> measureMusicDownloadStorage(
 
   void document(String uri, String? folder) {
     final parsed = Uri.tryParse(uri);
-    if (parsed == null || parsed.scheme != 'content' || parsed.host.isEmpty) {
+    if (parsed == null ||
+        (usesLinuxStorage
+            ? parsed.scheme != 'file' ||
+                !parsed.hasAbsolutePath ||
+                parsed.authority.isNotEmpty
+            : parsed.scheme != 'content' || parsed.host.isEmpty)) {
       incomplete = true;
       return;
     }
@@ -60,7 +65,7 @@ Future<MusicDownloadStorageUsage> measureMusicDownloadStorage(
 
   Future<void> privateFiles() async {
     try {
-      var folder = await getApplicationDocumentsDirectory();
+      var folder = await appStorageDirectory();
       for (final segment in privateDownloadFolderSegments(profileId)) {
         folder = Directory(p.join(folder.path, segment));
         await _requireDirectory(folder);

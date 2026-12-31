@@ -124,6 +124,28 @@ In-app submission requires a configured feedback relay. Builds without one can s
 
 ## Build from source
 
+### Linux desktop preview
+
+The desktop build shares Videre’s profiles, queues, instance selection, Music and download logic. Use **Ctrl+L** for search, **Ctrl+J** to open the queue, and **Ctrl+/** for all shortcuts. Drag the queue divider to resize it. Right-click a video or song for its actions.
+
+On Ubuntu 24.04 x86-64, install JDK 21, Gradle 8.7 and the following packages. Run these commands from the repository root with Gradle on your PATH.
+
+```sh
+sudo apt-get install clang cmake ninja-build pkg-config libstdc++-13-dev libgtk-3-dev \
+  libasound2-dev libmpv-dev libepoxy-dev libsqlite3-0 libsecret-1-dev libssl-dev ffmpeg
+git submodule update --init
+./submodules/flutter/bin/flutter config --enable-linux-desktop
+./submodules/flutter/bin/flutter pub get
+./submodules/flutter/bin/flutter build linux --release
+./build/linux/x64/release/bundle/videre
+```
+
+Keep the entire `bundle` directory together. The Linux build job also produces `videre-linux-x64.tar.gz`. Extract it and run `./bundle/videre` on a system with GTK 3, libmpv, SQLite, FFmpeg, libsecret and a desktop D-Bus session. A Java runtime for the shared recommendation engine is bundled. For the desktop launcher, put a symlink named `videre` on your PATH pointing to the executable in its permanent location and copy the contents of `bundle/share/` into `~/.local/share/`.
+
+The preview supports local files, progressive streams and generated static DASH. Live HLS and arbitrary remote manifests are unavailable. Use a desktop keyring for Playback Sync and manual NerdVPN keys. Desktop notifications and periodic checks run while the app is open or minimized. Wi-Fi-only downloads need NetworkManager to confirm the active connection.
+
+### Android
+
 Use JDK 21 and Android SDK Platform 36. Run these commands from the repository root to install the pinned Flutter version, restore packages, and run the offline checks. On Windows, the Flutter and Dart launchers have a `.bat` extension.
 
 ```sh

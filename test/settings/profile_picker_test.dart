@@ -13,6 +13,7 @@ import 'package:clipious/settings/states/settings.dart';
 import 'package:clipious/settings/views/components/profile_picker.dart';
 import 'package:clipious/settings/views/components/watch_sync_status.dart';
 import 'package:clipious/settings/views/screens/instances.dart';
+import 'package:clipious/settings/views/screens/add_server.dart';
 import 'package:clipious/settings/views/screens/manage_servers.dart';
 import 'package:clipious/settings/views/screens/manage_single_server.dart';
 import 'package:clipious/settings/views/tv/screens/manage_servers.dart';
@@ -269,6 +270,69 @@ void main() {
     await settle(tester);
     expect(find.byType(ProfilePicker), findsOneWidget);
   }
+
+  testWidgets('Linux welcome and instance setup fit desktop windows',
+      (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(1440, 900);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await openWelcome(tester, false);
+    final locals =
+        AppLocalizations.of(tester.element(find.byType(WelcomeWizardScreen)))!;
+    final address = find.widgetWithText(ListTile, locals.enterInstanceAddress);
+    expect(address.hitTestable(), findsOneWidget);
+    expect(tester.getCenter(address).dx, closeTo(720, 1));
+    expect(tester.getSize(address).width, lessThan(800));
+    expect(
+        find.text(locals.welcomeRestoreBackup).hitTestable(), findsOneWidget);
+    tester.view.physicalSize = const Size(740, 520);
+    await settle(tester);
+    await tester.ensureVisible(address);
+    await tester.pump();
+    expect(address.hitTestable(), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(MaterialApp(
+      localizationsDelegates: AppLocalizations.localizationsDelegates,
+      supportedLocales: AppLocalizations.supportedLocales,
+      home: const AddServerScreen(),
+    ));
+    await settle(tester);
+    expect(find.text(locals.protectedServer), findsNothing);
+    await tester.enterText(
+        find.byType(TextField).first, 'https://invidious.nerdvpn.de');
+    await settle(tester);
+    expect(find.text(locals.nerdVpnManualKey), findsOneWidget);
+    expect(find.text(locals.nerdVpnSignInAndAdd), findsNothing);
+    expect(find.text(locals.testAndAddServer), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.linux));
+
+  testWidgets('Linux offers cookie sign-in without an Android browser',
+      (tester) async {
+    tester.view.physicalSize = const Size(1280, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    const account = Server(id: 'account', url: 'https://same.example');
+    await tester.runAsync(() => db.upsertServer(account));
+    await tester.pumpWidget(BlocProvider<AppCubit>.value(
+      value: app,
+      child: MaterialApp(
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: const ManageSingleServerScreen(server: account),
+      ),
+    ));
+    await settle(tester);
+    expect(find.text('Sign in to protected server'), findsNothing);
+    expect(find.text('Log in with token'), findsNothing);
+    expect(find.text('Instance certificate'), findsOneWidget);
+    await tester.tap(find.text('Log in with cookie'));
+    await settle(tester);
+    expect(find.byType(AlertDialog), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.linux));
 
   for (final tv in [false, true]) {
     testWidgets('Welcome offers independent optional service opt-ins, TV=$tv',

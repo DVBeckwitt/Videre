@@ -12,10 +12,13 @@ import 'package:dio/dio.dart';
 import 'package:ffmpeg_kit_flutter_new_audio/ffmpeg_kit_config.dart';
 import 'package:ffmpeg_kit_flutter_new_audio/ffmpeg_session.dart';
 import 'package:ffmpeg_kit_flutter_new_audio/ffprobe_kit.dart';
+import 'package:ffmpeg_kit_flutter_new_audio/media_information.dart';
 import 'package:logging/logging.dart';
 import 'package:path/path.dart' as path;
 
 import 'download_space.dart';
+import '../../utils/app_storage.dart';
+import 'linux_media_tools.dart';
 
 /// Encode chapter ranges for FFmpeg's metadata demuxer.
 String videoChapterMetadata(List<VideoChapter> chapters, Duration duration) {
@@ -268,29 +271,34 @@ Future<AudioExportInfo> probeAudioExport(
     throw const FormatException('Empty audio export file');
   }
   final demuxer = _inputDemuxer(audio, audio.musicFormat);
-  final session = await FFprobeKit.getMediaInformationFromCommandArguments([
-    '-v',
-    'error',
-    '-of',
-    'json',
-    '-show_format',
-    '-show_streams',
-    '-protocol_whitelist',
-    'file',
-    '-f',
-    demuxer,
-    '-i',
-    input,
-  ]);
-  if (token.isCancelled) throw token.cancelError!;
-  final parsed = session.getMediaInformation();
+  final MediaInformation? parsed;
+  if (usesLinuxStorage) {
+    parsed = await probeLinuxMedia(input, token, demuxer: demuxer);
+  } else {
+    final session = await FFprobeKit.getMediaInformationFromCommandArguments([
+      '-v',
+      'error',
+      '-of',
+      'json',
+      '-show_format',
+      '-show_streams',
+      '-protocol_whitelist',
+      'file',
+      '-f',
+      demuxer,
+      '-i',
+      input,
+    ]);
+    if (token.isCancelled) throw token.cancelError!;
+    parsed = (await session.getReturnCode())?.isValueSuccess() == true
+        ? session.getMediaInformation()
+        : null;
+  }
   final streams = parsed?.getStreams() ?? const [];
   final track =
       streams.where((stream) => stream.getType() == 'audio').firstOrNull;
   final codec = track?.getCodec();
-  if (!((await session.getReturnCode())?.isValueSuccess() ?? false) ||
-      codec == null ||
-      codec.isEmpty) {
+  if (codec == null || codec.isEmpty) {
     throw const FormatException('Could not verify the local audio file');
   }
   // A progressive MP4 can contain a longer video track. The container's
@@ -432,24 +440,33 @@ Future<void> runMusicDownloadMux({
       video.musicPolicy?.quality.targetBitrate == null &&
       _inputDemuxer(video, inputFormat) == 'matroska' &&
       (sourceCodec == null || sourceCodec.trim().isEmpty)) {
-    final session = await FFprobeKit.getMediaInformationFromCommandArguments([
-      '-v',
-      'error',
-      '-of',
-      'json',
-      '-select_streams',
-      'a:0',
-      '-show_entries',
-      'stream=codec_name',
-      '-protocol_whitelist',
-      'file',
-      '-f',
-      'matroska',
-      '-i',
-      input,
-    ]);
-    sourceCodec =
-        session.getMediaInformation()?.getStreams().firstOrNull?.getCodec();
+    if (usesLinuxStorage) {
+      final probe = await probeLinuxMedia(input, token, demuxer: 'matroska');
+      sourceCodec = probe
+          .getStreams()
+          .where((stream) => stream.getType() == 'audio')
+          .firstOrNull
+          ?.getCodec();
+    } else {
+      final session = await FFprobeKit.getMediaInformationFromCommandArguments([
+        '-v',
+        'error',
+        '-of',
+        'json',
+        '-select_streams',
+        'a:0',
+        '-show_entries',
+        'stream=codec_name',
+        '-protocol_whitelist',
+        'file',
+        '-f',
+        'matroska',
+        '-i',
+        input,
+      ]);
+      sourceCodec =
+          session.getMediaInformation()?.getStreams().firstOrNull?.getCodec();
+    }
     if (token.isCancelled) throw token.cancelError!;
     if (sourceCodec == null) {
       throw StateError('Could not identify the audio codec');
@@ -470,6 +487,7 @@ Future<void> runMusicDownloadMux({
 /// Joins native execution before the caller removes the input or output files.
 Future<void> runDownloadMux(List<String> args, CancelToken token) async {
   if (token.isCancelled) throw token.cancelError!;
+  if (usesLinuxStorage) return runLinuxMux(args, token);
   final session = await FFmpegSession.create(args);
   if (token.isCancelled) throw token.cancelError!;
   if (session.getSessionId() == null) {

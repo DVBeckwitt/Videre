@@ -7,6 +7,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:clipious/l10n/generated/app_localizations.dart';
 import 'package:clipious/app/states/app.dart';
+import 'package:clipious/desktop/desktop_navigation.dart';
+import 'package:clipious/desktop/platform.dart';
 import 'package:clipious/downloads/views/components/download_app_bar_button.dart';
 import 'package:clipious/globals.dart';
 import 'package:clipious/home/models/db/home_layout.dart';
@@ -239,6 +241,7 @@ class _MainScreenState extends State<MainContentScreen> {
   void initState() {
     super.initState();
 
+    if (isLinuxDesktop) return;
     notificationChannelsReady.addListener(_listenWhenNotificationsReady);
     _listenWhenNotificationsReady();
   }
@@ -316,6 +319,56 @@ class _MainScreenState extends State<MainContentScreen> {
         _activeTabRefresh = ActiveTabRefreshController();
       }
       late final layout = settings.appLayout;
+      if (isLinuxDesktop) {
+        final sections = desktopSections(settings);
+        final routes = [
+          for (final section in sections) section.route!,
+          const MainMusicRoute(),
+        ];
+        final first = sections.indexOf(
+            layout.elementAtOrNull(appState.firstIndex) ?? HomeDataSource.home);
+        final startup = first < 0 ? 0 : first;
+        return AutoTabsRouter(
+          key: ValueKey((
+            sessionKey,
+            appState.sessionRevision,
+            appState.server?.url,
+            sections.join(',')
+          )),
+          routes: routes,
+          homeIndex: startup,
+          duration: Duration.zero,
+          builder: (context, child) {
+            final tabs = AutoTabsRouter.of(context, watch: true);
+            _initializeStartupTab(tabs, startup);
+            final source = sections.elementAtOrNull(tabs.activeIndex);
+            return Scaffold(
+              backgroundColor: colorScheme.surface,
+              appBar: source == null
+                  ? null
+                  : AppBar(
+                      centerTitle: false,
+                      automaticallyImplyLeading: false,
+                      title: Text(source.getLabel(locals)),
+                      actions: [
+                        if (source == HomeDataSource.subscription)
+                          IconButton(
+                            tooltip: locals.manageSubscriptions,
+                            onPressed: () =>
+                                openSubscriptionManagement(context),
+                            icon: const Icon(Icons.checklist),
+                          ),
+                        const AppBarDownloadButton(),
+                      ],
+                    ),
+              body: ActiveTabRefreshScope(
+                controller: _activeTabRefresh,
+                child: child,
+              ),
+            );
+          },
+        );
+      }
       late final phoneNavigation = (settings.savedPhoneNavigation ??
               PhoneNavigation.fromLegacy(layout, appState.firstIndex))
           .available(searchHistory: settings.useSearchHistory);

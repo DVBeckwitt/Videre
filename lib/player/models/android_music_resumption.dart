@@ -1,6 +1,6 @@
 import '../../downloads/services/explicit_music_download.dart';
 
-enum AndroidMusicResumeSource { device, download, online }
+enum AndroidMusicResumeSource { device, download, online, automaticFile }
 
 /// Origin proof for the mounted occurrence of the active Music checkpoint.
 /// Do not store stream URLs, credentials, or device document URIs here.

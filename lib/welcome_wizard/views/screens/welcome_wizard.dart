@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:clipious/l10n/generated/app_localizations.dart';
 import 'package:clipious/app/states/app.dart';
+import 'package:clipious/desktop/platform.dart';
 import 'package:clipious/router.dart';
 import 'package:clipious/settings/states/server_list_settings.dart';
 import 'package:clipious/settings/states/settings.dart';
@@ -74,12 +75,14 @@ class WelcomeWizardScreen extends StatelessWidget {
                 ),
               ],
             );
-            return Scaffold(
+            final setup = Scaffold(
               resizeToAvoidBottomInset: false,
               extendBodyBehindAppBar: true,
               backgroundColor: colors.surface,
               body: SafeArea(
-                  top: true,
+                  minimum: isLinuxDesktop
+                      ? const EdgeInsets.symmetric(vertical: 20)
+                      : EdgeInsets.zero,
                   child: Column(
                       crossAxisAlignment: CrossAxisAlignment.center,
                       children: [
@@ -121,20 +124,26 @@ class WelcomeWizardScreen extends StatelessWidget {
                                 )
                               : const ManagerServersView(showAdvanced: false),
                         ),
-                        Padding(
-                          padding: const EdgeInsets.all(8.0),
-                          child: FilledButton.tonal(
-                              onPressed: server != null
-                                  ? () {
-                                      AutoRouter.of(context)
-                                          .replace(const MainRoute())
-                                          .then((value) =>
-                                              cubit.getSelectedServer());
-                                    }
-                                  : null,
-                              child: Text(locals.startUsingClipious)),
-                        )
+                        if (!isLinuxDesktop || server != null)
+                          Padding(
+                            padding: const EdgeInsets.all(8.0),
+                            child: FilledButton.tonal(
+                                onPressed: server != null
+                                    ? () {
+                                        AutoRouter.of(context)
+                                            .replace(const MainRoute())
+                                            .then((value) =>
+                                                cubit.getSelectedServer());
+                                      }
+                                    : null,
+                                child: Text(locals.startUsingClipious)),
+                          )
                       ])),
+            );
+            if (!isLinuxDesktop) return setup;
+            return ColoredBox(
+              color: colors.surface,
+              child: Center(child: SizedBox(width: 680, child: setup)),
             );
           },
         ),

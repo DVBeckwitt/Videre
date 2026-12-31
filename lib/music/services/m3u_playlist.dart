@@ -20,9 +20,21 @@ bool _isWindowsPathComponent(String component) =>
     !_windowsInvalidCharacter.hasMatch(component) &&
     !_windowsDeviceName.hasMatch(component);
 
-/// A file coordinate reported by the Android document picker or Music index.
+/// A file coordinate reported by the document picker or Music index.
 /// It is used only for matching and writing playlist text.
 typedef M3uLocation = ({String volume, String path});
+
+M3uLocation? linuxM3uLocation(Uri uri) {
+  if (uri.scheme != 'file' ||
+      uri.authority.isNotEmpty ||
+      !uri.hasAbsolutePath ||
+      uri.hasQuery ||
+      uri.hasFragment) {
+    return null;
+  }
+  return m3uLocation(
+      {'volume': 'linux', 'path': uri.toFilePath(windows: false).substring(1)});
+}
 
 M3uLocation? m3uLocation(Object? value) {
   if (value is! Map || value['volume'] is! String || value['path'] is! String) {

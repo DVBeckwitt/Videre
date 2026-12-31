@@ -14,6 +14,8 @@ import 'package:clipious/utils/sembast_sqflite_database.dart';
 import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import '../support/fake_linux_network_manager.dart';
+
 String _id(String text) => sha256.convert(utf8.encode(text)).toString();
 
 class _Player extends Fake implements PlayerCubit {}
@@ -206,6 +208,23 @@ void main() {
     expect(requests, 1);
     expect(downloads.entries, hasLength(1));
     expect(downloads.errors, isEmpty);
+  });
+
+  test('Linux Wi-Fi-only podcasts check NetworkManager before every download',
+      () async {
+    await database.saveSetting(SettingsValue('downloads-wifi-only', 'true'));
+    final network = FakeLinuxNetworkManager();
+    final owner = database.forProfile(database.profileId);
+    final linux = PodcastDownloads.forProfile(owner, owner.profileId,
+        documentsDirectory: () async => directory);
+    services.add(linux);
+    await linux.download(feed, episode);
+    expect(requests, 0);
+    expect(linux.errors[episode.id], contains('Wi-Fi'));
+    network.setType('802-11-wireless');
+    await linux.download(feed, episode);
+    expect(requests, 1);
+    expect(linux.entries, hasLength(1));
   });
 
   test('losing Wi-Fi cancels an active Wi-Fi-only download without completion',

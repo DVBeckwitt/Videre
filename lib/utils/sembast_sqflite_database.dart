@@ -22,10 +22,10 @@ import 'package:clipious/videos/models/db/progress.dart';
 import 'package:clipious/videos/models/music_metadata.dart';
 import 'package:clipious/videos/models/video_chapter.dart';
 import 'package:path/path.dart' as p;
-import 'package:path_provider/path_provider.dart';
 import 'package:sembast/sembast_memory.dart';
 import 'package:sembast_sqflite/sembast_sqflite.dart';
 import 'package:sqflite/sqflite.dart' as sqflite;
+import 'package:sqflite_common_ffi/sqflite_ffi.dart' as ffi;
 import 'package:uuid/uuid.dart';
 
 import '../playback_sync/playback_sync.dart';
@@ -45,6 +45,7 @@ import '../recommendations/subscription_revision.dart';
 import '../videos/models/sponsor_segment_types.dart';
 import '../videos/models/watch_video_selection.dart';
 import '../videos/services/watch_history.dart' show WatchStatus;
+import 'app_storage.dart';
 import 'backup.dart';
 import 'full_backup.dart';
 import 'journal_sqlite_factory.dart';
@@ -63,7 +64,7 @@ class SembastSqfDb extends IDbClient {
   static const _authoredMusicLyrics = 'authoredMusicLyrics';
 
   final Database _database;
-  sqflite.Database? _workerConnection;
+  sqflite.Database? _sqliteConnection;
   final String? _fixedProfileId;
   final Set<PlaybackHistoryWrite> _pendingHistory;
   final _profilesStore = stringMapStoreFactory.store('personProfiles');
@@ -397,14 +398,17 @@ class SembastSqfDb extends IDbClient {
       });
 
   static Future<SembastSqfDb> _open({bool independent = false}) async {
-    final docsDir = await getApplicationDocumentsDirectory();
-    final path = p.join(docsDir.path, 'clipious.db');
-    final sqlite =
-        JournalSqliteFactory(sqflite.databaseFactory, independent: independent);
+    final folder = await appStorageDirectory();
+    final path = p.join(folder.path, 'clipious.db');
+    final linux = usesLinuxStorage;
+    if (linux) ffi.sqfliteFfiInit();
+    final sqlite = JournalSqliteFactory(
+        linux ? ffi.databaseFactoryFfi : sqflite.databaseFactory,
+        independent: independent);
     try {
       final factory = getDatabaseFactorySqflite(sqlite);
       final client = SembastSqfDb(await _openDatabase(factory, path));
-      if (independent) client._workerConnection = sqlite.connection;
+      if (independent || linux) client._sqliteConnection = sqlite.connection;
       return client;
     } catch (_) {
       await sqlite.connection?.close();
@@ -536,8 +540,8 @@ class SembastSqfDb extends IDbClient {
     } finally {
       // The Sembast SQLite journal starts this close without awaiting it.
       // Sqflite serializes repeated closes on the handle, so this waits for
-      // native completion before WorkManager tears down its engine.
-      await _workerConnection?.close();
+      // native completion before a desktop reopen or a worker exit.
+      await _sqliteConnection?.close();
     }
   }
 

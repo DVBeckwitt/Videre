@@ -9,14 +9,17 @@ import 'music/services/music_prefetch_network_policy.dart';
 import 'music/views/screens/music.dart';
 import 'content_filter/community_filter.dart';
 import 'network/instance_certificates.dart';
+import 'network/linux_media_route.dart';
 import 'network/network_proxy.dart';
+import 'player/linux_audio.dart';
 import 'playback_sync/playback_sync.dart';
 import 'package:videre_recommendations/videre_recommendations.dart';
 import 'package:clipious/utils/upstream_licenses.dart';
 
 import 'package:dynamic_color/dynamic_color.dart';
 import 'package:auto_route/auto_route.dart' show StackRouter;
-import 'package:awesome_notifications/awesome_notifications.dart';
+import 'package:media_kit/media_kit.dart' show MediaKit;
+import 'package:river_player/river_player.dart' show LinuxVideoPlayer;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -86,6 +89,24 @@ Future<void> main() async {
 
   VidereWidgetsBinding();
   if (Platform.isAndroid) AndroidAudioService.install();
+  if (Platform.isLinux) {
+    MediaKit.ensureInitialized();
+    initializeLinuxAudio();
+    LinuxVideoPlayer.openMedia =
+        (uri, headers, isCurrent, inlineManifest, podcast) async {
+      final route = await LinuxMediaRoute.open(
+          uri: uri,
+          headers: headers,
+          isCurrent: isCurrent,
+          inlineManifest: inlineManifest,
+          podcast: podcast);
+      return (
+        uri: route.uri,
+        close: route.close,
+        isRetryableFailure: route.isRetryableFailure
+      );
+    };
+  }
   VidereRecommendations.registerLicenses();
   registerUpstreamUiLicenses();
 
@@ -98,7 +119,9 @@ Future<void> main() async {
       }
       await fileDb.syncOnStartup();
       await NetworkProxy.instance.initialize();
-      if (Platform.isAndroid) await InstanceCertificates.instance.initialize();
+      if (Platform.isAndroid || Platform.isLinux) {
+        await InstanceCertificates.instance.initialize();
+      }
     },
     selectServer: () => db.getCurrentlySelectedServer(),
     detectTelevision: isDeviceTv,
@@ -134,8 +157,7 @@ Future<void> main() async {
   });
   settings = SettingsCubit(SettingsState.init(), app);
   final player = PlayerCubit(PlayerState.init(null), settings,
-      ownAudioDecoder:
-          !kIsWeb && defaultTargetPlatform == TargetPlatform.android);
+      ownAudioDecoder: Platform.isAndroid || Platform.isLinux);
   final downloads = DownloadManagerCubit(const DownloadManagerState(), player,
       musicPrefetchPolicy: MusicPrefetchNetworkPolicy.instance,
       requestDownloadHostApproval: (origin, cancelled) async {
@@ -151,10 +173,12 @@ Future<void> main() async {
     return showDownloadHostApproval(context, origin, cancelled: cancelled);
   });
   unawaited(startOfflineDiscoveryRefresh(downloads));
-  final downloadNotifications =
-      !kIsWeb && defaultTargetPlatform == TargetPlatform.android
-          ? DownloadNotifications.android(notificationLocale)
-          : null;
+  final downloadNotifications = switch (defaultTargetPlatform) {
+    TargetPlatform.android => DownloadNotifications.android(notificationLocale),
+    TargetPlatform.linux =>
+      createLinuxDownloadNotifications(notificationLocale),
+    _ => null
+  };
   if (downloadNotifications != null) {
     void syncDownloadNotifications(DownloadManagerState state) {
       if (notificationChannelsReady.value &&
@@ -178,7 +202,7 @@ Future<void> main() async {
   WidgetsBinding.instance.addPostFrameCallback((_) {
     unawaited(configureBackgroundService(settings));
     unawaited(startPodcastBackgroundRefresh());
-    unawaited(_setHighRefreshRate());
+    if (Platform.isAndroid) unawaited(_setHighRefreshRate());
   });
   runApp(VidereFeedbackHost(
     child: MultiBlocProvider(providers: [
@@ -215,6 +239,16 @@ class _MyAppState extends State<MyApp> {
   Route<void>? _openedAudioPage;
   VoidCallback? _retireOpenedAudio;
   Object? _announcedPlaybackSource;
+
+  @override
+  void initState() {
+    super.initState();
+    if (Platform.isLinux && Platform.environment['VIDERE_LINUX_SMOKE'] == '1') {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) debugPrint('Videre Linux ready');
+      });
+    }
+  }
 
   void _announcePlaybackInstance(BuildContext context, PlayerState state) {
     final video = state.currentlyPlaying;
@@ -309,14 +343,14 @@ class _MyAppState extends State<MyApp> {
         !app.state.sessionRecoveryRequired;
     app.clearSessionNotifications = () async {
       await widget.downloadNotifications?.clear();
-      await AwesomeNotifications().dismissAllNotifications();
+      await dismissSessionNotifications();
     };
     app.beforeAccountSwitch = () async {
       await downloads.pauseForProfileSwitch();
       await widget.downloadNotifications?.clear();
       await PodcastDownloads.forProfile(db, db.profileId).cancelAll();
       await player.prepareForProfileSwitch();
-      await AwesomeNotifications().dismissAllNotifications();
+      await dismissSessionNotifications();
     };
     app.afterAccountSwitch = () async {
       unawaited(communityFilters.reloadForProfile());

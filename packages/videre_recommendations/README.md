@@ -1,10 +1,21 @@
 # Videre local recommendations
 
-Android-only Flutter plugin containing extracted Flow video and music algorithms.
+Android and Linux share the extracted Flow video and music algorithms.
 See `ATTRIBUTION.md` for the exact upstream revision and adaptation ledger.
 
-The method channel is `videre/recommendations`, method `evaluate`. The request
-contains `domain`, `state`, `candidates`, `events`, `nowMs`, `seed`, and `surface`,
+Android uses method `evaluate` on the `videre/recommendations` channel. Linux
+uses a single stateless worker over private standard input and output pipes.
+The Linux build compiles the same Kotlin evaluators, Snowball stemmers and
+language resources and bundles a minimal Java 21 runtime. Linux uses the ICU4J
+word dictionaries for unspaced text, where Android provides ICU through
+`java.text.BreakIterator`. The worker exits on EOF or after one idle minute.
+
+The Linux bundle includes the [ICU4J 76.1 notices](https://github.com/unicode-org/icu/blob/release-76-1/LICENSE)
+and [Apache 2.0 license](https://www.apache.org/licenses/LICENSE-2.0.txt) for
+Kotlin stdlib, JetBrains annotations, Gson and Error Prone annotations in
+`lib/recommendations/licenses`. Java notices are in `lib/recommendations/runtime/legal`.
+
+The request contains `domain`, `state`, `candidates`, `events`, `nowMs`, `seed`, and `surface`,
 with optional `subscriptionChannels`, `explicitInterests`, and
 `subscriptionInterests`. The domain can be `video` or `music`. An empty state
 starts cold. The result is `{schemaVersion, domain, state, ranked, summary}`.

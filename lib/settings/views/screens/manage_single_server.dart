@@ -1,4 +1,5 @@
 import 'package:clipious/network/instance_certificates.dart';
+import 'package:clipious/desktop/platform.dart';
 import 'package:clipious/settings/views/components/instance_certificate_dialog.dart';
 import 'package:clipious/settings/views/components/server_account_dialogs.dart';
 import 'package:clipious/settings/views/components/media_companion_dialog.dart';
@@ -170,7 +171,8 @@ class ManageSingleServerScreen extends StatelessWidget {
                               authenticating: state.authenticating,
                               onCheck: cubit.checkApiAccess,
                               onSaveKey: cubit.setApiKey,
-                              onSignIn: state.usesNerdVpnAccountSignIn
+                              onSignIn: !isLinuxDesktop &&
+                                      state.usesNerdVpnAccountSignIn
                                   ? () => runServerAccountAction(
                                       context, cubit.logInWithToken)
                                   : null,
@@ -207,31 +209,35 @@ class ManageSingleServerScreen extends StatelessWidget {
                             if (!state.usesNerdVpnAccountSignIn &&
                                 !(NerdVpnAccess.supports(server) &&
                                     isNerdVpnOnionUrl(server.url))) ...[
-                              SettingsTile.navigation(
-                                leading: const Icon(Icons.shield_outlined),
-                                enabled: !state.authenticating,
-                                title: Text(locals.protectedServerSignIn),
-                                description: Text(
-                                    locals.protectedServerSignInDescription),
-                                onPressed: (context) => runServerAccountAction(
-                                    context, cubit.logInProtected),
-                              ),
-                              SettingsTile(
-                                leading: server.authToken?.isNotEmpty ?? false
-                                    ? const Icon(Icons.check)
-                                    : const Icon(Icons.token),
-                                enabled: !state.authenticating &&
-                                    (!isLoggedIn ||
-                                        NerdVpnAccess.supports(server)) &&
-                                    !state.hasBasicAuth,
-                                title: Text(locals.tokenLogin),
-                                value: loginDescription(
-                                    server.authToken,
-                                    locals.tokenLoginDescription,
-                                    locals.instanceCertificateTokenLogin),
-                                onPressed: (context) => runServerAccountAction(
-                                    context, cubit.logInWithToken),
-                              ),
+                              if (!isLinuxDesktop)
+                                SettingsTile.navigation(
+                                  leading: const Icon(Icons.shield_outlined),
+                                  enabled: !state.authenticating,
+                                  title: Text(locals.protectedServerSignIn),
+                                  description: Text(
+                                      locals.protectedServerSignInDescription),
+                                  onPressed: (context) =>
+                                      runServerAccountAction(
+                                          context, cubit.logInProtected),
+                                ),
+                              if (!isLinuxDesktop)
+                                SettingsTile(
+                                  leading: server.authToken?.isNotEmpty ?? false
+                                      ? const Icon(Icons.check)
+                                      : const Icon(Icons.token),
+                                  enabled: !state.authenticating &&
+                                      (!isLoggedIn ||
+                                          NerdVpnAccess.supports(server)) &&
+                                      !state.hasBasicAuth,
+                                  title: Text(locals.tokenLogin),
+                                  value: loginDescription(
+                                      server.authToken,
+                                      locals.tokenLoginDescription,
+                                      locals.instanceCertificateTokenLogin),
+                                  onPressed: (context) =>
+                                      runServerAccountAction(
+                                          context, cubit.logInWithToken),
+                                ),
                               SettingsTile(
                                 leading: server.sidCookie?.isNotEmpty ?? false
                                     ? const Icon(Icons.check)
@@ -242,7 +248,9 @@ class ManageSingleServerScreen extends StatelessWidget {
                                 title: Text(locals.cookieLogin),
                                 value: loginDescription(
                                     server.sidCookie,
-                                    locals.cookieLoginDescription,
+                                    isLinuxDesktop
+                                        ? locals.invidiousAccount
+                                        : locals.cookieLoginDescription,
                                     locals.instanceCertificateCookieLogin),
                                 onPressed: showLogInWithCookiesDialog,
                               ),

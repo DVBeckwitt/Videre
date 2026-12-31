@@ -270,12 +270,14 @@ class _AdjacentMusicPreparation {
   Future<Video?> _downloadedOpening(Video entry, IDbClient database,
       ActivityInstanceRoute activity, bool Function() current) async {
     bool admitted() => current() && activity.isCurrentPrimary();
-    final saved = await prepareDownloadedPlaybackVideo(
+    if (musicPrefersServer(database, entry)) return null;
+    final saved = await player._prepareLocalPlayback(
         database: database,
         video: entry,
         server: activity.primary,
         requireSelectedAccount: !activity.requiresScopedPlayback,
         audioOnly: true,
+        music: true,
         isCurrent: admitted);
     if (saved == null || !admitted()) return null;
     return activity.requiresScopedPlayback
@@ -505,6 +507,19 @@ class _AdjacentMusicPreparation {
     }
   }
 
+  bool _sameLocalSource(Video staged, Video fresh) {
+    if (!staged.downloadPlaybackOnly) return false;
+    return switch ((staged.playbackSourceId, fresh.playbackSourceId)) {
+      (MatchedMusicFile a, MatchedMusicFile b) => identical(a.track, b.track),
+      (SavedMusicFile a, SavedMusicFile b) => a.sameFile(b),
+      (DownloadPlaybackSource a, DownloadPlaybackSource b) =>
+        a.download == b.download &&
+            admittedMusicDownload(staged) != null &&
+            admittedMusicDownload(fresh) != null,
+      _ => false,
+    };
+  }
+
   Future<Video?> forPlayback(Video entry, Video? downloaded) async {
     if (entry.explicitMusicDownload != null) {
       return player._explicitDownload(entry) == null ? null : entry;
@@ -555,10 +570,7 @@ class _AdjacentMusicPreparation {
     // Matching metadata alone cannot promote a speculative replacement.
     if (source.playbackSourceId is MusicAlternateUpload &&
         song.preparedOpening == null) return downloaded;
-    if (downloaded != null &&
-        (!source.downloadPlaybackOnly ||
-            admittedMusicDownload(source) !=
-                admittedMusicDownload(downloaded))) {
+    if (downloaded != null && !_sameLocalSource(source, downloaded)) {
       return downloaded;
     }
     if (downloaded == null && source.downloadPlaybackOnly) return null;
@@ -592,8 +604,7 @@ class _AdjacentMusicPreparation {
         !identical(db, database) ||
         activity == null ||
         !activity.isCurrentPrimary() ||
-        (downloaded == null && !_matchesActivity(route, activity)) ||
-        (downloaded != null && !route.matches(activity.primary)) ||
+        !_matchesActivity(route, activity) ||
         (downloaded == null &&
             CachedMusicPlayback.of(source) == null &&
             !_hasCurrentRetryLimit(route, database))) {

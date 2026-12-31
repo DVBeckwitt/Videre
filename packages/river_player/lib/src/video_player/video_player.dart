@@ -644,7 +644,9 @@ class VideoPlayerController extends ValueNotifier<VideoPlayerValue> {
       DataSource(
           sourceType: DataSourceType.file,
           loadId: _sourceGeneration + 1,
-          uri: 'file://${file.path}',
+          uri: !kIsWeb && defaultTargetPlatform == TargetPlatform.linux
+              ? file.absolute.uri.toString()
+              : 'file://${file.path}',
           showNotification: showNotification,
           title: title,
           author: author,

@@ -1,18 +1,31 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+
+import 'linux_wifi.dart';
 
 typedef DownloadConnectivity = ({bool wifi, bool online});
 
+final _linuxWifi = LinuxWifi();
+@visibleForTesting
+LinuxWifi? debugLinuxWifi;
+
+bool get _linux => !kIsWeb && defaultTargetPlatform == TargetPlatform.linux;
+
 const _network = MethodChannel('videre/network');
+bool get _hasNetworkPlugin =>
+    !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
 
 // Video Home and both download consumers share Android's single event sink.
-final _networkChanges =
-    const EventChannel('videre/network_changes').receiveBroadcastStream();
+final _networkChanges = _hasNetworkPlugin
+    ? const EventChannel('videre/network_changes').receiveBroadcastStream()
+    : const Stream<Object?>.empty();
 
 /// Keep repeated events because a method read can see an intervening outage.
-final Stream<DownloadConnectivity> downloadConnectivityChanges =
-    _networkChanges.map(_decodeConnectivity);
+Stream<DownloadConnectivity> get downloadConnectivityChanges => _linux
+    ? (debugLinuxWifi ?? _linuxWifi).changes.map(_decodeConnectivity)
+    : _networkChanges.map(_decodeConnectivity);
 
-final Stream<bool> wifiConnectivityChanges =
+Stream<bool> get wifiConnectivityChanges =>
     downloadConnectivityChanges.map((state) => state.wifi).distinct();
 
 /// Reports whether the app has a default network, including local and VPN routes.
@@ -32,6 +45,8 @@ DownloadConnectivity _decodeConnectivity(Object? value) => switch (value) {
     };
 
 Future<DownloadConnectivity> readDownloadConnectivity() async {
+  if (_linux) return (wifi: await isWifiConnected(), online: true);
+  if (!_hasNetworkPlugin) return (wifi: false, online: true);
   try {
     final value = await _network.invokeMethod<Object?>('readConnectivity');
     if (value != null) return _decodeConnectivity(value);
@@ -44,6 +59,8 @@ Future<DownloadConnectivity> readDownloadConnectivity() async {
 }
 
 Future<bool> isWifiConnected() async {
+  if (_linux) return (debugLinuxWifi ?? _linuxWifi).read();
+  if (!_hasNetworkPlugin) return false;
   try {
     return await _network.invokeMethod<bool>('isWifiConnected') ?? false;
   } on PlatformException {
@@ -57,6 +74,10 @@ Future<bool> isWifiConnected() async {
 /// Null indicates that the platform could not report connectivity.
 /// [requirePlugin] distinguishes an unsupported platform from an unknown state.
 Future<bool?> isNetworkConnected({bool requirePlugin = false}) async {
+  if (!_hasNetworkPlugin) {
+    if (requirePlugin) throw MissingPluginException();
+    return null;
+  }
   try {
     return await _network.invokeMethod<bool>('isNetworkConnected');
   } on PlatformException {
@@ -126,6 +147,7 @@ final Stream<NetworkRouteSnapshot> networkRouteChanges = _networkChanges
     .cast<NetworkRouteSnapshot>();
 
 Future<NetworkRouteSnapshot?> readNetworkRoute() async {
+  if (!_hasNetworkPlugin) return null;
   try {
     return NetworkRouteSnapshot.decode(
         await _network.invokeMethod<Object?>('readConnectivity'));

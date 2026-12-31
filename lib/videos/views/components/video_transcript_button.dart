@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'package:clipious/desktop/platform.dart';
+import 'package:clipious/utils/linux_files.dart';
 import 'package:clipious/search/views/components/voice_search_field.dart';
 import 'package:clipious/utils/motion.dart';
 import 'package:clipious/globals.dart';
@@ -155,6 +157,7 @@ class _VideoTranscriptSheetState extends State<_VideoTranscriptSheet> {
   bool _saving = false;
 
   bool get _canSaveFile =>
+      isLinuxDesktop ||
       !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
 
   Caption get _selectedCaption => widget.video.captions[_selectedCaptionIndex];
@@ -319,11 +322,14 @@ class _VideoTranscriptSheetState extends State<_VideoTranscriptSheet> {
     ScaffoldMessenger.of(context).hideCurrentSnackBar();
     setState(() => _saving = true);
     try {
-      final saved = await _files.invokeMethod<bool>('save', {
-        'name': '$baseName.txt',
-        'text': text,
-        'mimeType': 'text/plain',
-      });
+      final saved = isLinuxDesktop
+          ? await LinuxFiles.saveText(
+              '$baseName.txt', text, () => mounted && _isCurrent)
+          : await _files.invokeMethod<bool>('save', {
+              'name': '$baseName.txt',
+              'text': text,
+              'mimeType': 'text/plain',
+            });
       if (saved == true) _showExportMessage(locals.transcriptSaved);
     } on Exception {
       _showExportMessage(locals.transcriptSaveFailed);

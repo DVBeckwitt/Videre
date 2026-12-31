@@ -11,6 +11,9 @@ import 'package:clipious/channels/models/channel_videos.dart';
 import 'package:clipious/comments/models/comment.dart';
 import 'package:clipious/comments/models/video_comments.dart';
 import 'package:clipious/comments/views/components/comments_container.dart';
+import 'package:clipious/desktop/desktop_navigation.dart';
+import 'package:clipious/desktop/desktop_queue.dart';
+import 'package:clipious/desktop/desktop_transport.dart';
 import 'package:clipious/downloads/states/download_manager.dart';
 import 'package:clipious/downloads/models/downloaded_video.dart';
 import 'package:clipious/globals.dart' as globals;
@@ -73,6 +76,8 @@ import 'package:clipious/videos/views/components/video_thumbnail.dart';
 import 'package:clipious/videos/views/screens/video.dart';
 import 'package:clipious/videos/views/tv/screens/video_grid_view.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart'
+    show debugDefaultTargetPlatformOverride;
 import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:file/local.dart';
@@ -1568,6 +1573,75 @@ void main() {
     expect(find.text('Playlists'), findsOneWidget);
     expect(find.byType(NavigationBar), findsNothing);
     await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets(
+      'Linux desktop retains navigation and transport across routed pages',
+      (tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+    try {
+      await _pumpHomepage(tester, const Size(1280, 780));
+      final sidebar = find.byType(DesktopSidebar);
+      final transport = find.byType(DesktopTransport);
+      expect(sidebar, findsOneWidget);
+      expect(transport, findsOneWidget);
+      expect(find.byType(NavigationBar), findsNothing);
+      expect(tester.getSize(sidebar).width, greaterThan(200));
+      expect(tester.getRect(transport).bottom, 780);
+      expect(tester.getRect(sidebar).bottom, tester.getRect(transport).top);
+      await tester.tap(find.byKey(const ValueKey('desktop-music')));
+      await tester.pumpAndSettle();
+      expect(find.byType(MainMusicTab), findsOneWidget);
+      expect(
+          tester.widget<DesktopSidebar>(sidebar).current, MainMusicRoute.name);
+      await tester.tap(find.byKey(const ValueKey('desktop-history')));
+      await tester.pumpAndSettle();
+      expect(tester.widget<DesktopSidebar>(sidebar).current, HistoryRoute.name);
+      await tester.tap(find.byKey(const ValueKey('desktop-settings')));
+      await tester.pumpAndSettle();
+      expect(
+          tester.widget<DesktopSidebar>(sidebar).current, SettingsRoute.name);
+      expect(transport, findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('desktop-home')));
+      await tester.pumpAndSettle();
+      expect(tester.widget<DesktopSidebar>(sidebar).current, HomeRoute.name);
+      expect(find.byType(Player), findsOneWidget);
+    } finally {
+      debugDefaultTargetPlatformOverride = null;
+    }
+  });
+
+  testWidgets(
+      'Linux desktop queue docks, resizes and overlays a narrow viewport',
+      (tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+    try {
+      await _pumpHomepage(tester, const Size(1440, 820), firstIndex: 3);
+      expect(tester.widget<DesktopSidebar>(find.byType(DesktopSidebar)).current,
+          HistoryRoute.name);
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyJ);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await tester.pumpAndSettle();
+      final pane = find.byType(DesktopQueue);
+      final splitter = find.byKey(const ValueKey('desktop-queue-splitter'));
+      final firstWidth = tester.getSize(pane).width;
+      await tester.drag(splitter, const Offset(-80, 0));
+      await tester.pumpAndSettle();
+      expect(tester.getSize(pane).width, greaterThan(firstWidth));
+      tester.view.physicalSize = const Size(740, 520);
+      await tester.pumpAndSettle();
+      expect(splitter, findsNothing);
+      expect(pane, findsOneWidget);
+      expect(tester.widget<DesktopSidebar>(find.byType(DesktopSidebar)).compact,
+          isTrue);
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      expect(pane, findsNothing);
+      expect(find.byType(DesktopTransport), findsOneWidget);
+    } finally {
+      debugDefaultTargetPlatformOverride = null;
+    }
   });
 
   testWidgets('phone queue stays reachable in overflow and preserves the tab',

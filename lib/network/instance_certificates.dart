@@ -1,11 +1,16 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data' show BytesBuilder;
 
 import 'package:crypto/crypto.dart';
+import 'package:file_selector/file_selector.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:logging/logging.dart';
+import 'package:path/path.dart' as path;
+import 'package:uuid/uuid.dart';
 
+import '../utils/app_storage.dart';
 import 'nerdvpn_origin.dart';
 import 'network_proxy.dart';
 import 'reloadable_http_client.dart';
@@ -17,6 +22,7 @@ class InstanceCertificates extends ChangeNotifier {
   static final instance = InstanceCertificates._();
   static const _channel = MethodChannel('videre/proxy');
   static const _files = MethodChannel('videre/files');
+  static const _linux = MethodChannel('videre/instance_certificate');
   static const _maxBytes = 64 * 1024;
   static const _begin = '-----BEGIN CERTIFICATE-----';
   static const _end = '-----END CERTIFICATE-----';
@@ -97,7 +103,25 @@ class InstanceCertificates extends ChangeNotifier {
   }
 
   Future<String?> pickCertificate() async {
-    final bytes = await _files.invokeMethod<Uint8List>('openCertificate');
+    final Uint8List? bytes;
+    if (usesLinuxStorage) {
+      final file = await openFile(acceptedTypeGroups: [
+        const XTypeGroup(
+            label: 'X.509', extensions: ['pem', 'cer', 'crt', 'der'])
+      ]);
+      if (file == null) return null;
+      if (await file.length() > _maxBytes) throw const FormatException();
+      final data = BytesBuilder(copy: false);
+      await for (final chunk in file.openRead()) {
+        if (data.length + chunk.length > _maxBytes) {
+          throw const FormatException();
+        }
+        data.add(chunk);
+      }
+      bytes = data.takeBytes();
+    } else {
+      bytes = await _files.invokeMethod<Uint8List>('openCertificate');
+    }
     if (bytes == null) return null;
     if (bytes.isEmpty || bytes.length > _maxBytes) {
       throw const FormatException();
@@ -107,14 +131,66 @@ class InstanceCertificates extends ChangeNotifier {
 
   Future<void> initialize() async {
     try {
-      final saved = await _channel
-          .invokeMapMethod<String, String>('getInstanceCertificates');
+      final saved = usesLinuxStorage
+          ? await _linuxCertificates()
+          : await _channel
+              .invokeMapMethod<String, String>('getInstanceCertificates');
       _load(saved ?? {});
-    } on PlatformException catch (error) {
+    } on Exception catch (error) {
+      if (!usesLinuxStorage && error is! PlatformException) rethrow;
       _load({});
       Logger('InstanceCertificates')
-          .warning('Cannot load certificates (${error.code}).');
+          .warning('Cannot load certificates (${error.runtimeType}).');
     }
+  }
+
+  Future<void> _validateLinux(Uint8List der) async {
+    if (await _linux.invokeMethod<bool>('validate', der) != true) {
+      throw const FormatException('Invalid X.509 certificate');
+    }
+  }
+
+  Future<Map<String, String>> _linuxCertificates(
+      {String? origin, String? certificate}) async {
+    final folder = await appStorageDirectory();
+    final file = File(path.join(folder.path, 'instance-certificates.json'));
+    final saved = <String, String>{};
+    if (await file.exists()) {
+      final stored = jsonDecode(await file.readAsString());
+      if (stored is! Map<String, dynamic>) throw const FormatException();
+      for (final entry in stored.entries) {
+        if (originFor(entry.key) != entry.key || entry.value is! String) {
+          continue;
+        }
+        try {
+          final der = _decode(entry.value as String);
+          await _validateLinux(der);
+          saved[entry.key] = _pem(der);
+        } on FormatException {
+          Logger('InstanceCertificates')
+              .warning('Ignoring an invalid saved certificate.');
+        }
+      }
+    }
+    if (origin == null) return saved;
+    if (certificate == null) {
+      saved.remove(origin);
+    } else {
+      saved[origin] = certificate;
+    }
+    final contents = jsonEncode(saved);
+    final temporary = File('${file.path}.${const Uuid().v4()}.tmp');
+    try {
+      await temporary.writeAsString(contents, flush: true);
+      await temporary.rename(file.path);
+    } finally {
+      if (await temporary.exists()) await temporary.delete();
+    }
+    if (await file.readAsString() != contents) {
+      throw const FileSystemException(
+          'Could not verify instance certificates.');
+    }
+    return saved;
   }
 
   void _load(Map<String, String> saved) {
@@ -150,8 +226,12 @@ class InstanceCertificates extends ChangeNotifier {
       final previous = fingerprintFor(origin);
       _validating = true;
       try {
-        await _channel.invokeMethod<void>(
-            'validateInstanceCertificate', arguments);
+        if (usesLinuxStorage) {
+          await _validateLinux(_decode(certificate));
+        } else {
+          await _channel.invokeMethod<void>(
+              'validateInstanceCertificate', arguments);
+        }
       } finally {
         _validating = false;
       }
@@ -162,9 +242,12 @@ class InstanceCertificates extends ChangeNotifier {
     await proxy.changeCertificates(() async {
       final Map<String, String>? saved;
       try {
-        saved = await _channel.invokeMapMethod<String, String>(
-            'setInstanceCertificate', arguments);
-      } on PlatformException {
+        saved = usesLinuxStorage
+            ? await _linuxCertificates(origin: origin, certificate: certificate)
+            : await _channel.invokeMapMethod<String, String>(
+                'setInstanceCertificate', arguments);
+      } on Exception catch (error) {
+        if (!usesLinuxStorage && error is! PlatformException) rethrow;
         await initialize();
         rethrow;
       }

@@ -3651,6 +3651,22 @@ void main() {
     expect(incoming.disposed, isTrue);
   });
 
+  test('desktop volume scales both sides of a Music crossfade', () async {
+    final (outgoing, incoming) = await overlap();
+    await settings.setMusicPlaybackVolume(0.4);
+    player.setDesktopVolume(0.5);
+    await _until(
+        () =>
+            outgoing.volume > 0 &&
+            incoming.volume > 0 &&
+            (outgoing.volume + incoming.volume - 0.2).abs() < 0.003,
+        'App gain combines with the Music level without resetting fade gains');
+    player.setDesktopVolume(0);
+    await _until(() => outgoing.volume == 0 && incoming.volume == 0,
+        'Desktop mute silences both decoders');
+    expect(settings.state.musicPlaybackVolume, 0.4);
+  });
+
   test('Music volume follows both decoders through automatic promotion',
       () async {
     final (outgoing, incoming) = await overlap();

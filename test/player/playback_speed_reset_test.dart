@@ -201,6 +201,7 @@ void main() {
   late TestSettingsCubit settings;
   late TestPlayerCubit player;
   late double nativeVideoSpeed;
+  late double nativeVideoVolume;
   late double nativeVideoPitch;
   late Size? nativeVideoSize;
   late bool rejectDoubleSpeed;
@@ -233,6 +234,7 @@ void main() {
     // Use combined streams for audio as well, without any network requests.
     player = TestPlayerCubit(PlayerState.init(null), settings);
     nativeVideoSpeed = 1;
+    nativeVideoVolume = 1;
     nativeVideoPitch = 1;
     nativeVideoSize = const Size(640, 360);
     rejectDoubleSpeed = false;
@@ -286,6 +288,9 @@ void main() {
         final location = call.arguments['location'] as int;
         videoSeeks.add(location);
         nativeVideoPosition = location;
+      }
+      if (call.method == 'setVolume') {
+        nativeVideoVolume = (call.arguments['volume'] as num).toDouble();
       }
       if (call.method == 'setPitch') {
         videoPitchCalls++;
@@ -341,6 +346,29 @@ void main() {
         player,
         settings,
       );
+
+  test('desktop volume reaches new and playing video decoders', () async {
+    player.setDesktopVolume(0.35);
+    final video = videoCubit();
+    try {
+      await video.playVideo(false);
+      expect(nativeVideoVolume, 0.35);
+      player.setDesktopVolume(0);
+      await _flush();
+      expect(nativeVideoVolume, 0);
+      player.setDesktopVolume(0.6);
+      await _flush();
+      expect(nativeVideoVolume, 0.6);
+      video.toggleVolume(false);
+      await _flush();
+      expect(nativeVideoVolume, 0);
+      video.toggleVolume(true);
+      await _flush();
+      expect(nativeVideoVolume, 0.6);
+    } finally {
+      await video.close();
+    }
+  });
 
   test('fresh Android VOD skips default tuning and a reused decoder resets it',
       () async {

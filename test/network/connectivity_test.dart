@@ -4,6 +4,8 @@ import 'package:clipious/network/connectivity.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import '../support/fake_linux_network_manager.dart';
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   final messenger =
@@ -11,6 +13,59 @@ void main() {
   const events = MethodChannel('videre/network_changes');
   const methods = MethodChannel('videre/network');
   const codec = StandardMethodCodec();
+
+  test('Linux video and podcast jobs share Wi-Fi until NetworkManager stops',
+      () async {
+    final manager = FakeLinuxNetworkManager();
+    final video = <DownloadConnectivity>[];
+    final podcast = <bool>[];
+    final downloads = downloadConnectivityChanges.listen(video.add);
+    final episodes = wifiConnectivityChanges.listen(podcast.add);
+    addTearDown(downloads.cancel);
+    addTearDown(episodes.cancel);
+    await Future<void>.delayed(Duration.zero);
+    expect(manager.monitoring, isTrue);
+    expect(video.single, (wifi: false, online: true));
+    expect(await isWifiConnected(), isFalse);
+
+    manager.setType('802-11-wireless');
+    await Future<void>.delayed(Duration.zero);
+    expect(await readDownloadConnectivity(), (wifi: true, online: true));
+    manager.setRunning(false);
+    await Future<void>.delayed(Duration.zero);
+    expect(await readDownloadConnectivity(), (wifi: false, online: true));
+    manager.setRunning(true);
+    await Future<void>.delayed(Duration.zero);
+    expect(video.map((state) => state.wifi), [false, true, false, true]);
+    expect(podcast, [false, true, false, true]);
+    await downloads.cancel();
+    expect(manager.monitoring, isTrue);
+    await episodes.cancel();
+    await Future<void>.delayed(Duration.zero);
+    expect(manager.monitoring, isFalse);
+  });
+
+  test('a late Linux Wi-Fi read cannot override a new wired route', () async {
+    final manager = FakeLinuxNetworkManager();
+    final pending = Completer<String>();
+    final reading = Completer<void>();
+    manager.readType = () {
+      reading.complete();
+      return pending.future;
+    };
+    final states = <bool>[];
+    final subscription = wifiConnectivityChanges.listen(states.add);
+    addTearDown(subscription.cancel);
+    await reading.future;
+    manager.readType = null;
+    manager.setType('802-3-ethernet');
+    await Future<void>.delayed(Duration.zero);
+    pending.complete('802-11-wireless');
+    await Future<void>.delayed(Duration.zero);
+    expect(states, [false]);
+    manager.readType = () => throw StateError('No NetworkManager permission');
+    expect(await readDownloadConnectivity(), (wifi: false, online: true));
+  });
 
   test('Home and download consumers share a single native listener', () async {
     var listens = 0;

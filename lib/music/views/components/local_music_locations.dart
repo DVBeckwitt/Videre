@@ -43,27 +43,30 @@ Future<void> showLocalMusicLocations(
                         subtitle: Text(locals.localMusicFolderAccess),
                         onTap: enabled ? library.chooseFolder : null,
                       ),
-                      ListTile(
-                        leading: const Icon(Icons.folder_shared_outlined),
-                        title: Text(locals.localMusicAddProviderFolder),
-                        subtitle: Text(locals.localMusicProviderFolderAccess),
-                        onTap: enabled ? library.chooseProviderFolder : null,
-                      ),
-                      if (!roots.any((root) => root.isSystem))
+                      if (!usesLinuxMusicFolders)
+                        ListTile(
+                          leading: const Icon(Icons.folder_shared_outlined),
+                          title: Text(locals.localMusicAddProviderFolder),
+                          subtitle: Text(locals.localMusicProviderFolderAccess),
+                          onTap: enabled ? library.chooseProviderFolder : null,
+                        ),
+                      if (!usesLinuxMusicFolders &&
+                          !roots.any((root) => root.isSystem))
                         ListTile(
                           leading: const Icon(Icons.library_music_outlined),
                           title: Text(locals.localMusicUseAndroidLibrary),
                           subtitle: Text(locals.localMusicAndroidLibraryAccess),
                           onTap: enabled ? library.chooseSystem : null,
                         ),
-                      ListTile(
-                        leading: const Icon(Icons.tune),
-                        title: Text(locals.localMusicTagSeparators),
-                        subtitle: Text(locals.localMusicTagSeparatorsSummary),
-                        onTap: enabled
-                            ? () => _showTagSeparators(context, library)
-                            : null,
-                      ),
+                      if (!usesLinuxMusicFolders)
+                        ListTile(
+                          leading: const Icon(Icons.tune),
+                          title: Text(locals.localMusicTagSeparators),
+                          subtitle: Text(locals.localMusicTagSeparatorsSummary),
+                          onTap: enabled
+                              ? () => _showTagSeparators(context, library)
+                              : null,
+                        ),
                       if (status != null)
                         Padding(
                           padding: const EdgeInsets.all(16),

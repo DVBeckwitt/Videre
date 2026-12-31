@@ -84,6 +84,21 @@ import 'music_selection_row.dart';
 import 'music_sound_sheet.dart';
 import 'music_wide_player_layout.dart';
 
+class MusicQueueHost extends InheritedWidget {
+  const MusicQueueHost(
+      {super.key, required this.enabled, required super.child});
+
+  final bool enabled;
+
+  static bool of(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<MusicQueueHost>()?.enabled ==
+      true;
+
+  @override
+  bool updateShouldNotify(MusicQueueHost oldWidget) =>
+      enabled != oldWidget.enabled;
+}
+
 /// Presentation only: commands still reach the existing mounted audio decoder.
 class MusicPlayer extends StatefulWidget {
   final bool television;
@@ -733,11 +748,12 @@ class _MusicPlayerState extends State<MusicPlayer>
     const landscapePlaySize = 64.0;
     const pinnedTransportHeight =
         landscapePlaySize + 2 * kMinInteractiveDimension;
+    final hostedQueue = !widget.television && MusicQueueHost.of(context);
     final view = LayoutBuilder(builder: (context, constraints) {
       final wide = constraints.maxWidth >= 640 && constraints.maxHeight >= 480;
       final wideTouch = wide && !widget.television;
-      final showQueue =
-          wideTouch ? _wideQueueVisible : _queueVisibility == true;
+      final showQueue = !hostedQueue &&
+          (wideTouch ? _wideQueueVisible : _queueVisibility == true);
       final sideQueue = wide && showQueue;
       final nowPlayingVisible = !showQueue || sideQueue;
       final interactiveArtwork =
@@ -765,7 +781,8 @@ class _MusicPlayerState extends State<MusicPlayer>
           !sideQueue &&
           constraints.maxWidth >= 480 &&
           constraints.maxWidth > constraints.maxHeight;
-      final portraitPhone = !wide && !shortLandscape && !widget.television;
+      final portraitPhone =
+          !wide && !shortLandscape && !widget.television && !hostedQueue;
       final viewportMode = shortLandscape
           ? 1
           : wide
@@ -828,7 +845,8 @@ class _MusicPlayerState extends State<MusicPlayer>
           seekStep: seekStep,
           showQueue: showQueue,
           onDevice: onDevice,
-          hideQueueButton: !widget.television && (wide || !shortLandscape),
+          hideQueueButton:
+              hostedQueue || !widget.television && (wide || !shortLandscape),
           portraitPhone: portraitPhone,
           songShortcuts: [
             if (compactHeader)
@@ -1009,6 +1027,9 @@ class _MusicPlayerState extends State<MusicPlayer>
                                             television: widget.television),
                                       ]),
                                 ),
+                                if (showSongShortcuts)
+                                  _MusicPlaybackSourceButton(
+                                      key: ValueKey(metadataOccurrence)),
                                 SizedBox(
                                     height: shortLandscape
                                         ? (tightLandscape ? 0 : 4)
@@ -1113,6 +1134,7 @@ class _MusicPlayerState extends State<MusicPlayer>
                           );
                         }))),
               ));
+      if (hostedQueue && !shortLandscape) return withOptions(nowPlaying);
       if (wideTouch) {
         return MusicWidePlayerLayout(
           nowPlaying: withOptions(nowPlaying),
@@ -1249,6 +1271,7 @@ class _MusicPlayerState extends State<MusicPlayer>
               ),
             ])
           : nowPlaying);
+      if (hostedQueue) return playerPanel;
       if (swipeQueue) {
         const footerActionWidth = 52.0;
         final sleepWidth = state.hasTimer
@@ -2276,6 +2299,92 @@ class _WaveformScrubberState extends State<_WaveformScrubber>
       future: _request?.peaks,
       builder: (context, snapshot) =>
           widget.builder(widget.isCurrent() ? snapshot.data : null),
+    );
+  }
+}
+
+class _MusicPlaybackSourceButton extends StatefulWidget {
+  const _MusicPlaybackSourceButton({super.key});
+
+  @override
+  State<_MusicPlaybackSourceButton> createState() =>
+      _MusicPlaybackSourceButtonState();
+}
+
+class _MusicPlaybackSourceButtonState
+    extends State<_MusicPlaybackSourceButton> {
+  bool _switching = false;
+  bool? _failedPreference;
+
+  @override
+  Widget build(BuildContext context) {
+    final preferServer = context
+        .select((PlayerCubit player) => player.preferServerForCurrentMusic);
+    if (preferServer == null) return const SizedBox.shrink();
+    final player = context.read<PlayerCubit>();
+    final app = context.read<AppCubit>();
+    final session = app.state;
+    final generation = player.playlistGeneration;
+    final queueId = player.state.currentQueueId;
+    final locals = AppLocalizations.of(context)!;
+
+    Future<void> switchSource() async {
+      if (!mounted ||
+          _switching ||
+          app.isClosed ||
+          player.isClosed ||
+          app.state.globalLoading ||
+          app.state.sessionRecoveryRequired ||
+          app.state.sessionRevision != session.sessionRevision ||
+          app.state.profileId != session.profileId ||
+          db.profileId != session.profileId ||
+          player.openingMusicEntry != null ||
+          !player.state.isAudio ||
+          player.state.isClosing ||
+          player.state.isHidden ||
+          player.state.isMini ||
+          player.playlistGeneration != generation ||
+          player.state.currentQueueId != queueId ||
+          player.preferServerForCurrentMusic != preferServer) {
+        return;
+      }
+      setState(() {
+        _switching = true;
+        _failedPreference = null;
+      });
+      try {
+        final changed =
+            await player.setPreferServerForCurrentMusic(!preferServer);
+        if (!changed) _failedPreference = preferServer;
+      } finally {
+        if (mounted) setState(() => _switching = false);
+      }
+    }
+
+    return Wrap(
+      spacing: 8,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        Text(preferServer ? locals.musicServerPreferred : locals.onDevice,
+            style: Theme.of(context).textTheme.bodySmall),
+        TextButton.icon(
+          key: const ValueKey('music-player-source-switch'),
+          onPressed: _switching ? null : switchSource,
+          icon: _switching
+              ? const SizedBox.square(
+                  dimension: 16,
+                  child: CircularProgressIndicator(strokeWidth: 2))
+              : Icon(preferServer
+                  ? Icons.library_music_outlined
+                  : Icons.cloud_outlined),
+          label: Text(preferServer
+              ? locals.musicUseLocalCopy
+              : locals.musicPlayFromServer),
+        ),
+        if (_failedPreference == preferServer)
+          Semantics(
+              liveRegion: true, child: Text(locals.musicSourceSwitchFailed)),
+      ],
     );
   }
 }

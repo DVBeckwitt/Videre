@@ -79,6 +79,23 @@ void main() {
     await tester.pumpAndSettle();
   }
 
+  testWidgets('Linux fills the desktop and keeps the page on resize',
+      (tester) async {
+    await show(tester, 18, width: 1100);
+    expect(tester.getTopLeft(card(5)).dy, tester.getTopLeft(card(0)).dy);
+    expect(tester.getTopLeft(card(6)).dy,
+        greaterThan(tester.getTopLeft(card(0)).dy));
+    await tester.tap(find.byIcon(Icons.chevron_right));
+    await tester.pumpAndSettle();
+    expect(pages, [1]);
+    tester.view.physicalSize = const Size(560, 1100);
+    await tester.pumpAndSettle();
+    expect(tester.getTopLeft(card(12)).dy,
+        greaterThan(tester.getTopLeft(card(9)).dy));
+    await tester.tap(card(17));
+    expect(taps, [17]);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.linux));
+
   testWidgets('switching artists on the same page keeps that page interactive',
       (tester) async {
     await show(tester, 27, source: 'Jazz');

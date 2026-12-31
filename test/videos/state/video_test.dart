@@ -437,6 +437,7 @@ void main() {
           Server(url: 'https://watch-c.example', id: 'watch-third');
       final requests = <Uri>[];
       final statuses = <String, int>{};
+      final watchReplies = <String, String>{};
       final retryAfter = <String, String>{};
       final titles = <String, String>{};
       final listing = <String, bool>{};
@@ -478,6 +479,7 @@ void main() {
       setUp(() async {
         requests.clear();
         statuses.clear();
+        watchReplies.clear();
         retryAfter.clear();
         titles.clear();
         listing.clear();
@@ -495,6 +497,12 @@ void main() {
               final path = request.url.path;
               final isSearch = path == '/api/v1/search';
               final isComments = path == '/api/v1/comments/$recording';
+              final body = watchReplies[request.url.host];
+              if (path == '/api/v1/videos/$recording' && body != null) {
+                return http.Response(body, 200,
+                    request: request,
+                    headers: {'content-type': 'application/json'});
+              }
               final status = isSearch ? 200 : statuses[request.url.host] ?? 200;
               final metadata = {
                 'videoId': recording,
@@ -940,6 +948,39 @@ void main() {
           'watch-c.example',
         ]);
       });
+
+      for (final broken in [
+        '{"videoId":"$recording","isListed":true,"adaptiveFormats":[]}',
+        '{"videoId":"ABCDEFGHIJK","isListed":true}',
+        '{',
+      ]) {
+        test('Watch autoplay skips unusable backup after 503 ($broken)',
+            () async {
+          await saveVideoRoute(
+              first: primary, backups: [firstBackup, secondBackup]);
+          statuses['watch-a.example'] = 503;
+          watchReplies['watch-b.example'] = broken;
+          watchReplies['watch-c.example'] = jsonEncode({
+            'videoId': recording,
+            'isListed': true,
+            'hlsUrl': '${secondBackup.url}/playlist/index.m3u8',
+          });
+
+          final state = await open(
+              prepareAutoplay: true,
+              selection: WatchVideoSelection.fromVideo(
+                  const Video(videoId: recording, isListed: true)));
+
+          expect(getWatchRequests().map((uri) => uri.host), [
+            'watch-a.example',
+            'watch-b.example',
+            'watch-c.example',
+          ]);
+          expect(state.error, isEmpty);
+          expect(state.video?.playbackConnection?.server.accountId,
+              secondBackup.accountId);
+        });
+      }
 
       test('Watch continues when the first backup reports an upcoming video',
           () async {

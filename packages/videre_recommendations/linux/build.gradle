@@ -1,0 +1,50 @@
+buildscript {
+    repositories { mavenCentral() }
+    dependencies { classpath 'org.jetbrains.kotlin:kotlin-gradle-plugin:2.1.0' }
+}
+
+apply plugin: 'org.jetbrains.kotlin.jvm'
+
+repositories { mavenCentral() }
+
+layout.buildDirectory = file(findProperty('outputDir') ?: '../../../build/linux/recommendations')
+kotlin { jvmToolchain(21) }
+
+sourceSets {
+    main {
+        java.srcDir '../android/src/main/java'
+        kotlin.srcDir '../android/src/main/kotlin'
+        kotlin.exclude '**/VidereRecommendationsPlugin.kt'
+        kotlin.exclude '**/AndroidBreakIterator.kt'
+        resources.srcDir '../android/src/main/resources'
+    }
+    test {
+        kotlin.srcDir '../android/src/test/kotlin'
+        // The Flutter Android wire codec is replaced by JSON on Linux.
+        kotlin.exclude '**/NativeSnapshotInteropTest.kt'
+    }
+}
+
+dependencies {
+    implementation 'com.google.code.gson:gson:2.11.0'
+    implementation 'com.ibm.icu:icu4j:76.1'
+    testImplementation 'junit:junit:4.13.2'
+}
+
+test { workingDir '../android' }
+
+jar {
+    manifest {
+        attributes 'Main-Class': 'com.github.dvbeckwitt.videre.recommendations.RecommendationWorkerKt',
+                   'Class-Path': configurations.runtimeClasspath.files.collect { it.name }.join(' ')
+    }
+}
+
+tasks.register('bundle', Sync) {
+    from jar
+    from configurations.runtimeClasspath
+    into('licenses') {
+        from 'licenses', '../assets/NOTICE.txt', '../LICENSE'
+    }
+    into layout.buildDirectory.dir('bundle')
+}

@@ -7,6 +7,7 @@ import 'package:clipious/globals.dart';
 import 'package:clipious/music/models/song_artwork.dart';
 import 'package:clipious/music/services/local_music_library.dart';
 import 'package:clipious/music/views/components/community_music_artwork.dart';
+import 'package:clipious/player/audio_playback_sources.dart';
 import 'package:clipious/player/models/local_music_playback.dart';
 import 'package:clipious/utils/views/components/artwork_image_builder.dart';
 import 'package:clipious/utils/views/components/thumbnail.dart';
@@ -82,7 +83,8 @@ class MusicPlaybackArtwork extends StatelessWidget {
                     artworkImageBuilder: artworkImageBuilder);
           });
     }
-    final local = offline != null || video?.downloadPlaybackOnly == true;
+    final local = offline != null ||
+        video?.downloadPlaybackOnly == true && !isAutomaticMusicFile(video);
     final Widget stock;
     if (local) {
       final download = offline ?? admittedMusicDownload(video);

@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:clipious/home/models/db/home_layout.dart';
 import 'package:clipious/music/models/music_layout.dart';
@@ -9,12 +10,16 @@ import 'package:clipious/playlists/models/playlist_reference.dart';
 import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/settings/models/db/settings.dart';
 import 'package:clipious/settings/models/instance_activity_preferences.dart';
+import 'package:clipious/settings/services/backup_files.dart';
+import 'package:clipious/utils/backup.dart';
 import 'package:clipious/utils/full_backup.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
 import 'package:clipious/videos/models/music_metadata.dart';
 import 'package:clipious/videos/models/video.dart';
 import 'package:clipious/videos/models/watch_video_selection.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as p;
 
 void main() {
   late SembastSqfDb source;
@@ -28,6 +33,74 @@ void main() {
   tearDown(() async {
     await source.close();
     await target.close();
+  });
+
+  group('Linux backup files', () {
+    late Directory temporary;
+    late File selected;
+    late BackupFiles files;
+    setUp(() async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+      temporary = await Directory.systemTemp.createTemp('videre backup ');
+      selected = File(p.join(temporary.path, 'backup.json'));
+      files = BackupFiles(pick: (_) async => selected);
+    });
+    tearDown(() async {
+      debugDefaultTargetPlatformOverride = null;
+      await temporary.delete(recursive: true);
+    });
+
+    test(
+        'encrypted profiles and library JSON round-trip without a mobile picker',
+        () async {
+      const password = 'synthetic backup phrase';
+      const server =
+          Server(url: 'https://backup.example', id: 'backup-account');
+      await source.upsertServer(server);
+      final archive = await source.exportFullBackup();
+      final encrypted = await archive.encrypt(password);
+      expect(
+          await files.save('videre-full.json', encrypted, () => true), isTrue);
+      final saved = (await files.open(() => true))!;
+      expect(saved, encrypted);
+      expect(saved, isNot(contains(server.url)));
+      final imported = await target
+          .restoreFullBackup(await FullBackup.decrypt(saved, password));
+      expect(
+          target
+              .forProfile(imported.activeProfileId)
+              .getAccount(server.accountId)
+              ?.url,
+          server.url);
+      final library = await source.exportBackup();
+      expect(await files.save('videre.json', library.encode(), () => true),
+          isTrue);
+      expect(UserBackup.parse((await files.open(() => true))!).itemCount,
+          library.itemCount);
+    });
+
+    test('cancelled or superseded saves leave existing archives untouched',
+        () async {
+      await selected.writeAsString('previous');
+      final cancelled = BackupFiles(pick: (_) async => null);
+      expect(await cancelled.open(() => true), isNull);
+      expect(await cancelled.save('export.json', 'new', () => true), isFalse);
+      var checks = 0;
+      expect(
+          await files.save('export.json', 'new', () => ++checks == 1), isFalse);
+      expect(await selected.readAsString(), 'previous');
+      expect(await temporary.list().length, 1);
+    });
+
+    test('oversized and invalid UTF-8 imports are refused before parsing',
+        () async {
+      final output = await selected.open(mode: FileMode.write);
+      await output.truncate(UserBackup.maxBytes + 1);
+      await output.close();
+      await expectLater(files.open(() => true), throwsFormatException);
+      await selected.writeAsBytes([0xff, 0xfe]);
+      await expectLater(files.open(() => true), throwsFormatException);
+    });
   });
 
   test('full backups restore account settings and keep existing profiles',

@@ -16,7 +16,6 @@ import 'package:clipious/videos/models/db/progress.dart';
 import 'package:flutter/foundation.dart' show listEquals;
 import 'package:json_annotation/json_annotation.dart';
 import 'package:logging/logging.dart';
-import 'package:path_provider/path_provider.dart';
 import 'package:path/path.dart' as p;
 import 'package:uuid/uuid.dart';
 
@@ -25,6 +24,7 @@ import '../notifications/models/db/playlist_notifications.dart';
 import '../notifications/models/db/subscription_notifications.dart';
 import '../settings/models/db/server.dart';
 import '../settings/models/errors/no_server_selected.dart';
+import 'app_storage.dart';
 import 'file_db_lock.dart';
 import 'interfaces/db.dart';
 
@@ -606,8 +606,8 @@ class FileDB extends IDbClient {
   // markers still get checked on disk both before and after each profile read.
   Future<File> _openAppFile(String path, [Directory? folder]) async {
     if (folder == null) {
-      final docs = await getApplicationDocumentsDirectory();
-      folder = Directory(p.join(docs.path, _fileDbFolder));
+      final storage = await appStorageDirectory();
+      folder = Directory(p.join(storage.path, _fileDbFolder));
       if (!await folder.exists()) await folder.create(recursive: true);
     }
     return File(p.join(folder.path, path));

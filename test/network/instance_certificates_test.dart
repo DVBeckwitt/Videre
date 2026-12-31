@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:clipious/network/instance_certificates.dart';
 import 'package:clipious/network/nerdvpn_origin.dart';
 import 'package:clipious/network/network_proxy.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -112,6 +113,55 @@ void main() {
           certificates.setCertificate(origin, invalid), throwsFormatException);
     }
     expect(saved, isEmpty);
+  });
+
+  test('Linux validates, persists and revokes trust only for the chosen origin',
+      () async {
+    const validation = MethodChannel('videre/instance_certificate');
+    const paths = MethodChannel('plugins.flutter.io/path_provider');
+    final directory = await Directory.systemTemp.createTemp('videre-cert-');
+    debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+    addTearDown(() async {
+      debugDefaultTargetPlatformOverride = null;
+      messenger.setMockMethodCallHandler(validation, null);
+      messenger.setMockMethodCallHandler(paths, null);
+      await directory.delete(recursive: true);
+    });
+    messenger.setMockMethodCallHandler(paths, (call) async {
+      expect(call.method, 'getApplicationSupportDirectory');
+      return directory.path;
+    });
+    final der = base64Decode(const LineSplitter()
+        .convert(pem)
+        .where((line) => !line.startsWith('-'))
+        .join());
+    var validations = 0;
+    messenger.setMockMethodCallHandler(validation, (call) async {
+      expect(call.method, 'validate');
+      validations++;
+      return listEquals(call.arguments as Uint8List, der);
+    });
+    await certificates.initialize();
+    expect(certificates.origins, isEmpty);
+    await certificates.setCertificate(origin, pem);
+    expect(validations, 1);
+    expect(saved, isEmpty);
+    await certificates.initialize();
+    expect(validations, 2);
+    expect(certificates.origins, [origin]);
+    final trusted = certificates.contextFor(Uri.parse(origin));
+    expect(trusted, isNotNull);
+    expect(
+        certificates.contextFor(Uri.parse('https://private.example')), isNull);
+    final revision = proxy.revision;
+    await expectLater(
+        certificates.setCertificate(origin, expired), throwsFormatException);
+    expect(proxy.revision, revision);
+    expect(certificates.contextFor(Uri.parse(origin)), same(trusted));
+    await certificates.setCertificate(origin, null);
+    await certificates.initialize();
+    expect(certificates.origins, isEmpty);
+    expect(certificates.contextFor(Uri.parse(origin)), isNull);
   });
 
   test('startup isolates invalid entries and scopes trust to one host and port',

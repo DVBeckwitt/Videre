@@ -3,6 +3,8 @@ import 'dart:convert';
 import 'package:flutter/services.dart';
 import 'package:xml/xml.dart';
 
+import '../../desktop/platform.dart';
+import '../../utils/linux_files.dart';
 import 'podcast_url.dart';
 
 const _maxBytes = 1024 * 1024;
@@ -10,8 +12,9 @@ const _maxFeeds = 1000;
 
 typedef PodcastOpmlEntry = ({String title, Uri? feed});
 
-Future<String?> pickPodcastOpml() =>
-    const MethodChannel('videre/files').invokeMethod<String>('openOpml');
+Future<String?> pickPodcastOpml() => isLinuxDesktop
+    ? LinuxFiles.openText(['opml', 'xml'], maxBytes: _maxBytes)
+    : const MethodChannel('videre/files').invokeMethod<String>('openOpml');
 
 List<PodcastOpmlEntry> parsePodcastOpml(String text) {
   if (text.length > _maxBytes ||

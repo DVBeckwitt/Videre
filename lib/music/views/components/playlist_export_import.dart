@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 
 import '../../../app/states/app.dart';
+import '../../../desktop/platform.dart';
 import '../../../globals.dart';
 import '../../../l10n/generated/app_localizations.dart';
 import '../../../network/http_request_cancellation.dart';
@@ -15,6 +16,7 @@ import '../../../settings/models/errors/invidious_service_error.dart';
 import '../../../settings/models/instance_activity_preferences.dart';
 import '../../../settings/views/components/instance_connection_probe_message.dart';
 import '../../../utils/views/components/external_link.dart';
+import '../../../utils/linux_files.dart';
 import '../../models/music_track.dart';
 import '../../services/music_catalog_service.dart';
 import '../../services/music_recommendation_playability.dart';
@@ -125,8 +127,10 @@ class _ImportScreenState extends State<_ImportScreen> {
       _error = null;
     });
     try {
-      final text = await const MethodChannel('videre/files')
-          .invokeMethod<String>('openPlaylistExport');
+      final text = isLinuxDesktop
+          ? await LinuxFiles.openText(['json', 'xml', 'plist'])
+          : await const MethodChannel('videre/files')
+              .invokeMethod<String>('openPlaylistExport');
       if (text == null || !_current) return;
       final playlists = await compute(PlaylistExport.parse, text);
       if (!_current) return;

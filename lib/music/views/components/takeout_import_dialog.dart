@@ -1,6 +1,8 @@
 import 'package:clipious/app/states/app.dart';
+import 'package:clipious/desktop/platform.dart';
 import 'package:clipious/l10n/generated/app_localizations.dart';
 import 'package:clipious/music/services/takeout_import.dart';
+import 'package:clipious/music/services/linux_takeout.dart';
 import 'package:clipious/music/views/components/music_library_actions.dart';
 import 'package:clipious/utils/motion.dart';
 import 'package:flutter/foundation.dart';
@@ -64,18 +66,19 @@ class _TakeoutImportDialogState extends State<_TakeoutImportDialog> {
 
   Future<void> _read() async {
     try {
-      final result = await const MethodChannel('videre/files')
-          .invokeListMethod<dynamic>('openTakeout');
+      final files = isLinuxDesktop
+          ? await LinuxTakeout.pick()
+          : (await const MethodChannel('videre/files')
+                  .invokeListMethod<dynamic>('openTakeout'))
+              ?.map((row) => TakeoutFile(
+                  name: (row as Map)['name'] as String,
+                  text: row['text'] as String))
+              .toList();
       if (!_active) return;
-      if (result == null) {
+      if (files == null) {
         _close();
         return;
       }
-      final files = result
-          .map((row) => TakeoutFile(
-              name: (row as Map)['name'] as String,
-              text: row['text'] as String))
-          .toList();
       // CSV decoding and validation are local, and run away from the UI isolate.
       final collections = await compute(TakeoutImport.parse, files);
       if (!mounted || !_active) return;

@@ -252,8 +252,8 @@ typedef _SelectedMetadataFailover = ({
   bool Function() canAdvance,
   Duration? Function() softDeadline,
   Duration? Function() coldHeaderDeadline,
-  void Function() recordOutage,
-  bool monitorWithoutSoftTimeout,
+  void Function()? recordOutage,
+  bool trackMusicBody,
   _WatchMetadataHedge? watchHedge,
 });
 
@@ -2201,6 +2201,14 @@ class Service {
         !catalogSong &&
         !playbackOnly &&
         activityRoute?.isPlaybackChoice != true;
+    if ((selectedWatch || selectedMusic) &&
+        activityRoute?.usesRankedBackup == true &&
+        activityRoute!.publicContent &&
+        activityRoute.hasCurrentPreference) {
+      await activityRoute
+          .refreshUnavailableRankedBackup(_rankedRecordingBackupAvailable);
+      if (!active()) throw _MetadataCancelled();
+    }
     // Only a verified public Watch selection has a populated saved-backup
     // route before fetching details. An incomplete reply cannot establish
     // public visibility for an unbound link or a restricted recording.
@@ -2219,11 +2227,7 @@ class Service {
             (selectedWatch || recoverInvalidWatch
                 ? InstanceActivity.video
                 : InstanceActivity.music) &&
-        activityRoute?.peekNextBackup(
-                eligible: activityRoute.usesRankedBackup
-                    ? _rankedRecordingBackupAvailable
-                    : (account) => _recordingCooldown(account) == null) !=
-            null;
+        _hasEligibleBackup(activityRoute!);
     final musicStartup = !enrichResults &&
         interactivePlayback &&
         !catalogSong &&
@@ -2341,13 +2345,7 @@ class Service {
                               !backupAvailable())) {
                         return false;
                       }
-                      try {
-                        MusicStartupBudget.current
-                            ?.checkRequestAfter(Duration.zero);
-                        return true;
-                      } on MusicStartupBudgetExceeded {
-                        return false;
-                      }
+                      return _hasMetadataRequestBudget();
                     },
                     softDeadline: () => selectedWatch && watchHedge == null
                         ? null
@@ -2357,7 +2355,7 @@ class Service {
                             ? attempt.coldMetadataHeaderDeadline
                             : null,
                     recordOutage: attempt.recordMetadataOutage,
-                    monitorWithoutSoftTimeout: selectedMusic,
+                    trackMusicBody: selectedMusic,
                     watchHedge: watchHedge,
                   )
                 : null;
@@ -2988,6 +2986,22 @@ class Service {
       _recordingCooldown(account) == null &&
       !backendHealth.hasRecentInstanceStartupFailure(account);
 
+  bool _hasEligibleBackup(ActivityInstanceRoute plan) =>
+      plan.peekNextBackup(
+          eligible: plan.usesRankedBackup
+              ? _rankedRecordingBackupAvailable
+              : (account) => _recordingCooldown(account) == null) !=
+      null;
+
+  bool _hasMetadataRequestBudget() {
+    try {
+      MusicStartupBudget.current?.checkRequestAfter(Duration.zero);
+      return true;
+    } on MusicStartupBudgetExceeded {
+      return false;
+    }
+  }
+
   void _rememberRecordingCooldown(Server server, InvidiousServiceError error,
       {DateTime? observedUntil}) {
     final key = _recordingCooldownScope(server);
@@ -3501,13 +3515,15 @@ class Service {
         ? metadataFailover!.coldHeaderDeadline()
         : null;
     final softDeadline = adaptiveDeadline ?? coldHeaderDeadline;
-    final musicBodyIdle = softDeadline != null &&
-            metadataFailover?.monitorWithoutSoftTimeout == true
-        ? Stopwatch()
-        : null;
+    final musicBodyIdle =
+        softDeadline != null && metadataFailover?.trackMusicBody == true
+            ? Stopwatch()
+            : null;
+    final canRotate = route?.hasBackups == true;
     final monitorReply = handoff != null ||
         softDeadline != null ||
-        metadataFailover?.monitorWithoutSoftTimeout == true;
+        metadataFailover?.trackMusicBody == true ||
+        canRotate;
     final watchHedge = metadataFailover?.watchHedge;
     final softStop = softDeadline == null || watchHedge != null
         ? null
@@ -3555,7 +3571,7 @@ class Service {
         musicBodyIdle?.start();
       }
       final coldWatch = coldHeaderDeadline != null && watchHedge != null;
-      if (coldWatch || !success && coldHeaderDeadline != null) {
+      if (coldHeaderDeadline != null && (!success || musicBodyIdle == null)) {
         softTimer?.cancel();
         softTimer = null;
       }
@@ -3570,7 +3586,7 @@ class Service {
         blocksHandoff = true;
       }
       incompleteRefusal = null;
-      if (metadataFailover == null) return;
+      if (metadataFailover == null && !canRotate) return;
       final uri = head.request?.url ?? request.uri;
       final gateway = isNerdVpnUrl(uri.toString());
       if (status == 503 && gateway) {
@@ -3834,7 +3850,8 @@ class Service {
           blocksHandoff = true;
         }
         final reply = response;
-        if (metadataFailover != null &&
+        final recordOutage = metadataFailover?.recordOutage;
+        if (recordOutage != null &&
             reply != null &&
             error is InvidiousServiceError &&
             const {502, 503, 504}.contains(error.statusCode) &&
@@ -3842,10 +3859,18 @@ class Service {
             !reply.headers.containsKey('retry-after') &&
             (reply.request?.url.origin ?? request.uri.origin) ==
                 request.uri.origin) {
-          metadataFailover.recordOutage();
-          if (metadataFailover.canAdvance()) {
+          recordOutage();
+          if (metadataFailover!.canAdvance()) {
             throw _AdvanceSelectedMetadata(error);
           }
+        }
+        if (isRetryablePlaybackConnectionFailure(error) &&
+            recordOutage != null &&
+            route != null &&
+            route.publicContent &&
+            _hasEligibleBackup(route) &&
+            metadataFailover!.canAdvance()) {
+          throw _AdvanceSelectedMetadata(error);
         }
         // Share the initial request. A Music caller can move on immediately
         // even when a concurrent Watch caller needs its normal HTTP 500 retry.
@@ -3935,7 +3960,9 @@ class Service {
         return;
       }
       if (!winner.isCompleted) winner.complete(metadata);
-    }, onError: (Object error, StackTrace stack) async {
+    }, onError: (Object failure, StackTrace stack) async {
+      final error =
+          failure is _AdvanceSelectedMetadata ? failure.cause : failure;
       if (error is TimeoutException ||
           error is SocketException ||
           error is http.ClientException ||
@@ -3945,7 +3972,7 @@ class Service {
               (error.statusCode ?? 0) < 300) {
         await allowPendingReply();
       }
-      if (!winner.isCompleted) winner.completeError(error, stack);
+      if (!winner.isCompleted) winner.completeError(failure, stack);
     }));
     return winner.future;
   }
@@ -4456,6 +4483,8 @@ class Service {
           bool singleWatchHedge = false,
           bool requireWatchPlaybackSource = false}) async {
     final plan = source.activityRoute!;
+    final checkWatchSource = requireWatchPlaybackSource ||
+        projection == _PlaybackMetadataProjection.watch;
     final owner = db;
     final revision = _sessionRevision;
     bool active() =>
@@ -4515,10 +4544,31 @@ class Service {
         }
         final Video loaded;
         Map<String, dynamic>? watchDetails;
+        bool canAdvanceBackup() =>
+            admitted() &&
+            _recordingCooldown(server) == null &&
+            (plan.activity != InstanceActivity.music ||
+                !owner.musicHistoryRecordingPaused) &&
+            _hasEligibleBackup(plan) &&
+            _hasMetadataRequestBudget();
         try {
           loaded = await _getVideoMetadata(videoId, server,
               rejectPrivatePlaceholder: true,
               backendRequest: route,
+              metadataFailover: expectedTarget == null &&
+                      !singleWatchHedge &&
+                      plan.publicContent &&
+                      plan.hasBackups
+                  ? (
+                      canAdvance: canAdvanceBackup,
+                      softDeadline: () => null,
+                      coldHeaderDeadline: () =>
+                          BackendHealth.coldHeaderDeadline,
+                      recordOutage: null,
+                      trackMusicBody: false,
+                      watchHedge: null,
+                    )
+                  : null,
               playbackOnly: playbackOnly,
               projection: projection,
               onWatchDetails: (details) => watchDetails = details,
@@ -4552,7 +4602,7 @@ class Service {
             continue;
           }
           missingMusic?.hasUnconfirmedRoute = true;
-          if (requireWatchPlaybackSource && _isInvalidWatchMetadata(error)) {
+          if (checkWatchSource && _isInvalidWatchMetadata(error)) {
             if (singleWatchHedge) return null;
             continue;
           }
@@ -4560,8 +4610,10 @@ class Service {
             if (singleWatchHedge) plan.stopWatchBackups();
             rethrow;
           }
-          backendHealth.recordInstanceStartupFailure(target);
-          route.recordDecoderOutcome(owner, success: false);
+          if (error is! _MetadataSoftTimeout) {
+            backendHealth.recordInstanceStartupFailure(target);
+            route.recordDecoderOutcome(owner, success: false);
+          }
           if (expectedTarget != null) rethrow;
           if (singleWatchHedge) return null;
           continue;
@@ -4582,13 +4634,14 @@ class Service {
           if (expectedTarget != null || singleWatchHedge) return null;
           continue;
         }
-        if (requireWatchPlaybackSource) {
+        if (checkWatchSource) {
           final availability = _watchPlaybackAvailability(loaded, server);
-          if (availability != _WatchPlaybackAvailability.playable) {
-            if (availability == _WatchPlaybackAvailability.blockedOrigin) {
-              if (singleWatchHedge) plan.stopWatchBackups();
-              return null;
-            }
+          if (availability == _WatchPlaybackAvailability.blockedOrigin &&
+              requireWatchPlaybackSource) {
+            if (singleWatchHedge) plan.stopWatchBackups();
+            return null;
+          }
+          if (availability == _WatchPlaybackAvailability.missing) {
             if (singleWatchHedge) return null;
             continue;
           }

@@ -4,6 +4,7 @@ import 'dart:io';
 const offlineTestTargets = [
   'test/widget_test.dart',
   'test/home',
+  'test/desktop',
   'test/app',
   'test/service_test.dart',
   'test/service_local_library_test.dart',
@@ -67,6 +68,16 @@ const offlineTestTargets = [
 // Keep formatting and strict analysis coverage aligned.
 const strictValidationTargets = [
   './test/home',
+  './test/desktop',
+  './lib/desktop',
+  './lib/player/linux_audio.dart',
+  './test/player/linux_audio_test.dart',
+  './test/player/linux_audio_smoke.dart',
+  './test/utils/linux_storage_test.dart',
+  './test/utils/linux_files_test.dart',
+  './test/downloads/linux_download_storage_test.dart',
+  './packages/river_player/lib/src/video_player/linux_video_player.dart',
+  './packages/river_player/test/linux_video_smoke.dart',
   './test/channels/view/flow_channel_screen_test.dart',
   './test/channels/view/channel_search_test.dart',
   './test/recommendations',

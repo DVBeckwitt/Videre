@@ -504,7 +504,9 @@ Future<void> exportM3uPlaylist(
       message(locals.musicM3uSourceChanged);
       return;
     }
-    await M3uDocuments.write(output, selection.paths);
+    await M3uDocuments.write(output, selection.paths,
+        isCurrent: () =>
+            context.mounted && session.isCurrent && current.isCurrent());
     saved = true;
     message(locals.musicM3uExported);
   } catch (_) {

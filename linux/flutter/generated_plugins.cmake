@@ -7,7 +7,11 @@ list(APPEND FLUTTER_PLUGIN_LIST
   awesome_notifications_core
   dynamic_color
   ffmpeg_kit_flutter_new_audio
+  file_selector_linux
+  flutter_secure_storage_linux
   flutter_volume_controller
+  media_kit_libs_linux
+  media_kit_video
   url_launcher_linux
 )
 

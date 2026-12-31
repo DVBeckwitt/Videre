@@ -16,6 +16,8 @@ dependencies:
   flutter:
     sdk: flutter
   cupertino_icons: ^1.0.6
+  media_kit: ^1.2.6
+  media_kit_video: ^2.0.1
   wakelock_plus: ^1.1.4
   meta: ^1.7.0
   flutter_widget_from_html_core: ^0.15.2

@@ -1,10 +1,11 @@
+import 'package:clipious/desktop/platform.dart';
 import 'package:clipious/main.dart' show isTv;
 import 'package:clipious/utils.dart' show isOk;
 import 'package:flutter/gestures.dart' show kLongPressTimeout;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
-/// Gives a focused song row separate short and held Select actions on TV.
+/// Opens song actions on desktop secondary click or a held TV Select.
 /// The row supplies its ordinary touch gestures and keyboard activation.
 /// Key recycled list rows by recording or occurrence to cancel a pending hold
 /// when the row is replaced.
@@ -92,13 +93,21 @@ class _MusicSongHoldState extends State<MusicSongHold> {
   }
 
   @override
-  Widget build(BuildContext context) => isTv
-      ? Focus(
-          canRequestFocus: false,
-          skipTraversal: true,
-          includeSemantics: false,
-          onKeyEvent: _key,
-          child: widget.child,
-        )
-      : widget.child;
+  Widget build(BuildContext context) {
+    if (isTv) {
+      return Focus(
+        canRequestFocus: false,
+        skipTraversal: true,
+        includeSemantics: false,
+        onKeyEvent: _key,
+        child: widget.child,
+      );
+    }
+    if (!isLinuxDesktop) return widget.child;
+    return GestureDetector(
+      onSecondaryTap: widget.onHold,
+      excludeFromSemantics: true,
+      child: widget.child,
+    );
+  }
 }

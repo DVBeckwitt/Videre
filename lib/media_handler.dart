@@ -509,6 +509,15 @@ class MediaHandler extends BaseAudioHandler with SeekHandler {
   @override
   Future<dynamic> customAction(String name,
       [Map<String, dynamic>? extras]) async {
+    if (!kIsWeb &&
+        defaultTargetPlatform == TargetPlatform.linux &&
+        name == 'dbusVolume') {
+      final value = extras?['value'];
+      if (value is num) {
+        PlayerCubit.mediaQueueOwner(this)?.setDesktopVolume(value.toDouble());
+      }
+      return;
+    }
     if (isMusicMediaAction(name)) {
       await PlayerCubit.dispatchMusicMediaAction(this, name);
       return;

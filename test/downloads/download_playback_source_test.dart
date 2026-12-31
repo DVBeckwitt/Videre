@@ -22,6 +22,7 @@ import 'package:clipious/videos/models/sponsor_segment.dart';
 import 'package:clipious/videos/models/sponsor_segment_types.dart';
 import 'package:clipious/videos/models/video.dart';
 import 'package:clipious/videos/models/video_chapter.dart';
+import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -617,7 +618,31 @@ void main() {
     expect(pathCalls, 0);
   });
 
-  test('non-Android platforms and cancelled requests do not select files',
+  test('Linux checks the local bytes before reusing downloaded audio or video',
+      () async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+    final bytes = List<int>.generate(128, (i) => i);
+    for (final audioOnly in [true, false]) {
+      final file = _saved(audioOnly: audioOnly);
+      final proof = DownloadPlaybackProvenance.tryFromJson({
+        ...file.playbackProvenance!.toJson(),
+        'byteLength': bytes.length,
+        'sha256': sha256.convert(bytes).toString(),
+      })!;
+      database.download = file.copyWith(playbackProvenance: proof);
+      final local = await File(await file.downloadPath).writeAsBytes(bytes);
+      final candidate = await prepare(audioOnly: audioOnly);
+      expect(candidate?.downloadPlaybackOnly, isTrue);
+      expect((await resolve(video: candidate, audioOnly: audioOnly))?.uri,
+          local.uri.toString());
+      await local.writeAsBytes(bytes.reversed.toList());
+      expect(await resolve(video: candidate, audioOnly: audioOnly), isNull);
+      await local.delete();
+      expect(await prepare(audioOnly: audioOnly), isNull);
+    }
+  });
+
+  test('unsupported platforms and cancelled requests do not select files',
       () async {
     debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
     expect(await resolve(), isNull);
