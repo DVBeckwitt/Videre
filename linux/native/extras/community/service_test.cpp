@@ -10,6 +10,7 @@
 #include <QNetworkAccessManager>
 #include <QPointer>
 #include <QPushButton>
+#include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTest>
 #include <QtEndian>
@@ -45,7 +46,7 @@ std::optional<Manifest> manifest(const QByteArray &data, List source) {
     const auto bytes = body(source);
     Manifest result;
     result.version = 1;
-    result.generatedAt = QDateTime::fromMSecsSinceEpoch(1700000000000, Qt::UTC);
+    result.generatedAt = QDateTime::fromMSecsSinceEpoch(1700000000000).toUTC();
     result.size = bytes.size();
     result.hash = QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex();
     result.blockIds = 1;

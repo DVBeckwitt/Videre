@@ -39,7 +39,7 @@ std::optional<Manifest> testManifest(const QByteArray &envelope, List list) {
         return {};
     Manifest manifest;
     manifest.version = envelope == "one" ? 1 : 2;
-    manifest.generatedAt = QDateTime::fromMSecsSinceEpoch(1700000000000, Qt::UTC);
+    manifest.generatedAt = QDateTime::fromMSecsSinceEpoch(1700000000000).toUTC();
     auto bytes = payload(list, manifest.version);
     if (envelope == "conflict")
         bytes.append(' ');
