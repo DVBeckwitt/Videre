@@ -144,12 +144,12 @@ void DownloadPolicy::setRequirements(bool wifiOnly, bool chargingOnly) {
 }
 
 void DownloadPolicy::update() {
-    auto reason = network_ ? network_->reason() : QString{};
-    if (reason.isEmpty() && power_)
-        reason = power_->reason();
-    if (reason_ == reason)
+    const auto wifi = network_ ? network_->reason() : QString{};
+    const auto power = power_ ? power_->reason() : QString{};
+    if (wifiReason_ == wifi && powerReason_ == power)
         return;
-    reason_ = reason;
+    wifiReason_ = wifi;
+    powerReason_ = power;
     emit changed();
 }
 

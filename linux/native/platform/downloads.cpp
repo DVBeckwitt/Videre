@@ -1,8 +1,10 @@
 #include "downloads.h"
+#include "core/durable.h"
 #include "core/sources.h"
 #include "desktop_services.h"
 #include "download_storage.h"
 #include "download_policy.h"
+#include "download_segments.h"
 #include "playlist_offline.h"
 #include "podcast_request.h"
 #include "podcast_feed.h"
@@ -20,6 +22,7 @@
 #include <QProgressDialog>
 #include <QRegularExpression>
 #include <QSaveFile>
+#include <QSignalBlocker>
 #include <QTemporaryDir>
 #include <QTimer>
 #include <QUuid>
@@ -158,6 +161,7 @@ bool completeFile(const QString &path, qint64 bytes) {
 struct MuxResult {
     QString error;
     bool retryLocal = false;
+    qint64 editedDurationMs = 0;
 };
 
 struct MuxOutput {
@@ -218,7 +222,8 @@ MediaItem persistentItem(MediaItem item) {
         for (const auto key : {"mime", "published", "syncTimelineId"})
             extra.insert(key, item.extra.value(key));
     }
-    item.extra = extra;
+    item.extra.swap(extra);
+    preserveOrigin(item, extra);
     return item;
 }
 
@@ -244,6 +249,16 @@ Downloads::Downloads(App &app, QObject *parent, DownloadPolicy *policy)
         if (saved.url.isEmpty() || saved.isAudio() != request.isAudio() ||
             (explicitCopy && saved.url != request.url))
             return {};
+        const auto edited = saved.extra.value("sponsorSegmentsRemoved");
+        if ((!edited.isUndefined() && !edited.isBool()) ||
+            edited.toBool() != request.extra.value("sponsorSegmentsRemoved").toBool())
+            return {};
+        if (edited.toBool()) {
+            const auto editId = saved.extra.value("sponsorEditId").toString();
+            if (!explicitCopy || editId.isEmpty() || request.extra.value("sponsorEditId") != editId ||
+                saved.durationMs <= 0 || saved.durationMs != request.durationMs)
+                return {};
+        }
         if (explicitCopy && saved.kind == Kind::Episode) {
             const auto timeline = request.extra.value("syncTimelineId").toString();
             const auto savedTimeline = saved.extra.value("syncTimelineId").toString();
@@ -271,7 +286,12 @@ Downloads::Downloads(App &app, QObject *parent, DownloadPolicy *policy)
             key == "downloadTransferNotifications" || key == "incognito")
             configurePolicy();
         if (key == "incognito" && app_.store().setting(key).toBool())
-            pauseOwned([](const Job &job) { return !job.automaticOwner.isEmpty(); });
+            pauseMatching([](const Job &job) { return job.removeSponsors || !job.automaticOwner.isEmpty(); });
+        if (key == "sponsorBlockPolicies" ||
+            (key == "sponsorBlock" && !QJsonValue::fromVariant(app_.store().setting(key)).toBool()))
+            pauseMatching([](const Job &job) { return job.removeSponsors; });
+        if (key == "downloadRemoveSponsors" && !QJsonValue::fromVariant(app_.store().setting(key)).toBool())
+            pauseMatching([](const Job &job) { return job.removeSponsors && !job.explicitEdit; });
         if (key.startsWith("network/proxy")) {
             pauseAll();
             if (network_)
@@ -350,6 +370,8 @@ QVariant Downloads::data(const QModelIndex &index, int role) const {
         case State::Failed:
             return tr("Failed");
         case State::Queued:
+            if (job.wifiOnly && waitingReason_.isEmpty() && !wifiWaitingReason_.isEmpty())
+                return wifiWaitingReason_;
             return waitingReason_.isEmpty() ? tr("Queued") : waitingReason_;
         case State::Resolving:
             return tr("Connecting…");
@@ -503,6 +525,9 @@ void Downloads::loadProfile() {
         job.mode = videoMode(item.extra.value("downloadVideoMode").toInt());
         job.format = selectedFormat(item.kind, item.extra.value("downloadFormat").toString());
         job.quality = selectedQuality(job.format, item.extra.value("downloadMusicQuality").toInt());
+        job.wifiOnly = item.extra.value("downloadWifiOnly").toBool();
+        job.removeSponsors = item.kind == Kind::Song && item.extra.value("downloadRemoveSponsors").toBool();
+        job.explicitEdit = job.removeSponsors && item.extra.value("explicitEdit").toBool();
         job.progress.extension = file.suffix();
         job.progress.bytes = job.progress.total = item.extra.value("downloadBytes").toInteger();
         job.state = State::Ready;
@@ -525,6 +550,10 @@ void Downloads::loadProfile() {
         job.resumeBlocked = record.value("paused").toBool();
         job.format = selectedFormat(job.item.kind, record.value("format").toString());
         job.quality = selectedQuality(job.format, record.value("musicQuality").toInt());
+        job.wifiOnly = record.value("wifiOnly").toBool();
+        job.removeSponsors = job.item.kind == Kind::Song && record.value("removeSponsors").toBool();
+        job.explicitEdit = job.removeSponsors && record.value("explicitEdit").toBool();
+        job.edited = job.removeSponsors && record.value("edited").toBool();
         job.progress.total = record.value("total").toInteger(-1);
         job.progress.etag = QByteArray::fromBase64(record.value("etag").toString().toLatin1());
         job.progress.extension = record.value("extension").toString();
@@ -568,6 +597,10 @@ void Downloads::loadProfile() {
         job.mode = videoMode(it->extra.value("downloadVideoMode").toInt());
         job.format = selectedFormat(it->kind, it->extra.value("downloadFormat").toString());
         job.quality = selectedQuality(job.format, it->extra.value("downloadMusicQuality").toInt());
+        job.wifiOnly = it->extra.value("downloadWifiOnly").toBool();
+        job.removeSponsors =
+            job.item.kind == Kind::Song && it->extra.value("downloadRemoveSponsors").toBool();
+        job.explicitEdit = job.removeSponsors && it->extra.value("explicitEdit").toBool();
         job.state = State::Paused;
         appendJob(job);
     }
@@ -630,6 +663,13 @@ bool Downloads::savePending(const Job &job, bool finalizing) {
                        {"paused", job.state == State::Paused || job.state == State::Failed},
                        {"etag", QString::fromLatin1(progress.etag.toBase64())},
                        {"extension", progress.extension}};
+    if (job.wifiOnly)
+        record.insert("wifiOnly", true);
+    if (job.removeSponsors) {
+        record.insert("removeSponsors", true);
+        record.insert("explicitEdit", job.explicitEdit);
+        record.insert("edited", job.edited);
+    }
     if (job.quality != MusicQuality::Highest)
         record.insert("musicQuality", int(job.quality));
     if (!job.trackPair.isEmpty() || job.hasInputs()) {
@@ -651,6 +691,16 @@ bool Downloads::saveReady(Job &job) {
     if (job.quality != MusicQuality::Highest)
         item.extra.insert("downloadMusicQuality", int(job.quality));
     item.extra.insert("downloaded", true);
+    if (job.wifiOnly)
+        item.extra.insert("downloadWifiOnly", true);
+    if (job.removeSponsors) {
+        item.extra.insert("downloadRemoveSponsors", true);
+        item.extra.insert("explicitEdit", job.explicitEdit);
+    }
+    if (job.edited) {
+        item.extra.insert("sponsorSegmentsRemoved", true);
+        item.extra.insert("sponsorEditId", QUuid::createUuid().toString(QUuid::WithoutBraces));
+    }
     try {
         app_.store().save("downloads", item);
     } catch (const std::runtime_error &) {
@@ -667,7 +717,13 @@ MediaItem Downloads::queueRecord(const Job &job, bool resume) const {
     record.extra.insert("downloadFormat", downloadExtension(job.format));
     if (job.quality != MusicQuality::Highest)
         record.extra.insert("downloadMusicQuality", int(job.quality));
-    record.extra.insert("resume", resume && job.item.isPublic);
+    record.extra.insert("resume", resume && record.isPublic);
+    if (job.wifiOnly)
+        record.extra.insert("downloadWifiOnly", true);
+    if (job.removeSponsors) {
+        record.extra.insert("downloadRemoveSponsors", true);
+        record.extra.insert("explicitEdit", job.explicitEdit);
+    }
     if (!job.automaticOwner.isEmpty())
         record.extra.insert("automaticOwner", job.automaticOwner);
     return record;
@@ -715,13 +771,14 @@ void Downloads::enqueueBatch(const QString &profileId, const Items &items) {
 bool Downloads::enqueuePlaylist(const QString &profileId, const Items &songs, const QString &format) {
     if ((format != "original" && format != "mp3" && format != "opus" && format != "m4a") ||
         app_.store().setting("incognito", false).toBool() ||
-        std::any_of(songs.cbegin(), songs.cend(),
-                    [](const MediaItem &item) { return item.kind != Kind::Song || !item.isPublic; }))
+        std::any_of(songs.cbegin(), songs.cend(), [](const MediaItem &item) {
+            return item.kind != Kind::Song || !eligiblePublicDownload(item);
+        }))
         return false;
     return addRequests(profileId, songs, true, format);
 }
 
-void Downloads::pauseOwned(const std::function<bool(const Job &)> &matches) {
+void Downloads::pauseMatching(const std::function<bool(const Job &)> &matches) {
     if (!loaded_ && !app_.store().count(queueName))
         return;
     const auto profile = app_.store().profileId();
@@ -753,20 +810,34 @@ void Downloads::pauseOwned(const std::function<bool(const Job &)> &matches) {
 
 void Downloads::pausePlaylist(const QSet<QString> &keys) {
     if (!keys.isEmpty())
-        pauseOwned([&keys](const Job &job) {
+        pauseMatching([&keys](const Job &job) {
             return job.automaticOwner == "playlist" && keys.contains(job.item.key());
         });
 }
 
 void Downloads::pauseAutomaticEpisodes(const QString &showId) {
-    pauseOwned([&showId](const Job &job) {
+    pauseMatching([&showId](const Job &job) {
         return job.item.kind == Kind::Episode && !job.automaticOwner.isEmpty() &&
                (showId.isEmpty() || job.automaticOwner == "podcast:" + showId);
     });
 }
 
-bool Downloads::addRequests(QString profileId, const Items &items, bool batch,
-                            const QString &playlistFormat) {
+bool Downloads::enqueueUpcoming(const QString &profileId, const Items &songs, const QString &format,
+                                MusicQuality quality, bool wifiOnly, bool removeSponsors) {
+    auto &store = app_.store();
+    if (profileId != store.profileId() || !app_.canSaveQueue() ||
+        store.setting("incognito", false).toBool() ||
+        (format != "original" && format != "mp3" && format != "m4a" && format != "opus") ||
+        (removeSponsors && downloadSkipCategories(store).isEmpty()) ||
+        std::any_of(songs.cbegin(), songs.cend(), [](const MediaItem &item) {
+            return item.kind != Kind::Song || !eligiblePublicDownload(item);
+        }))
+        return false;
+    return addRequests(profileId, songs, true, format, UpcomingOptions{quality, wifiOnly, removeSponsors});
+}
+
+bool Downloads::addRequests(QString profileId, const Items &items, bool batch, const QString &musicOverride,
+                            std::optional<UpcomingOptions> upcoming) {
     auto &store = app_.store();
     if (profileId != store.profileId() || items.isEmpty())
         return false;
@@ -776,11 +847,15 @@ bool Downloads::addRequests(QString profileId, const Items &items, bool batch,
     const auto mode = videoMode(store.setting("downloadVideoMode").toInt());
     const auto videoFormat = selectedFormat(Kind::Video, store.setting("downloadVideoContainer").toString());
     const auto musicFormat =
-        selectedFormat(Kind::Song, playlistFormat.isEmpty() ? store.setting("downloadMusicFormat").toString()
-                                                            : playlistFormat);
+        selectedFormat(Kind::Song, musicOverride.isEmpty() ? store.setting("downloadMusicFormat").toString()
+                                                           : musicOverride);
     const auto quality = musicFormat == DownloadFormat::Original
                              ? MusicQuality::Highest
                              : selectedQuality(musicFormat, store.setting("downloadMusicQuality").toInt());
+    const bool removeSponsors =
+        upcoming ? upcoming->removeSponsors
+                 : (QJsonValue::fromVariant(store.setting("downloadRemoveSponsors")).toBool() &&
+                    !downloadSkipCategories(store).isEmpty());
     static const QRegularExpression videoId(R"(\A[A-Za-z0-9_-]{11}\z)");
     QSet<QString> seen;
     QList<Job> added;
@@ -794,7 +869,7 @@ bool Downloads::addRequests(QString profileId, const Items &items, bool batch,
         Job job;
         job.item = item.kind == Kind::Episode && !item.url.isLocalFile() ? item : persistentItem(item);
         job.item.extra.remove("chapters");
-        if (!playlistFormat.isEmpty())
+        if (!musicOverride.isEmpty() && !upcoming)
             job.automaticOwner = "playlist";
         if (item.kind == Kind::Episode && item.extra.value("automaticEpisode").toBool()) {
             const auto showId = item.extra.value("podcastShowId").toString();
@@ -812,7 +887,10 @@ bool Downloads::addRequests(QString profileId, const Items &items, bool batch,
             job.format = videoFormat;
         else if (job.item.kind == Kind::Song) {
             job.format = musicFormat;
-            job.quality = quality;
+            job.quality = upcoming ? selectedQuality(musicFormat, int(upcoming->quality)) : quality;
+            job.wifiOnly = upcoming && upcoming->wifiOnly;
+            job.removeSponsors = removeSponsors && eligiblePublicDownload(item);
+            job.explicitEdit = job.removeSponsors && upcoming.has_value();
         }
         const auto key = job.item.key();
         if (seen.contains(key))
@@ -851,7 +929,7 @@ bool Downloads::addRequests(QString profileId, const Items &items, bool batch,
         return false;
     }
     if (added.isEmpty()) {
-        if (!playlistFormat.isEmpty() || items.first().extra.value("automaticEpisode").toBool())
+        if (!musicOverride.isEmpty() || items.first().extra.value("automaticEpisode").toBool())
             return true;
         app_.notice(batch ? tr("No new downloadable items in this selection.")
                           : tr("Select a video, song or episode to download."));
@@ -885,8 +963,16 @@ bool Downloads::addRequests(QString profileId, const Items &items, bool batch,
         queue_.enqueue(job.item.key());
     }
     endInsertRows();
+    if (upcoming && (!app_.canSaveQueue() || store.setting("incognito", false).toBool())) {
+        QSet<QString> inserted;
+        for (const auto &job : std::as_const(added))
+            inserted.insert(job.item.key());
+        pauseMatching([&inserted](const Job &job) { return inserted.contains(job.item.key()); });
+        app_.notice(tr("The queue changed. Review the paused downloads."));
+        return false;
+    }
     if (!added.first().automaticOwner.isEmpty() && store.setting("incognito", false).toBool()) {
-        pauseOwned([](const Job &job) { return !job.automaticOwner.isEmpty(); });
+        pauseMatching([](const Job &job) { return !job.automaticOwner.isEmpty(); });
         return false;
     }
     app_.notice(
@@ -898,7 +984,7 @@ bool Downloads::addRequests(QString profileId, const Items &items, bool batch,
 
 void Downloads::configurePolicy() {
     const auto &store = app_.store();
-    transferAlerts_ = store.setting("downloadTransferNotifications", false).toBool() &&
+    transferAlerts_ = QJsonValue::fromVariant(store.setting("downloadTransferNotifications")).toBool() &&
                       !store.setting("incognito", false).toBool();
     if (!transferAlerts_) {
         progressMilestone_ = -1;
@@ -907,14 +993,34 @@ void Downloads::configurePolicy() {
     const auto previous = quotaBytes_;
     constexpr qint64 mib = 1024 * 1024;
     quotaBytes_ = qMax(0, store.setting("downloadQuotaMiB", 0).toInt()) * mib;
-    policy_->setRequirements(store.setting("downloadWifiOnly", false).toBool(),
-                             store.setting("downloadChargingOnly", false).toBool());
-    if (previous != quotaBytes_)
-        applyPolicy(true);
+    wifiOnly_ = store.setting("downloadWifiOnly", false).toBool();
+    chargingOnly_ = store.setting("downloadChargingOnly", false).toBool();
+    refreshNetworkRequirements();
+    applyPolicy(previous != quotaBytes_);
+}
+
+bool Downloads::queuedWifiOnly(const QString &key) const {
+    const int row = rows_.value(key, -1);
+    return row >= 0 && jobs_.at(row).wifiOnly;
+}
+
+void Downloads::refreshNetworkRequirements() {
+    while (!queue_.isEmpty()) {
+        const int row = rows_.value(queue_.head(), -1);
+        if (row >= 0 && state(row) == State::Queued)
+            break;
+        queue_.dequeue();
+    }
+    const bool checkWifi = wifiOnly_ || (active_.isValid() && jobs_.at(active_.row()).wifiOnly) ||
+                           (!queue_.isEmpty() && queuedWifiOnly(queue_.head()));
+    const QSignalBlocker guard(policy_);
+    policy_->setRequirements(checkWifi, chargingOnly_);
 }
 
 void Downloads::applyPolicy(bool sizeChanged) {
-    if (active_.isValid() && (!policy_->allowed() || sizeChanged) && state(active_.row()) != State::Muxing) {
+    const bool wifiRequired = wifiOnly_ || (active_.isValid() && jobs_.at(active_.row()).wifiOnly);
+    const bool blocked = wifiRequired ? !policy_->allowed() : !policy_->powerReason().isEmpty();
+    if (active_.isValid() && (blocked || sizeChanged) && state(active_.row()) != State::Muxing) {
         const auto interrupted = active_;
         stopActive();
         if (!interrupted.isValid())
@@ -953,35 +1059,49 @@ qint64 Downloads::remainingBytes(const Job *exclude) const {
 }
 
 void Downloads::updateReason() {
-    auto reason = policy_->reason();
+    auto reason = wifiOnly_ ? policy_->reason() : policy_->powerReason();
     if (reason.isEmpty() && !remainingBytes())
         reason = tr("Download storage limit reached. Free space or raise the limit in Download options.");
-    if (reason == waitingReason_)
+    const auto wifi = policy_->wifiReason();
+    if (reason.isEmpty() && !wifi.isEmpty() && !active_.isValid() && !queue_.isEmpty() &&
+        std::all_of(queue_.cbegin(), queue_.cend(),
+                    [this](const QString &key) { return queuedWifiOnly(key); }))
+        reason = wifi;
+    if (reason == waitingReason_ && wifi == wifiWaitingReason_)
         return;
     waitingReason_ = reason;
+    wifiWaitingReason_ = wifi;
     if (rowCount())
         emit dataChanged(index(0, Status), index(rowCount() - 1, Status));
     emit waitingReasonChanged();
 }
 
 void Downloads::resolveNext() {
+    refreshNetworkRequirements();
     updateReason();
     if (active_.isValid() || muxCancellation_)
         return;
-    while (!queue_.isEmpty()) {
-        const int row = rows_.value(queue_.head(), -1);
+    for (qsizetype offset = 0; offset < queue_.size();) {
+        const int row = rows_.value(queue_.at(offset), -1);
         if (row < 0 || state(row) != State::Queued) {
-            queue_.dequeue();
+            queue_.removeAt(offset);
             continue;
         }
         auto &job = jobs_[row];
-        const bool local = job.hasInputs() &&
+        const bool local = !job.removeSponsors && job.hasInputs() &&
                            (!job.videoBytes || completeFile(pathFor(job.item, "part"), job.videoBytes)) &&
                            (!job.audioBytes || completeFile(pathFor(job.item, job.part()), job.audioBytes));
-        if (!local && !waitingReason_.isEmpty())
-            return;
-        queue_.dequeue();
+        if (!local && (!waitingReason_.isEmpty() || (job.wifiOnly && !wifiWaitingReason_.isEmpty()))) {
+            ++offset;
+            continue;
+        }
+        queue_.removeAt(offset);
         active_ = index(row, Title);
+        if (local && job.item.kind == Kind::Song && job.format == DownloadFormat::Original &&
+            job.audioBytes > 0 && !job.videoBytes && job.trackPair.isEmpty()) {
+            job.progress.bytes = job.progress.total = job.audioBytes;
+            return finish({});
+        }
         if (local)
             return startMux();
         job.state = State::Resolving;
@@ -989,6 +1109,20 @@ void Downloads::resolveNext() {
         job.item.extra.remove("failedInstances");
         if (job.mode == VideoMode::AudioOnly)
             request.kind = Kind::Video;
+        if (job.removeSponsors) {
+            const auto query = downloadSegmentQuery(
+                app_.store(), request,
+                job.explicitEdit ||
+                    QJsonValue::fromVariant(app_.store().setting("downloadRemoveSponsors")).toBool());
+            if (!query)
+                return finish(tr("SponsorBlock removal is unavailable. Check the download option, privacy "
+                                 "mode and Skip categories."));
+            job.edited = false;
+            segmentQuery_ = *query;
+            if (job.explicitEdit)
+                request.extra.insert("downloadSponsorExplicit", true);
+            request.extra.insert("downloadSponsorCategories", segmentQuery_.options.value("categories"));
+        }
         if (job.quality != MusicQuality::Highest)
             request.extra.insert("downloadAudioKbps", int(job.quality) / 1000);
         resolveId_ = app_.resolve(request, job.item.isAudio(), true);
@@ -1003,7 +1137,25 @@ void Downloads::resolved(quint64 id, const Source &source) {
     resolveId_ = 0;
     if (!source.error.isEmpty())
         return finish(source.error);
-    auto &job = jobs_[active_.row()];
+    const auto target = active_;
+    auto &requested = jobs_[target.row()];
+    if (requested.item.kind != Kind::Episode && source.item.id == requested.item.id &&
+        (!source.item.isPublic || restrictedPlaybackOrigin(source.item))) {
+        requested.item.isPublic = false;
+        preserveOrigin(requested.item, source.item);
+        if (!source.instanceId.isEmpty() && source.instanceId == source.item.instanceId)
+            requested.item.instanceId = source.instanceId;
+        if (!savePending(requested))
+            return finish(tr("Could not save download progress."));
+        try {
+            app_.store().save(queueName, queueRecord(requested, false));
+        } catch (const std::runtime_error &) {
+            return finish(tr("Could not update the download queue."));
+        }
+        if (!target.isValid() || active_ != target || resolveId_)
+            return;
+    }
+    auto &job = jobs_[target.row()];
     const bool podcast = job.item.kind == Kind::Episode;
     const auto url = selectedUrl(source, job.mode, job.format);
     if (job.mode == VideoMode::AudioOnly && url.isEmpty())
@@ -1028,6 +1180,18 @@ void Downloads::resolved(quint64 id, const Source &source) {
               soundtrack->videoOnly || !soundtrack->headers.isEmpty() ||
               !leasedUrl(source, source.audioUrl))))
             return finish(tr("No authorized download is available."));
+        if (job.removeSponsors) {
+            if (!job.item.isPublic || job.item.id != source.item.id || source.instanceId.isEmpty() ||
+                source.instanceId != source.item.instanceId)
+                return finish(tr("Could not verify the recording for SponsorBlock removal."));
+            Result result;
+            result.instanceId = source.instanceId;
+            result.extra.insert("segments", source.extra.value("downloadSponsorSegments"));
+            const auto edits = downloadEdits(app_.store(), source.item, segmentQuery_, result);
+            if (!edits.error.isEmpty())
+                return finish(edits.error);
+            cuts_ = edits.cuts;
+        }
         if (stream && stream->videoOnly) {
             if (job.item.kind != Kind::Video || source.item.key() != job.item.key() || stream->audioOnly ||
                 !stream->mime.startsWith("video/") || !matchesDownloadFormat(job.format, stream->mime))
@@ -1106,20 +1270,36 @@ void Downloads::startRequest(const QUrl &url, QSet<QUrl> visited) {
     else
         previous.content = job.mode == VideoMode::AudioOnly ? Content::AudioTrack : Content::Media;
     auto mime = job.item.extra.value("mime").toString();
+    bool sizeChanged = false;
     QByteArray identity = podcast ? url.toEncoded() : source_.instanceId.toUtf8();
     for (const auto &format : source_.formats) {
         if (format.url == url) {
             mime = format.mime;
             identity += '\n' + mime.toUtf8() + '\n' + format.label.toUtf8() + '\n' + format.language.toUtf8();
+            const auto priorSize = job.audioBytes > 0 ? job.audioBytes : previous.total;
+            sizeChanged = format.size > 0 && priorSize > 0 && format.size != priorSize;
             break;
         }
     }
     const auto resourceKey = QCryptographicHash::hash(identity, QCryptographicHash::Sha256).toHex();
-    if (job.resourceKey != resourceKey)
+    const bool sameTrack = !sizeChanged && job.resourceKey == resourceKey;
+    if (!sameTrack)
         previous.etag.clear();
     const auto extension = mediaExtension(mime.toLatin1());
     if (!extension.isEmpty())
         previous.extension = extension;
+    if (job.removeSponsors && job.audioBytes > 0) {
+        if (sameTrack && completeFile(pathFor(job.item, "part"), job.audioBytes)) {
+            job.progress.extension = previous.extension;
+            job.progress.bytes = job.progress.total = job.audioBytes;
+            if (job.format == DownloadFormat::Original && cuts_.isEmpty()) {
+                job.audioBytes = 0;
+                return finish({});
+            }
+            return startMux();
+        }
+        job.audioBytes = 0;
+    }
     transfer_ = new DownloadTransfer(pathFor(job.item, job.part()), previous, this);
     connect(transfer_, &DownloadTransfer::redirected, this,
             [this, podcast, url, visited](const QUrl &target) {
@@ -1207,6 +1387,8 @@ void Downloads::stopActive() {
         muxCancellation_->store(true);
     stopTransfer();
     source_ = {};
+    cuts_.clear();
+    segmentQuery_ = {};
     active_ = QModelIndex{};
 }
 
@@ -1225,7 +1407,7 @@ void Downloads::transferFinished(const QString &error) {
         return finish(error);
     stopTransfer();
     if (job.trackPair.isEmpty()) {
-        if (job.item.kind == Kind::Song && job.format != DownloadFormat::Original) {
+        if (job.item.kind == Kind::Song && (job.format != DownloadFormat::Original || !cuts_.isEmpty())) {
             job.audioBytes = job.progress.bytes;
         } else if (job.item.kind == Kind::Video && !job.item.extra.value("chapters").toArray().isEmpty() &&
                    (job.progress.extension == "mp4" || job.progress.extension == "webm")) {
@@ -1276,6 +1458,19 @@ void Downloads::startMux() {
     if (job.videoBytes > std::numeric_limits<qint64>::max() - job.audioBytes ||
         !downloadSpaceAvailable(directory_.absolutePath(), job.videoBytes + job.audioBytes))
         return finish(tr("Not enough space to combine the downloaded tracks."));
+    auto format = job.format;
+    if (format == DownloadFormat::Original && !cuts_.isEmpty()) {
+        const auto &ext = job.progress.extension;
+        if (ext == "mp4" || ext == "m4a" || ext == "aac")
+            format = DownloadFormat::M4a;
+        else if (ext == "webm" || ext == "ogg" || ext == "opus")
+            format = DownloadFormat::Opus;
+        else if (ext == "mp3")
+            format = DownloadFormat::Mp3;
+        else
+            return finish(
+                tr("This audio format cannot be edited. Choose MP3, M4A or Opus for a new download."));
+    }
     auto temporary = std::make_shared<MuxOutput>(directory_);
     if (!temporary->folder.isValid() || !temporary->lock.tryLock(0))
         return finish(tr("Could not create a temporary download folder."));
@@ -1284,47 +1479,55 @@ void Downloads::startMux() {
     muxCancellation_ = cancelled;
     job.state = State::Muxing;
     source_ = {};
-    connect(watcher, &QFutureWatcher<MuxResult>::finished, this, [this, watcher, temporary, cancelled] {
-        watcher->deleteLater();
-        muxCancellation_.reset();
-        if (cancelled->load())
-            return resolveNext();
-        auto &job = jobs_[active_.row()];
-        auto result = watcher->result();
-        if (!result.error.isEmpty()) {
-            if (!result.retryLocal) {
-                job.videoBytes = job.audioBytes = 0;
-                job.progress = {};
-                job.resourceKey.clear();
-                if (!removeParts(job.item))
-                    result.error += tr(" Could not remove temporary download files.");
-            }
-            return finish(result.error);
-        }
-        const auto bytes = QFileInfo(temporary->file()).size();
-        if (!completeFile(temporary->file(), bytes))
-            return finish(tr("Could not save the combined download."));
-        job.progress = {};
-        job.progress.bytes = job.progress.total = bytes;
-        job.progress.extension = downloadExtension(job.format);
-        finish({}, temporary->file());
-    });
+    connect(watcher, &QFutureWatcher<MuxResult>::finished, this,
+            [this, watcher, temporary, cancelled, format] {
+                watcher->deleteLater();
+                muxCancellation_.reset();
+                if (cancelled->load())
+                    return resolveNext();
+                auto &job = jobs_[active_.row()];
+                auto result = watcher->result();
+                if (!result.error.isEmpty()) {
+                    if (!result.retryLocal) {
+                        job.videoBytes = job.audioBytes = 0;
+                        job.progress = {};
+                        job.resourceKey.clear();
+                        if (!removeParts(job.item))
+                            result.error += tr(" Could not remove temporary download files.");
+                    }
+                    return finish(result.error);
+                }
+                finish({}, temporary->file(), downloadExtension(format), result.editedDurationMs);
+            });
     watcher->setFuture(QtConcurrent::run(
-        [video, audio, temporary, cancelled, format = job.format, item = job.item, quality = job.quality] {
+        [video, audio, temporary, cancelled, format, item = job.item, quality = job.quality, cuts = cuts_] {
             MuxResult result;
             result.error = muxDownload(video, audio, temporary->file(), *cancelled, &result.retryLocal,
-                                       format, item, quality);
+                                       format, item, quality, cuts, &result.editedDurationMs);
             return result;
         }));
     updateRow(active_.row());
 }
 
-void Downloads::finish(QString error, const QString &output) {
+void Downloads::finish(QString error, const QString &output, const QString &extension,
+                       qint64 editedDurationMs) {
     const auto target = active_;
     stopActive();
     if (!target.isValid())
         return;
     auto job = jobs_.at(target.row());
+    if (!output.isEmpty()) {
+        const auto bytes = QFileInfo(output).size();
+        if (!completeFile(output, bytes))
+            error = tr("Could not save the combined download.");
+        if (editedDurationMs > 0) {
+            job.item.durationMs = editedDurationMs;
+            job.edited = true;
+        }
+        job.progress = {};
+        job.progress.bytes = job.progress.total = bytes;
+        job.progress.extension = extension;
+    }
     if (error.isEmpty() && job.progress.bytes > remainingBytes(&jobs_.at(target.row())))
         error =
             tr("This download exceeds the profile storage limit. Free space or raise the limit and retry.");
@@ -1346,6 +1549,7 @@ void Downloads::finish(QString error, const QString &output) {
     if (error.isEmpty()) {
         cleanCompleted(job);
     } else {
+        job = jobs_.at(target.row());
         job.state = State::Failed;
         job.error = error;
         if (!savePending(job))
@@ -1390,7 +1594,23 @@ void Downloads::updateRow(int row) {
 }
 
 void Downloads::togglePaused(int row) {
+    changePauseState(row, false);
+}
+
+bool Downloads::canRetryWithoutSponsorBlock(int row) const {
     if (!canToggle(row))
+        return false;
+    const auto &job = jobs_.at(row);
+    return job.item.kind == Kind::Song && job.removeSponsors &&
+           (job.state == State::Paused || job.state == State::Failed);
+}
+
+void Downloads::retryWithoutSponsorBlock(int row) {
+    changePauseState(row, true);
+}
+
+void Downloads::changePauseState(int row, bool withoutSponsorBlock) {
+    if (withoutSponsorBlock ? !canRetryWithoutSponsorBlock(row) : !canToggle(row))
         return;
     clearFailure(row);
     const QPersistentModelIndex target(index(row, Title));
@@ -1400,15 +1620,25 @@ void Downloads::togglePaused(int row) {
         return;
     auto job = jobs_.at(target.row());
     const bool resume = job.state == State::Paused || job.state == State::Failed;
+    const bool missing = resume && job.item.url.isLocalFile();
+    if (resume && (QFileInfo(directory_.absolutePath()).isSymLink() || !directory_.mkpath(".")))
+        return app_.notice(tr("Cannot write to the downloads folder."));
     job.automaticOwner.clear();
-    if (resume && job.item.url.isLocalFile()) {
+    if (withoutSponsorBlock) {
+        job.removeSponsors = false;
+        job.explicitEdit = false;
+        job.edited = false;
+    }
+    if (missing) {
         Job retry;
         retry.item = persistentItem(job.item);
         retry.mode = job.mode;
         retry.format = job.format;
         retry.quality = job.quality;
-        if (QFileInfo(directory_.absolutePath()).isSymLink() || !directory_.mkpath(".") ||
-            !savePending(retry))
+        retry.wifiOnly = job.wifiOnly;
+        retry.removeSponsors = job.removeSponsors;
+        retry.explicitEdit = job.explicitEdit;
+        if (!savePending(retry))
             return app_.notice(tr("Cannot write to the downloads folder."));
         try {
             app_.store().remove("downloads", job.item);
@@ -1422,17 +1652,21 @@ void Downloads::togglePaused(int row) {
     job.state = resume ? State::Queued : State::Paused;
     job.resumeBlocked = !resume;
     job.error.clear();
+    if (withoutSponsorBlock && !missing && !savePending(job))
+        return app_.notice(tr("Could not save download progress."));
     try {
         app_.store().save(queueName,
                           queueRecord(job, resume && !app_.store().setting("incognito", false).toBool()));
     } catch (const std::runtime_error &) {
+        if (withoutSponsorBlock && !missing && target.isValid() && !savePending(jobs_.at(target.row())))
+            return app_.notice(tr("Could not save the download queue or restore download progress."));
         if (resume)
             return app_.notice(tr("Could not save the download queue."));
         job.error = tr("Could not save the download queue.");
     }
     if (!target.isValid())
         return;
-    if (!savePending(job))
+    if (!missing && !withoutSponsorBlock && !savePending(job))
         job.error = tr("Could not save download progress.");
     if (resume)
         queue_.enqueue(job.item.key());
@@ -1636,10 +1870,13 @@ void Downloads::copyMedia(const QString &from, const QString &to, const MediaIte
         job.item = item;
         job.progress.extension = QFileInfo(to).suffix();
         job.progress.bytes = job.progress.total = length;
+        const auto profile = app_.store().profileId();
         if (!saveReady(job)) {
             QFile::remove(to);
             return app_.notice(tr("Could not add the imported file to the library."));
         }
+        if (profile != app_.store().profileId() || !loaded_ || rows_.contains(job.item.key()))
+            return;
         beginInsertRows({}, rowCount(), rowCount());
         appendJob(job);
         endInsertRows();

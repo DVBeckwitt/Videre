@@ -8,11 +8,14 @@
 #include <QProcess>
 #include <QScopeGuard>
 #include <QStandardPaths>
+#include <algorithm>
 #include <cerrno>
+#include <cstdlib>
 #include <fcntl.h>
 #include <limits>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <utility>
 
 extern "C" {
 #include <libavformat/avformat.h>
@@ -207,7 +210,7 @@ struct Track {
     Mapping embedded;
     AVPacket *packet = av_packet_alloc();
 
-    bool open(const QString &path, AVMediaType type, AVFormatContext *container, bool combined = false) {
+    bool openInput(const QString &path) {
         if (!packet || !file.open(path, false))
             return false;
         input = avformat_alloc_context();
@@ -220,9 +223,12 @@ struct Track {
             return AVERROR(EACCES);
         };
         input->format_whitelist = av_strdup(allowedFormats);
-        if (!input->format_whitelist || avformat_open_input(&input, nullptr, nullptr, nullptr) < 0)
-            return false;
-        return map(primary, type, container) && (!combined || map(embedded, AVMEDIA_TYPE_AUDIO, container));
+        return input->format_whitelist && avformat_open_input(&input, nullptr, nullptr, nullptr) >= 0;
+    }
+
+    bool open(const QString &path, AVMediaType type, AVFormatContext *container, bool combined = false) {
+        return openInput(path) && map(primary, type, container) &&
+               (!combined || map(embedded, AVMEDIA_TYPE_AUDIO, container));
     }
 
     bool map(Mapping &mapping, AVMediaType type, AVFormatContext *container) {
@@ -326,9 +332,121 @@ QMap<QString, QString> musicTags(const MediaItem &item) {
     return tags;
 }
 
+constexpr qint64 maximumAudioUs = 7LL * 86400 * AV_TIME_BASE;
+
+qint64 audioDurationUs(Track &track, const AVStream &stream) {
+    if (stream.time_base.num <= 0 || stream.time_base.den <= 0)
+        return 0;
+    const auto micros = [&](qint64 time) {
+        return av_rescale_q(time, stream.time_base, AVRational{1, AV_TIME_BASE});
+    };
+    if (track.input->duration_estimation_method != AVFMT_DURATION_FROM_BITRATE) {
+        if (stream.duration > 0)
+            return micros(stream.duration);
+        if (track.input->nb_streams == 1 && track.input->duration > 0)
+            return track.input->duration;
+    }
+    // Streaming WebM can omit duration. Measure the selected track without decoding or retaining its packets.
+    qint64 first = AV_NOPTS_VALUE;
+    qint64 duration = 0;
+    while (!LocalFile::interrupted(&track.file)) {
+        const int result = av_read_frame(track.input, track.packet);
+        if (result < 0)
+            return result == AVERROR_EOF && track.file.io->error >= 0 ? duration : 0;
+        const auto &packet = *track.packet;
+        if (packet.stream_index == stream.index) {
+            if ((packet.flags & AV_PKT_FLAG_CORRUPT) || packet.pts == AV_NOPTS_VALUE)
+                return 0;
+            if (first == AV_NOPTS_VALUE)
+                first = packet.pts;
+            qint64 end;
+            if (__builtin_sub_overflow(packet.pts, first, &end) || end < 0 ||
+                __builtin_add_overflow(end, packet.duration, &end))
+                return 0;
+            duration = micros(end);
+            if (duration < 0 || duration > maximumAudioUs)
+                return 0;
+        }
+        av_packet_unref(track.packet);
+    }
+    return 0;
+}
+
+struct AudioEdit {
+    QString filter;
+    qint64 retainedUs = 0;
+};
+
+AudioEdit audioEdit(Track &audio, QList<QPair<qint64, qint64>> cuts) {
+    const auto &stream = *audio.primary.stream;
+    const auto duration = audioDurationUs(audio, stream);
+    if (duration <= 0 || duration > maximumAudioUs)
+        return {};
+    const auto clamp = [duration](qint64 ms) {
+        return std::min(duration, std::clamp(ms, 0LL, maximumAudioUs / 1000) * 1000);
+    };
+    std::sort(cuts.begin(), cuts.end());
+    QList<QPair<qint64, qint64>> keep;
+    qint64 cursor = 0;
+    for (const auto &[startMs, endMs] : std::as_const(cuts)) {
+        const auto start = clamp(startMs);
+        const auto end = clamp(endMs);
+        if (end <= start)
+            return {};
+        if (start > cursor)
+            keep.append({cursor, start});
+        cursor = std::max(cursor, end);
+    }
+    if (cursor < duration)
+        keep.append({cursor, duration});
+    if (keep.isEmpty())
+        return {};
+
+    AudioEdit edit;
+    const auto input = QString("[0:%1]asetpts=PTS-STARTPTS,").arg(stream.index);
+    const auto count = keep.size();
+    QStringList filters;
+    QString split = input + QString("asplit=%1").arg(count);
+    QString concat;
+    const auto seconds = [](qint64 us) { return QString::number(double(us) / AV_TIME_BASE, 'f', 6); };
+    for (qsizetype i = 0; i < count; ++i) {
+        const auto [start, end] = keep.at(i);
+        edit.retainedUs += end - start;
+        const auto part = QString("[part%1]").arg(i);
+        const auto kept = QString("[keep%1]").arg(i);
+        split += part;
+        concat += kept;
+        filters.append((count == 1 ? input : part) +
+                       QString("atrim=start=%1:end=%2,asetpts=PTS-STARTPTS").arg(seconds(start), seconds(end)) +
+                       (count == 1 ? QStringLiteral("[edited]") : kept));
+    }
+    if (count > 1) {
+        filters.prepend(split);
+        filters.append(concat + QString("concat=n=%1:v=0:a=1[edited]").arg(count));
+    }
+    edit.filter = filters.join(';');
+    return edit;
+}
+
+qint64 verifiedDurationMs(const QString &path, Container target, qint64 retainedUs,
+                          const std::atomic_bool &cancelled) {
+    Track output(cancelled);
+    if (!output.openInput(path) || avformat_find_stream_info(output.input, nullptr) < 0 ||
+        output.input->nb_streams != 1 || output.input->nb_chapters != 0)
+        return 0;
+    const auto &stream = *output.input->streams[0];
+    if (stream.codecpar->codec_type != AVMEDIA_TYPE_AUDIO || stream.codecpar->codec_id != target.audioCodec)
+        return 0;
+    const auto duration = audioDurationUs(output, stream);
+    constexpr qint64 encoderPaddingUs = 150000;
+    if (duration <= 0 || duration > maximumAudioUs || std::abs(duration - retainedUs) > encoderPaddingUs)
+        return 0;
+    return (duration + 500) / 1000;
+}
+
 QString convertAudio(Track &audio, LocalFile &destination, const QString &path, Container target,
                      const std::atomic_bool &cancelled, MusicQuality quality,
-                     const QMap<QString, QString> &tags) {
+                     const QMap<QString, QString> &tags, const AudioEdit &edit) {
     const auto program = QStandardPaths::findExecutable("ffmpeg");
     if (program.isEmpty())
         return QObject::tr("This format requires FFmpeg. Install it or choose Original.");
@@ -349,17 +467,12 @@ QString convertAudio(Track &audio, LocalFile &destination, const QString &path, 
                           "-threads",
                           "1",
                           "-i",
-                          "fd:",
-                          "-map",
-                          QString("0:%1").arg(audio.primary.stream->index),
-                          "-map_metadata",
-                          "-1",
-                          "-map_metadata:s",
-                          "-1",
-                          "-map_chapters",
-                          "-1",
-                          "-threads",
-                          "1"};
+                          "fd:"};
+    if (edit.filter.isEmpty())
+        arguments += {"-map", QString("0:%1").arg(audio.primary.stream->index)};
+    else
+        arguments += {"-filter_complex_threads", "1", "-filter_complex", edit.filter, "-map", "[edited]"};
+    arguments += {"-map_metadata", "-1", "-map_metadata:s", "-1", "-map_chapters", "-1", "-threads", "1"};
     const bool highest = quality == MusicQuality::Highest;
     const auto rate = QString::number(static_cast<int>(quality));
     switch (target.audioCodec) {
@@ -411,16 +524,21 @@ QString convertAudio(Track &audio, LocalFile &destination, const QString &path, 
 
 QString muxDownload(const QString &videoPath, const QString &audioPath, const QString &outputPath,
                     const std::atomic_bool &cancelled, bool *retryLocal, DownloadFormat format,
-                    const MediaItem &item, MusicQuality quality) {
+                    const MediaItem &item, MusicQuality quality, const QList<QPair<qint64, qint64>> &cuts,
+                    qint64 *editedDurationMs) {
+    if (editedDurationMs)
+        *editedDurationMs = 0;
     if (retryLocal)
-        *retryLocal = false;
+        *retryLocal = !cuts.isEmpty();
     const auto failure = [&](const QString &error, bool storageError = false) {
         if (retryLocal)
-            *retryLocal = storageError;
+            *retryLocal = storageError || !cuts.isEmpty();
         return cancelled.load() ? QObject::tr("Download cancelled.") : error;
     };
     const auto target = containerFor(format);
     const bool audioOnly = target.audioCodec != AV_CODEC_ID_NONE;
+    if (!cuts.isEmpty() && (!audioOnly || cuts.size() > maxDownloadCuts))
+        return failure(QObject::tr("Cannot apply these segments to the selected format."));
     if (!target.name || videoPath.isEmpty() != audioOnly || (audioOnly && audioPath.isEmpty()))
         return QObject::tr("Invalid download format or tracks.");
     AVFormatContext *container = nullptr;
@@ -444,10 +562,26 @@ QString muxDownload(const QString &videoPath, const QString &audioPath, const QS
         return failure(QObject::tr("Could not create the combined download."), true);
     if (audioOnly) {
         const auto tags = musicTags(item);
-        if (quality != MusicQuality::Highest || audio.primary.stream->codecpar->codec_id != target.audioCodec) {
-            const auto error = convertAudio(audio, destination, outputPath, target, cancelled, quality, tags);
+        if (!cuts.isEmpty() || quality != MusicQuality::Highest ||
+            audio.primary.stream->codecpar->codec_id != target.audioCodec) {
+            AudioEdit edit;
+            if (!cuts.isEmpty()) {
+                edit = audioEdit(audio, cuts);
+                if (edit.filter.isEmpty())
+                    return failure(QObject::tr("The saved segments do not fit this audio recording."));
+            }
+            const auto error = convertAudio(audio, destination, outputPath, target, cancelled, quality, tags, edit);
             if (!error.isEmpty() || cancelled.load())
                 return failure(error, true);
+            if (!cuts.isEmpty()) {
+                const auto length = verifiedDurationMs(outputPath, target, edit.retainedUs, cancelled);
+                if (!length || cancelled.load())
+                    return failure(QObject::tr("The edited recording could not be verified."));
+                if (editedDurationMs)
+                    *editedDurationMs = length;
+                if (retryLocal)
+                    *retryLocal = false;
+            }
             cleanup.dismiss();
             return {};
         }

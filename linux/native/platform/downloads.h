@@ -10,6 +10,7 @@
 #include <atomic>
 #include <memory>
 #include <functional>
+#include <optional>
 
 namespace videre {
 
@@ -33,15 +34,19 @@ public:
     QVariant data(const QModelIndex &index, int role) const override;
     State state(int row) const;
     bool canToggle(int row) const;
+    bool canRetryWithoutSponsorBlock(int row) const;
     MediaItem media(int row) const;
 
     void enqueue(const MediaItem &item);
     void enqueueBatch(const QString &profileId, const Items &items);
     bool enqueuePlaylist(const QString &profileId, const Items &songs, const QString &format);
+    bool enqueueUpcoming(const QString &profileId, const Items &songs, const QString &format,
+                         MusicQuality quality, bool wifiOnly, bool removeSponsors = false);
     void pausePlaylist(const QSet<QString> &keys);
     void pauseAutomaticEpisodes(const QString &showId);
     QString waitingReason() const { return waitingReason_; }
     void togglePaused(int row);
+    void retryWithoutSponsorBlock(int row);
     void remove(int row);
     void importMedia(const QString &path);
     void exportMedia(int row, const QString &path);
@@ -62,6 +67,10 @@ private:
         qint64 audioBytes = 0;
         State state = State::Queued;
         bool resumeBlocked = false;
+        bool wifiOnly = false;
+        bool removeSponsors = false;
+        bool explicitEdit = false;
+        bool edited = false;
         QString error;
         QString automaticOwner;
 
@@ -74,9 +83,18 @@ private:
     bool eventFilter(QObject *watched, QEvent *event) override;
     void resetProfile();
     void pauseAll();
+    void changePauseState(int row, bool withoutSponsorBlock);
     void resumeInterrupted();
-    bool addRequests(QString profileId, const Items &items, bool batch, const QString &playlistFormat = {});
-    void pauseOwned(const std::function<bool(const Job &)> &matches);
+    struct UpcomingOptions {
+        MusicQuality quality;
+        bool wifiOnly;
+        bool removeSponsors;
+    };
+    bool addRequests(QString profileId, const Items &items, bool batch, const QString &musicOverride = {},
+                     std::optional<UpcomingOptions> upcoming = {});
+    bool queuedWifiOnly(const QString &key) const;
+    void refreshNetworkRequirements();
+    void pauseMatching(const std::function<bool(const Job &)> &matches);
     void persistPauses(const QSet<QString> &keys = {});
     void configurePolicy();
     void applyPolicy(bool sizeChanged);
@@ -98,7 +116,8 @@ private:
     void startMux();
     bool removeParts(const MediaItem &item);
     void cleanCompleted(const Job &job);
-    void finish(QString error, const QString &output = {});
+    void finish(QString error, const QString &output = {}, const QString &extension = {},
+                qint64 editedDurationMs = 0);
     void updateRow(int row);
     QString pathFor(const MediaItem &item, const QString &suffix) const;
     bool savePending(const Job &job, bool finalizing = false);
@@ -108,6 +127,7 @@ private:
     App &app_;
     DownloadPolicy *policy_;
     QString waitingReason_;
+    QString wifiWaitingReason_;
     qint64 quotaBytes_ = 0;
     QDir directory_;
     bool loaded_ = false;
@@ -118,6 +138,10 @@ private:
     QPersistentModelIndex failedAlert_;
     int progressMilestone_ = -1;
     bool transferAlerts_ = false;
+    bool wifiOnly_ = false;
+    bool chargingOnly_ = false;
+    Query segmentQuery_;
+    QList<QPair<qint64, qint64>> cuts_;
     quint64 resolveId_ = 0;
     QNetworkAccessManager *network_ = nullptr;
     DownloadTransfer *transfer_ = nullptr;

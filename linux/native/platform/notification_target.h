@@ -1,5 +1,6 @@
 #pragma once
 
+#include "core/durable.h"
 #include "core/store.h"
 
 #include <QRegularExpression>
@@ -11,7 +12,7 @@ inline std::optional<MediaItem> notificationTarget(const Instance &selected, con
     static const QRegularExpression identifier(R"(\A[A-Za-z0-9_-]{1,128}\z)");
     if ((item.kind != Kind::Channel && item.kind != Kind::Playlist) || !item.isPublic ||
         !identifier.match(item.id).hasMatch() || item.title.trimmed().isEmpty() ||
-        item.extra.value("authenticated").toBool() || item.extra.value("mix").toBool() ||
+        restrictedPlaybackOrigin(item) || item.extra.value("mix").toBool() ||
         (item.kind == Kind::Playlist && item.id.startsWith("RD") && !item.id.startsWith("RDCLAK5uy_")) ||
         selected.id.isEmpty() || selected.id != item.instanceId || selected.url.isEmpty())
         return {};
@@ -43,7 +44,7 @@ inline bool notificationEnabled(const Store &store, const MediaItem &item) {
     const auto saved = store.items("notificationTargets");
     for (const auto &row : saved) {
         if (row.kind == item.kind && row.id == item.id)
-            return row.instanceId == target->instanceId && row.isPublic &&
+            return row.instanceId == target->instanceId && row.isPublic && !restrictedPlaybackOrigin(row) &&
                    row.extra.value("notificationEndpoint") == target->extra.value("notificationEndpoint");
     }
     return false;

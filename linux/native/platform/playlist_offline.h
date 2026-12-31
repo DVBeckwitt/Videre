@@ -16,6 +16,7 @@ struct OfflinePlaylist {
     bool enabled = false;
     int total = 0;
     int available = 0;
+    int edited = 0;
     int queued = 0;
 };
 

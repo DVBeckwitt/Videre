@@ -11,6 +11,8 @@ add_library(videre_platform STATIC
   download_mux.cpp
   download_page.cpp
   download_policy.cpp
+  download_segments.cpp
+  queue_download.cpp
   playlist_offline.cpp
   download_storage.cpp
   downloads.cpp
@@ -21,7 +23,8 @@ add_library(videre_platform STATIC
 target_link_libraries(videre_platform PUBLIC videre_core PRIVATE PkgConfig::PLATFORM_AV)
 
 if(BUILD_TESTING)
-  foreach(name IN ITEMS launch_request desktop_services downloads download_storage download_policy playlist_offline adaptive_downloads podcast platform)
+  foreach(name IN ITEMS launch_request desktop_services downloads download_storage download_policy
+                        download_segments queue_download playlist_offline adaptive_downloads podcast platform)
     add_executable(videre_${name}_test ${name}_test.cpp)
     target_link_libraries(videre_${name}_test PRIVATE videre_platform Qt6::Test)
     add_test(NAME videre_${name} COMMAND videre_${name}_test)

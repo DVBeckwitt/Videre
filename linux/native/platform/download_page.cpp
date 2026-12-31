@@ -1,6 +1,8 @@
 #include "downloads.h"
 #include "download_storage.h"
 #include "playlist_offline.h"
+#include "queue_download.h"
+#include "download_segments.h"
 
 #include <QCheckBox>
 #include <QDialog>
@@ -75,10 +77,29 @@ void editOptions(App &app, QWidget *parent) {
     const auto option = [&](const QString &key, const QString &text, bool defaultValue = false) {
         auto *box = new QCheckBox(text);
         box->setObjectName(key);
-        box->setChecked(store.setting(key, defaultValue).toBool());
+        const auto value = store.setting(key, defaultValue);
+        box->setChecked(key == "downloadRemoveSponsors" || key == "downloadTransferNotifications"
+                            ? QJsonValue::fromVariant(value).toBool()
+                            : value.toBool());
         layout->addRow(box);
         options.append(box);
     };
+    option("downloadRemoveSponsors",
+           Downloads::tr("Remove SponsorBlock segments from new public audio downloads"));
+    auto *sponsors = options.last();
+    auto *consent =
+        new QLabel(Downloads::tr("Requires SponsorBlock and at least one category set to Skip. "
+                                 "Sends the public video ID to SponsorBlock. Edited audio is re-encoded."));
+    consent->setWordWrap(true);
+    layout->addRow(consent);
+    const auto enableSponsorRemoval = [&store, sponsors] {
+        sponsors->setEnabled(!downloadSkipCategories(store).isEmpty() || sponsors->isChecked());
+    };
+    enableSponsorRemoval();
+    QObject::connect(&store, &Store::settingChanged, &dialog, [enableSponsorRemoval](const QString &name) {
+        if (name == "sponsorBlock" || name == "sponsorBlockPolicies" || name == "incognito")
+            enableSponsorRemoval();
+    });
     option("downloadWifiOnly", Downloads::tr("Download only on Wi-Fi"));
     option("downloadChargingOnly", Downloads::tr("Download only on external power"));
     option("resumeDownloads", Downloads::tr("Resume interrupted public downloads on startup"), true);
@@ -182,6 +203,13 @@ QWidget *createDownloadsPage(App &app, QWidget *parent) {
     batch->setEnabled(!app.queue().isEmpty());
     QObject::connect(&app, &App::queueChanged, batch,
                      [=, &app] { batch->setEnabled(!app.queue().isEmpty()); });
+    const auto upcoming = [=, &app] { downloadUpcoming(app, *model, page->window()); };
+    menu->addAction(Downloads::tr("Download upcoming songs…"), page, upcoming)
+        ->setObjectName("downloadUpcoming");
+    QObject::connect(&app, &App::windowRequested, page, [upcoming](const QString &action) {
+        if (action == "download-upcoming")
+            upcoming();
+    });
     menu->addAction(Downloads::tr("Offline playlists…"), page, [=] { offline->manage(page); })
         ->setObjectName("offlinePlaylists");
     menu->addAction(Downloads::tr("Download options…"), page, [=, &app] { editOptions(app, page); })
@@ -227,9 +255,11 @@ QWidget *createDownloadsPage(App &app, QWidget *parent) {
     play->setObjectName("primary");
     auto *queue = new QPushButton(Downloads::tr("Add to queue"));
     auto *pause = new QPushButton;
+    auto *retryFull = new QPushButton(Downloads::tr("Retry without SponsorBlock"));
+    retryFull->setObjectName("retryWithoutSponsorBlock");
     auto *exportFile = new QPushButton(Downloads::tr("Export…"));
     auto *remove = new QPushButton(Downloads::tr("Remove"));
-    for (auto *button : {play, queue, pause, exportFile})
+    for (auto *button : {play, queue, pause, retryFull, exportFile})
         actions->addWidget(button);
     actions->addStretch();
     actions->addWidget(remove);
@@ -245,6 +275,7 @@ QWidget *createDownloadsPage(App &app, QWidget *parent) {
         exportFile->setEnabled(ready);
         remove->setEnabled(row >= 0);
         pause->setEnabled(model->canToggle(row));
+        retryFull->setVisible(model->canRetryWithoutSponsorBlock(row));
         pause->setText(state == State::Paused   ? Downloads::tr("Resume")
                        : state == State::Failed ? Downloads::tr("Retry")
                                                 : Downloads::tr("Pause"));
@@ -311,6 +342,8 @@ QWidget *createDownloadsPage(App &app, QWidget *parent) {
         }
     });
     QObject::connect(pause, &QPushButton::clicked, page, [=] { model->togglePaused(selected().row()); });
+    QObject::connect(retryFull, &QPushButton::clicked, page,
+                     [=] { model->retryWithoutSponsorBlock(selected().row()); });
     QObject::connect(remove, &QPushButton::clicked, page, [=] {
         const QPersistentModelIndex index(selected());
         if (QMessageBox::question(page, Downloads::tr("Remove download"),

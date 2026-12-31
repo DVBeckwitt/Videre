@@ -26,6 +26,11 @@ QByteArray contents(const QString &path) {
     return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray{};
 }
 
+QByteArray silentWav() {
+    return QByteArray::fromHex("524946462800000057415645666d74201000000001000100401f0000803e000"
+                               "002001000646174610400000000000000");
+}
+
 class Reply final : public QNetworkReply {
 public:
     Reply(int status, QByteArray body, QByteArray type, Headers headers = {}) : body_(std::move(body)) {
@@ -624,6 +629,141 @@ private slots:
         QVERIFY(!server.hasPendingConnections());
     }
 
+    void retryWithoutSponsorBlockIsAnExplicitPerSongChoice() {
+        QTemporaryDir temporary;
+        QVERIFY(temporary.isValid());
+        Store store(temporary.filePath("store"));
+        store.setSetting("sponsorBlock", true);
+        store.setSetting("downloadRemoveSponsors", true);
+        store.setSetting("downloadMusicFormat", "mp3");
+        store.setSetting("downloadMusicQuality", int(MusicQuality::Balanced));
+        App app(store);
+        std::unique_ptr<QWidget> page(createDownloadsPage(app));
+        auto *model = page->findChild<Downloads *>();
+        auto *table = page->findChild<QTableView *>("downloadsTable");
+        auto *retry = page->findChild<QPushButton *>("retryWithoutSponsorBlock");
+        QVERIFY(model && table && retry);
+        QSignalSpy requests(&app, &App::resolveRequested);
+        auto song = video();
+        song.kind = Kind::Song;
+        song.isPublic = true;
+        model->enqueue(song);
+        table->setCurrentIndex(table->model()->index(0, 0));
+        QTRY_COMPARE(requests.size(), 1);
+        QVERIFY(requests.first().at(1).value<MediaItem>().extra.contains("downloadSponsorCategories"));
+        QVERIFY(retry->isHidden());
+        model->retryWithoutSponsorBlock(0);
+        QCOMPARE(model->state(0), Downloads::State::Resolving);
+        store.setSetting("sponsorBlock", false);
+        QCOMPARE(model->state(0), Downloads::State::Paused);
+        QVERIFY(!retry->isHidden());
+        model->togglePaused(0);
+        QCOMPARE(model->state(0), Downloads::State::Failed);
+        QCOMPARE(requests.size(), 1);
+        QVERIFY(!retry->isHidden());
+        retry->click();
+        QTRY_COMPARE(requests.size(), 2);
+        const auto request = requests.last().at(1).value<MediaItem>();
+        QVERIFY(!request.extra.contains("downloadSponsorCategories"));
+        QVERIFY(!request.extra.contains("downloadSponsorExplicit"));
+        QCOMPARE(request.extra.value("downloadAudioKbps").toInt(), 128);
+        QVERIFY(retry->isHidden());
+        const auto queued = store.items("downloadQueue").first();
+        QVERIFY(!queued.extra.contains("downloadRemoveSponsors"));
+        QCOMPARE(queued.extra.value("downloadFormat").toString(), QString("mp3"));
+        QVERIFY(store.setting("downloadRemoveSponsors").toBool());
+        model->togglePaused(0);
+        QVERIFY(!model->canRetryWithoutSponsorBlock(0));
+        model->retryWithoutSponsorBlock(0);
+        QCOMPARE(model->state(0), Downloads::State::Paused);
+    }
+
+    void retryWithoutSponsorBlockReusesOnlyCompleteOriginal_data() {
+        QTest::addColumn<bool>("complete");
+        QTest::addColumn<bool>("queueFailure");
+        QTest::newRow("reuse complete input") << true << false;
+        QTest::newRow("retain partial input") << false << false;
+        QTest::newRow("restore choice after queue failure") << true << true;
+    }
+
+    void retryWithoutSponsorBlockReusesOnlyCompleteOriginal() {
+        QFETCH(bool, complete);
+        QFETCH(bool, queueFailure);
+        QTemporaryDir temporary;
+        QVERIFY(temporary.isValid());
+        Store store(temporary.filePath("store"));
+        store.setSetting("downloadNotifications", false);
+        auto song = video();
+        song.kind = Kind::Song;
+        song.isPublic = true;
+        song.durationMs = 45000;
+        const QDir files(store.profileDir() + "/downloads");
+        QVERIFY(files.mkpath("."));
+        const auto hash = QCryptographicHash::hash(song.key().toUtf8(), QCryptographicHash::Sha256).toHex();
+        const auto base = files.filePath(QString::fromLatin1(hash));
+        QFile part(base + ".part");
+        QVERIFY(part.open(QFile::WriteOnly));
+        const QByteArray bytes = complete ? "abcdef" : "abc";
+        QCOMPARE(part.write(bytes), bytes.size());
+        part.close();
+        QFile record(base + ".pending");
+        QVERIFY(record.open(QFile::WriteOnly));
+        const QJsonObject pending{{"item", song.toJson()}, {"total", 6}, {"paused", true},
+                                  {"format", "original"}, {"extension", "webm"},
+                                  {"audioBytes", complete ? 6 : 0}, {"removeSponsors", true},
+                                  {"explicitEdit", true}};
+        QVERIFY(record.write(QJsonDocument(pending).toJson()) > 0);
+        record.close();
+        App app(store);
+        QSignalSpy requests(&app, &App::resolveRequested);
+        Downloads model(app);
+        QVERIFY(model.canRetryWithoutSponsorBlock(0));
+        if (queueFailure) {
+            auto db = QSqlDatabase::addDatabase("QSQLITE", temporary.path());
+            db.setDatabaseName(QDir(store.root()).filePath("videre.sqlite"));
+            QVERIFY(db.open());
+            QSqlQuery query(db);
+            QVERIFY(query.exec("CREATE TRIGGER deny_retry BEFORE INSERT ON media "
+                               "WHEN NEW.bucket = 'downloadQueue' "
+                               "BEGIN SELECT RAISE(FAIL,'fixture write failure'); END"));
+            model.retryWithoutSponsorBlock(0);
+            QCOMPARE(model.state(0), Downloads::State::Paused);
+            QCOMPARE(requests.size(), 0);
+            QVERIFY(model.canRetryWithoutSponsorBlock(0));
+            QCOMPARE(contents(part.fileName()), bytes);
+            const auto restored = QJsonDocument::fromJson(contents(record.fileName())).object();
+            QVERIFY(restored.value("removeSponsors").toBool());
+            QVERIFY(restored.value("explicitEdit").toBool());
+            QVERIFY(restored.value("paused").toBool());
+            QVERIFY(query.exec("DROP TRIGGER deny_retry"));
+        }
+        if (queueFailure)
+            QSqlDatabase::removeDatabase(temporary.path());
+        model.retryWithoutSponsorBlock(0);
+        QVERIFY(!model.canRetryWithoutSponsorBlock(0));
+        if (!complete) {
+            QTRY_COMPARE(requests.size(), 1);
+            QVERIFY(!requests.first().at(1).value<MediaItem>().extra.contains("downloadSponsorExplicit"));
+            QVERIFY(!requests.first().at(1).value<MediaItem>().extra.contains("downloadSponsorCategories"));
+            QCOMPARE(contents(part.fileName()), bytes);
+            const auto saved = QJsonDocument::fromJson(contents(record.fileName())).object();
+            QCOMPARE(saved.value("total").toInt(), 6);
+            QVERIFY(!saved.contains("removeSponsors"));
+            QCOMPARE(store.count("downloads"), 0);
+            return;
+        }
+        QCOMPARE(model.state(0), Downloads::State::Ready);
+        QCOMPARE(requests.size(), 0);
+        const auto saved = model.media(0);
+        QCOMPARE(saved.durationMs, song.durationMs);
+        QCOMPARE(saved.url.toLocalFile(), base + ".webm");
+        QCOMPARE(contents(saved.url.toLocalFile()), bytes);
+        QVERIFY(!saved.extra.contains("sponsorSegmentsRemoved"));
+        QVERIFY(!saved.extra.contains("downloadRemoveSponsors"));
+        QVERIFY(!record.exists());
+        QVERIFY(!part.exists());
+    }
+
     void manualRetryRemembersOnlyPublicInterruptions_data() {
         QTest::addColumn<int>("status");
         QTest::addColumn<bool>("isPublic");
@@ -1123,6 +1263,50 @@ private slots:
         downloads.remove(0);
     }
 
+    void importSwitchesProfileWhileSaving_data() {
+        QTest::addColumn<bool>("switchBack");
+        QTest::newRow("switch") << false;
+        QTest::newRow("switch and reload original") << true;
+    }
+
+    void importSwitchesProfileWhileSaving() {
+        QFETCH(bool, switchBack);
+        QTemporaryDir temporary;
+        QVERIFY(temporary.isValid());
+        Store store(temporary.filePath("store"));
+        const auto original = store.profileId();
+        const auto other = store.addProfile("Other");
+        App app(store);
+        Downloads downloads(app);
+        const auto wav = silentWav();
+        QFile file(temporary.filePath("Recording.wav"));
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        QCOMPARE(file.write(wav), wav.size());
+        file.close();
+        bool switched = false;
+        connect(&store, &Store::collectionChanged, &downloads, [&](const QString &bucket) {
+            if (switched || bucket != "downloads")
+                return;
+            switched = true;
+            QVERIFY(store.switchProfile(other));
+            if (switchBack)
+                QVERIFY(store.switchProfile(original));
+        });
+        downloads.importMedia(file.fileName());
+        QTRY_VERIFY(switched);
+        if (!switchBack) {
+            QCOMPARE(store.profileId(), other);
+            QCOMPARE(store.count("downloads"), 0);
+            QCOMPARE(downloads.rowCount(), 0);
+            QVERIFY(store.switchProfile(original));
+        }
+        QCOMPARE(store.profileId(), original);
+        QCOMPARE(store.count("downloads"), 1);
+        QCOMPARE(downloads.rowCount(), 1);
+        QCOMPARE(contents(downloads.media(0).url.toLocalFile()), wav);
+        QCOMPARE(contents(file.fileName()), wav);
+    }
+
     void importExportRetainsOriginal() {
         QTemporaryDir temporary;
         QVERIFY(temporary.isValid());
@@ -1135,8 +1319,7 @@ private slots:
         auto *search = page->findChild<QLineEdit *>();
         QVERIFY(table && play && search);
         QVERIFY(!play->isEnabled());
-        const auto wav = QByteArray::fromHex("524946462800000057415645666d74201000000001000100401f0000803e000"
-                                             "002001000646174610400000000000000");
+        const auto wav = silentWav();
         QFile file(temporary.filePath("Recording.wav"));
         QVERIFY(file.open(QIODevice::WriteOnly));
         QCOMPARE(file.write(wav), wav.size());

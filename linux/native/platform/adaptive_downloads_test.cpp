@@ -1,5 +1,6 @@
 #include "platform/downloads.h"
 #include "platform/download_mux.h"
+#include "core/sources.h"
 
 #include <QFile>
 #include <QHostAddress>
@@ -11,6 +12,7 @@
 #include <QTcpSocket>
 #include <QTemporaryDir>
 #include <QThreadPool>
+#include <limits>
 #include <QtTest>
 
 using namespace videre;
@@ -148,13 +150,14 @@ QStringList packetHashes(const QJsonObject &media) {
 MediaItem chapteredItem() {
     auto item = videoItem();
     item.durationMs = 4000;
-    item.extra["chapters"] = QJsonArray{
-        QJsonObject{{"startMs", 2375}, {"title", "Fin"}},
-        QJsonObject{{"startMs", 0}, {"title", QString("  Intro = #1; C:\\source\r\n[CHAPTER]") + QChar::Null}},
-        QJsonObject{{"startMs", 2375}, {"title", "Duplicate"}},
-        QJsonObject{{"startMs", 4000}, {"title", "At end"}},
-        QJsonObject{{"startMs", -1}, {"title", "Negative"}},
-        QJsonObject{{"startMs", 1000}, {"title", " "}}};
+    item.extra["chapters"] =
+        QJsonArray{QJsonObject{{"startMs", 2375}, {"title", "Fin"}},
+                   QJsonObject{{"startMs", 0},
+                               {"title", QString("  Intro = #1; C:\\source\r\n[CHAPTER]") + QChar::Null}},
+                   QJsonObject{{"startMs", 2375}, {"title", "Duplicate"}},
+                   QJsonObject{{"startMs", 4000}, {"title", "At end"}},
+                   QJsonObject{{"startMs", -1}, {"title", "Negative"}},
+                   QJsonObject{{"startMs", 1000}, {"title", " "}}};
     return item;
 }
 
@@ -248,20 +251,52 @@ private slots:
         options += {"-f", "lavfi", "-i", "anoisesrc=color=white:sample_rate=48000:duration=4:seed=1"};
         options += {"-f", "lavfi", "-i", "anullsrc=sample_rate=48000:channel_layout=stereo:duration=4"};
         options += {"-map", "0:v", "-c:v", "mpeg4", "-threads:v", "1", fixtures_.filePath("video.mp4")};
-        options += {"-map", "0:v", "-c:v", "libvpx-vp9", "-threads:v", "1", "-deadline", "realtime",
-                    fixtures_.filePath("video.webm")};
-        options += {"-map", "0:v", "-map", "2:a", "-c:v", "mpeg4", "-c:a", "aac", "-threads", "1",
+        options += {"-map",       "0:v",        "-c:v",
+                    "libvpx-vp9", "-threads:v", "1",
+                    "-deadline",  "realtime",   fixtures_.filePath("video.webm")};
+        options += {"-map",
+                    "0:v",
+                    "-map",
+                    "2:a",
+                    "-c:v",
+                    "mpeg4",
+                    "-c:a",
+                    "aac",
+                    "-threads",
+                    "1",
                     fixtures_.filePath("progressive.mp4")};
+        options += {"-map",
+                    "0:v",
+                    "-map",
+                    "1:a",
+                    "-af",
+                    "atrim=end=2",
+                    "-c:v",
+                    "mpeg4",
+                    "-c:a",
+                    "aac",
+                    "-threads",
+                    "1",
+                    fixtures_.filePath("short-audio.mp4")};
         const auto silent = [&](const QString &encoderName, const QString &name) {
-            options += {"-map", "2:a", "-c:a", encoderName, "-threads:a", "1", "-metadata",
-                        "comment=Source-only global", "-metadata:s:a:0", "title=Source-only stream",
+            options += {"-map",
+                        "2:a",
+                        "-c:a",
+                        encoderName,
+                        "-threads:a",
+                        "1",
+                        "-metadata",
+                        "comment=Source-only global",
+                        "-metadata:s:a:0",
+                        "title=Source-only stream",
                         fixtures_.filePath(name)};
         };
         silent("aac", "silent.m4a");
         silent("libopus", "silent.webm");
         silent("libmp3lame", "silent.mp3");
-        options += {"-map", "1:a", "-c:a", "libmp3lame", "-b:a", "192k", "-threads:a", "1",
-                    fixtures_.filePath("noise.mp3")};
+        options += {"-map",       "1:a",  "-c:a",
+                    "libmp3lame", "-b:a", "192k",
+                    "-threads:a", "1",    fixtures_.filePath("noise.mp3")};
         options += {
             "-map", "1:a", "-c:a", "aac", "-b:a", "128k", "-threads:a", "1", fixtures_.filePath("audio.mp4")};
         options += {"-map", "1:a", "-c:a", "libopus", "-threads:a", "1", fixtures_.filePath("audio.webm")};
@@ -297,13 +332,15 @@ private slots:
         const auto audioPath = audio.isEmpty() ? QString{} : fixtures_.filePath(audio);
         const std::atomic_bool cancelled = false;
         QCOMPARE(muxDownload(fixtures_.filePath(video), audioPath, output, cancelled, nullptr, format,
-                             chapteredItem()), QString{});
+                             chapteredItem()),
+                 QString{});
         const auto media = inspectMedia(output);
         const auto expected = extension == "mkv" ? QString("matroska") : extension;
         QVERIFY(media["format"].toObject()["format_name"].toString().contains(expected));
         QMap<QString, QString> codecs;
         for (const auto &stream : media["streams"].toArray())
-            codecs.insert(stream.toObject()["codec_type"].toString(), stream.toObject()["codec_name"].toString());
+            codecs.insert(stream.toObject()["codec_type"].toString(),
+                          stream.toObject()["codec_name"].toString());
         QCOMPARE(codecs.value("video"), extension == "webm" ? QString("vp9") : QString("mpeg4"));
         QCOMPARE(codecs.value("audio"), extension == "webm" ? QString("opus") : QString("aac"));
         verifyChapters(media);
@@ -319,7 +356,8 @@ private slots:
         QTest::newRow("copy MP3") << QString("silent.mp3") << QString("mp3") << QString("mp3") << true;
         QTest::newRow("convert AAC") << QString("silent.webm") << QString("m4a") << QString("aac") << false;
         QTest::newRow("convert Opus") << QString("silent.m4a") << QString("ogg") << QString("opus") << false;
-        QTest::newRow("extract MP3") << QString("progressive.mp4") << QString("mp3") << QString("mp3") << false;
+        QTest::newRow("extract MP3") << QString("progressive.mp4") << QString("mp3") << QString("mp3")
+                                     << false;
     }
 
     void explicitMusicFormats() {
@@ -369,7 +407,8 @@ private slots:
             const auto rate = static_cast<int>(quality);
             const auto output = temp.filePath(QString::number(rate) + "." + extension);
             QCOMPARE(muxDownload({}, source, output, cancelled, nullptr, downloadFormat(extension),
-                                 taggedItem(), quality), QString{});
+                                 taggedItem(), quality),
+                     QString{});
             const auto media = inspectMedia(output, true);
             verifyAudioTags(media);
             const auto hashes = packetHashes(media);
@@ -380,6 +419,291 @@ private slots:
             QVERIFY(size > previousSize);
             previousSize = size;
         }
+    }
+
+    void editAudioSegments_data() {
+        QTest::addColumn<QString>("name");
+        QTest::addColumn<QString>("extension");
+        QTest::addColumn<QString>("codec");
+        QTest::newRow("AAC") << QString("audio.mp4") << QString("m4a") << QString("aac");
+        QTest::newRow("Opus") << QString("audio.webm") << QString("ogg") << QString("opus");
+        QTest::newRow("MP3") << QString("noise.mp3") << QString("mp3") << QString("mp3");
+    }
+
+    void editAudioSegments() {
+        QFETCH(QString, name);
+        QFETCH(QString, extension);
+        QFETCH(QString, codec);
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        const auto source = fixtures_.filePath(name);
+        const auto before = contents(source);
+        const auto output = temp.filePath("edited." + extension);
+        auto item = taggedItem();
+        item.durationMs = 600000;
+        const std::atomic_bool cancelled = false;
+        bool retryLocal = true;
+        qint64 durationMs = 0;
+        const QList<QPair<qint64, qint64>> cuts{{2500, 3000}, {1000, 2000}, {500, 1500}, {500, 1500}};
+        QCOMPARE(muxDownload({}, source, output, cancelled, &retryLocal, downloadFormat(extension), item,
+                             MusicQuality::Highest, cuts, &durationMs),
+                 QString{});
+        QVERIFY(!retryLocal);
+        const auto media = inspectMedia(output);
+        verifyAudioTags(media);
+        const auto stream = media["streams"].toArray().first().toObject();
+        QCOMPARE(stream["codec_name"].toString(), codec);
+        const auto measured = stream["duration"].toString(media["format"].toObject()["duration"].toString());
+        QCOMPARE(durationMs, qRound64(measured.toDouble() * 1000));
+        QVERIFY(qAbs(durationMs - 2000) <= 150);
+        QCOMPARE(contents(source), before);
+    }
+
+    void cutUsesLocalAudioTimeline() {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        const auto source = fixtures_.filePath("short-audio.mp4");
+        const auto output = temp.filePath("edited.m4a");
+        const std::atomic_bool cancelled = false;
+        qint64 durationMs = 0;
+        QCOMPARE(muxDownload({}, source, output, cancelled, nullptr, DownloadFormat::M4a, taggedItem(),
+                             MusicQuality::Balanced, {{-100, 500}}, &durationMs),
+                 QString{});
+        QVERIFY(qAbs(durationMs - 1500) <= 150);
+        verifyAudioTags(inspectMedia(output));
+        const auto tail = temp.filePath("middle.ogg");
+        QCOMPARE(muxDownload({}, source, tail, cancelled, nullptr, DownloadFormat::Opus, taggedItem(),
+                             MusicQuality::DataSaver, {{1500, std::numeric_limits<qint64>::max()}, {0, 500}},
+                             &durationMs),
+                 QString{});
+        QVERIFY(qAbs(durationMs - 1000) <= 150);
+        verifyAudioTags(inspectMedia(tail));
+    }
+
+    void invalidAndCancelledEditsPreserveInput() {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        const auto source = fixtures_.filePath("audio.mp4");
+        const auto before = contents(source);
+        const auto output = temp.filePath("edited.m4a");
+        using Cuts = QList<QPair<qint64, qint64>>;
+        const auto reject = [&](const Cuts &cuts, bool cancel = false) {
+            const std::atomic_bool cancelled = cancel;
+            bool retryLocal = false;
+            qint64 durationMs = -1;
+            QVERIFY(!muxDownload({}, source, output, cancelled, &retryLocal, DownloadFormat::M4a,
+                                 taggedItem(), MusicQuality::Highest, cuts, &durationMs)
+                         .isEmpty());
+            QVERIFY(retryLocal);
+            QCOMPARE(durationMs, 0);
+            QVERIFY(!QFileInfo::exists(output));
+            QCOMPARE(contents(source), before);
+        };
+        reject({{0, 2500}, {2500, 9000}});
+        reject({{400, 400}});
+        reject({{9000, 10000}});
+        reject({{0, 500}, {1200, 1000}});
+        reject(Cuts(maxDownloadCuts + 1, {50, 100}));
+        reject({{1000, 2000}}, true);
+        const std::atomic_bool cancelled = false;
+        qint64 durationMs = 0;
+        QCOMPARE(muxDownload({}, source, output, cancelled, nullptr, DownloadFormat::M4a, taggedItem(),
+                             MusicQuality::Highest, {{1000, 2000}}, &durationMs),
+                 QString{});
+        QVERIFY(qAbs(durationMs - 3000) <= 150);
+        QCOMPARE(contents(source), before);
+    }
+
+    void sponsorConsentAndPublication_data() {
+        QTest::addColumn<QString>("scenario");
+        for (const char *name : {"edit", "none", "unchecked", "revoked", "incognito", "private", "off",
+                                 "prompt", "malformed", "per request", "disabled while converting",
+                                 "retry verified", "retry changed", "restricted resolution"})
+            QTest::newRow(name) << QString(name);
+    }
+
+    void sponsorConsentAndPublication() {
+        QFETCH(QString, scenario);
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        Tracks server(video_, audio_);
+        QVERIFY(server.listen(QHostAddress::LocalHost));
+        Store store(temp.filePath("store"));
+        store.setSetting("downloadNotifications", false);
+        store.setSetting("sponsorBlock", true);
+        store.setSetting("downloadRemoveSponsors", scenario != "off" && scenario != "per request");
+        if (scenario == "malformed")
+            store.setSetting("downloadRemoveSponsors", QString("true"));
+        store.setSetting(
+            "sponsorBlockPolicies",
+            QVariantMap{{"sponsor", scenario == "prompt" ? "prompt" : "skip"}, {"music_offtopic", "off"}});
+        if (scenario == "restricted resolution")
+            store.setSetting("downloadRemoveSponsors", false);
+        if (scenario == "incognito")
+            store.setSetting("incognito", true);
+        auto song = taggedItem();
+        song.kind = Kind::Song;
+        song.isPublic = true;
+        song.instanceId = "fixture";
+        if (scenario == "private")
+            song.extra["authenticated"] = true;
+        App app(store);
+        Downloads downloads(app);
+        QSignalSpy requests(&app, &App::resolveRequested);
+        if (scenario == "per request") {
+            auto current = song;
+            current.id = "12345678901";
+            app.enqueue({current, song});
+            QVERIFY(downloads.enqueueUpcoming(store.profileId(), {song}, "original", MusicQuality::Highest,
+                                              false, true));
+        } else {
+            downloads.enqueue(song);
+        }
+        QTRY_COMPARE(requests.size(), 1);
+        const auto first = requests.first();
+        auto source = server.source();
+        source.url = source.audioUrl;
+        source.audioUrl.clear();
+        source.item = first.at(1).value<MediaItem>();
+        const bool expected = scenario != "private" && scenario != "incognito" && scenario != "off" &&
+                              scenario != "prompt" && scenario != "malformed" &&
+                              scenario != "restricted resolution";
+        if (scenario == "restricted resolution")
+            source.item.extra["private"] = true;
+        QCOMPARE(source.item.extra.contains("downloadSponsorCategories"), expected);
+        QCOMPARE(source.item.extra.value("downloadSponsorExplicit").toBool(), scenario == "per request");
+        if (expected)
+            QCOMPARE(source.item.extra.value("downloadSponsorCategories").toArray(), QJsonArray{"sponsor"});
+        const auto cuts =
+            QJsonArray{QJsonObject{{"category", "sponsor"}, {"startMs", 1000}, {"endMs", 2000}}};
+        if (scenario != "unchecked")
+            source.extra["downloadSponsorSegments"] = scenario == "none" ? QJsonArray{} : cuts;
+        if (scenario == "revoked")
+            store.setSetting("sponsorBlock", false);
+        bool stopped = false;
+        if (scenario == "disabled while converting" || scenario == "retry verified" ||
+            scenario == "retry changed") {
+            connect(&downloads, &Downloads::dataChanged, &app, [&] {
+                if (!stopped && downloads.state(0) == State::Muxing) {
+                    stopped = true;
+                    store.setSetting("sponsorBlock", false);
+                }
+            });
+        }
+        emit app.resolved(first.first().toULongLong(), source);
+        if (scenario == "unchecked" || scenario == "revoked") {
+            QCOMPARE(downloads.state(0), scenario == "unchecked" ? State::Failed : State::Paused);
+            QVERIFY(server.paths.isEmpty());
+            QCOMPARE(store.count("downloads"), 0);
+            return;
+        }
+        if (scenario == "disabled while converting" || scenario == "retry verified" ||
+            scenario == "retry changed") {
+            QTRY_VERIFY(stopped);
+            QVERIFY(QThreadPool::globalInstance()->waitForDone(10000));
+            QCoreApplication::processEvents();
+            QCOMPARE(downloads.state(0), State::Paused);
+            QCOMPARE(store.count("downloads"), 0);
+            const QDir parts(store.profileDir() + "/downloads");
+            const auto staged = parts.entryList({"*.part"});
+            QCOMPARE(staged.size(), 1);
+            QCOMPARE(contents(parts.filePath(staged.first())), audio_);
+            if (scenario == "disabled while converting")
+                return;
+            store.setSetting("sponsorBlock", true);
+            downloads.togglePaused(0);
+            QTRY_COMPARE(requests.size(), 2);
+            if (scenario == "retry changed")
+                source.formats.last().size += 1;
+            emit app.resolved(requests.last().first().toULongLong(), source);
+        }
+        QTRY_COMPARE(downloads.state(0), State::Ready);
+        QCOMPARE(server.paths.count("/lease-1/audio"), scenario == "retry changed" ? 2 : 1);
+        QCOMPARE(server.paths.size(), server.paths.count("/lease-1/audio"));
+        const auto saved = downloads.media(0);
+        if (scenario == "restricted resolution") {
+            QVERIFY(!saved.isPublic);
+            QVERIFY(!saved.extra.value("isListed").toBool(true));
+        }
+        const bool edited = expected && scenario != "none";
+        QCOMPARE(saved.extra.value("sponsorSegmentsRemoved").toBool(), edited);
+        const auto lookup = PlaybackSources::forApp(app).download;
+        QVERIFY(lookup(saved));
+        QCOMPARE(bool(lookup(song)), !edited);
+        if (edited) {
+            auto stale = saved;
+            stale.extra.remove("sponsorSegmentsRemoved");
+            QVERIFY(!lookup(stale));
+            stale = saved;
+            stale.extra["sponsorEditId"] = "previous-export";
+            QVERIFY(!lookup(stale));
+            stale = saved;
+            stale.durationMs = song.durationMs;
+            QVERIFY(!lookup(stale));
+            auto automatic = song;
+            automatic.extra["sponsorSegmentsRemoved"] = true;
+            automatic.durationMs = saved.durationMs;
+            QVERIFY(!lookup(automatic));
+        }
+        const auto path = saved.url.toLocalFile();
+        if (edited) {
+            const auto result = inspectMedia(path);
+            verifyAudioTags(result);
+            QVERIFY(qAbs(saved.durationMs - 3000) <= 150);
+            const auto seconds = result["format"].toObject().value("duration").toString().toDouble();
+            QVERIFY(qAbs(seconds - 3) <= 0.15);
+        } else {
+            QCOMPARE(contents(path), audio_);
+        }
+        QCOMPARE(contents(fixtures_.filePath("audio.mp4")), audio_);
+    }
+
+    void retryWithoutSponsorBlockResumesPartialAudio() {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        Tracks server(video_, audio_);
+        QVERIFY(server.listen(QHostAddress::LocalHost));
+        Store store(temp.filePath("store"));
+        store.setSetting("downloadNotifications", false);
+        store.setSetting("sponsorBlock", true);
+        store.setSetting("downloadRemoveSponsors", true);
+        App app(store);
+        Downloads downloads(app);
+        QSignalSpy requests(&app, &App::resolveRequested);
+        auto song = taggedItem();
+        song.kind = Kind::Song;
+        song.isPublic = true;
+        song.instanceId = "fixture";
+        const auto resolve = [&](bool edit) {
+            auto source = server.source();
+            source.url = source.audioUrl;
+            source.audioUrl.clear();
+            source.item = requests.last().at(1).value<MediaItem>();
+            QCOMPARE(source.item.extra.contains("downloadSponsorCategories"), edit);
+            if (edit)
+                source.extra["downloadSponsorSegments"] = QJsonArray{};
+            emit app.resolved(requests.last().first().toULongLong(), source);
+        };
+        server.holdAudio = true;
+        downloads.enqueue(song);
+        QTRY_COMPARE(requests.size(), 1);
+        resolve(true);
+        const QDir directory(store.profileDir() + "/downloads");
+        QTRY_COMPARE(directory.entryList({"*.part"}).size(), 1);
+        const auto audioPath = directory.filePath(directory.entryList({"*.part"}).first());
+        QTRY_COMPARE(QFileInfo(audioPath).size(), partialBytes);
+        downloads.togglePaused(0);
+        QCOMPARE(downloads.state(0), State::Paused);
+        server.holdAudio = false;
+        downloads.retryWithoutSponsorBlock(0);
+        QTRY_COMPARE(requests.size(), 2);
+        resolve(false);
+        QTRY_COMPARE(downloads.state(0), State::Ready);
+        QCOMPARE(server.paths.size(), 2);
+        QVERIFY(
+            server.lastRequest.contains("\r\nrange: bytes=" + QByteArray::number(partialBytes) + "-\r\n"));
+        QVERIFY(server.lastRequest.contains("\r\nif-range: \"audio-v1\"\r\n"));
+        QCOMPARE(contents(downloads.media(0).url.toLocalFile()), audio_);
     }
 
     void musicPreferenceConvertsSelectedTrack() {

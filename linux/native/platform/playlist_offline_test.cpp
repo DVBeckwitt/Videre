@@ -1,5 +1,6 @@
 #include "playlist_offline.h"
 #include "downloads.h"
+#include "core/sources.h"
 #include "recommendations/preferences.h"
 
 #include <QComboBox>
@@ -73,6 +74,10 @@ private slots:
         append([](auto &s) { s.extra["authenticated"] = true; });
         append([](auto &s) { s.extra["isListed"] = false; });
         append([](auto &s) { s.extra["isUpcoming"] = true; });
+        append([](auto &s) { s.extra["private"] = "invalid"; });
+        append([](auto &s) { s.extra["isListed"] = "true"; });
+        append([](auto &s) { s.extra["authenticated"] = "false"; });
+        append([](auto &s) { s.extra["filtered"] = true; });
         append([](auto &s) { s.extra["downloaded"] = true; });
         append([](auto &s) { s.url = QUrl::fromLocalFile("/fixture/audio.ogg"); });
         append([](auto &s) { s.id = "../bad"; });
@@ -92,6 +97,42 @@ private slots:
         QCOMPARE(rows.first().total, 1);
         QCOMPARE(rows.first().queued, 1);
         QVERIFY(f.offline.protects(a.key()));
+    }
+
+    void editedCopiesStayReservedForPlaybackFromDownloads() {
+        Fixture f;
+        f.add(first, {a, b, c});
+        auto edited = a;
+        edited.extra["downloaded"] = true;
+        edited.extra["sponsorSegmentsRemoved"] = true;
+        edited.extra["sponsorEditId"] = "current";
+        auto stale = edited;
+        stale.id = c.id;
+        stale.extra["sponsorEditId"] = "stale";
+        f.store.replace("downloads", {edited, b, stale});
+        PlaybackSources::forApp(f.app).download = [](const MediaItem &item) -> std::optional<MediaItem> {
+            if (item.key() == b.key() || item.extra.value("sponsorEditId").toString() == "current")
+                return item;
+            return {};
+        };
+        QVERIFY(f.offline.setEnabled(f.profile, first.id, true));
+        const auto row = f.offline.playlists().first();
+        QCOMPARE(row.available, 1);
+        QCOMPARE(row.edited, 1);
+        QCOMPARE(row.queued, 1);
+        QWidget parent;
+        QTimer::singleShot(0, &parent, [&] {
+            auto *dialog = parent.findChild<QDialog *>();
+            QVERIFY(dialog);
+            QTimer::singleShot(0, dialog, &QDialog::reject);
+            auto *sync = dialog->findChild<QPushButton *>("syncMissingSongs");
+            QVERIFY(sync && !sync->isEnabled());
+        });
+        f.offline.manage(&parent);
+        f.offline.sync(f.profile, first.id);
+        QVERIFY(f.offline.protects(a.key()));
+        QCOMPARE(f.store.count("downloadQueue"), 0);
+        QVERIFY(f.requests.isEmpty());
     }
 
     void sharedMembershipAndPause() {

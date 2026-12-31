@@ -1,5 +1,6 @@
 #include "playlist_offline.h"
 #include "downloads.h"
+#include "download_segments.h"
 #include "core/sources.h"
 #include "recommendations/preferences.h"
 
@@ -9,7 +10,6 @@
 #include <QFormLayout>
 #include <QLabel>
 #include <QPushButton>
-#include <QRegularExpression>
 #include <QSignalBlocker>
 #include <QTimer>
 #include <QVBoxLayout>
@@ -45,16 +45,12 @@ QMap<QString, MediaItem> localPlaylists(const Store &store) {
 }
 
 Items songs(const Store &store, const QString &id) {
-    static const QRegularExpression validId(R"(\A[A-Za-z0-9_-]{11}\z)");
     Items result;
     QSet<QString> seen;
     for (const auto &item : store.items(id)) {
         const auto &extra = item.extra;
-        if (item.kind != Kind::Song || !item.isPublic || item.live || item.title.trimmed().isEmpty() ||
-            !validId.match(item.id).hasMatch() || item.url.isLocalFile() || extra["downloaded"].toBool() ||
-            extra["libraryPath"].toBool() || extra["authenticated"].toBool() ||
-            !extra["isListed"].toBool(true) || extra["isUpcoming"].toBool() || extra["filterHide"].toBool() ||
-            extra["downloadPlaybackOnly"].toBool() || seen.contains(item.id))
+        if (item.kind != Kind::Song || !eligiblePublicDownload(item) || item.title.trimmed().isEmpty() ||
+            extra["filtered"].toBool() || extra["filterHide"].toBool() || seen.contains(item.id))
             continue;
         seen.insert(item.id);
         result.append(item);
@@ -328,17 +324,23 @@ QList<OfflinePlaylist> PlaylistOffline::playlists() const {
     for (const auto &item : store.itemsByKeys("downloadQueue", keys))
         waiting.insert(item.key());
     QSet<QString> available;
+    QSet<QString> edited;
     const auto &lookup = PlaybackSources::forApp(app_).download;
     for (const auto &item : store.itemsByKeys("downloads", keys)) {
-        if (lookup && lookup(item))
-            available.insert(item.key());
-        else
+        const auto copy = lookup ? lookup(item) : std::nullopt;
+        if (!copy)
             waiting.insert(item.key());
+        else if (copy->extra.value("sponsorSegmentsRemoved").toBool())
+            edited.insert(item.key());
+        else
+            available.insert(item.key());
     }
     for (auto &row : rows) {
         for (const auto &key : members.value(row.id)) {
             if (available.contains(key))
                 ++row.available;
+            else if (edited.contains(key))
+                ++row.edited;
             else if (waiting.contains(key))
                 ++row.queued;
         }
@@ -398,16 +400,21 @@ void PlaylistOffline::manage(QWidget *parent) {
         format->setEnabled(present && !row.enabled && !incognito);
         toggle->setText(row.enabled ? tr("Stop keeping offline") : tr("Keep offline"));
         toggle->setEnabled(present && (row.enabled || !incognito));
-        syncMissing->setEnabled(row.enabled && !incognito && row.total > row.available + row.queued);
+        syncMissing->setEnabled(row.enabled && !incognito &&
+                                row.total > row.available + row.edited + row.queued);
         if (!present)
             status->setText(tr("Create a local playlist to keep its songs offline."));
         else if (incognito)
             status->setText(tr("Automatic downloads are paused in incognito mode."));
-        else
-            status->setText(tr("%1 of %2 songs available offline · %3 unfinished")
-                                .arg(row.available)
-                                .arg(row.total)
-                                .arg(row.queued));
+        else {
+            auto summary = tr("%1 of %2 songs available offline · %3 unfinished")
+                               .arg(row.available)
+                               .arg(row.total)
+                               .arg(row.queued);
+            if (row.edited)
+                summary += tr("\nEdited copies (%1) play only from Downloads.").arg(row.edited);
+            status->setText(summary);
+        }
     };
     const auto refresh = [&] {
         const auto selected = playlist->currentData();

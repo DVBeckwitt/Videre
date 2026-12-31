@@ -5,6 +5,7 @@
 #include "recommendations.h"
 #include "files.h"
 #include "core/models.h"
+#include "core/community_rules.h"
 
 #include <QCoreApplication>
 #include <QDateTime>
@@ -42,6 +43,8 @@ const QMap<QString, Toggle> switches{{"player-shuffle", {"shuffle"}},
                                      {"music-remember-queue-after-restart", {"rememberQueue"}},
                                      {"music-pause-at-zero-volume", {"pauseAtZero"}},
                                      {"music-resume-on-volume-rise", {"resumeOnRise"}},
+                                     {"device-music-artwork-loading", {"localMusicArtwork"}},
+                                     {"downloads-wifi-only", {"downloadWifiOnly"}},
                                      {"hide-suggested-videos", {"showRelated", true}},
                                      {"hide-comments-by-default", {"showComments", true}},
                                      {"use-sponsor-block", {"sponsorBlock"}},
@@ -55,6 +58,8 @@ const QMap<QString, QString> sponsors{{"sponsor-block-sponsor", "sponsor"},
                                       {"sponsor-block-preview", "preview"},
                                       {"sponsor-block-musicOffTopic", "music_offtopic"},
                                       {"sponsor-block-filler", "filler"}};
+const QStringList exceptionLists{"community-exceptions-aislist", "community-exceptions-aimusic"};
+const QStringList musicFormats{"mp3", "m4a", "opus"};
 const QStringList transitions{"seamless", "pause", "fade", "crossfade"};
 const QSet<int> videoHeights{144, 240, 360, 480, 720, 1080, 1440, 2160, 4320};
 const QMap<QString, QString> palettes{{"classicPurple", "purple"},
@@ -303,6 +308,14 @@ QJsonObject readSettings(const QJsonArray &settings, QJsonObject &collections, Q
             check(text == "true" || text == "false", key);
             const auto toggle = switches.value(key);
             preferences.insert(toggle.key, (text == "true") != toggle.inverted);
+        } else if (exceptionLists.contains(key)) {
+            check(text.size() <= community::maxExceptionText, key);
+            const auto exceptions = QJsonDocument::fromJson(text.toUtf8());
+            check(exceptions.isArray() && community::parseExceptions(exceptions.array()).has_value(), key);
+            preferences.insert(key, exceptions.array());
+        } else if (key == "music-download-output-format") {
+            check(musicFormats.contains(text), key);
+            preferences.insert("downloadMusicFormat", text);
         } else if (sponsors.contains(key)) {
             check(text == "true" || text == "false", key);
             policies.insert(sponsors.value(key), text == "true" ? "skip" : "off");
@@ -620,6 +633,21 @@ QJsonObject writeAndroid(const QJsonObject &profile, QStringList &warnings, bool
         const auto pref = preferences.value(it.value().key);
         if (pref.isBool())
             addSetting(it.key(), pref.toBool() != it.value().inverted ? "true" : "false");
+    }
+    for (const auto &key : exceptionLists) {
+        if (!preferences.contains(key))
+            continue;
+        const auto value = preferences.value(key);
+        check(value.isArray() && community::parseExceptions(value.toArray()).has_value(), key);
+        addSetting(key, QString::fromUtf8(QJsonDocument(value.toArray()).toJson(QJsonDocument::Compact)));
+    }
+    if (preferences.contains("downloadMusicFormat")) {
+        const auto format = preferences.value("downloadMusicFormat").toString();
+        if (musicFormats.contains(format))
+            addSetting("music-download-output-format", format);
+        else
+            warn(warnings,
+                 tr("Android will keep its download format. Original audio is available on Linux."));
     }
     const auto sound = preferences.value("playbackSound").toObject();
     if (sound.contains("pitch")) {

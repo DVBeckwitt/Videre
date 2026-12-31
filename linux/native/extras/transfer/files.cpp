@@ -54,6 +54,13 @@ bool save(const QString &path, const IsCurrent &current, QString &error, Writer 
         return false;
     }
     const auto existed = target.exists();
+    const auto original = target.permissions();
+    constexpr auto ownerOnly = QFileDevice::ReadOwner | QFileDevice::WriteOwner;
+    const auto permissions = existed ? (original & ownerOnly) : ownerOnly;
+    if (!permissions.testFlag(QFileDevice::WriteOwner)) {
+        error = QObject::tr("The selected file is read-only.");
+        return false;
+    }
     const auto modified = target.lastModified();
     const auto size = target.size();
     if (!current()) {
@@ -61,8 +68,7 @@ bool save(const QString &path, const IsCurrent &current, QString &error, Writer 
         return false;
     }
     QSaveFile file(path);
-    if (!file.open(QIODevice::WriteOnly) ||
-        !file.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner) || !write(file)) {
+    if (!file.open(QIODevice::WriteOnly) || !file.setPermissions(permissions) || !write(file)) {
         error = QObject::tr("Could not write the file. Check permissions and free space.");
         return false;
     }
@@ -72,7 +78,8 @@ bool save(const QString &path, const IsCurrent &current, QString &error, Writer 
     }
     const QFileInfo destination(path);
     if (destination.isSymLink() || destination.exists() != existed ||
-        destination.lastModified() != modified || destination.size() != size) {
+        (existed && destination.permissions() != original) || destination.lastModified() != modified ||
+        destination.size() != size) {
         error = QObject::tr("The selected file changed. Choose a destination again.");
         return false;
     }

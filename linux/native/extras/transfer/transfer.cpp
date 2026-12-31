@@ -42,7 +42,7 @@ QString formatLabel(Format format) {
     return {};
 }
 
-QString previewText(const Import &incoming) {
+QString previewText(const Import &incoming, bool wifiOnly) {
     QStringList lines{QObject::tr("%1 · %2 records").arg(formatLabel(incoming.format)).arg(incoming.count)};
     const auto collections = incoming.profile.value("collections").toObject();
     qsizetype playlists = 0;
@@ -63,6 +63,13 @@ QString previewText(const Import &incoming) {
     if (playlists)
         lines.append(QObject::tr("Playlist entries · %1").arg(playlists));
     const auto settings = incoming.profile.value("settings").toObject();
+    if (wifiOnly && !settings.value("downloadWifiOnly").toBool() &&
+        (incoming.format == Format::Native || settings.contains("downloadWifiOnly")))
+        lines.append(QObject::tr("Wi-Fi only stays on. You can change this in Download options."));
+    const auto exceptions = settings.value("community-exceptions-aislist").toArray().size() +
+                            settings.value("community-exceptions-aimusic").toArray().size();
+    if (exceptions)
+        lines.append(QObject::tr("AI content filter exceptions · %1").arg(exceptions));
     if (settings.value("sponsorBlock").toBool())
         lines.append(QObject::tr("This backup enables SponsorBlock requests during video playback."));
     if (settings.value("feedNotifications").toBool() || settings.value("podcastNotifications").toBool())
@@ -250,7 +257,7 @@ public:
                 break;
             case Format::Android:
                 description->setText(tr("Move supported subscriptions, history, playlists, Music bookmarks, "
-                                        "positions and appearance settings to Android."));
+                                        "playback and download settings, and filter exceptions to Android."));
                 break;
             case Format::NewPipe:
                 description->setText(
@@ -529,7 +536,7 @@ private:
             new QMessageBox(QMessageBox::Question, tr("Import library data"), {}, QMessageBox::Cancel, this);
         box->setAttribute(Qt::WA_DeleteOnClose);
         box->setTextFormat(Qt::PlainText);
-        box->setText(previewText(incoming));
+        box->setText(previewText(incoming, store.setting("downloadWifiOnly", false).toBool()));
         box->setDefaultButton(QMessageBox::Cancel);
         auto *merge = box->addButton(tr("Merge"), QMessageBox::AcceptRole);
         QPushButton *replace = nullptr;

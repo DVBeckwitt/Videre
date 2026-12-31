@@ -280,6 +280,90 @@ private slots:
         QVERIFY(!conflict.skipped.isEmpty());
     }
 
+    void androidLibraryOptions() {
+        QTemporaryDir dir;
+        Store store(dir.path());
+        const QStringList video{"@café", "UCabcdefghijklmnopqrstuv"};
+        const QStringList music{"@例子"};
+        store.setSetting("localMusicArtwork", false);
+        store.setSetting("downloadWifiOnly", true);
+        store.setSetting("community-exceptions-aislist", video);
+        store.setSetting("community-exceptions-aimusic", music);
+        store.setSetting("community-actions", QVariantMap{{"music", "hide"}});
+        QString error;
+        QStringList warnings;
+        for (const auto &format : {"mp3", "m4a", "opus"}) {
+            store.setSetting("downloadMusicFormat", format);
+            const auto bytes = encode(store.exportProfile(), Format::Android, error, warnings);
+            QVERIFY2(error.isEmpty(), qPrintable(error));
+            QVERIFY(bytes.contains("music-download-output-format"));
+            QVERIFY(bytes.contains("device-music-artwork-loading"));
+            QVERIFY(bytes.contains("downloads-wifi-only"));
+            QVERIFY(!bytes.contains("community-actions"));
+            QVERIFY(!bytes.contains("community-music"));
+            const auto restored = decode(bytes);
+            QVERIFY2(restored.error.isEmpty(), qPrintable(restored.error));
+            const auto settings = restored.profile.value("settings").toObject();
+            QCOMPARE(settings.value("localMusicArtwork"), QJsonValue(false));
+            QCOMPARE(settings.value("downloadWifiOnly"), QJsonValue(true));
+            QCOMPARE(settings.value("downloadMusicFormat").toString(), QString::fromLatin1(format));
+            QCOMPARE(settings.value("community-exceptions-aislist").toArray(),
+                     QJsonArray::fromStringList(video));
+            QCOMPARE(settings.value("community-exceptions-aimusic").toArray(),
+                     QJsonArray::fromStringList(music));
+        }
+        store.setSetting("downloadMusicFormat", "original");
+        const auto original = encode(store.exportProfile(), Format::Android, error, warnings);
+        QVERIFY2(error.isEmpty(), qPrintable(error));
+        QVERIFY(!original.contains("music-download-output-format"));
+        QVERIFY(!warnings.isEmpty());
+        QVERIFY(!androidSetting("music-download-output-format", "original").error.isEmpty());
+        QVERIFY(!androidSetting("device-music-artwork-loading", "enabled").error.isEmpty());
+        QVERIFY(!androidSetting("downloads-wifi-only", "1").error.isEmpty());
+    }
+
+    void exceptionLists() {
+        const QString key = "community-exceptions-aimusic";
+        auto preferences = [&](const QString &value) { return androidSetting(key, value); };
+        for (const auto &invalid :
+             {"{}", "null", "[1]", "[\"@Unnormalized\"]", "[\"https://example.invalid\"]", "[\"@\"]"})
+            QVERIFY2(!preferences(invalid).error.isEmpty(), invalid);
+        QJsonArray handles;
+        for (int i = 0; i < 250; ++i)
+            handles.append("@channel" + QString::number(i));
+        auto readHandles = [&] {
+            return preferences(QString::fromUtf8(QJsonDocument(handles).toJson(QJsonDocument::Compact)));
+        };
+        const auto supported = readHandles();
+        QVERIFY2(supported.error.isEmpty(), qPrintable(supported.error));
+        QCOMPARE(supported.profile.value("settings").toObject().value(key).toArray(), handles);
+        handles.append("@extra");
+        QVERIFY(!readHandles().error.isEmpty());
+        QVERIFY(!preferences(QString(32768, ' ') + "[]").error.isEmpty());
+        const auto none = preferences("[]");
+        QVERIFY2(none.error.isEmpty(), qPrintable(none.error));
+        QCOMPARE(none.profile.value("settings").toObject().value(key), QJsonValue(QJsonArray{}));
+    }
+
+    void keepDownloadRestrictions() {
+        QTemporaryDir dir;
+        Store store(dir.path());
+        store.setSetting("downloadWifiOnly", true);
+        const auto backup = androidSetting("downloads-wifi-only", "false");
+        QVERIFY2(backup.error.isEmpty(), qPrintable(backup.error));
+        QCOMPARE(backup.profile.value("settings").toObject().value("downloadWifiOnly"), QJsonValue(false));
+        QString error;
+        QVERIFY2(store.importProfile(backup.profile, false, &error), qPrintable(error));
+        QVERIFY(store.setting("downloadWifiOnly").toBool());
+        QVERIFY2(store.importProfile(backup.profile, true, &error), qPrintable(error));
+        QVERIFY(store.setting("downloadWifiOnly").toBool());
+        const auto legacy = androidSetting("theme-mode", "dark");
+        QVERIFY2(store.importProfile(legacy.profile, true, &error), qPrintable(error));
+        QVERIFY(store.setting("downloadWifiOnly").toBool());
+        store.setSetting("downloadWifiOnly", false);
+        QVERIFY(!store.setting("downloadWifiOnly").toBool());
+    }
+
     void androidNavigation() {
         QTemporaryDir dir;
         Store store(dir.path());
@@ -662,6 +746,47 @@ private slots:
         const auto restored = store.items(id);
         for (int i = 0; i < size; ++i)
             QCOMPARE(restored.at(i).title, QString("Track %1").arg(i));
+    }
+
+    void exportPermissions() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        constexpr auto owner = QFileDevice::ReadOwner | QFileDevice::WriteOwner;
+        constexpr auto access = owner | QFileDevice::ReadGroup | QFileDevice::WriteGroup |
+                                QFileDevice::ReadOther | QFileDevice::WriteOther;
+        const QList<QFileDevice::Permissions> modes{
+            owner, owner | QFileDevice::ReadGroup, QFileDevice::ReadOwner, QFileDevice::WriteOwner, {}};
+        const auto current = [] { return true; };
+        QImage sample(8, 8, QImage::Format_RGB32);
+        sample.fill(Qt::black);
+        QString error;
+        for (bool image : {false, true}) {
+            for (const auto mode : modes) {
+                const auto path = dir.filePath(QString::number(mode.toInt()) + (image ? ".png" : ".json"));
+                QVERIFY(saveDocument(path, "original", current, error));
+                QVERIFY(QFile::setPermissions(path, mode));
+                const bool saved = image ? savePng(path, sample, current, error)
+                                         : saveDocument(path, "updated", current, error);
+                const bool writable = mode.testFlag(QFileDevice::WriteOwner);
+                QCOMPARE(saved, writable);
+                QCOMPARE(error.isEmpty(), writable);
+                QCOMPARE(QFile::permissions(path) & access, writable ? (mode & owner) : mode);
+                QVERIFY(QFile::setPermissions(path, owner));
+                if (!writable)
+                    QCOMPARE(readDocument(path, error), "original");
+                else if (image)
+                    QCOMPARE(QImage(path), sample);
+                else
+                    QCOMPARE(readDocument(path, error), "updated");
+            }
+        }
+        const auto path = dir.filePath("changed.json");
+        QVERIFY(saveDocument(path, "before", current, error));
+        int calls = 0;
+        auto changed = [&] { return ++calls != 2 || QFile::setPermissions(path, QFileDevice::ReadOwner); };
+        QVERIFY(!saveDocument(path, "after", changed, error));
+        QCOMPARE(QFile::permissions(path) & access, QFileDevice::Permissions(QFileDevice::ReadOwner));
+        QCOMPARE(readDocument(path, error), "before");
     }
 
     void filesAndArtwork() {

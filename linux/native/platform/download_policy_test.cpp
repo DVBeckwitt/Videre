@@ -193,6 +193,72 @@ private slots:
         QTRY_VERIFY(policy.reason().contains("NetworkManager"));
     }
 
+    void wifiOnlySongsDoNotBlockOtherJobs() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        Store store(dir.filePath("store"));
+        store.setSetting("downloadChargingOnly", true);
+        network_.values["PrimaryConnectionType"] = ethernet;
+        power_.values["OnBattery"] = true;
+        App app(store);
+        DownloadPolicy policy(client_);
+        Downloads downloads(app, nullptr, &policy);
+        MediaItem first;
+        first.kind = Kind::Song;
+        first.id = "abcdefghijk";
+        first.title = "First song";
+        first.isPublic = true;
+        auto second = first;
+        second.id = "0123456789a";
+        auto video = first;
+        video.id = "123456789ab";
+        video.kind = Kind::Video;
+        auto other = video;
+        other.id = "23456789abc";
+        app.enqueue({first, second});
+        QSignalSpy requests(&app, &App::resolveRequested);
+        QSignalSpy cancellations(&app, &App::cancelRequested);
+        QVERIFY(downloads.enqueueUpcoming(store.profileId(), {first, second}, "original",
+                                          MusicQuality::Highest, true));
+        downloads.enqueue(video);
+        downloads.enqueue(other);
+        const auto status = [&](int row) {
+            return downloads.index(row, Downloads::Status).data().toString();
+        };
+        QTRY_VERIFY(status(2).contains("external power"));
+        QCOMPARE(requests.size(), 0);
+        QVERIFY(power_.change(server_, {{"OnBattery", false}}));
+        QTRY_COMPARE(downloads.state(2), Downloads::State::Resolving);
+        QCOMPARE(downloads.state(0), Downloads::State::Queued);
+        QCOMPARE(downloads.state(1), Downloads::State::Queued);
+        QTRY_COMPARE(status(0), QString("Waiting for Wi-Fi."));
+        QCOMPARE(status(3), QString("Queued"));
+        QVERIFY(downloads.waitingReason().isEmpty());
+        QTRY_COMPARE(requests.size(), 1);
+        QVERIFY(network_.change(server_, {{"PrimaryConnectionType", wifi}}));
+        QTRY_COMPARE(status(0), QString("Queued"));
+        QVERIFY(network_.change(server_, {{"PrimaryConnectionType", ethernet}}));
+        QTRY_COMPARE(status(0), QString("Waiting for Wi-Fi."));
+        QCOMPARE(cancellations.size(), 0);
+        QCOMPARE(requests.size(), 1);
+        downloads.togglePaused(2);
+        QCOMPARE(downloads.state(3), Downloads::State::Resolving);
+        downloads.togglePaused(3);
+        QCOMPARE(downloads.waitingReason(), QString("Waiting for Wi-Fi."));
+        QVERIFY(network_.change(server_, {{"PrimaryConnectionType", wifi}}));
+        QTRY_COMPARE(downloads.state(0), Downloads::State::Resolving);
+        QCOMPARE(downloads.state(1), Downloads::State::Queued);
+        QVERIFY(network_.change(server_, {{"PrimaryConnectionType", ethernet}}));
+        QTRY_COMPARE(downloads.state(0), Downloads::State::Queued);
+        QVERIFY(network_.change(server_, {{"PrimaryConnectionType", wifi}}));
+        QTRY_COMPARE(downloads.state(0), Downloads::State::Resolving);
+        downloads.togglePaused(0);
+        QCOMPARE(downloads.state(1), Downloads::State::Resolving);
+        QCOMPARE(downloads.state(2), Downloads::State::Paused);
+        QCOMPARE(downloads.state(3), Downloads::State::Paused);
+        QCOMPARE(network_.reads, 1);
+    }
+
     void resolvingJobFollowsPolicyAndManualPause() {
         QTemporaryDir dir;
         QVERIFY(dir.isValid());

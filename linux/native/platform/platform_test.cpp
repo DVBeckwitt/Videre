@@ -269,6 +269,12 @@ private slots:
         playlist.extra["authenticated"] = true;
         QVERIFY(!notificationTarget(store, playlist));
         playlist.extra.remove("authenticated");
+        for (const auto key : {"authenticated", "isListed", "private", "isUnlisted"}) {
+            playlist.extra[key] = QString("invalid");
+            QVERIFY(!setNotificationEnabled(store, playlist, true));
+            playlist.extra.remove(key);
+        }
+        QCOMPARE(store.count("notificationTargets"), 0);
         QVERIFY(setNotificationEnabled(store, channel, true));
         QVERIFY(setNotificationEnabled(store, playlist, true));
         alerts.check();
