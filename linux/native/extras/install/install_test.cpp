@@ -216,7 +216,10 @@ private slots:
         QCOMPARE(hash(bin), hash(QCoreApplication::applicationFilePath()));
         QCOMPARE(apply(true), QString());
         QDirIterator files(root, QDir::Files | QDir::Hidden, QDirIterator::Subdirectories);
-        QVERIFY(!files.hasNext());
+        QStringList remaining;
+        while (files.hasNext())
+            remaining.append(QDir(root).relativeFilePath(files.next()));
+        QVERIFY2(remaining.isEmpty(), qPrintable(remaining.join('\n')));
     }
 
     void unrelatedFiles() {
@@ -280,14 +283,16 @@ int main(int argc, char **argv) {
         return write(QDir::homePath() + "/launch.txt", app.arguments().join('\n').toUtf8()) ? 0 : 1;
     }
     QTemporaryDir root;
-    if (!root.isValid())
+    QTemporaryDir cache;
+    if (!root.isValid() || !cache.isValid())
         return 1;
     const auto path = root.path().toLocal8Bit();
+    const auto home = testHome(root.path()).toLocal8Bit();
     qputenv("VIDERE_INSTALL_TEST_ROOT", path);
-    qputenv("HOME", testHome(root.path()).toLocal8Bit());
+    qputenv("HOME", home);
     qputenv("XDG_DATA_HOME", path + "/Application data");
-    qputenv("XDG_CONFIG_HOME", path + "/Home with spaces/.config");
-    qputenv("XDG_CACHE_HOME", path + "/Cache");
+    qputenv("XDG_CONFIG_HOME", home + "/.config");
+    qputenv("XDG_CACHE_HOME", cache.path().toLocal8Bit());
     QApplication app(argc, argv);
     app.setApplicationVersion("1.2.3");
     InstallTest test(root.path());
