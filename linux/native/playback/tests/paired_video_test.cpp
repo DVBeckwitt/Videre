@@ -178,6 +178,21 @@ private slots:
         song.extra = {{"libraryPath", true}};
     }
 
+    void lyricMenuActions() {
+        QTemporaryDir profile;
+        QVERIFY(profile.isValid());
+        InstalledPlayer p(profile.path(), movie, song, 0);
+        QTRY_COMPARE(p.app.state().status, PlaybackStatus::Playing);
+        QSignalSpy commands(&p.app, &App::windowRequested);
+        QVERIFY(p.trigger("compactLyrics"));
+        QCOMPARE(commands.size(), 1);
+        QCOMPARE(commands.first().first().toString(), "compact-lyrics");
+        QVERIFY(p.trigger("miniPlayerLyrics"));
+        QVERIFY(p.store.setting("miniPlayerLyrics").toBool());
+        QVERIFY(p.trigger("miniPlayerLyrics"));
+        QVERIFY(!p.store.setting("miniPlayerLyrics").toBool());
+    }
+
     void installedPlayerReturnsToArtwork() {
         QTemporaryDir profile;
         QVERIFY(profile.isValid());

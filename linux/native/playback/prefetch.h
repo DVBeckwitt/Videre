@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/app.h"
+#include "local_revision.h"
 
 #include <QFutureWatcher>
 #include <atomic>
@@ -28,9 +29,9 @@ private:
     QFutureWatcher<qint64> worker_;
     std::shared_ptr<std::atomic_bool> cancelled_;
     QUrl pending_;
-    QJsonValue pendingRevision_;
+    LocalRevision pendingRevision_;
     Items upcoming_;
-    QHash<QUrl, QJsonValue> prepared_;
+    QHash<QUrl, LocalRevision> prepared_;
     quint64 request_ = 0;
     int limit_ = 0;
     bool playing_ = false;

@@ -1,5 +1,6 @@
 #include "download_storage.h"
 #include "downloads.h"
+#include "playlist_offline.h"
 
 #include <QComboBox>
 #include <QDateTime>
@@ -51,10 +52,12 @@ QList<Copy> eligibleCopies(const App &app, const Downloads &model) {
         if (item.url.isLocalFile())
             protectedFiles.insert(item.url);
     }
+    const auto *offline = model.findChild<PlaylistOffline *>();
     QList<Copy> copies;
     for (int row = 0; row < model.rowCount(); ++row) {
         const auto item = model.media(row);
         if (item.url.isEmpty() || protectedItems.contains(item.key()) || protectedFiles.contains(item.url) ||
+            (offline && offline->protects(item.key())) ||
             (item.kind != Kind::Video && item.kind != Kind::Song && item.kind != Kind::Episode))
             continue;
         const QFileInfo file(item.url.toLocalFile());
@@ -84,7 +87,9 @@ void removeCopies(App &app, Downloads &model, QList<Copy> copies, QWidget *paren
             const auto copy = copies.takeLast();
             const auto saved = model.media(copy.row);
             const QFileInfo file(copy.url.toLocalFile());
-            if (saved.url != copy.url || saved.key() != copy.key || file.size() != copy.bytes ||
+            const auto *offline = model.findChild<PlaylistOffline *>();
+            if ((offline && offline->protects(copy.key)) || saved.url != copy.url ||
+                saved.key() != copy.key || file.size() != copy.bytes ||
                 file.lastModified() != copy.modified || !app.store().contains("downloads", saved)) {
                 stop();
                 return app.notice(Downloads::tr("The downloads changed. Review the remaining copies."));
@@ -111,9 +116,9 @@ void manageDownloads(App &app, Downloads &model, QWidget *parent) {
     QDialog dialog(parent);
     dialog.setWindowTitle(Downloads::tr("Manage storage"));
     auto *layout = new QVBoxLayout(&dialog);
-    auto *description = new QLabel(Downloads::tr(
-        "Remove the oldest offline copies in this profile. Imported files, unfinished downloads "
-        "and items in the playback queue are kept."));
+    auto *description = new QLabel(Downloads::tr("Remove the oldest offline copies in this profile. Imported "
+                                                 "files, offline playlists, unfinished downloads "
+                                                 "and items in the playback queue are kept."));
     description->setWordWrap(true);
     layout->addWidget(description);
     auto *form = new QFormLayout;

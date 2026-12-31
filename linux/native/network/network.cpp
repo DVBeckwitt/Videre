@@ -175,7 +175,8 @@ class Network final : public QObject {
                 }
             }
         });
-        connect(&app, &App::accountsRequested, this, [this] { accounts.edit(QApplication::activeWindow()); });
+        connect(&app, &App::accountsRequested, this,
+                [this] { accounts.edit(QApplication::activeWindow(), &transport); });
         connect(&app, &App::queryRequested, this, [this](quint64 id, const Query &query) {
             Job job;
             job.query = query;
@@ -554,8 +555,11 @@ class Network final : public QObject {
                     item.extra["playlistTitle"] = title.toString().left(512);
             }
         }
+        auto quality = accounts.playbackQuality();
+        if (job.download && job.audioOnly)
+            quality.downloadAudioKbps = job.item.extra.value("downloadAudioKbps").toInt();
         auto source = streams.resolve(data.object(), item, instance, &media, accounts.headers(instance),
-                                      job.audioOnly, job.download, accounts.playbackQuality());
+                                      job.audioOnly, job.download, quality);
         if (!source.error.isEmpty()) {
             if (!restricted && source.extra.value("unsupported").toBool())
                 return advance(id, job, source.error);

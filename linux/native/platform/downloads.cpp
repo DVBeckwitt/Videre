@@ -2,6 +2,8 @@
 #include "core/sources.h"
 #include "desktop_services.h"
 #include "download_storage.h"
+#include "download_policy.h"
+#include "playlist_offline.h"
 #include "podcast_request.h"
 #include "podcast_feed.h"
 
@@ -43,6 +45,16 @@ namespace {
 using VideoMode = Downloads::VideoMode;
 constexpr auto queueName = "downloadQueue";
 
+MusicQuality selectedQuality(DownloadFormat format, int bitrate) {
+    if (format == DownloadFormat::M4a || format == DownloadFormat::Mp3 || format == DownloadFormat::Opus) {
+        if (bitrate == int(MusicQuality::Balanced))
+            return MusicQuality::Balanced;
+        if (bitrate == int(MusicQuality::DataSaver))
+            return MusicQuality::DataSaver;
+    }
+    return MusicQuality::Highest;
+}
+
 DownloadFormat selectedFormat(Kind kind, const QString &value) {
     const auto format = downloadFormat(value);
     if (kind == Kind::Video)
@@ -64,21 +76,15 @@ const Stream *findStream(const Source &source, const QUrl &url) {
 QUrl selectedUrl(const Source &source, VideoMode mode, DownloadFormat format) {
     const bool music =
         format == DownloadFormat::Mp3 || format == DownloadFormat::M4a || format == DownloadFormat::Opus;
-    if (mode == VideoMode::AudioOnly || music) {
-        const auto *preferred = findStream(source, source.url);
-        QUrl original;
-        for (const auto &stream : source.formats) {
-            if (!stream.audioOnly || stream.videoOnly || !stream.mime.startsWith("audio/") ||
-                !stream.headers.isEmpty())
-                continue;
-            if (stream.url == source.url)
-                original = stream.url;
-            if (music && preferred && preferred->audioOnly && stream.language == preferred->language &&
-                matchesDownloadFormat(format, stream.mime))
-                return stream.url;
-        }
-        return mode == VideoMode::AudioOnly ? original : source.url;
+    if (mode == VideoMode::AudioOnly) {
+        const auto *stream = findStream(source, source.url);
+        return stream && stream->audioOnly && !stream->videoOnly && stream->headers.isEmpty() &&
+                       stream->mime.startsWith("audio/")
+                   ? source.url
+                   : QUrl{};
     }
+    if (music)
+        return source.url;
     if (mode == VideoMode::Best) {
         if (format == DownloadFormat::Mp4 || format == DownloadFormat::WebM) {
             for (const auto &stream : source.formats) {
@@ -90,14 +96,14 @@ QUrl selectedUrl(const Source &source, VideoMode mode, DownloadFormat format) {
         }
         return source.url;
     }
-    static const QRegularExpression quality(R"(^(\d+)[pP])");
+    static const QRegularExpression resolution(R"(^(\d+)[pP])");
     const Stream *lowest = nullptr;
     int lowestHeight = 0;
     for (const auto &stream : source.formats) {
         if (stream.audioOnly || !stream.headers.isEmpty() ||
             (stream.videoOnly && !matchesDownloadFormat(format, stream.mime)))
             continue;
-        const int height = quality.match(stream.label).captured(1).toInt();
+        const int height = resolution.match(stream.label).captured(1).toInt();
         if (height <= 0)
             continue;
         if (!lowest || height < lowestHeight ||
@@ -218,7 +224,11 @@ MediaItem persistentItem(MediaItem item) {
 
 }
 
-Downloads::Downloads(App &app, QObject *parent) : QAbstractTableModel(parent), app_(app) {
+Downloads::Downloads(App &app, QObject *parent, DownloadPolicy *policy)
+    : QAbstractTableModel(parent), app_(app), policy_(policy ? policy : new DownloadPolicy(this)) {
+    connect(policy_, &DownloadPolicy::changed, this, [this] { applyPolicy(false); });
+    connect(&app.store(), &Store::profileChanged, this, &Downloads::configurePolicy);
+    configurePolicy();
     PlaybackSources::forApp(app).download =
         [model = QPointer<Downloads>(this)](const MediaItem &request) -> std::optional<MediaItem> {
         const bool explicitCopy = request.extra.value("downloaded").toBool();
@@ -257,6 +267,11 @@ Downloads::Downloads(App &app, QObject *parent) : QAbstractTableModel(parent), a
     };
     connect(&app.store(), &Store::profileChanged, this, loadVisible);
     connect(&app.store(), &Store::settingChanged, this, [this](const QString &key) {
+        if (key == "downloadWifiOnly" || key == "downloadChargingOnly" || key == "downloadQuotaMiB" ||
+            key == "downloadTransferNotifications" || key == "incognito")
+            configurePolicy();
+        if (key == "incognito" && app_.store().setting(key).toBool())
+            pauseOwned([](const Job &job) { return !job.automaticOwner.isEmpty(); });
         if (key.startsWith("network/proxy")) {
             pauseAll();
             if (network_)
@@ -282,6 +297,8 @@ bool Downloads::eventFilter(QObject *watched, QEvent *event) {
 
 Downloads::~Downloads() {
     stopActive();
+    if (failedAlert_.isValid())
+        clearFailure(failedAlert_.row());
 }
 
 int Downloads::rowCount(const QModelIndex &parent) const {
@@ -333,7 +350,7 @@ QVariant Downloads::data(const QModelIndex &index, int role) const {
         case State::Failed:
             return tr("Failed");
         case State::Queued:
-            return tr("Queued");
+            return waitingReason_.isEmpty() ? tr("Queued") : waitingReason_;
         case State::Resolving:
             return tr("Connecting…");
         case State::Paused:
@@ -406,10 +423,16 @@ void Downloads::pauseAll() {
         if (job.state != State::Ready && job.state != State::Failed)
             job.state = State::Paused;
     }
+    persistPauses();
+    if (rowCount())
+        emit dataChanged(index(0, Title), index(rowCount() - 1, Speed));
+}
+
+void Downloads::persistPauses(const QSet<QString> &keys) {
     auto records = app_.store().items(queueName);
     bool changed = false;
     for (auto &record : records) {
-        if (record.extra.value("resume").toBool()) {
+        if (record.extra.value("resume").toBool() && (keys.isEmpty() || keys.contains(record.key()))) {
             record.extra["resume"] = false;
             changed = true;
         }
@@ -420,15 +443,14 @@ void Downloads::pauseAll() {
         } catch (const std::runtime_error &) {
             bool saved = true;
             for (const auto &job : std::as_const(jobs_))
-                if (job.state == State::Paused && !savePending(job))
+                if (job.state == State::Paused && (keys.isEmpty() || keys.contains(job.item.key())) &&
+                    !savePending(job))
                     saved = false;
             app_.notice(saved && loaded_
                             ? tr("The download queue could not be updated. Pauses were saved locally.")
                             : tr("Could not save all paused downloads. Check available storage."));
         }
     }
-    if (rowCount())
-        emit dataChanged(index(0, Title), index(rowCount() - 1, Speed));
 }
 
 void Downloads::resetProfile() {
@@ -442,6 +464,7 @@ void Downloads::resetProfile() {
     rows_.clear();
     loaded_ = false;
     endResetModel();
+    updateReason();
 }
 
 void Downloads::validateSavedFile(int row) {
@@ -479,6 +502,7 @@ void Downloads::loadProfile() {
         job.item = item;
         job.mode = videoMode(item.extra.value("downloadVideoMode").toInt());
         job.format = selectedFormat(item.kind, item.extra.value("downloadFormat").toString());
+        job.quality = selectedQuality(job.format, item.extra.value("downloadMusicQuality").toInt());
         job.progress.extension = file.suffix();
         job.progress.bytes = job.progress.total = item.extra.value("downloadBytes").toInteger();
         job.state = State::Ready;
@@ -500,6 +524,7 @@ void Downloads::loadProfile() {
         job.mode = videoMode(record.value("videoMode").toInt());
         job.resumeBlocked = record.value("paused").toBool();
         job.format = selectedFormat(job.item.kind, record.value("format").toString());
+        job.quality = selectedQuality(job.format, record.value("musicQuality").toInt());
         job.progress.total = record.value("total").toInteger(-1);
         job.progress.etag = QByteArray::fromBase64(record.value("etag").toString().toLatin1());
         job.progress.extension = record.value("extension").toString();
@@ -529,17 +554,26 @@ void Downloads::loadProfile() {
     const auto waiting = app_.store().items(queueName);
     for (auto it = waiting.crbegin(); it != waiting.crend(); ++it) {
         const int row = rows_.value(it->key(), -1);
-        if (!downloadable(*it) || row >= 0)
+        if (!downloadable(*it))
             continue;
+        const auto owner = it->extra.value("automaticOwner").toString();
+        if (row >= 0) {
+            if (state(row) == State::Paused)
+                jobs_[row].automaticOwner = owner;
+            continue;
+        }
         Job job;
+        job.automaticOwner = owner;
         job.item = persistentItem(*it);
         job.mode = videoMode(it->extra.value("downloadVideoMode").toInt());
         job.format = selectedFormat(it->kind, it->extra.value("downloadFormat").toString());
+        job.quality = selectedQuality(job.format, it->extra.value("downloadMusicQuality").toInt());
         job.state = State::Paused;
         appendJob(job);
     }
     const auto profile = app_.store().profileId();
     endResetModel();
+    updateReason();
     for (auto &job : publications) {
         if (profile != app_.store().profileId())
             return;
@@ -596,6 +630,8 @@ bool Downloads::savePending(const Job &job, bool finalizing) {
                        {"paused", job.state == State::Paused || job.state == State::Failed},
                        {"etag", QString::fromLatin1(progress.etag.toBase64())},
                        {"extension", progress.extension}};
+    if (job.quality != MusicQuality::Highest)
+        record.insert("musicQuality", int(job.quality));
     if (!job.trackPair.isEmpty() || job.hasInputs()) {
         record.insert("trackPair", QString::fromLatin1(job.trackPair));
         record.insert("videoBytes", job.videoBytes);
@@ -612,6 +648,8 @@ bool Downloads::saveReady(Job &job) {
     item.extra.insert("downloadBytes", job.progress.bytes);
     item.extra.insert("downloadVideoMode", int(job.mode));
     item.extra.insert("downloadFormat", downloadExtension(job.format));
+    if (job.quality != MusicQuality::Highest)
+        item.extra.insert("downloadMusicQuality", int(job.quality));
     item.extra.insert("downloaded", true);
     try {
         app_.store().save("downloads", item);
@@ -627,7 +665,11 @@ MediaItem Downloads::queueRecord(const Job &job, bool resume) const {
     auto record = persistentItem(job.item);
     record.extra.insert("downloadVideoMode", int(job.mode));
     record.extra.insert("downloadFormat", downloadExtension(job.format));
+    if (job.quality != MusicQuality::Highest)
+        record.extra.insert("downloadMusicQuality", int(job.quality));
     record.extra.insert("resume", resume && job.item.isPublic);
+    if (!job.automaticOwner.isEmpty())
+        record.extra.insert("automaticOwner", job.automaticOwner);
     return record;
 }
 
@@ -647,6 +689,12 @@ void Downloads::resumeInterrupted() {
         if (row < 0 || state(row) != State::Paused || jobs_.at(row).resumeBlocked ||
             !jobs_.at(row).item.isPublic)
             continue;
+        const auto &job = jobs_.at(row);
+        if (job.automaticOwner == "playlist") {
+            const auto *offline = findChild<PlaylistOffline *>();
+            if (!offline || !offline->protects(it->key()))
+                continue;
+        }
         jobs_[row].state = State::Queued;
         queue_.enqueue(it->key());
     }
@@ -664,16 +712,75 @@ void Downloads::enqueueBatch(const QString &profileId, const Items &items) {
     addRequests(profileId, items, true);
 }
 
-void Downloads::addRequests(const QString &profileId, const Items &items, bool batch) {
+bool Downloads::enqueuePlaylist(const QString &profileId, const Items &songs, const QString &format) {
+    if ((format != "original" && format != "mp3" && format != "opus" && format != "m4a") ||
+        app_.store().setting("incognito", false).toBool() ||
+        std::any_of(songs.cbegin(), songs.cend(),
+                    [](const MediaItem &item) { return item.kind != Kind::Song || !item.isPublic; }))
+        return false;
+    return addRequests(profileId, songs, true, format);
+}
+
+void Downloads::pauseOwned(const std::function<bool(const Job &)> &matches) {
+    if (!loaded_ && !app_.store().count(queueName))
+        return;
+    const auto profile = app_.store().profileId();
+    loadProfile();
+    if (profile != app_.store().profileId())
+        return;
+    if (active_.isValid() && matches(jobs_.at(active_.row())))
+        stopActive();
+    if (profile != app_.store().profileId())
+        return;
+    QSet<QString> paused;
+    for (auto &job : jobs_) {
+        if (job.state == State::Ready || job.state == State::Failed || job.resumeBlocked || !matches(job))
+            continue;
+        job.resumeBlocked = true;
+        job.state = State::Paused;
+        paused.insert(job.item.key());
+    }
+    if (paused.isEmpty())
+        return;
+    queue_.removeIf([&paused](const QString &key) { return paused.contains(key); });
+    persistPauses(paused);
+    if (profile != app_.store().profileId())
+        return;
+    if (rowCount())
+        emit dataChanged(index(0, Status), index(rowCount() - 1, Speed));
+    resolveNext();
+}
+
+void Downloads::pausePlaylist(const QSet<QString> &keys) {
+    if (!keys.isEmpty())
+        pauseOwned([&keys](const Job &job) {
+            return job.automaticOwner == "playlist" && keys.contains(job.item.key());
+        });
+}
+
+void Downloads::pauseAutomaticEpisodes(const QString &showId) {
+    pauseOwned([&showId](const Job &job) {
+        return job.item.kind == Kind::Episode && !job.automaticOwner.isEmpty() &&
+               (showId.isEmpty() || job.automaticOwner == "podcast:" + showId);
+    });
+}
+
+bool Downloads::addRequests(QString profileId, const Items &items, bool batch,
+                            const QString &playlistFormat) {
     auto &store = app_.store();
     if (profileId != store.profileId() || items.isEmpty())
-        return;
+        return false;
     loadProfile();
     if (profileId != store.profileId())
-        return;
+        return false;
     const auto mode = videoMode(store.setting("downloadVideoMode").toInt());
     const auto videoFormat = selectedFormat(Kind::Video, store.setting("downloadVideoContainer").toString());
-    const auto musicFormat = selectedFormat(Kind::Song, store.setting("downloadMusicFormat").toString());
+    const auto musicFormat =
+        selectedFormat(Kind::Song, playlistFormat.isEmpty() ? store.setting("downloadMusicFormat").toString()
+                                                            : playlistFormat);
+    const auto quality = musicFormat == DownloadFormat::Original
+                             ? MusicQuality::Highest
+                             : selectedQuality(musicFormat, store.setting("downloadMusicQuality").toInt());
     static const QRegularExpression videoId(R"(\A[A-Za-z0-9_-]{11}\z)");
     QSet<QString> seen;
     QList<Job> added;
@@ -687,6 +794,15 @@ void Downloads::addRequests(const QString &profileId, const Items &items, bool b
         Job job;
         job.item = item.kind == Kind::Episode && !item.url.isLocalFile() ? item : persistentItem(item);
         job.item.extra.remove("chapters");
+        if (!playlistFormat.isEmpty())
+            job.automaticOwner = "playlist";
+        if (item.kind == Kind::Episode && item.extra.value("automaticEpisode").toBool()) {
+            const auto showId = item.extra.value("podcastShowId").toString();
+            if (showId.isEmpty() || store.setting("incognito", false).toBool())
+                return false;
+            job.automaticOwner = "podcast:" + showId;
+            job.item.extra.remove("automaticEpisode");
+        }
         if (item.kind == Kind::Video) {
             job.mode = mode;
             if (job.mode == VideoMode::AudioOnly)
@@ -694,18 +810,29 @@ void Downloads::addRequests(const QString &profileId, const Items &items, bool b
         }
         if (job.item.kind == Kind::Video)
             job.format = videoFormat;
-        else if (job.item.kind == Kind::Song)
+        else if (job.item.kind == Kind::Song) {
             job.format = musicFormat;
+            job.quality = quality;
+        }
         const auto key = job.item.key();
         if (seen.contains(key))
             continue;
         seen.insert(key);
         const int row = rows_.value(key, -1);
         if (row < 0) {
+            constexpr int maxEpisodes = 1000;
+            if (job.item.kind == Kind::Episode &&
+                std::count_if(jobs_.cbegin(), jobs_.cend(), [](const Job &entry) {
+                    return entry.item.kind == Kind::Episode;
+                }) >= maxEpisodes) {
+                app_.notice(
+                    tr("Up to %1 episodes can be saved. Remove an episode and try again.").arg(maxEpisodes));
+                return false;
+            }
             added.append(job);
             continue;
         }
-        if (batch)
+        if (batch || !job.automaticOwner.isEmpty())
             continue;
         validateSavedFile(row);
         const auto &existing = jobs_.at(row);
@@ -721,13 +848,19 @@ void Downloads::addRequests(const QString &profileId, const Items &items, bool b
         } else {
             app_.notice(tr("Already in Downloads."));
         }
-        return;
+        return false;
     }
-    if (added.isEmpty())
-        return app_.notice(batch ? tr("No new downloadable items in this selection.")
-                                 : tr("Select a video, song or episode to download."));
-    if (QFileInfo(directory_.absolutePath()).isSymLink() || !directory_.mkpath("."))
-        return app_.notice(tr("Cannot write to the downloads folder."));
+    if (added.isEmpty()) {
+        if (!playlistFormat.isEmpty() || items.first().extra.value("automaticEpisode").toBool())
+            return true;
+        app_.notice(batch ? tr("No new downloadable items in this selection.")
+                          : tr("Select a video, song or episode to download."));
+        return false;
+    }
+    if (QFileInfo(directory_.absolutePath()).isSymLink() || !directory_.mkpath(".")) {
+        app_.notice(tr("Cannot write to the downloads folder."));
+        return false;
+    }
     try {
         const bool resume = !store.setting("incognito", false).toBool();
         if (added.size() == 1) {
@@ -741,39 +874,123 @@ void Downloads::addRequests(const QString &profileId, const Items &items, bool b
             store.replace(queueName, records);
         }
     } catch (const std::runtime_error &) {
-        return app_.notice(tr("Could not save the download queue."));
+        app_.notice(tr("Could not save the download queue."));
+        return false;
     }
     if (profileId != store.profileId() || !loaded_)
-        return;
+        return false;
     beginInsertRows({}, rowCount(), rowCount() + int(added.size()) - 1);
     for (const auto &job : std::as_const(added)) {
         appendJob(job);
         queue_.enqueue(job.item.key());
     }
     endInsertRows();
+    if (!added.first().automaticOwner.isEmpty() && store.setting("incognito", false).toBool()) {
+        pauseOwned([](const Job &job) { return !job.automaticOwner.isEmpty(); });
+        return false;
+    }
     app_.notice(
         batch ? tr("Queued %1 downloads. Skipped %2.").arg(added.size()).arg(items.size() - added.size())
               : tr("Queued %1").arg(items.first().title));
     resolveNext();
+    return true;
+}
+
+void Downloads::configurePolicy() {
+    const auto &store = app_.store();
+    transferAlerts_ = store.setting("downloadTransferNotifications", false).toBool() &&
+                      !store.setting("incognito", false).toBool();
+    if (!transferAlerts_) {
+        progressMilestone_ = -1;
+        failedAlert_ = QModelIndex{};
+    }
+    const auto previous = quotaBytes_;
+    constexpr qint64 mib = 1024 * 1024;
+    quotaBytes_ = qMax(0, store.setting("downloadQuotaMiB", 0).toInt()) * mib;
+    policy_->setRequirements(store.setting("downloadWifiOnly", false).toBool(),
+                             store.setting("downloadChargingOnly", false).toBool());
+    if (previous != quotaBytes_)
+        applyPolicy(true);
+}
+
+void Downloads::applyPolicy(bool sizeChanged) {
+    if (active_.isValid() && (!policy_->allowed() || sizeChanged) && state(active_.row()) != State::Muxing) {
+        const auto interrupted = active_;
+        stopActive();
+        if (!interrupted.isValid())
+            return;
+        auto &job = jobs_[interrupted.row()];
+        job.state = State::Queued;
+        queue_.prepend(job.item.key());
+        updateRow(interrupted.row());
+    }
+    resolveNext();
+}
+
+qint64 Downloads::remainingBytes(const Job *exclude) const {
+    if (!quotaBytes_)
+        return std::numeric_limits<qint64>::max();
+    qint64 remaining = quotaBytes_;
+    const auto count = [&remaining](qint64 size) { remaining -= qBound<qint64>(0, size, remaining); };
+    for (const auto &job : jobs_) {
+        if (&job == exclude || job.item.kind == Kind::LocalAudio || job.item.kind == Kind::LocalVideo)
+            continue;
+        if (job.item.url.isLocalFile()) {
+            count(job.state == State::Ready ? job.progress.bytes
+                                            : QFileInfo(job.item.url.toLocalFile()).size());
+        } else if (job.hasInputs()) {
+            count(job.videoBytes);
+            count(job.audioBytes);
+        } else {
+            if (!job.trackPair.isEmpty())
+                count(job.videoBytes);
+            count(job.progress.bytes);
+        }
+        if (!remaining)
+            break;
+    }
+    return remaining;
+}
+
+void Downloads::updateReason() {
+    auto reason = policy_->reason();
+    if (reason.isEmpty() && !remainingBytes())
+        reason = tr("Download storage limit reached. Free space or raise the limit in Download options.");
+    if (reason == waitingReason_)
+        return;
+    waitingReason_ = reason;
+    if (rowCount())
+        emit dataChanged(index(0, Status), index(rowCount() - 1, Status));
+    emit waitingReasonChanged();
 }
 
 void Downloads::resolveNext() {
+    updateReason();
     if (active_.isValid() || muxCancellation_)
         return;
     while (!queue_.isEmpty()) {
-        const int row = rows_.value(queue_.dequeue(), -1);
-        if (row < 0 || state(row) != State::Queued)
+        const int row = rows_.value(queue_.head(), -1);
+        if (row < 0 || state(row) != State::Queued) {
+            queue_.dequeue();
             continue;
+        }
         auto &job = jobs_[row];
+        const bool local = job.hasInputs() &&
+                           (!job.videoBytes || completeFile(pathFor(job.item, "part"), job.videoBytes)) &&
+                           (!job.audioBytes || completeFile(pathFor(job.item, job.part()), job.audioBytes));
+        if (!local && !waitingReason_.isEmpty())
+            return;
+        queue_.dequeue();
         active_ = index(row, Title);
-        if (job.hasInputs() && (!job.videoBytes || completeFile(pathFor(job.item, "part"), job.videoBytes)) &&
-            (!job.audioBytes || completeFile(pathFor(job.item, job.part()), job.audioBytes)))
+        if (local)
             return startMux();
         job.state = State::Resolving;
         auto request = job.item;
         job.item.extra.remove("failedInstances");
         if (job.mode == VideoMode::AudioOnly)
             request.kind = Kind::Video;
+        if (job.quality != MusicQuality::Highest)
+            request.extra.insert("downloadAudioKbps", int(job.quality) / 1000);
         resolveId_ = app_.resolve(request, job.item.isAudio(), true);
         updateRow(row);
         return;
@@ -822,6 +1039,12 @@ void Downloads::resolved(quint64 id, const Source &source) {
         }
         job.item.extra.remove("chapters");
         if (source.item.id == job.item.id) {
+            if (job.item.title.trimmed().isEmpty())
+                job.item.title = source.item.title;
+            if (job.item.author.trimmed().isEmpty())
+                job.item.author = source.item.author;
+            if (job.item.album.trimmed().isEmpty())
+                job.item.album = source.item.album;
             if (source.item.durationMs > 0)
                 job.item.durationMs = source.item.durationMs;
             if (job.item.kind == Kind::Video && source.item.extra.value("chapters").isArray())
@@ -870,6 +1093,11 @@ void Downloads::startRequest(const QUrl &url, QSet<QUrl> visited) {
     visited.insert(url);
 
     auto previous = job.progress;
+    previous.maximumBytes = remainingBytes(&job);
+    if (!job.trackPair.isEmpty() && job.videoBytes > 0)
+        previous.maximumBytes = qMax<qint64>(0, previous.maximumBytes - job.videoBytes);
+    if (!previous.maximumBytes)
+        return finish(tr("This download exceeds the profile storage limit."));
     using Content = DownloadProgress::Content;
     if (podcast)
         previous.content = job.item.isAudio() ? Content::AudioEpisode : Content::VideoEpisode;
@@ -908,10 +1136,13 @@ void Downloads::startRequest(const QUrl &url, QSet<QUrl> visited) {
         job.progress = transfer_->progress();
         if (!savePending(job))
             return finish(tr("Could not save download progress."));
+        progressMilestone_ = -1;
+        reportProgress();
         updateRow(active_.row());
     });
     connect(transfer_, &DownloadTransfer::advanced, this, [this] {
         jobs_[active_.row()].progress = transfer_->progress();
+        reportProgress();
         updateRow(active_.row());
     });
     connect(transfer_, &DownloadTransfer::finished, this, &Downloads::transferFinished);
@@ -929,6 +1160,36 @@ void Downloads::startRequest(const QUrl &url, QSet<QUrl> visited) {
         transfer->start(network_->get(request));
 }
 
+void Downloads::reportProgress() {
+    if (!transferAlerts_)
+        return;
+    const auto &job = jobs_.at(active_.row());
+    const auto &progress = job.progress;
+    constexpr int milestones = 10;
+    constexpr qint64 mib = 1024 * 1024;
+    const int step = progress.total > 0
+                         ? int(double(progress.bytes) * milestones / progress.total)
+                         : int(qMin<qint64>(progress.bytes / mib, std::numeric_limits<int>::max()));
+    if (step == progressMilestone_)
+        return;
+    progressMilestone_ = step;
+    const auto status = progress.total > 0 ? data(index(active_.row(), Status), Qt::DisplayRole).toString()
+                                           : sizeText(progress.bytes);
+    DesktopServices::notifyTransfer(app_, tr("Downloading"), job.item.title + " · " + status);
+}
+
+void Downloads::clearProgress() {
+    if (std::exchange(progressMilestone_, -1) >= 0)
+        DesktopServices::dismissTransfer(app_, DesktopServices::TransferAlert::Progress);
+}
+
+void Downloads::clearFailure(int row) {
+    if (failedAlert_.isValid() && failedAlert_.row() == row) {
+        failedAlert_ = QModelIndex{};
+        DesktopServices::dismissTransfer(app_, DesktopServices::TransferAlert::Failure);
+    }
+}
+
 void Downloads::stopTransfer() {
     if (!transfer_)
         return;
@@ -939,6 +1200,7 @@ void Downloads::stopTransfer() {
 }
 
 void Downloads::stopActive() {
+    clearProgress();
     if (resolveId_)
         app_.cancel(std::exchange(resolveId_, 0));
     if (muxCancellation_)
@@ -1004,6 +1266,7 @@ void Downloads::cleanCompleted(const Job &job) {
 }
 
 void Downloads::startMux() {
+    clearProgress();
     auto &job = jobs_[active_.row()];
     const auto video = job.videoBytes ? pathFor(job.item, "part") : QString{};
     const auto audio = job.audioBytes ? pathFor(job.item, job.part()) : QString{};
@@ -1046,11 +1309,11 @@ void Downloads::startMux() {
         job.progress.extension = downloadExtension(job.format);
         finish({}, temporary->file());
     });
-    watcher->setFuture(
-        QtConcurrent::run([video, audio, temporary, cancelled, format = job.format, item = job.item] {
+    watcher->setFuture(QtConcurrent::run(
+        [video, audio, temporary, cancelled, format = job.format, item = job.item, quality = job.quality] {
             MuxResult result;
-            result.error =
-                muxDownload(video, audio, temporary->file(), *cancelled, &result.retryLocal, format, item);
+            result.error = muxDownload(video, audio, temporary->file(), *cancelled, &result.retryLocal,
+                                       format, item, quality);
             return result;
         }));
     updateRow(active_.row());
@@ -1062,6 +1325,9 @@ void Downloads::finish(QString error, const QString &output) {
     if (!target.isValid())
         return;
     auto job = jobs_.at(target.row());
+    if (error.isEmpty() && job.progress.bytes > remainingBytes(&jobs_.at(target.row())))
+        error =
+            tr("This download exceeds the profile storage limit. Free space or raise the limit and retry.");
     if (error.isEmpty()) {
         const auto input = output.isEmpty() ? pathFor(job.item, "part") : output;
         QFile file(input);
@@ -1107,6 +1373,15 @@ void Downloads::finish(QString error, const QString &output) {
         return;
     if (error.isEmpty() && app_.store().setting("downloadNotifications", true).toBool())
         DesktopServices::notify(app_, Page::Downloads, tr("Download complete"), job.item.title);
+    if (!error.isEmpty() && transferAlerts_ && state(target.row()) == State::Failed) {
+        failedAlert_ = target;
+        DesktopServices::notifyTransfer(app_, tr("Download failed"), job.item.title,
+                                        [model = QPointer<Downloads>(this), target] {
+                                            if (model && target.isValid() && model->failedAlert_ == target &&
+                                                model->state(target.row()) == State::Failed)
+                                                model->togglePaused(target.row());
+                                        });
+    }
     app_.notice(error.isEmpty() ? tr("Downloaded %1").arg(job.item.title) : job.error);
 }
 
@@ -1117,6 +1392,7 @@ void Downloads::updateRow(int row) {
 void Downloads::togglePaused(int row) {
     if (!canToggle(row))
         return;
+    clearFailure(row);
     const QPersistentModelIndex target(index(row, Title));
     if (active_.row() == row)
         stopActive();
@@ -1124,11 +1400,13 @@ void Downloads::togglePaused(int row) {
         return;
     auto job = jobs_.at(target.row());
     const bool resume = job.state == State::Paused || job.state == State::Failed;
+    job.automaticOwner.clear();
     if (resume && job.item.url.isLocalFile()) {
         Job retry;
         retry.item = persistentItem(job.item);
         retry.mode = job.mode;
         retry.format = job.format;
+        retry.quality = job.quality;
         if (QFileInfo(directory_.absolutePath()).isSymLink() || !directory_.mkpath(".") ||
             !savePending(retry))
             return app_.notice(tr("Cannot write to the downloads folder."));
@@ -1172,6 +1450,7 @@ void Downloads::remove(int row) {
         return;
     if (QFileInfo(directory_.absolutePath()).isSymLink())
         return app_.notice(tr("The downloads folder moved."));
+    clearFailure(row);
     const QPersistentModelIndex target(index(row, Title));
     if (active_.row() == row)
         stopActive();
@@ -1255,11 +1534,62 @@ void Downloads::exportMedia(int row, const QString &path) {
         app_.notice(tr("Choose a folder outside the download library."));
         return;
     }
-    copyMedia(item.url.toLocalFile(), path, {});
+    const QFileInfo destination(path);
+    const auto suffix = destination.suffix().toLower();
+    const auto original = QFileInfo(item.url.toLocalFile()).suffix().toLower();
+    if (destination.isSymLink())
+        return app_.notice(tr("Choose a destination that is not a symbolic link."));
+    if (suffix == original || suffix.isEmpty())
+        return copyMedia(item.url.toLocalFile(), path, item);
+    const auto format = selectedFormat(item.kind, suffix);
+    if (item.kind != Kind::Song || format == DownloadFormat::Original)
+        return app_.notice(tr("Use the saved file’s extension or select a supported music format."));
+    if (destination.exists())
+        return app_.notice(tr("Choose a new file name for the converted recording."));
+    auto temporary = std::make_shared<QTemporaryDir>(QDir(directory).filePath(".videre-export-XXXXXX"));
+    if (!temporary->isValid())
+        return app_.notice(tr("Could not create a temporary export folder."));
+    const QPersistentModelIndex target(index(row, Title));
+    const auto quality = selectedQuality(format, app_.store().setting("downloadMusicQuality").toInt());
+    const auto staged = [temporary, format] {
+        return temporary->filePath("audio." + downloadExtension(format));
+    };
+    const auto cancelled = std::make_shared<std::atomic_bool>(false);
+    const auto cancel = [cancelled] { cancelled->store(true); };
+    auto *watcher = new QFutureWatcher<QString>(this);
+    auto *progress =
+        new QProgressDialog(tr("Converting audio…"), tr("Cancel"), 0, 0, qobject_cast<QWidget *>(parent()));
+    connect(progress, &QProgressDialog::canceled, watcher, cancel);
+    connect(this, &QAbstractItemModel::modelAboutToBeReset, watcher, cancel);
+    connect(this, &QAbstractItemModel::rowsRemoved, watcher, [target, cancel] {
+        if (!target.isValid())
+            cancel();
+    });
+    connect(watcher, &QObject::destroyed, cancel);
+    connect(watcher, &QObject::destroyed, progress, &QObject::deleteLater);
+    connect(watcher, &QFutureWatcher<QString>::finished, this, [=, this] {
+        watcher->deleteLater();
+        if (cancelled->load() || !target.isValid())
+            return;
+        const auto error = watcher->result();
+        if (!error.isEmpty())
+            return app_.notice(error);
+        if (media(target.row()).url != item.url || destination.dir().canonicalPath() != directory ||
+            !QFile::rename(staged(), QDir(directory).filePath(destination.fileName())))
+            return app_.notice(
+                tr("Could not publish the converted export. Check the source and destination."));
+        app_.notice(tr("Export complete."));
+    });
+    watcher->setFuture(QtConcurrent::run([item, staged, cancelled, format, quality] {
+        return muxDownload({}, item.url.toLocalFile(), staged(), *cancelled, nullptr, format, item, quality);
+    }));
+    progress->show();
 }
 
-void Downloads::copyMedia(const QString &from, const QString &to, const MediaItem &import) {
-    if (!import.id.isEmpty() && !downloadSpaceAvailable(directory_.absolutePath(), QFileInfo(from).size()))
+void Downloads::copyMedia(const QString &from, const QString &to, const MediaItem &item) {
+    const bool exporting = item.url.isLocalFile();
+    const QPersistentModelIndex source(index(rows_.value(item.key(), -1), Title));
+    if (!exporting && !downloadSpaceAvailable(directory_.absolutePath(), QFileInfo(from).size()))
         return app_.notice(tr("Not enough space to import this file."));
     auto *copy = new QTimer(this);
     auto *input = new QFile(from, copy);
@@ -1269,8 +1599,8 @@ void Downloads::copyMedia(const QString &from, const QString &to, const MediaIte
         copy->deleteLater();
         return;
     }
-    auto *progress = new QProgressDialog(import.id.isEmpty() ? tr("Exporting…") : tr("Importing…"),
-                                         tr("Cancel"), 0, 100, qobject_cast<QWidget *>(parent()));
+    auto *progress = new QProgressDialog(exporting ? tr("Exporting…") : tr("Importing…"), tr("Cancel"), 0,
+                                         100, qobject_cast<QWidget *>(parent()));
     const auto cancel = [copy, progress] {
         copy->stop();
         copy->deleteLater();
@@ -1278,6 +1608,11 @@ void Downloads::copyMedia(const QString &from, const QString &to, const MediaIte
     };
     connect(progress, &QProgressDialog::canceled, copy, cancel);
     connect(this, &QAbstractItemModel::modelAboutToBeReset, copy, cancel);
+    if (exporting)
+        connect(this, &QAbstractItemModel::rowsRemoved, copy, [source, cancel] {
+            if (!source.isValid())
+                cancel();
+        });
     connect(copy, &QObject::destroyed, progress, &QObject::deleteLater);
     connect(copy, &QTimer::timeout, this, [=, this, length = input->size()] {
         constexpr qint64 chunkSize = 512 * 1024;
@@ -1291,12 +1626,14 @@ void Downloads::copyMedia(const QString &from, const QString &to, const MediaIte
             return;
         }
         cancel();
+        if (exporting && (!source.isValid() || media(source.row()).url != item.url))
+            return app_.notice(tr("The saved file changed during export."));
         if (!output->commit())
             return app_.notice(output->errorString());
-        if (import.id.isEmpty())
+        if (exporting)
             return app_.notice(tr("Export complete."));
         Job job;
-        job.item = import;
+        job.item = item;
         job.progress.extension = QFileInfo(to).suffix();
         job.progress.bytes = job.progress.total = length;
         if (!saveReady(job)) {

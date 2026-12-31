@@ -24,6 +24,8 @@ const Domain music{"recommendations-music-v1", "musicLearningEnabled", "musicInt
                    "musicSubscriptionInterests", Kind::Song};
 constexpr qsizetype maxBytes = 2 * 1024 * 1024;
 constexpr int maxExclusions = 2000;
+constexpr int maxDismissals = 5000;
+constexpr int maxCreatorLabels = 160;
 constexpr int maxIgnored = 500;
 constexpr int maxLabel = 200;
 const QRegularExpression recordingId(R"(\A[A-Za-z0-9_-]{11}\z)");
@@ -38,15 +40,15 @@ void warn(QStringList &notices, const QString &message) {
         notices.append(message);
 }
 
-QString label(QString text) {
+QString label(QString text, int limit = maxLabel) {
     static const QRegularExpression link(R"((?:[A-Za-z][A-Za-z0-9+.-]*://|www\.)\S+)",
                                          QRegularExpression::CaseInsensitiveOption);
     text.remove(link);
     text = text.trimmed();
-    if (text.size() <= maxLabel)
+    if (text.size() <= limit)
         return text;
     const auto points = text.toStdU32String();
-    return QString::fromUcs4(points.data(), std::min<qsizetype>(maxLabel, points.size())).trimmed();
+    return QString::fromUcs4(points.data(), std::min<qsizetype>(limit, points.size())).trimmed();
 }
 
 QJsonArray rows(const QJsonValue &value, int limit) {
@@ -88,6 +90,9 @@ QJsonArray readIgnored(const QJsonValue &value, QStringList &notices) {
                 fields.at(3).toInteger(-1) >= 0);
         const auto identity = fields.first().toArray();
         require(identity.size() == 4);
+        if (!identity.at(1).isNull() || !identity.at(2).isNull())
+            warn(notices, QObject::tr("Linux ignores each selected song by ID. Related alternate recordings "
+                                      "may still be recommended."));
         MediaItem song;
         song.kind = Kind::Song;
         song.id = identity.first().toString();
@@ -128,10 +133,25 @@ void readBlocks(const QJsonObject &snapshot, const Domain &domain, QJsonObject &
     QSet<QString> known;
     for (const auto &row : hidden)
         known.insert(row.toObject().value("id").toString());
-    for (const auto &entry : rows(snapshot.value("blockedIds"), maxExclusions)) {
+    const auto state = snapshot.value("state").toObject();
+    auto ids = rows(snapshot.value("blockedIds"), maxExclusions);
+    const bool forMusic = domain.kind == Kind::Song;
+    const auto suppressed =
+        forMusic ? snapshot.value("blockedMusicRecordings") : state.value("suppressedVideoIds");
+    require(suppressed.isUndefined() ||
+            (suppressed.isObject() &&
+             suppressed.toObject().size() <= (forMusic ? maxExclusions : maxDismissals)));
+    const auto related = suppressed.toObject();
+    for (auto it = related.constBegin(); it != related.constEnd(); ++it)
+        ids.append(it.key());
+    for (const auto &entry : std::as_const(ids)) {
         MediaItem item;
+        require(entry.isString());
         item.id = entry.toString();
-        require(recordingId.match(item.id).hasMatch());
+        if (!recordingId.match(item.id).hasMatch()) {
+            warn(notices, QObject::tr("Only hidden items with catalog IDs can be transferred."));
+            continue;
+        }
         if (known.contains(item.id))
             continue;
         known.insert(item.id);
@@ -147,7 +167,6 @@ void readBlocks(const QJsonObject &snapshot, const Domain &domain, QJsonObject &
         known.insert(row.toObject().value("id").toString());
     const auto labels = snapshot.value("blockedCreatorLabels").toObject();
     auto creators = rows(snapshot.value("blockedCreators"), maxExclusions);
-    const auto state = snapshot.value("state").toObject();
     const auto field = domain.kind == Kind::Song ? "blockedArtists" : "blockedChannels";
     for (const auto &creator : rows(state.value(field), maxExclusions))
         creators.append(creator);
@@ -183,8 +202,11 @@ void writeBlocks(const QJsonObject &collections, const Domain &domain, QJsonObje
     QSet<QString> seen;
     for (const auto &entry : collections.value("hidden").toArray()) {
         const auto item = entry.toObject();
-        if (item.value("kind").toInt() != static_cast<int>(domain.kind))
+        const auto kind = item.value("kind").toInt(-1);
+        if (kind != static_cast<int>(Kind::Song) && kind != static_cast<int>(Kind::Video)) {
+            warn(notices, QObject::tr("Only hidden videos and songs can be transferred to Android."));
             continue;
+        }
         const auto id = item.value("id").toString();
         if (seen.contains(id))
             continue;
@@ -200,15 +222,22 @@ void writeBlocks(const QJsonObject &collections, const Domain &domain, QJsonObje
     for (const auto &entry : collections.value("blockedChannels").toArray()) {
         const auto item = entry.toObject();
         const auto id = item.value("id").toString();
-        const auto key = domain.kind == Kind::Song ? "uploader:" + id : id;
-        if (labels.contains(key))
-            continue;
-        if (!preferences::validChannel(id) || creators.size() >= maxExclusions) {
+        if (!preferences::validChannel(id)) {
             warn(notices, QObject::tr("Some blocked channels cannot be transferred to Android."));
             continue;
         }
-        labels.insert(key, label(item.value("title").toString(id)));
-        creators.append(key);
+        const QStringList keys =
+            domain.kind == Kind::Song ? QStringList{"uploader:" + id, "artist:" + id} : QStringList{id};
+        for (const auto &key : keys) {
+            if (labels.contains(key))
+                continue;
+            if (creators.size() >= maxExclusions) {
+                warn(notices, QObject::tr("Some blocked channels exceed Android’s limits."));
+                break;
+            }
+            labels.insert(key, label(item.value("title").toString(id), maxCreatorLabels));
+            creators.append(key);
+        }
     }
     if (!hidden.isEmpty())
         snapshot.insert("blockedIds", hidden);

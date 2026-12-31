@@ -1,6 +1,7 @@
 #include "Catalog.h"
 #include "Theme.h"
 #include "core/app.h"
+#include "core/community.h"
 
 #include <QJsonDocument>
 #include <QLayout>
@@ -465,6 +466,159 @@ private slots:
         QVERIFY(watched());
     }
 
+    void communityFiltersReprojectLoadedPagesWithoutRefetching() {
+        QTemporaryDir root;
+        Store store(root.path());
+        App app(store);
+        auto &community = CommunityServices::forApp(app);
+        bool hide = true;
+        community.lookup = [&](const MediaItem &item, bool music) {
+            const auto channelId = item.kind == Kind::Channel ? item.id : item.authorId;
+            if (music || channelId != "listed")
+                return CommunityView{};
+            return CommunityView{hide, {"Community warning"}};
+        };
+        Catalog catalog(app);
+        catalog.resize(640, 440);
+        QSignalSpy opened(&community, &CommunityServices::itemSettingsRequested);
+        QSignalSpy played(&catalog, &Catalog::playAllRequested);
+        QSignalSpy requests(&app, &App::queryRequested);
+        QSignalSpy images(&app, &App::imageRequested);
+        QSignalSpy more(&catalog, &Catalog::moreRequested);
+        auto video = entry(1);
+        video.authorId = "listed";
+        video.thumbnail = QUrl("https://fixture.invalid/cover");
+        auto channel = entry(3, Kind::Channel);
+        channel.id = "listed";
+        catalog.setRoute("search");
+        catalog.setPage("Search", "Topic", {video});
+        catalog.setHasMore(true);
+        catalog.show();
+        QCoreApplication::processEvents();
+        auto *view = catalog.findChild<QListView *>();
+        auto *toggle = catalog.findChild<QPushButton *>("communityHidden");
+        QVERIFY(toggle && toggle->isVisible());
+        QCOMPARE(view->model()->rowCount(), 0);
+        QVERIFY(images.isEmpty());
+        auto *next = button(catalog, "Load more");
+        QVERIFY(next);
+        next->click();
+        QCOMPARE(more.size(), 1);
+        catalog.appendItems({entry(2), channel});
+        catalog.setHasMore(true);
+        QCOMPARE(view->model()->rowCount(), 1);
+        QVERIFY(toggle->text().contains('2'));
+        auto *all = button(catalog, "Play all");
+        QVERIFY(all);
+        all->click();
+        QCOMPARE(played.first().first().value<Items>().size(), 1);
+        toggle->click();
+        QCOMPARE(view->model()->rowCount(), 3);
+        const auto first = view->model()->index(0, 0);
+        QVERIFY(first.data(Qt::AccessibleTextRole).toString().contains("Community warning"));
+        QVERIFY(first.data(Qt::ToolTipRole).toString().contains("Community warning"));
+        view->setCurrentIndex(first);
+        QTest::keyClick(view, Qt::Key_Menu);
+        auto *menu = qobject_cast<QMenu *>(QApplication::activePopupWidget());
+        QVERIFY(menu);
+        for (auto *action : menu->actions())
+            if (action->text() == "Community filters…")
+                action->trigger();
+        menu->close();
+        QCOMPARE(opened.size(), 1);
+        QCOMPARE(opened.first().first().value<MediaItem>().toJson(), video.toJson());
+        QCOMPARE(opened.first().last().toBool(), false);
+        toggle->click();
+        QCOMPARE(view->model()->rowCount(), 1);
+        auto *filter = catalog.findChild<QLineEdit *>();
+        filter->setText("Example 1");
+        QCOMPARE(view->model()->rowCount(), 0);
+        hide = false;
+        emit community.changed();
+        QCOMPARE(filter->text(), "Example 1");
+        QCOMPARE(view->model()->rowCount(), 1);
+        QVERIFY(!toggle->isVisible());
+        QVERIFY(button(catalog, "Load more"));
+        QVERIFY(requests.isEmpty());
+        filter->clear();
+        QCOMPARE(view->model()->rowCount(), 3);
+    }
+
+    void revealingCommunityResultsPreservesPersonalMasks() {
+        QTemporaryDir root;
+        Store store(root.path());
+        App app(store);
+        auto &community = CommunityServices::forApp(app);
+        community.lookup = [](const MediaItem &, bool) { return CommunityView{true, {}}; };
+        MediaItem rule;
+        rule.id = "rule";
+        rule.extra["text"] = R"({"type":"title","operation":"contain","value":"Example","daysOfWeek":[],"startTime":"00:00:00","endTime":"23:59:59"})";
+        store.save("filters", rule);
+        Catalog catalog(app);
+        catalog.setRoute("local-feed");
+        catalog.setPage("Feed", {}, {entry(1)});
+        catalog.show();
+        auto *view = catalog.findChild<QListView *>();
+        auto *toggle = catalog.findChild<QPushButton *>("communityHidden");
+        QVERIFY(toggle && toggle->isVisible());
+        QCOMPARE(view->model()->rowCount(), 0);
+        toggle->click();
+        QCOMPARE(view->model()->rowCount(), 1);
+        const auto index = view->model()->index(0, 0);
+        QCOMPARE(index.data().toString(), "Filtered video");
+        QVERIFY(!index.data(Qt::AccessibleTextRole).toString().contains("Hidden in browsing"));
+        QVERIFY(!button(catalog, "Play all"));
+        QTest::keyClick(view, Qt::Key_Return);
+        QCOMPARE(index.data().toString(), "Example 1");
+        QVERIFY(index.data(Qt::AccessibleTextRole).toString().contains("Hidden in browsing"));
+        toggle->click();
+        QCOMPARE(view->model()->rowCount(), 0);
+        toggle->click();
+        QCOMPARE(view->model()->index(0, 0).data().toString(), "Filtered video");
+        emit community.changed();
+        QCOMPARE(view->model()->rowCount(), 0);
+
+        catalog.setRoute("search");
+        catalog.setPage("Search", {}, {entry(2)});
+        toggle->click();
+        QCOMPARE(view->model()->index(0, 0).data().toString(), "Filtered video");
+    }
+
+    void communityMusicFiltersProtectExplicitCollectionsAndLocalFiles() {
+        QTemporaryDir root;
+        Store store(root.path());
+        App app(store);
+        auto &community = CommunityServices::forApp(app);
+        int lookups = 0;
+        community.lookup = [&](const MediaItem &, bool music) {
+            ++lookups;
+            return CommunityView{music, {"Listed artist"}};
+        };
+        Catalog catalog(app);
+        auto *model = catalog.findChild<QListView *>()->model();
+        auto song = entry(1, Kind::Song);
+        song.authorId = "listed";
+        auto local = song;
+        local.url = QUrl::fromLocalFile("/fixture/song.ogg");
+        const Items page{song, entry(2, Kind::Artist), entry(3, Kind::Album), local,
+                         entry(4, Kind::LocalAudio), entry(5, Kind::Playlist)};
+        for (const QString route : {"music", "music-search", "radio", ""}) {
+            catalog.setRoute(route);
+            catalog.setPage("Music", {}, page, true);
+            QCOMPARE(model->rowCount(), 5);
+            QCOMPARE(lookups, 1);
+            lookups = 0;
+        }
+        for (const QString route : {"playlist", "playlist:Saved", "album", "account-playlist", "history",
+                                   "later", "favorites", "offline", "subscriptions"}) {
+            catalog.setRoute(route);
+            catalog.setPage("Saved", {}, page, true);
+            emit community.changed();
+            QCOMPARE(model->rowCount(), 6);
+            QCOMPARE(lookups, 0);
+        }
+    }
+
     void masksKeepEntriesOutOfArtworkAndPlaybackUntilRevealed() {
         QTemporaryDir root;
         Store store(root.path());
@@ -613,6 +767,40 @@ private slots:
         }
     }
 
+    void playlistAttributionTracksPrivacyChangesOnTheOpenPage() {
+        QTemporaryDir root;
+        Store store(root.path());
+        store.setSetting("rememberHistory", false);
+        App app(store);
+        Catalog catalog(app);
+        auto playlist = entry(1, Kind::Playlist);
+        playlist.id = "PLfixture";
+        playlist.isPublic = true;
+        catalog.setRoute("playlist", playlist);
+        catalog.setPage("Tracks", {}, {entry(2)});
+        catalog.show();
+        QSignalSpy plays(&catalog, &Catalog::playAllRequested);
+        auto *play = button(catalog, "Play all");
+        QVERIFY(play);
+        const auto check = [&](bool expected) {
+            play->click();
+            QCOMPARE(plays.size(), 1);
+            const auto items = plays.takeFirst().first().value<Items>();
+            QCOMPARE(items.size(), 1);
+            QCOMPARE(items.first().extra.contains("playlistId"), expected);
+            QCOMPARE(items.first().extra.contains("playlistTitle"), expected);
+        };
+        check(false);
+        store.setSetting("rememberHistory", true);
+        check(true);
+        store.setSetting("incognito", true);
+        check(false);
+        store.setSetting("incognito", false);
+        check(true);
+        store.setSetting("rememberHistory", false);
+        check(false);
+    }
+
     void ratingsRequireAnEligibleRecording() {
         QTemporaryDir root;
         Store store(root.path());
@@ -644,6 +832,11 @@ private slots:
         check(item, false);
         item.id = "abcdefghijk";
         check(item, true);
+        item.extra["authenticated"] = true;
+        check(item, true);
+        item.extra = {{"isListed", false}};
+        check(item, true);
+        item.extra = {};
         item.live = true;
         check(item, false);
         item.live = false;

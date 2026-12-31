@@ -6,6 +6,7 @@
 namespace videre {
 
 class Store;
+struct MediaItem;
 
 struct PlaylistPosition {
     QString itemKey;
@@ -13,6 +14,7 @@ struct PlaylistPosition {
     qint64 positionMs;
 };
 
+MediaItem withoutPlaybackContext(MediaItem item);
 bool validResumePlaylistId(const QString &id);
 std::optional<PlaylistPosition> playlistPosition(const Store &store, const QString &playlistId,
                                                   const QString &collection = {});

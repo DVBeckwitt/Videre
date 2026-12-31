@@ -4,6 +4,8 @@
 #include "Catalog.h"
 #include "Subscriptions.h"
 #include "core/discovery.h"
+#include "core/durable.h"
+#include "core/home.h"
 #include "core/sources.h"
 #include "library/recovery.h"
 #include "recommendations/profile_signals.h"
@@ -68,7 +70,21 @@ bool confirm(QWidget *parent, Store &store, const QString &title, const QString 
 Browser::Browser(App &app, Catalog *view)
     : QObject(view), app_(app), store_(app.store()), view_(view),
       accountHistory_(new AccountHistory(app, view)), accountPlaylists_(new AccountPlaylists(app, view)),
-      subscriptions_(new Subscriptions(app, view)) {
+      subscriptions_(new Subscriptions(app, view)), discovery_(new HomeDiscovery(app, this)) {
+    connect(discovery_, &HomeDiscovery::pageReady, this, [this](const Items &items, bool hasMore, const QString &error) {
+        pendingDiscoveryPage_ = false;
+        if (!hasPage_ || (route_ != "home" && route_ != "music"))
+            return;
+        if (!items.isEmpty())
+            view_->appendItems(items);
+        if (hasMore && !error.isEmpty()) {
+            view_->setMoreError(error);
+        } else {
+            view_->setHasMore(hasMore);
+            if (!error.isEmpty())
+                app_.notice(error);
+        }
+    });
     connect(accountHistory_, &AccountHistory::changed, this, [this](const QString &route, const QString &instanceId) {
         if (query_.instanceId == instanceId && (route_ == route || (route_ == "feed" && route == "account-subscriptions")))
             refreshAccountPage();
@@ -84,7 +100,7 @@ Browser::Browser(App &app, Catalog *view)
     connect(view, &Catalog::retryRequested, this, &Browser::reload);
     connect(view, &Catalog::moreRequested, this, &Browser::requestNext);
     connect(view, &Catalog::filterRequested, this, [this](const QString &key, const QString &value) {
-        if (route_ != "search" && route_ != "music-search" && route_ != "trending")
+        if (!isSearch() && route_ != "trending")
             return;
         if (value.isEmpty())
             query_.options.remove(key);
@@ -94,6 +110,10 @@ Browser::Browser(App &app, Catalog *view)
     });
     connect(&app, &App::queryFinished, this, &Browser::receive);
     connect(&app, &App::accountSessionChanged, this, [this](const QString &instanceId, bool signedIn) {
+        if (item_.extra.value("authenticated").toBool() && item_.instanceId == instanceId) {
+            clear();
+            return;
+        }
         if (instanceId != query_.instanceId || (route_ != "feed" && !route_.startsWith("account-")
             && !query_.options.value("authenticated").toBool()))
             return;
@@ -123,6 +143,10 @@ void Browser::refreshAccountPage() {
 }
 
 void Browser::cancel() {
+    if (pendingDiscoveryPage_ || discovery_->hasMore())
+        hasPage_ = false;
+    pendingDiscoveryPage_ = false;
+    discovery_->cancel();
     subscriptions_->cancel();
     view_->cancelCollection();
     if (preview_)
@@ -148,6 +172,11 @@ void Browser::clear() {
     item_ = {};
     view_->setRoute({});
     view_->setPage({}, {}, {});
+}
+
+void Browser::showSearchDraft() {
+    clear();
+    view_->setMessage(tr("Search"), tr("Search settings changed. Press Enter in the search box to search again."));
 }
 
 void Browser::open(const QString &route, const MediaItem &item) {
@@ -296,7 +325,14 @@ void Browser::requestNext() {
         subscriptions_->more();
         return;
     }
-    if (pending_ || !hasPage_ || query_.continuation.isEmpty())
+    if (pending_ || !hasPage_)
+        return;
+    if (discovery_->hasMore()) {
+        pendingDiscoveryPage_ = true;
+        discovery_->more();
+        return;
+    }
+    if (query_.continuation.isEmpty())
         return;
     pending_ = app_.query(query_);
 }
@@ -322,12 +358,23 @@ void Browser::receive(quint64 id, const Result &result) {
             view_->setMessage(title_, result.error, true, true);
         return;
     }
+    const bool discover = !hasPage_ && !preview && (route_ == "home" || route_ == "music")
+        && result.continuation.isEmpty() && result.extra.value("cachedAt").toInteger() <= 0;
     Items items = result.items;
+    if (route_ == "playlist" || route_ == "album") {
+        const auto detail = MediaItem::fromJson(result.extra.value("playlist").toObject());
+        if (detail.id == item_.id)
+            preserveOrigin(item_, detail);
+        if (restrictedPlaybackOrigin(item_)) {
+            for (auto &item : items)
+                preserveOrigin(item, item_);
+        }
+    }
     if (!items.isEmpty() && (route_ == "home" || route_ == "music")) {
         Items playable = items;
         playable.removeIf([](const MediaItem &item) { return !item.isPlayable(); });
         const auto visible = profile_signals::enabled(store_, music_)
-            ? app_.recommend(playable, playable.size())
+            ? catalogRecommendations(app_, playable, music_, playable.size())
             : filterRecommendations(playable, profileOptions(store_, music_));
         if (playable.size() == result.items.size()) {
             items = visible;
@@ -382,6 +429,8 @@ void Browser::receive(quint64 id, const Result &result) {
     ++query_.page;
     query_.options.remove("discoveryCache");
     view_->setHasMore(!query_.continuation.isEmpty());
+    if (discover)
+        discovery_->start(music_, items, result.instanceId);
 }
 
 void Browser::showCollection() {
@@ -655,6 +704,7 @@ void Browser::action(const QString &name, const MediaItem &item) {
                 channel.id = item.authorId;
                 channel.title = item.author;
                 channel.instanceId = item.instanceId;
+                preserveOrigin(channel, item);
             }
             if (channel.id.isEmpty())
                 return;
@@ -679,6 +729,7 @@ void Browser::action(const QString &name, const MediaItem &item) {
         channel.id = item.authorId;
         channel.title = item.author;
         channel.instanceId = item.instanceId;
+        preserveOrigin(channel, item);
         emit openRequested("channel", channel);
     } else if (name == "copy-link") {
         const auto url = itemLink(item);

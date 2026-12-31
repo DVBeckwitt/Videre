@@ -22,6 +22,7 @@ public:
 
 signals:
     void localVideoChanged();
+    void lyricLineChanged(const QString &mediaKey, const QString &line);
     void lyricsRequested(const videre::MediaItem &item);
     void transcriptExportRequested(const videre::MediaItem &item, const QJsonArray &lines,
                                    const QString &language);

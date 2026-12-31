@@ -65,6 +65,77 @@ class DownloadsTest : public QObject {
     Q_OBJECT
 
 private slots:
+    void profileQuota_data() {
+        QTest::addColumn<bool>("declared");
+        QTest::addColumn<bool>("resume");
+        QTest::addColumn<bool>("fits");
+        QTest::newRow("declared too large") << true << false << false;
+        QTest::newRow("undeclared too large") << false << false << false;
+        QTest::newRow("full size on resume") << true << true << false;
+        QTest::newRow("declared exact") << true << false << true;
+        QTest::newRow("undeclared exact") << false << false << true;
+        QTest::newRow("resume exact") << true << true << true;
+    }
+
+    void profileQuota() {
+        QFETCH(bool, declared);
+        QFETCH(bool, resume);
+        QFETCH(bool, fits);
+        QTemporaryDir temp;
+        QFile file(temp.filePath("quota.part"));
+        QVERIFY(file.open(QFile::WriteOnly));
+        QCOMPARE(file.write("abc"), 3);
+        file.close();
+        DownloadProgress previous{3, 6, 0, "\"tag\"", "mp4"};
+        previous.maximumBytes = fits ? 6 : 5;
+        DownloadTransfer transfer(file.fileName(), previous, this);
+        QSignalSpy completed(&transfer, &DownloadTransfer::finished);
+        Headers headers;
+        if (declared)
+            headers["Content-Length"] = resume ? "3" : "6";
+        if (resume)
+            headers["Content-Range"] = "bytes 3-5/6";
+        transfer.start(new Reply(resume ? 206 : 200, resume ? "def" : "abcdef", "video/mp4", headers));
+        QCOMPARE(completed.size(), 1);
+        const auto error = completed.first().first().toString();
+        if (fits) {
+            QVERIFY2(error.isEmpty(), qPrintable(error));
+            QCOMPARE(contents(file.fileName()), QByteArray("abcdef"));
+        } else {
+            QVERIFY2(error.contains("storage limit"), qPrintable(error));
+            QCOMPARE(contents(file.fileName()), declared ? QByteArray("abc") : QByteArray{});
+            if (declared)
+                QCOMPARE(transfer.progress().etag, previous.etag);
+        }
+    }
+
+    void episodeCapAppliesOnlyToNewEpisodeJobs() {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        Store store(temp.path());
+        Items saved;
+        for (int i = 0; i < 1000; ++i) {
+            MediaItem item;
+            item.kind = Kind::Episode;
+            item.id = QString::number(i);
+            saved.append(item);
+        }
+        store.replace("downloadQueue", saved);
+        App app(store);
+        Downloads model(app);
+        QCOMPARE(model.rowCount(), 1000);
+        QSignalSpy notices(&app, &App::notification);
+        auto episode = saved.front();
+        episode.id = "extra";
+        model.enqueue(episode);
+        QCOMPARE(model.rowCount(), 1000);
+        QVERIFY(!notices.isEmpty());
+        QVERIFY(notices.last().first().toString().contains("1000"));
+        model.enqueue(video());
+        QCOMPARE(model.rowCount(), 1001);
+        QCOMPARE(store.count("downloadQueue"), 1001);
+    }
+
     void preflightPreservesExistingPartialAndValidator_data() {
         QTest::addColumn<bool>("episode");
         QTest::newRow("visible free space") << false;
@@ -1015,10 +1086,11 @@ private slots:
         if (switchDuringSave) {
             const auto original = store.profileId();
             const auto other = store.addProfile("Other");
-            connect(&store, &Store::collectionChanged, &app, [&store, original, other](const QString &bucket) {
-                if (bucket == "downloads" && store.profileId() == original)
-                    QVERIFY(store.switchProfile(other));
-            });
+            connect(&store, &Store::collectionChanged, &app,
+                    [&store, original, other](const QString &bucket) {
+                        if (bucket == "downloads" && store.profileId() == original)
+                            QVERIFY(store.switchProfile(other));
+                    });
             Downloads downloads(app);
             QCOMPARE(store.profileId(), other);
             QCOMPARE(downloads.rowCount(), 0);
@@ -1092,7 +1164,11 @@ private slots:
         const auto exported = temporary.filePath("Export.wav");
         downloads.exportMedia(0, exported);
         QTRY_COMPARE(contents(exported), wav);
+        const auto cancelled = temporary.filePath("Cancelled.wav");
+        downloads.exportMedia(0, cancelled);
         downloads.remove(0);
+        QCoreApplication::processEvents();
+        QVERIFY(!QFile::exists(cancelled));
         QVERIFY(!QFile::exists(saved));
         QCOMPARE(contents(file.fileName()), wav);
         QCOMPARE(contents(exported), wav);

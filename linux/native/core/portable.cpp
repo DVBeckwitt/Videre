@@ -1,4 +1,6 @@
 #include "core/portable.h"
+#include "core/community_rules.h"
+#include "core/durable.h"
 #include "core/music_rule.h"
 #include "recommendations/learning.h"
 #include "recommendations/ratings.h"
@@ -124,6 +126,8 @@ bool portableSetting(const QString &key, const QJsonValue &value) {
         "feedNotifications", "podcastNotifications", "downloadNotifications", "musicHistoryRecordingPaused"};
     if (switches.contains(key))
         return value.isBool();
+    if (key == "community-exceptions-aislist" || key == "community-exceptions-aimusic")
+        return value.isArray() && community::parseExceptions(value.toArray()).has_value();
     if (key == "playbackPerformance")
         return playbackResources(value);
     if (key == "playbackSound")
@@ -221,12 +225,16 @@ bool portableSetting(const QString &key, const QJsonValue &value) {
     return false;
 }
 
-bool portableMedia(MediaItem &item, const QString &bucket) {
+bool portableOrigin(const MediaItem &item) {
     if (item.id.isEmpty() || item.id.size() > 1024 || item.kind == Kind::LocalAudio ||
         item.kind == Kind::LocalVideo || item.kind == Kind::Episode || item.kind == Kind::Podcast ||
         item.id.startsWith("device:") || item.id.startsWith("file:"))
         return false;
-    if (item.extra.value("authenticated").toBool() || !item.extra.value("isListed").toBool(true))
+    return !restrictedPlaybackOrigin(item);
+}
+
+bool portableMedia(MediaItem &item, const QString &bucket) {
+    if (!portableOrigin(item))
         return false;
     if (bucket == "musicRules") {
         auto rule = mixes::Rule::fromRow(item);
@@ -277,7 +285,7 @@ bool portableMedia(MediaItem &item, const QString &bucket) {
             const auto at = play.value("timeMs").toInteger(-1);
             const auto heard = play.value("playedMs").toInteger(-1);
             const auto length = play.value("durationMs").toInteger(-1);
-            if (at <= 0 || heard <= 0 || length < 0 ||
+            if (restrictedPlaybackOrigin(play) || at <= 0 || heard <= 0 || length < 0 ||
                 !QDateTime::fromMSecsSinceEpoch(at).isValid())
                 continue;
             QJsonObject clean{{"timeMs", at}, {"playedMs", heard}, {"durationMs", length}};

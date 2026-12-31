@@ -316,8 +316,10 @@ private slots:
         engine.addSubtitle(QUrl::fromLocalFile(captions.fileName()));
         QTRY_COMPARE(engine.subtitleTracks().size(), 1);
         QTRY_VERIFY(!engine.subtitleTracks().isEmpty() && engine.subtitleTracks().first().selected);
+        engine.setSubtitleBackground(true);
         engine.setSubtitleTrack(0);
         QTRY_VERIFY(!engine.subtitleTracks().isEmpty() && !engine.subtitleTracks().first().selected);
+        engine.setSubtitleBackground(false);
         engine.addSubtitle(QUrl::fromLocalFile(captions.fileName()));
         QTRY_VERIFY(engine.subtitleTracks().size() == 1 && engine.subtitleTracks().first().selected);
         QCOMPARE(warnings.size(), 0);

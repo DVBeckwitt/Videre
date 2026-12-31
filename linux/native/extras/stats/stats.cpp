@@ -3,6 +3,7 @@
 
 #include "stats.h"
 #include "panel.h"
+#include "core/durable.h"
 #include "recommendations/ratings.h"
 
 #include <QComboBox>
@@ -87,10 +88,10 @@ private:
         layout->addWidget(buttons);
         connect(buttons, &QDialogButtonBox::rejected, dialog, &QDialog::reject);
         connect(buttons, &QDialogButtonBox::accepted, dialog,
-                [this, dialog, profile, id = item.id, stars] {
+                [this, dialog, profile, id = item.id, restricted = restrictedPlaybackOrigin(item), stars] {
             if (dialog != rating || store.profileId() != profile || !available())
                 return;
-            if (setRecordingRating(store, id, stars->currentIndex()))
+            if (setRecordingRating(store, id, stars->currentIndex(), restricted))
                 dialog->accept();
             else
                 app.notice(tr("The recording rating limit has been reached."));

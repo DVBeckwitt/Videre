@@ -1,6 +1,7 @@
 #pragma once
 
 #include "engine.h"
+#include "local_revision.h"
 #include "sound_panel.h"
 
 #include <QElapsedTimer>
@@ -52,11 +53,10 @@ public:
             if (index <= 0 || index >= app_.queue().size())
                 return;
             const auto &next = app_.queue().at(index);
-            if (fadeMs == 0 && (state.item.kind != Kind::LocalAudio ||
-                                !state.item.url.isLocalFile() || !sound.gaplessFor(next)))
+            if (fadeMs == 0 && (!state.item.url.isLocalFile() || !sound.gaplessFor(next)))
                 return;
             item_ = next;
-            if (!stillNext() || !item_.url.isLocalFile() || item_.kind != Kind::LocalAudio ||
+            if (!stillNext() || !item_.url.isLocalFile() || (fadeMs && item_.kind != Kind::LocalAudio) ||
                 item_.durationMs < 2 * fadeMs || !app_.store().setting("autoplayNext", true).toBool() ||
                 app_.store().progress(item_) > 0)
                 return;
@@ -171,7 +171,7 @@ private:
 
     bool matches(const MediaItem &next) const {
         return next.url == item_.url && item_.key() == next.key() &&
-               item_.extra.value("revision") == next.extra.value("revision");
+               localRevision(item_) == localRevision(next);
     }
 
     bool stillNext() const {

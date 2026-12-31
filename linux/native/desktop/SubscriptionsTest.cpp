@@ -153,6 +153,53 @@ private slots:
         QCOMPARE(f.queries.size(), 2);
     }
 
+    void groupedPrivateOriginsRemainLocalAndDisablePublicCaching() {
+        Fixture f;
+        f.store.setSetting("discoveryCache", true);
+        auto privateMember = channel("member");
+        privateMember.extra["isListed"] = false;
+        f.store.save("subscriptions", privateMember);
+        f.store.save("subscriptions", channel("public"));
+        const auto createGroup = [&](const QString &id) {
+            f.feed.manage();
+            QPointer<QDialog> dialog = f.view.findChild<QDialog *>();
+            QVERIFY(dialog);
+            dialog->findChild<QLineEdit *>()->setText("Group " + id);
+            auto *members = dialog->findChild<QListWidget *>();
+            for (int i = 0; i < members->count(); ++i) {
+                auto *row = members->item(i);
+                if (row->data(Qt::UserRole).toString() == id)
+                    row->setCheckState(Qt::Checked);
+            }
+            dialog->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Save)->click();
+            QTRY_VERIFY(!dialog);
+        };
+        createGroup("public");
+        createGroup("member");
+        QCOMPARE(f.store.count("subscriptionGroups"), 2);
+        const auto groups = f.store.exportProfile().value("collections").toObject().value("subscriptionGroups").toArray();
+        QCOMPARE(groups.size(), 1);
+        QCOMPARE(MediaItem::fromJson(groups.first().toObject()).title, "Group public");
+        const auto saved = f.store.items("subscriptionGroups").first();
+        f.store.save("subscriptions", channel("member"));
+        f.feed.open(saved.id);
+        QTRY_COMPARE(f.queries.size(), 1);
+        QVERIFY(!f.query(0).options.contains("discoveryCache"));
+        QVERIFY(!f.query(0).options.contains("authenticated"));
+        Result response;
+        response.items = {video("private", 1)};
+        f.respond(0, response);
+        QSignalSpy queue(&f.view, &Catalog::playAllRequested);
+        auto *play = f.button("Play all");
+        QVERIFY(play);
+        play->click();
+        QCOMPARE(queue.size(), 1);
+        const auto rows = queue.first().first().value<Items>();
+        QCOMPARE(rows.size(), 1);
+        QVERIFY(!rows.first().isPublic);
+        QVERIFY(!rows.first().extra.value("isListed").toBool(true));
+    }
+
     void onlyExplicitlyEnabledPublicFirstPagesRequestCacheAccess() {
         Fixture f;
         f.store.save("subscriptions", channel("public"));

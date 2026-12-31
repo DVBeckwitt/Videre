@@ -1,6 +1,7 @@
 #include "background_window.h"
 #include "download_storage.h"
 #include "downloads.h"
+#include "playlist_offline.h"
 
 #include <QCheckBox>
 #include <QComboBox>
@@ -46,6 +47,141 @@ class DownloadStorageTest : public QObject {
     Q_OBJECT
 
 private slots:
+    void queuedQualitySurvivesOptionChangesAndRestart() {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        Store store(temp.path());
+        store.setSetting("downloadMusicFormat", "mp3");
+        store.setSetting("downloadMusicQuality", int(MusicQuality::Balanced));
+        MediaItem song;
+        song.kind = Kind::Song;
+        song.id = "abcdefghijk";
+        song.isPublic = true;
+        {
+            App app(store);
+            Downloads model(app);
+            model.enqueue(song);
+            QCOMPARE(store.items("downloadQueue").first().extra.value("downloadMusicQuality").toInt(),
+                     128000);
+        }
+        store.setSetting("downloadMusicQuality", int(MusicQuality::DataSaver));
+        App app(store);
+        QSignalSpy requests(&app, &App::resolveRequested);
+        Downloads model(app);
+        QTRY_COMPARE(requests.size(), 1);
+        QCOMPARE(requests.first().at(1).value<MediaItem>().extra.value("downloadAudioKbps").toInt(), 128);
+        model.togglePaused(0);
+        song.id = "ABCDEFGHIJK";
+        model.enqueue(song);
+        QTRY_COMPARE(requests.size(), 2);
+        QCOMPARE(requests.last().at(1).value<MediaItem>().extra.value("downloadAudioKbps").toInt(), 64);
+        model.togglePaused(1);
+        song.id = "12345678901";
+        store.setSetting("downloadMusicFormat", "original");
+        model.enqueue(song);
+        QTRY_COMPARE(requests.size(), 3);
+        QVERIFY(!requests.last().at(1).value<MediaItem>().extra.contains("downloadAudioKbps"));
+    }
+
+    void quotaReservesManagedFilesAndIgnoresImports() {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        Store store(temp.path());
+        store.setSetting("downloadQuotaMiB", 1);
+        const auto saved = saveCopy(store, Kind::Video, "saved", 1);
+        const auto imported = saveCopy(store, Kind::LocalAudio, "import", 1);
+        App app(store);
+        Downloads model(app);
+        MediaItem next;
+        next.id = "abcdefghijk";
+        model.enqueue(next);
+        QCOMPARE(model.rowCount(), 3);
+        QCOMPARE(model.state(2), Downloads::State::Queued);
+        QVERIFY(model.data(model.index(2, Downloads::Status), Qt::DisplayRole).toString().contains("limit"));
+        store.setSetting("downloadQuotaMiB", 2);
+        QCOMPARE(model.state(2), Downloads::State::Resolving);
+        store.setSetting("downloadQuotaMiB", 1);
+        QCOMPARE(model.state(2), Downloads::State::Queued);
+        model.togglePaused(2);
+        store.setSetting("downloadQuotaMiB", 0);
+        QCOMPARE(model.state(2), Downloads::State::Paused);
+        QVERIFY(QFile::exists(saved.url.toLocalFile()));
+        QVERIFY(QFile::exists(imported.url.toLocalFile()));
+    }
+
+    void pinnedSongsAreExcludedFromCleanup() {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        Store store(temp.path());
+        const auto copy = saveCopy(store, Kind::Song, "abcdefghijk", 5);
+        auto song = copy;
+        song.extra = {};
+        song.url.clear();
+        song.isPublic = true;
+        MediaItem playlist;
+        playlist.kind = Kind::Playlist;
+        playlist.id = "playlist:Offline";
+        store.save("playlists", playlist);
+        store.replace(playlist.id, {song});
+        App app(store);
+        Downloads model(app);
+        PlaylistOffline offline(app, model);
+        QVERIFY(offline.setEnabled(store.profileId(), playlist.id, true));
+        QTRY_VERIFY(offline.protects(song.key()));
+        QWidget page;
+        const auto check = [&](int expected) {
+            QTimer::singleShot(0, &page, [&] {
+                auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+                QVERIFY(dialog);
+                const auto close = qScopeGuard([dialog] { dialog->reject(); });
+                auto *target = dialog->findChild<QSpinBox *>("cleanupTarget");
+                QVERIFY(target);
+                QCOMPARE(target->maximum(), expected);
+            });
+            manageDownloads(app, model, &page);
+        };
+        check(0);
+        QVERIFY(offline.setEnabled(store.profileId(), playlist.id, false));
+        check(1);
+        QVERIFY(QFile::exists(copy.url.toLocalFile()));
+    }
+
+    void episodeOptInIsScopedAndDoesNotResumePausedJobs() {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        Store store(temp.path());
+        store.setSetting("downloadQuotaMiB", 1);
+        saveCopy(store, Kind::Video, "saved", 1);
+        App app(store);
+        Downloads model(app);
+        QSignalSpy requests(&app, &App::resolveRequested);
+        MediaItem episode;
+        episode.kind = Kind::Episode;
+        episode.id = "first";
+        episode.extra = {{"automaticEpisode", true}, {"podcastShowId", "first"}};
+        model.enqueue(episode);
+        const auto first = episode;
+        episode.id = "second";
+        episode.extra["podcastShowId"] = "second";
+        model.enqueue(episode);
+        episode.id = "manual";
+        episode.extra = {};
+        model.enqueue(episode);
+        QCOMPARE(model.rowCount(), 4);
+        model.pauseAutomaticEpisodes("first");
+        model.enqueue(first);
+        QCOMPARE(model.state(1), Downloads::State::Paused);
+        QCOMPARE(model.state(2), Downloads::State::Queued);
+        QCOMPARE(model.state(3), Downloads::State::Queued);
+        model.pauseAutomaticEpisodes({});
+        QCOMPARE(model.state(2), Downloads::State::Paused);
+        QCOMPARE(model.state(3), Downloads::State::Queued);
+        model.togglePaused(1);
+        model.pauseAutomaticEpisodes("first");
+        QCOMPARE(model.state(1), Downloads::State::Queued);
+        QVERIFY(requests.isEmpty());
+    }
+
     void cleanupRespectsProfileScopeQueueAndConfirmation() {
         QTemporaryDir temp;
         QVERIFY(temp.isValid());
@@ -141,9 +277,23 @@ private slots:
                     dialog->reject();
             });
             auto *music = dialog->findChild<QComboBox *>("downloadMusicFormat");
+            auto *quality = dialog->findChild<QComboBox *>("downloadMusicQuality");
+            QVERIFY(quality);
+            QCOMPARE(quality->currentData().toInt(), int(MusicQuality::Highest));
+            quality->setCurrentIndex(quality->findData(int(MusicQuality::Balanced)));
             auto *container = dialog->findChild<QComboBox *>("downloadVideoContainer");
             auto *resume = dialog->findChild<QCheckBox *>("resumeDownloads");
-            QVERIFY(music && container && resume);
+            auto *wifi = dialog->findChild<QCheckBox *>("downloadWifiOnly");
+            auto *power = dialog->findChild<QCheckBox *>("downloadChargingOnly");
+            auto *alerts = dialog->findChild<QCheckBox *>("downloadTransferNotifications");
+            auto *quota = dialog->findChild<QSpinBox *>("downloadQuotaMiB");
+            QVERIFY(music && container && resume && wifi && power && quota && alerts);
+            QVERIFY(!wifi->isChecked());
+            QVERIFY(!power->isChecked());
+            QVERIFY(!alerts->isChecked());
+            QCOMPARE(quota->value(), 0);
+            alerts->setChecked(true);
+            quota->setValue(256);
             QCOMPARE(music->currentData().toString(), "original");
             QCOMPARE(container->currentData().toString(), "mkv");
             music->setCurrentIndex(music->findData("opus"));
@@ -153,8 +303,12 @@ private slots:
         });
         options->trigger();
         QCOMPARE(store.setting("downloadMusicFormat").toString(), "opus");
+        QCOMPARE(store.setting("downloadMusicQuality").toInt(), int(MusicQuality::Balanced));
         QCOMPARE(store.setting("downloadVideoContainer").toString(), "mp4");
         QVERIFY(!store.setting("resumeDownloads", true).toBool());
+        QVERIFY(store.setting("downloadTransferNotifications").toBool());
+        QCOMPARE(store.setting("downloadQuotaMiB").toInt(), 256);
+        QVERIFY(page->findChild<QAction *>("offlinePlaylists"));
         MediaItem item;
         item.id = "abcdefghijk";
         app.enqueue(item);
@@ -172,6 +326,8 @@ private slots:
         options->trigger();
         QCOMPARE(store.profileId(), other);
         QVERIFY(!store.setting("downloadMusicFormat").isValid());
+        QVERIFY(!store.setting("downloadTransferNotifications").isValid());
+        QVERIFY(!store.setting("downloadQuotaMiB").isValid());
         QVERIFY(!batch->isEnabled());
     }
 

@@ -308,6 +308,17 @@ private slots:
         QVERIFY(p.store.setting("playbackPerformance").toMap().isEmpty());
     }
 
+    void pauseWhileResolving() {
+        Player p;
+        p.app.play(p.pattern());
+        QCOMPARE(p.app.state().status, PlaybackStatus::Loading);
+        emit p.app.pauseRequested(true);
+        QTRY_VERIFY(p.app.state().seekable);
+        QCOMPARE(p.app.state().status, PlaybackStatus::Paused);
+        emit p.app.pauseRequested(false);
+        QTRY_COMPARE(p.app.state().status, PlaybackStatus::Playing);
+    }
+
     void modeBeforeMediaLoads() {
         Player p;
         auto *mode = p.views.player->findChild<QLabel *>("playerMode");

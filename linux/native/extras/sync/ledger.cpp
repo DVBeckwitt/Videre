@@ -1,3 +1,4 @@
+#include "core/durable.h"
 #include "ledger.h"
 
 #include <QJsonArray>
@@ -60,6 +61,8 @@ bool Ledger::load(const QString &collection) {
 const Document &Ledger::document() const { return points; }
 
 QString Ledger::keyFor(const MediaItem &item) {
+    if (restrictedPlaybackOrigin(item))
+        return {};
     QString key;
     if (item.kind == Kind::Video && !item.live && !item.extra.value("openedFile").toBool())
         key = "watch:" + item.id;

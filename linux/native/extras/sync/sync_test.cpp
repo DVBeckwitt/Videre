@@ -311,6 +311,27 @@ private slots:
         QVERIFY(!controller.busy());
     }
 
+    void accountAndUnlistedPlaybackDoNotCreateRemoteRecords() {
+        QTemporaryDir dir;
+        videre::Store store(dir.path());
+        videre::App app(store);
+        const auto collection = settings().pairing.collection;
+        Ledger ledger(store);
+        QVERIFY(ledger.load(collection));
+        Controller controller(app);
+        for (bool account : {true, false}) {
+            videre::MediaItem item;
+            item.id = account ? "QAfixture01" : "QAfixture02";
+            item.extra[account ? "authenticated" : "isListed"] = account;
+            item.durationMs = 24000;
+            QVERIFY(!ledger.record(item, 1000, 24000, false));
+            store.save("history", item);
+            store.remove("history", item);
+            QVERIFY(ledger.load(collection));
+            QVERIFY(ledger.document().isEmpty());
+        }
+    }
+
     void emptyProfileCanClearRemoteVideosWithoutAlteringPodcasts() {
         QTemporaryDir dir;
         videre::Store store(dir.path());

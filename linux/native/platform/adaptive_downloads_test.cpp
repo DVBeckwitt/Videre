@@ -10,6 +10,7 @@
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTemporaryDir>
+#include <QThreadPool>
 #include <QtTest>
 
 using namespace videre;
@@ -157,6 +158,31 @@ MediaItem chapteredItem() {
     return item;
 }
 
+MediaItem taggedItem() {
+    auto item = chapteredItem();
+    item.title = QString("  Song = ") + QChar::Null + "♯1  ";
+    item.author = QString("  Art") + QChar::Null + "ist ";
+    item.album = QString(" Album ") + QChar::Null;
+    return item;
+}
+
+void verifyAudioTags(const QJsonObject &media) {
+    const auto streams = media["streams"].toArray();
+    QCOMPARE(streams.size(), 1);
+    const auto streamTags = streams.first().toObject()["tags"].toObject();
+    const auto formatTags = media["format"].toObject()["tags"].toObject();
+    QMap<QString, QString> tags;
+    for (const auto &entries : {streamTags, formatTags})
+        for (auto it = entries.cbegin(); it != entries.cend(); ++it) {
+            QVERIFY(!it.value().toString().contains("Source-only"));
+            tags.insert(it.key().toLower(), it.value().toString());
+        }
+    QCOMPARE(tags.value("title"), QString("Song = ♯1"));
+    QCOMPARE(tags.value("artist"), QString("Artist"));
+    QCOMPARE(tags.value("album"), QString("Album"));
+    QVERIFY(media["chapters"].toArray().isEmpty());
+}
+
 void verifyChapters(const QJsonObject &media) {
     const auto chapters = media["chapters"].toArray();
     QCOMPARE(chapters.size(), 2);
@@ -226,9 +252,16 @@ private slots:
                     fixtures_.filePath("video.webm")};
         options += {"-map", "0:v", "-map", "2:a", "-c:v", "mpeg4", "-c:a", "aac", "-threads", "1",
                     fixtures_.filePath("progressive.mp4")};
-        options += {"-map", "2:a", "-c:a", "aac", "-threads:a", "1", fixtures_.filePath("silent.m4a")};
-        options += {"-map", "2:a", "-c:a", "libopus", "-threads:a", "1", fixtures_.filePath("silent.webm")};
-        options += {"-map", "2:a", "-c:a", "libmp3lame", "-threads:a", "1", fixtures_.filePath("silent.mp3")};
+        const auto silent = [&](const QString &encoderName, const QString &name) {
+            options += {"-map", "2:a", "-c:a", encoderName, "-threads:a", "1", "-metadata",
+                        "comment=Source-only global", "-metadata:s:a:0", "title=Source-only stream",
+                        fixtures_.filePath(name)};
+        };
+        silent("aac", "silent.m4a");
+        silent("libopus", "silent.webm");
+        silent("libmp3lame", "silent.mp3");
+        options += {"-map", "1:a", "-c:a", "libmp3lame", "-b:a", "192k", "-threads:a", "1",
+                    fixtures_.filePath("noise.mp3")};
         options += {
             "-map", "1:a", "-c:a", "aac", "-b:a", "128k", "-threads:a", "1", fixtures_.filePath("audio.mp4")};
         options += {"-map", "1:a", "-c:a", "libopus", "-threads:a", "1", fixtures_.filePath("audio.webm")};
@@ -301,8 +334,9 @@ private slots:
         const auto format = downloadFormat(extension);
         QCOMPARE(downloadExtension(format), extension);
         const std::atomic_bool cancelled = false;
-        QCOMPARE(muxDownload({}, source, path, cancelled, nullptr, format, chapteredItem()), QString{});
+        QCOMPARE(muxDownload({}, source, path, cancelled, nullptr, format, taggedItem()), QString{});
         const auto media = inspectMedia(path, true);
+        verifyAudioTags(media);
         const auto streams = media["streams"].toArray();
         QCOMPARE(streams.size(), 1);
         QCOMPARE(streams.first().toObject()["codec_name"].toString(), codec);
@@ -313,6 +347,41 @@ private slots:
             QCOMPARE(hashes, packetHashes(inspectMedia(source, true)));
     }
 
+    void explicitQualityReencodesMatchingCodec_data() {
+        QTest::addColumn<QString>("name");
+        QTest::addColumn<QString>("extension");
+        QTest::newRow("AAC") << QString("audio.mp4") << QString("m4a");
+        QTest::newRow("Opus") << QString("audio.webm") << QString("ogg");
+        QTest::newRow("MP3") << QString("noise.mp3") << QString("mp3");
+    }
+
+    void explicitQualityReencodesMatchingCodec() {
+        QFETCH(QString, name);
+        QFETCH(QString, extension);
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        const auto source = fixtures_.filePath(name);
+        const auto original = packetHashes(inspectMedia(source, true));
+        QVERIFY(!original.isEmpty());
+        const std::atomic_bool cancelled = false;
+        qint64 previousSize = 0;
+        for (const auto quality : {MusicQuality::DataSaver, MusicQuality::Balanced}) {
+            const auto rate = static_cast<int>(quality);
+            const auto output = temp.filePath(QString::number(rate) + "." + extension);
+            QCOMPARE(muxDownload({}, source, output, cancelled, nullptr, downloadFormat(extension),
+                                 taggedItem(), quality), QString{});
+            const auto media = inspectMedia(output, true);
+            verifyAudioTags(media);
+            const auto hashes = packetHashes(media);
+            QVERIFY(!hashes.isEmpty() && hashes != original);
+            if (extension == "mp3")
+                QCOMPARE(media["streams"].toArray().first().toObject()["bit_rate"].toString().toInt(), rate);
+            const auto size = QFileInfo(output).size();
+            QVERIFY(size > previousSize);
+            previousSize = size;
+        }
+    }
+
     void musicPreferenceConvertsSelectedTrack() {
         QTemporaryDir temp;
         QVERIFY(temp.isValid());
@@ -321,6 +390,7 @@ private slots:
         Store store(temp.filePath("store"));
         store.setSetting("downloadNotifications", false);
         store.setSetting("downloadMusicFormat", "mp3");
+        store.setSetting("downloadMusicQuality", int(MusicQuality::DataSaver));
         store.setSetting("downloadVideoMode", int(Mode::AudioOnly));
         App app(store);
         Downloads downloads(app);
@@ -328,19 +398,50 @@ private slots:
         source.url = source.audioUrl;
         source.audioUrl.clear();
         QSignalSpy requests(&app, &App::resolveRequested);
-        emit app.downloadRequested(videoItem());
+        emit app.downloadRequested(taggedItem());
         QTRY_COMPARE(requests.size(), 1);
         const auto args = requests.first();
         source.item = args.at(1).value<MediaItem>();
+        QCOMPARE(source.item.extra.value("downloadAudioKbps").toInt(), 64);
         QVERIFY(args.at(2).toBool() && args.at(3).toBool());
         emit app.resolved(args.first().toULongLong(), source);
         QTRY_COMPARE(downloads.state(0), State::Ready);
         QCOMPARE(server.paths, QList<QByteArray>{"/lease-1/audio"});
         const auto path = downloads.media(0).url.toLocalFile();
         QCOMPARE(QFileInfo(path).suffix(), QString("mp3"));
-        const auto streams = inspectMedia(path)["streams"].toArray();
+        const auto saved = inspectMedia(path);
+        verifyAudioTags(saved);
+        const auto streams = saved["streams"].toArray();
         QCOMPARE(streams.size(), 1);
         QCOMPARE(streams.first().toObject()["codec_name"].toString(), QString("mp3"));
+        QCOMPARE(streams.first().toObject()["bit_rate"].toString().toInt(), 64000);
+        const auto original = contents(path);
+        const auto copy = temp.filePath("Copy.mp3");
+        downloads.exportMedia(0, copy);
+        QTRY_COMPARE(contents(copy), original);
+        const auto exported = temp.filePath("Export.m4a");
+        downloads.exportMedia(0, exported);
+        QTRY_VERIFY(QFileInfo(exported).size() > 0);
+        const auto converted = inspectMedia(exported);
+        verifyAudioTags(converted);
+        QCOMPARE(converted["streams"].toArray().first().toObject()["codec_name"].toString(), QString("aac"));
+        QCOMPARE(contents(path), original);
+
+        QFile existing(temp.filePath("Existing.m4a"));
+        QVERIFY(existing.open(QFile::WriteOnly));
+        QCOMPARE(existing.write("preserve"), 8);
+        existing.close();
+        const auto other = store.addProfile("Other");
+        downloads.exportMedia(0, existing.fileName());
+        QCOMPARE(contents(existing.fileName()), QByteArray("preserve"));
+        const auto cancelled = temp.filePath("Cancelled.m4a");
+        downloads.exportMedia(0, cancelled);
+        QVERIFY(store.switchProfile(other));
+        QVERIFY(QThreadPool::globalInstance()->waitForDone(10000));
+        QCoreApplication::processEvents();
+        QVERIFY(!QFileInfo::exists(cancelled));
+        QCOMPARE(contents(existing.fileName()), QByteArray("preserve"));
+        QCOMPARE(contents(path), original);
     }
 
     void offlineAfterRestart_data() {

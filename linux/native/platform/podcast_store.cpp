@@ -17,6 +17,15 @@ namespace {
 
 QString address(const QUrl &url) { return url.toString(QUrl::FullyEncoded); }
 
+const Episode *latestPublished(const Feed &feed) {
+    const Episode *latest = nullptr;
+    for (const auto &entry : feed.episodes)
+        if (entry.published.isValid() && entry.published <= feed.show.updated &&
+            (!latest || latest->published < entry.published))
+            latest = &entry;
+    return latest;
+}
+
 QByteArray serialize(const QList<Transcript> &transcripts) {
     QJsonArray list;
     for (const auto &source : transcripts)
@@ -83,6 +92,9 @@ PodcastStore::PodcastStore(const QString &directory, Access access) {
              query.exec("CREATE TABLE IF NOT EXISTS shows ("
                         "showId INTEGER PRIMARY KEY, url TEXT UNIQUE NOT NULL, title TEXT NOT NULL, author TEXT,"
                         "description TEXT, updated INTEGER NOT NULL, refresh INTEGER NOT NULL)") &&
+             query.exec("CREATE TABLE IF NOT EXISTS automatic_downloads ("
+                        "showId INTEGER PRIMARY KEY REFERENCES shows ON DELETE CASCADE,"
+                        "latestPublished TEXT NOT NULL)") &&
              query.exec("CREATE TABLE IF NOT EXISTS refresh_retries ("
                         "showId INTEGER PRIMARY KEY REFERENCES shows ON DELETE CASCADE,"
                         "retryAfter INTEGER NOT NULL, failures INTEGER NOT NULL)") &&
@@ -110,8 +122,10 @@ QList<Subscription> PodcastStore::subscriptions() const {
     if (!ready_)
         return shows;
     QSqlQuery query(db_);
-    if (!query.exec("SELECT url,title,author,description,updated,refresh,retryAfter,failures "
-                    "FROM shows LEFT JOIN refresh_retries USING(showId) ORDER BY title COLLATE NOCASE"))
+    if (!query.exec("SELECT url,title,author,description,updated,refresh,retryAfter,failures,"
+                    "automatic_downloads.showId IS NOT NULL FROM shows "
+                    "LEFT JOIN refresh_retries USING(showId) LEFT JOIN automatic_downloads USING(showId) "
+                    "ORDER BY title COLLATE NOCASE"))
         return shows;
     while (query.next()) {
         const auto url = publisherUrl(QUrl(query.value(0).toString(), QUrl::StrictMode));
@@ -121,7 +135,7 @@ QList<Subscription> PodcastStore::subscriptions() const {
         shows.append({url, query.value(1).toString(), query.value(2).toString(), query.value(3).toString(),
                       QDateTime::fromSecsSinceEpoch(query.value(4).toLongLong()).toUTC(), query.value(5).toInt(),
                       retry.isNull() ? QDateTime() : QDateTime::fromSecsSinceEpoch(retry.toLongLong()).toUTC(),
-                      query.value(7).toInt()});
+                      query.value(7).toInt(), query.value(8).toBool()});
     }
     return shows;
 }
@@ -197,6 +211,15 @@ bool PodcastStore::replace(const Feed &feed) {
         if (!query.exec())
             return false;
     }
+    if (const auto *latest = latestPublished(feed)) {
+        const auto date = latest->published.toUTC().toString(Qt::ISODate);
+        query.prepare("UPDATE automatic_downloads SET latestPublished=? WHERE showId=? AND latestPublished<?");
+        query.addBindValue(date);
+        query.addBindValue(id);
+        query.addBindValue(date);
+        if (!query.exec())
+            return false;
+    }
     return true;
 }
 
@@ -227,6 +250,43 @@ bool PodcastStore::setRefresh(const QUrl &url, int minutes) {
     query.addBindValue(minutes);
     query.addBindValue(address(url));
     return query.exec() && query.numRowsAffected() == 1;
+}
+
+bool PodcastStore::setDownloadLatest(const QUrl &url, bool enabled) {
+    if (!ready_)
+        return false;
+    QSqlQuery query(db_);
+    if (enabled) {
+        query.prepare("INSERT INTO automatic_downloads(showId,latestPublished) "
+                      "SELECT showId,COALESCE(MAX(CASE WHEN published<=? THEN published END),'') "
+                      "FROM shows LEFT JOIN episodes USING(showId) WHERE url=? GROUP BY showId");
+        query.addBindValue(QDateTime::currentDateTimeUtc().toString(Qt::ISODate));
+        query.addBindValue(address(url));
+    } else {
+        query.prepare("DELETE FROM automatic_downloads WHERE showId=(SELECT showId FROM shows WHERE url=?)");
+        query.addBindValue(address(url));
+    }
+    return query.exec() && query.numRowsAffected() == 1;
+}
+
+std::optional<MediaItem> PodcastStore::latestDownload(const Feed &feed) const {
+    if (!ready_ || !feed.error.isEmpty())
+        return {};
+    const auto *latest = latestPublished(feed);
+    if (!latest)
+        return {};
+    QSqlQuery query(db_);
+    const auto date = latest->published.toUTC().toString(Qt::ISODate);
+    query.prepare("SELECT 1 FROM shows JOIN automatic_downloads USING(showId) "
+                  "WHERE url=? AND latestPublished<? AND NOT EXISTS("
+                  "SELECT 1 FROM episodes WHERE id=? AND (published IS NULL OR published<>?))");
+    query.addBindValue(address(feed.show.url));
+    query.addBindValue(date);
+    query.addBindValue(latest->id);
+    query.addBindValue(date);
+    if (!query.exec() || !query.next())
+        return {};
+    return toItem(*latest, feed.show.title);
 }
 
 bool PodcastStore::deferRefresh(const Subscription &show, QDateTime now, RefreshResult result) {

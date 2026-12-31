@@ -1,4 +1,5 @@
 #include "core/modules.h"
+#include "core/sources.h"
 #include "playback/sound_panel.h"
 
 #include <QCheckBox>
@@ -261,6 +262,34 @@ private slots:
         QCOMPARE(player.preflightChecks, 1);
         QCOMPARE(player.playbackChecks, 1);
         QCOMPARE(player.requests, 2);
+    }
+
+    void downloadedAlbum() {
+        QTemporaryDir profile;
+        QVERIFY(profile.isValid());
+        auto tracks = album();
+        for (auto &track : tracks) {
+            track.kind = Kind::Song;
+            track.extra = {{"downloaded", true}, {"downloadFormat", "wav"},
+                           {"downloadBytes", QFile(track.url.toLocalFile()).size()}};
+        }
+        Player player(profile.path(), tracks.last(), Transition::Gapless);
+        QList<QString> checks;
+        PlaybackSources::forApp(player.app).download = [&](const MediaItem &item) {
+            checks.append(item.id);
+            return std::optional{item};
+        };
+        QSignalSpy network(&player.app, &App::resolveRequested);
+        player.app.playQueue(tracks);
+        QTRY_COMPARE_WITH_TIMEOUT(checks.size(), 2, timeoutMs);
+        QCOMPARE(player.app.currentIndex(), 0);
+        QCOMPARE(player.requests, 1);
+        QTRY_VERIFY_WITH_TIMEOUT(player.firstPlayingMs >= 0 || !player.error.isEmpty(), timeoutMs);
+        QVERIFY2(player.error.isEmpty(), qPrintable(player.error));
+        QCOMPARE(checks, QStringList({first.id, second.id, second.id}));
+        QCOMPARE(player.requests, 2);
+        QCOMPARE(player.app.currentIndex(), 1);
+        QVERIFY(network.isEmpty());
     }
 
     void albumPermissionRevokedAtBoundary() {

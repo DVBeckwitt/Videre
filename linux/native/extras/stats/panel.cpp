@@ -15,6 +15,7 @@
 #include <QMenu>
 #include <QMessageBox>
 #include <QPushButton>
+#include <QRandomGenerator>
 #include <QSaveFile>
 #include <QScreen>
 #include <QScrollArea>
@@ -23,6 +24,7 @@
 #include <QTabBar>
 #include <QTableView>
 #include <QVBoxLayout>
+#include <algorithm>
 
 namespace videre::listening {
 namespace {
@@ -122,7 +124,7 @@ Panel::Panel(App &app, QWidget *parent)
         else if (!loading)
             displayChart();
     });
-    connect(table, &QTableView::doubleClicked, this, [this] { playSelection(false); });
+    connect(table, &QTableView::doubleClicked, this, [this] { playSelection(Playback::Play); });
     connect(table->selectionModel(), &QItemSelectionModel::selectionChanged, this, &Panel::updateActions);
     reload.setSingleShot(true);
     connect(&reload, &QTimer::timeout, this, &Panel::beginLoading);
@@ -153,7 +155,7 @@ Panel::Panel(App &app, QWidget *parent)
         }
     });
     connect(&store, &Store::settingChanged, this, [this](const QString &name) {
-        if (name == recordingRatingsKey) {
+        if (name == recordingRatingsKey || name == privateRecordingRatingsKey) {
             ratings = recordingRatings(store);
             refresh();
         } else if (name == pausedKey || name == "rememberHistory") {
@@ -279,6 +281,8 @@ QWidget *Panel::actions() {
     auto *layout = row(widget);
     play = new QPushButton(tr("Play"));
     play->setObjectName("playSelected");
+    shuffle = new QPushButton(tr("Shuffle"));
+    shuffle->setObjectName("shuffleSelected");
     queue = new QPushButton(tr("Add to queue"));
     queue->setObjectName("queueSelected");
     rate = new QPushButton(tr("Rate recording…"));
@@ -295,7 +299,7 @@ QWidget *Panel::actions() {
     menu->addAction(tr("Import or export…"), this, [this] { emit app.transferRequested(); });
     more->setMenu(menu);
     auto *close = new QPushButton(tr("Close"));
-    for (auto *button : {play, queue, rate, more}) {
+    for (auto *button : {play, shuffle, queue, rate, more}) {
         layout->addWidget(button);
         button->setAutoDefault(false);
     }
@@ -303,8 +307,9 @@ QWidget *Panel::actions() {
     layout->addWidget(close);
     close->setAutoDefault(false);
     connect(close, &QPushButton::clicked, this, &QDialog::reject);
-    connect(play, &QPushButton::clicked, this, [this] { playSelection(false); });
-    connect(queue, &QPushButton::clicked, this, [this] { playSelection(true); });
+    connect(play, &QPushButton::clicked, this, [this] { playSelection(Playback::Play); });
+    connect(shuffle, &QPushButton::clicked, this, [this] { playSelection(Playback::Shuffle); });
+    connect(queue, &QPushButton::clicked, this, [this] { playSelection(Playback::Queue); });
     connect(rate, &QPushButton::clicked, this, [this] {
         const auto chosen = selection();
         if (!chosen.isEmpty() && active())
@@ -443,6 +448,8 @@ void Panel::refresh() {
         notes.append(tr("Time measured for %1 of %2 plays").arg(stats.measured).arg(stats.plays));
     if (stats.timeline.size() > stats.plays)
         notes.append(tr("Older history without confirmed starts is excluded from charts."));
+    if (showingRecap && stats.restrictedPlays)
+        notes.append(tr("Exports exclude unlisted and account-only recordings."));
     coverage->setText(notes.join(" · "));
 }
 
@@ -468,17 +475,23 @@ QList<int> Panel::selection() const {
             if (!history.events.at(index).legacy)
                 result.append(index);
     } else {
-        auto selected = table->selectionModel()->selectedRows();
+        auto selected = table->selectionModel()->selection();
         std::sort(selected.begin(), selected.end(), [](const auto &a, const auto &b) {
-            return a.row() < b.row();
+            return a.top() < b.top();
         });
-        for (const auto &index : std::as_const(selected)) {
-            const auto rows = model.indices(index.row());
-            if (!rows.isEmpty()) {
-                if (view() == View::Songs)
-                    result.append(rows.first());
-                else
-                    result.append(rows);
+        for (const auto &range : std::as_const(selected)) {
+            if (range.left() != 0)
+                continue;
+            for (int row = range.top(); row <= range.bottom(); ++row) {
+                if (view() == View::Timeline) {
+                    result.append(stats.timeline.at(row));
+                } else {
+                    const auto rows = model.indices(row);
+                    if (view() == View::Songs && !rows.isEmpty())
+                        result.append(rows.first());
+                    else
+                        result.append(rows);
+                }
             }
         }
     }
@@ -487,47 +500,67 @@ QList<int> Panel::selection() const {
 
 void Panel::updateActions() {
     const bool showingRecap = view() == View::Recap;
-    const bool selected = !loading && (showingRecap ? stats.plays > 0 : table->selectionModel()->hasSelection());
-    const bool single = selected && !showingRecap && (view() == View::Timeline || view() == View::Songs) &&
-                        table->selectionModel()->selectedRows().size() == 1;
-    play->setText(showingRecap ? tr("Replay this period") : tr("Play"));
-    play->setEnabled(selected);
-    queue->setEnabled(selected);
-    rate->setVisible(view() == View::Timeline || view() == View::Songs);
+    const bool recordings = view() == View::Timeline || view() == View::Songs;
+    const auto selected = table->selectionModel()->selection();
+    const bool all = recordings && selected.isEmpty();
+    const bool available = !loading && (showingRecap ? stats.plays > 0 :
+                                       all ? model.rowCount() > 0 : !selected.isEmpty());
+    const bool single = available && recordings && selected.size() == 1 && selected.first().height() == 1;
+    play->setText(showingRecap ? tr("Replay this period") : all ? tr("Play all") : tr("Play"));
+    play->setEnabled(available);
+    shuffle->setText(all ? tr("Shuffle all") : tr("Shuffle"));
+    shuffle->setVisible(recordings);
+    shuffle->setEnabled(available && !single && model.rowCount() > 1);
+    queue->setText(all ? tr("Add all to queue") : tr("Add to queue"));
+    queue->setEnabled(available);
+    rate->setVisible(recordings);
     rate->setEnabled(single);
     removeEvent->setEnabled(single && view() == View::Timeline);
     forgetTrack->setEnabled(single);
     clear->setEnabled(!loading && !history.events.isEmpty());
-    exportButton->setEnabled(!loading && stats.plays);
+    exportButton->setEnabled(!loading && stats.plays > stats.restrictedPlays);
 }
 
 bool Panel::active() const {
     return store.profileId() == profile && !store.setting("incognito", false).toBool();
 }
 
-void Panel::playSelection(bool enqueue) {
-    if (!active())
+void Panel::playSelection(Playback action) {
+    if (!active() || loading)
         return;
+    auto chosen = selection();
+    if (chosen.isEmpty() && view() == View::Timeline)
+        chosen = stats.timeline;
+    if (chosen.isEmpty() && view() == View::Songs) {
+        chosen.reserve(stats.songs.size());
+        for (const auto &song : std::as_const(stats.songs))
+            chosen.append(song.indices.first());
+    }
+    const bool grouped = view() != View::Timeline && view() != View::Songs;
     Items items;
+    items.reserve(grouped ? std::min(chosen.size(), stats.songs.size()) : chosen.size());
     QSet<QString> seen;
     int unavailable = 0;
-    for (const int index : selection()) {
+    for (const int index : std::as_const(chosen)) {
         const auto &id = history.events.at(index).trackId;
-        if (seen.contains(id))
+        if (grouped && seen.contains(id))
             continue;
-        seen.insert(id);
         auto item = history.itemFor(index);
         if (item.kind == Kind::LocalAudio && !item.url.isLocalFile()) {
             ++unavailable;
             continue;
         }
+        if (grouped)
+            seen.insert(id);
         items.append(std::move(item));
     }
     if (unavailable)
         app.notice(tr("%1 device recordings are unavailable in this library.").arg(unavailable));
     if (items.isEmpty())
         return;
-    if (enqueue)
+    if (action == Playback::Shuffle)
+        std::shuffle(items.begin(), items.end(), *QRandomGenerator::global());
+    if (action == Playback::Queue)
         app.enqueue(items);
     else
         app.playQueue(items);
@@ -589,7 +622,10 @@ void Panel::exportRecap() {
         if (!isVisible() || !active() || loading || view() != View::Recap ||
             selectedYear != year->currentData().toInt() || selectedMonth != month->currentIndex())
             return;
-        const auto report = recap(stats, selectedYear, selectedMonth);
+        auto filter = selectedFilter();
+        filter.portableOnly = true;
+        const auto report = recap(summarize(history, filter, ratings, QDateTime::currentMSecsSinceEpoch()),
+                                  selectedYear, selectedMonth);
         if (report.isEmpty())
             return;
         const auto bytes = QJsonDocument(report).toJson();

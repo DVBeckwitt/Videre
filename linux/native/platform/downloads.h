@@ -9,14 +9,17 @@
 #include <QQueue>
 #include <atomic>
 #include <memory>
+#include <functional>
 
 namespace videre {
+
+class DownloadPolicy;
 
 class Downloads final : public QAbstractTableModel {
     Q_OBJECT
 
 public:
-    explicit Downloads(App &app, QObject *parent = nullptr);
+    explicit Downloads(App &app, QObject *parent = nullptr, DownloadPolicy *policy = nullptr);
     ~Downloads() override;
 
     enum Column { Title, Status, Size, Speed, ColumnCount };
@@ -34,16 +37,24 @@ public:
 
     void enqueue(const MediaItem &item);
     void enqueueBatch(const QString &profileId, const Items &items);
+    bool enqueuePlaylist(const QString &profileId, const Items &songs, const QString &format);
+    void pausePlaylist(const QSet<QString> &keys);
+    void pauseAutomaticEpisodes(const QString &showId);
+    QString waitingReason() const { return waitingReason_; }
     void togglePaused(int row);
     void remove(int row);
     void importMedia(const QString &path);
     void exportMedia(int row, const QString &path);
+
+signals:
+    void waitingReasonChanged();
 
 private:
     struct Job {
         MediaItem item;
         VideoMode mode = VideoMode::Best;
         DownloadFormat format = DownloadFormat::Original;
+        MusicQuality quality = MusicQuality::Highest;
         DownloadProgress progress;
         QByteArray resourceKey;
         QByteArray trackPair;
@@ -52,6 +63,7 @@ private:
         State state = State::Queued;
         bool resumeBlocked = false;
         QString error;
+        QString automaticOwner;
 
         bool hasInputs() const {
             return trackPair.isEmpty() ? videoBytes > 0 || audioBytes > 0 : videoBytes > 0 && audioBytes > 0;
@@ -63,7 +75,13 @@ private:
     void resetProfile();
     void pauseAll();
     void resumeInterrupted();
-    void addRequests(const QString &profileId, const Items &items, bool batch);
+    bool addRequests(QString profileId, const Items &items, bool batch, const QString &playlistFormat = {});
+    void pauseOwned(const std::function<bool(const Job &)> &matches);
+    void persistPauses(const QSet<QString> &keys = {});
+    void configurePolicy();
+    void applyPolicy(bool sizeChanged);
+    qint64 remainingBytes(const Job *exclude = nullptr) const;
+    void updateReason();
     MediaItem queueRecord(const Job &job, bool resume) const;
     void appendJob(const Job &job);
     void loadProfile();
@@ -73,6 +91,9 @@ private:
     void startRequest(const QUrl &url, QSet<QUrl> visited = {});
     void transferFinished(const QString &error);
     void stopTransfer();
+    void reportProgress();
+    void clearProgress();
+    void clearFailure(int row);
     void stopActive();
     void startMux();
     bool removeParts(const MediaItem &item);
@@ -85,12 +106,18 @@ private:
     void copyMedia(const QString &from, const QString &to, const MediaItem &import);
 
     App &app_;
+    DownloadPolicy *policy_;
+    QString waitingReason_;
+    qint64 quotaBytes_ = 0;
     QDir directory_;
     bool loaded_ = false;
     QList<Job> jobs_;
     QHash<QString, int> rows_;
     QQueue<QString> queue_;
     QPersistentModelIndex active_;
+    QPersistentModelIndex failedAlert_;
+    int progressMilestone_ = -1;
+    bool transferAlerts_ = false;
     quint64 resolveId_ = 0;
     QNetworkAccessManager *network_ = nullptr;
     DownloadTransfer *transfer_ = nullptr;

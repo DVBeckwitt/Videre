@@ -21,9 +21,8 @@ QString cleanTerm(const QString &text) {
 }
 
 bool usable(const MediaItem &item, const RecommendationOptions &options) {
-    return !item.id.isEmpty() && item.isPublic && !item.url.isLocalFile() &&
-           !item.extra.value("private").toBool() && !item.extra.value("isUnlisted").toBool() &&
-           item.extra.value("isListed").toBool(true) && !options.ignoredSongs.contains(item.id);
+    return !item.id.isEmpty() && item.isPublic && !restrictedSuggestion(item) &&
+           !options.ignoredSongs.contains(item.id);
 }
 
 Items eligibleRows(const Store &store, bool favorite, int limit, const RecommendationOptions &options) {
@@ -94,7 +93,8 @@ QStringList subscriptionSuggestions(const Store &store, bool music) {
     QSet<QString> followed;
     QStringList names;
     for (const auto &channel : store.items("subscriptions", recentLimit)) {
-        if ((!music && channel.kind == Kind::Artist) || options.hiddenIds.contains(channel.id) ||
+        if ((!music && channel.kind == Kind::Artist) || restrictedSuggestion(channel) ||
+            options.hiddenIds.contains(channel.id) ||
             options.blockedCreators.contains(channel.id) || channel.id.isEmpty())
             continue;
         followed.insert(channel.id);
@@ -170,7 +170,7 @@ QList<StarterArtist> artistSuggestions(const Store &store) {
         names.append({name, channel});
     };
     for (const auto &artist : store.items("subscriptions", sourceLimit))
-        if (artist.kind == Kind::Artist && !options.hiddenIds.contains(artist.id))
+        if (artist.kind == Kind::Artist && !restrictedSuggestion(artist) && !options.hiddenIds.contains(artist.id))
             add(artist.title, artist.id);
     auto songs = eligibleRows(store, true, sourceLimit, options);
     songs.append(eligibleRows(store, false, sourceLimit, options));
@@ -259,7 +259,7 @@ void resetLearning(Store &store, bool music, qint64 now) {
     using namespace profile_signals;
     const auto key = timelineKey(music);
     QVariantMap state{{"reset", now}};
-    if (!preferences::enabled(store, music) || !store.setting("recommendations", true).toBool())
+    if (!learningAllowed(store, music))
         state.insert("pause", now);
     store.setSetting(key, state);
     store.setSetting(importedKey(music), {});

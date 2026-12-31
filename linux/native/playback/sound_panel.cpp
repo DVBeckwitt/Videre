@@ -29,6 +29,11 @@ QString outputKey(const QString &name) {
     return "playbackOutput." + QString::fromLatin1(hash.toHex());
 }
 
+bool localAlbumTrack(const MediaItem &item) {
+    return !item.live && item.url.isLocalFile() && item.url.authority().isEmpty() &&
+           (item.kind == Kind::LocalAudio || (item.kind == Kind::Song && item.extra["downloaded"].toBool()));
+}
+
 QString albumArtist(const MediaItem &item) {
     return item.extra["albumArtist"].toString(item.author);
 }
@@ -122,8 +127,12 @@ SoundPanel::SoundPanel(App &app, Engine &engine, QWidget *parent)
     output_->setMinimumContentsLength(16);
     settings->addRow(tr("Audio output"), output_);
     connect(output_, &QComboBox::activated, this, [this](int index) {
+        const auto device = output_->itemData(index).toString();
+        recovery_.cancel();
+        if (device == engine_->selectedAudioDevice())
+            return;
         recovery_.reset();
-        engine_->setAudioDevice(output_->itemData(index).toString());
+        engine_->setAudioDevice(device);
         emit soundChanged();
     });
     connect(engine_, &Engine::devicesChanged, this, &SoundPanel::refreshDevices);
@@ -135,7 +144,7 @@ SoundPanel::SoundPanel(App &app, Engine &engine, QWidget *parent)
     connect(&app_, &App::stopRequested, this, [this] { recovery_.cancel(); });
     connect(&app_, &App::stateChanged, this, [this](const PlayerState &state) {
         if (!recovery_.pending().isEmpty() &&
-            (state.casting || state.status != PlaybackStatus::Paused || state.muted))
+            (state.casting || state.status != PlaybackStatus::Paused || state.muted || state.volume <= 0))
             recovery_.cancel();
     });
     connect(&app_.store(), &Store::settingChanged, this, [this](const QString &key) {
@@ -362,8 +371,8 @@ int SoundPanel::crossfadeMs() const {
 
 bool SoundPanel::gaplessFor(const MediaItem &next) const {
     if (Transition(transition_->currentIndex()) != Transition::Gapless || silence_->isChecked() ||
-        enableEq_->isChecked() || item_.live || next.live || item_.kind != Kind::LocalAudio ||
-        next.kind != Kind::LocalAudio ||
+        enableEq_->isChecked() || !localAlbumTrack(item_) || !localAlbumTrack(next) ||
+        item_.extra["downloaded"].toBool() != next.extra["downloaded"].toBool() ||
         item_.album.isEmpty() || item_.album != next.album || albumArtist(item_) != albumArtist(next))
         return false;
     for (const auto *track : {&item_, &next})
@@ -412,7 +421,8 @@ void SoundPanel::refreshDevices() {
     const int index = output_->findData(current);
     const auto action = recovery_.update(current, available, app_.state(), preferences_.resumeAfterReconnect);
     if (action == OutputRecovery::Action::Lost) {
-        if (!app_.state().casting && app_.state().status == PlaybackStatus::Playing) {
+        const auto &state = app_.state();
+        if (!state.casting && (state.status == PlaybackStatus::Playing || state.status == PlaybackStatus::Loading)) {
             QScopedValueRollback<bool> guard(pausingForDevice_, true);
             emit app_.pauseRequested(true);
         }

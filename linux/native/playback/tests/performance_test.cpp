@@ -1,3 +1,4 @@
+#include "core/sources.h"
 #include "playback/output_recovery.h"
 #include "playback/performance.h"
 #include "playback/prefetch.h"
@@ -97,6 +98,41 @@ private slots:
         QCOMPARE(hints.last().at(0).toUrl(), queue.at(4).url);
         QCOMPARE(validated.count("3"), 1);
         QCOMPARE(validated.count("1"), 2);
+        QVERIFY(network.isEmpty());
+    }
+
+    void skipReplacedDownloads() {
+        QTemporaryDir root;
+        QVERIFY(root.isValid());
+        auto queue = songs(root, 4);
+        QCOMPARE(queue.size(), 4);
+        for (int i = 1; i < queue.size(); ++i) {
+            auto &song = queue[i];
+            song.kind = Kind::Song;
+            song.extra = {{"downloaded", true}, {"downloadFormat", "wav"},
+                          {"downloadBytes", QFile(song.url.toLocalFile()).size()}};
+        }
+        Store store(root.filePath("profile"));
+        PlaybackPreferences options;
+        options.localPrefetch = 3;
+        options.save(store);
+        App app(store);
+        app.setLocalValidator([](const MediaItem &) { return true; });
+        PlaybackSources::forApp(app).download = [](MediaItem current) {
+            if (current.id == "1")
+                current.extra["downloadBytes"] = 2000;
+            if (current.id == "2")
+                current.extra["downloadFormat"] = "flac";
+            return std::optional{current};
+        };
+        simulatePlayback(app);
+        LocalPrefetch prefetch(app);
+        QSignalSpy hints(&prefetch, &LocalPrefetch::requested);
+        QSignalSpy network(&app, &App::resolveRequested);
+        app.playQueue(queue);
+        QTRY_VERIFY(!hints.isEmpty());
+        QCOMPARE(hints.size(), 1);
+        QCOMPARE(hints.first().at(0).toUrl(), queue.last().url);
         QVERIFY(network.isEmpty());
     }
 

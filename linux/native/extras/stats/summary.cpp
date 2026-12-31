@@ -118,7 +118,8 @@ Summary summarize(const History &history, const Filter &filter, const QMap<QStri
     const qint64 earliest = filter.days > 0 ? nowMs - dayMs * filter.days : 0;
     for (int i = 0; i < history.events.size(); ++i) {
         const auto &event = history.events.at(i);
-        if (event.startedMs > nowMs || event.startedMs < earliest ||
+        if ((filter.portableOnly && event.restricted()) ||
+            event.startedMs > nowMs || event.startedMs < earliest ||
             (filter.first.isValid() && event.date < filter.first) ||
             (filter.last.isValid() && event.date > filter.last) ||
             (filter.origin != Origin::All && filter.origin != event.origin))
@@ -130,6 +131,8 @@ Summary summarize(const History &history, const Filter &filter, const QMap<QStri
         if (event.legacy)
             continue;
         ++result.plays;
+        if (event.restricted())
+            ++result.restrictedPlays;
         ++result.calendar[event.date];
         if (event.heardUs >= 0) {
             ++result.measured;
@@ -179,7 +182,7 @@ Summary summarize(const History &history, const Filter &filter, const QMap<QStri
 }
 
 QJsonObject recap(const Summary &summary, int year, int month) {
-    if (summary.calendar.isEmpty() || !QDate::isValid(year, month ? month : 1, 1))
+    if (summary.restrictedPlays || summary.calendar.isEmpty() || !QDate::isValid(year, month ? month : 1, 1))
         return {};
     const auto first = summary.calendar.firstKey();
     const auto last = summary.calendar.lastKey();

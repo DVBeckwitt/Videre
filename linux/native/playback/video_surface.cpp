@@ -584,6 +584,7 @@ void VideoSurface::tap(int zone)
 {
     const int window = repeating_ ? repeatTapMs : QApplication::doubleClickInterval();
     const bool repeat = lastTap_.isValid() && lastTap_.elapsed() <= window && lastTapZone_ == zone;
+    const bool continuing = repeat && repeating_;
     lastTapZone_ = zone;
     repeating_ = repeat && zone != 0 && seekable_;
     if (repeat && zone == 0) {
@@ -592,8 +593,14 @@ void VideoSurface::tap(int zone)
         return;
     }
     lastTap_.start();
-    if (repeating_)
-        emit seekRequested(zone * seekStepMs);
+    if (!repeating_)
+        return;
+    auto base = positionMs_;
+    if (continuing)
+        base = zone > 0 ? qMax(base, repeatTargetMs_) : qMin(base, repeatTargetMs_);
+    repeatTargetMs_ = qBound<qint64>(0, base + zone * seekStepMs, durationMs_);
+    if (repeatTargetMs_ != base)
+        emit seekRequested(repeatTargetMs_ - positionMs_);
 }
 
 void VideoSurface::handleTouch(QTouchEvent *event, int width)

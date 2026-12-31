@@ -10,6 +10,7 @@
 #include <QTemporaryDir>
 #include <QTest>
 #include <unistd.h>
+#include <utility>
 
 using namespace videre::library;
 
@@ -22,18 +23,34 @@ void writeBytes(const QString &path, const QByteArray &bytes)
     QCOMPARE(output.write(bytes), bytes.size());
 }
 
-void writeWave(const QString &path, int seconds = 1)
+void writeWave(const QString &path, int seconds = 1, const QByteArray &position = {})
 {
     constexpr int bytesPerSecond = 8000 * 2;
     const quint32 length = seconds * bytesPerSecond;
     QByteArray data;
     QDataStream stream(&data, QIODevice::WriteOnly);
     stream.setByteOrder(QDataStream::LittleEndian);
+    QByteArray tags;
+    if (!position.isEmpty()) {
+        QDataStream info(&tags, QIODevice::WriteOnly);
+        info.setByteOrder(QDataStream::LittleEndian);
+        info.writeRawData("INFOIPRT", 8);
+        info << quint32(position.size() + 1);
+        info.writeRawData(position.constData(), position.size());
+        info << quint8(0);
+        if (tags.size() % 2)
+            info << quint8(0);
+    }
     stream.writeRawData("RIFF", 4);
-    stream << quint32(36 + length);
+    stream << quint32(36 + length + (tags.isEmpty() ? 0 : 8 + tags.size()));
     stream.writeRawData("WAVEfmt ", 8);
     stream << quint32(16) << quint16(1) << quint16(1) << quint32(8000) << quint32(bytesPerSecond)
            << quint16(2) << quint16(16);
+    if (!tags.isEmpty()) {
+        stream.writeRawData("LIST", 4);
+        stream << quint32(tags.size());
+        stream.writeRawData(tags.constData(), tags.size());
+    }
     stream.writeRawData("data", 4);
     stream << length;
     writeBytes(path, data + QByteArray(length, '\0'));
@@ -189,8 +206,16 @@ private slots:
         QCOMPARE(check.value(0).toInt(), 0);
     }
 
-    void oldMp3RowsRefreshTotalsOnceWhileKeepingOtherCachedMetadata()
+    void refreshLegacyPositionsOnce_data()
     {
+        QTest::addColumn<quint8>("version");
+        QTest::newRow("UTF16") << quint8(2);
+        QTest::newRow("UTF8") << quint8(3);
+    }
+
+    void refreshLegacyPositionsOnce()
+    {
+        QFETCH(quint8, version);
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
         const auto folder = dir.filePath("music");
@@ -199,8 +224,22 @@ private slots:
         QVERIFY(QDir().mkpath(folder));
         const auto mp3 = folder + "/01.MP3";
         const auto wave = folder + "/02.wav";
+        const auto flac = folder + "/03.flac";
+        const auto numberedWave = folder + "/04.wav";
+        const auto blankMp3 = folder + "/05.mp3";
         writeWave(wave);
+        writeWave(numberedWave, 1, "7/12");
+        const auto header =
+            QByteArray::fromHex("664c6143000000220190019000001000001001f402f0000001906ad00f47d8ad4f12005b22b2caa48f78");
+        const auto frame = QByteArray::fromHex("fff8741800018f43000000000000f154");
+        QByteArray tags;
+        QDataStream out(&tags, QIODevice::WriteOnly);
+        out.setByteOrder(QDataStream::LittleEndian);
+        out << QByteArray("fixture") << quint32(2) << QByteArray("TRACKNUMBER=7/12") << QByteArray("DISCNUMBER=2/3");
+        QVERIFY(tags.size() < 256);
+        writeBytes(flac, header + QByteArray::fromHex("840000") + char(tags.size()) + tags + frame);
         writeBytes(mp3, (QByteArray::fromHex("fffb9000") + QByteArray(413, '\0')).repeated(40));
+        QVERIFY(QFile::copy(mp3, blankMp3));
         const auto original = readMetadata(mp3);
         QVERIFY(original);
         auto changed = *original;
@@ -211,43 +250,68 @@ private slots:
         changed.discTotal = 3;
         QString error;
         QVERIFY2(writeTags(*original, changed, &error), qPrintable(error));
+        Tracks originals;
         {
             LibraryIndex index(profile);
             index.addFolder(folder);
-            QTRY_COMPARE(index.tracks().size(), 2);
+            QTRY_COMPARE(index.tracks().size(), 5);
+            originals = index.tracks();
         }
+        QCOMPARE(originals.at(3).trackNumber, 7);
+        QCOMPARE(originals.at(3).trackTotal, 12);
         const auto cleanup = qScopeGuard([&] { QSqlDatabase::removeDatabase(cache); });
         auto connection = QSqlDatabase::addDatabase("QSQLITE", cache);
         connection.setDatabaseName(cache);
         QVERIFY(connection.open());
         {
             QSqlQuery statement(connection);
-            QVERIFY(statement.prepare("SELECT metadata FROM tracks WHERE path=?"));
-            statement.addBindValue(wave);
-            QVERIFY(statement.exec() && statement.next());
-            auto legacy = statement.value(0).toByteArray();
-            QVERIFY(!legacy.isEmpty());
-            QCOMPARE(quint8(legacy.at(0)), 4);
-            legacy[0] = 3;
+            QVERIFY(statement.exec("SELECT count(*) FROM tracks WHERE substr(metadata, 1, 1) = x'04'"));
+            QVERIFY(statement.next());
+            QCOMPARE(statement.value(0).toInt(), 5);
             statement.finish();
-            QVERIFY(statement.prepare("UPDATE tracks SET metadata=?"));
-            statement.addBindValue(legacy);
-            QVERIFY(statement.exec());
-            QCOMPARE(statement.numRowsAffected(), 2);
+            QVERIFY(statement.prepare("UPDATE tracks SET metadata=? WHERE path=?"));
+            for (const auto &track : std::as_const(originals)) {
+                QByteArray metadata;
+                QDataStream old(&metadata, QIODevice::WriteOnly);
+                old.setVersion(QDataStream::Qt_6_0);
+                old << version;
+                for (const auto &field : {track.title, track.artist, track.album, track.albumArtist, track.genre,
+                                          track.date, track.titleSort, track.artistSort, track.albumSort,
+                                          track.albumArtistSort, track.releaseType, track.codec}) {
+                    if (version == 2)
+                        old << field;
+                    else
+                        old << field.toUtf8();
+                }
+                old << track.trackNumber << track.discNumber << track.sampleRateHz << track.bitrateBps
+                    << track.channels << track.durationMs << track.embeddedArt << track.isExplicit
+                    << false << false << false << false;
+                statement.bindValue(0, metadata);
+                statement.bindValue(1, track.path);
+                QVERIFY(statement.exec());
+                QCOMPARE(statement.numRowsAffected(), 1);
+            }
         }
         connection.close();
         for (int pass = 0; pass < 2; ++pass) {
             LibraryIndex index(profile);
-            QTRY_COMPARE(index.tracks().size(), 2);
-            QCOMPARE(index.report().reused, 1 + pass);
-            QCOMPARE(index.report().inspected, 1 - pass);
+            QTRY_COMPARE(index.tracks().size(), 5);
+            QCOMPARE(index.report().reused, pass == 0 ? 1 : 5);
+            QCOMPARE(index.report().inspected, pass == 0 ? 4 : 0);
+            QVERIFY(index.tracks() == originals);
             const auto &track = index.tracks().first();
             QCOMPARE(track.path, mp3);
             QCOMPARE(track.trackNumber, 7);
             QCOMPARE(track.trackTotal, 12);
             QCOMPARE(track.discNumber, 2);
             QCOMPARE(track.discTotal, 3);
-            QCOMPARE(index.tracks().last().title, "02");
+            QCOMPARE(index.tracks().at(1).title, "02");
+            const auto &lossless = index.tracks().at(2);
+            QCOMPARE(lossless.path, flac);
+            QCOMPARE(lossless.trackNumber, 7);
+            QCOMPARE(lossless.trackTotal, 12);
+            QCOMPARE(lossless.discNumber, 2);
+            QCOMPARE(lossless.discTotal, 3);
         }
     }
 
@@ -288,7 +352,7 @@ private slots:
             stream << quint8(2) << QString("Café 夜") << QString("Ensemble") << QString("Album") << QString("Group")
                    << QString("Genre") << QString("2025") << QString("Sort") << QString("Artist order")
                    << QString("Album order") << QString("Group order") << QString("album") << QString("pcm_s16le")
-                   << 7 << 1 << 8000 << 128000 << 1 << qint64(1000) << false << true
+                   << 0 << 0 << 8000 << 128000 << 1 << qint64(1000) << false << true
                    << true << -1.75 << false << true << 0.875 << false;
             QVERIFY(statement.prepare("UPDATE tracks SET metadata=? WHERE path=?"));
             for (const auto &path : {legacy, damaged, advisory}) {
@@ -308,7 +372,10 @@ private slots:
             QCOMPARE(row.title, "Café 夜");
             QCOMPARE(row.albumArtistSort, "Group order");
             QVERIFY(row.isExplicit);
-            QCOMPARE(row.trackNumber, 7);
+            QCOMPARE(row.trackNumber, 0);
+            QCOMPARE(row.discNumber, 0);
+            QCOMPARE(row.trackTotal, 0);
+            QCOMPARE(row.discTotal, 0);
             QVERIFY(row.trackGainDb && *row.trackGainDb == -1.75);
             QVERIFY(row.trackPeak && *row.trackPeak == 0.875);
             QVERIFY(!row.albumGainDb && !row.albumPeak);

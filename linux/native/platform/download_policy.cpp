@@ -21,10 +21,14 @@ class DownloadPolicyMonitor final : public QDBusServiceWatcher {
 public:
     DownloadPolicyMonitor(const QString &service, const QDBusConnection &bus)
         : QDBusServiceWatcher(service, bus, WatchForOwnerChange), service_(service),
-          path_("/" + QString(service).replace('.', '/')) {
+          path_("/" + QString(service).replace('.', '/')),
+          keys_(service == upower ? QStringList{"OnBattery"}
+                                  : QStringList{"State", "PrimaryConnectionType"}) {
         if (!bus.isConnected() ||
+            !connection().connect({}, "/org/freedesktop/DBus/Local", "org.freedesktop.DBus.Local",
+                                  "Disconnected", this, SLOT(disconnected())) ||
             !connection().connect(service_, path_, properties, "PropertiesChanged", this,
-                                  SLOT(propertiesChanged(QString,QVariantMap,QStringList))))
+                                  SLOT(propertiesChanged(QString, QVariantMap, QStringList))))
             return;
         connect(this, &QDBusServiceWatcher::serviceOwnerChanged, this,
                 [this](const QString &, const QString &, const QString &owner) {
@@ -58,20 +62,29 @@ signals:
     void updated();
 
 private slots:
-    void propertiesChanged(const QString &interface, const QVariantMap &changed, const QStringList &invalidated) {
+    void disconnected() {
+        refresh(false);
+        emit updated();
+    }
+
+    void propertiesChanged(const QString &interface, const QVariantMap &changed,
+                           const QStringList &invalidated) {
         if (interface != service_)
             return;
-        const auto affected = [&](const QString &key) {
-            return changed.contains(key) || invalidated.contains(key);
-        };
-        if (service_ == upower ? !affected("OnBattery") : !affected("State") && !affected("PrimaryConnectionType"))
-            return;
-        if (values_.isEmpty() || (service_ == upower ? invalidated.contains("OnBattery")
-                                                    : invalidated.contains("State") || invalidated.contains("PrimaryConnectionType")))
-            refresh(true);
-        else
-            values_.insert(changed);
-        emit updated();
+        bool relevant = false;
+        for (const auto &key : keys_) {
+            if (invalidated.contains(key) || (values_.isEmpty() && changed.contains(key))) {
+                refresh(true);
+                emit updated();
+                return;
+            }
+            if (changed.contains(key)) {
+                values_.insert(key, changed.value(key));
+                relevant = true;
+            }
+        }
+        if (relevant)
+            emit updated();
     }
 
 private:
@@ -91,14 +104,18 @@ private:
                     if (generation != generation_)
                         return;
                     pending_ = false;
-                    if (reply.isValid())
-                        values_ = reply.value();
+                    if (reply.isValid()) {
+                        const auto snapshot = reply.value();
+                        for (const auto &key : keys_)
+                            values_.insert(key, snapshot.value(key));
+                    }
                     emit updated();
                 });
     }
 
     const QString service_;
     const QString path_;
+    const QStringList keys_;
     QVariantMap values_;
     quint64 generation_ = 0;
     bool pending_ = false;

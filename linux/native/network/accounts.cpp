@@ -1,11 +1,13 @@
 #include "network/accounts.h"
 #include "network/account_client.h"
+#include "network/backup_checks.h"
 #include "network/companions.h"
 #include "network/discovery_cache.h"
 #include "network/provider.h"
 
 #include <QCheckBox>
 #include <QComboBox>
+#include <QDesktopServices>
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QFormLayout>
@@ -509,7 +511,7 @@ void Accounts::signIn(const Instance &instance, QWidget *parent) {
     activate(instance, client);
 }
 
-void Accounts::edit(QWidget *parent) {
+void Accounts::edit(QWidget *parent, Transport *transport) {
     QDialog dialog(parent);
     dialog.setWindowTitle(tr("Instances and accounts"));
     dialog.resize(660, 550);
@@ -563,7 +565,17 @@ void Accounts::edit(QWidget *parent) {
     name->setPlaceholderText(tr("Optional name for this account"));
     auto *add = new QPushButton(tr("Add"));
     add->setObjectName("addInstance");
-    newForm->addRow(tr("&Address"), address);
+    auto *directory = new QPushButton(tr("Open public directory in browser…"));
+    directory->setObjectName("instanceDirectory");
+    directory->setAutoDefault(false);
+    directory->setToolTip(
+        tr("Your browser uses its own proxy and privacy settings to open docs.invidious.io."));
+    auto *addressRow = new QHBoxLayout;
+    addressRow->addWidget(address);
+    addressRow->addWidget(directory);
+    auto *addressLabel = new QLabel(tr("&Address"));
+    addressLabel->setBuddy(address);
+    newForm->addRow(addressLabel, addressRow);
     auto *nameRow = new QHBoxLayout;
     nameRow->addWidget(name);
     nameRow->addWidget(add);
@@ -602,6 +614,19 @@ void Accounts::edit(QWidget *parent) {
     musicPriority->setChecked(rankMusic);
     grid->addWidget(watchPriority, 5, 0, 1, 4);
     grid->addWidget(musicPriority, 6, 0, 1, 4);
+    QPushButton *check = nullptr;
+    if (transport) {
+        check = new QPushButton(tr("Check saved backups…"));
+        check->setObjectName("checkBackups");
+        check->setAutoDefault(false);
+        auto *scope = new QLabel(tr("Checks use saved routes and the active proxy settings. "
+                                    "Apply any changes first."));
+        scope->setWordWrap(true);
+        auto *checks = new QHBoxLayout;
+        checks->addWidget(check);
+        checks->addWidget(scope, 1);
+        grid->addLayout(checks, 7, 0, 1, 4);
+    }
     const auto addQuality = [&](int row, const QString &label, const QString &setting,
                                 const QList<int> &values, const QString &unit, int selected) {
         auto *selector = new QComboBox;
@@ -618,14 +643,14 @@ void Accounts::edit(QWidget *parent) {
         return selector;
     };
     auto *video =
-        addQuality(7, tr("Initial video"), videoPreference, videoHeights, tr("p"), quality.videoHeight);
+        addQuality(8, tr("Initial video"), videoPreference, videoHeights, tr("p"), quality.videoHeight);
     auto *audio =
-        addQuality(8, tr("Initial audio"), audioPreference, audioRates, tr(" kb/s"), quality.audioKbps);
+        addQuality(9, tr("Initial audio"), audioPreference, audioRates, tr(" kb/s"), quality.audioKbps);
     auto *qualityInfo = new QLabel(tr("These preferences apply when playback starts. You can switch quality "
                                       "in the player. Live playlists and downloads use their own settings."));
     qualityInfo->setWordWrap(true);
-    grid->addWidget(qualityInfo, 9, 0, 1, 4);
-    grid->setRowStretch(10, 1);
+    grid->addWidget(qualityInfo, 10, 0, 1, 4);
+    grid->setRowStretch(11, 1);
     tabs->addTab(routing, tr("Playback routes"));
 
     auto *network = new QWidget;
@@ -681,6 +706,12 @@ void Accounts::edit(QWidget *parent) {
     status->setTextFormat(Qt::PlainText);
     status->setWordWrap(true);
     layout->addWidget(status);
+    connect(directory, &QPushButton::clicked, &dialog, [status] {
+        const QUrl url(QStringLiteral("https://docs.invidious.io/instances/"), QUrl::StrictMode);
+        if (!QDesktopServices::openUrl(url))
+            status->setText(
+                tr("Could not open the directory. Visit %1 in your browser.").arg(url.toString()));
+    });
     connect(clearPages, &QPushButton::clicked, &dialog, [this, status] {
         status->setText(clearDiscovery()
                             ? tr("Saved discovery pages cleared.")
@@ -703,7 +734,15 @@ void Accounts::edit(QWidget *parent) {
                (enableProxy->isChecked() &&
                 (host->text().trimmed() != currentProxy.hostName() || port->value() != currentProxy.port()));
     };
+    if (check) {
+        connect(check, &QPushButton::clicked, &dialog, [this, transport, &dialog, &proxyEdited] {
+            if (!proxyEdited())
+                showBackupChecks(*this, store, *transport, &dialog);
+        });
+    }
     const auto refreshSelection = [&] {
+        if (check)
+            check->setEnabled(!proxyEdited());
         const int index = list->currentRow();
         const auto selected = draft.value(index);
         const bool savedAccount =

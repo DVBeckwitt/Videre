@@ -5,6 +5,7 @@
 
 #include <QAbstractListModel>
 #include <QContextMenuEvent>
+#include <QInputDialog>
 #include <QKeyEvent>
 #include <QLabel>
 #include <QListView>
@@ -14,11 +15,13 @@
 #include <QScopedValueRollback>
 #include <QStyledItemDelegate>
 #include <QVBoxLayout>
+#include <algorithm>
 
 namespace videre {
 namespace {
 
 enum Role { Current = Qt::UserRole, Subtitle, Duration };
+constexpr auto lockSetting = "queueLocked";
 constexpr auto queueRow = "application/x-videre-queue-row";
 
 class QueueDrag final : public QMimeData {
@@ -103,13 +106,14 @@ public:
     }
 
     bool move(int from, int to) {
-        if (from < 0 || from >= items.size() || to < 0 || to >= items.size() || from == to)
+        if (locked || from < 0 || from >= items.size() || to < 0 || to >= items.size() || from == to)
             return false;
         QScopedValueRollback<int> destination(moveTarget, to);
         app.move(from, to);
         return true;
     }
 
+    bool locked = false;
     int moveDestination() const { return moveTarget; }
 
 private:
@@ -215,19 +219,66 @@ public:
         setDragDropMode(InternalMove);
         setDefaultDropAction(Qt::MoveAction);
         setDropIndicatorShown(true);
-        connect(this, &QListView::activated, this, [this](const QModelIndex &index) {
-            this->app.playIndex(index.row());
-        });
+        connect(this, &QListView::activated, this, &QueueList::play);
         connect(&app, &App::queueChanged, this, &QueueList::refresh);
         refresh();
     }
 
+    bool isCurrent() const {
+        return currentIndex().isValid() && currentIndex().row() == app.currentIndex();
+    }
+
     void play() {
-        if (currentIndex().isValid()) app.playIndex(currentIndex().row());
+        if (!currentIndex().isValid()) return;
+        if (isCurrent()) {
+            const auto status = app.state().status;
+            if (status == PlaybackStatus::Loading) return;
+            if (status == PlaybackStatus::Playing || status == PlaybackStatus::Paused)
+                return app.toggle();
+        }
+        app.playIndex(currentIndex().row());
+    }
+
+    void setLocked(bool locked) {
+        entries.locked = locked;
+        setDragDropMode(locked ? NoDragDrop : InternalMove);
+    }
+
+    void reveal(int row) {
+        const auto index = entries.index(row);
+        if (!index.isValid()) return;
+        setCurrentIndex(index);
+        scrollTo(index, PositionAtCenter);
+        setFocus();
+    }
+
+    void find() {
+        auto *dialog = new QInputDialog(this);
+        dialog->setAttribute(Qt::WA_DeleteOnClose);
+        dialog->setWindowTitle(tr("Find in queue"));
+        dialog->setLabelText(tr("Title, artist or album"));
+        dialog->setOkButtonText(tr("Find next"));
+        connect(&app.store(), &Store::profileAboutToChange, dialog, &QDialog::reject);
+        connect(dialog, &QInputDialog::textValueSelected, this, [this](const QString &query) {
+            const auto terms = query.simplified().split(' ', Qt::SkipEmptyParts);
+            if (terms.isEmpty()) return;
+            const int size = entries.rowCount();
+            for (int i = 1; i <= size; ++i) {
+                const int row = (currentIndex().row() + i) % size;
+                const auto index = entries.index(row);
+                const auto text = index.data().toString() + ' ' + index.data(Subtitle).toString();
+                if (std::all_of(terms.cbegin(), terms.cend(), [&](const auto &term) {
+                        return text.contains(term, Qt::CaseInsensitive);
+                    }))
+                    return reveal(row);
+            }
+            app.notice(tr("No matching items in the queue."));
+        });
+        dialog->open();
     }
 
     void remove() {
-        if (currentIndex().isValid()) app.removeAt(currentIndex().row());
+        if (!entries.locked && currentIndex().isValid()) app.removeAt(currentIndex().row());
     }
 
     void moveBy(int delta) {
@@ -255,7 +306,9 @@ protected:
         setCurrentIndex(row);
         auto *menu = new QMenu(this);
         menu->setAttribute(Qt::WA_DeleteOnClose);
-        menu->addAction(tr("Play"), this, &QueueList::play);
+        const auto status = app.state().status;
+        menu->addAction(isCurrent() && status == PlaybackStatus::Playing ? tr("Pause") : tr("Play"),
+                        this, &QueueList::play)->setEnabled(!isCurrent() || status != PlaybackStatus::Loading);
         const auto &item = app.queue().at(row.row());
         if (item.kind == Kind::Song) {
             auto *lyrics = menu->addAction(tr("Lyrics…"), this, [this, item] {
@@ -265,11 +318,11 @@ protected:
         }
         menu->addSeparator();
         menu->addAction(tr("Move up"), this, [this] { moveBy(-1); })
-            ->setEnabled(row.row() > 0);
+            ->setEnabled(!entries.locked && row.row() > 0);
         menu->addAction(tr("Move down"), this, [this] { moveBy(1); })
-            ->setEnabled(row.row() + 1 < entries.rowCount());
+            ->setEnabled(!entries.locked && row.row() + 1 < entries.rowCount());
         menu->addSeparator();
-        menu->addAction(tr("Remove from queue"), this, &QueueList::remove);
+        menu->addAction(tr("Remove from queue"), this, &QueueList::remove)->setEnabled(!entries.locked);
         connect(&app, &App::queueChanged, menu, &QMenu::close);
         menu->popup(keyboard ? viewport()->mapToGlobal(visualRect(row).center()) : event->globalPos());
     }
@@ -314,6 +367,34 @@ public:
         options->setObjectName("queueOptions");
         auto *menu = new QMenu(options);
         menu->setObjectName("queueMenu");
+        auto *list = new QueueList(app, this);
+        auto *find = menu->addAction(tr("Find in queue…"), list, &QueueList::find);
+        find->setObjectName("queueFind");
+        auto *jump = menu->addAction(tr("Jump to current"), list, [list, &app] { list->reveal(app.currentIndex()); });
+        jump->setObjectName("queueJump");
+        menu->addSeparator();
+        auto setting = [menu, &app](const QString &label, const QString &key, bool fallback) {
+            auto *action = menu->addAction(label);
+            action->setObjectName(key);
+            action->setCheckable(true);
+            const auto read = [action, &app, key, fallback] {
+                action->setChecked(app.store().setting(key, fallback).toBool());
+            };
+            connect(&app.store(), &Store::profileChanged, action, read);
+            connect(&app.store(), &Store::settingChanged, action, [read, key](const QString &changed) {
+                if (changed == key) read();
+            });
+            connect(action, &QAction::triggered, action, [&app, key](bool enabled) {
+                app.store().setSetting(key, enabled);
+            });
+            read();
+            return action;
+        };
+        setting(tr("Play the next item automatically"), "autoplayNext", true);
+        auto *lock = setting(tr("Lock queue edits"), lockSetting, false);
+        list->setLocked(lock->isChecked());
+        connect(lock, &QAction::toggled, list, &QueueList::setLocked);
+        menu->addSeparator();
         auto *saved = menu->addAction(tr("Saved queues…"), &app, [&app] {
             emit app.windowRequested("saved-queues");
         });
@@ -337,7 +418,6 @@ public:
         header->addWidget(close);
         layout->addLayout(header);
 
-        auto *list = new QueueList(app, this);
         auto *empty = new QLabel(tr("Your queue is empty"), this);
         empty->setAlignment(Qt::AlignCenter);
         layout->addWidget(empty, 1);
@@ -369,18 +449,36 @@ public:
         layout->addLayout(actions);
         setFocusProxy(list);
 
+        const auto updatePlay = [play, list, &app] {
+            const bool active = list->isCurrent();
+            const auto status = app.state().status;
+            const bool pause = active && status == PlaybackStatus::Playing;
+            play->setActionIcon(pause ? TransportButton::Pause : TransportButton::Play,
+                                pause ? tr("Pause") : tr("Play selected"));
+            play->setEnabled(list->currentIndex().isValid() && !(active && status == PlaybackStatus::Loading));
+        };
+        connect(&app, &App::stateChanged, this,
+                [updatePlay, last = app.state().status](const PlayerState &state) mutable {
+            if (state.status == last) return;
+            last = state.status;
+            updatePlay();
+        });
         const auto refresh = [=] {
             const int size = list->model()->rowCount();
             const int selected = list->currentIndex().row();
             count->setText(QString::number(size));
             empty->setVisible(size == 0);
             list->setVisible(size > 0);
-            clear->setEnabled(size > 0);
-            play->setEnabled(selected >= 0);
-            remove->setEnabled(selected >= 0);
-            up->setEnabled(selected > 0);
-            down->setEnabled(selected >= 0 && selected + 1 < size);
+            const bool editable = !lock->isChecked();
+            find->setEnabled(size > 0);
+            jump->setEnabled(size > 0);
+            clear->setEnabled(editable && size > 0);
+            updatePlay();
+            remove->setEnabled(editable && selected >= 0);
+            up->setEnabled(editable && selected > 0);
+            down->setEnabled(editable && selected >= 0 && selected + 1 < size);
         };
+        connect(lock, &QAction::toggled, this, refresh);
         connect(&app, &App::queueChanged, this, refresh);
         connect(list->selectionModel(), &QItemSelectionModel::currentChanged, this, refresh);
         connect(play, &QToolButton::clicked, list, &QueueList::play);

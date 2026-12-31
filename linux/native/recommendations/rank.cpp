@@ -224,14 +224,25 @@ Events eventsFor(bool music, const Items &history, const Items &favorites, qint6
             if (music && !favorite) {
                 const auto prior = item.extra.value("musicPlays"_L1).toArray();
                 constexpr qsizetype historyRing = 8;
+                const bool authenticated = item.extra.value("authenticated"_L1).toBool();
+                const bool isListed = item.extra.value("isListed"_L1).toBool(true);
+                bool matchingContext = true;
                 QSet<qint64> seen;
-                for (qsizetype i = 0; i < std::min(historyRing, prior.size()); ++i) {
-                    const auto record = prior[i].toObject();
+                const auto first = std::max<qsizetype>(0, prior.size() - historyRing);
+                for (auto i = prior.size(); i > first;) {
+                    const auto record = prior[--i].toObject();
+                    if (record.contains("context"_L1)) {
+                        const auto context = record.value("context"_L1).toObject();
+                        matchingContext = context.value("id"_L1) == item.id &&
+                            context.value("instanceId"_L1).toString() == item.instanceId;
+                    }
                     const auto at = record.value("timeMs"_L1).toInteger();
                     const auto played = record.value("playedMs"_L1).toInteger();
                     const auto length = record.value("durationMs"_L1).toInteger();
                     if (at <= 0 || at > now || (time > 0 && at >= time) || seen.contains(at)
                         || played <= 0 || length <= 0
+                        || !matchingContext || record.value("authenticated"_L1).toBool() != authenticated
+                        || record.value("isListed"_L1).toBool(true) != isListed
                         || !preferences::accepts(options, at, record.value("playlistId"_L1).toString()))
                         continue;
                     seen.insert(at);
@@ -540,14 +551,13 @@ QStringList videoDiscoveryQueries(const Items &history, const Items &favorites, 
     ranking::BlockedTopics blocked(options);
     auto follows = ranking::subscriptionsFor(subscriptions, options, blocked);
     follows.visibleChannels.removeIf([](const MediaItem &item) {
-        return item.kind != Kind::Channel || item.url.isLocalFile() || !canSuggest(item.title);
+        return item.kind != Kind::Channel || preferences::restrictedSuggestion(item) || !canSuggest(item.title);
     });
     auto events = ranking::eventsFor(false, history, favorites, now, options, blocked);
     std::erase_if(events, [](const auto &event) {
         const auto &item = *event.item;
-        return item.kind != Kind::Video || !item.isPublic || item.url.isLocalFile()
-            || item.extra.value("openedFile").toBool() || item.extra.value("libraryPath").toBool()
-            || !item.extra.value("isListed").toBool(true) || !canSuggest(item.title);
+        return item.kind != Kind::Video || !item.isPublic || preferences::restrictedSuggestion(item) ||
+               !canSuggest(item.title);
     });
     const auto learned = ranking::discoverTopics(events, follows.visibleChannels, options);
     const auto rotate = [now](QStringList terms) {

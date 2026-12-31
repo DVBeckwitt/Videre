@@ -7,6 +7,7 @@ namespace videre {
 class AccountHistory;
 class AccountPlaylists;
 class Catalog;
+class HomeDiscovery;
 class Subscriptions;
 
 class Browser final : public QObject {
@@ -17,6 +18,8 @@ public:
     static QStringList playlists(const Store &store);
     static QUrl itemLink(const MediaItem &item);
     void clear();
+    bool isSearch() const { return route_ == "search" || route_ == "music-search"; }
+    void showSearchDraft();
     void cancel();
     bool canResume(const QString &route, const MediaItem &item) const;
     void reload();
@@ -45,6 +48,7 @@ private:
     AccountHistory *accountHistory_;
     AccountPlaylists *accountPlaylists_;
     Subscriptions *subscriptions_;
+    HomeDiscovery *discovery_;
     QString route_;
     MediaItem item_;
     QString collection_;
@@ -54,6 +58,7 @@ private:
     quint64 preview_ = 0;
     bool music_ = false;
     bool hasPage_ = false;
+    bool pendingDiscoveryPage_ = false;
 };
 
 }

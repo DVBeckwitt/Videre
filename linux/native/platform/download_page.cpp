@@ -1,5 +1,6 @@
 #include "downloads.h"
 #include "download_storage.h"
+#include "playlist_offline.h"
 
 #include <QCheckBox>
 #include <QDialog>
@@ -9,6 +10,7 @@
 #include <QFileInfo>
 #include <QFormLayout>
 #include <QHeaderView>
+#include <QInputDialog>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMenu>
@@ -17,9 +19,12 @@
 #include <QRegularExpression>
 #include <QSortFilterProxyModel>
 #include <QTableView>
+#include <QSpinBox>
+#include <limits>
 #include <QToolButton>
 #include <QVBoxLayout>
 #include <stdexcept>
+#include <utility>
 
 namespace videre {
 namespace {
@@ -53,29 +58,60 @@ void editOptions(App &app, QWidget *parent) {
     music->addItem("Opus (Ogg)", "opus");
     music->addItem("M4A (AAC)", "m4a");
     layout->addRow(Downloads::tr("Music and audio-only downloads"), music);
-    for (auto *choice : {container, music})
+    auto *quality = new QComboBox;
+    quality->setObjectName("downloadMusicQuality");
+    quality->addItem(Downloads::tr("Highest available"), int(MusicQuality::Highest));
+    quality->addItem(Downloads::tr("Balanced (128 kb/s)"), int(MusicQuality::Balanced));
+    quality->addItem(Downloads::tr("Data saver (64 kb/s)"), int(MusicQuality::DataSaver));
+    layout->addRow(Downloads::tr("MP3, M4A and Opus quality"), quality);
+    for (auto *choice : {container, music, quality})
         choice->setCurrentIndex(qMax(0, choice->findData(store.setting(choice->objectName()))));
     auto *description = new QLabel(
         Downloads::tr("Format changes apply to new downloads. MP4 and WebM require compatible tracks. "
                       "Audio conversion needs FFmpeg and may reduce sound quality."));
     description->setWordWrap(true);
     layout->addRow(description);
-    auto *resume = new QCheckBox(Downloads::tr("Resume interrupted public downloads on startup"));
-    resume->setObjectName("resumeDownloads");
-    resume->setChecked(store.setting("resumeDownloads", true).toBool());
-    layout->addRow(resume);
+    QList<QCheckBox *> options;
+    const auto option = [&](const QString &key, const QString &text, bool defaultValue = false) {
+        auto *box = new QCheckBox(text);
+        box->setObjectName(key);
+        box->setChecked(store.setting(key, defaultValue).toBool());
+        layout->addRow(box);
+        options.append(box);
+    };
+    option("downloadWifiOnly", Downloads::tr("Download only on Wi-Fi"));
+    option("downloadChargingOnly", Downloads::tr("Download only on external power"));
+    option("resumeDownloads", Downloads::tr("Resume interrupted public downloads on startup"), true);
+    option("downloadTransferNotifications",
+           Downloads::tr("Show progress and failures in desktop notifications"));
+    auto *quota = new QSpinBox;
+    quota->setObjectName("downloadQuotaMiB");
+    quota->setRange(0, std::numeric_limits<int>::max());
+    quota->setSuffix(" MiB");
+    quota->setSpecialValueText(Downloads::tr("Unlimited"));
+    quota->setValue(store.setting("downloadQuotaMiB", 0).toInt());
+    layout->addRow(Downloads::tr("Storage limit for this profile"), quota);
+    auto *scope =
+        new QLabel(Downloads::tr("Counts saved and partial downloads. Imports and temporary conversion files "
+                                 "are excluded. No files are removed automatically."));
+    scope->setWordWrap(true);
+    layout->addRow(scope);
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel);
     layout->addRow(buttons);
     QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
     QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
     QObject::connect(&store, &Store::profileAboutToChange, &dialog, &QDialog::reject);
     if (dialog.exec() == QDialog::Accepted) {
-        for (auto *choice : {container, music}) {
+        for (auto *choice : {container, music, quality}) {
             if (store.profileId() != profile || !saveOption(app, choice->objectName(), choice->currentData()))
                 return;
         }
+        for (auto *box : std::as_const(options)) {
+            if (store.profileId() != profile || !saveOption(app, box->objectName(), box->isChecked()))
+                return;
+        }
         if (store.profileId() == profile)
-            saveOption(app, "resumeDownloads", resume->isChecked());
+            saveOption(app, quota->objectName(), quota->value());
     }
 }
 
@@ -101,6 +137,7 @@ QWidget *createDownloadsPage(App &app, QWidget *parent) {
     using VideoMode = Downloads::VideoMode;
     auto *page = new QWidget(parent);
     auto *model = new Downloads(app, page);
+    auto *offline = new PlaylistOffline(app, *model);
     auto *filter = new QSortFilterProxyModel(page);
     filter->setSourceModel(model);
     filter->setFilterCaseSensitivity(Qt::CaseInsensitive);
@@ -145,6 +182,8 @@ QWidget *createDownloadsPage(App &app, QWidget *parent) {
     batch->setEnabled(!app.queue().isEmpty());
     QObject::connect(&app, &App::queueChanged, batch,
                      [=, &app] { batch->setEnabled(!app.queue().isEmpty()); });
+    menu->addAction(Downloads::tr("Offline playlists…"), page, [=] { offline->manage(page); })
+        ->setObjectName("offlinePlaylists");
     menu->addAction(Downloads::tr("Download options…"), page, [=, &app] { editOptions(app, page); })
         ->setObjectName("downloadOptions");
     menu->addAction(Downloads::tr("Manage storage…"), page, [=, &app] { manageDownloads(app, *model, page); })
@@ -152,6 +191,16 @@ QWidget *createDownloadsPage(App &app, QWidget *parent) {
     more->setMenu(menu);
     header->addWidget(more);
     layout->addLayout(header);
+    auto *waiting = new QLabel;
+    waiting->setWordWrap(true);
+    waiting->setTextFormat(Qt::PlainText);
+    const auto showReason = [waiting, model] {
+        waiting->setText(model->waitingReason());
+        waiting->setVisible(!waiting->text().isEmpty());
+    };
+    QObject::connect(model, &Downloads::waitingReasonChanged, waiting, showReason);
+    showReason();
+    layout->addWidget(waiting);
     auto *table = new QTableView;
     table->setObjectName("downloadsTable");
     table->setAccessibleName(Downloads::tr("Downloads"));
@@ -223,15 +272,43 @@ QWidget *createDownloadsPage(App &app, QWidget *parent) {
         if (!file.isEmpty() && profile == app.store().profileId())
             model->importMedia(file);
     });
-    QObject::connect(exportFile, &QPushButton::clicked, page, [=] {
+    QObject::connect(exportFile, &QPushButton::clicked, page, [=, &app] {
         const QPersistentModelIndex index(selected());
         const auto item = model->media(index.row());
         auto name = item.title;
         name.replace(QRegularExpression("[^\\p{L}\\p{N} ._-]"), "_");
-        name = name.trimmed().left(100) + "." + QFileInfo(item.url.toLocalFile()).suffix();
-        const auto file = QFileDialog::getSaveFileName(page, Downloads::tr("Export download"), name);
-        if (index.isValid() && !file.isEmpty())
+        const QString original = QFileInfo(item.url.toLocalFile()).suffix().toLower();
+        QString extension = original;
+        if (item.kind == Kind::Song) {
+            QStringList options{Downloads::tr("Saved format (.%1)").arg(original)};
+            QStringList suffixes{original};
+            for (const auto &suffix : {QStringLiteral("mp3"), QStringLiteral("m4a"), QStringLiteral("ogg")}) {
+                if (suffix == original)
+                    continue;
+                options.append(suffix == "ogg" ? Downloads::tr("Opus (.ogg)") : suffix.toUpper());
+                suffixes.append(suffix);
+            }
+            bool ok;
+            const auto choice = QInputDialog::getItem(page, Downloads::tr("Export audio"),
+                                                      Downloads::tr("File format"), options, 0, false, &ok);
+            if (!ok || !index.isValid() || !options.contains(choice))
+                return;
+            extension = suffixes.at(options.indexOf(choice));
+        }
+        name = name.trimmed().left(100) + "." + extension;
+        const auto filter = Downloads::tr("Media (*.%1)").arg(extension);
+        const auto options = extension == original ? QFileDialog::Options{}
+                                                   : QFileDialog::Options(QFileDialog::DontConfirmOverwrite);
+        const auto file = QFileDialog::getSaveFileName(page, Downloads::tr("Export download"), name, filter,
+                                                       nullptr, options);
+        if (index.isValid() && !file.isEmpty()) {
+            const auto suffix = QFileInfo(file).suffix();
+            if (suffix.compare(extension, Qt::CaseInsensitive) != 0) {
+                app.notice(Downloads::tr("Choose a name ending in .%1.").arg(extension));
+                return;
+            }
             model->exportMedia(index.row(), file);
+        }
     });
     QObject::connect(pause, &QPushButton::clicked, page, [=] { model->togglePaused(selected().row()); });
     QObject::connect(remove, &QPushButton::clicked, page, [=] {

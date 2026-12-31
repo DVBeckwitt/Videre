@@ -23,6 +23,8 @@ public:
     bool save(const Feed &feed);
     bool unsubscribe(const QUrl &url);
     bool setRefresh(const QUrl &url, int minutes);
+    bool setDownloadLatest(const QUrl &url, bool enabled);
+    std::optional<MediaItem> latestDownload(const Feed &feed) const;
     enum class RefreshResult { Failed, Cancelled };
     bool deferRefresh(const Subscription &show, QDateTime now, RefreshResult result);
 

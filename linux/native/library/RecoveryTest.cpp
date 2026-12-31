@@ -5,6 +5,7 @@
 #include <QTemporaryDir>
 #include <QTest>
 #include <QUuid>
+#include <limits>
 
 namespace videre::library {
 namespace {
@@ -212,6 +213,22 @@ class RecoveryTest final : public QObject {
         QCOMPARE(serialized(store.items("playlists")),
                  serialized({playlist("A"), playlist("C"), playlist("D"), playlist("E")}));
         QCOMPARE(serialized(store.items("playlist:D")), serialized({song("later")}));
+    }
+
+    void invalidClockLeavesActiveSongsAlone() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        Store store(dir.path());
+        const Items tracks{song("keep"), song("keep")};
+        store.replace("playlist:Keep", tracks);
+        for (const auto time : {qint64(-1), std::numeric_limits<qint64>::max()}) {
+            const auto now = QDateTime::fromMSecsSinceEpoch(time).toUTC();
+            QString error;
+            QVERIFY(!deletePlaylist(store, "playlist:Keep", &error, now));
+            QVERIFY(!error.isEmpty());
+            QCOMPARE(serialized(store.items("playlist:Keep")), serialized(tracks));
+            QCOMPARE(store.count("deletedPlaylists"), 0);
+        }
     }
 
     void invalidTimestampCannotPurgeArchivedSongs() {

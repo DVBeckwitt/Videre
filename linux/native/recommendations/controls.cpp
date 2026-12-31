@@ -338,16 +338,41 @@ public:
             dialog->activateWindow();
         });
         connect(&store, &Store::profileAboutToChange, this, &Controls::close);
+        connect(&store, &Store::profileChanged, this, &Controls::restoreLearningWindows);
+        restoreLearningWindows();
         connect(&store, &Store::settingChanged, this, [this](const QString &key) {
-            if (key == "incognito" && store.setting(key, false).toBool())
-                close();
+            if (key == "incognito") {
+                if (store.setting(key, false).toBool())
+                    close();
+                else
+                    restoreLearningWindows();
+                return;
+            }
             for (const bool music : {false, true})
-                if (key == "recommendations" || key == preferences::enabledKey(music))
+                if (key == "recommendations" || key == "rememberHistory" || key == preferences::enabledKey(music))
                     preferences::updateLearningWindow(store, music, QDateTime::currentMSecsSinceEpoch());
         });
     }
 
 private:
+    void restoreLearningWindows() {
+        if (store.setting("incognito", false).toBool())
+            return;
+        for (const bool music : {false, true}) {
+            const auto key = preferences::timelineKey(music);
+            auto state = store.setting(key).toMap();
+            if (preferences::learningAllowed(store, music)) {
+                if (state.contains("pause"))
+                    preferences::updateLearningWindow(store, music, QDateTime::currentMSecsSinceEpoch());
+            } else if (!state.contains("pause")) {
+                state.insert("pause", preferences::earliestEventMs);
+                if (!state.contains("reset"))
+                    state.insert("reset", preferences::earliestEventMs);
+                store.setSetting(key, state);
+            }
+        }
+    }
+
     void close() {
         if (dialog)
             dialog->reject();

@@ -2,6 +2,7 @@
 
 #include "core/app.h"
 #include "platform/launch_request.h"
+#include "platform/downloads.h"
 #include "platform/notification_target.h"
 
 #include <QApplication>
@@ -614,6 +615,81 @@ private slots:
         QTRY_COMPARE(saver.released, QList<uint>({1, 2, 3, 4}));
         client_.unregisterService("org.freedesktop.ScreenSaver");
         client_.unregisterObject("/org/freedesktop/ScreenSaver");
+    }
+
+    void transferProgressAndRetry() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        Store store(dir.path());
+        const auto other = store.addProfile("Other");
+        App app(store);
+        const QString path = "/org/freedesktop/Notifications";
+        const QString service = "org.freedesktop.Notifications";
+        Notifications notifications;
+        QVERIFY(client_.registerObject(path, &notifications, QDBusConnection::ExportAllSlots));
+        QVERIFY(client_.registerService(service));
+        const auto retry = [&](uint id) {
+            auto signal = QDBusMessage::createSignal(path, service, "ActionInvoked");
+            signal << id << QStringLiteral("retry");
+            QVERIFY(client_.send(signal));
+        };
+        DesktopServices::notifyTransfer(app, "Disabled", "Hidden");
+        store.setSetting("downloadTransferNotifications", true);
+        DesktopServices::notifyTransfer(app, "Downloading", "First");
+        QTRY_COMPARE(notifications.serial, 1u);
+        DesktopServices::notifyTransfer(app, "Downloading", "Half");
+        QTRY_COMPARE(notifications.body, QString("Half"));
+        QCOMPARE(notifications.serial, 1u);
+        QCOMPARE(notifications.delivered.size(), 2);
+        QVERIFY(!notifications.actions.contains("retry"));
+        DesktopServices::dismissTransfer(app, DesktopServices::TransferAlert::Progress);
+        QTRY_VERIFY(notifications.closed.contains(1));
+
+        Downloads model(app);
+        QSignalSpy requests(&app, &App::resolveRequested);
+        MediaItem video;
+        video.id = "abcdefghijk";
+        video.title = "Fixture";
+        model.enqueue(video);
+        const auto fail = [&](qsizetype count, uint id) {
+            QTRY_COMPARE(requests.size(), count);
+            Source failure;
+            failure.error = "Fixture failure";
+            emit app.resolved(requests.last().first().toULongLong(), failure);
+            QTRY_COMPARE(notifications.serial, id);
+            QCOMPARE(model.state(0), Downloads::State::Failed);
+            QVERIFY(notifications.actions.contains("retry"));
+        };
+        fail(1, 2);
+        retry(2);
+        retry(2);
+        fail(2, 3);
+        model.remove(0);
+        QTRY_VERIFY(notifications.closed.contains(3));
+        model.enqueue(video);
+        fail(3, 4);
+        retry(3);
+        store.setSetting("downloadTransferNotifications", false);
+        QTRY_VERIFY(notifications.closed.contains(4));
+        retry(4);
+        store.setSetting("downloadTransferNotifications", true);
+        model.togglePaused(0);
+        fail(4, 5);
+        QVERIFY(store.switchProfile(other));
+        QTRY_VERIFY(notifications.closed.contains(5));
+        retry(5);
+        store.setSetting("downloadTransferNotifications", true);
+        store.setSetting("incognito", true);
+        DesktopServices::notifyTransfer(app, "Private", "Hidden");
+        store.setSetting("incognito", false);
+        DesktopServices::notifyTransfer(app, "Visible", "Public update");
+        QTRY_COMPARE(notifications.body, QString("Public update"));
+        QCOMPARE(notifications.summary, QString("Visible"));
+        QCOMPARE(notifications.serial, 6u);
+        QCOMPARE(requests.size(), 4);
+        QVERIFY(!notifications.delivered.contains("Private"));
+        client_.unregisterService(service);
+        client_.unregisterObject(path);
     }
 
     void notificationRevocation() {

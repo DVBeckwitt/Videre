@@ -5,6 +5,7 @@
 #include <QAbstractButton>
 #include <QApplication>
 #include <QContextMenuEvent>
+#include <QInputDialog>
 #include <QListView>
 #include <QMenu>
 #include <QMimeData>
@@ -73,6 +74,75 @@ private slots:
         close->click();
         QCOMPARE(requested.size(), 1);
         QCOMPARE(requested.first().first().toString(), "queue");
+    }
+
+    void findAndLockQueue() {
+        QTemporaryDir root;
+        QVERIFY(root.isValid());
+        videre::Store store(root.path());
+        videre::App app(store);
+        app.playQueue(tracks(), 1);
+        std::unique_ptr<QWidget> queue(videre::createQueue(app));
+        auto *list = queue->findChild<QListView *>("queueList");
+        auto *find = queue->findChild<QAction *>("queueFind");
+        auto *jump = queue->findChild<QAction *>("queueJump");
+        auto *lock = queue->findChild<QAction *>("queueLocked");
+        auto *autoplay = queue->findChild<QAction *>("autoplayNext");
+        auto *clear = queue->findChild<QAbstractButton *>("queueClear");
+        QVERIFY(list && find && jump && lock && autoplay && clear);
+        find->trigger();
+        auto *dialog = queue->findChild<QInputDialog *>();
+        QVERIFY(dialog);
+        dialog->setTextValue("ARTIST noR");
+        dialog->accept();
+        QCOMPARE(list->currentIndex().row(), 0);
+        QCOMPARE(app.currentIndex(), 1);
+        jump->trigger();
+        QCOMPARE(list->currentIndex().row(), 1);
+        auto *model = list->model();
+        std::unique_ptr<QMimeData> drag(model->mimeData({model->index(1, 0)}));
+        lock->trigger();
+        QVERIFY(store.setting("queueLocked", false).toBool());
+        QVERIFY(!clear->isEnabled());
+        QTest::keyClick(list, Qt::Key_Up, Qt::AltModifier);
+        QTest::keyClick(list, Qt::Key_Delete);
+        QVERIFY(!model->dropMimeData(drag.get(), Qt::MoveAction, 3, 0, {}));
+        QCOMPARE(app.queue().size(), 3);
+        QCOMPARE(app.queue().at(1).title, "East");
+        lock->trigger();
+        QVERIFY(clear->isEnabled());
+        QVERIFY(autoplay->isChecked());
+        autoplay->trigger();
+        QVERIFY(!store.setting("autoplayNext", true).toBool());
+        store.setSetting("autoplayNext", true);
+        QVERIFY(autoplay->isChecked());
+    }
+
+    void currentRowPausesAndResumes() {
+        QTemporaryDir root;
+        QVERIFY(root.isValid());
+        videre::Store store(root.path());
+        videre::App app(store);
+        app.playQueue(tracks(), 1);
+        std::unique_ptr<QWidget> queue(videre::createQueue(app));
+        auto *list = queue->findChild<QListView *>("queueList");
+        auto *play = queue->findChild<QAbstractButton *>("queuePlay");
+        QVERIFY(list && play);
+        QSignalSpy paused(&app, &videre::App::pauseRequested);
+        QSignalSpy stopped(&app, &videre::App::stopRequested);
+        auto state = app.state();
+        state.status = videre::PlaybackStatus::Playing;
+        app.updateState(state);
+        play->click();
+        QCOMPARE(paused.size(), 1);
+        QVERIFY(paused.takeFirst().first().toBool());
+        state.status = videre::PlaybackStatus::Paused;
+        app.updateState(state);
+        QTest::keyClick(list, Qt::Key_Return);
+        QCOMPARE(paused.size(), 1);
+        QVERIFY(!paused.takeFirst().first().toBool());
+        QVERIFY(stopped.isEmpty());
+        QCOMPARE(app.currentIndex(), 1);
     }
 
     void lyricsFromSelectedSong() {

@@ -27,6 +27,8 @@ public:
     Panel(App &app, QWidget *parent);
 
 private:
+    enum class Playback { Play, Shuffle, Queue };
+
     QWidget *filters();
     QWidget *recapFilters();
     QWidget *recapBody();
@@ -38,7 +40,7 @@ private:
     void showTotals();
     void displayChart();
     void updateActions();
-    void playSelection(bool queue);
+    void playSelection(Playback action);
     void confirmRemoval(bool clearAll, bool oneEvent);
     void exportRecap();
     View view() const;
@@ -80,6 +82,7 @@ private:
     QLabel *topSongs;
     QLabel *topArtists;
     QPushButton *play;
+    QPushButton *shuffle;
     QPushButton *queue;
     QPushButton *rate;
     QPushButton *exportButton;

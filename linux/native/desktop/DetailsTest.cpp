@@ -1,5 +1,6 @@
 #include "Details.h"
 #include "Theme.h"
+#include "core/community.h"
 #include "core/sources.h"
 #include "core/watch.h"
 #include <QComboBox>
@@ -14,6 +15,7 @@
 #include <QMessageBox>
 #include <QPlainTextEdit>
 #include <QPushButton>
+#include <QScrollBar>
 #include <QSignalSpy>
 #include <QTabWidget>
 #include <QTemporaryDir>
@@ -215,6 +217,141 @@ private slots:
         QVERIFY(f.query().continuation.isEmpty());
     }
 
+    void timedCommentsIndexLoadedTopPagesAndFollowOnlyMatchingPlayback() {
+        Fixture f;
+        f.store.setInstances({{"fixture", "Fixture", QUrl("https://fixture.invalid/iv"), {}}});
+        auto item = video();
+        f.view.showVideo(item);
+        QTRY_COMPARE(f.queries.size(), 1);
+        Result metadata;
+        metadata.items = {item};
+        f.respond(metadata);
+        f.tabs->setCurrentIndex(2);
+        QTRY_COMPARE(f.queries.size(), 2);
+        auto *sort = control<QComboBox>(f.view, "Sort comments");
+        auto *panel = control<QTextBrowser>(f.view, "Comments");
+        QVERIFY(sort && panel);
+        const int timed = sort->findData("timed");
+        QVERIFY(timed >= 0);
+        auto comment = [](const QString &id, const QString &body) {
+            MediaItem row;
+            row.kind = Kind::Comment;
+            row.id = id;
+            row.title = id;
+            row.description = body;
+            return row;
+        };
+        Result page;
+        page.items = {comment("Later", "3:40 then 0:30"),
+                      comment("Earlier", "https://fixture.invalid/iv/watch?v=testvideo01&t=10"),
+                      comment("Bad", "0:61 1:62:03 -0:05 +0:06 0:07.50 x0:04 4:00"),
+                      comment("Wrong", "https://youtu.be/testvideo02?t=9 https://example.org/path/0:30"),
+                      comment("Malformed", "https://youtu.be/testvideo01?t=2s1s")};
+        page.continuation = "next";
+        f.respond(page);
+        sort->setCurrentIndex(timed);
+        emit sort->activated(timed);
+        const auto text = panel->toPlainText();
+        QVERIFY(text.contains("Earlier"));
+        QVERIFY(text.indexOf("Earlier") < text.indexOf("Later"));
+        QVERIFY(!text.contains("Bad") && !text.contains("Wrong") && !text.contains("Malformed"));
+        auto *follow = button(f.view, "Follow playback");
+        QVERIFY(follow && !follow->isEnabled());
+        QVERIFY(!panel->document()->find("0:10").charFormat().isAnchor());
+        QSignalSpy seek(&f.app, &App::seekRequested);
+        QSignalSpy resolve(&f.app, &App::resolveRequested);
+        emit panel->anchorClicked(QUrl("timestamp:10000"));
+        QVERIFY(seek.isEmpty() && resolve.isEmpty());
+        auto *more = button(f.view, "Load more");
+        QVERIFY(more);
+        more->click();
+        QTRY_COMPARE(f.queries.size(), 3);
+        QCOMPARE(f.query().options.value("sort").toString(), "top");
+        QCOMPARE(f.query().continuation, "next");
+        page.items = {comment(" Later ", "0:05 duplicate"), comment("Tie", "0:30"),
+                      comment("Final", "https://youtu.be/testvideo01?t=1m2s.")};
+        page.continuation.clear();
+        f.respond(page);
+        QVERIFY(!panel->toPlainText().contains("duplicate"));
+        QVERIFY(panel->toPlainText().contains("Final"));
+        PlayerState state;
+        state.status = PlaybackStatus::Paused;
+        state.seekable = state.hasVideo = true;
+        state.item = item;
+        state.positionMs = 30000;
+        state.durationMs = item.durationMs;
+        f.app.updateState(state);
+        QVERIFY(follow->isEnabled());
+        QCOMPARE(panel->document()->find("0:10").charFormat().anchorHref(), "timestamp:10000");
+        follow->click();
+        auto active = [panel] {
+            return panel->extraSelections().value(0).cursor.selectedText();
+        };
+        QVERIFY(active().contains("Tie"));
+        state.positionMs = 29999;
+        f.app.updateState(state);
+        QVERIFY(active().contains("Earlier"));
+        state.positionMs = 9999;
+        f.app.updateState(state);
+        QVERIFY(panel->extraSelections().isEmpty());
+        state.positionMs = 62000;
+        f.app.updateState(state);
+        QVERIFY(active().contains("Final"));
+        emit panel->anchorClicked(QUrl("timestamp:10000"));
+        QCOMPARE(seek.size(), 1);
+        QCOMPARE(seek.first().first().toLongLong(), 10000);
+        panel->verticalScrollBar()->triggerAction(QAbstractSlider::SliderPageStepSub);
+        QVERIFY(!follow->isChecked());
+        QVERIFY(panel->extraSelections().isEmpty());
+        state.positionMs = 0;
+        f.app.updateState(state);
+        panel->verticalScrollBar()->setValue(panel->verticalScrollBar()->maximum());
+        follow->click();
+        QCOMPARE(panel->verticalScrollBar()->value(), 0);
+        state.item.id = "testvideo02";
+        f.app.updateState(state);
+        QVERIFY(!follow->isEnabled() && !follow->isChecked());
+        QVERIFY(panel->extraSelections().isEmpty());
+        emit panel->anchorClicked(QUrl("timestamp:10000"));
+        QCOMPARE(seek.size(), 1);
+        QVERIFY(resolve.isEmpty());
+        sort->setCurrentIndex(0);
+        emit sort->activated(0);
+        QVERIFY(panel->toPlainText().contains("Bad"));
+        QVERIFY(follow->isHidden());
+        QCOMPARE(f.queries.size(), 3);
+    }
+
+    void timedCommentsNeverRequestAnUnsupportedSort() {
+        Fixture f;
+        f.view.showVideo(video());
+        QTRY_COMPARE(f.queries.size(), 1);
+        f.tabs->setCurrentIndex(2);
+        QTRY_COMPARE(f.queries.size(), 2);
+        auto *sort = control<QComboBox>(f.view, "Sort comments");
+        QVERIFY(sort);
+        sort->setCurrentIndex(1);
+        emit sort->activated(1);
+        QTRY_COMPARE(f.queries.size(), 3);
+        const auto newest = f.id();
+        const int timed = sort->findData("timed");
+        QVERIFY(timed >= 0);
+        sort->setCurrentIndex(timed);
+        emit sort->activated(timed);
+        QTRY_COMPARE(f.queries.size(), 4);
+        QVERIFY(f.cancelled.contains({QVariant::fromValue(newest)}));
+        QCOMPARE(f.query().options.value("sort").toString(), "top");
+        f.respond({});
+        auto *panel = control<QTextBrowser>(f.view, "Comments");
+        QVERIFY(panel && panel->toPlainText().contains("No valid timestamps"));
+        auto live = video("testvideo02");
+        live.live = true;
+        f.view.showVideo(live);
+        f.tabs->setCurrentIndex(2);
+        QCOMPARE(sort->findData("timed"), -1);
+        QVERIFY(!button(f.view, "Follow playback"));
+    }
+
     void transcriptAndStaleResponses() {
         Fixture f;
         auto item = video();
@@ -355,6 +492,91 @@ private slots:
         action->trigger();
         QCOMPARE(requests.size(), 1);
         QCOMPARE(requests.first().first().value<MediaItem>().id, song.id);
+    }
+
+    void communityMatchesLabelExplicitDetailsWithoutHidingOrReloadingThem() {
+        Fixture f;
+        auto &service = CommunityServices::forApp(f.app);
+        QSignalSpy settings(&service, &CommunityServices::itemSettingsRequested);
+        QString label = "Community warning";
+        service.lookup = [&](const MediaItem &item, bool music) {
+            CommunityView match;
+            if (music == (item.kind == Kind::Song || item.kind == Kind::Artist) && !label.isEmpty()) {
+                match.hidden = true;
+                match.labels = {label};
+            }
+            return match;
+        };
+        auto *more = control<QToolButton>(f.view, "More actions");
+        auto *stats = f.view.findChild<QLabel *>("muted");
+        QVERIFY(more && more->menu() && stats);
+        const auto filters = [menu = more->menu()]() -> QAction * {
+            menu->popup(menu->mapToGlobal(QPoint{}));
+            menu->hide();
+            for (auto *action : menu->actions())
+                if (action->text() == "Community filters…")
+                    return action;
+            return nullptr;
+        };
+        auto item = video();
+        item.isPublic = true;
+        f.view.showVideo(item);
+        QTRY_COMPARE(f.queries.size(), 1);
+        QVERIFY(stats->text().contains(label));
+        QVERIFY(button(f.view, "Play"));
+        auto *action = filters();
+        QVERIFY(action);
+        action->trigger();
+        QCOMPARE(settings.size(), 1);
+        QCOMPARE(settings.first().first().value<MediaItem>().id, item.id);
+        QVERIFY(!settings.first().last().toBool());
+        label.clear();
+        emit service.changed();
+        QVERIFY(!stats->text().contains("Community warning"));
+        QVERIFY(!filters());
+        QCoreApplication::processEvents();
+        QCOMPARE(f.queries.size(), 1);
+
+        item.kind = Kind::Channel;
+        item.id = "fixtureChannel";
+        label = "Listed channel";
+        f.view.showChannel(item);
+        QVERIFY(stats->text().contains(label));
+        action = filters();
+        QVERIFY(action);
+        action->trigger();
+        QCOMPARE(settings.size(), 2);
+        QCOMPARE(settings.last().first().value<MediaItem>().kind, Kind::Channel);
+
+        label = "Listed in Music";
+        for (const auto kind : {Kind::Song, Kind::Artist}) {
+            item.kind = kind;
+            if (kind == Kind::Song) {
+                item.id = "fixtureSong";
+                f.view.showVideo(item);
+                QVERIFY(button(f.view, "Play"));
+            } else {
+                item.id = "fixtureArtist";
+                f.view.showChannel(item);
+            }
+            QVERIFY(stats->text().contains(label));
+            action = filters();
+            QVERIFY(action);
+            const int before = settings.size();
+            action->trigger();
+            QCOMPARE(settings.size(), before + 1);
+            QCOMPARE(settings.last().first().value<MediaItem>().kind, kind);
+            QVERIFY(settings.last().last().toBool());
+        }
+        QPointer<QAction> stale(action);
+        item.kind = Kind::LocalVideo;
+        item.url = QUrl::fromLocalFile("/fixture/unopened.mkv");
+        f.view.showVideo(item);
+        QVERIFY(!stats->text().contains(label));
+        if (stale)
+            stale->trigger();
+        QCOMPARE(settings.size(), 4);
+        QVERIFY(!filters());
     }
 
     void channelNotificationsRequireExplicitOptInOnTheSelectedInstance() {
@@ -613,6 +835,52 @@ private slots:
         QVERIFY(f.cancelled.contains({QVariant::fromValue(old)}));
         QCOMPARE(f.query().text, "example");
         QCOMPARE(f.query().options.value("tab").toString(), "search");
+    }
+
+    void privateNotesAndCreatorsStayOutOfPortableProfiles() {
+        Fixture f;
+        QSignalSpy subscriptions(&f.view, &Details::subscribe);
+        const auto note = [&](const MediaItem &item, bool edit) {
+            f.view.showVideo(item);
+            f.tabs->setCurrentIndex(4);
+            if (edit) {
+                auto *panel = control<QTextBrowser>(f.view, "Video notes");
+                QVERIFY(panel);
+                emit panel->anchorClicked(QUrl("edit:0"));
+            } else {
+                auto *add = button(f.view, "Add note");
+                QVERIFY(add);
+                add->click();
+            }
+            auto *dialog = QApplication::activeModalWidget();
+            QVERIFY(dialog);
+            dialog->findChild<QPlainTextEdit *>()->setPlainText("Note for " + item.id);
+            dialog->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Save)->click();
+        };
+        auto item = video();
+        item.isPublic = true;
+        note(item, false);
+        item.id = "testvideo02";
+        item.extra["authenticated"] = true;
+        note(item, false);
+        auto *follow = button(f.view, "Subscribe");
+        QVERIFY(follow);
+        follow->click();
+        QCOMPARE(subscriptions.size(), 1);
+        const auto creator = subscriptions.first().first().value<MediaItem>();
+        QVERIFY(creator.extra.value("authenticated").toBool());
+        QVERIFY(!creator.isPublic);
+        item.id = "testvideo03";
+        item.extra = {};
+        note(item, false);
+        item.extra["isListed"] = false;
+        note(item, true);
+        item.extra = {};
+        note(item, true);
+        QCOMPARE(f.store.count("notes"), 3);
+        const auto rows = f.store.exportProfile().value("collections").toObject().value("notes").toArray();
+        QCOMPARE(rows.size(), 1);
+        QCOMPARE(MediaItem::fromJson(rows.first().toObject()).extra.value("videoId").toString(), "testvideo01");
     }
 
     void notesCapturePositionAndFollowTheProfile() {

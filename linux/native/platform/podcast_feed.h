@@ -47,6 +47,7 @@ struct Subscription {
     int refreshMinutes = 60;
     QDateTime retryAfter;
     int refreshFailures = 0;
+    bool downloadLatest = false;
 
     QDateTime nextRefreshAt() const {
         if (!scheduled(refreshMinutes) || !updated.isValid())

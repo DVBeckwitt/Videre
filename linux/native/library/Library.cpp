@@ -3,6 +3,7 @@
 
 #include "AlbumTags.h"
 #include "Collections.h"
+#include "CompactLyrics.h"
 #include "LibraryDialogs.h"
 #include "LibraryIndex.h"
 #include "LibraryMedia.h"
@@ -219,6 +220,22 @@ class Library final : public QObject {
         loadProfile();
     }
 
+    std::optional<Track> lyricTrack() const {
+        const auto item = activeTrack();
+        if (!view || item.kind != Kind::LocalAudio || !authorized(item))
+            return {};
+        const auto *track = find(item.url.toLocalFile());
+        if (item.extra.contains("cuePath")) {
+            const auto clip = std::find_if(clips.cbegin(), clips.cend(), [&](const auto &row) {
+                return row.path == item.url.toLocalFile() && localId(row) == item.id;
+            });
+            track = clip == clips.cend() ? nullptr : &*clip;
+        }
+        if (!track || localId(*track) != item.id || !current(*track))
+            return {};
+        return *track;
+    }
+
     ~Library() override {
         if (album)
             album->stop.request_stop();
@@ -297,8 +314,12 @@ class Library final : public QObject {
         const auto revision = ++generation;
         catalog.reset(index.tracks());
         const auto active = activeTrack();
-        if (active.extra.value("libraryPath").toBool() && !authorized(active))
-            emit PlaybackSources::forApp(app).localVideoChanged();
+        if (active.extra.value("libraryPath").toBool()) {
+            if (!authorized(active))
+                emit PlaybackSources::forApp(app).localVideoChanged();
+            else if (!active.extra.contains("cuePath"))
+                refreshLocalLyricDisplays(app);
+        }
         const auto &tracks = catalog.tracks();
         auto paths = index.collectionFiles();
         paths.removeIf([this](const QString &path) { return !catalog.allowsCollection(path); });
@@ -359,6 +380,8 @@ class Library final : public QObject {
                     view->setTracks(catalog.tracks());
                 }
                 view->setPlaylists(result.playlists);
+                if (activeTrack().extra.contains("cuePath"))
+                    refreshLocalLyricDisplays(app);
                 if (result.unreadable)
                     view->showError(tr("Skipped %n unreadable playlist or CUE file(s).", nullptr,
                                        int(result.unreadable)));
@@ -424,9 +447,11 @@ class Library final : public QObject {
 
     MediaItem activeTrack() const {
         const auto &source = app.source();
-        return source.extra.contains("localTrack")
-                   ? MediaItem::fromJson(source.extra.value("localTrack").toObject())
-                   : app.state().item;
+        const auto &active = app.state().item;
+        if (active.kind == Kind::Song && active.isPublic && source.item.key() == active.key() &&
+            source.extra.contains("localTrack"))
+            return MediaItem::fromJson(source.extra.value("localTrack").toObject());
+        return active;
     }
 
     std::optional<Source> pairedVideo(const MediaItem &track) {
@@ -532,15 +557,7 @@ class Library final : public QObject {
         } else if (command == "local-video-pair") {
             choosePairing(activeTrack());
         } else if (command == "local-lyrics") {
-            const auto item = activeTrack();
-            const auto *track = find(item.url.toLocalFile());
-            if (item.extra.contains("cuePath")) {
-                const auto clip = std::find_if(clips.cbegin(), clips.cend(), [&](const auto &row) {
-                    return row.path == item.url.toLocalFile() && localId(row) == item.id;
-                });
-                track = clip == clips.cend() ? nullptr : &*clip;
-            }
-            if (track && localId(*track) == item.id && matchesFile(item, index.folders()))
+            if (const auto track = lyricTrack())
                 lyrics(*track);
             else
                 app.notice(tr("Choose an indexed song to open local lyrics."));
@@ -602,34 +619,66 @@ class Library final : public QObject {
                               .trimmed();
         if (name.isEmpty() || profileEpoch != owner || generation != revision)
             return;
-        if (name.size() > 256 || name.contains('\n') || name.contains('\r')) {
-            app.notice(tr("Choose a shorter, single-line playlist name."));
+        if (!recovery::validName(name)) {
+            app.notice(tr("Choose a single-line playlist name of up to 256 characters."));
             return;
         }
-        MediaItem playlist;
-        playlist.kind = Kind::Playlist;
-        playlist.title = name;
-        playlist.id = "playlist:" + name;
-        auto ids = store.collections();
-        for (const auto &entry : store.items("playlists"))
-            ids.append(entry.id);
-        const auto exists = std::find_if(ids.cbegin(), ids.cend(), [&](const auto &id) {
-            return id.startsWith("playlist:") && id.compare(playlist.id, Qt::CaseInsensitive) == 0;
-        });
-        if (exists != ids.cend()) {
-            playlist.id = *exists;
-            playlist.title = playlist.id.mid(9);
+        const auto profile = store.profileId();
+        auto playlists = store.items("playlists");
+        const auto requested = recovery::activePrefix + name;
+        QString collection;
+        bool needsHeader = true;
+        const auto ambiguous = tr("More than one playlist matches this name. Choose a different name.");
+        for (const auto &header : std::as_const(playlists)) {
+            if (header.id.compare(requested, Qt::CaseInsensitive) != 0)
+                continue;
+            if (!needsHeader) {
+                app.notice(ambiguous);
+                return;
+            }
+            collection = header.id;
+            needsHeader = false;
         }
-        if (exists != ids.cend() &&
-            QMessageBox::question(
-                view, tr("Replace playlist"), tr("Replace the saved playlist “%1”?").arg(playlist.title),
-                QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Yes)
-            return;
-        if (owner != profileEpoch || revision != generation)
-            return;
-        store.replace(playlist.id, media(rows));
-        store.save("playlists", playlist);
-        app.notice(tr("Saved %n track(s) to %1.", nullptr, int(rows.size())).arg(name));
+        for (const auto &key : store.collections()) {
+            if (!key.startsWith(recovery::activePrefix) || key.compare(requested, Qt::CaseInsensitive) != 0)
+                continue;
+            if (!collection.isEmpty() && collection != key) {
+                app.notice(ambiguous);
+                return;
+            }
+            collection = key;
+        }
+        const bool exists = !collection.isEmpty();
+        if (!exists)
+            collection = requested;
+        const auto title = collection.mid(recovery::activePrefix.size());
+        if (exists) {
+            QMessageBox confirm(QMessageBox::Question, tr("Replace playlist"),
+                                tr("Replace the songs in “%1”?").arg(title),
+                                QMessageBox::Yes | QMessageBox::Cancel, view);
+            confirm.setTextFormat(Qt::PlainText);
+            confirm.setDefaultButton(QMessageBox::Cancel);
+            connect(&store, &Store::profileAboutToChange, &confirm, &QMessageBox::reject);
+            connect(&store, &Store::collectionChanged, &confirm, [&](const QString &changed) {
+                if (changed == "playlists" || changed.compare(collection, Qt::CaseInsensitive) == 0)
+                    confirm.reject();
+            });
+            if (confirm.exec() != QMessageBox::Yes || owner != profileEpoch || revision != generation)
+                return;
+        }
+        QMap<QString, Items> changes{{collection, media(rows)}};
+        if (needsHeader) {
+            MediaItem playlist;
+            playlist.kind = Kind::Playlist;
+            playlist.title = title;
+            playlist.id = collection;
+            playlists.prepend(playlist);
+            changes.insert("playlists", playlists);
+        }
+        QString error;
+        const auto saved = store.replaceCollections(profile, changes, &error);
+        if (owner == profileEpoch)
+            app.notice(saved ? tr("Saved %n track(s) to %1.", nullptr, int(rows.size())).arg(title) : error);
     }
 
     void importList() {
@@ -892,11 +941,14 @@ class Library final : public QObject {
                         if (track.path != result.replacement->path)
                             updatedPaths.insert(track.path, result.replacement->path);
                         const auto warning = reconcile(track.path, localItem(*result.replacement));
-                        success = true;
-                        auto message = tr("Updated %1.").arg(QFileInfo(result.replacement->path).fileName());
-                        if (!warning.isEmpty())
-                            message += ' ' + warning;
-                        app.notice(message);
+                        success = owner == profileEpoch;
+                        if (success) {
+                            auto message =
+                                tr("Updated %1.").arg(QFileInfo(result.replacement->path).fileName());
+                            if (!warning.isEmpty())
+                                message += ' ' + warning;
+                            app.notice(message);
+                        }
                     } else {
                         app.notice(result.error.isEmpty() ? tr("The updated song is unavailable.")
                                                           : result.error);
@@ -934,17 +986,19 @@ class Library final : public QObject {
                 return;
             if (choice == QMessageBox::Yes && available()) {
                 const auto warning = reconcile(previous, candidate);
-                if (!warning.isEmpty())
+                if (owner == profileEpoch && !warning.isEmpty())
                     app.notice(warning);
             } else if (choice == QMessageBox::No && moves.value(previous) == it.value()) {
                 moves.remove(previous);
                 store.setSetting(moveKey, moves);
-                view->setRepairCount(int(moves.size()));
+                if (view && owner == profileEpoch)
+                    view->setRepairCount(int(moves.size()));
             }
         }
     }
 
     QString reconcile(const QString &path, const MediaItem &replacement) {
+        const auto owner = profileEpoch;
         QString warning;
         const auto previous = QUrl::fromLocalFile(path);
         Track previousTrack;
@@ -959,17 +1013,28 @@ class Library final : public QObject {
             QString error;
             if (!VideoPairings(store.profileDir()).move(old.id, replacement.id, &error))
                 warning = tr("Could not move the video pairing. %1").arg(error);
-            const auto draft = store.setting("localLyrics:" + old.id);
-            if (draft.isValid() && !store.setting("localLyrics:" + replacement.id).isValid()) {
-                store.setSetting("localLyrics:" + replacement.id, draft);
-                store.setSetting("localLyrics:" + old.id, {});
+            for (const auto prefix : {"localLyrics:", "music-lyrics-timing-"}) {
+                const auto source = prefix + old.id;
+                const auto target = prefix + replacement.id;
+                const auto value = store.setting(source);
+                if (!value.isValid() || store.setting(target).isValid())
+                    continue;
+                store.setSetting(target, value);
+                if (owner != profileEpoch)
+                    return {};
+                store.setSetting(source, {});
+                if (owner != profileEpoch)
+                    return {};
             }
         }
         app.replaceLocalFile(previous, replacement);
+        if (owner != profileEpoch)
+            return {};
         replaceReferences({{previous, replacement}});
-        if (moves.remove(path)) {
+        if (owner == profileEpoch && moves.remove(path)) {
             store.setSetting(moveKey, moves);
-            view->setRepairCount(int(moves.size()));
+            if (view && owner == profileEpoch)
+                view->setRepairCount(int(moves.size()));
         }
         return warning;
     }
@@ -1020,6 +1085,14 @@ class Library final : public QObject {
 };
 
 }
+
+std::optional<Track> activeLyricTrack(App &app) {
+    for (const auto child : app.children())
+        if (const auto *library = dynamic_cast<const Library *>(child))
+            return library->lyricTrack();
+    return {};
+}
+
 }
 
 namespace videre {

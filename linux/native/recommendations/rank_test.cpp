@@ -516,6 +516,8 @@ private slots:
         options.nowMs += 35 * minute;
         auto track = song("track", "A");
         track.extra["watchedAt"] = options.nowMs - minute;
+        track.extra["playlistId"] = "local:previous";
+        track.extra["playlistTitle"] = "Old playlist";
         track.extra["playedMs"] = 0;
         track.extra["musicPlays"] = QJsonArray{
             QJsonObject{{"timeMs", options.nowMs - 7 * day}, {"durationMs", 100'000}, {"playedMs", 85'000}},
@@ -527,6 +529,9 @@ private slots:
         QVERIFY(shelves.dailyMixes.isEmpty());
         QVERIFY(!shelves.onRepeat.first().extra.contains("musicPlays"));
         QVERIFY(!shelves.onRepeat.first().extra.contains("watchedAt"));
+        QVERIFY(!shelves.onRepeat.first().extra.contains("playlistId"));
+        QVERIFY(!shelves.onRepeat.first().extra.contains("playlistTitle"));
+        QVERIFY(!shelves.timeOfDay.first().extra.contains("playlistId"));
         QVERIFY(track.extra.contains("musicPlays"));
         const auto ranked = rankRecommendations({track}, {track}, {}, {}, {}, 1, options);
         QCOMPARE(signal(ranked.first()), "repeat");
@@ -534,6 +539,23 @@ private slots:
         QVERIFY(musicShelves({track}, {track}, options).onRepeat.isEmpty());
         const auto neutral = rankRecommendations({track}, {track}, {}, {}, {}, 1, options);
         QCOMPARE(signal(neutral.first()), "discovery");
+    }
+
+    void privateRingPlaysNeverPromoteAPublicTrack() {
+        auto track = played(song("track", "A"), minute, 0);
+        track.isPublic = true;
+        track.extra["musicPlays"] = QJsonArray{
+            QJsonObject{{"timeMs", now - 7 * day}, {"durationMs", 100'000}, {"playedMs", 85'000},
+                        {"authenticated", true}},
+            QJsonObject{{"timeMs", now - 5 * minute}, {"durationMs", 100'000}, {"playedMs", 55'000},
+                        {"isListed", false}}};
+        const auto shelves = musicShelves({track}, {}, fixedClock());
+        QVERIFY(shelves.onRepeat.isEmpty());
+        auto plain = track;
+        plain.extra.remove("musicPlays");
+        const auto ranked = rankRecommendations({plain}, {track}, {}, {}, {}, 1, fixedClock());
+        const auto baseline = rankRecommendations({plain}, {plain}, {}, {}, {}, 1, fixedClock());
+        QCOMPARE(score(ranked.first()), score(baseline.first()));
     }
 
     void invalidRingRowsDoNotCount() {
@@ -623,6 +645,9 @@ private slots:
         auto unlisted = publicVideo("five", "E", "Conference project");
         unlisted.extra["isListed"] = false;
         auto contact = publicVideo("six", "F", "name＠example.org");
+        auto restricted = publicVideo("seven", "G", "Astronomy");
+        restricted.extra["authenticated"] = true;
+        QVERIFY(videoDiscoveryQueries({}, {restricted}, {}, {}, fixedClock()).isEmpty());
         const Items events{played(local), played(fileUrl), played(path), played(privateVideo), played(unlisted), played(contact)};
         const auto queries = videoDiscoveryQueries(events, {}, {}, {"user＠site.org", "file:///folder/file"}, fixedClock());
         QVERIFY(queries.isEmpty());

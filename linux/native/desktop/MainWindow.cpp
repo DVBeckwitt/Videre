@@ -3,9 +3,11 @@
 #include "Details.h"
 #include "DiscoveryBar.h"
 #include "Navigation.h"
+#include "PlaylistResume.h"
 #include "Settings.h"
 #include "Theme.h"
 #include "VideoFilters.h"
+#include "core/community.h"
 #include "core/discovery.h"
 #include "core/modules.h"
 #include "recommendations/preferences.h"
@@ -44,6 +46,7 @@ using namespace std::chrono_literals;
 struct Location {
     QString route;
     MediaItem item;
+    bool searchDraft = false;
 
     bool isSearch() const { return route == "search" || route == "music-search"; }
     bool isDetail() const { return route == "details" || route == "channel"; }
@@ -103,6 +106,7 @@ private:
     void setProfile();
     void manageProfiles();
     void resetProfile();
+    void retireSearch(bool discardDrafts);
     void search(const QString &text, bool music);
     void navigate(Page page, const MediaItem &item);
     void showLocation(const Location &location, bool allowResume = false);
@@ -199,15 +203,31 @@ MainWindow::MainWindow(App &app, const Views &views)
     connect(&app_, &App::notification, this, &MainWindow::notify);
     connect(&app_, &App::stateChanged, this, &MainWindow::syncTransport);
     connect(&app_, &App::queueChanged, this, &MainWindow::syncTransport);
+    connect(&app_, &App::accountSessionChanged, this, [this](const QString &instanceId) {
+        const auto retired = [&](const Location &location) {
+            return location.item.instanceId == instanceId && location.item.extra.value("authenticated").toBool();
+        };
+        history_.removeIf(retired);
+        forward_.removeIf(retired);
+        if (retired(current_)) {
+            if (!history_.isEmpty() && history_.last().route == "playlists")
+                history_.removeLast();
+            showLocation({"playlists", {}});
+        } else {
+            header_->setBackEnabled(queueOpen_ || !history_.isEmpty());
+        }
+    });
+    connect(&CommunityServices::forApp(app_), &CommunityServices::changed, this, &MainWindow::updateDiscovery);
     connect(&store_, &Store::profileAboutToChange, this, &MainWindow::resetProfile);
     connect(&store_, &Store::profileChanged, this, [this] {
         updateTheme(store_);
         setProfile();
     });
     connect(&store_, &Store::instancesChanged, this, [this] {
+        retireSearch(false);
         if (current_.route.isEmpty())
             openStartupPage();
-        else if (current_.route != "local-feed") {
+        else if (current_.route != "local-feed" && !current_.isSearch()) {
             if (stack_->currentWidget() != catalog_)
                 browser_->clear();
             if (stack_->currentWidget() == catalog_ || current_.isDetail())
@@ -224,7 +244,9 @@ MainWindow::MainWindow(App &app, const Views &views)
         if ((current_.route == "home" && key == "homeSections") ||
             (current_.route == "music" && (key == "musicSections" || key == "musicPlaylistShortcuts")))
             updateDiscovery();
-        if (key == "incognito" && current_.route != "local-feed") {
+        if (changesSearchScope(key))
+            retireSearch(key == "incognito" && !store_.setting(key).toBool());
+        if (key == "incognito" && current_.route != "local-feed" && !current_.isSearch()) {
             if (stack_->currentWidget() != catalog_)
                 browser_->clear();
             else
@@ -233,10 +255,11 @@ MainWindow::MainWindow(App &app, const Views &views)
                    || key == "hideLive" || key == "recommendations") {
             refreshRoute("home");
             refreshRoute("music");
-        } else if (key == "interests" || key == preferences::enabledKey(false)
+        } else if (key == "discoveryTopics" || key == "discoverySubscriptions" || key == "discoveryRelated"
+                   || key == "interests" || key == preferences::enabledKey(false)
                    || key == preferences::importedKey(false) || key == preferences::timelineKey(false)) {
             refreshRoute("home");
-        } else if (key == "musicInterests" || key == "musicSurface" || key == "musicVariety"
+        } else if (key == "discoveryMusic" || key == "musicInterests" || key == "musicSurface" || key == "musicVariety"
                    || key == preferences::enabledKey(true) || key == preferences::importedKey(true)
                    || key == preferences::timelineKey(true) || key == preferences::starters || key == preferences::excluded) {
             refreshRoute("music");
@@ -393,9 +416,11 @@ Items MainWindow::continuingVideos() const {
         item.extra["positionMs"] = bookmarks.value(item.key());
     const auto watched = catalog_->watchedIds(candidates);
     const VideoFilters filters(store_.items("filters"));
+    const auto &community = CommunityServices::forApp(app_);
     Items videos;
     for (const auto &item : std::as_const(candidates)) {
-        if (watched.contains(item.id) || filters.visibility(item) != VideoFilters::Visibility::Show)
+        if (watched.contains(item.id) || filters.visibility(item) != VideoFilters::Visibility::Show
+            || (item.kind == Kind::Video && !item.url.isLocalFile() && community.view(item).hidden))
             continue;
         videos.append(item);
         if (videos.size() == shelfLimit)
@@ -431,7 +456,7 @@ void MainWindow::updateDiscovery() {
                     add(tr("Continue watching · %1 (%2%)").arg(item.title, QString::number(percent)), [this, item] {
                         const auto latest = store_.progress(item);
                         if (partialPlayback(latest, item.durationMs))
-                            app_.play(item, latest);
+                            app_.play(withoutPlaybackContext(item), latest);
                         else
                             updateDiscovery();
                     });
@@ -537,6 +562,28 @@ void MainWindow::toggleQueue() {
         views_.queue->setFocus(Qt::ShortcutFocusReason);
 }
 
+void MainWindow::retireSearch(bool discardDrafts) {
+    if (discardDrafts) {
+        header_->setQuery({});
+        const auto search = [](const Location &location) { return location.isSearch(); };
+        history_.removeIf(search);
+        forward_.removeIf(search);
+        header_->setBackEnabled(queueOpen_ || !history_.isEmpty());
+        if (current_.isSearch())
+            current_.item = {};
+    } else {
+        for (auto *locations : {&history_, &forward_})
+            for (auto &location : *locations)
+                location.searchDraft = location.isSearch();
+    }
+    if (current_.isSearch() && !current_.searchDraft) {
+        current_.searchDraft = true;
+        browser_->showSearchDraft();
+    } else if (browser_->isSearch()) {
+        browser_->clear();
+    }
+}
+
 void MainWindow::search(const QString &text, bool music) {
     if (text.trimmed().isEmpty()) {
         header_->setQuery({});
@@ -610,7 +657,9 @@ void MainWindow::showLocation(const Location &location, bool allowResume) {
             details_->showVideo(item);
     } else {
         stack_->setCurrentWidget(catalog_);
-        if (!allowResume || !browser_->canResume(route, item))
+        if (current_.searchDraft)
+            browser_->showSearchDraft();
+        else if (!allowResume || !browser_->canResume(route, item))
             browser_->open(route, item);
     }
     queueOpen_ = false;

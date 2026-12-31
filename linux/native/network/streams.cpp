@@ -1019,8 +1019,12 @@ Source Streams::resolve(const QJsonObject &metadata, const MediaItem &item, cons
                                     [](const Candidate &c) { return c.stream.audioOnly; });
     QJsonArray tracks;
     const bool standaloneAudio = download && audioOnly && item.kind == Kind::Video;
-    if (download)
+    if (download) {
+        const int requested = quality.downloadAudioKbps;
         quality = {};
+        if (audioOnly && (requested == 64 || requested == 128))
+            quality.audioKbps = requested;
+    }
     const qint64 audioLimit = quality.audioKbps > 0 ? qint64(quality.audioKbps) * 1000 : quality.audioKbps;
     qsizetype picture = 0, soundtrack = -1;
     int height = 0, bitrate = 0;

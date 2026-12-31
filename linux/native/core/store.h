@@ -49,7 +49,7 @@ signals:
     void profileAboutToChange();
     void profileChanged();
     void profileRemoved(const QString &profile, const QStringList &enabledSettings);
-    void historyErased(const QString &videoId);
+    void historyErased(const QString &videoId, bool portable = true);
     void musicHistoryErased(const QString &trackId, qint64 playedAt);
     void instancesChanged();
     void settingChanged(const QString &key);

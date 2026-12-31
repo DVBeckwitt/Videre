@@ -4,6 +4,7 @@
 #include "Navigation.h"
 #include "Settings.h"
 #include "translation.h"
+#include "core/community.h"
 #include "core/modules.h"
 
 #include <QCheckBox>
@@ -459,6 +460,9 @@ private slots:
             auto item = video(id);
             item.kind = kind;
             item.durationMs = 100'000;
+            item.extra["playlistId"] = "PLold";
+            item.extra["playlistTitle"] = "Old playlist";
+            item.extra["source"] = "autoplay";
             f.store.setProgress(item, position);
             f.store.save("history", item);
             return item;
@@ -509,7 +513,76 @@ private slots:
         resume()->click();
         QCOMPARE(f.app.state().item.id, partial.id);
         QCOMPARE(f.app.state().positionMs, 48'000);
+        for (const auto field : {"playlistId", "playlistTitle", "positionMs", "source"})
+            QVERIFY(!f.app.state().item.extra.contains(field));
         QCOMPARE(f.stack->currentWidget(), f.views.player);
+    }
+
+    void communityChangesUpdateDiscoveryWithoutNetworkOrLibraryEdits() {
+        Fixture f;
+        auto &community = CommunityServices::forApp(f.app);
+        auto partial = video("partial");
+        partial.durationMs = 100'000;
+        f.store.setProgress(partial, 40'000);
+        f.store.save("history", partial);
+        f.store.setSetting("homeSections", QStringList{"continueWatching"});
+        auto *bar = f.window->findChild<QWidget *>("discoveryBar");
+        QVERIFY(bar && bar->isVisible());
+        QSignalSpy queries(&f.app, &App::queryRequested);
+        QSignalSpy resolves(&f.app, &App::resolveRequested);
+        f.store.setInstances({instance()});
+        QTRY_COMPARE(queries.size(), 1);
+        queries.clear();
+        community.lookup = [](const MediaItem &item, bool music) {
+            return CommunityView{!music && item.authorId == "channel", {}};
+        };
+        emit community.changed();
+        QVERIFY(!bar->isVisible());
+        QCOMPARE(f.store.progress(partial), 40'000);
+        community.lookup = {};
+        emit community.changed();
+        QVERIFY(bar->isVisible());
+        QApplication::processEvents();
+        QVERIFY(queries.isEmpty() && resolves.isEmpty());
+
+        const auto now = QDateTime::currentDateTimeUtc();
+        auto addSong = [&](const QString &artist, int secondsAgo) {
+            auto song = video(artist);
+            song.kind = Kind::Song;
+            song.author = artist;
+            song.authorId = artist;
+            song.durationMs = 100'000;
+            song.extra["playedMs"] = 90'000;
+            song.extra["watchedAt"] = now.addSecs(-secondsAgo).toString(Qt::ISODateWithMs);
+            f.store.save("history", song);
+            return song;
+        };
+        const auto hidden = addSong("Hidden", 420);
+        const auto visible = addSong("Visible", 60);
+        f.store.save("playlist:Saved", hidden);
+        f.store.setSetting("musicPlaylistShortcuts", QStringList{"playlist:Saved"});
+        f.store.setSetting("musicSections", QStringList{"onRepeat", "dailyMixes", "playlists"});
+        f.app.navigate(Page::Music);
+        QTRY_COMPARE(queries.size(), 1);
+        queries.clear();
+        auto choice = [bar](int index) {
+            return bar->findChild<QPushButton *>("discoveryChoice-" + QString::number(index));
+        };
+        QVERIFY(choice(1) && choice(1)->accessibleName().contains(hidden.author));
+        community.lookup = [](const MediaItem &item, bool music) {
+            return CommunityView{music && item.authorId == "Hidden", {}};
+        };
+        emit community.changed();
+        QVERIFY(choice(0) && choice(1) && !choice(2));
+        QCOMPARE(choice(0)->text(), "On repeat");
+        QCOMPARE(choice(1)->text(), "Playlist · Saved");
+        QCOMPARE(f.store.count("playlist:Saved"), 1);
+        QCOMPARE(f.store.count("history"), 3);
+        QApplication::processEvents();
+        QVERIFY(queries.isEmpty() && resolves.isEmpty());
+        choice(0)->click();
+        QCOMPARE(f.app.queue().size(), 1);
+        QCOMPARE(f.app.queue().first().id, visible.id);
     }
 
     void musicShortcutsOpenOnlySelectedLocalPlaylists() {
@@ -664,6 +737,88 @@ private slots:
         QCOMPARE(list->model()->rowCount(), 2);
         QCOMPARE(queries.size(), 0);
         QCOMPARE(f.field->text(), "piano");
+    }
+
+    void searchDestinationChangesRequireExplicitSubmission_data() {
+        QTest::addColumn<bool>("music");
+        QTest::newRow("watch") << false;
+        QTest::newRow("music") << true;
+    }
+
+    void searchDestinationChangesRequireExplicitSubmission() {
+        QFETCH(bool, music);
+        Fixture f;
+        f.store.setInstances({instance()});
+        QSignalSpy queries(&f.app, &App::queryRequested);
+        auto *list = f.catalog->findChild<QListView *>("catalogResults");
+        QVERIFY(list);
+        f.submit("original", music);
+        QTRY_COMPARE(queries.size(), 1);
+        Result page;
+        page.instanceId = instance().id;
+        page.items = {video("first")};
+        page.continuation = "second";
+        emit f.app.queryFinished(queries.takeFirst().first().toULongLong(), page);
+        QCOMPARE(list->model()->rowCount(), 1);
+        emit f.catalog->moreRequested();
+        QTRY_COMPARE(queries.size(), 1);
+        const auto pending = queries.takeFirst().first().toULongLong();
+        QSignalSpy cancelled(&f.app, &App::cancelRequested);
+        f.field->setText("unfinished");
+        f.store.setInstances({{"new", "New", QUrl("https://second.invalid"), {}}});
+        QVERIFY(cancelled.contains({QVariant::fromValue(pending)}));
+        emit f.app.queryFinished(pending, page);
+        emit f.catalog->moreRequested();
+        f.store.setSetting("network/proxyHost", "proxy.invalid");
+        f.store.setSetting("network/proxyPort", 9080);
+        f.store.setSetting("network/proxyEnabled", true);
+        QApplication::processEvents();
+        QVERIFY(queries.isEmpty());
+        QCOMPARE(list->model()->rowCount(), 0);
+        QCOMPARE(f.field->text(), "unfinished");
+        QTest::keyClick(f.field, Qt::Key_Return);
+        QTRY_COMPARE(queries.size(), 1);
+        const auto request = queries.takeFirst();
+        const auto next = request.last().value<Query>();
+        QCOMPARE(next.type, music ? QueryType::MusicSearch : QueryType::Search);
+        QCOMPARE(next.text, "unfinished");
+        QCOMPARE(next.page, 1);
+        QVERIFY(next.continuation.isEmpty() && next.instanceId.isEmpty());
+        page.instanceId = "new";
+        emit f.app.queryFinished(request.first().toULongLong(), page);
+        QCOMPARE(list->model()->rowCount(), 1);
+        f.app.navigate(Page::Player);
+        f.store.setSetting("country", "CA");
+        emit f.app.windowRequested("back");
+        QCOMPARE(f.field->text(), "unfinished");
+        QCOMPARE(list->model()->rowCount(), 0);
+        emit f.catalog->moreRequested();
+        QApplication::processEvents();
+        QVERIFY(queries.isEmpty());
+    }
+
+    void privateSearchDraftsDoNotSurviveLeavingIncognito() {
+        Fixture f;
+        f.store.setInstances({instance()});
+        f.app.navigate(Page::Downloads);
+        f.store.setSetting("incognito", true);
+        QSignalSpy queries(&f.app, &App::queryRequested);
+        f.submit("private", true);
+        QTRY_COMPARE(queries.size(), 1);
+        queries.clear();
+        f.submit("other private");
+        QTRY_COMPARE(queries.size(), 1);
+        queries.clear();
+        f.field->setText("unsubmitted private text");
+        f.store.setSetting("incognito", false);
+        QVERIFY(f.field->text().isEmpty());
+        emit f.app.windowRequested("back");
+        QCOMPARE(f.stack->currentWidget(), f.views.downloads);
+        QTest::keyClick(f.window.get(), Qt::Key_Right, Qt::AltModifier);
+        QApplication::processEvents();
+        QVERIFY(f.field->text().isEmpty());
+        QVERIFY(queries.isEmpty());
+        QCOMPARE(f.store.count("searchHistory"), 0);
     }
 
     void filteredPagesAndMixedMusicHome() {
@@ -880,6 +1035,45 @@ private slots:
         QVERIFY(list);
         QCOMPARE(list->model()->rowCount(), 1);
         QCOMPARE(list->model()->index(0, 0).data().toString(), "New name");
+    }
+
+    void accountSessionChangesRetirePrivateNavigation() {
+        Fixture f;
+        f.store.setInstances({instance()});
+        auto item = video("private");
+        item.instanceId = "fixture";
+        item.isPublic = false;
+        item.extra["authenticated"] = true;
+        auto playlist = item;
+        playlist.kind = Kind::Playlist;
+        playlist.id = "private-list";
+
+        f.app.navigate(Page::Downloads);
+        f.app.navigate(Page::Details, playlist);
+        f.app.navigate(Page::Player);
+        f.app.navigate(Page::Details, item);
+        f.app.navigate(Page::LocalMusic);
+        emit f.app.windowRequested("back");
+        QVERIFY(qobject_cast<Details *>(f.stack->currentWidget()));
+        emit f.app.accountSessionChanged("other", false);
+        QVERIFY(qobject_cast<Details *>(f.stack->currentWidget()));
+        emit f.app.windowRequested("back");
+        QCOMPARE(f.stack->currentWidget(), f.views.player);
+
+        emit f.app.accountSessionChanged("fixture", false);
+        emit f.app.windowRequested("back");
+        QCOMPARE(f.stack->currentWidget(), f.views.downloads);
+        QTest::keyClick(f.window.get(), Qt::Key_Right, Qt::AltModifier);
+        QCOMPARE(f.stack->currentWidget(), f.views.player);
+        QTest::keyClick(f.window.get(), Qt::Key_Right, Qt::AltModifier);
+        QCOMPARE(f.stack->currentWidget(), f.views.localMusic);
+
+        f.app.navigate(Page::Details, item);
+        QVERIFY(qobject_cast<Details *>(f.stack->currentWidget()));
+        emit f.app.accountSessionChanged("fixture", true);
+        QCOMPARE(f.stack->currentWidget(), f.catalog);
+        emit f.app.windowRequested("back");
+        QCOMPARE(f.stack->currentWidget(), f.views.localMusic);
     }
 
     void accountSessionChangesRetirePrivateResults() {

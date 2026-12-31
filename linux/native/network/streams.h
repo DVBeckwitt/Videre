@@ -12,6 +12,7 @@ struct PlaybackQuality {
     static constexpr int dataSaver = -1;
     int videoHeight = 0;
     int audioKbps = 0;
+    int downloadAudioKbps = 0;
 };
 
 class Streams final : public QObject {

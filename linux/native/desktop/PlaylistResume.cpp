@@ -1,9 +1,19 @@
 #include "PlaylistResume.h"
+#include "core/durable.h"
 #include "core/store.h"
 
 #include <QRegularExpression>
 
 namespace videre {
+
+MediaItem withoutPlaybackContext(MediaItem item) {
+    for (const auto key : {"watchedAt", "positionMs", "playedMs", "skipped", "musicPlays", "source",
+                           "playlistId", "playlistTitle"}) {
+        if (item.extra.contains(key))
+            item.extra.remove(key);
+    }
+    return item;
+}
 
 bool validResumePlaylistId(const QString &id) {
     static const QRegularExpression pattern(R"(\A(?:local:|PL|UU|LL|FL|RD|OLAK5uy_)[A-Za-z0-9_-]{1,240}\z)");
@@ -25,8 +35,7 @@ std::optional<PlaylistPosition> playlistPosition(const Store &store, const QStri
             if (item.extra.value("playlistId").toString() != playlistId)
                 continue;
             if (!item.isPlayable() || item.kind == Kind::Episode || item.live || item.durationMs <= 0
-                || item.id.isEmpty() || item.extra.value("authenticated").toBool()
-                || !item.extra.value("isListed").toBool(true)
+                || item.id.isEmpty() || restrictedPlaybackOrigin(item)
                 || (item.isAudio() && store.setting("musicHistoryRecordingPaused", false).toBool())
                 || (!collection.isEmpty() && !store.contains(collection, item)))
                 return {};

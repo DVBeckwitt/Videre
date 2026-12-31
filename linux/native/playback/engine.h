@@ -69,6 +69,7 @@ public:
     void addSubtitle(const QUrl &url);
     void setSubtitleDelay(double seconds);
     void setSubtitleScale(double factor);
+    void setSubtitleBackground(bool enabled);
     void setAudioDelay(double seconds);
 
     [[nodiscard]] QList<Track> videoTracks() const;

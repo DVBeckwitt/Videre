@@ -46,7 +46,9 @@ Controller::Controller(App &app, QObject *parent)
         if (enabled.contains(saved))
             forgetProfile(id);
     });
-    connect(&store, &Store::historyErased, this, [this](const QString &videoId) {
+    connect(&store, &Store::historyErased, this, [this](const QString &videoId, bool portable) {
+        if (!portable)
+            return;
         const auto collection = store.setting("syncCollection").toString();
         if (collection.isEmpty())
             return;

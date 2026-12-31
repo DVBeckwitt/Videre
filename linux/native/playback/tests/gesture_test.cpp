@@ -1,10 +1,14 @@
 #include "playback/transport.h"
+#include "core/sources.h"
 
+#include <QApplication>
 #include <QLabel>
+#include <QMouseEvent>
 #include <QSignalSpy>
 #include <QSlider>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QTimer>
 #include <QToolButton>
 
 using namespace videre;
@@ -76,9 +80,33 @@ private slots:
         p.state.item.id = "replacement";
         p.app.updateState(p.state);
         QVERIFY(!next->isDown());
+        const QPointF center = next->rect().center();
+        QMouseEvent move(QEvent::MouseMove, center, next->mapToGlobal(center), Qt::NoButton,
+                         Qt::LeftButton, Qt::NoModifier);
+        QApplication::sendEvent(next, &move);
+        QVERIFY(!next->isDown());
         QTest::mouseRelease(next, Qt::LeftButton);
         QCOMPARE(seeks.size(), 0);
         QCOMPARE(p.app.currentIndex(), 0);
+    }
+
+    void holdsRequireFiniteSeekableMusic() {
+        MusicPlayer p;
+        auto *next = p.button("nextTrack");
+        auto *timer = p.transport.findChild<QTimer *>(QString(), Qt::FindDirectChildrenOnly);
+        QVERIFY(next && timer);
+        QTest::mousePress(next, Qt::LeftButton);
+        QVERIFY(timer->isActive());
+        p.state.item.live = true;
+        p.app.updateState(p.state);
+        QVERIFY(!timer->isActive());
+        QVERIFY(!next->isDown());
+        QTest::mouseRelease(next, Qt::LeftButton);
+        QCOMPARE(p.app.currentIndex(), 0);
+        QTest::mousePress(next, Qt::LeftButton);
+        QVERIFY(!timer->isActive());
+        QTest::mouseRelease(next, Qt::LeftButton);
+        QCOMPARE(p.app.currentIndex(), 1);
     }
 
     void contextualStepAndLimits() {
@@ -112,6 +140,73 @@ private slots:
         QVERIFY(!back->isEnabled() && !forward->isEnabled());
     }
 
+    void inlineLyricsRespectPrivacyAndSpace() {
+        MusicPlayer p;
+        QWidget window;
+        PlaybackTransport bar(p.app, false, &window);
+        window.resize(900, 110);
+        bar.resize(860, bar.height());
+        QSignalSpy events(&p.app, &App::windowRequested);
+        auto &sources = PlaybackSources::forApp(p.app);
+        auto *line = bar.findChild<QLabel *>("miniPlayerLyric");
+        QVERIFY(line);
+        QVERIFY(!p.transport.findChild<QLabel *>("miniPlayerLyric"));
+        window.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        const auto send = [&] { emit sources.lyricLineChanged(p.state.item.key(), "  <test>\nline "); };
+        send();
+        QVERIFY(line->isHidden());
+        QVERIFY(events.isEmpty());
+        p.store.setSetting("miniPlayerLyrics", true);
+        QTRY_COMPARE(events.size(), 1);
+        QCOMPARE(events.last().first().toString(), "mini-lyrics-show");
+        send();
+        QVERIFY(line->isVisible());
+        QCOMPARE(line->textFormat(), Qt::PlainText);
+        QCOMPARE(line->text(), "<test> line");
+        emit sources.lyricLineChanged("different", "unrelated");
+        QCOMPARE(line->text(), "<test> line");
+        bar.resize(639, bar.height());
+        QTRY_VERIFY(line->isHidden());
+        QCOMPARE(events.last().first().toString(), "mini-lyrics-hide");
+        bar.resize(640, bar.height());
+        QTRY_COMPARE(events.last().first().toString(), "mini-lyrics-show");
+        QVERIFY(line->text().isEmpty());
+        send();
+        QVERIFY(line->isVisible());
+        p.store.setSetting("incognito", true);
+        send();
+        QVERIFY(line->isHidden());
+        QVERIFY(line->text().isEmpty());
+        p.store.setSetting("incognito", false);
+        send();
+        QVERIFY(line->isVisible());
+        p.state.item.id = "next";
+        p.app.updateState(p.state);
+        QVERIFY(line->isHidden());
+        send();
+        p.state.casting = true;
+        p.app.updateState(p.state);
+        QVERIFY(line->isHidden());
+        QCOMPARE(events.last().first().toString(), "mini-lyrics-hide");
+        p.state.casting = false;
+        p.app.updateState(p.state);
+        QCOMPARE(events.last().first().toString(), "mini-lyrics-show");
+        send();
+        window.hide();
+        QVERIFY(line->isHidden());
+        QCOMPARE(events.last().first().toString(), "mini-lyrics-hide");
+        window.show();
+        QTRY_COMPARE(events.last().first().toString(), "mini-lyrics-show");
+        send();
+        QVERIFY(line->isVisible());
+        auto font = bar.font();
+        font.setPixelSize(52);
+        bar.setFont(font);
+        QTRY_VERIFY(line->isHidden());
+        QCOMPARE(events.last().first().toString(), "mini-lyrics-hide");
+    }
+
     void previewTracksDragAcrossClockUpdates() {
         MusicPlayer p;
         auto *slider = p.transport.findChild<QSlider *>("playerSeek");
@@ -128,6 +223,12 @@ private slots:
         QCOMPARE(slider->value(), 26000);
         QCOMPARE(elapsed->text(), "0:26");
         QCOMPARE(seeks.size(), 0);
+        p.transport.setSeekPreview(50000);
+        slider->setSliderDown(true);
+        p.transport.setSeekPreview(-1);
+        slider->setSliderDown(false);
+        p.app.updateState(p.state);
+        QCOMPARE(slider->value(), 26000);
     }
 };
 

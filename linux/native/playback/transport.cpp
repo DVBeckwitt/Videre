@@ -1,4 +1,5 @@
 #include "transport.h"
+#include "core/sources.h"
 #include "transport_button.h"
 #include "waveform_slider.h"
 
@@ -16,6 +17,110 @@
 namespace videre {
 
 using Button = TransportButton;
+
+namespace {
+class MiniLyrics final : public QLabel {
+public:
+    MiniLyrics(App &app, QWidget &bar, QHBoxLayout &timeline)
+        : QLabel(&bar), app_(app), bar_(bar), timeline_(timeline) {
+        setObjectName("miniPlayerLyric");
+        setTextFormat(Qt::PlainText);
+        setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+        hide();
+        bar_.installEventFilter(this);
+        connect(&app.store(), &Store::settingChanged, this, [this](const QString &key) {
+            if (key == "miniPlayerLyrics" || key == "incognito")
+                configure();
+        });
+        connect(&app.store(), &Store::profileAboutToChange, this, [this] {
+            enabled_ = false;
+            updateVisibility();
+        });
+        connect(&app.store(), &Store::profileChanged, this, &MiniLyrics::configure);
+        connect(&app_, &App::stopRequested, this, &MiniLyrics::reset);
+        connect(&app_, &App::stateChanged, this, [this](const PlayerState &state) {
+            if (state.casting != casting_) {
+                casting_ = state.casting;
+                updateVisibility();
+            }
+            if (!isHidden() && (!eligible(state) || key_ != state.item.key()))
+                reset();
+        });
+        connect(&PlaybackSources::forApp(app_), &PlaybackSources::lyricLineChanged, this,
+                [this](const QString &key, const QString &line) {
+            const auto &state = app_.state();
+            if (!available_ || !eligible(state) || key != state.item.key())
+                return;
+            const auto text = line.simplified();
+            if (text.isEmpty())
+                return reset();
+            key_ = key;
+            setText(text);
+            show();
+        });
+        configure();
+    }
+
+private:
+    static bool eligible(const PlayerState &state) {
+        return !state.casting && (state.item.kind == Kind::Song || state.item.kind == Kind::LocalAudio) &&
+               (state.status == PlaybackStatus::Playing || state.status == PlaybackStatus::Paused);
+    }
+
+    void reset() {
+        key_.clear();
+        clear();
+        hide();
+    }
+
+    void configure() {
+        casting_ = app_.state().casting;
+        enabled_ = app_.store().setting("miniPlayerLyrics", false).toBool() &&
+                   !app_.store().setting("incognito", false).toBool();
+        updateVisibility();
+    }
+
+    void updateVisibility(bool hidden = false) {
+        const bool visible = !hidden && enabled_ && !casting_ && bar_.isVisible() && !bar_.window()->isMinimized() &&
+                             bar_.width() >= 640 &&
+                             bar_.layout()->contentsRect().height() - timeline_.sizeHint().height() >=
+                                 2 * bar_.fontMetrics().height();
+        if (available_ == visible)
+            return;
+        available_ = visible;
+        if (!visible)
+            reset();
+        emit app_.windowRequested(visible ? "mini-lyrics-show" : "mini-lyrics-hide");
+    }
+
+    bool eventFilter(QObject *watched, QEvent *event) override {
+        if (watched == &bar_) {
+            switch (event->type()) {
+            case QEvent::Show:
+            case QEvent::Hide:
+            case QEvent::WindowStateChange:
+            case QEvent::Resize:
+            case QEvent::FontChange:
+            case QEvent::StyleChange:
+                updateVisibility(event->type() == QEvent::Hide);
+                break;
+            default:
+                break;
+            }
+        }
+        return false;
+    }
+
+    App &app_;
+    QWidget &bar_;
+    QHBoxLayout &timeline_;
+    QString key_;
+    bool enabled_ = false;
+    bool available_ = false;
+    bool casting_ = false;
+};
+}
+
 
 PlaybackTransport::PlaybackTransport(App &app, bool expanded, QWidget *parent)
     : QWidget(parent), app_(app), expanded_(expanded), hold_(new QTimer(this)) {
@@ -80,7 +185,11 @@ PlaybackTransport::PlaybackTransport(App &app, bool expanded, QWidget *parent)
         title_ = new QLabel(this);
         title_->setTextFormat(Qt::PlainText);
         title_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-        row->addWidget(title_, 3);
+        auto *labels = new QVBoxLayout;
+        labels->setSpacing(0);
+        labels->addWidget(title_);
+        labels->addWidget(new MiniLyrics(app, *this, *timeline));
+        row->addLayout(labels, 3);
     } else {
         row->addStretch();
     }

@@ -6,7 +6,9 @@
 #include "podcast_store.h"
 
 #include <QAction>
+#include <QCheckBox>
 #include <QComboBox>
+#include <QCryptographicHash>
 #include <QDeadlineTimer>
 #include <QDialogButtonBox>
 #include <QDir>
@@ -21,6 +23,7 @@
 #include <QMenu>
 #include <QMessageBox>
 #include <QPlainTextEdit>
+#include <QPointer>
 #include <QProgressDialog>
 #include <QPushButton>
 #include <QSaveFile>
@@ -36,13 +39,18 @@ namespace {
 
 using namespace podcasts;
 
+QString showId(const QUrl &url) {
+    return QString::fromLatin1(QCryptographicHash::hash(url.toEncoded(), QCryptographicHash::Sha256).toHex());
+}
+
 QString timeLabel(qint64 seconds) {
     return QString("%1:%2").arg(seconds / 60).arg(seconds % 60, 2, 10, QChar('0'));
 }
 
 class PodcastsPage final : public QWidget {
 public:
-    PodcastsPage(App &app, QWidget *parent) : QWidget(parent), app_(app), store_(app.store()) {
+    PodcastsPage(App &app, QWidget *parent, std::function<void(const QString &)> disableDownloads)
+        : QWidget(parent), app_(app), store_(app.store()), disableDownloads_(std::move(disableDownloads)) {
         setObjectName("podcastsPage");
         auto *layout = new QVBoxLayout(this);
         auto *bar = new QHBoxLayout;
@@ -138,6 +146,24 @@ public:
         showActions->addWidget(unsubscribe_);
         connect(unsubscribe_, &QPushButton::clicked, this, [this] { unsubscribe(); });
         pane->addLayout(showActions);
+        downloadLatest_ = new QCheckBox(tr("Download the newest episode on refresh"));
+        downloadLatest_->setObjectName("downloadLatestPodcast");
+        downloadLatest_->setToolTip(tr("Only new releases with a publication date are downloaded. "
+                                       "Turning this off pauses pending automatic downloads for this show."));
+        connect(downloadLatest_, &QCheckBox::clicked, this, [this](bool enabled) {
+            if (!currentShow())
+                return;
+            auto &show = shows_[showsList_->currentRow()];
+            if (!cache_->setDownloadLatest(show.url, enabled)) {
+                downloadLatest_->setChecked(show.downloadLatest);
+                status_->setText(tr("Could not save this podcast’s download preference."));
+                return;
+            }
+            show.downloadLatest = enabled;
+            if (!enabled && disableDownloads_)
+                disableDownloads_(showId(show.url));
+        });
+        pane->addWidget(downloadLatest_);
         search_ = new QLineEdit;
         search_->setClearButtonEnabled(true);
         search_->setPlaceholderText(tr("Filter episodes by title or notes"));
@@ -209,6 +235,11 @@ public:
                     schedule();
             } else if (key == "podcastNotifications")
                 notifications_->setChecked(store_.setting(key).toBool());
+            if (key == "incognito") {
+                if (disableDownloads_ && store_.setting(key).toBool())
+                    disableDownloads_({});
+                setBusy();
+            }
             if (key == "incognito" || key == "resumePlayback" || key == "rememberHistory")
                 selectEpisode();
         });
@@ -279,6 +310,7 @@ private:
         const auto *selected = currentShow();
         episodes_ = selected ? cache_->episodes(selected->url) : QList<Episode>();
         frequency_->setCurrentIndex(selected ? frequency_->findData(selected->refreshMinutes) : -1);
+        downloadLatest_->setChecked(selected && selected->downloadLatest);
         int row = 0;
         {
             QSignalBlocker block(episodesList_);
@@ -377,6 +409,7 @@ private:
         refreshAll_->setEnabled(available && !shows_.isEmpty());
         refresh_->setEnabled(available && currentShow());
         frequency_->setEnabled(available && currentShow());
+        downloadLatest_->setEnabled(available && currentShow() && !store_.setting("incognito", false).toBool());
         unsubscribe_->setEnabled(available && currentShow());
         cancel_->setVisible(batch_ != nullptr);
     }
@@ -479,8 +512,11 @@ private:
     void complete(const Subscription &item, const Feed &feed) {
         pending_.removeFirst();
         QSet<QString> known;
-        const bool notify = automatic_ && !store_.setting("incognito", false).toBool() &&
-                            store_.setting("podcastNotifications", false).toBool();
+        const bool incognito = store_.setting("incognito", false).toBool();
+        const bool notify = automatic_ && !incognito && store_.setting("podcastNotifications", false).toBool();
+        std::optional<MediaItem> download;
+        if (item.downloadLatest && !incognito)
+            download = cache_->latestDownload(feed);
         if (notify) {
             const auto episodes = cache_->episodes(item.url);
             for (const auto &old : episodes)
@@ -488,6 +524,15 @@ private:
         }
         if (cache_->save(feed)) {
             ++saved_;
+            if (download && !store_.contains("downloads", *download) &&
+                !store_.contains("downloadQueue", *download)) {
+                download->extra.insert("automaticEpisode", true);
+                download->extra.insert("podcastShowId", showId(item.url));
+                QPointer<QObject> batch(batch_);
+                emit app_.downloadRequested(*download);
+                if (!batch || batch != batch_)
+                    return;
+            }
             if (notify) {
                 for (const auto &episode : feed.episodes)
                     if (!known.contains(episode.id)) {
@@ -552,6 +597,8 @@ private:
             status_->setText(tr("Could not remove the subscription."));
             return;
         }
+        if (disableDownloads_)
+            disableDownloads_(showId(url));
         status_->setText(tr("Subscription removed."));
         reload();
     }
@@ -775,6 +822,7 @@ private:
 
     App &app_;
     Store &store_;
+    std::function<void(const QString &)> disableDownloads_;
     std::unique_ptr<PodcastStore> cache_;
     QList<Subscription> shows_;
     QList<Episode> episodes_;
@@ -793,12 +841,15 @@ private:
     QLabel *status_;
     QLineEdit *search_;
     QComboBox *frequency_;
+    QCheckBox *downloadLatest_;
     QListWidget *showsList_, *episodesList_;
     QPlainTextEdit *notes_;
 };
 
 }
 
-QWidget *createPodcastsPage(App &app, QWidget *parent) { return new PodcastsPage(app, parent); }
+QWidget *createPodcastsPage(App &app, QWidget *parent, std::function<void(const QString &)> disableDownloads) {
+    return new PodcastsPage(app, parent, std::move(disableDownloads));
+}
 
 }

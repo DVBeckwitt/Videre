@@ -1,4 +1,5 @@
 #include "network/catalog.h"
+#include "core/community_rules.h"
 
 #include <QCoreApplication>
 #include <QDateTime>
@@ -308,8 +309,13 @@ QUrl thumbnail(const Instance &instance, const QJsonArray &images) {
     return best;
 }
 
-QJsonObject details(const QJsonObject &data) {
+QJsonObject details(const QJsonObject &data, Kind kind) {
     QJsonObject extra;
+    if (kind != Kind::Comment) {
+        const auto authorUrl = community::canonicalAuthorUrl(data.value("authorUrl").toString());
+        if (!authorUrl.isEmpty())
+            extra.insert("authorUrl", authorUrl);
+    }
     for (const auto key : {"viewCount", "likeCount", "dislikeCount", "subCount", "videoCount", "index",
                            "premiereTimestamp", "commentCount"}) {
         const auto count = integer(data.value(key), -1);
@@ -472,7 +478,7 @@ MediaItem video(const Instance &instance, const QJsonObject &data, bool asSong, 
     const auto seconds = integer(data.value("lengthSeconds"));
     if (seconds > 0 && seconds <= std::numeric_limits<qint64>::max() / 1000)
         item.durationMs = seconds * 1000;
-    item.extra = details(data);
+    item.extra = details(data, item.kind);
     if (data.value("type").toString() == "shortVideo")
         item.extra.insert("isShort", true);
     const auto track = data.value("musicMetadata").toObject();
@@ -504,7 +510,7 @@ MediaItem channel(const Instance &instance, const QJsonObject &data, bool asArti
     item.isPublic = !restricted(data);
     item.description = description(data, "description");
     item.thumbnail = thumbnail(instance, data.value("authorThumbnails").toArray());
-    item.extra = details(data);
+    item.extra = details(data, item.kind);
     return item;
 }
 
@@ -529,7 +535,7 @@ MediaItem playlist(const Instance &instance, const QJsonObject &data, bool asMus
             item.thumbnail =
                 thumbnail(instance, entries.first().toObject().value("videoThumbnails").toArray());
     }
-    item.extra = details(data);
+    item.extra = details(data, item.kind);
     if (asMusic)
         item.extra.insert("music", true);
     if (account)
@@ -550,7 +556,7 @@ MediaItem comment(const Instance &instance, const QJsonObject &data) {
     item.authorId = data.value("authorId").toString();
     item.instanceId = instance.id;
     item.thumbnail = thumbnail(instance, data.value("authorThumbnails").toArray());
-    item.extra = details(data);
+    item.extra = details(data, item.kind);
     const auto replies = data.value("replies").toObject();
     const auto token = replies.value("continuation").toString();
     if (!token.isEmpty())

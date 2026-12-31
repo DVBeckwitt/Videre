@@ -3,6 +3,8 @@
 #include "AccountHistory.h"
 #include "PlaylistResume.h"
 #include "Subscriptions.h"
+#include "core/community.h"
+#include "core/durable.h"
 #include "core/sources.h"
 #include "core/watch.h"
 
@@ -13,6 +15,7 @@
 #include <QHBoxLayout>
 #include <QInputDialog>
 #include <QJsonArray>
+#include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
@@ -25,14 +28,18 @@
 #include <QRegularExpression>
 #include <QResizeEvent>
 #include <QScrollBar>
+#include <QSet>
 #include <QSignalBlocker>
 #include <QStyle>
 #include <QTabBar>
 #include <QTabWidget>
 #include <QTextBrowser>
 #include <QToolButton>
+#include <QUrlQuery>
 #include <QUuid>
 #include <QVBoxLayout>
+#include <algorithm>
+#include <optional>
 #include <utility>
 
 namespace videre {
@@ -293,13 +300,17 @@ QTextBrowser *textPanel(const QString &name) {
     return panel;
 }
 
-void insertLinkedText(QTextCursor &cursor, const QString &text, const QString &href) {
+QTextCharFormat linkFormat(const QString &href) {
     QTextCharFormat link;
     link.setAnchor(true);
     link.setAnchorHref(href);
     link.setFontWeight(QFont::DemiBold);
     link.setFontUnderline(true);
-    cursor.insertText(text, link);
+    return link;
+}
+
+void insertLinkedText(QTextCursor &cursor, const QString &text, const QString &href) {
+    cursor.insertText(text, linkFormat(href));
 }
 
 void insertTimestamps(QTextCursor &cursor, const QString &text, qint64 duration) {
@@ -318,6 +329,78 @@ void insertTimestamps(QTextCursor &cursor, const QString &text, qint64 duration)
         last = match.capturedEnd();
     }
     cursor.insertText(text.mid(last), QTextCharFormat());
+}
+
+qint64 linkedCommentTime(QString address, const QString &videoId, const QUrl &provider) {
+    static const QRegularExpression punctuation(R"([.,!?;:)\]]+$)");
+    address.remove(punctuation);
+    if (!address.contains("://"))
+        address.prepend(address.startsWith("//") ? "https:" : "https://");
+    const QUrl url(address, QUrl::StrictMode);
+    if (!url.isValid() || (url.scheme() != "https" && url.scheme() != "http") || url.authority().contains('@'))
+        return -1;
+    auto path = url.path(QUrl::FullyEncoded);
+    const auto port = url.scheme() == "https" ? 443 : 80;
+    const bool shortHost = url.host() == "youtu.be";
+    if (shortHost || url.host() == "youtube.com" || url.host() == "www.youtube.com"
+        || url.host() == "m.youtube.com" || url.host() == "music.youtube.com") {
+        if (url.port(port) != port)
+            return -1;
+    } else {
+        if (url.host() != provider.host() || url.scheme() != provider.scheme()
+            || url.port(port) != provider.port(port))
+            return -1;
+        auto prefix = provider.path(QUrl::FullyEncoded);
+        while (prefix.endsWith('/'))
+            prefix.chop(1);
+        if (!path.startsWith(prefix + '/'))
+            return -1;
+        path.remove(0, prefix.size());
+    }
+    const QUrlQuery query(url);
+    if (path.endsWith('/'))
+        path.chop(1);
+    const bool sameVideo = shortHost ? path == "/" + videoId
+        : (path == "/watch" && query.queryItemValue("v") == videoId)
+            || path == "/shorts/" + videoId || path == "/live/" + videoId
+            || path == "/embed/" + videoId || path == "/v/" + videoId;
+    if (!sameVideo)
+        return -1;
+    static const QRegularExpression time(R"(^(?:(\d{1,9})|(?=\d)(?:(\d{1,6})h)?(?:(\d{1,6})m)?(?:(\d{1,6})s)?)$)");
+    for (const auto &value : {query.queryItemValue("t"), query.queryItemValue("start"),
+                              query.queryItemValue("time_continue"), QUrlQuery(url.fragment()).queryItemValue("t")}) {
+        const auto match = time.match(value);
+        if (match.hasMatch())
+            return 1000 * (match.captured(1).toLongLong() + match.captured(2).toLongLong() * 3600
+                + match.captured(3).toLongLong() * 60 + match.captured(4).toLongLong());
+    }
+    return -1;
+}
+
+qint64 earliestCommentTime(const QString &text, const MediaItem &item, const QUrl &provider) {
+    static const QRegularExpression token(
+        R"((?<![\w@.:/-])((?:(?:https?:)?//|(?:[\w-]+\.)+[\w-]+)[^\s<>"']*)|(?<![\w.:/@+=-])(\d+):([0-5]\d)(?::([0-5]\d))?(?![\w/]|\.\d|:[^\s]|:$))",
+        QRegularExpression::CaseInsensitiveOption);
+    auto earliest = item.durationMs;
+    auto matches = token.globalMatch(text);
+    while (matches.hasNext()) {
+        const auto match = matches.next();
+        if (!match.captured(1).isEmpty()) {
+            const auto ms = linkedCommentTime(match.captured(1), item.id, provider);
+            if (ms >= 0)
+                earliest = qMin(earliest, ms);
+            continue;
+        }
+        bool valid;
+        const auto first = match.captured(2).toLongLong(&valid);
+        const auto second = match.captured(3).toInt();
+        const bool hours = !match.captured(4).isEmpty();
+        const auto unit = hours ? 3600000 : 60000;
+        const auto remainder = 1000 * (hours ? second * 60 + match.captured(4).toInt() : second);
+        if (valid && first <= (earliest - remainder) / unit)
+            earliest = qMin(earliest, first * unit + remainder);
+    }
+    return earliest < item.durationMs ? earliest : -1;
 }
 
 QString timecode(qint64 ms) {
@@ -340,12 +423,17 @@ void playTimestamp(App &app, const MediaItem &item, const QUrl &url) {
         app.play(item, position);
 }
 
+bool musicDetails(const MediaItem &item) {
+    return item.kind == Kind::Song || item.kind == Kind::Artist;
+}
+
 MediaItem creatorFor(const MediaItem &item) {
     MediaItem creator;
     creator.kind = item.isAudio() ? Kind::Artist : Kind::Channel;
     creator.id = item.authorId;
     creator.title = item.author.isEmpty() ? item.authorId : item.author;
     creator.instanceId = item.instanceId;
+    preserveOrigin(creator, item);
     return creator;
 }
 
@@ -371,13 +459,39 @@ public:
         status_->setObjectName("muted");
         toolbar->addWidget(sort_);
         toolbar->addWidget(status_, 1);
+        follow_ = new QPushButton(tr("Follow playback"));
+        follow_->setCheckable(true);
+        follow_->hide();
+        toolbar->addWidget(follow_);
         layout->addLayout(toolbar);
         panel_ = textPanel(replies ? tr("Replies") : tr("Comments"));
         layout->addWidget(panel_);
         more_ = new QPushButton;
         layout->addWidget(more_, 0, Qt::AlignHCenter);
         connect(more_, &QPushButton::clicked, this, &Discussion::request);
+        connect(follow_, &QPushButton::toggled, this, [this](bool follow) {
+            follow_->setText(follow ? tr("Pause follow") : tr("Follow playback"));
+            if (follow)
+                syncPlayback();
+            else
+                clearHighlight();
+        });
+        if (!replies) {
+            connect(&app_, &App::stateChanged, this, &Discussion::syncPlayback);
+            auto pause = [this] { follow_->setChecked(false); };
+            connect(panel_->verticalScrollBar(), &QScrollBar::actionTriggered, this, pause);
+            connect(panel_->verticalScrollBar(), &QScrollBar::sliderPressed, this, pause);
+            panel_->installEventFilter(this);
+            panel_->viewport()->installEventFilter(this);
+        }
         connect(sort_, &QComboBox::activated, this, [this] {
+            follow_->setChecked(false);
+            follow_->hide();
+            if (query_.options.value("sort").toString() == providerSort()) {
+                if (query_.page > 1)
+                    render(0);
+                return;
+            }
             cancel(app_, pending_);
             query_.continuation.clear();
             query_.page = 1;
@@ -400,7 +514,11 @@ public:
                     window()->close();
                 emit owner_.activated(creator);
             } else if (url.scheme() == "replies" && index < threads_.size()) {
+                follow_->setChecked(false);
                 openThread(threads_.at(index));
+            } else if (timed()) {
+                if (url.scheme() == "timestamp" && canSeek() && index < item_.durationMs)
+                    emit app_.seekRequested(index);
             } else {
                 playTimestamp(app_, item_, url);
             }
@@ -415,24 +533,185 @@ public:
             thread_->close();
         query_ = {};
         item_ = {};
-        authors_.clear();
-        threads_.clear();
-        panel_->clear();
+        resetRows();
         sort_->setCurrentIndex(0);
+        sort_->removeItem(sort_->findData("timed"));
     }
 
     void load(const MediaItem &item, const QString &continuation = {}) {
         if (!query_.id.isEmpty() || item.id.isEmpty())
             return;
-        item_ = item;
         query_.id = item.id;
+        updateMedia(item);
         query_.type = QueryType::Comments;
         query_.instanceId = item.instanceId;
         query_.continuation = continuation;
         request();
     }
 
+    void updateMedia(const MediaItem &item) {
+        if (query_.id.isEmpty() || query_.id != item.id)
+            return;
+        if (item.durationMs != item_.durationMs)
+            clearIndex();
+        item_ = item;
+        const bool available = !sort_->isHidden() && item.kind == Kind::Video && item.durationMs > 0
+            && !item.live && !item.extra.value("isUpcoming").toBool();
+        const auto index = sort_->findData("timed");
+        if (available && index < 0)
+            sort_->addItem(tr("Timed"), "timed");
+        if (!available && index >= 0) {
+            if (timed()) {
+                follow_->setChecked(false);
+                follow_->hide();
+                sort_->setCurrentIndex(0);
+                if (query_.page > 1)
+                    render(0);
+            }
+            sort_->removeItem(index);
+        }
+        if (timed() && query_.page > 1)
+            render(0);
+    }
+
 private:
+    struct Anchor {
+        qint64 ms;
+        qsizetype row;
+        int start = 0;
+        int end = 0;
+    };
+
+    bool timed() const { return sort_->currentData().toString() == "timed"; }
+    QString providerSort() const { return timed() ? "top" : sort_->currentData().toString(); }
+
+    bool canSeek() const {
+        const auto &state = app_.state();
+        return state.seekable && state.hasVideo && state.item.kind == Kind::Video && !state.item.live
+            && !state.item.extra.value("isUpcoming").toBool() && state.item.id == item_.id
+            && (state.status == PlaybackStatus::Playing || state.status == PlaybackStatus::Paused);
+    }
+
+    bool eventFilter(QObject *watched, QEvent *event) override {
+        if (follow_->isChecked()) {
+            if (event->type() == QEvent::Wheel)
+                follow_->setChecked(false);
+            if (event->type() == QEvent::KeyPress) {
+                const int key = static_cast<QKeyEvent *>(event)->key();
+                if (key == Qt::Key_PageUp || key == Qt::Key_PageDown || key == Qt::Key_Home
+                    || key == Qt::Key_End || key == Qt::Key_Up || key == Qt::Key_Down)
+                    follow_->setChecked(false);
+            }
+        }
+        return QWidget::eventFilter(watched, event);
+    }
+
+    void hideEvent(QHideEvent *event) override {
+        follow_->setChecked(false);
+        QWidget::hideEvent(event);
+    }
+
+    void clearHighlight() {
+        active_.reset();
+        panel_->setExtraSelections({});
+    }
+
+    QTextCharFormat timeFormat(qint64 ms, bool enabled) const {
+        if (enabled)
+            return linkFormat("timestamp:" + QString::number(ms));
+        QTextCharFormat format;
+        format.setForeground(palette().placeholderText());
+        format.setToolTip(tr("Play this video to seek to a comment."));
+        return format;
+    }
+
+    void syncPlayback() {
+        if (follow_->isHidden())
+            return;
+        const bool enabled = canSeek();
+        if (enabled != follow_->isEnabled()) {
+            follow_->setEnabled(enabled);
+            if (!enabled)
+                follow_->setChecked(false);
+            QTextCursor cursor(panel_->document());
+            cursor.beginEditBlock();
+            for (const auto &anchor : std::as_const(anchors_)) {
+                cursor.setPosition(anchor.start);
+                cursor.setPosition(anchor.start + timecode(anchor.ms).size(), QTextCursor::KeepAnchor);
+                cursor.setCharFormat(timeFormat(anchor.ms, enabled));
+            }
+            cursor.endEditBlock();
+        }
+        if (!follow_->isChecked())
+            return;
+        const auto next = std::upper_bound(anchors_.cbegin(), anchors_.cend(), app_.state().positionMs,
+            [](qint64 ms, const Anchor &anchor) { return ms < anchor.ms; });
+        const auto row = next - anchors_.cbegin() - 1;
+        if (active_ == row)
+            return;
+        auto *scroll = panel_->verticalScrollBar();
+        if (row < 0) {
+            clearHighlight();
+            active_ = row;
+            scroll->setValue(0);
+            return;
+        }
+        active_ = row;
+        const auto &anchor = anchors_.at(row);
+        QTextEdit::ExtraSelection highlight;
+        highlight.format.setBackground(palette().highlight());
+        highlight.format.setForeground(palette().highlightedText());
+        highlight.cursor = QTextCursor(panel_->document());
+        highlight.cursor.setPosition(anchor.start);
+        const auto top = panel_->cursorRect(highlight.cursor).top();
+        highlight.cursor.setPosition(anchor.end, QTextCursor::KeepAnchor);
+        const auto bottom = panel_->cursorRect(highlight.cursor).bottom();
+        panel_->setExtraSelections({highlight});
+        if (top < 0 || bottom >= panel_->viewport()->height())
+            scroll->setValue(scroll->value() + top);
+    }
+
+    void resetRows() {
+        follow_->setChecked(false);
+        follow_->hide();
+        rows_.clear();
+        clearIndex();
+        authors_.clear();
+        threads_.clear();
+        panel_->clear();
+    }
+
+    void clearIndex() {
+        anchors_.clear();
+        indexedIds_.clear();
+        indexedRows_ = 0;
+    }
+
+    void indexRows() {
+        if (indexedRows_ == rows_.size())
+            return;
+        QUrl provider;
+        for (const auto &instance : app_.store().instances()) {
+            if (instance.id == query_.instanceId)
+                provider = instance.url;
+        }
+        for (qsizetype row = indexedRows_; row < rows_.size(); ++row) {
+            const auto &comment = rows_.at(row);
+            const auto id = comment.id.trimmed();
+            if (indexedIds_.contains(id))
+                continue;
+            const auto ms = earliestCommentTime(comment.description, item_, provider);
+            if (ms < 0)
+                continue;
+            if (!id.isEmpty())
+                indexedIds_.insert(id);
+            anchors_.append({ms, row});
+        }
+        indexedRows_ = rows_.size();
+        std::stable_sort(anchors_.begin(), anchors_.end(),
+            [](const Anchor &a, const Anchor &b) { return a.ms < b.ms; });
+    }
+
     void openThread(const QString &continuation) {
         auto *dialog = new QDialog(this);
         dialog->setWindowTitle(tr("Replies"));
@@ -450,20 +729,18 @@ private:
     void request() {
         if (pending_)
             return;
-        if (query_.page == 1) {
-            authors_.clear();
-            threads_.clear();
-            panel_->clear();
-        }
+        if (query_.page == 1)
+            resetRows();
         status_->setText(tr("Loading…"));
         status_->setToolTip({});
         more_->hide();
-        query_.options["sort"] = sort_->currentData().toString();
+        query_.options["sort"] = providerSort();
         pending_ = app_.query(query_);
     }
 
     void receive(const Result &result) {
-        if (!result.error.isEmpty()) {
+        failed_ = !result.error.isEmpty();
+        if (failed_) {
             status_->clear();
             if (query_.page == 1)
                 panel_->setPlainText(result.error);
@@ -475,15 +752,49 @@ private:
             more_->show();
             return;
         }
-        const auto offset = panel_->verticalScrollBar()->value();
+        const auto from = rows_.size();
+        for (const auto &comment : result.items) {
+            if (comment.kind == Kind::Comment)
+                rows_.append(comment);
+        }
+        more_->setText(tr("Load more"));
+        more_->setVisible(!result.continuation.isEmpty() && query_.continuation != result.continuation);
+        query_.continuation = result.continuation;
+        if (!result.instanceId.isEmpty() && result.instanceId != query_.instanceId) {
+            query_.instanceId = result.instanceId;
+            clearIndex();
+        }
+        ++query_.page;
+        render(timed() ? 0 : from);
+    }
+
+    void render(qsizetype from) {
+        const bool byTime = timed();
+        const auto offset = from || byTime ? panel_->verticalScrollBar()->value() : 0;
+        if (!from) {
+            clearHighlight();
+            authors_.clear();
+            threads_.clear();
+            panel_->clear();
+        }
+        if (byTime) {
+            indexRows();
+            follow_->setEnabled(canSeek());
+        }
+        const auto size = byTime ? anchors_.size() : rows_.size();
         QTextCursor cursor(panel_->document());
         cursor.movePosition(QTextCursor::End);
         cursor.beginEditBlock();
-        for (const auto &comment : result.items) {
-            if (comment.kind != Kind::Comment)
-                continue;
+        for (qsizetype index = from; index < size; ++index) {
+            auto *anchor = byTime ? &anchors_[index] : nullptr;
+            const auto &comment = rows_.at(anchor ? anchor->row : index);
             if (!cursor.atStart())
                 cursor.insertText("\n\n", QTextCharFormat());
+            if (anchor) {
+                anchor->start = cursor.position();
+                cursor.insertText(timecode(anchor->ms), timeFormat(anchor->ms, follow_->isEnabled()));
+                cursor.insertText("   ", QTextCharFormat());
+            }
             const auto name = comment.title.isEmpty() ? comment.author : comment.title;
             if (comment.authorId.isEmpty()) {
                 QTextCharFormat author;
@@ -491,7 +802,9 @@ private:
                 cursor.insertText(name, author);
             } else {
                 insertLinkedText(cursor, name, "author:" + QString::number(authors_.size()));
-                authors_.append(creatorFor(comment));
+                auto author = creatorFor(comment);
+                preserveOrigin(author, item_);
+                authors_.append(author);
             }
             const auto published = comment.extra.value("publishedText").toString();
             if (!published.isEmpty())
@@ -500,7 +813,10 @@ private:
             if (likes > 0)
                 cursor.insertText(tr("   ·   %1 likes").arg(locale().toString(likes)), QTextCharFormat());
             cursor.insertText("\n", QTextCharFormat());
-            insertTimestamps(cursor, comment.description, item_.durationMs);
+            if (anchor)
+                cursor.insertText(comment.description, QTextCharFormat());
+            else
+                insertTimestamps(cursor, comment.description, item_.durationMs);
             const auto replies = comment.extra.value("replies").toObject();
             const auto token = replies.value("continuation").toString();
             if (!token.isEmpty() && !sort_->isHidden()) {
@@ -508,16 +824,25 @@ private:
                 insertLinkedText(cursor, tr("View replies"), "replies:" + QString::number(threads_.size()));
                 threads_.append(token);
             }
+            if (anchor)
+                anchor->end = cursor.position();
         }
+        if (byTime && !size)
+            cursor.insertText(tr("No valid timestamps in the loaded comments."));
         cursor.endEditBlock();
         panel_->verticalScrollBar()->setValue(offset);
-        status_->setText(cursor.atStart() ? tr("No comments yet") : QString());
-        more_->setText(tr("Load more"));
-        more_->setVisible(!result.continuation.isEmpty() && query_.continuation != result.continuation);
-        query_.continuation = result.continuation;
-        if (!result.instanceId.isEmpty())
-            query_.instanceId = result.instanceId;
-        ++query_.page;
+        follow_->setVisible(byTime && size);
+        syncPlayback();
+        if (pending_ || failed_)
+            return;
+        if (byTime) {
+            status_->setText(more_->isHidden() ? tr("Uses Top comments available from your provider.")
+                : tr("Uses loaded Top comments from your provider. More comments are available."));
+            status_->setToolTip(status_->text());
+        } else {
+            status_->setText(cursor.atStart() ? tr("No comments yet") : QString());
+            status_->setToolTip({});
+        }
     }
 
     App &app_;
@@ -529,6 +854,13 @@ private:
     QLabel *status_;
     QTextBrowser *panel_;
     QPushButton *more_;
+    QPushButton *follow_;
+    Items rows_;
+    QList<Anchor> anchors_;
+    QSet<QString> indexedIds_;
+    qsizetype indexedRows_ = 0;
+    std::optional<qsizetype> active_;
+    bool failed_ = false;
     Items authors_;
     QStringList threads_;
     QPointer<QDialog> thread_;
@@ -608,6 +940,13 @@ Details::Details(App &app, QWidget *parent) : QWidget(parent), app_(app) {
             if (!creator_.id.isEmpty() && (channel_ || remoteVideo(item_)))
                 add(tr("Account subscription…"), "account-subscription");
             actions->addSeparator();
+        }
+        if (!communityLabels().isEmpty()) {
+            actions->addAction(tr("Community filters…"), this,
+                               [this, key = item_.key(), profile = app_.store().profileId()] {
+                if (profile == app_.store().profileId() && key == item_.key() && !communityLabels().isEmpty())
+                    emit CommunityServices::forApp(app_).itemSettingsRequested(item_, musicDetails(item_));
+            });
         }
         if (channel_)
             Subscriptions::addNotificationAction(*actions, app_, item_);
@@ -749,6 +1088,12 @@ Details::Details(App &app, QWidget *parent) : QWidget(parent), app_(app) {
         });
     }
 
+    connect(&CommunityServices::forApp(app_), &CommunityServices::changed, this, [this] {
+        if (isVisible() && !item_.id.isEmpty()) {
+            moreButton_->menu()->close();
+            updateStats();
+        }
+    });
     connect(&WatchServices::forApp(app_), &WatchServices::changed, this, [this](const QString &id) {
         if (!channel_ && isVisible() && !item_.id.isEmpty() && (id.isEmpty() || id == item_.id))
             updatePresentation();
@@ -806,6 +1151,7 @@ void Details::clear() {
     creator_ = {};
     title_->clear();
     title_->setToolTip({});
+    statsFields_.clear();
     stats_->clear();
     stats_->setToolTip({});
     artwork_->reset(false, {});
@@ -834,6 +1180,7 @@ void Details::open(const MediaItem &item, bool channel) {
     const auto requested = item;
     clear();
     item_ = requested;
+    preserveOrigin(item_, requested);
     channel_ = channel;
     const QSignalBlocker blocker(tabs_);
     mediaQuery_.id = item_.id;
@@ -844,7 +1191,7 @@ void Details::open(const MediaItem &item, bool channel) {
         mediaQuery_.type = QueryType::Video;
         mediaQuery_.options["music"] = item_.isAudio();
         if (remoteVideo(item_) && item_.isPublic && !item_.instanceId.isEmpty()
-            && item_.extra.value("isListed").toBool(true) && !item_.extra.value("authenticated").toBool()) {
+            && !restrictedPlaybackOrigin(item_)) {
             mediaQuery_.options["knownPublic"] = true;
             mediaQuery_.options["knownPublicId"] = item_.id;
         }
@@ -874,7 +1221,7 @@ void Details::updatePresentation() {
     const bool images = showThumbnails_ && !artwork_->isHidden();
     WatchData data;
     if (isVisible() && !channel_ && item_.kind == Kind::Video && remoteVideo(item_) && item_.isPublic && item_.url.isEmpty()
-        && item_.extra.value("isListed").toBool(true) && !item_.extra.value("authenticated").toBool())
+        && !restrictedPlaybackOrigin(item_))
         data = WatchServices::forApp(app_).view(item_, true, images);
     artwork_->setOverride(images ? data.thumbnail : QImage{});
     const auto title = data.title.isEmpty() ? item_.title : data.title;
@@ -904,6 +1251,23 @@ void Details::updatePresentation() {
         if (!published.isEmpty())
             fields << published;
     }
+    statsFields_ = std::move(fields);
+    updateStats();
+}
+
+QStringList Details::communityLabels() const {
+    const bool music = musicDetails(item_);
+    if (!isVisible() || item_.id.isEmpty() || (!music && item_.kind != Kind::Video && item_.kind != Kind::Channel)
+        || item_.url.isLocalFile() || item_.extra.value("libraryPath").toBool())
+        return {};
+    const auto match = CommunityServices::forApp(app_).view(item_, music);
+    if (match.hidden && match.labels.isEmpty())
+        return {tr("Hidden in browsing")};
+    return match.labels;
+}
+
+void Details::updateStats() {
+    const auto fields = communityLabels() + statsFields_;
     stats_->setText(fields.join("   ·   "));
     stats_->setToolTip(Qt::convertFromPlainText(stats_->text()));
     stats_->setVisible(!fields.isEmpty());
@@ -1119,6 +1483,7 @@ void Details::editNote(const MediaItem &existing) {
             app_.notice(tr("This note no longer exists."));
             return;
         }
+        preserveOrigin(note, item_);
         note.extra["text"] = body->toPlainText().trimmed();
         if (position >= 0 && stamp->isChecked())
             note.extra["positionMs"] = position;
@@ -1187,11 +1552,8 @@ void Details::displayMedia(const Result &result) {
             const auto previousImage = item_.thumbnail;
             if (item_.instanceId != detail.instanceId)
                 clearTranscript();
-            if (item_.extra.value("authenticated").toBool())
-                detail.extra["authenticated"] = true;
-            if (!item_.extra.value("isListed").toBool(true))
-                detail.extra["isListed"] = false;
-            if (detail.extra.value("authenticated").toBool() || !detail.extra.value("isListed").toBool(true))
+            preserveOrigin(detail, item_);
+            if (restrictedPlaybackOrigin(detail))
                 detail.isPublic = false;
             detail.extra.remove("playlistId");
             detail.extra.remove("playlistTitle");
@@ -1204,6 +1566,7 @@ void Details::displayMedia(const Result &result) {
                 detail.extra["playlistTitle"] = item_.extra.value("playlistTitle").toString();
             }
             item_ = detail;
+            discussion_->updateMedia(item_);
             if (item_.thumbnail.isEmpty())
                 item_.thumbnail = previousImage;
             if (showThumbnails_ && item_.thumbnail != previousImage) {
@@ -1216,6 +1579,10 @@ void Details::displayMedia(const Result &result) {
 
     if (!tabs_->isTabVisible(1))
         return;
+    if (restrictedPlaybackOrigin(item_)) {
+        for (auto &entry : items)
+            preserveOrigin(entry, item_);
+    }
     if (first)
         catalog_->setPage({}, {}, items, item_.kind == Kind::Artist || item_.isAudio());
     else

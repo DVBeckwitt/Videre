@@ -5,6 +5,7 @@
 
 #include "learning.h"
 #include "ratings.h"
+#include "core/durable.h"
 
 #include <QDateTime>
 
@@ -12,6 +13,7 @@ namespace videre {
 
 namespace preferences {
 
+inline constexpr qint64 earliestEventMs = 1;
 inline const QString ignored = QStringLiteral("ignoredMusic");
 inline const QString starters = QStringLiteral("music-starter-artists-v1");
 inline const QString excluded = QStringLiteral("ranking/excludedPlaylists");
@@ -46,11 +48,18 @@ inline bool enabled(const Store &store, bool music) {
     return store.setting(enabledKey(music), true).toBool();
 }
 
+inline bool learningAllowed(const Store &store, bool music) {
+    return store.setting("rememberHistory", true).toBool() &&
+           store.setting("recommendations", true).toBool() && enabled(store, music);
+}
+
 inline void updateLearningWindow(Store &store, bool music, qint64 now) {
+    if (store.setting("incognito", false).toBool())
+        return;
     const auto key = timelineKey(music);
     auto state = store.setting(key).toMap();
     const qint64 pause = state.value("pause").toLongLong();
-    if (!enabled(store, music) || !store.setting("recommendations", true).toBool()) {
+    if (!learningAllowed(store, music)) {
         if (pause > 0)
             return;
         state.insert("pause", now);
@@ -96,6 +105,7 @@ inline bool setMusicIgnored(Store &store, const MediaItem &item, bool ignored) {
         row.id = item.id;
         row.title = item.title;
         row.author = item.author;
+        preserveOrigin(row, item);
         store.save(preferences::ignored, row);
     } else {
         store.remove(preferences::ignored, item);
@@ -112,9 +122,19 @@ inline void applyRecommendationPreferences(const Store &store, bool music, Recom
     const auto ranges = state.value("ranges").toList();
     for (const auto &range : ranges) {
         const auto times = range.toList();
-        if (times.size() == 2 && times.first().toLongLong() > 0 &&
-            times.first().toLongLong() < times.last().toLongLong())
-            options.pausedLearning.insert(times.first().toLongLong(), times.last().toLongLong());
+        if (times.size() != 2)
+            continue;
+        const auto start = times.first().toLongLong();
+        const auto end = times.last().toLongLong();
+        if (start >= preferences::earliestEventMs && start < end) {
+            auto &last = options.pausedLearning[start];
+            last = std::max(last, end);
+        }
+    }
+    qint64 pausedUntil = 0;
+    for (auto &end : options.pausedLearning) {
+        pausedUntil = std::max(pausedUntil, end);
+        end = pausedUntil;
     }
     options.subscriptionInterests = store.setting(preferences::importedKey(music)).toStringList();
     if (music) {

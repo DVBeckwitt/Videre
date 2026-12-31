@@ -447,6 +447,7 @@ bool bestRemembered(const Selection &a, const Selection &b) {
 MediaItem shelfTrack(const MediaItem &track) {
     auto copy = track;
     for (const auto key : {"musicPlays", "watchedAt", "playedMs", "positionMs", "source", "skipped", "eventId",
+                           "playlistId", "playlistTitle",
                            "recommendationReason", "recommendationSignal", "recommendationScore"})
         copy.extra.remove(QLatin1String(key));
     return copy;

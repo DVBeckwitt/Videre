@@ -51,6 +51,8 @@ private slots:
     void idleUntilOpened();
     void refreshAndRetainLastGoodFeed();
     void downloadLatestOnRefresh();
+    void scheduledDownloadStaysWithProfile();
+    void waitForDatedRelease();
     void automaticFailurePreservesLastSuccess();
     void retryScheduleUpgradesExistingLibrary();
     void transcriptFormats();
@@ -449,7 +451,9 @@ void PodcastTest::downloadLatestOnRefresh() {
     auto feed = parseFeed(xml(episode(1)), url, url);
     feed.show.refreshMinutes = 0;
     QVERIFY(PodcastStore(store.profileDir()).save(feed));
-    std::unique_ptr<QWidget> page(videre::createPodcastsPage(app));
+    QStringList paused;
+    std::unique_ptr<QWidget> page(videre::createPodcastsPage(
+        app, nullptr, [&](const QString &id) { paused.append(id); }));
     auto *refresh = page->findChild<QPushButton *>("refreshPodcast");
     auto *automatic = page->findChild<QCheckBox *>("downloadLatestPodcast");
     QVERIFY(refresh && automatic && !automatic->isChecked());
@@ -492,16 +496,83 @@ void PodcastTest::downloadLatestOnRefresh() {
     update(episode(7));
     QCOMPARE(requests.size(), 1);
     store.setSetting("incognito", true);
+    QCOMPARE(paused, QStringList{QString()});
+    QVERIFY(!automatic->isEnabled());
     update(episode(8));
     store.setSetting("incognito", false);
+    QVERIFY(automatic->isEnabled());
     update(episode(8));
     QCOMPARE(requests.size(), 1);
     automatic->click();
+    QCOMPARE(paused.size(), 2);
+    QCOMPARE(paused.last(), requests.first().extra.value("podcastShowId").toString());
     update(episode(9));
     QCOMPARE(requests.size(), 1);
     QVERIFY(store.contains("downloadQueue", queued));
     QVERIFY(store.contains("downloads", saved));
     QVERIFY(QFile::exists(saved.url.toLocalFile()));
+}
+
+void PodcastTest::waitForDatedRelease() {
+    QTemporaryDir profile;
+    QVERIFY(profile.isValid());
+    PodcastStore cache(profile.path());
+    auto feed = rss(R"(<item><guid>scheduled</guid><enclosure url="/soon.mp3"/></item>)");
+    auto &episode = feed.episodes.first();
+    episode.published = feed.show.updated.addDays(10);
+    QVERIFY(cache.save(feed));
+    QVERIFY(cache.setDownloadLatest(source, true));
+    QVERIFY(!cache.latestDownload(feed));
+    feed.show.updated = episode.published;
+    QVERIFY(cache.latestDownload(feed));
+    QVERIFY(cache.save(feed));
+    QVERIFY(!cache.latestDownload(feed));
+    episode.published = episode.published.addDays(1);
+    feed.show.updated = episode.published;
+    QVERIFY(!cache.latestDownload(feed));
+    episode.published = {};
+    episode.id = "undated";
+    QVERIFY(!cache.latestDownload(feed));
+}
+
+void PodcastTest::scheduledDownloadStaysWithProfile() {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    QTcpServer server;
+    QVERIFY(server.listen(QHostAddress::LocalHost));
+    const auto url = QUrl("http://127.0.0.1:" + QString::number(server.serverPort()) + "/feed");
+    videre::Store store(dir.path());
+    const auto original = store.profileId();
+    const auto second = store.addProfile("Second");
+    auto feed = parseFeed("<rss><channel><title>Saved</title></channel></rss>", url, url);
+    feed.show.updated = QDateTime::currentDateTimeUtc().addDays(-1);
+    PodcastStore cache(store.profileDir());
+    QVERIFY(cache.save(feed));
+    QVERIFY(cache.setDownloadLatest(url, true));
+    videre::App app(store);
+    QSignalSpy requested(&app, &videre::App::downloadRequested);
+    connect(&app, &videre::App::downloadRequested, this, [&] { QVERIFY(store.switchProfile(second)); });
+    std::unique_ptr<QWidget> page(videre::createPodcastsPage(app));
+    auto *automatic = page->findChild<QCheckBox *>("downloadLatestPodcast");
+    QVERIFY(automatic && automatic->isChecked());
+    QTRY_VERIFY(server.hasPendingConnections());
+    auto *socket = server.nextPendingConnection();
+    QTRY_VERIFY(socket->bytesAvailable() > 0);
+    socket->readAll();
+    const QByteArray body(R"(<rss><channel><title>News</title><item><title>Published</title>
+        <pubDate>2025-01-12T12:00:00Z</pubDate><enclosure url="/one.mp3"/></item>
+        <item><title>Undated</title><enclosure url="/two.mp3"/></item></channel></rss>)");
+    socket->write("HTTP/1.1 200 OK\r\nContent-Length: " + QByteArray::number(body.size()) +
+                  "\r\nConnection: close\r\n\r\n" + body);
+    socket->disconnectFromHost();
+    QTRY_COMPARE(requested.size(), 1);
+    QCOMPARE(requested.first().first().value<videre::MediaItem>().title, QString("Published"));
+    QCOMPARE(store.profileId(), second);
+    QVERIFY(!automatic->isChecked());
+    QVERIFY(store.switchProfile(original));
+    QVERIFY(automatic->isChecked());
+    QCOMPARE(requested.size(), 1);
+    QVERIFY(!server.hasPendingConnections());
 }
 
 void PodcastTest::automaticFailurePreservesLastSuccess() {
@@ -566,6 +637,8 @@ void PodcastTest::retryScheduleUpgradesExistingLibrary() {
     QVERIFY(store.ready());
     auto show = store.subscriptions().value(0);
     QCOMPARE(show.title, QString("News"));
+    QVERIFY(!show.downloadLatest);
+    QVERIFY(store.setDownloadLatest(source, true));
     QCOMPARE(show.nextRefreshAt(), updated.addSecs(3600));
     int count = 0;
     for (int delay : {15, 30, 60, 60, 60, 60, 60, 60, 60}) {
@@ -600,10 +673,13 @@ void PodcastTest::retryScheduleUpgradesExistingLibrary() {
     QVERIFY(store.setRefresh(source, 15));
     show = store.subscriptions().value(0);
     QVERIFY(store.deferRefresh(show, next, Result::Failed));
+    QVERIFY(store.subscriptions().value(0).downloadLatest);
     QVERIFY(store.unsubscribe(source));
+    QVERIFY(!store.setDownloadLatest(source, true));
     QVERIFY(!store.deferRefresh(show, next, Result::Failed));
     QVERIFY(store.save(feed));
     QVERIFY(!store.subscriptions().value(0).retryAfter.isValid());
+    QVERIFY(!store.subscriptions().value(0).downloadLatest);
 }
 
 void PodcastTest::refreshAndRetainLastGoodFeed() {

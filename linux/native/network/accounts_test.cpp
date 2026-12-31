@@ -1,8 +1,10 @@
 #include "network/accounts.h"
 #include "network/companions.h"
+#include "network/transport.h"
 
 #include <QCheckBox>
 #include <QComboBox>
+#include <QDesktopServices>
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QDir>
@@ -37,6 +39,9 @@ QStringList ids(const QList<Instance> &instances) {
 
 class AccountsTest final : public QObject {
     Q_OBJECT
+signals:
+    void directoryRequested(const QUrl &url);
+
 private slots:
     void normalize() {
         QCOMPARE(normalizedInstance("  FIRST.example/sub/ "), QUrl("https://first.example/sub"));
@@ -180,6 +185,55 @@ private slots:
             QVERIFY(signIn->isEnabled());
         });
         accounts.edit(nullptr);
+    }
+
+    void backupChecksUseAppliedProxyOnly() {
+        QTemporaryDir root;
+        Store store(root.path());
+        store.setInstances({account("first"), account("second", {{"watchBackup", 1}})});
+        Accounts accounts(store);
+        Transport transport;
+        QSignalSpy opened(this, &AccountsTest::directoryRequested);
+        QDesktopServices::setUrlHandler("https", this, "directoryRequested");
+        const auto reset = qScopeGuard([] { QDesktopServices::unsetUrlHandler("https"); });
+        QTimer::singleShot(0, &accounts, [&] {
+            auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+            QVERIFY(dialog);
+            const auto close = qScopeGuard([dialog] { dialog->reject(); });
+            auto *directory = dialog->findChild<QPushButton *>("instanceDirectory");
+            auto *check = dialog->findChild<QPushButton *>("checkBackups");
+            auto *enable = dialog->findChild<QCheckBox *>("proxyEnabled");
+            auto *host = dialog->findChild<QLineEdit *>("proxyHost");
+            auto *apply = dialog->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Apply);
+            QVERIFY(directory && check && enable && host && apply);
+            QVERIFY(directory->isVisible());
+            QVERIFY(!directory->autoDefault());
+            QVERIFY(!check->autoDefault());
+            QVERIFY(check->isEnabled());
+            QVERIFY(!dialog->findChild<QDialog *>("backupChecks"));
+            enable->setChecked(true);
+            QVERIFY(!check->isEnabled());
+            check->click();
+            QVERIFY(!dialog->findChild<QDialog *>("backupChecks"));
+            apply->click();
+            QVERIFY(check->isEnabled());
+            host->setText("127.0.0.2");
+            QVERIFY(!check->isEnabled());
+            apply->click();
+            QCOMPARE(accounts.proxy().hostName(), "127.0.0.2");
+            QVERIFY(check->isEnabled());
+            check->click();
+            auto *checks = dialog->findChild<QDialog *>("backupChecks");
+            QVERIFY(checks && checks->isVisible());
+            auto *list = checks->findChild<QListWidget *>("backupList");
+            auto *start = checks->findChild<QPushButton *>("startChecks");
+            QVERIFY(list && start && start->isEnabled());
+            QCOMPARE(list->count(), 1);
+            QCOMPARE(list->item(0)->data(Qt::UserRole).toString(), "pending");
+            checks->reject();
+        });
+        accounts.edit(nullptr, &transport);
+        QVERIFY(opened.isEmpty());
     }
 
     void signInIsSessionOnlyByDefaultAndUnavailableInIncognito() {

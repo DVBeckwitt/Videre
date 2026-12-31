@@ -91,6 +91,11 @@ QString styleSheet(const Colors &colors) {
             padding: 6px 12px;
         }
         QPushButton:flat { background: transparent; }
+        QPushButton:disabled {
+            background: palette(alternate-base);
+            color: %1;
+            border-color: palette(mid);
+        }
         QPushButton:hover:enabled { background: palette(light); }
         QPushButton:pressed:enabled { background: palette(mid); }
         QPushButton:focus { border-color: palette(highlight); }
@@ -100,7 +105,7 @@ QString styleSheet(const Colors &colors) {
             font-weight: 600;
         }
         QPushButton#primary:focus, QPushButton:checked:focus { border-color: palette(highlighted-text); }
-        QPushButton#primary:hover, QPushButton:checked:hover { border-color: palette(text); }
+        QPushButton#primary:hover:enabled, QPushButton:checked:hover:enabled { border-color: palette(text); }
         QLineEdit, QTextEdit, QPlainTextEdit {
             background: palette(base);
             border: 1px solid palette(mid);

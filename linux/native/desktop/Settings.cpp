@@ -3,7 +3,9 @@
 #include "FilterSettings.h"
 #include "Navigation.h"
 #include "core/app.h"
+#include "core/community.h"
 #include "platform/notification_target.h"
+#include "recommendations/profile_signals.h"
 #include "translation.h"
 
 #include <QCheckBox>
@@ -107,6 +109,36 @@ QCheckBox *toggle(QFormLayout *form, Store &store, const QString &key, const QSt
     QObject::connect(control, &QCheckBox::clicked, control,
                      [&store, key](bool enabled) { store.setSetting(key, enabled); });
     return control;
+}
+
+void discoverySearches(QVBoxLayout *layout, Store &store) {
+    auto *form = section(layout, Settings::tr("Extra searches on Home and Music"));
+    auto *disclosure = new QLabel(Settings::tr(
+        "These searches send topics, channel or video IDs, or artist names to the current instance. "
+        "They pause in incognito mode or when history or personalization is off."));
+    disclosure->setWordWrap(true);
+    disclosure->setObjectName("muted");
+    form->addRow(disclosure);
+    auto *topics = toggle(form, store, "discoveryTopics",
+                          Settings::tr("Use interests and activity to search for more videos on Home"), false);
+    auto *subscriptions = toggle(form, store, "discoverySubscriptions",
+                                 Settings::tr("Find new videos from my public subscriptions"), false);
+    auto *related = toggle(form, store, "discoveryRelated",
+                           Settings::tr("Find related videos from my public watch history"), false);
+    auto *music = toggle(form, store, "discoveryMusic",
+                         Settings::tr("Find more songs from my chosen artists and interests"), false);
+    const auto update = [topics, subscriptions, related, music, &store] {
+        const bool watch = profile_signals::enabled(store, false);
+        for (auto *control : {topics, subscriptions, related})
+            control->setEnabled(watch);
+        music->setEnabled(profile_signals::enabled(store, true));
+    };
+    QObject::connect(&store, &Store::settingChanged, form, [update](const QString &key) {
+        if (key == "incognito" || key == "rememberHistory" || key == "recommendations"
+            || key == preferences::enabledKey(false) || key == preferences::enabledKey(true))
+            update();
+    });
+    update();
 }
 
 QComboBox *choice(QFormLayout *form, Store &store, const QString &key, const QString &label,
@@ -467,13 +499,15 @@ void bindSearch(QLineEdit *search, QWidget *content, QLabel *empty, QPushButton 
             auto *item = form->itemAt(row, role);
             return item ? item->widget() : nullptr;
         };
-        const auto heading = searchText(widget(0, QFormLayout::SpanningRole));
+        auto heading = searchText(widget(0, QFormLayout::SpanningRole));
         SearchCard card{form, {}};
         for (int row = 1; row < form->rowCount(); ++row) {
             auto *label = widget(row, QFormLayout::LabelRole);
             auto *field = widget(row, label ? QFormLayout::FieldRole : QFormLayout::SpanningRole);
             auto *hint = qobject_cast<QLabel *>(field);
-            if (hint && hint->buddy() && !card.rows.isEmpty()) {
+            if (hint && !label && !hint->buddy() && card.rows.isEmpty()) {
+                heading += " " + hint->text();
+            } else if (hint && hint->buddy() && !card.rows.isEmpty()) {
                 card.rows.last().last = row;
                 card.rows.last().text += " " + hint->text();
             } else {
@@ -563,6 +597,7 @@ Settings::Settings(App &app, QWidget *parent) : QScrollArea(parent) {
         auto *action = button(form, label, text);
         action->setObjectName(id);
         connect(action, &QPushButton::clicked, this, [&app, id] { emit app.windowRequested(id); });
+        return action;
     };
     service(account, tr("Playback sync"), tr("Configure WebDAV"), "playback-sync");
 
@@ -600,7 +635,7 @@ Settings::Settings(App &app, QWidget *parent) : QScrollArea(parent) {
     }
 
     auto *privacy = section(layout, tr("History & privacy"));
-    toggle(privacy, store, "incognito", tr("Incognito browsing"), false);
+    auto *incognito = toggle(privacy, store, "incognito", tr("Incognito browsing"), false);
     toggle(privacy, store, "rememberHistory", tr("Remember playback history and progress"), true);
     toggle(privacy, store, "rememberQueue", tr("Restore the playback queue"), true);
     toggle(privacy, store, "rememberSearch", tr("Remember searches"), true);
@@ -630,6 +665,11 @@ Settings::Settings(App &app, QWidget *parent) : QScrollArea(parent) {
     toggle(notifications, store, "downloadNotifications", tr("Completed downloads"), true);
 
     auto *playback = section(layout, tr("Playback"));
+    auto *lyrics = service(playback, tr("Music"), tr("Compact lyrics…"), "compact-lyrics");
+    lyrics->setToolTip(tr("Open a floating lyrics window. Unavailable in incognito mode."));
+    lyrics->setAccessibleDescription(lyrics->toolTip());
+    lyrics->setDisabled(incognito->isChecked());
+    connect(incognito, &QCheckBox::toggled, lyrics, &QPushButton::setDisabled);
     toggle(playback, store, "resumePlayback", tr("Resume where I left off"), true);
     toggle(playback, store, "autoplayNext", tr("Play the next item in the queue"), true);
     toggle(playback, store, "autoplayRecommendations", tr("Autoplay recommendations after the queue"), false);
@@ -648,6 +688,14 @@ Settings::Settings(App &app, QWidget *parent) : QScrollArea(parent) {
     auto *filters = button(discovery, tr("Video filters"), tr("Manage filters"));
     filters->setObjectName("manageFilters");
     connect(filters, &QPushButton::clicked, this, [this, &store] { showFilterSettings(store, window()); });
+    auto *community = button(discovery, tr("AI content filters"), tr("Community lists…"));
+    community->setObjectName("communityFilters");
+    connect(community, &QPushButton::clicked, &CommunityServices::forApp(app), &CommunityServices::settingsRequested);
+    auto *communityHint = new QLabel(tr("Label or hide channels listed by AiSList or Flow’s AI music list."));
+    communityHint->setWordWrap(true);
+    communityHint->setBuddy(community);
+    communityHint->setObjectName("muted");
+    discovery->addRow(communityHint);
     toggle(discovery, store, "recommendations", tr("Personalize recommendations from my activity"), true);
     service(discovery, tr("Local recommendations"), tr("Manage preferences…"), "recommendation-settings");
     toggle(discovery, store, "hideShorts", tr("Hide short videos"), false);
@@ -669,6 +717,8 @@ Settings::Settings(App &app, QWidget *parent) : QScrollArea(parent) {
             this, [this] { emit collectionRequested("hidden"); });
     connect(button(discovery, tr("Blocked channels"), tr("Manage channels")), &QPushButton::clicked,
             this, [this] { emit collectionRequested("blockedChannels"); });
+
+    discoverySearches(layout, store);
 
     auto *support = section(layout, tr("Help & support"));
     service(support, tr("Updates"), tr("Check for updates"), "updates");

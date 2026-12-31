@@ -1,10 +1,13 @@
 #include "core/app.h"
+#include "core/community.h"
+#include "core/discovery.h"
 #include "core/durable.h"
 #include "core/sources.h"
 
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QSignalSpy>
+#include <QSqlQuery>
 #include <QTemporaryDir>
 #include <QTemporaryFile>
 #include <QTest>
@@ -256,12 +259,118 @@ private slots:
         QVERIFY(!durable.extra.contains("temporary"));
         QVERIFY(durable.extra.value("authenticated").toBool());
         QVERIFY(!durable.extra.value("isListed").toBool(true));
-        s.store.save("favorites", durable);
+        auto played = durable;
+        played.extra.insert("watchedAt", "2026-12-31T04:12:17.000Z");
+        s.store.save("history", played);
+        s.store.save("favorites", played);
+        s.store.setProgress(played, 12000);
+        auto other = video("hiddenOnly1");
+        other.extra["isListed"] = false;
+        s.store.setProgress(other, 5000);
         const auto profile = s.store.exportProfile();
         QVERIFY(!profile.value("collections").toObject().contains("favorites"));
+        QVERIFY(!QJsonDocument(profile).toJson().contains(played.id.toUtf8()));
+        QVERIFY(!QJsonDocument(profile).toJson().contains(other.id.toUtf8()));
+        QVERIFY(!QJsonDocument(s.store.exportProfiles()).toJson().contains(played.id.toUtf8()));
         QString error;
         QVERIFY(s.store.importProfile(profile, true, &error));
         QCOMPARE(s.store.items("favorites").value(0).instanceId, item.instanceId);
+        QCOMPARE(s.store.items("history").value(0).instanceId, item.instanceId);
+        QCOMPARE(s.store.progress(played), 12000);
+        QCOMPARE(s.store.progress(other), 5000);
+    }
+
+    void migratingOldProgressHonorsPrivacyAndManualWatchState() {
+        QTemporaryDir dir;
+        auto hidden = video("migrate1234");
+        hidden.extra = {{"watchedAt", "2026-12-31T00:00:01.000Z"}, {"isListed", false}};
+        const auto visible = video("allowed1234");
+        QString other;
+        {
+            Store store(dir.path());
+            store.save("history", hidden);
+            auto manual = video(hidden.id);
+            manual.extra["text"] = R"({"videoId":"migrate1234","manualWatched":false})";
+            store.replace("watchState", {manual});
+            store.setProgress(hidden, 24000);
+            store.setProgress(visible, 12000);
+            other = store.addProfile("Second");
+            QVERIFY(store.switchProfile(other));
+            store.setProgress(visible, 1000);
+            store.save("history", hidden);
+            store.setProgress(hidden, 2000);
+        }
+        {
+            auto legacy = QSqlDatabase::addDatabase("QSQLITE", "migrate");
+            legacy.setDatabaseName(dir.filePath("videre.sqlite"));
+            QVERIFY(legacy.open());
+            QSqlQuery sql(legacy);
+            QVERIFY(sql.exec("ALTER TABLE progress DROP COLUMN portable"));
+        }
+        QSqlDatabase::removeDatabase("migrate");
+        for (int i = 0; i < 2; ++i) {
+            Store store(dir.path());
+            const auto archive = QJsonDocument(store.exportProfiles()).toJson();
+            QVERIFY(!archive.contains(hidden.id.toUtf8()));
+            QVERIFY(archive.contains(visible.id.toUtf8()));
+            QVERIFY(store.switchProfile(other));
+            QCOMPARE(store.progress(hidden), 2000);
+            QCOMPARE(store.progress(visible), 1000);
+            QVERIFY(store.switchProfile("default"));
+            QCOMPARE(store.progress(hidden), 24000);
+            QCOMPARE(store.progress(visible), 12000);
+            const auto text = store.items("watchState").first().extra.value("text").toString();
+            QCOMPARE(QJsonDocument::fromJson(text.toUtf8()).object().value("manualWatched"), QJsonValue(false));
+        }
+    }
+
+    void repeatedSongHistorySeparatesRestrictedAndPublicPlays() {
+        Session s;
+        auto song = video("separate123");
+        song.kind = Kind::Song;
+        song.isPublic = true;
+        const auto publicTitle = song.title;
+        auto save = [&](int time, bool restricted) {
+            song.extra = {{"watchedAt", QDateTime::fromMSecsSinceEpoch(time).toUTC().toString(Qt::ISODateWithMs)},
+                          {"playedMs", time}, {"source", "autoplay"}, {"skipped", true}};
+            song.isPublic = !restricted;
+            song.title = restricted ? "Restricted title" : publicTitle;
+            song.instanceId = restricted ? "private" : "public";
+            if (restricted) {
+                song.extra["authenticated"] = true;
+                song.extra["isListed"] = false;
+                song.extra["playlistId"] = "local:account";
+            }
+            s.store.save("history", song);
+        };
+        save(1000, false);
+        save(2000, true);
+        save(3000, false);
+        const auto archive = QJsonDocument(s.store.exportProfiles()).toJson();
+        QVERIFY(!archive.contains("local:account"));
+        QVERIFY(!archive.contains("Restricted title"));
+        const auto collection = s.store.exportProfile().value("collections").toObject();
+        const auto extra = collection.value("history").toArray().first().toObject().value("extra").toObject();
+        const auto plays = extra.value("musicPlays").toArray();
+        QCOMPARE(plays.size(), 1);
+        QCOMPARE(plays.first().toObject().value("timeMs").toInteger(), 1000);
+        s.store.removeMusicHistory(song.id, 3000);
+        const auto restricted = s.store.items("history").first();
+        QVERIFY(restrictedPlaybackOrigin(restricted));
+        QVERIFY(!restricted.isPublic);
+        QCOMPARE(restricted.instanceId, "private");
+        QCOMPARE(restricted.title, "Restricted title");
+        QCOMPARE(restricted.extra.value("playlistId").toString(), "local:account");
+        QVERIFY(!QJsonDocument(s.store.exportProfiles()).toJson().contains(song.id.toUtf8()));
+        s.store.removeMusicHistory(song.id, 2000);
+        const auto restored = s.store.items("history").first();
+        QCOMPARE(restored.title, publicTitle);
+        QCOMPARE(restored.instanceId, "public");
+        QVERIFY(restored.isPublic);
+        QVERIFY(!restrictedPlaybackOrigin(restored));
+        QVERIFY(!restored.extra.contains("playlistId"));
+        QVERIFY(restored.extra.value("skipped").toBool());
+        QCOMPARE(restored.extra.value("source").toString(), "autoplay");
     }
 
     void modelsRoundTrip() {
@@ -759,6 +868,65 @@ private slots:
         QCOMPARE(starts.first().at(1).toLongLong(), 14000);
     }
 
+    void profileKeepsCommunityExceptionsWithoutEnablingExternalRequests() {
+        Session s;
+        const QStringList exceptions{"@studio", "UCabcdefghijklmnopqrstuv"};
+        s.store.setSetting("community-exceptions-aislist", exceptions);
+        s.store.setSetting("community-exceptions-aimusic", QStringList{"@artist"});
+        s.store.setSetting("community-actions", QVariantMap{{"music", "label"}});
+        for (const QString key : {"discoveryMusic", "discoverySubscriptions", "discoveryRelated", "discoveryTopics"})
+            s.store.setSetting(key, true);
+        auto data = s.store.exportProfile();
+        auto settings = data.value("settings").toObject();
+        QCOMPARE(settings.size(), 2);
+        QVERIFY(s.store.switchProfile(s.store.addProfile("Imported")));
+        QString error;
+        QVERIFY2(s.store.importProfile(data, true, &error), qPrintable(error));
+        QCOMPARE(s.store.setting("community-exceptions-aislist").toStringList(), exceptions);
+        QCOMPARE(s.store.setting("community-exceptions-aimusic").toStringList(), QStringList{"@artist"});
+        QVERIFY(!s.store.setting("community-actions").isValid());
+        settings.insert("community-exceptions-aimusic", QJsonArray{"https://example.org/@artist"});
+        data["settings"] = settings;
+        QVERIFY(!s.store.importProfile(data, true, &error));
+        QCOMPARE(s.store.setting("community-exceptions-aimusic").toStringList(), QStringList{"@artist"});
+    }
+
+    void importingDisabledLearningWithoutATimelineProtectsEarlierPlays() {
+        for (const QString key : {"recommendations", "rememberHistory", "watchLearningEnabled", "musicLearningEnabled"}) {
+            Session s;
+            auto data = s.store.exportProfile();
+            data["settings"] = QJsonObject{{key, false}};
+            QString error;
+            QSignalSpy preferences(&s.store, &Store::settingChanged);
+            QVERIFY2(s.store.importProfile(data, true, &error), qPrintable(error));
+            const auto verify = [&] {
+                for (bool music : {false, true}) {
+                    const QString name = music ? "ranking/musicTimeline" : "ranking/watchTimeline";
+                    const auto timeline = s.store.setting(name).toMap();
+                    const bool unaffected = key == (music ? "watchLearningEnabled" : "musicLearningEnabled");
+                    if (unaffected) {
+                        QVERIFY(timeline.isEmpty());
+                        continue;
+                    }
+                    QCOMPARE(timeline.value("pause").toLongLong(), 1);
+                    QCOMPARE(timeline.value("reset").toLongLong(), 1);
+                    QVERIFY(preferences.contains({name}));
+                }
+            };
+            verify();
+            const QJsonArray archive{QJsonObject{{"id", "older"}, {"name", "Imported"}, {"profile", data}}};
+            QVERIFY2(s.store.restoreProfiles(archive, &error), qPrintable(error));
+            const auto ids = s.store.profiles().keys("Imported");
+            QCOMPARE(ids.size(), 1);
+            QVERIFY(s.store.switchProfile(ids.first()));
+            verify();
+            const QJsonObject earlier{{"pause", 12000}, {"reset", 4000}};
+            data["settings"] = QJsonObject{{key, false}, {"ranking/watchTimeline", earlier}};
+            QVERIFY2(s.store.importProfile(data, true, &error), qPrintable(error));
+            QCOMPARE(s.store.setting("ranking/watchTimeline").toMap(), earlier.toVariantMap());
+        }
+    }
+
     void importUsesPortableAllowListAndValidatesBeforeReplacing() {
         Session s;
         auto item = video("abc");
@@ -892,6 +1060,35 @@ private slots:
         emit s.app.resolved(requests.last().first().toULongLong(), first);
         s.advance(20, PlaybackStatus::Error);
         QCOMPARE(s.app.state().status, PlaybackStatus::Error);
+    }
+
+    void communityChoicesFilterSuggestionsWithoutChangingTheLibrary() {
+        Session s;
+        auto candidate = video("sample12345");
+        candidate.author = "Another";
+        candidate.authorId = "Creator";
+        candidate.durationMs = 480000;
+        candidate.isPublic = true;
+        s.store.save("favorites", candidate);
+        s.store.setSetting("interests", QStringList{"Astronomy"});
+        auto &filters = CommunityServices::forApp(s.app);
+        QVERIFY(!s.app.recommend({candidate}, 1).isEmpty());
+        filters.lookup = [](const MediaItem &item, bool music) {
+            return CommunityView{!music && item.authorId == "Creator", {}};
+        };
+        QVERIFY(s.app.recommend({candidate}, 1).isEmpty());
+        QCOMPARE(videoDiscoveryQueriesFor(s.app), QStringList{"Astronomy"});
+        QCOMPARE(s.store.count("favorites"), 1);
+        candidate.kind = Kind::Song;
+        QVERIFY(!s.app.recommend({candidate}, 1).isEmpty());
+        filters.lookup = [](const MediaItem &, bool music) {
+            return CommunityView{music, {}};
+        };
+        QVERIFY(s.app.recommend({candidate}, 1).isEmpty());
+        filters.lookup = [](const MediaItem &, bool) {
+            return CommunityView{false, {"Label"}};
+        };
+        QVERIFY(!s.app.recommend({candidate}, 1).isEmpty());
     }
 
     void optInAutoplayRespectsExistingQueueAndSkipsDuplicates() {

@@ -1,7 +1,9 @@
+#include "CompactLyrics.h"
 #include "FileRevision.h"
 #include "LibraryMedia.h"
 #include "LibraryWidget.h"
 #include "LocalCatalog.h"
+#include "LocalLyrics.h"
 #include "LyricsDialog.h"
 #include "MusicMetadata.h"
 #include "VideoFile.h"
@@ -21,10 +23,12 @@
 #include <QFileDialog>
 #include <QInputDialog>
 #include <QJsonDocument>
+#include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
 #include <QMessageBox>
 #include <QPlainTextEdit>
+#include <QPointer>
 #include <QPushButton>
 #include <QScopeGuard>
 #include <QSignalSpy>
@@ -35,6 +39,7 @@
 #include <QTest>
 #include <QThreadPool>
 #include <QTimer>
+#include <utility>
 
 namespace videre::library {
 namespace {
@@ -167,7 +172,12 @@ class LibraryTest : public QObject {
             QCOMPARE(restored.app.source().url.toLocalFile(), last);
             QCOMPARE(restored.app.source().item.id, chosen.id);
             QTRY_COMPARE(restored.table->model()->rowCount(), 2);
+            const auto lyrics = activeLyricTrack(restored.app);
+            QVERIFY(lyrics);
+            QCOMPARE(lyrics->path, last);
+            QCOMPARE(localId(*lyrics), chosen.id);
             emit restored.widget->removeFolderRequested(music);
+            QVERIFY(!activeLyricTrack(restored.app));
             restored.app.play(chosen);
             QTRY_COMPARE(restored.app.state().status, PlaybackStatus::Error);
             QCOMPARE(play.size(), 1);
@@ -268,6 +278,9 @@ class LibraryTest : public QObject {
         QVERIFY(session.app.source().item.url.isEmpty());
         QVERIFY(session.app.source().extra.contains("localTrack"));
         QCOMPARE(session.app.queue().first().id, song.id);
+        const auto matched = activeLyricTrack(session.app);
+        QVERIFY(matched);
+        QCOMPARE(matched->path, path);
         session.store.setSetting("music.preferServer." + song.id, true);
         const auto direct = session.app.resolve(song, true);
         QTRY_COMPARE(network.size(), 1);
@@ -289,6 +302,8 @@ class LibraryTest : public QObject {
         QTRY_COMPARE(network.size(), 4);
         session.app.cancel(ambiguous);
         QCOMPARE(resolved.size(), 1);
+        QVERIFY(audio(path, 1));
+        QVERIFY(!activeLyricTrack(session.app));
     }
 
     void matchedSongKeepsIdentityAndPairingAfterRename() {
@@ -483,6 +498,102 @@ class LibraryTest : public QObject {
         QCOMPARE(session.store.count("playlist:mix"), 0);
     }
 
+    void replacingSongsPreservesPlaylistMetadataAndRejectsStaleConfirmation_data() {
+        QTest::addColumn<bool>("externalChange");
+        QTest::newRow("replace songs only") << false;
+        QTest::newRow("playlist changed while confirming") << true;
+    }
+
+    void replacingSongsPreservesPlaylistMetadataAndRejectsStaleConfirmation() {
+        QFETCH(bool, externalChange);
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        Session session(dir.filePath("profile"));
+        const auto path = dir.filePath("song.wav");
+        QVERIFY(audio(path));
+        auto song = readMetadata(path);
+        QVERIFY(song);
+        MediaItem header;
+        header.kind = Kind::Playlist;
+        header.id = "playlist:Mix";
+        header.title = "Mix";
+        header.description = "Original description";
+        header.extra = {{"portablePlaylistId", "local:mix"}, {"folder", "Night"}, {"music", true}};
+        session.store.save("playlists", header);
+        MediaItem previous;
+        previous.kind = Kind::Song;
+        previous.id = "existing";
+        session.store.save(header.id, previous);
+        auto intervening = previous;
+        intervening.id = "new";
+        QTimer::singleShot(0, this, [&] {
+            auto *input = qobject_cast<QInputDialog *>(QApplication::activeModalWidget());
+            QVERIFY(input);
+            input->setTextValue("mix");
+            QTimer::singleShot(0, this, [&] {
+                QPointer<QMessageBox> box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+                QVERIFY(box);
+                if (externalChange)
+                    session.store.replace(header.id, {intervening});
+                if (box && box->isVisible())
+                    box->button(QMessageBox::Yes)->click();
+            });
+            input->accept();
+        });
+        emit session.widget->savePlaylistRequested({*song, *song});
+        QCOMPARE(session.store.count("playlists"), 1);
+        QCOMPARE(session.store.items("playlists").first().toJson(), header.toJson());
+        QCOMPARE(session.store.count("playlist:mix"), 0);
+        const auto result = session.store.items(header.id);
+        if (externalChange) {
+            QCOMPARE(result.size(), 1);
+            QCOMPARE(result.first().toJson(), intervening.toJson());
+        } else {
+            QCOMPARE(result.size(), 2);
+            for (const auto &row : result)
+                QCOMPARE(row.toJson(), localItem(*song).toJson());
+        }
+    }
+
+    void caseAmbiguousPlaylistCannotBeReplaced() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        Session session(dir.filePath("profile"));
+        const auto path = dir.filePath("song.wav");
+        QVERIFY(audio(path));
+        const auto song = readMetadata(path);
+        QVERIFY(song);
+        MediaItem first;
+        first.kind = Kind::Playlist;
+        first.id = "playlist:Mix";
+        first.title = "Mix";
+        auto second = first;
+        second.id = "playlist:mix";
+        second.title = "mix";
+        session.store.replace("playlists", {first, second});
+        MediaItem existing;
+        existing.id = "existing";
+        existing.kind = Kind::Song;
+        session.store.replace(first.id, {existing});
+        QObject prompt;
+        QSignalSpy notices(&session.app, &App::notification);
+        QTimer::singleShot(0, &prompt, [&] {
+            auto *input = qobject_cast<QInputDialog *>(QApplication::activeModalWidget());
+            QVERIFY(input);
+            input->setTextValue(second.title);
+            QTimer::singleShot(0, &prompt, [] {
+                if (auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget()))
+                    box->button(QMessageBox::Yes)->click();
+            });
+            input->accept();
+        });
+        emit session.widget->savePlaylistRequested({*song});
+        QCOMPARE(session.store.items(first.id).value(0).toJson(), existing.toJson());
+        QCOMPARE(session.store.count(second.id), 0);
+        QVERIFY(!notices.isEmpty());
+        QVERIFY(notices.first().first().toString().contains("More than one playlist"));
+    }
+
     void groupingPreferencesAreProfileScoped() {
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
@@ -637,6 +748,60 @@ class LibraryTest : public QObject {
         QVERIFY(QFileInfo::exists(pair->path));
     }
 
+    void renameNeverChangesTheNextProfile_data() {
+        QTest::addColumn<bool>("switchOnQueue");
+        QTest::newRow("switch while updating the queue") << true;
+        QTest::newRow("switch while saving a draft") << false;
+    }
+
+    void renameNeverChangesTheNextProfile() {
+        QFETCH(bool, switchOnQueue);
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto root = dir.filePath("songs");
+        QVERIFY(QDir().mkpath(root));
+        const auto path = root + "/before.wav";
+        QVERIFY(audio(path));
+        auto track = readMetadata(path);
+        QVERIFY(track);
+        track->root = root;
+        const auto item = localItem(*track);
+        const auto key = "localLyrics:" + item.id;
+        const auto playlist = QStringLiteral("playlist:Personal");
+        Session session(dir.filePath("profiles"));
+        auto &store = session.store;
+        const auto owner = store.profileId();
+        const auto other = store.addProfile("Other");
+        QVERIFY(store.switchProfile(other));
+        store.replace(playlist, {item});
+        store.setSetting(key, "Other profile draft");
+        QVERIFY(store.switchProfile(owner));
+        store.setSetting(key, "Owner draft");
+        emit session.widget->addFolderRequested(root);
+        QTRY_COMPARE(session.table->model()->rowCount(), 1);
+        session.app.enqueue(item);
+        bool switched = false;
+        QObject observer;
+        auto changeProfile = [&] {
+            if (!std::exchange(switched, true))
+                QVERIFY(store.switchProfile(other));
+        };
+        if (switchOnQueue) {
+            connect(&session.app, &App::queueChanged, &observer, changeProfile);
+        } else {
+            connect(&store, &Store::settingChanged, &observer, [&](const QString &setting) {
+                if (setting.startsWith("localLyrics:") && setting != key)
+                    changeProfile();
+            });
+        }
+        enterNewName(session.widget.get(), "after");
+        emit session.widget->renameRequested(*track);
+        QTRY_VERIFY(switched);
+        QCOMPARE(store.profileId(), other);
+        QCOMPARE(store.setting(key).toString(), "Other profile draft");
+        QCOMPARE(store.items(playlist).value(0).toJson(), item.toJson());
+    }
+
     void renameMigratesQueueHistoryPlaylistsAndDrafts_data() {
         QTest::addColumn<bool>("collision");
         QTest::newRow("move video pairing") << false;
@@ -691,6 +856,7 @@ class LibraryTest : public QObject {
         recovery->reject();
         session.store.setProgress(item, 120);
         session.store.setSetting("localLyrics:" + item.id, "private draft");
+        session.store.setSetting("music-lyrics-timing-" + item.id, -400);
         VideoPairings pairings(session.store.profileDir());
         const auto video = makeVideo(dir.filePath("silent.y4m"));
         QVERIFY(video);
@@ -723,6 +889,8 @@ class LibraryTest : public QObject {
         QCOMPARE(session.store.progress(item), 0);
         QCOMPARE(session.store.setting("localLyrics:" + result.id).toString(), "private draft");
         QVERIFY(!session.store.setting("localLyrics:" + item.id).isValid());
+        QCOMPARE(session.store.setting("music-lyrics-timing-" + result.id).toInt(), -400);
+        QVERIFY(!session.store.setting("music-lyrics-timing-" + item.id).isValid());
         QCOMPARE(session.store.count("playlist:Repeat"), 2);
         if (collision) {
             QVERIFY(pairings.get(item.id) == video);
@@ -863,6 +1031,51 @@ class LibraryTest : public QObject {
         QCOMPARE(session.store.setting("music-lyrics-timing-" + id).toInt(), 500);
     }
 
+    void lyricsStopWritingWhenIncognitoBegins() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        Session session(dir.filePath("profile"));
+        Track track;
+        track.path = dir.filePath("recording.flac");
+        const auto key = "localLyrics:" + localId(track);
+        session.store.setSetting(key, "Private draft");
+        showLyrics(session.widget.get(), session.app, track, {}, [] { return true; }, {});
+        auto *editor = session.widget->findChild<QPlainTextEdit *>("lyricsEditor");
+        QVERIFY(editor);
+        auto *dialog = editor->window();
+        auto *stamp = dialog->findChild<QPushButton *>("stampLyrics");
+        auto *reset = dialog->findChild<QPushButton *>("resetLyrics");
+        auto *save = dialog->findChild<QPushButton *>("primary");
+        auto *prefs = dialog->findChild<QPushButton *>("lyricsSettings");
+        auto *tabs = dialog->findChild<QTabWidget *>();
+        QVERIFY(stamp && reset && save && prefs && tabs);
+        tabs->setCurrentWidget(editor);
+        PlayerState state;
+        state.item = localItem(track);
+        for (auto status : {PlaybackStatus::Loading, PlaybackStatus::Error, PlaybackStatus::Stopped}) {
+            state.status = status;
+            session.app.updateState(state);
+            QVERIFY(!stamp->isEnabled());
+        }
+        editor->setPlainText("Keep my changes");
+        QTimer::singleShot(0, editor, [&] {
+            auto *confirm = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+            QVERIFY(confirm);
+            session.store.setSetting("incognito", true);
+            confirm->button(QMessageBox::Reset)->click();
+        });
+        reset->click();
+        QCOMPARE(session.store.setting(key).toString(), "Private draft");
+        QCOMPARE(editor->toPlainText(), "Keep my changes");
+        QVERIFY(!reset->isEnabled() && !save->isEnabled() && !prefs->isEnabled());
+        save->click();
+        QCOMPARE(session.store.setting(key).toString(), "Private draft");
+        session.store.setSetting("incognito", false);
+        QVERIFY(reset->isEnabled() && save->isEnabled() && prefs->isEnabled());
+        save->click();
+        QCOMPARE(session.store.setting(key).toString(), "Keep my changes");
+    }
+
     void resetDoesNotEraseNewLyricsDuringConfirmation() {
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
@@ -992,6 +1205,115 @@ class LibraryTest : public QObject {
         catalog.exclude(folder + "/separate");
         QVERIFY(!catalog.allowsCollection(folder + "/separate/private.m3u"));
         QVERIFY(catalog.allowsCollection(folder + "/mix.m3u"));
+    }
+
+    void compactLyricsFollowCurrentFolderAccess() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto music = dir.filePath("music");
+        QVERIFY(QDir().mkpath(music));
+        const auto file = music + "/song.wav";
+        QVERIFY(audio(file));
+        QFile sidecar(music + "/song.lrc");
+        QVERIFY(sidecar.open(QIODevice::WriteOnly));
+        const QByteArray lines = "[00:00.000]First cue\n[00:00.400]Next cue\n";
+        QCOMPARE(sidecar.write(lines), lines.size());
+        sidecar.close();
+        Session session(dir.filePath("profile"));
+        auto &app = session.app;
+        installLyricDisplays(app);
+        auto &sources = PlaybackSources::forApp(app);
+        QSignalSpy inlineLines(&sources, &PlaybackSources::lyricLineChanged);
+        QSignalSpy network(&app, &App::resolveRequested);
+        emit session.widget->addFolderRequested(music);
+        QTRY_COMPARE(session.table->model()->rowCount(), 1);
+        emit session.table->activated(session.table->model()->index(0, 0));
+        QTRY_COMPARE(app.source().url.toLocalFile(), file);
+        auto state = app.state();
+        state.status = PlaybackStatus::Playing;
+        state.positionMs = 100;
+        app.updateState(state);
+        session.store.setSetting("miniPlayerLyrics", true);
+        emit app.windowRequested("mini-lyrics-show");
+        emit app.windowRequested("compact-lyrics");
+        QPointer<QDialog> compact;
+        for (auto *window : QApplication::topLevelWidgets()) {
+            if (window->objectName() == "compactLyrics" && window->isVisible())
+                compact = qobject_cast<QDialog *>(window);
+        }
+        QVERIFY(compact);
+        const auto close = qScopeGuard([&] {
+            if (compact)
+                compact->reject();
+        });
+        auto *line = compact->findChild<QLabel *>("timedLyrics");
+        QVERIFY(line);
+        QTRY_COMPARE(line->text(), "First cue");
+        QVERIFY(!inlineLines.isEmpty());
+        QCOMPARE(inlineLines.last().first().toString(), state.item.key());
+        QCOMPARE(inlineLines.last().last().toString(), "First cue");
+        state.positionMs = 500;
+        app.updateState(state);
+        QCOMPARE(line->text(), "Next cue");
+        const auto key = "localLyrics:" + state.item.id;
+        const auto draft = QStringLiteral("[00:00.100]Saved cue");
+        session.store.setSetting(key, draft);
+        QTRY_COMPARE(line->text(), "Saved cue");
+        QCOMPARE(inlineLines.last().last().toString(), "Saved cue");
+        emit session.widget->removeFolderRequested(music);
+        QTRY_VERIFY(line->text().isEmpty());
+        QVERIFY(!line->isVisible());
+        QVERIFY(inlineLines.last().last().toString().isEmpty());
+        QVERIFY(!activeLyricTrack(app));
+        QCOMPARE(session.store.setting(key).toString(), draft);
+        QVERIFY(QFile::exists(file));
+        QVERIFY(sidecar.open(QIODevice::ReadOnly));
+        QCOMPARE(sidecar.readAll(), lines);
+        sidecar.close();
+        emit session.widget->addFolderRequested(music);
+        QTRY_COMPARE(session.table->model()->rowCount(), 1);
+        QTRY_COMPARE(line->text(), "Saved cue");
+        QCOMPARE(inlineLines.last().last().toString(), "Saved cue");
+        QVERIFY(network.isEmpty());
+    }
+
+    void activeLyricsUseCurrentCueAndRejectAReplacedSheet() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto music = dir.filePath("music");
+        QVERIFY(QDir().mkpath(music));
+        QVERIFY(audio(music + "/album.wav"));
+        QFile sheet(music + "/album.cue");
+        QVERIFY(sheet.open(QIODevice::WriteOnly));
+        const QByteArray cues = "FILE \"album.wav\" WAVE\nTRACK 01 AUDIO\nTITLE \"Part\"\nINDEX 01 00:00:30\n";
+        QCOMPARE(sheet.write(cues), cues.size());
+        sheet.close();
+        QFile sidecar(music + "/album.lrc");
+        QVERIFY(sidecar.open(QIODevice::WriteOnly));
+        const QByteArray lines = "[00:00.100]Earlier\n[00:00.600]Cue line\n";
+        QCOMPARE(sidecar.write(lines), lines.size());
+        sidecar.close();
+        Session session(dir.filePath("profile"));
+        QVERIFY(!activeLyricTrack(session.app));
+        emit session.widget->addFolderRequested(music);
+        auto *model = session.table->model();
+        QTRY_COMPARE(model->rowCount(), 2);
+        const auto row = model->index(0, 0).data().toString() == "Part" ? 0 : 1;
+        QCOMPARE(model->index(row, 0).data().toString(), "Part");
+        QSignalSpy play(&session.app, &App::playRequested);
+        emit session.table->activated(model->index(row, 0));
+        QTRY_COMPARE(play.size(), 1);
+        const auto clip = activeLyricTrack(session.app);
+        QVERIFY(clip && clip->isCue());
+        QCOMPARE(clip->cueStartUs, 400000);
+        const auto lyrics = localLyrics(*clip);
+        QCOMPARE(lyrics.lines.size(), 1);
+        QCOMPARE(lyrics.lines.first().text, "Cue line");
+        QCOMPARE(lyrics.lines.first().startMs, 200);
+        QVERIFY(sheet.open(QIODevice::Append));
+        QVERIFY(sheet.write("REM modified\n") > 0);
+        sheet.close();
+        QVERIFY(!activeLyricTrack(session.app));
     }
 
     void changedAudioAndCueAreRejected() {

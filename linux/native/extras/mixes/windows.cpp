@@ -15,7 +15,6 @@
 #include <QNetworkInterface>
 #include <QPushButton>
 #include <QVBoxLayout>
-#include <QTabWidget>
 
 namespace videre::mixes {
 namespace {
@@ -276,10 +275,6 @@ void installMixes(App &app, QMainWindow &window) {
             return;
         }
         if (auto *current = window.findChild<QDialog *>(kind, Qt::FindDirectChildrenOnly)) {
-            if (kind == "playlist-tools") {
-                if (auto *tabs = current->findChild<QTabWidget *>())
-                    tabs->setCurrentIndex(target == "smart-playlists" ? 1 : 0);
-            }
             current->showNormal();
             current->raise();
             current->activateWindow();

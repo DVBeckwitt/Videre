@@ -24,6 +24,7 @@
 #include <QTemporaryDir>
 #include <QTest>
 #include <QUuid>
+#include <algorithm>
 
 using namespace videre;
 using namespace videre::listening;
@@ -272,6 +273,139 @@ private slots:
         QCOMPARE(f.store.count("history"), 0);
     }
 
+    void eachCompactPlayKeepsItsOwnVisibility() {
+        auto item = song(first, stamp(8));
+        item.extra["musicPlays"] = QJsonArray{
+            QJsonObject{{"timeMs", stamp(5)}, {"playedMs", 6000}, {"authenticated", true}},
+            QJsonObject{{"timeMs", stamp(6)}, {"playedMs", 12000}, {"isListed", false}},
+            QJsonObject{{"timeMs", stamp(7)}, {"playedMs", 18000}}};
+        History history;
+        history.addRecent(item);
+        history.finish();
+        QCOMPARE(history.events.size(), 4);
+        QVERIFY(history.itemFor(3).extra.value("authenticated").toBool());
+        QVERIFY(!history.itemFor(2).extra.value("isListed").toBool(true));
+        QVERIFY(history.itemFor(1).isPublic);
+        Filter portable;
+        portable.portableOnly = true;
+        const auto filtered = summarize(history, portable, {}, stamp(9));
+        QCOMPARE(filtered.plays, 2);
+        QCOMPARE(filtered.heardUs, 63'000'000);
+        QCOMPARE(filtered.calendar.firstKey(), QDate(2024, 2, 7));
+        QVERIFY(recap(summarize(history, {}, {}, stamp(9)), 2024).isEmpty());
+        item.extra.insert("authenticated", true);
+        History withRestrictedMetadata;
+        withRestrictedMetadata.addRecent(item);
+        withRestrictedMetadata.finish();
+        QCOMPARE(summarize(withRestrictedMetadata, portable, {}, stamp(9)).plays, 0);
+    }
+
+    void replayUsesTheMatchingVisibilityAndInstance() {
+        Fixture f;
+        auto save = [&](int day, bool privateTrack) {
+            auto item = song(first, stamp(day));
+            item.isPublic = !privateTrack;
+            item.title = privateTrack ? "Account recording" : "Public recording";
+            item.instanceId = privateTrack ? "private" : "public";
+            if (privateTrack)
+                item.extra["authenticated"] = true;
+            f.store.save("history", item);
+        };
+        save(1, false);
+        save(2, true);
+        save(3, true);
+        save(4, false);
+        const auto history = read(f.store);
+        QCOMPARE(history.events.size(), 4);
+        for (const int index : {1, 2}) {
+            const auto actual = history.itemFor(index);
+            QCOMPARE(actual.title, "Account recording");
+            QCOMPARE(actual.instanceId, "private");
+            QVERIFY(!actual.isPublic);
+            QVERIFY(actual.extra.value("authenticated").toBool());
+        }
+        QCOMPARE(history.itemFor(3).instanceId, "public");
+        QVERIFY(history.itemFor(3).isPublic);
+        Filter portable;
+        portable.portableOnly = true;
+        const auto report = recap(summarize(history, portable, {}, stamp(9)), 2024);
+        QCOMPARE(report.value("recordedPlays").toInt(), 2);
+        QVERIFY(!QJsonDocument(report).toJson().contains("Account recording"));
+    }
+
+    void restrictedPlaysRemainLocalWhenReplayedOrExported() {
+        Fixture f;
+        for (const bool unlisted : {false, true}) {
+            auto item = song(unlisted ? first : second, stamp(unlisted ? 5 : 6));
+            const auto field = unlisted ? "isListed" : "authenticated";
+            item.extra.insert(field, !unlisted);
+            f.capture(item);
+            History archive;
+            archive.addStored(f.store.items(eventsBucket).first());
+            archive.finish();
+            QCOMPARE(archive.events.size(), 1);
+            const auto replay = archive.itemFor(0);
+            QCOMPARE(replay.extra.value(field), QJsonValue(!unlisted));
+            QVERIFY(!replay.isPublic);
+        }
+        QCOMPARE(read(f.store).events.size(), 2);
+        QVERIFY(!f.store.exportProfile().value("collections").toObject().contains(eventsBucket));
+        QVERIFY(!QJsonDocument(f.store.exportProfiles()).toJson().contains(first.toUtf8()));
+    }
+
+    void privateRecordingRatingsStayLocalAcrossEdits() {
+        Fixture f;
+        auto item = song();
+        item.extra.insert("isListed", false);
+        QVERIFY(setRecordingRating(f.store, first, 1));
+        QVERIFY(setRecordingRating(f.store, second, 2));
+        emit f.app.musicRatingRequested(item);
+        auto *editor = f.window.findChild<QDialog *>("recordingRating");
+        QVERIFY(editor);
+        editor->findChild<QComboBox *>("stars")->setCurrentIndex(4);
+        editor->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Save)->click();
+        QCOMPARE(recordingRatings(f.store).value(first), 4);
+        const auto settings = QJsonDocument(f.store.exportProfile().value("settings").toObject()).toJson();
+        QVERIFY(!settings.contains(first.toUtf8()));
+        QVERIFY(settings.contains(second.toUtf8()));
+        QVERIFY(setRecordingRating(f.store, first, 5));
+        QCOMPARE(recordingRatings(f.store).value(first), 5);
+        QVERIFY(!QJsonDocument(f.store.exportProfiles()).toJson().contains(first.toUtf8()));
+        QVERIFY(setRecordingRating(f.store, first, 0));
+        QVERIFY(!recordingRatings(f.store).contains(first));
+        f.store.setSetting("incognito", true);
+        QVERIFY(!setRecordingRating(f.store, first, 3));
+    }
+
+    void exportedRecapOmitsRestrictedTitlesAndCounts() {
+        Fixture f;
+        auto item = song();
+        item.extra.insert("authenticated", true);
+        item.title = "Private song";
+        item.author = "Private artist";
+        f.capture(item);
+        f.capture(song(second, stamp(6)));
+        emit f.app.windowRequested("music-stats");
+        auto *dialog = f.window.findChild<QDialog *>("musicStats");
+        QVERIFY(dialog);
+        auto *table = dialog->findChild<QTableView *>("listeningTable");
+        QTRY_COMPARE(table->model()->rowCount(), 2);
+        dialog->findChild<QTabBar *>("listeningTabs")->setCurrentIndex(5);
+        const auto path = f.temp.filePath("recap.json");
+        dialog->findChild<QPushButton *>("exportRecap")->click();
+        auto *save = dialog->findChild<QFileDialog *>();
+        QVERIFY(save);
+        emit save->fileSelected(path);
+        save->reject();
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        const auto bytes = file.readAll();
+        QVERIFY(!bytes.contains("Private"));
+        const auto json = QJsonDocument::fromJson(bytes).object();
+        QCOMPARE(json.value("recordedPlays").toInt(), 1);
+        QCOMPARE(json.value("distinctSongs").toInt(), 1);
+    }
+
     void playlistAttributionExcludesAccountDetailsAndAlbumSources() {
         Fixture f;
         auto item = song();
@@ -472,6 +606,78 @@ private slots:
         QVERIFY(table->selectionModel()->isRowSelected(0));
         f.store.clear("history");
         QTRY_COMPARE(table->model()->rowCount(), 0);
+    }
+
+    void timelineSelectionRetainsEveryOccurrence() {
+        Fixture f;
+        f.capture(song(first, stamp(5)));
+        f.capture(song(second, stamp(6)));
+        f.capture(song(first, stamp(7)));
+        emit f.app.windowRequested("music-stats");
+        auto *dialog = f.window.findChild<QDialog *>("musicStats");
+        QVERIFY(dialog);
+        auto *table = dialog->findChild<QTableView *>("listeningTable");
+        QTRY_COMPARE(table->model()->rowCount(), 3);
+        table->selectAll();
+        dialog->findChild<QPushButton *>("queueSelected")->click();
+        const auto queued = f.app.queue();
+        QCOMPARE(queued.size(), 3);
+        QCOMPARE(queued.at(0).id, first);
+        QCOMPARE(queued.at(1).id, second);
+        QCOMPARE(queued.at(2).id, first);
+        for (const auto &item : queued)
+            QVERIFY(!item.extra.contains("musicPlays"));
+        const auto profile = f.store.profileId();
+        QVERIFY(f.store.switchProfile(f.store.addProfile("Other")));
+        QVERIFY(f.app.queue().isEmpty());
+        QVERIFY(f.store.switchProfile(profile));
+        const auto restored = f.app.queue();
+        QCOMPARE(restored.size(), 3);
+        for (int i = 0; i < queued.size(); ++i)
+            QCOMPARE(restored.at(i).id, queued.at(i).id);
+    }
+
+    void playAllAndShuffleFollowTheCurrentFilter() {
+        Fixture f;
+        f.capture(song(first, stamp(5)));
+        f.capture(song(second, stamp(6)));
+        f.capture(song(first, stamp(7)));
+        emit f.app.windowRequested("music-stats");
+        auto *dialog = f.window.findChild<QDialog *>("musicStats");
+        QVERIFY(dialog);
+        auto *table = dialog->findChild<QTableView *>("listeningTable");
+        auto *search = dialog->findChild<QLineEdit *>("listeningSearch");
+        auto *play = dialog->findChild<QPushButton *>("playSelected");
+        auto *shuffle = dialog->findChild<QPushButton *>("shuffleSelected");
+        auto *queue = dialog->findChild<QPushButton *>("queueSelected");
+        QTRY_COMPARE(table->model()->rowCount(), 3);
+        QVERIFY(play->isEnabled() && queue->isEnabled());
+        QVERIFY(shuffle && shuffle->isEnabled());
+        search->setText("etude");
+        QTRY_COMPARE(table->model()->rowCount(), 2);
+        play->click();
+        QCOMPARE(f.app.queue().size(), 2);
+        QCOMPARE(f.app.queue().at(0).id, first);
+        QCOMPARE(f.app.queue().at(1).id, first);
+        search->clear();
+        QTRY_COMPARE(table->model()->rowCount(), 3);
+        shuffle->click();
+        auto queued = f.app.queue();
+        QCOMPARE(queued.size(), 3);
+        QCOMPARE(std::count_if(queued.cbegin(), queued.cend(), [](const auto &item) {
+            return item.id == first;
+        }), 2);
+        QCOMPARE(table->model()->data(table->model()->index(0, 0)).toString(), "Étude");
+        dialog->findChild<QTabBar *>("listeningTabs")->setCurrentIndex(1);
+        QTRY_COMPARE(table->model()->rowCount(), 2);
+        f.app.clearQueue();
+        queue->click();
+        QCOMPARE(f.app.queue().size(), 2);
+        QCOMPARE(f.app.queue().at(0).id, first);
+        QCOMPARE(f.app.queue().at(1).id, second);
+        search->setText("No matches");
+        QTRY_COMPARE(table->model()->rowCount(), 0);
+        QVERIFY(!play->isEnabled() && !queue->isEnabled() && !shuffle->isEnabled());
     }
 
     void desktopHistoryRatingQueueRecapAndRemoval() {

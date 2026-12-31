@@ -216,6 +216,8 @@ bool decodeMetadata(const QByteArray &data, const QString &path, Track &track)
         track.discTotal = discTotal;
     } else {
         stream >> track.trackNumber >> track.discNumber;
+        if (track.trackNumber || track.discNumber)
+            return false;
     }
     if (!validPosition(track.trackNumber, track.trackTotal) || !validPosition(track.discNumber, track.discTotal))
         return false;

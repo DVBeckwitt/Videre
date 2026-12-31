@@ -4,6 +4,7 @@
 
 #include <QDateTime>
 #include <QSet>
+#include <QTimeZone>
 #include <QUuid>
 #include <algorithm>
 #include <utility>
@@ -38,7 +39,8 @@ inline bool validName(const QString &name) {
 }
 
 inline DeletedPlaylist summary(const MediaItem &row) {
-    const auto date = QDateTime::fromMSecsSinceEpoch(row.extra.value("deletedAt").toInteger()).toUTC();
+    const auto date =
+        QDateTime::fromMSecsSinceEpoch(row.extra.value("deletedAt").toInteger(), QTimeZone::utc());
     return {row.id, row.title, row.extra.value("count").toInt(-1), date, date.addDays(retentionDays)};
 }
 
@@ -64,7 +66,7 @@ struct Archive {
     bool read(const Store &store, const QDateTime &now, QString *error) {
         if (error)
             error->clear();
-        if (!now.isValid())
+        if (!now.isValid() || now.toMSecsSinceEpoch() < 0)
             return reject(error, QObject::tr("Invalid playlist recovery date."));
         int removed = 0;
         int previous = -1;
@@ -80,7 +82,7 @@ struct Archive {
             if (row.kind != Kind::Playlist || id.isNull() || row.id != id.toString(QUuid::WithoutBraces) ||
                 ids.contains(row.id) || row.extra.value("version").toInt() != 1 || slot <= previous ||
                 row.extra.value("deletedAt").toInteger(-1) < 0 || !info.expiresAt.isValid() ||
-                info.count < 0 || original.kind != Kind::Playlist ||
+                info.expiresAt <= info.deletedAt || info.count < 0 || original.kind != Kind::Playlist ||
                 original.id != activePrefix + row.title || !validName(row.title))
                 return reject(
                     error, QObject::tr("Could not verify the deleted playlists. No playlist was changed."));
@@ -153,6 +155,9 @@ inline bool deletePlaylist(Store &store, const QString &collection, QString *err
     recovery::Archive archive;
     if (!archive.read(store, now, error))
         return false;
+    const auto expiry = now.toUTC().addDays(recovery::retentionDays);
+    if (!expiry.isValid() || expiry <= now)
+        return recovery::reject(error, QObject::tr("Invalid playlist recovery date."));
     auto active = store.items("playlists");
     const auto count = store.count(collection);
     auto index = active.size();

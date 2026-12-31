@@ -53,7 +53,7 @@ Items choose(App &app, QWidget *parent, bool replace, bool queue) {
     auto *search = new QLineEdit;
     search->setPlaceholderText(QObject::tr("Filter by title, artist or album"));
     layout->addWidget(search);
-    auto *tracks = new TrackList;
+    auto *tracks = new TrackList(&dialog);
     if (replace)
         tracks->setSelectionMode(QAbstractItemView::SingleSelection);
     tracks->reset(candidates(app, queue));
@@ -199,6 +199,25 @@ class Editor final : public QDialog {
         auto row = playlist(title);
         store.save("playlists", row);
         reload(row.id);
+    }
+
+    void openTarget(const QString &target) {
+        if (!current() || !isVisible())
+            return;
+        tabs->setCurrentIndex(target == "smart-playlists" ? 1 : 0);
+        if (!target.startsWith("playlist:") || target == entry.id)
+            return;
+        if (dirty) {
+            status->setText(tr("Save or revert your changes before opening another playlist."));
+            return;
+        }
+        for (int index = 0; index < playlists->count(); ++index) {
+            if (playlists->itemData(index).value<MediaItem>().id == target) {
+                playlists->setCurrentIndex(index);
+                return;
+            }
+        }
+        status->setText(tr("That playlist is no longer available."));
     }
 
     void savePlaylist() {
@@ -441,6 +460,11 @@ public:
         connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
         layout->addWidget(buttons);
         connect(playlists, &QComboBox::currentIndexChanged, this, &Editor::load);
+        connect(&app, &App::playlistToolsRequested, this, &Editor::openTarget);
+        connect(&app, &App::windowRequested, this, [this](const QString &action) {
+            if (action == "smart-playlists")
+                openTarget(action);
+        });
         connect(create, &QPushButton::clicked, this, &Editor::createPlaylist);
         connect(cover, &QPushButton::clicked, this, &Editor::editCover);
         connect(search, &QLineEdit::textChanged, list, &TrackList::filter);

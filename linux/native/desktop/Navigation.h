@@ -14,6 +14,11 @@ namespace videre {
 
 class App;
 
+inline bool changesSearchScope(const QString &key) {
+    return key == "country" || key == "incognito" || key == "network/language"
+        || key == "network/proxyHost" || key == "network/proxyPort" || key == "network/proxyEnabled";
+}
+
 class Sidebar final : public QWidget {
     Q_OBJECT
 public:

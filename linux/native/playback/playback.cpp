@@ -1,5 +1,6 @@
 #include "core/modules.h"
 #include "core/sources.h"
+#include "captions.h"
 #include "crossfade.h"
 #include "engine.h"
 #include "paired_video.h"
@@ -407,6 +408,7 @@ private:
             if (!active_ || app_.state().casting)
                 return;
             loaded_ = true;
+            captions_.loaded(*engine_);
             publishStatus();
         });
         connect(engine, &Engine::playingChanged, this, [this](bool playing) {
@@ -526,6 +528,7 @@ private:
         state.status = PlaybackStatus::Error;
         state.error = reason;
         state.seekable = false;
+        captions_.clear();
         sponsors_.clear();
         source_ = {};
         QScopedValueRollback<bool> recovering(recovering_, true);
@@ -557,11 +560,14 @@ private:
             app_.updateState(state);
             return;
         }
+        if (pauseNext_)
+            crossfade_.cancel();
         auto prepared = crossfade_.take(source, position);
         const bool continuing = bool(prepared.engine);
         ensureEngine(std::move(prepared.engine));
         clearArtwork();
         source_ = source;
+        captions_.begin(source_);
         ++revision_;
         loopA_ = loopB_ = -1;
         resumeOnRise_ = false;
@@ -639,6 +645,7 @@ private:
 
     void stop() {
         video_->cancelGestures();
+        captions_.clear();
         const bool retainingEngine = crossfade_.stop();
         if (!recovering_) {
             pauseNext_ = active_ && sleep_.endsHere() && sleep_.tracks() == 0;
@@ -696,8 +703,11 @@ private:
             startSource(0, true);
             return;
         }
-        if (!active_)
+        if (!active_) {
+            if (app_.state().status == PlaybackStatus::Loading)
+                pauseNext_ = paused;
             return;
+        }
         paused_ = paused;
         if (paused)
             engine_->pause();
@@ -793,6 +803,7 @@ private:
     std::unique_ptr<Engine> engine_;
     std::unique_ptr<SoundPanel> sound_;
     Crossfade crossfade_{app_};
+    Captions captions_{app_};
     PlaybackSleepTimer sleep_;
     QTimer songPause_;
     QTimer saveTimer_;
@@ -852,8 +863,12 @@ void PlaybackPage::populateTracks(QMenu *menu, const QList<Track> &tracks, void 
     for (const auto &track : tracks) {
         const auto label = track.title.isEmpty() ? tr("Track %1").arg(track.id) : menuLabel(track.title);
         auto *action = choice(menu, label, track.selected);
-        connect(action, &QAction::triggered, this,
-                [this, setter, id = track.id] { (engine_.get()->*setter)(id); });
+        connect(action, &QAction::triggered, this, [this, setter, id = track.id] {
+            if (setter == &Engine::setSubtitleTrack)
+                captions_.chooseTrack(id, *engine_);
+            else
+                (engine_.get()->*setter)(id);
+        });
     }
 }
 
@@ -866,13 +881,13 @@ void PlaybackPage::captionsMenu(QWidget *anchor) {
     auto *off =
         choice(menu, tr("Off"),
                std::none_of(tracks.cbegin(), tracks.cend(), [](const Track &t) { return t.selected; }));
-    connect(off, &QAction::triggered, this, [this] { engine_->setSubtitleTrack(0); });
+    connect(off, &QAction::triggered, this, [this] { captions_.off(*engine_); });
     populateTracks(menu, tracks, &Engine::setSubtitleTrack);
     for (const auto &stream : std::as_const(source_.subtitles)) {
         if (stream.url.isEmpty())
             continue;
         const auto name = stream.label.isEmpty() ? stream.language : stream.label;
-        menu->addAction(menuLabel(name), this, [this, url = stream.url] { engine_->addSubtitle(url); });
+        menu->addAction(menuLabel(name), this, [this, stream] { captions_.select(stream, *engine_); });
     }
     menu->addSeparator();
     menu->addAction(tr("Add subtitle file…"), this, [this] {
@@ -883,10 +898,11 @@ void PlaybackPage::captionsMenu(QWidget *anchor) {
         dialog->setNameFilter(tr("Subtitles (*.srt *.SRT *.vtt *.VTT *.ass *.ASS *.ssa *.SSA)"));
         connect(dialog, &QFileDialog::fileSelected, this, [this, revision](const QString &path) {
             if (revision == revision_ && active_)
-                engine_->addSubtitle(QUrl::fromLocalFile(path));
+                captions_.local(QUrl::fromLocalFile(path), *engine_);
         });
         dialog->open();
     });
+    captions_.addPreferences(menu, *engine_);
     menu->addAction(tr("Timing and size…"), this, [this] {
         sound_->selectTiming();
         showSound();
@@ -941,6 +957,7 @@ void PlaybackPage::qualityMenu(QMenu *menu) {
                 source_.url = format.url;
                 source_.headers = format.headers;
             }
+            captions_.qualityChanged();
             startSource(app_.state().positionMs, !paused_);
         });
     }
@@ -1044,6 +1061,16 @@ void PlaybackPage::optionsMenu(QWidget *anchor) {
             else
                 menu->addAction(tr("Lyrics…"), this,
                                 [this, item] { emit PlaybackSources::forApp(app_).lyricsRequested(item); });
+            auto *compact = menu->addAction(tr("Compact lyrics…"), this,
+                                            [this] { emit app_.windowRequested("compact-lyrics"); });
+            compact->setObjectName("compactLyrics");
+            auto *inlineLyrics = choice(menu, tr("Show lyrics in mini-player"),
+                                        app_.store().setting("miniPlayerLyrics", false).toBool());
+            inlineLyrics->setObjectName("miniPlayerLyrics");
+            inlineLyrics->setEnabled(!app_.store().setting("incognito", false).toBool());
+            connect(inlineLyrics, &QAction::triggered, this, [this](bool enabled) {
+                app_.store().setSetting("miniPlayerLyrics", enabled);
+            });
         }
         if (item.kind == Kind::Song && item.isPublic && !item.id.isEmpty()) {
             const auto key = "music.preferServer." + item.id;

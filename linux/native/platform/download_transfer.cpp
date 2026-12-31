@@ -157,6 +157,9 @@ QString DownloadTransfer::openResponse() {
     }
     if (progress_.episode() && total > maxEpisodeBytes)
         return tr("Podcast episodes cannot exceed 1 GiB.");
+    if (total > progress_.maximumBytes)
+        return tr(
+            "This download exceeds the profile storage limit. Free space or raise the limit and retry.");
     const QFileInfo file(file_);
     if (file.isSymLink() || (file.exists() && !file.isFile()))
         return tr("The partial file is unavailable.");
@@ -203,6 +206,9 @@ void DownloadTransfer::drain() {
             return complete(tr("The response exceeded the declared media size."));
         if (!progress_.canAppend(chunk.size()))
             return complete(tr("Podcast episodes cannot exceed 1 GiB."));
+        if (chunk.size() > progress_.maximumBytes - progress_.bytes)
+            return complete(tr(
+                "This download exceeds the profile storage limit. Free space or raise the limit and retry."));
         if (file_.write(chunk) != chunk.size())
             return complete(file_.errorString());
         progress_.bytes += chunk.size();

@@ -135,7 +135,8 @@ private:
         case QEvent::Hide:
         case QEvent::WindowStateChange:
             if (static_cast<QWidget *>(watched)->isWindow() || watched->objectName() == "timedLyrics" ||
-                watched->objectName() == "plainLyrics" || (playing_ && watched->objectName() == "videoSurface"))
+                watched->objectName() == "plainLyrics" ||
+                (playing_ && watched->objectName() == "videoSurface"))
                 queueRefresh();
             break;
         default:
@@ -154,7 +155,8 @@ private:
         auto *plain = dialog->findChild<QPlainTextEdit *>(QStringLiteral("plainLyrics"));
         if (!plain || plain->window() != dialog || !plain->isVisible())
             return false;
-        connect(plain, &QPlainTextEdit::textChanged, this, &IdleInhibitor::queueRefresh, Qt::UniqueConnection);
+        connect(plain, &QPlainTextEdit::textChanged, this, &IdleInhibitor::queueRefresh,
+                Qt::UniqueConnection);
         return !plain->document()->isEmpty();
     }
 
@@ -241,9 +243,16 @@ QDBusMessage notificationCall(const QString &owner, const QString &method) {
     return QDBusMessage::createMethodCall(owner, notificationPath, notificationService, method);
 }
 
+using TransferAlert = DesktopServices::TransferAlert;
+using Destination = QPair<Page, QString>;
+
+Destination transferDestination(TransferAlert alert) {
+    return {Page::Downloads,
+            alert == TransferAlert::Failure ? QStringLiteral("failure") : QStringLiteral("progress")};
+}
+
 class DesktopNotifications final : public QDBusServiceWatcher {
     Q_OBJECT
-    using Destination = QPair<Page, QString>;
 
 public:
     static DesktopNotifications &forApp(App &app) {
@@ -272,8 +281,11 @@ public:
         });
         connect(&app, &App::accountSessionChanged, this, [this](const QString &instanceId) {
             const auto instances = app_.store().instances();
-            if (instances.isEmpty() || instances.first().id == instanceId)
+            if (instances.isEmpty() || instances.first().id == instanceId) {
                 revoke({Page::Subscriptions, {}});
+                revoke(transferDestination(TransferAlert::Progress));
+                revoke(transferDestination(TransferAlert::Failure));
+            }
         });
         connect(&app.store(), &Store::settingChanged, this, [this](const QString &key) {
             if (key == "incognito")
@@ -284,6 +296,10 @@ public:
                 revoke({Page::Podcasts, {}});
             else if (key == "downloadNotifications" && !app_.store().setting(key).toBool())
                 revoke({Page::Downloads, {}});
+            else if (key == "downloadTransferNotifications" && !app_.store().setting(key).toBool()) {
+                revoke(transferDestination(TransferAlert::Progress));
+                revoke(transferDestination(TransferAlert::Failure));
+            }
         });
         auto bus = connection();
         bus.connect(notificationService, notificationPath, notificationService, "ActionInvoked", this,
@@ -294,8 +310,13 @@ public:
 
     ~DesktopNotifications() override { clear(); }
 
-    void notify(const Destination &page, const QString &title, const QString &message) {
-        queued_.insert(page, {title, message});
+    void dismiss(TransferAlert alert) { revoke(transferDestination(alert)); }
+
+    void notify(const Destination &page, const QString &title, const QString &message,
+                std::function<void()> retry = {}) {
+        if (retry)
+            revoke(page);
+        queued_.insert(page, {title, message, std::move(retry)});
         if (!owner_.isEmpty()) {
             send(page);
             return;
@@ -340,12 +361,22 @@ private:
 
 private slots:
     void action(uint id, const QString &name, const QDBusMessage &signal) {
-        if (name != "default" || !capabilities_.contains("actions") || signal.service() != owner_)
+        if (!capabilities_.contains("actions") || signal.service() != owner_)
             return;
         const auto match = std::find(ids_.begin(), ids_.end(), id);
         if (match == ids_.end())
             return;
         const auto page = match.key();
+        const bool failed = page == transferDestination(TransferAlert::Failure);
+        if (name == "retry" && failed && retry_) {
+            ids_.erase(match);
+            auto retry = std::exchange(retry_, {});
+            return retry();
+        }
+        if (name != "default")
+            return;
+        if (failed)
+            retry_ = {};
         ids_.erase(match);
         MediaItem destination;
         if (page.first == Page::Subscriptions)
@@ -360,8 +391,11 @@ private slots:
     }
 
     void closed(uint id, uint, const QDBusMessage &signal) {
-        if (signal.service() == owner_)
+        if (signal.service() == owner_) {
+            if (ids_.value(transferDestination(TransferAlert::Failure)) == id)
+                retry_ = {};
             ids_.removeIf([id](QMap<Destination, uint>::iterator it) { return it.value() == id; });
+        }
     }
 
 private:
@@ -372,7 +406,9 @@ private:
     struct Notice {
         QString title;
         QString message;
+        std::function<void()> retry;
     };
+    std::function<void()> retry_;
     QMap<Destination, uint> ids_;
     QMap<Destination, Notice> queued_;
     QMap<Destination, quint64> sending_;
@@ -408,6 +444,8 @@ private:
     }
 
     void revoke(const Destination &page) {
+        if (page == transferDestination(TransferAlert::Failure))
+            retry_ = {};
         queued_.remove(page);
         sending_.remove(page);
         if (const auto id = ids_.take(page))
@@ -419,6 +457,7 @@ private:
         querying_ = false;
         queued_.clear();
         sending_.clear();
+        retry_ = {};
         for (uint id : std::as_const(ids_))
             close(owner_, id);
         ids_.clear();
@@ -429,19 +468,27 @@ private:
             return;
         const auto requestId = ++nextRequest_;
         sending_.insert(page, requestId);
-        const auto [title, message] = queued_.take(page);
+        auto [title, message, retry] = queued_.take(page);
         auto call = notificationCall(owner_, "Notify");
         QStringList actions;
-        if (capabilities_.contains("actions"))
+        if (capabilities_.contains("actions")) {
             actions = {QStringLiteral("default"), tr("Open")};
+            if (retry)
+                actions << QStringLiteral("retry") << tr("Retry");
+        }
         const auto body = capabilities_.contains("body-markup") ? message.toHtmlEscaped() : message;
+        QVariantMap hints{{QStringLiteral("desktop-entry"), applicationId}};
+        if (page == transferDestination(TransferAlert::Progress)) {
+            hints.insert("suppress-sound", true);
+            hints.insert("transient", true);
+        }
         call << QStringLiteral("Videre") << ids_.value(page) << applicationId << title << body << actions
-             << QVariantMap{{QStringLiteral("desktop-entry"), applicationId}} << -1;
+             << hints << -1;
         auto *request =
             new QDBusPendingCallWatcher(connection().asyncCall(call), QCoreApplication::instance());
         connect(request, &QDBusPendingCallWatcher::finished, request,
-                [self = QPointer<DesktopNotifications>(this), owner = owner_, requestId,
-                 page](QDBusPendingCallWatcher *watcher) {
+                [self = QPointer<DesktopNotifications>(this), owner = owner_, requestId, page,
+                 retry = std::move(retry)](QDBusPendingCallWatcher *watcher) {
                     const QDBusPendingReply<uint> reply = *watcher;
                     watcher->deleteLater();
                     const bool valid = !reply.isError() && reply.value();
@@ -456,6 +503,8 @@ private:
                         if (previous && previous != reply.value())
                             close(owner, previous);
                         self->ids_.insert(page, reply.value());
+                        if (retry)
+                            self->retry_ = retry;
                     } else {
                         qWarning("Videre could not deliver the desktop notification");
                     }
@@ -541,6 +590,20 @@ void DesktopServices::notify(App &app, Page page, const QString &title, const QS
     if (app.store().setting("incognito", false).toBool())
         return;
     DesktopNotifications::forApp(app).notify({page, {}}, title, message);
+}
+
+void DesktopServices::notifyTransfer(App &app, const QString &title, const QString &message,
+                                     std::function<void()> retry) {
+    if (!app.store().setting("downloadTransferNotifications", false).toBool() ||
+        app.store().setting("incognito", false).toBool())
+        return;
+    const auto kind = retry ? TransferAlert::Failure : TransferAlert::Progress;
+    DesktopNotifications::forApp(app).notify(transferDestination(kind), title, message, std::move(retry));
+}
+
+void DesktopServices::dismissTransfer(App &app, TransferAlert alert) {
+    if (auto *service = app.findChild<DesktopNotifications *>(QString(), Qt::FindDirectChildrenOnly))
+        service->dismiss(alert);
 }
 
 void DesktopServices::notifyTarget(App &app, const MediaItem &target, const QString &message) {

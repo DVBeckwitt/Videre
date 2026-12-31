@@ -7,6 +7,7 @@ namespace videre::profile {
 constexpr int searchMaximum = 30;
 bool portableBucket(const QString &name);
 bool portableSetting(const QString &key, const QJsonValue &value);
+bool portableOrigin(const MediaItem &item);
 bool portableMedia(MediaItem &item, const QString &bucket);
 QJsonObject archiveItem(const MediaItem &item);
 

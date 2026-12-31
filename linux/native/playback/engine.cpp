@@ -212,6 +212,14 @@ public:
         double initialPitch;
         nativePitch = mpv_get_property(player, "pitch", MPV_FORMAT_DOUBLE, &initialPitch)
                       != MPV_ERROR_PROPERTY_NOT_FOUND;
+        if (auto *style = mpv_get_property_string(player, "sub-border-style")) {
+            hasSubtitleBorderStyle = true;
+            mpv_free(style);
+        }
+        if (auto *color = mpv_get_property_string(player, "sub-back-color")) {
+            subtitleBackColor = color;
+            mpv_free(color);
+        }
         int64_t retries;
         hasCurlRetries = mpv_get_property(player, "options/curl-max-retries", MPV_FORMAT_INT64, &retries) >= 0;
         mpv_request_log_messages(player, "error");
@@ -287,6 +295,8 @@ public:
     bool awaitingCompanion = false;
     bool chaptersReady = false;
     QByteArray pendingSubtitle;
+    QByteArray subtitleBackColor;
+    bool hasSubtitleBorderStyle = false;
     bool requestedPlay = false;
     qint64 clipStart = 0;
     qint64 clipEnd = -1;
@@ -1210,6 +1220,15 @@ void Engine::setSubtitleScale(double factor)
     if (!std::isfinite(factor) || factor <= 0)
         return emit warning(tr("Invalid subtitle scale."));
     backend->change("sub-scale", QByteArray::number(factor));
+}
+
+void Engine::setSubtitleBackground(bool enabled)
+{
+    if (backend->subtitleBackColor.isEmpty())
+        return emit warning(tr("Subtitle backgrounds are unavailable."));
+    backend->change("sub-back-color", enabled ? QByteArrayLiteral("#CC000000") : backend->subtitleBackColor);
+    if (backend->hasSubtitleBorderStyle)
+        backend->change("sub-border-style", enabled ? "background-box" : "outline-and-shadow");
 }
 
 void Engine::setAudioDelay(double seconds)

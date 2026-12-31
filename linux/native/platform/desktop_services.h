@@ -3,6 +3,7 @@
 #include <QObject>
 #include <QPointer>
 #include <QStringList>
+#include <functional>
 
 namespace videre {
 
@@ -19,6 +20,10 @@ public:
     bool start(const QStringList &arguments);
     void attach(App &app);
     static void notify(App &app, Page page, const QString &title, const QString &message);
+    enum class TransferAlert { Progress, Failure };
+    static void notifyTransfer(App &app, const QString &title, const QString &message,
+                               std::function<void()> retry = {});
+    static void dismissTransfer(App &app, TransferAlert alert);
     static void notifyTarget(App &app, const MediaItem &target, const QString &message);
 
 public Q_SLOTS:

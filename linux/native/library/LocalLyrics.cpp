@@ -26,26 +26,37 @@ qint64 lrcTime(const QRegularExpressionMatch &match) {
            fraction(match.capturedView(3));
 }
 
+std::optional<qint64> lrcOffset(const QString &input) {
+    if (!input.contains("offset", Qt::CaseInsensitive))
+        return 0;
+    static const QRegularExpression offsetRx(R"(^\[offset\s*:\s*([+-]?\d{1,8})\s*\]$)",
+                                             QRegularExpression::CaseInsensitiveOption);
+    std::optional<qint64> offset;
+    for (auto raw : QStringView(input).tokenize(u'\n')) {
+        const auto line = raw.trimmed();
+        if (!line.startsWith(u"[offset", Qt::CaseInsensitive))
+            continue;
+        const auto shift = offsetRx.match(line.toString());
+        if (!shift.hasMatch())
+            continue;
+        const auto milliseconds = shift.capturedView(1).toLongLong();
+        if (offset && milliseconds != *offset)
+            return {};
+        offset = milliseconds;
+    }
+    return offset.value_or(0);
+}
+
 QList<LyricLine> lrc(const QString &input) {
     static const QRegularExpression time(R"(\[(\d{1,5}):([0-5]\d)(?:[.:](\d{1,3}))?\]\s*)");
     static const QRegularExpression word(R"(<(\d{1,5}):([0-5]\d)(?:[.:](\d{1,3}))?>)");
-    static const QRegularExpression offsetRx(R"(^\[offset\s*:\s*([+-]?\d{1,8})\s*\]$)",
-                                             QRegularExpression::CaseInsensitiveOption);
+    const auto offset = lrcOffset(input);
+    if (!offset)
+        return {};
     QList<LyricLine> lines;
-    qint64 offset = 0;
-    bool hasOffset = false;
     qsizetype expanded = 0;
     for (auto raw : QStringView(input).tokenize(u'\n')) {
         const auto line = raw.trimmed().toString();
-        const auto shift = offsetRx.match(line);
-        if (shift.hasMatch()) {
-            const auto ms = shift.capturedView(1).toInt();
-            if (hasOffset && offset != ms)
-                return {};
-            offset = ms;
-            hasOffset = true;
-            continue;
-        }
         QList<qint64> starts;
         qsizetype position = 0;
         while (position < line.size() && line.at(position) == '[') {
@@ -96,11 +107,11 @@ QList<LyricLine> lrc(const QString &input) {
         }
     }
     for (auto &line : lines) {
-        line.startMs = std::max<qint64>(0, line.startMs - offset);
+        line.startMs = std::max<qint64>(0, line.startMs - *offset);
         if (line.startMs > maxLyricTimeMs)
             return {};
         for (auto &item : line.words) {
-            item.startMs = std::max<qint64>(0, item.startMs - offset);
+            item.startMs = std::max<qint64>(0, item.startMs - *offset);
             if (item.startMs > maxLyricTimeMs)
                 return {};
         }
@@ -388,6 +399,15 @@ QList<LyricLine> ttml(const QString &input) {
     return cues;
 }
 
+}
+
+std::optional<qint64> lyricStampPosition(const QString &text, qint64 positionMs) {
+    if (positionMs < 0 || positionMs > maxLyricTimeMs || text.size() > maxLyricLength)
+        return {};
+    const auto offset = lrcOffset(text);
+    if (!offset || positionMs + *offset < 0)
+        return {};
+    return positionMs + *offset;
 }
 
 QString lyricTimestamp(qint64 milliseconds) {

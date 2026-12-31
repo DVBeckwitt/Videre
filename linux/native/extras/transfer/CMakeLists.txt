@@ -3,6 +3,7 @@ pkg_check_modules(LIBARCHIVE REQUIRED IMPORTED_TARGET libarchive)
 
 add_library(videre_transfer STATIC
     files.cpp
+    navigation.cpp
     portable.cpp
     profiledialog.cpp
     profiles.cpp

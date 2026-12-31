@@ -2,14 +2,14 @@
 
 #include "core/modules.h"
 #include "core/sources.h"
-#include "library/LocalLyrics.h"
+#include "library/CompactLyrics.h"
+#include "library/LyricsDialog.h"
 #include "lrclib.h"
 #include "reader.h"
 #include "transcript.h"
 #include <QApplication>
 #include <QCheckBox>
 #include <QComboBox>
-#include <QCryptographicHash>
 #include <QDialog>
 #include <QFormLayout>
 #include <QLabel>
@@ -29,19 +29,10 @@
 namespace videre::lyrics {
 namespace {
 
-QString offlineKey(const MediaItem &item) {
-    if (item.kind == Kind::LocalAudio && item.extra["libraryPath"].toBool() && item.id.startsWith("device:"))
-        return "localLyrics:" + item.id;
-    if (item.id.isEmpty() && !item.url.isLocalFile())
-        return {};
-    const auto digest = QCryptographicHash::hash(item.key().toUtf8(), QCryptographicHash::Sha256);
-    return "songLyrics:" + QString::fromLatin1(digest.toHex());
-}
-
 class LyricsDialog final : public QDialog {
 public:
     LyricsDialog(App &app, const MediaItem &item, QNetworkAccessManager *manager)
-        : QDialog(QApplication::activeWindow()), app(app), item(item), key(offlineKey(item)),
+        : QDialog(QApplication::activeWindow()), app(app), item(item), key(library::lyricStorageKey(item)),
           lookup(app.store(), manager ? *manager : *new QNetworkAccessManager(this), this) {
         setWindowTitle(tr("Lyrics · %1").arg(item.title));
         setObjectName("onlineLyrics");
@@ -126,6 +117,7 @@ public:
         follow = new QPushButton(tr("Follow"));
         follow->setVisible(false);
         tools->addWidget(follow);
+        tools->addWidget(library::compactLyricsButton(this, app, item));
         share = new QPushButton(tr("Share selection…"));
         share->setObjectName("shareLyrics");
         share->setEnabled(false);
@@ -169,16 +161,16 @@ public:
         connect(&app, &QObject::destroyed, this, &QDialog::reject);
         connect(&app, &App::stateChanged, this, &LyricsDialog::sync);
         recording = item.extra["libraryPath"].toBool() ? item.id : key;
-        prefs = appearance(app.store(), recording);
+        prefs = library::lyricAppearance(app.store(), recording);
         connect(edit, &QPushButton::clicked, this, [this] {
             auto *dialog = editLyrics(this, this->app, this->item, key, saved, selected, prefs.delay);
             connect(dialog, &QDialog::accepted, this, &LyricsDialog::offline);
             dialog->open();
         });
         connect(reader, &QPushButton::clicked, this, [this] {
-            auto *dialog = readerSettings(this, this->app, recording);
+            auto *dialog = library::lyricPreferences(this, this->app, recording);
             connect(dialog, &QDialog::accepted, this, [this] {
-                prefs = appearance(this->app.store(), recording);
+                prefs = library::lyricAppearance(this->app.store(), recording);
                 display(choices->currentIndex());
             });
             dialog->open();
@@ -229,7 +221,7 @@ private:
     QString key;
     Lookup lookup;
     QString recording;
-    Appearance prefs;
+    library::LyricAppearance prefs;
     QPushButton *reader;
     QPushButton *edit;
     QLineEdit *title;
@@ -369,22 +361,11 @@ private:
         const auto alignment = prefs.centered ? Qt::AlignHCenter : Qt::AlignLeading;
         auto font = this->font();
         font.setPixelSize(prefs.textSize);
-        plain->setFont(font);
+        prefs.applyTo(plain);
         timed->setFont(font);
         timed->setWordWrap(prefs.multiline);
-        plain->setLineWrapMode(prefs.multiline ? QPlainTextEdit::WidgetWidth : QPlainTextEdit::NoWrap);
-        auto options = plain->document()->defaultTextOption();
-        options.setAlignment(alignment);
-        plain->document()->setDefaultTextOption(options);
         if (lines.isEmpty()) {
-            if (prefs.trim) {
-                auto rows = selected.split('\n');
-                for (auto &row : rows)
-                    row = row.trimmed();
-                plain->setPlainText(rows.join('\n'));
-            } else {
-                plain->setPlainText(selected);
-            }
+            plain->setPlainText(prefs.formatText(selected));
             panels->setCurrentWidget(plain);
         } else {
             for (const auto &line : std::as_const(lines)) {
@@ -467,6 +448,7 @@ QDialog *openLyrics(App &app, const MediaItem &item, QNetworkAccessManager *mana
 namespace videre {
 
 void installLyrics(App &app) {
+    library::installLyricDisplays(app);
     auto &sources = PlaybackSources::forApp(app);
     QObject::connect(&sources, &PlaybackSources::lyricsRequested, &app,
                      [&app, window = QPointer<QDialog>()](const MediaItem &item) mutable {

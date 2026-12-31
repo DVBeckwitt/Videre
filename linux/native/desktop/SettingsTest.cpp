@@ -1,6 +1,7 @@
 #include "Settings.h"
 #include "Theme.h"
 #include "core/app.h"
+#include "core/community.h"
 #include "platform/notification_target.h"
 
 #include <QCheckBox>
@@ -157,6 +158,104 @@ private slots:
             QVERIFY(tray->toolTip().contains("Quit"));
             QVERIFY(tray->toolTip().contains("not start automatically"));
         }
+    }
+
+    void compactLyricsFollowsIncognitoMode() {
+        QTemporaryDir directory;
+        Store store(directory.path());
+        store.setSetting("incognito", true);
+        App app(store);
+        QSignalSpy actions(&app, &App::windowRequested);
+        Settings settings(app);
+        settings.show();
+        auto *search = settings.findChild<QLineEdit *>("settingsSearch");
+        auto *lyrics = settings.findChild<QPushButton *>("compact-lyrics");
+        auto *incognito = settings.findChild<QCheckBox *>("incognito");
+        QVERIFY(search && lyrics && incognito);
+        search->setText("music lyrics");
+        QVERIFY(lyrics->isVisible() && !lyrics->isEnabled());
+        lyrics->click();
+        QVERIFY(actions.isEmpty());
+        store.setSetting("incognito", false);
+        QVERIFY(lyrics->isEnabled());
+        lyrics->click();
+        QCOMPARE(actions.size(), 1);
+        QCOMPARE(actions.takeFirst().first().toString(), "compact-lyrics");
+        search->clear();
+        incognito->click();
+        QVERIFY(!lyrics->isEnabled());
+        lyrics->click();
+        QVERIFY(actions.isEmpty());
+    }
+
+    void additionalSearchesRequireConsentAndActiveLearning() {
+        Fixture f;
+        auto *search = f.control<QLineEdit>("settingsSearch");
+        auto *topics = f.control<QCheckBox>("discoveryTopics");
+        auto *subscriptions = f.control<QCheckBox>("discoverySubscriptions");
+        auto *related = f.control<QCheckBox>("discoveryRelated");
+        auto *music = f.control<QCheckBox>("discoveryMusic");
+        QVERIFY(search && topics && subscriptions && related && music);
+        QSignalSpy queries(&f.app, &App::queryRequested);
+        QSignalSpy writes(&f.store, &Store::settingChanged);
+        for (auto *control : {topics, subscriptions, related, music})
+            QVERIFY(!control->isChecked() && control->isEnabled());
+        search->setText("public subscriptions");
+        QVERIFY(subscriptions->isVisible() && !topics->isVisible() && !music->isVisible());
+        bool disclosed = false;
+        for (auto *label : f.settings.findChildren<QLabel *>())
+            disclosed |= label->isVisible() && label->text().contains("current instance")
+                       && label->text().contains("video IDs");
+        QVERIFY(disclosed);
+        search->clear();
+        QVERIFY(writes.isEmpty());
+        for (auto *control : {topics, subscriptions, related, music}) {
+            control->click();
+            QVERIFY(f.store.setting(control->objectName()).toBool());
+        }
+        f.store.setSetting("watchLearningEnabled", false);
+        QVERIFY(!topics->isEnabled() && !subscriptions->isEnabled() && !related->isEnabled());
+        QVERIFY(music->isEnabled());
+        f.store.setSetting("musicLearningEnabled", false);
+        f.store.setSetting("watchLearningEnabled", true);
+        QVERIFY(topics->isEnabled() && subscriptions->isEnabled() && related->isEnabled());
+        QVERIFY(!music->isEnabled());
+        f.store.setSetting("musicLearningEnabled", true);
+        for (const QString key : {"incognito", "rememberHistory", "recommendations"}) {
+            f.store.setSetting(key, key == "incognito");
+            for (auto *control : {topics, subscriptions, related, music}) {
+                QVERIFY(!control->isEnabled());
+                control->click();
+                QVERIFY(f.store.setting(control->objectName()).toBool());
+            }
+            f.store.setSetting(key, key != "incognito");
+            for (auto *control : {topics, subscriptions, related, music})
+                QVERIFY(control->isEnabled() && control->isChecked());
+        }
+        QCoreApplication::processEvents();
+        QVERIFY(queries.isEmpty());
+    }
+
+    void communityListsRequireAnExplicitAction() {
+        Fixture f;
+        QSignalSpy requests(&CommunityServices::forApp(f.app), &CommunityServices::settingsRequested);
+        QSignalSpy queries(&f.app, &App::queryRequested);
+        QSignalSpy writes(&f.store, &Store::settingChanged);
+        auto *search = f.control<QLineEdit>("settingsSearch");
+        auto *community = f.control<QPushButton>("communityFilters");
+        auto *personal = f.control<QPushButton>("manageFilters");
+        QVERIFY(search && community && personal);
+        search->setText("video filters");
+        QVERIFY(personal->isVisible() && !community->isVisible());
+        for (const QString term : {"AI content filters", "community channels", "AiSList", "Flow AI music"}) {
+            search->setText(term);
+            QVERIFY(community->isVisible() && !personal->isVisible());
+        }
+        QVERIFY(requests.isEmpty());
+        community->click();
+        QCOMPARE(requests.size(), 1);
+        QVERIFY(queries.isEmpty());
+        QVERIFY(writes.isEmpty());
     }
 
     void segmentAndRecommendationSettingsRequireExplicitActions() {

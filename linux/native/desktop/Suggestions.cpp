@@ -58,7 +58,7 @@ public:
         connect(&app.store(), &Store::profileChanged, this, &Suggestions::refreshSettings);
         connect(&app.store(), &Store::instancesChanged, this, &Suggestions::reset);
         connect(&app.store(), &Store::settingChanged, this, [this](const QString &key) {
-            if (key == "searchSuggestions" || key == "incognito")
+            if (key == "searchSuggestions" || changesSearchScope(key))
                 refreshSettings();
         });
         connect(&app, &App::queryFinished, this, &Suggestions::receive);

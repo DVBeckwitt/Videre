@@ -30,8 +30,7 @@ inline constexpr Ledger playlists{"ranking/musicPlaylists", 200, 90 * day};
 inline constexpr Ledger feedback{"ranking/musicFeedback", 200, 14 * day};
 
 inline bool enabled(const Store &store, bool music = false) {
-    return !store.setting("incognito", false).toBool() && store.setting("rememberHistory", true).toBool()
-        && store.setting("recommendations", true).toBool() && preferences::enabled(store, music);
+    return !store.setting("incognito", false).toBool() && preferences::learningAllowed(store, music);
 }
 
 inline qint64 timestamp(qint64 time) {
@@ -68,8 +67,8 @@ inline void write(Store &store, const Ledger &ledger, QVariantMap rows) {
 }
 
 inline bool eligible(const MediaItem &item, bool music) {
-    if (item.kind != (music ? Kind::Song : Kind::Video) || !item.isPublic || item.url.isLocalFile()
-        || item.id.isEmpty() || item.id.size() > 128 || !item.extra.value("isListed").toBool(true))
+    if (item.kind != (music ? Kind::Song : Kind::Video) || !item.isPublic ||
+        preferences::restrictedSuggestion(item) || item.id.isEmpty() || item.id.size() > 128)
         return false;
     return std::all_of(item.id.cbegin(), item.id.cend(), [](QChar c) {
         return c.isLetterOrNumber() || c == '-' || c == '_';

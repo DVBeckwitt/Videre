@@ -41,6 +41,18 @@ MediaItem sample(Kind kind, const QString &id = "abcdefghijk") {
     return item;
 }
 
+Import androidSetting(const QString &name, const QString &value) {
+    QJsonObject source{{"format", "videre"},
+                       {"version", 1},
+                       {"subscriptions", QJsonArray{}},
+                       {"playlists", QJsonArray{}},
+                       {"history", QJsonArray{}},
+                       {"filters", QJsonArray{}},
+                       {"progress", QJsonArray{}},
+                       {"settings", QJsonArray{QJsonObject{{"name", name}, {"value", value}}}}};
+    return decode(QJsonDocument(source).toJson());
+}
+
 QPushButton *button(QWidget *parent, const QString &text) {
     for (auto *candidate : parent->findChildren<QPushButton *>())
         if (candidate->text() == text)
@@ -205,6 +217,9 @@ private slots:
         QTemporaryDir dir;
         Store store(dir.path());
         store.setSetting("blackBackground", true);
+        store.setSetting("pauseAtZero", true);
+        store.setSetting("resumeOnRise", false);
+        store.setSetting("playbackSound", QVariantMap{{"transition", 3}, {"transitionSeconds", 4}});
         store.setSetting("sponsorBlockPolicies",
                          QVariantMap{{"intro", "skip"}, {"music_offtopic", "off"}, {"sponsor", "prompt"}});
         store.setSetting("network/videoHeight", 1080);
@@ -222,6 +237,13 @@ private slots:
         QCOMPARE(saved.value("network/videoHeight").toInt(), 1080);
         QCOMPARE(saved.value("network/audioKbps").toInt(), -1);
         QVERIFY(saved.value("blackBackground").toBool());
+        QCOMPARE(saved.value("pauseAtZero"), QJsonValue(true));
+        QCOMPARE(saved.value("resumeOnRise"), QJsonValue(false));
+        const auto sound = saved.value("playbackSound").toObject();
+        QCOMPARE(sound.value("transition").toInt(), 3);
+        QCOMPARE(sound.value("transitionSeconds").toInt(), 4);
+        QVERIFY(bytes.contains("music-song-transition"));
+        QVERIFY(bytes.contains("crossfade"));
         const auto policies = saved.value("sponsorBlockPolicies").toObject();
         QCOMPARE(policies.value("music_offtopic").toString(), "off");
         QCOMPARE(policies.value("sponsor").toString(), "off");
@@ -230,6 +252,113 @@ private slots:
         const auto preserved =
             native.profile.value("settings").toObject().value("sponsorBlockPolicies").toObject();
         QCOMPARE(preserved.value("sponsor").toString(), "prompt");
+    }
+
+    void androidSoundPreferences() {
+        QTemporaryDir dir;
+        Store store(dir.path());
+        store.setSetting("playbackSound", QVariantMap{{"pitch", -5}, {"subtitleScale", 1.5}});
+        QString error;
+        QStringList warnings;
+        const auto bytes = encode(store.exportProfile(), Format::Android, error, warnings);
+        QVERIFY2(error.isEmpty(), qPrintable(error));
+        const auto restored = decode(bytes);
+        QVERIFY2(restored.error.isEmpty(), qPrintable(restored.error));
+        const auto sound = restored.profile.value("settings").toObject().value("playbackSound").toObject();
+        QCOMPARE(sound.value("pitch").toInt(), -5);
+        QCOMPARE(sound.value("subtitleScale").toDouble(), 1.5);
+        QVERIFY(bytes.contains("music-playback-pitch"));
+        QVERIFY(bytes.contains("video-playback-pitch"));
+        auto android = QJsonDocument::fromJson(bytes).object();
+        android.insert("settings", QJsonArray{QJsonObject{{"name", "theme-mode"}, {"value", "dark"}},
+                                              QJsonObject{{"name", "video-playback-pitch"}, {"value", "2"}},
+                                              QJsonObject{{"name", "music-playback-pitch"}, {"value", "5"}},
+                                              QJsonObject{{"name", "subtitles-size"}, {"value", "120"}}});
+        const auto conflict = decode(QJsonDocument(android).toJson());
+        QVERIFY2(conflict.error.isEmpty(), qPrintable(conflict.error));
+        QVERIFY(!conflict.profile.value("settings").toObject().contains("playbackSound"));
+        QVERIFY(!conflict.skipped.isEmpty());
+    }
+
+    void androidNavigation() {
+        QTemporaryDir dir;
+        Store store(dir.path());
+        store.setSetting("startupPage", "music");
+        store.setSetting("sidebarOrder",
+                         QStringList{"music", "subscriptions", "home", "history", "playlists", "downloads"});
+        store.setSetting("hiddenSidebarItems", QStringList{"trending"});
+        store.setSetting("homeSections", QStringList{"continueWatching", "topics"});
+        QString error;
+        QStringList warnings;
+        const auto bytes = encode(store.exportProfile(), Format::Android, error, warnings);
+        QVERIFY2(error.isEmpty(), qPrintable(error));
+        QVERIFY(bytes.contains("phone-navigation"));
+        QVERIFY(bytes.contains("home-tabs-layout"));
+        const auto restored = decode(bytes);
+        QVERIFY2(restored.error.isEmpty(), qPrintable(restored.error));
+        const auto prefs = restored.profile.value("settings").toObject();
+        QCOMPARE(prefs.value("startupPage").toString(), "music");
+        QCOMPARE(prefs.value("sidebarOrder").toArray().toVariantList(),
+                 store.setting("sidebarOrder").toList());
+        QCOMPARE(prefs.value("hiddenSidebarItems").toArray(), QJsonArray{"trending"});
+        QCOMPARE(prefs.value("homeSections").toArray().toVariantList(),
+                 store.setting("homeSections").toList());
+        auto source = QJsonDocument::fromJson(bytes).object();
+        source.insert("settings",
+                      QJsonArray{QJsonObject{{"name", "on-open"}, {"value", "2"}},
+                                 QJsonObject{{"name", "app-layout"}, {"value", "home,history,playlist"}}});
+        const auto legacy = decode(QJsonDocument(source).toJson());
+        QVERIFY2(legacy.error.isEmpty(), qPrintable(legacy.error));
+        QCOMPARE(legacy.profile.value("settings").toObject().value("startupPage").toString(), "playlists");
+        source.insert(
+            "settings",
+            QJsonArray{QJsonObject{
+                {"name", "phone-navigation"},
+                {"value", R"({"version":2,"bottom":["music","home"],"top":["home"],"startup":"music"})"}}});
+        QVERIFY(!decode(QJsonDocument(source).toJson()).error.isEmpty());
+    }
+
+    void legacyMusicPosition() {
+        auto readOrder = [](const QString &value) {
+            const auto result = androidSetting("phone-navigation", value);
+            return result.profile.value("settings").toObject().value("sidebarOrder").toArray();
+        };
+        QCOMPARE(
+            readOrder(R"({"bottom":["home","search","history"],"top":["subscription"],"startup":"home"})"),
+            (QJsonArray{"home", "music", "history", "subscriptions"}));
+        QCOMPARE(
+            readOrder(
+                R"({"version":null,"bottom":["home","history","downloads","queue","trending"],"top":["search","subscription"],"startup":"home"})"),
+            (QJsonArray{"home", "history", "downloads", "trending", "music", "subscriptions"}));
+    }
+
+    void androidHomeTabs() {
+        auto readTabs = [](const QJsonValue &order) {
+            const QJsonObject tabs{{"version", 1}, {"continueWatching", true}, {"enabledOrder", order}};
+            const auto value = QString::fromUtf8(QJsonDocument(tabs).toJson(QJsonDocument::Compact));
+            return androidSetting("home-tabs-layout", value);
+        };
+        const auto none = readTabs(QJsonArray{});
+        QVERIFY2(none.error.isEmpty(), qPrintable(none.error));
+        const auto sections = none.profile.value("settings").toObject().value("homeSections").toArray();
+        QCOMPARE(sections, QJsonArray{"continueWatching"});
+        QVERIFY(none.skipped.isEmpty());
+        QString error;
+        QStringList warnings;
+        const auto restored = decode(encode(none.profile, Format::Android, error, warnings));
+        QVERIFY2(error.isEmpty(), qPrintable(error));
+        QCOMPARE(restored.profile.value("settings").toObject().value("homeSections").toArray(), sections);
+        const auto some = readTabs(QJsonArray{"forYou", "discover", "yourFeeds", "topic:abc"});
+        QVERIFY2(some.error.isEmpty(), qPrintable(some.error));
+        QVERIFY(!some.skipped.isEmpty());
+        QVERIFY(!readTabs("abc").error.isEmpty());
+        QVERIFY(!readTabs(QJsonArray{"topic:"}).error.isEmpty());
+        QVERIFY(!readTabs(QJsonArray{QJsonValue(false)}).error.isEmpty());
+        QVERIFY(!readTabs(QJsonArray{"topic:" + QString(513, 'a')}).error.isEmpty());
+        QJsonArray tooMany;
+        for (int i = 0; i < 101; ++i)
+            tooMany.append("topic:" + QString::number(i));
+        QVERIFY(!readTabs(tooMany).error.isEmpty());
     }
 
     void androidRecommendationSettings() {
@@ -281,10 +410,47 @@ private slots:
         const auto prefs = disabled.profile.value("settings").toObject();
         QCOMPARE(prefs.value("musicLearningEnabled"), QJsonValue(false));
         QCOMPARE(prefs.value("watchLearningEnabled"), QJsonValue(false));
+        const auto values = QJsonDocument::fromJson(bytes).object().value("settings").toArray();
+        for (const auto &entry : values) {
+            const auto row = entry.toObject();
+            const auto data = QJsonDocument::fromJson(row.value("value").toString().toUtf8()).object();
+            QVERIFY(data.value("blockedIds").toArray().contains(hidden.id));
+            if (row.value("name") == "recommendations-music-v1") {
+                QVERIFY(data.value("blockedCreators").toArray().contains("artist:" + blocked.id));
+                QVERIFY(data.value("blockedCreators").toArray().contains("uploader:" + blocked.id));
+            }
+        }
         auto invalid = QJsonDocument::fromJson(bytes).object();
         invalid.insert("settings", QJsonArray{QJsonObject{{"name", "recommendations-music-v1"},
                                                           {"value", R"({"version":1,"enabled":"true"})"}}});
         QVERIFY(!decode(QJsonDocument(invalid).toJson()).error.isEmpty());
+    }
+
+    void androidDismissals() {
+        const QByteArray source = R"({"version":1,"format":"videre","settings":[],"subscriptions":[],
+                "filters":[],"history":[],"playlists":[],"progress":[]})";
+        auto backup = QJsonDocument::fromJson(source).object();
+        const QJsonObject watch{{"name", "recommendations-video-v1"},
+                                {"value", R"({"version":1,"enabled":true,"revision":3,
+                        "state":{"suppressedVideoIds":{"abcdefghijk":1650000001000}},
+                        "eventIds":[],"blockedIds":["device:local"],"blockedCreators":[]})"}};
+        const QJsonObject music{{"name", "recommendations-music-v1"},
+                                {"value", R"({"version":1,"enabled":false,"revision":5,
+                        "state":{},"eventIds":[],"blockedIds":[],
+                        "ignoredMusicSongs":[[["trackabc123","trackabc124",null,null],"Song","Artist",3]],
+                        "blockedCreators":["uploader:UCabcdefghijklmnopqrstuv"],
+                        "blockedMusicRecordings":{"second12345":"uploader:UCabcdefghijklmnopqrstuv"}})"}};
+        backup.insert("settings", QJsonArray{watch, music});
+        const auto decoded = decode(QJsonDocument(backup).toJson());
+        QVERIFY2(decoded.error.isEmpty(), qPrintable(decoded.error));
+        const auto hidden = decoded.profile.value("collections").toObject().value("hidden").toArray();
+        QCOMPARE(hidden.size(), 2);
+        QCOMPARE(hidden.first().toObject().value("id").toString(), "abcdefghijk");
+        QCOMPARE(hidden.last().toObject().value("id").toString(), "second12345");
+        const auto ignored = decoded.profile.value("collections").toObject().value("ignoredMusic").toArray();
+        QCOMPARE(ignored.size(), 1);
+        QCOMPARE(ignored.first().toObject().value("id").toString(), "trackabc123");
+        QVERIFY(decoded.skipped.join(' ').contains("alternate recordings"));
     }
 
     void invalidFiles() {
@@ -742,10 +908,34 @@ private slots:
         QCOMPARE(saved.format, Format::Native);
         QCOMPARE(saved.count, 1);
         auto song = sample(Kind::Song);
+        const QJsonArray previous{QJsonObject{{"timeMs", 1715000000000LL},
+                                              {"durationMs", song.durationMs},
+                                              {"playedMs", 10000},
+                                              {"isListed", false}},
+                                  QJsonObject{{"timeMs", 1716000000000LL},
+                                              {"durationMs", song.durationMs},
+                                              {"playedMs", 13000},
+                                              {"authenticated", true}}};
+        song.extra.insert("musicPlays", previous);
         song.extra.insert("playedMs", 8000);
         store.save("history", song);
         song.extra.insert("watchedAt", "2026-01-02T15:42:12.123Z");
         store.save("history", song);
+        auto privateSong = sample(Kind::Song, "private1234");
+        privateSong.extra.insert("authenticated", true);
+        store.save("history", privateSong);
+        auto privateChannel = sample(Kind::Channel, "UCabcdefghijklmnopqrstu0");
+        privateChannel.extra.insert("isListed", false);
+        store.save("subscriptions", privateChannel);
+        MediaItem event;
+        event.kind = Kind::Song;
+        event.id = "71234567-0123-4123-8123-456789abcdff";
+        event.extra.insert("authenticated", true);
+        event.extra.insert("text", R"({"id":"71234567-0123-4123-8123-456789abcdff","trackId":"private1235",
+            "playedAt":"2026-01-03T15:42:12.123Z","source":"catalog","elapsedMicroseconds":1234567,
+            "entry":{"videoId":"private1235","title":"Hidden","author":"Artist","thumbnail":"",
+                     "created":"2026-01-03T15:42:12.123Z"}})");
+        store.save("musicListeningEvents", event);
         auto *format = dialog->findChild<QComboBox *>();
         QVERIFY(format);
         for (auto type : {Format::NewPipe, Format::MusicHistory, Format::PlayCounts}) {
@@ -762,6 +952,9 @@ private slots:
             QTRY_VERIFY(QFile::exists(file));
             const auto bytes = readDocument(file, error);
             QVERIFY2(error.isEmpty(), qPrintable(error));
+            QVERIFY(!bytes.contains("UCabcdefghijklmnopqrstu0"));
+            QVERIFY(!bytes.contains("private1234"));
+            QVERIFY(!bytes.contains("private1235"));
             if (type == Format::PlayCounts) {
                 QVERIFY(bytes.startsWith("trackId,title,artist,playCount"));
                 QVERIFY(bytes.endsWith(",2\r\n"));

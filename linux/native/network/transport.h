@@ -29,7 +29,7 @@ class Transport final : public QObject {
     static constexpr int idleMs = 6000;
     void get(quint64 id, QNetworkAccessManager &manager, const Instance &instance, const QUrl &url,
              const Headers &headers, bool authenticated, bool image, int timeout, Complete complete,
-             quint64 discoveryEpoch = 0);
+             quint64 discoveryEpoch = 0, int bodyLimit = 0);
     void cancel(quint64 id);
     void cancelAll();
     void reset();

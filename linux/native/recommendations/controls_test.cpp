@@ -70,6 +70,63 @@ struct ControlsFixture {
 class ControlsTest : public QObject {
     Q_OBJECT
 private slots:
+    void restoredDisabledModesNeverLearnTheirPriorHistory() {
+        QTemporaryDir temp;
+        Store store(temp.path());
+        const auto original = store.profileId();
+        store.setSetting(preferences::enabledKey(true), false);
+        App app(store);
+        QMainWindow window;
+        installRecommendationControls(app, window);
+        store.setSetting(preferences::enabledKey(true), true);
+        QVERIFY(!preferences::accepts(profileOptions(store, true), 500));
+        const auto other = store.addProfile("Imported");
+        QVERIFY(store.switchProfile(other));
+        store.setSetting("recommendations", false);
+        store.setSetting(preferences::timelineKey(false), {});
+        QVERIFY(store.switchProfile(original));
+        QVERIFY(store.switchProfile(other));
+        store.setSetting("recommendations", true);
+        QVERIFY(!preferences::accepts(profileOptions(store, false), 500));
+    }
+
+    void nestedPauseIntervalsCannotReopenAnOuterWindow() {
+        ControlsFixture f;
+        f.store.setSetting(preferences::timelineKey(true), QVariantMap{
+            {"ranges", QVariantList{QVariant{QVariantList{700, 750}}, QVariant{QVariantList{500, 900}},
+                                    QVariant{QVariantList{500, 550}}, QVariant{QVariantList{650, 700}}}}});
+        const auto options = profileOptions(f.store, true);
+        QVERIFY(!preferences::accepts(options, 850));
+        QVERIFY(!preferences::accepts(options, 600));
+        QVERIFY(preferences::accepts(options, 900));
+    }
+
+    void pausedHistoryFreezesBothModesWithoutPrivatePreferenceWrites() {
+        QTemporaryDir temp;
+        Store store(temp.path());
+        store.setSetting("rememberHistory", false);
+        store.setSetting("incognito", true);
+        App app(store);
+        QMainWindow window;
+        installRecommendationControls(app, window);
+        for (const bool music : {false, true})
+            QVERIFY(!store.setting(preferences::timelineKey(music)).isValid());
+        store.setSetting("incognito", false);
+        for (const bool music : {false, true}) {
+            const auto key = preferences::timelineKey(music);
+            const auto timeline = store.setting(key).toMap();
+            QCOMPARE(timeline.value("pause").toLongLong(), preferences::earliestEventMs);
+            preferences::resetLearning(store, music, 100);
+            QCOMPARE(store.setting(key).toMap().value("pause").toLongLong(), 100);
+        }
+        store.setSetting("rememberHistory", true);
+        for (const bool music : {false, true}) {
+            const auto options = profileOptions(store, music);
+            QVERIFY(options.learningEnabled);
+            QVERIFY(!preferences::accepts(options, 200));
+        }
+    }
+
     void independentPlaybackWindowsKeepHistoryWithoutRelearningIt() {
         QTemporaryDir temp;
         Store store(temp.path());
@@ -150,7 +207,11 @@ private slots:
         unrelated.id = "other_song4";
         unrelated.authorId = "unknown";
         unrelated.extra["keywords"] = QJsonArray{"unrelated"};
-        store.replace("history", {first, second, unlisted, unrelated});
+        auto restricted = first;
+        restricted.id = "other_song5";
+        restricted.extra["authenticated"] = true;
+        restricted.extra["keywords"] = QJsonArray{"private"};
+        store.replace("history", {first, second, unlisted, unrelated, restricted});
         const auto terms = preferences::subscriptionSuggestions(store, false);
         QCOMPARE(terms, QStringList({"Jupiter", "Space", "Optics", "Astronomy club"}));
         QVERIFY(profileOptions(store, false).subscriptionInterests.isEmpty());
@@ -212,6 +273,18 @@ private slots:
         QVERIFY(profileOptions(store, false).starterArtists.isEmpty());
         QVERIFY(store.switchProfile(store.addProfile("Other")));
         QVERIFY(profileOptions(store, true).starterArtists.isEmpty());
+    }
+
+    void ignoredPrivateSongsRemainOnThisProfile() {
+        ControlsFixture f;
+        for (const bool unlisted : {false, true}) {
+            auto item = song();
+            item.extra.insert(unlisted ? "isListed" : "authenticated", !unlisted);
+            QVERIFY(setMusicIgnored(f.store, item, true));
+            QVERIFY(musicIgnored(f.store, item));
+            QVERIFY(!f.store.exportProfile().value("collections").toObject().contains(preferences::ignored));
+            QVERIFY(setMusicIgnored(f.store, item, false));
+        }
     }
 
     void ignoredSongsAndPlaylistExclusionsAreReversible() {

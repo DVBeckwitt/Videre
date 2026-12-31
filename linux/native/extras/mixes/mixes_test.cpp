@@ -2,7 +2,9 @@
 #include "share.h"
 #include "list.h"
 #include "core/cover.h"
+#include "recommendations/ratings.h"
 
+#include <QComboBox>
 #include <QDialog>
 #include <QLabel>
 #include <QLineEdit>
@@ -265,6 +267,65 @@ private slots:
         QCOMPARE(host.store.items(row.id).size(), 1);
     }
 
+    void reusedEditorSwitchesPlaylistsWithoutLosingDrafts() {
+        Host host;
+        QMainWindow window;
+        installMixes(host.app, window);
+        const auto a = playlist("A");
+        const auto b = playlist("B");
+        host.store.replace("playlists", {a, b});
+        host.store.replace(a.id, {first});
+        host.store.replace(b.id, {second, third});
+        emit host.app.playlistToolsRequested(a.id);
+        auto *tools = window.findChild<QDialog *>("playlist-tools");
+        QVERIFY(tools);
+        auto *list = tools->findChild<QListView *>("editorTracks");
+        auto *folder = tools->findChild<QLineEdit *>("playlistFolder");
+        auto *save = tools->findChild<QPushButton *>("savePlaylist");
+        QVERIFY(list && folder && save);
+        QCOMPARE(list->model()->rowCount(), 1);
+        emit host.app.windowRequested("smart-playlists");
+        emit host.app.playlistToolsRequested(b.id);
+        QCOMPARE(tools->findChild<QTabWidget *>()->currentIndex(), 0);
+        QCOMPARE(list->model()->rowCount(), 2);
+        QTest::keyClicks(folder, "Draft");
+        emit host.app.playlistToolsRequested(a.id);
+        QCOMPARE(folder->text(), "Draft");
+        QCOMPARE(list->model()->rowCount(), 2);
+        save->click();
+        QCOMPARE(host.store.itemsByKeys("playlists", {b.key()}).first().extra.value("folder").toString(), "Draft");
+        emit host.app.playlistToolsRequested(a.id);
+        QCOMPARE(list->model()->rowCount(), 1);
+        QVERIFY(folder->text().isEmpty());
+        tools->close();
+    }
+
+    void smartRulesReloadOnImport() {
+        Host host;
+        QMainWindow window;
+        installMixes(host.app, window);
+        emit host.app.windowRequested("smart-playlists");
+        auto *tools = window.findChild<QDialog *>("playlist-tools");
+        QVERIFY(tools);
+        auto *combo = tools->findChild<QComboBox *>("smartPlaylists");
+        auto *name = tools->findChild<QLineEdit *>("smartName");
+        QVERIFY(combo && name);
+        Rule rule;
+        rule.name = "First";
+        const auto id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        host.store.replace("musicRules", {rule.toRow(id)});
+        QCOMPARE(combo->count(), 2);
+        combo->setCurrentIndex(1);
+        QCOMPARE(name->text(), "First");
+        rule.name = "Updated";
+        host.store.replace("musicRules", {rule.toRow(id)});
+        QCOMPARE(name->text(), "Updated");
+        host.store.clear("musicRules");
+        QCOMPARE(combo->count(), 1);
+        QVERIFY(name->text().isEmpty());
+        tools->close();
+    }
+
     void smartPreviewReflectsBookmarkChanges() {
         Host host;
         QMainWindow window;
@@ -290,6 +351,10 @@ private slots:
         QVERIFY(results->model()->index(0, 0).data().toString().contains(first.title));
         save->click();
         QCOMPARE(host.store.count("musicRules"), 1);
+        host.store.setSetting(privateRecordingRatingsKey, QVariantMap{{first.id, 4}});
+        QCOMPARE(results->model()->rowCount(), 0);
+        preview->click();
+        QCOMPARE(results->model()->rowCount(), 1);
         host.store.remove("favorites", item);
         QCOMPARE(results->model()->rowCount(), 0);
         preview->click();

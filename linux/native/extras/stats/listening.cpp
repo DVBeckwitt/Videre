@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Videre contributors
 
 #include "listening.h"
+#include "core/durable.h"
 #include "recommendations/ratings.h"
 
 #include <QDateTime>
@@ -17,6 +18,16 @@ namespace {
 bool music(const MediaItem &item) {
     return (item.kind == Kind::Song || item.kind == Kind::LocalAudio) && !item.live &&
            validRecordingId(item.id) && item.id.startsWith("device:") == (item.kind == Kind::LocalAudio);
+}
+
+MediaItem replaySource(MediaItem item) {
+    for (const auto key : {"musicPlays", "playedMs", "watchedAt", "positionMs", "skipped", "source",
+                           "playlistId", "playlistTitle", "eventId", "recommendationReason",
+                           "recommendationSignal", "recommendationScore"})
+        item.extra.remove(key);
+    if (restrictedPlaybackOrigin(item))
+        item.isPublic = false;
+    return item;
 }
 
 Origin originFor(const MediaItem &item) {
@@ -114,6 +125,7 @@ bool record(Store &store, const MediaItem &item) {
     MediaItem row;
     row.kind = Kind::Song;
     row.id = eventId(item.id, timestamp);
+    preserveOrigin(row, item);
     const auto source = originKey(originFor(item));
     QJsonObject event{{"id", row.id}, {"trackId", item.id}, {"source", source},
                       {"playedAt", timestamp}, {"entry", entry}};
@@ -135,32 +147,47 @@ bool record(Store &store, const MediaItem &item) {
 void History::addRecent(const MediaItem &item) {
     if (!music(item))
         return;
-    playable.insert(item.id, item);
-    auto add = [&](qint64 start, qint64 ms) {
+    playable.insert(item.id, replaySource(item));
+    std::optional<MediaItem> context;
+    auto add = [&](qint64 start, qint64 ms, const QJsonObject &origin) {
         if (start <= 0 || positions.contains({item.id, start}))
             return;
+        const auto &source = context ? *context : item;
+        if (context)
+            priorSources.insert({item.id, start}, source);
         Event event{};
         event.trackId = item.id;
-        event.title = label(item.title);
-        event.artist = label(item.author);
-        event.artistId = channel(item.authorId);
-        event.album = label(item.album);
-        event.albumId = item.extra.value("albumPlaylistId").toString();
-        event.credits = creditsFor(item.extra.value("artistCredits").toArray());
+        event.title = label(source.title);
+        event.artist = label(source.author);
+        event.artistId = channel(source.authorId);
+        event.album = label(source.album);
+        event.albumId = source.extra.value("albumPlaylistId").toString();
+        event.credits = creditsFor(source.extra.value("artistCredits").toArray());
         event.startedMs = start;
         event.date = QDateTime::fromMSecsSinceEpoch(start).date();
         event.heardUs = measured(ms);
-        event.origin = originFor(item);
+        event.origin = originFor(source);
         event.legacy = event.heardUs < 0;
+        event.authenticated = origin.value("authenticated").toBool();
+        event.unlisted = !origin.value("isListed").toBool(true);
+        event.restrictedMetadata = restrictedPlaybackOrigin(source);
         positions.insert({item.id, start}, events.size());
         events.append(std::move(event));
     };
     const auto start = QDateTime::fromString(item.extra.value("watchedAt").toString(), Qt::ISODateWithMs);
     if (start.isValid())
-        add(start.toMSecsSinceEpoch(), item.extra.value("playedMs").toInteger(-1));
-    for (const auto &play : item.extra.value("musicPlays").toArray()) {
-        const auto data = play.toObject();
-        add(data.value("timeMs").toInteger(), data.value("playedMs").toInteger(-1));
+        add(start.toMSecsSinceEpoch(), item.extra.value("playedMs").toInteger(-1), item.extra);
+    const auto plays = item.extra.value("musicPlays").toArray();
+    constexpr qsizetype recentPlayLimit = 8;
+    const auto first = std::max<qsizetype>(0, plays.size() - recentPlayLimit);
+    for (auto index = plays.size(); index > first;) {
+        const auto data = plays.at(--index).toObject();
+        if (data.contains("context")) {
+            context = replaySource(MediaItem::fromJson(data.value("context").toObject()));
+            if (!music(*context) || context->id != item.id)
+                break;
+        }
+        add(data.value("timeMs").toInteger(), data.value("playedMs").toInteger(-1), data);
     }
 }
 
@@ -216,18 +243,24 @@ void History::addStored(const MediaItem &record) {
     event.heardUs = elapsed.toInteger(-1);
     event.origin = source == "device" ? Origin::Device : source == "download" ? Origin::Download : Origin::Catalog;
     event.legacy = legacy.toBool();
+    event.authenticated = record.extra.value("authenticated").toBool();
+    event.unlisted = !record.extra.value("isListed").toBool(true);
 
     const auto found = positions.find({id, event.startedMs});
     if (found == positions.end()) {
         events.append(std::move(event));
     } else {
         auto &recent = events[*found];
-        if (event.artistId.isEmpty())
-            event.artistId = recent.artistId;
-        if (event.albumId.isEmpty())
-            event.albumId = recent.albumId;
-        if (event.credits.isEmpty())
-            event.credits = recent.credits;
+        event.authenticated |= recent.authenticated;
+        event.unlisted |= recent.unlisted;
+        if (!recent.restrictedMetadata || event.restricted()) {
+            if (event.artistId.isEmpty())
+                event.artistId = recent.artistId;
+            if (event.albumId.isEmpty())
+                event.albumId = recent.albumId;
+            if (event.credits.isEmpty())
+                event.credits = recent.credits;
+        }
         recent = std::move(event);
         positions.erase(found);
     }
@@ -253,32 +286,38 @@ std::optional<qint64> History::updateCheckpoint(const MediaItem &item) {
         current.recordId != eventId(item.id, at.toUTC().toString(Qt::ISODateWithMs)) ||
         current.title != label(item.title) || current.artist != label(item.author) ||
         current.album != label(item.album) || current.origin != originFor(item) ||
+        current.authenticated != item.extra.value("authenticated").toBool() ||
+        current.unlisted != !item.extra.value("isListed").toBool(true) ||
         current.heardUs < 0 || elapsed < current.heardUs)
         return std::nullopt;
     const qint64 delta = elapsed - current.heardUs;
     current.heardUs = elapsed;
-    playable.insert(item.id, item);
+    playable.insert(item.id, replaySource(item));
     return delta;
 }
 
 MediaItem History::itemFor(int index) const {
     const auto &event = events.at(index);
     const auto current = playable.constFind(event.trackId);
-    if (current != playable.cend()) {
-        auto item = *current;
-        for (const auto key : {"musicPlays", "playedMs", "watchedAt", "positionMs", "skipped", "source",
-                               "playlistId", "playlistTitle"})
-            item.extra.remove(key);
-        return item;
+    const auto prior = priorSources.constFind({event.trackId, event.startedMs});
+    MediaItem item;
+    if (prior != priorSources.cend() || current != playable.cend()) {
+        item = prior != priorSources.cend() ? *prior : *current;
+    } else {
+        item.kind = event.origin == Origin::Device ? Kind::LocalAudio : Kind::Song;
+        item.id = event.trackId;
+        item.title = event.title;
+        item.author = event.artist;
+        item.authorId = event.artistId;
+        item.album = event.album;
     }
-    MediaItem song;
-    song.kind = event.origin == Origin::Device ? Kind::LocalAudio : Kind::Song;
-    song.id = event.trackId;
-    song.title = event.title;
-    song.author = event.artist;
-    song.authorId = event.artistId;
-    song.album = event.album;
-    return song;
+    if (event.authenticated && !item.extra.value("authenticated").toBool())
+        item.extra.insert("authenticated", true);
+    if (event.unlisted && item.extra.value("isListed").toBool(true))
+        item.extra.insert("isListed", false);
+    if (event.restricted())
+        item.isPublic = false;
+    return item;
 }
 
 }

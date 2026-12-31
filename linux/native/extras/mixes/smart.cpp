@@ -12,6 +12,7 @@
 #include <QMessageBox>
 #include <QPushButton>
 #include <QScrollArea>
+#include <QScopedValueRollback>
 #include <QSignalBlocker>
 #include <QSpinBox>
 #include <QUuid>
@@ -28,6 +29,7 @@ class SmartPlaylists final : public QWidget {
     Store &store;
     QString profile;
     QComboBox *saved = new QComboBox;
+    bool writing = false;
     QLineEdit *name = field("smartName");
     QLineEdit *title = field("smartTitle");
     QLineEdit *artist = field("smartArtist");
@@ -152,7 +154,10 @@ class SmartPlaylists final : public QWidget {
         }
         if (id.isEmpty())
             id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        const QScopedValueRollback guard(writing, true);
         store.save(rulesCollection, rule.toRow(id));
+        if (!current())
+            return;
         refresh(id);
         status->setText(tr("Saved. Matching songs   %1").arg(list->items().size()));
     }
@@ -164,7 +169,6 @@ class SmartPlaylists final : public QWidget {
             QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Yes || !current())
             return;
         store.remove(rulesCollection, recipe().toRow(id));
-        refresh({});
     }
 
     void copy() {
@@ -254,12 +258,14 @@ public:
                 this->app.enqueue(list->selectionOrAll());
         });
         connect(&store, &Store::settingChanged, this, [this](const QString &key) {
-            if (key == recordingRatingsKey)
+            if (key == recordingRatingsKey || key == privateRecordingRatingsKey)
                 invalidate();
         });
         connect(&store, &Store::collectionChanged, this, [this](const QString &bucket) {
             if (bucket == "favorites")
                 invalidate();
+            else if (bucket == rulesCollection && current() && !writing)
+                refresh(saved->currentData().toString());
         });
         refresh({});
     }

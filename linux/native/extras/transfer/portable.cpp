@@ -1,5 +1,6 @@
 #include "portable.h"
 #include "profiles_p.h"
+#include "navigation.h"
 #include "records.h"
 #include "recommendations.h"
 #include "files.h"
@@ -39,6 +40,8 @@ const QMap<QString, Toggle> switches{{"player-shuffle", {"shuffle"}},
                                      {"player-autoplay-queue", {"autoplayNext"}},
                                      {"play-recommended-next", {"autoplayRecommendations"}},
                                      {"music-remember-queue-after-restart", {"rememberQueue"}},
+                                     {"music-pause-at-zero-volume", {"pauseAtZero"}},
+                                     {"music-resume-on-volume-rise", {"resumeOnRise"}},
                                      {"hide-suggested-videos", {"showRelated", true}},
                                      {"hide-comments-by-default", {"showComments", true}},
                                      {"use-sponsor-block", {"sponsorBlock"}},
@@ -52,12 +55,14 @@ const QMap<QString, QString> sponsors{{"sponsor-block-sponsor", "sponsor"},
                                       {"sponsor-block-preview", "preview"},
                                       {"sponsor-block-musicOffTopic", "music_offtopic"},
                                       {"sponsor-block-filler", "filler"}};
+const QStringList transitions{"seamless", "pause", "fade", "crossfade"};
 const QSet<int> videoHeights{144, 240, 360, 480, 720, 1080, 1440, 2160, 4320};
 const QMap<QString, QString> palettes{{"classicPurple", "purple"},
                                       {"neutral", "neutral"},
                                       {"dynamicColors", "dynamic"},
                                       {"gruvbox", "gruvbox"}};
 constexpr int searchLimit = 30;
+constexpr double androidSubtitleDefault = 14.;
 const QRegularExpression localeCode(R"(\A[a-z]{2,3}(?:[_-][A-Za-z0-9]{2,8})*\z)");
 const QRegularExpression countryCode(R"(\A[A-Z]{2}\z)");
 const QStringList requiredSections{"settings", "subscriptions", "filters",
@@ -281,6 +286,9 @@ QJsonObject readSettings(const QJsonArray &settings, QJsonObject &collections, Q
     QJsonArray favorites;
     QMap<QString, double> speeds;
     QJsonObject policies;
+    QJsonObject sound;
+    QSet<int> pitches;
+    QMap<QString, QString> navigation;
     bool rememberVideo = true;
     int videoHeight = 0;
     QSet<QString> saved;
@@ -305,6 +313,32 @@ QJsonObject readSettings(const QJsonArray &settings, QJsonObject &collections, Q
             bool ok = false;
             videoHeight = text.toInt(&ok);
             check(ok && videoHeight >= 0 && videoHeight <= 16384, key);
+        } else if (key == "phone-navigation" || key == "app-layout" || key == "on-open" ||
+                   key == "home-tabs-layout") {
+            navigation.insert(key, text);
+        } else if (key == "video-playback-pitch" || key == "music-playback-pitch") {
+            bool ok = false;
+            const int semitones = text.toInt(&ok);
+            check(ok && semitones >= -12 && semitones <= 12, key);
+            pitches.insert(semitones);
+        } else if (key == "subtitles-size") {
+            bool ok = false;
+            const auto size = text.toDouble(&ok);
+            check(ok && size > 0 && size <= 200, key);
+            const auto scale = size / androidSubtitleDefault;
+            if (scale >= 0.25 && scale <= 4)
+                sound.insert("subtitleScale", scale);
+            else
+                warn(warnings, tr("A subtitle size outside the Linux range was skipped."));
+        } else if (key == "music-song-transition") {
+            const auto mode = transitions.indexOf(text);
+            check(mode >= 0, key);
+            sound.insert("transition", mode);
+        } else if (key == "music-song-transition-seconds") {
+            bool ok = false;
+            const auto seconds = text.toInt(&ok);
+            check(ok && seconds >= 1 && seconds <= 10, key);
+            sound.insert("transitionSeconds", seconds);
         } else if (key == "music-streaming-quality") {
             check(text == "auto" || text == "dataSaver" || text == "highest", key);
             if (text == "auto")
@@ -394,6 +428,13 @@ QJsonObject readSettings(const QJsonArray &settings, QJsonObject &collections, Q
         collections.insert("favorites", favorites);
     if (!policies.isEmpty())
         preferences.insert("sponsorBlockPolicies", policies);
+    readNavigation(navigation, preferences, warnings);
+    if (pitches.size() == 1)
+        sound.insert("pitch", *pitches.constBegin());
+    else if (!pitches.isEmpty())
+        warn(warnings, tr("Different Music and video pitch settings cannot be combined on Linux."));
+    if (!sound.isEmpty())
+        preferences.insert("playbackSound", sound);
     if (rememberVideo && videoHeight > 0) {
         if (videoHeights.contains(videoHeight))
             preferences.insert("network/videoHeight", videoHeight);
@@ -571,6 +612,7 @@ QJsonObject writeAndroid(const QJsonObject &profile, QStringList &warnings, bool
     }
     QJsonArray settings;
     writeRecommendationSettings(profile, settings, warnings);
+    writeNavigation(preferences, settings, warnings);
     auto addSetting = [&settings](const QString &key, const QString &value) {
         settings.append(QJsonObject{{"name", key}, {"value", value}});
     };
@@ -579,6 +621,26 @@ QJsonObject writeAndroid(const QJsonObject &profile, QStringList &warnings, bool
         if (pref.isBool())
             addSetting(it.key(), pref.toBool() != it.value().inverted ? "true" : "false");
     }
+    const auto sound = preferences.value("playbackSound").toObject();
+    if (sound.contains("pitch")) {
+        const auto pitch = QString::number(sound.value("pitch").toInt());
+        addSetting("music-playback-pitch", pitch);
+        addSetting("video-playback-pitch", pitch);
+    }
+    if (sound.contains("subtitleScale"))
+        addSetting("subtitles-size",
+                   QString::number(sound.value("subtitleScale").toDouble() * androidSubtitleDefault, 'g',
+                                   QLocale::FloatingPointShortest));
+    if (sound.contains("transition")) {
+        const auto mode = sound.value("transition").toInt(-1);
+        if (mode >= 0 && mode < transitions.size())
+            addSetting("music-song-transition", transitions.at(mode));
+        else
+            warn(warnings, tr("Gapless album playback stays on Linux."));
+    }
+    if (sound.contains("transitionSeconds"))
+        addSetting("music-song-transition-seconds",
+                   QString::number(sound.value("transitionSeconds").toInt()));
     const auto policies = preferences.value("sponsorBlockPolicies").toObject();
     for (auto it = sponsors.constBegin(); it != sponsors.constEnd(); ++it) {
         const auto policy = policies.value(it.value());

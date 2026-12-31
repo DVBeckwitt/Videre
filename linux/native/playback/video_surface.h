@@ -81,6 +81,7 @@ private:
     int touchZone_ = 0;
     int lastTapZone_ = 0;
     bool repeating_ = false;
+    qint64 repeatTargetMs_ = 0;
     QElapsedTimer lastTap_;
     QElapsedTimer rewind_;
     qreal dragX_ = 0;

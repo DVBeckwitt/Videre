@@ -9,6 +9,8 @@ class QWidget;
 
 namespace videre {
 
+class Transport;
+
 QUrl normalizedInstance(QString address);
 
 class Accounts final : public QObject {
@@ -28,7 +30,7 @@ public:
     bool needsProviderKey(const Instance &instance) const;
     bool restoring(const QString &id) const;
     QNetworkAccessManager *authenticatedClient(const Instance &instance) const;
-    void edit(QWidget *parent);
+    void edit(QWidget *parent, Transport *transport = nullptr);
 
 signals:
     void changed();

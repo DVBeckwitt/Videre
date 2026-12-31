@@ -1,4 +1,5 @@
 #include "core/modules.h"
+#include "core/portable.h"
 #include "files.h"
 #include "panel.h"
 #include "portable.h"
@@ -368,9 +369,14 @@ private:
         QJsonObject groups;
         for (const auto &name : names) {
             QJsonArray items;
-            for (const auto &item : store.items(name)) {
-                if (name == "history" && item.kind != Kind::Song)
+            auto source = store.items(name);
+            for (auto &item : source) {
+                if (name == "history") {
+                    if (item.kind != Kind::Song || !profile::portableMedia(item, name))
+                        continue;
+                } else if (!profile::portableOrigin(item)) {
                     continue;
+                }
                 QJsonObject record{{"id", item.id}, {"kind", static_cast<int>(item.kind)}};
                 if (name == "musicListeningEvents") {
                     record.insert("extra", QJsonObject{{"text", item.extra.value("text")}});

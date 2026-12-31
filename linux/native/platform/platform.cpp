@@ -7,6 +7,8 @@
 #include "platform/podcasts.h"
 
 #include <QFileInfo>
+#include <QPointer>
+#include <QWidget>
 
 namespace videre {
 
@@ -71,7 +73,11 @@ void installPlatform(App &app, Views &views) {
     app.setEpisodeResolver([&app](const QString &id) { return podcastEpisode(app.store(), id); });
     views.downloads = createDownloadsPage(app);
     installBackgroundWindow(app, *views.downloads);
-    views.podcasts = createPodcastsPage(app);
+    const QPointer<Downloads> downloads(views.downloads->findChild<Downloads *>());
+    views.podcasts = createPodcastsPage(app, nullptr, [downloads](const QString &showId) {
+        if (downloads)
+            downloads->pauseAutomaticEpisodes(showId);
+    });
     auto *feed = new FeedNotifications(app);
     QObject::connect(feed, &FeedNotifications::newUploads, &app, [&app](int count) {
         const auto message =

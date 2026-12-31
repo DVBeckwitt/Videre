@@ -11,6 +11,7 @@ add_library(videre_library STATIC
     AlbumTags.cpp AlbumTags.h
     RecoveryDialog.cpp RecoveryDialog.h recovery.h
     LyricsDialog.cpp LyricsDialog.h
+    CompactLyrics.cpp CompactLyrics.h
     Library.cpp
     LibraryIndex.cpp LibraryIndex.h FileRevision.h
     LibraryWidget.cpp LibraryWidget.h

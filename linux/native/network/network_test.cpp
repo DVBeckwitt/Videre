@@ -17,6 +17,7 @@
 #include <QTemporaryDir>
 #include <QTest>
 #include <QTimer>
+#include <algorithm>
 
 using namespace videre;
 
@@ -230,6 +231,54 @@ class NetworkTest final : public QObject {
         QCOMPARE(f.primary.requests.size(), 1);
         QVERIFY(f.first.requests.isEmpty());
         QVERIFY(f.last.requests.isEmpty());
+    }
+
+    void audioDownloadQuality_data() {
+        QTest::addColumn<QJsonValue>("requested");
+        QTest::addColumn<bool>("audioOnly");
+        QTest::addColumn<bool>("download");
+        QTest::addColumn<int>("expected");
+        QTest::newRow("low") << QJsonValue(64) << true << true << 64;
+        QTest::newRow("medium") << QJsonValue(128) << true << true << 128;
+        QTest::newRow("remote-only") << QJsonValue(QJsonValue::Undefined) << true << true << 192;
+        QTest::newRow("unsupported") << QJsonValue(96) << true << true << 192;
+        QTest::newRow("data-saver") << QJsonValue(-1) << true << true << 192;
+        QTest::newRow("fraction") << QJsonValue(64.5) << true << true << 192;
+        QTest::newRow("string") << QJsonValue("128") << true << true << 192;
+        QTest::newRow("video-download") << QJsonValue(64) << false << true << 192;
+        QTest::newRow("music-playback") << QJsonValue(128) << true << false << 64;
+    }
+
+    void audioDownloadQuality() {
+        QFETCH(QJsonValue, requested);
+        QFETCH(bool, audioOnly);
+        QFETCH(bool, download);
+        QFETCH(int, expected);
+        Fixture f;
+        f.primary.answer = response(R"({
+            "videoId":"QAfixture01","title":"Fixture","isListed":true,"lengthSeconds":60,
+            "downloadAudioKbps":64,
+            "adaptiveFormats":[
+                {"type":"video/mp4","url":"/video.mp4","resolution":"720p"},
+                {"type":"audio/mp4","url":"/high.m4a","bitrate":192000,"audioTrack":{"id":"en.1"}},
+                {"type":"audio/mp4","url":"/dub.m4a","bitrate":128000,"audioTrack":{"id":"de.1"}},
+                {"type":"audio/mp4","url":"/mid.m4a","bitrate":128000,"audioTrack":{"id":"en.1"}},
+                {"type":"audio/mp4","url":"/low.m4a","bitrate":64000,"audioTrack":{"id":"en.1"}}]
+        })");
+        f.store.setSetting("network/audioKbps", 64);
+        auto item = recording(audioOnly);
+        item.extra.insert("downloadAudioKbps", requested);
+        f.app.resolve(item, audioOnly, download);
+        QVERIFY(f.resolved.wait());
+        const auto source = f.source();
+        QVERIFY2(source.error.isEmpty(), qPrintable(source.error));
+        const auto url = audioOnly ? source.url : source.audioUrl;
+        const auto track = std::find_if(source.formats.cbegin(), source.formats.cend(),
+                                        [&](const Stream &stream) { return stream.url == url; });
+        QVERIFY(track != source.formats.cend());
+        QCOMPARE(track->language, "en");
+        QCOMPARE(track->label, QString("%1 kb/s").arg(expected));
+        QVERIFY(!source.item.extra.contains("downloadAudioKbps"));
     }
 
     void segmentRequestsRespectCategoryConsent() {

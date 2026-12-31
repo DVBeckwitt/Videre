@@ -113,12 +113,12 @@ void LocalPrefetch::refresh() {
     if (!playing_ || !localSong(app_.state().item) || index < 0 || index >= queue.size() ||
         queue.at(index).key() != app_.state().item.key() || !app_.canSaveQueue())
         return;
-    QHash<QUrl, QJsonValue> retained;
+    QHash<QUrl, LocalRevision> retained;
     for (int i = index + 1; i < queue.size() && i <= index + limit_; ++i) {
         const auto &item = queue.at(i);
         if (!localSong(item))
             continue;
-        const auto revision = item.extra["revision"];
+        const auto revision = localRevision(item);
         const auto old = prepared_.constFind(item.url);
         if (old != prepared_.cend() && old.value() == revision)
             retained.insert(item.url, revision);
@@ -144,10 +144,10 @@ void LocalPrefetch::resolved(quint64 id, const Source &source) {
     request_ = 0;
     const auto item = upcoming_.takeFirst();
     if (!source.error.isEmpty() || source.url != item.url || item.key() != source.item.key() ||
-        !localSong(source.item) || item.extra["revision"] != source.item.extra["revision"])
+        !localSong(source.item) || localRevision(item) != localRevision(source.item))
         return next();
     pending_ = item.url;
-    pendingRevision_ = item.extra["revision"];
+    pendingRevision_ = localRevision(item);
     cancelled_ = std::make_shared<std::atomic_bool>(false);
     worker_.setFuture(QtConcurrent::run(prepareOpening, pending_.toLocalFile(), cancelled_));
 }

@@ -38,6 +38,8 @@ private:
     void open(const MediaItem &item, bool channel);
     void updateHeader();
     void updatePresentation();
+    void updateStats();
+    QStringList communityLabels() const;
     void showEvent(QShowEvent *event) override;
     void updateSubscription();
     void requestMedia();
@@ -64,6 +66,7 @@ private:
     Artwork *artwork_;
     QLabel *title_;
     QLabel *stats_;
+    QStringList statsFields_;
     QPushButton *creatorButton_;
     QPushButton *playButton_;
     QPushButton *subscribeButton_;

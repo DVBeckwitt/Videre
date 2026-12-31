@@ -136,7 +136,7 @@ void Transport::finish(Request *request, Response response) {
 
 void Transport::get(quint64 id, QNetworkAccessManager &manager, const Instance &instance, const QUrl &url,
                     const Headers &headers, bool authenticated, bool image, int timeout, Complete complete,
-                    quint64 discoveryEpoch) {
+                    quint64 discoveryEpoch, int bodyLimit) {
     const auto key = qMakePair(instance.id, url);
     const auto subscribe = [&](Request *request) {
         subscribers.insert(id, request);
@@ -197,7 +197,8 @@ void Transport::get(quint64 id, QNetworkAccessManager &manager, const Instance &
 
     auto *reply = manager.get(outgoing);
     request->reply = reply;
-    const auto limit = image ? maxArtworkBytes : maxJsonBytes;
+    const auto maximum = image ? maxArtworkBytes : maxJsonBytes;
+    const int limit = bodyLimit > 0 ? qMin(bodyLimit, maximum) : maximum;
     reply->setReadBufferSize(limit + 1);
     const auto expired = [this, request] {
         Response response;

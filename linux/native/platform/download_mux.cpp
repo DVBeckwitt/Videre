@@ -3,6 +3,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonArray>
+#include <QMap>
 #include <QObject>
 #include <QProcess>
 #include <QScopeGuard>
@@ -311,8 +312,23 @@ bool setChapters(AVFormatContext *output, const MediaItem &item) {
     return true;
 }
 
+QMap<QString, QString> musicTags(const MediaItem &item) {
+    QMap<QString, QString> tags;
+    const auto add = [&tags](const QString &key, QString value) {
+        value.remove(QChar::Null);
+        value = value.trimmed();
+        if (!value.isEmpty())
+            tags.insert(key, value);
+    };
+    add("title", item.title);
+    add("artist", item.author);
+    add("album", item.album);
+    return tags;
+}
+
 QString convertAudio(Track &audio, LocalFile &destination, const QString &path, Container target,
-                     const std::atomic_bool &cancelled) {
+                     const std::atomic_bool &cancelled, MusicQuality quality,
+                     const QMap<QString, QString> &tags) {
     const auto program = QStandardPaths::findExecutable("ffmpeg");
     if (program.isEmpty())
         return QObject::tr("This format requires FFmpeg. Install it or choose Original.");
@@ -338,23 +354,29 @@ QString convertAudio(Track &audio, LocalFile &destination, const QString &path, 
                           QString("0:%1").arg(audio.primary.stream->index),
                           "-map_metadata",
                           "-1",
+                          "-map_metadata:s",
+                          "-1",
                           "-map_chapters",
                           "-1",
                           "-threads",
                           "1"};
+    const bool highest = quality == MusicQuality::Highest;
+    const auto rate = QString::number(static_cast<int>(quality));
     switch (target.audioCodec) {
     case AV_CODEC_ID_AAC:
-        arguments += {"-c:a", "aac", "-b:a", "320k"};
+        arguments += {"-c:a", "aac", "-b:a", highest ? QStringLiteral("320k") : rate};
         break;
     case AV_CODEC_ID_OPUS:
-        arguments += {"-c:a", "libopus", "-b:a", "256k", "-vbr", "on"};
+        arguments += {"-c:a", "libopus", "-b:a", highest ? QStringLiteral("256k") : rate, "-vbr", "on"};
         break;
     case AV_CODEC_ID_MP3:
-        arguments += {"-c:a", "libmp3lame", "-q:a", "0"};
+        arguments += {"-c:a", "libmp3lame", highest ? "-q:a" : "-b:a", highest ? QStringLiteral("0") : rate};
         break;
     default:
         return QObject::tr("Unsupported audio format.");
     }
+    for (auto it = tags.cbegin(); it != tags.cend(); ++it)
+        arguments += {"-metadata", it.key() + '=' + it.value()};
     arguments += {"-f", target.name, "fd:"};
     QProcess process;
     QProcessEnvironment environment;
@@ -389,7 +411,7 @@ QString convertAudio(Track &audio, LocalFile &destination, const QString &path, 
 
 QString muxDownload(const QString &videoPath, const QString &audioPath, const QString &outputPath,
                     const std::atomic_bool &cancelled, bool *retryLocal, DownloadFormat format,
-                    const MediaItem &item) {
+                    const MediaItem &item, MusicQuality quality) {
     if (retryLocal)
         *retryLocal = false;
     const auto failure = [&](const QString &error, bool storageError = false) {
@@ -420,12 +442,19 @@ QString muxDownload(const QString &videoPath, const QString &audioPath, const QS
     });
     if (!destination.open(outputPath, true))
         return failure(QObject::tr("Could not create the combined download."), true);
-    if (audioOnly && audio.primary.stream->codecpar->codec_id != target.audioCodec) {
-        const auto error = convertAudio(audio, destination, outputPath, target, cancelled);
-        if (!error.isEmpty() || cancelled.load())
-            return failure(error, true);
-        cleanup.dismiss();
-        return {};
+    if (audioOnly) {
+        const auto tags = musicTags(item);
+        if (quality != MusicQuality::Highest || audio.primary.stream->codecpar->codec_id != target.audioCodec) {
+            const auto error = convertAudio(audio, destination, outputPath, target, cancelled, quality, tags);
+            if (!error.isEmpty() || cancelled.load())
+                return failure(error, true);
+            cleanup.dismiss();
+            return {};
+        }
+        auto **metadata = format == DownloadFormat::Opus ? &audio.primary.output->metadata : &container->metadata;
+        for (auto it = tags.cbegin(); it != tags.cend(); ++it)
+            if (av_dict_set(metadata, it.key().toUtf8().constData(), it.value().toUtf8().constData(), 0) < 0)
+                return failure(QObject::tr("Could not prepare the audio tags."), true);
     }
     container->pb = destination.io;
     container->flags |= AVFMT_FLAG_CUSTOM_IO;

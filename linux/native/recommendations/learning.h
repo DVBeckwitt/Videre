@@ -4,6 +4,7 @@
 #pragma once
 
 #include "rank.h"
+#include "core/durable.h"
 
 #include <QCryptographicHash>
 #include <QDateTime>
@@ -17,6 +18,12 @@ inline constexpr int keywordLength = 80;
 inline constexpr int starterCount = 3;
 inline constexpr int artistLength = 100;
 inline constexpr int maxSuggestions = 8;
+
+inline bool restrictedSuggestion(const MediaItem &item) {
+    return restrictedPlaybackOrigin(item) || item.url.isLocalFile() ||
+           item.extra.value("private").toBool() || item.extra.value("isUnlisted").toBool() ||
+           item.extra.value("openedFile").toBool() || item.extra.value("libraryPath").toBool();
+}
 
 inline QString artistKey(const QString &text) {
     auto key = text.simplified().toCaseFolded().normalized(QString::NormalizationForm_D);

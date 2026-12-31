@@ -37,6 +37,7 @@ private:
     qint64 oldestCacheMs_ = 0;
     QString refreshError_;
     QHash<quint64, Query> pending_;
+    QHash<QString, MediaItem> restrictedOrigins_;
     QList<Query> remaining_;
     qsizetype eligible_ = 0;
     QHash<QString, QSet<QString>> cursors_;

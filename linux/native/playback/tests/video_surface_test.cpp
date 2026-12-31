@@ -19,6 +19,19 @@
 
 using namespace videre;
 
+namespace {
+struct GestureFixture {
+    QWidget window;
+    VideoSurface surface{&window};
+
+    GestureFixture() {
+        surface.setFixedSize(600, 300);
+        window.resize(surface.size());
+        window.show();
+    }
+};
+}
+
 class VideoSurfaceTest : public QObject {
     Q_OBJECT
 
@@ -72,10 +85,9 @@ private slots:
 
     void tapZonesAndRepeat()
     {
-        VideoSurface surface;
-        surface.resize(600, 300);
-        surface.show();
-        QVERIFY(QTest::qWaitForWindowExposed(&surface));
+        GestureFixture fixture;
+        QVERIFY(QTest::qWaitForWindowExposed(&fixture.window));
+        auto &surface = fixture.surface;
         surface.setGestureContext(true, true, 40000, 120000);
         QSignalSpy play(&surface, &VideoSurface::clicked);
         QSignalSpy seek(&surface, &VideoSurface::seekRequested);
@@ -87,6 +99,7 @@ private slots:
         tap(500);
         QCOMPARE(seek.size(), 0);
         tap(500);
+        surface.setGestureContext(true, true, 50000, 120000);
         tap(500);
         tap(100);
         tap(100);
@@ -107,12 +120,29 @@ private slots:
             QVERIFY(!timer->isActive());
     }
 
+    void repeatedTapAccumulatesBeforeDecoderAcknowledgesSeek()
+    {
+        GestureFixture fixture;
+        QVERIFY(QTest::qWaitForWindowExposed(&fixture.window));
+        auto &surface = fixture.surface;
+        surface.setGestureContext(true, false, 40000, 65000);
+        QSignalSpy seek(&surface, &VideoSurface::seekRequested);
+        auto touch = QTest::touchEvent(&surface, QTest::createTouchDevice(), false);
+        for (int i = 0; i < 5; ++i) {
+            touch.press(0, {500, 120}, &surface).commit();
+            touch.release(0, {500, 120}, &surface).commit();
+        }
+        QCOMPARE(seek.size(), 3);
+        QCOMPARE(seek.at(0).at(0).toLongLong(), 10000);
+        QCOMPARE(seek.at(1).at(0).toLongLong(), 20000);
+        QCOMPARE(seek.at(2).at(0).toLongLong(), 25000);
+    }
+
     void dragAndCancel()
     {
-        VideoSurface surface;
-        surface.resize(600, 300);
-        surface.show();
-        QVERIFY(QTest::qWaitForWindowExposed(&surface));
+        GestureFixture fixture;
+        QVERIFY(QTest::qWaitForWindowExposed(&fixture.window));
+        auto &surface = fixture.surface;
         surface.setGestureContext(true, false, 40000, 120000);
         QSignalSpy seek(&surface, &VideoSurface::seekRequested);
         QSignalSpy preview(&surface, &VideoSurface::seekPreviewChanged);
@@ -144,10 +174,9 @@ private slots:
 
     void holdAndCancel()
     {
-        VideoSurface surface;
-        surface.resize(600, 300);
-        surface.show();
-        QVERIFY(QTest::qWaitForWindowExposed(&surface));
+        GestureFixture fixture;
+        QVERIFY(QTest::qWaitForWindowExposed(&fixture.window));
+        auto &surface = fixture.surface;
         surface.setGestureContext(true, true, 40000, 120000);
         QSignalSpy seek(&surface, &VideoSurface::seekRequested);
         QSignalSpy boost(&surface, &VideoSurface::speedBoostRequested);
@@ -180,10 +209,9 @@ private slots:
 
     void rewindUsesClockWithoutRepeatedSeeks()
     {
-        VideoSurface surface;
-        surface.resize(600, 300);
-        surface.show();
-        QVERIFY(QTest::qWaitForWindowExposed(&surface));
+        GestureFixture fixture;
+        QVERIFY(QTest::qWaitForWindowExposed(&fixture.window));
+        auto &surface = fixture.surface;
         surface.setGestureContext(true, true, 40000, 120000);
         QSignalSpy seek(&surface, &VideoSurface::seekRequested);
         QSignalSpy preview(&surface, &VideoSurface::seekPreviewChanged);
@@ -275,6 +303,16 @@ private slots:
                    image.pixelColor(x, y + offset).red() < 45;
         };
         QTRY_VERIFY(visible());
+        surface.setGestureContext(true, false, 0, 1000);
+        QSignalSpy seek(&surface, &VideoSurface::seekRequested);
+        auto touch = QTest::touchEvent(canvas, QTest::createTouchDevice(), false);
+        const QPoint right(canvas->width() * 5 / 6, canvas->height() / 2);
+        for (int i = 0; i < 2; ++i) {
+            touch.press(0, right, canvas).commit();
+            touch.release(0, right, canvas).commit();
+        }
+        QCOMPARE(seek.size(), 1);
+        QCOMPARE(seek.first().at(0).toLongLong(), 1000);
         surface.toggleFullscreen();
         QVERIFY(surface.isFullscreen());
         QTRY_VERIFY(visible());

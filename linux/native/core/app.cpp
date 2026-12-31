@@ -918,12 +918,21 @@ RecommendationOptions profileOptions(const Store &store, bool music) {
 
 Items App::recommend(const Items &candidates, int limit) const {
     const bool music = !candidates.isEmpty() && candidates.first().isAudio();
-    auto options = profileOptions(store(), music);
-    loadProfileSignals(store(), music, options);
-    const auto interests = store().setting(music ? "musicInterests" : "interests").toStringList();
-    return rankRecommendations(candidates, options.learningEnabled ? store().items("history", 500) : Items{},
-                               options.learningEnabled ? store().items("favorites", 500) : Items{},
-                               store().items("subscriptions"), interests, limit, options);
+    return catalogRecommendations(*this, discoveryFilter(*this, music)(candidates), music, limit);
+}
+
+Items catalogRecommendations(const App &app, const Items &candidates, bool music, int limit) {
+    const auto &store = app.store();
+    auto options = profileOptions(store, music);
+    if (!music && options.learningEnabled && store.setting("discoverySubscriptions", false).toBool())
+        options.hideSubscribedVideos = false;
+    loadProfileSignals(store, music, options);
+    const auto interests = store.setting(music ? "musicInterests" : "interests").toStringList();
+    const auto visible = discoveryFilter(app, music);
+    return rankRecommendations(candidates,
+                               options.learningEnabled ? visible(store.items("history", 500)) : Items{},
+                               options.learningEnabled ? visible(store.items("favorites", 500)) : Items{},
+                               visible(store.items("subscriptions")), interests, limit, options);
 }
 
 }

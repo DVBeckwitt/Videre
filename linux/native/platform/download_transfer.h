@@ -4,6 +4,7 @@
 #include <QFile>
 #include <QNetworkReply>
 #include <QPointer>
+#include <limits>
 
 namespace videre {
 
@@ -17,6 +18,7 @@ struct DownloadProgress {
     QString extension;
     enum class Content { Media, AudioTrack, VideoTrack, AudioEpisode, VideoEpisode };
     Content content = Content::Media;
+    qint64 maximumBytes = std::numeric_limits<qint64>::max();
 
     bool episode() const { return content == Content::AudioEpisode || content == Content::VideoEpisode; }
     bool canAppend(qint64 count) const;

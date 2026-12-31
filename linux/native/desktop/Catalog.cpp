@@ -6,7 +6,9 @@
 #include "Subscriptions.h"
 #include "VideoFilters.h"
 #include "core/app.h"
+#include "core/community.h"
 #include "core/cover.h"
+#include "core/durable.h"
 #include "core/watch.h"
 #include "recommendations/profile_signals.h"
 #include "recommendations/ratings.h"
@@ -142,7 +144,8 @@ class CatalogModel final : public QAbstractListModel {
     }
 
 public:
-    CatalogModel(Store &store, QObject *parent) : QAbstractListModel(parent), store_(store) {}
+    CatalogModel(App &app, QObject *parent)
+        : QAbstractListModel(parent), store_(app.store()), community_(CommunityServices::forApp(app)) {}
 
     void reloadWatchState() {
         watch_ = watchStates(entries_);
@@ -177,13 +180,24 @@ public:
                                 {"localPlayback", original.localPlayback}, {"completed", value && original.completed}};
         MediaItem record;
         record.id = item.id;
+        const auto previous = store_.itemsByKeys("watchState", {record.key()});
+        if (!previous.isEmpty())
+            preserveOrigin(record, previous.first());
+        preserveOrigin(record, item);
         record.extra["text"] = QString::fromUtf8(QJsonDocument(state).toJson(QJsonDocument::Compact));
         store_.save("watchState", record);
     }
 
-    QString subtitle(const MediaItem &entry) const {
-        return watched(entry) ? Catalog::tr("Watched · %1").arg(byline(entry)) : byline(entry);
+    QString subtitle(const QModelIndex &index) const {
+        const auto &entry = item(index);
+        const auto text = watched(entry) ? Catalog::tr("Watched · %1").arg(byline(entry)) : byline(entry);
+        const auto label = communityLabels_.value(sourceRow(index));
+        return label.isEmpty() || masked(index) ? text : label + " · " + text;
     }
+
+    bool hasLabels(const QModelIndex &index) const { return communityLabels_.contains(sourceRow(index)); }
+    int hiddenCount() const { return hiddenCount_; }
+    bool showingHidden() const { return showingHidden_; }
 
     bool masked(const QModelIndex &index) const { return masked_.contains(sourceRow(index)); }
 
@@ -194,10 +208,14 @@ public:
         emit dataChanged(index, index);
     }
 
-    bool reloadFilters() {
-        if (!filterVideos_ || source_.isEmpty())
+    bool reloadFilters(bool showHidden) {
+        if (source_.isEmpty())
             return false;
-        replace(source_, route_);
+        const auto filter = filter_;
+        const auto order = order_;
+        replace(source_, route_, music_, showHidden);
+        if (!filter.isEmpty() || order != Order::Original)
+            arrange(filter, order);
         return true;
     }
 
@@ -215,23 +233,28 @@ public:
         switch (role) {
         case Qt::DisplayRole: return name(entry);
         case Qt::ToolTipRole: {
-            QString text = name(entry) + "\n" + subtitle(entry);
+            QString text = name(entry) + "\n" + subtitle(index);
             const auto reason = entry.extra.value("recommendationReason").toString();
             if (!reason.isEmpty())
                 text += "\n" + reason;
-            return Qt::convertFromPlainText(text);
+            return Qt::convertFromPlainText(text, Qt::WhiteSpaceNormal);
         }
-        case Qt::AccessibleTextRole: return name(entry) + ", " + subtitle(entry) + " " + duration(entry);
+        case Qt::AccessibleTextRole: return name(entry) + ", " + subtitle(index) + " " + duration(entry);
         default: return {};
         }
     }
 
-    void replace(const Items &entries, const QString &route) {
+    void replace(const Items &entries, const QString &route, bool music = false, bool showHidden = false) {
         beginResetModel();
         route_ = route;
         filterVideos_ = route.isEmpty() || route == "home" || route == "trending"
             || route == "feed" || route == "local-feed" || route == "search";
-        source_ = filterVideos_ ? entries : Items{};
+        music_ = music;
+        discovery_ = filterVideos_ || route == "music" || route == "music-search" || route == "radio";
+        source_ = discovery_ ? entries : Items{};
+        showingHidden_ = showHidden;
+        hiddenCount_ = 0;
+        communityLabels_.clear();
         masked_.clear();
         entries_ = project(entries, 0);
         watch_ = watchStates(entries_);
@@ -243,7 +266,7 @@ public:
     }
 
     void append(const Items &page) {
-        if (filterVideos_)
+        if (discovery_)
             source_.append(page);
         const auto entries = project(page, entries_.size());
         watch_.insert(watchStates(entries));
@@ -300,33 +323,61 @@ public:
 
 private:
     Items project(const Items &items, int offset) {
-        if (!filterVideos_ || items.isEmpty())
+        if (!discovery_ || items.isEmpty())
             return items;
-        const auto saved = store_.items("filters");
-        if (saved.isEmpty())
+        const auto saved = filterVideos_ ? store_.items("filters") : Items{};
+        if (saved.isEmpty() && !community_.lookup)
             return items;
         const VideoFilters filters(saved);
         const auto now = QDateTime::currentDateTime();
+        const bool feed = route_ == "feed" || route_ == "local-feed";
         Items visible;
         visible.reserve(items.size());
         for (const auto &item : items) {
-            const bool eligible = item.kind == Kind::Video && (item.isPublic || route_ == "feed" || route_ == "local-feed")
-                && !item.url.isLocalFile();
-            const auto visibility = eligible ? filters.visibility(item, now) : VideoFilters::Visibility::Show;
-            if (visibility == VideoFilters::Visibility::Show) {
+            if (item.url.isLocalFile() || item.extra.value("libraryPath").toBool()) {
                 visible.append(item);
-            } else if ((route_ == "feed" || route_ == "local-feed" || route_ == "search") && visibility == VideoFilters::Visibility::Mask) {
-                masked_.insert(offset + visible.size(), item);
+                continue;
+            }
+            const auto visibility = item.kind == Kind::Video ? filters.visibility(item, now) : VideoFilters::Visibility::Show;
+            const bool masked = visibility == VideoFilters::Visibility::Mask;
+            if (visibility == VideoFilters::Visibility::Hide || (masked && !feed && route_ != "search"))
+                continue;
+
+            const int row = offset + visible.size();
+            const bool candidate = music_ ? item.kind == Kind::Song
+                                          : item.kind == Kind::Video || item.kind == Kind::Channel;
+            if (candidate) {
+                const auto match = community_.view(item, music_);
+                if (match.hidden) {
+                    ++hiddenCount_;
+                    if (!showingHidden_)
+                        continue;
+                }
+                if (!match.labels.isEmpty())
+                    communityLabels_.insert(row, match.labels.join(" · "));
+                else if (match.hidden)
+                    communityLabels_.insert(row, Catalog::tr("Hidden in browsing"));
+            }
+            if (masked) {
+                masked_.insert(row, item);
                 MediaItem mask;
                 mask.kind = Kind::Comment;
                 mask.title = Catalog::tr("Filtered video");
                 visible.append(mask);
+            } else {
+                visible.append(item);
             }
         }
         return visible;
     }
 
     Store &store_;
+    CommunityServices &community_;
+    QHash<int, QString> communityLabels_;
+    int hiddenCount_ = 0;
+    bool showingHidden_ = false;
+    bool music_ = false;
+    bool discovery_ = false;
     QHash<QString, WatchState> watch_;
     QHash<int, MediaItem> masked_;
     QString route_;
@@ -360,7 +411,7 @@ public:
         const auto &item = model_->item(index);
         if (savedPage || !watch_.lookup || !item.isPublic || !item.url.isEmpty() || !watchable(item)
             || item.extra.value("cachedAt").toInteger() > 0
-            || !item.extra.value("isListed").toBool(true) || item.extra.value("authenticated").toBool()
+            || restrictedPlaybackOrigin(item)
             || !isVisible() || !viewport()->rect().intersects(visualRect(index)))
             return {};
         visibleVideos_.insert(index.row(), item.id);
@@ -807,7 +858,7 @@ void CatalogDelegate::paint(QPainter *painter, const QStyleOptionViewItem &optio
     painter->setFont(option.font);
     painter->setPen(palette.color(QPalette::PlaceholderText));
     painter->drawText(lineRect.translated(0, em + 3), alignment | Qt::AlignVCenter,
-                      option.fontMetrics.elidedText(model_->subtitle(entry), Qt::ElideRight, width));
+                      option.fontMetrics.elidedText(model_->subtitle(index), Qt::ElideRight, width));
     painter->setPen(Qt::NoPen);
     painter->setBrush(palette.placeholderText());
     const auto menuCenter = visual(menu).center();
@@ -930,6 +981,9 @@ public:
         auto *footer = new QHBoxLayout;
         error = new Heading(owner, "muted");
         footer->addWidget(error, 1);
+        community = new QPushButton(owner);
+        community->setObjectName("communityHidden");
+        footer->addWidget(community);
         more = new QPushButton(tr("Load more"), owner);
         footer->addWidget(more);
         layout->addLayout(footer);
@@ -951,6 +1005,7 @@ public:
         toolbar->setDirection(required > available ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight);
     }
 
+    bool rememberPlaylist = false;
     QString playlistId;
     QString playlistTitle;
     QBoxLayout *toolbar;
@@ -958,29 +1013,36 @@ public:
     QWidget *tools, *empty, *mark;
     QLineEdit *filter;
     QLabel *message;
-    QPushButton *quick, *page, *play, *shuffle, *sort, *mode, *retry, *accounts, *library, *more;
+    QPushButton *quick, *page, *play, *shuffle, *sort, *mode, *retry, *accounts, *library, *community, *more;
 };
 
 
 Catalog::Catalog(App &app, QWidget *parent)
-    : QWidget(parent), app_(app), model_(new CatalogModel(app.store(), this)),
+    : QWidget(parent), app_(app), model_(new CatalogModel(app, this)),
       view_(new CatalogView(app, model_, this)), controls_(new CatalogControls(this, view_)) {
     auto *ui = controls_;
     setFocusProxy(view_);
-    auto refreshCollection = [this](const QString &name) {
+    auto reloadFilters = [this](bool showHidden = false) {
+        const int scroll = view_->verticalScrollBar()->value();
+        if (!model_->reloadFilters(showHidden))
+            return;
+        view_->resetArtwork();
+        updateResults();
+        view_->verticalScrollBar()->setValue(scroll);
+    };
+    connect(ui->community, &QPushButton::clicked, this, [this, reloadFilters] {
+        reloadFilters(!model_->showingHidden());
+    });
+    connect(&CommunityServices::forApp(app), &CommunityServices::changed, this, [reloadFilters] { reloadFilters(); });
+    connect(&app_.store(), &Store::collectionChanged, this, [this, reloadFilters](const QString &name) {
         if (name == "watchState")
             model_->reloadWatchState();
-        if (name == "filters" && model_->reloadFilters()) {
-            view_->resetArtwork();
-            controls_->sort->menu()->actions().first()->setChecked(true);
-            controls_->filter->clear();
-            updateResults();
-        }
-    };
-    connect(&app_.store(), &Store::collectionChanged, this, refreshCollection);
-    connect(&app_.store(), &Store::profileChanged, this, [this, refreshCollection] {
+        if (name == "filters")
+            reloadFilters();
+    });
+    connect(&app_.store(), &Store::profileChanged, this, [this, reloadFilters] {
         model_->reloadWatchState();
-        refreshCollection("filters");
+        reloadFilters();
     });
     view_->open = [this](const QModelIndex &index) {
         if (model_->masked(index)) {
@@ -1007,6 +1069,16 @@ Catalog::Catalog(App &app, QWidget *parent)
             refreshThumbnails();
     });
     connect(&app_.store(), &Store::profileChanged, this, refreshThumbnails);
+    auto updatePlaylistPrivacy = [this] {
+        controls_->rememberPlaylist = !app_.store().setting("incognito", false).toBool()
+            && app_.store().setting("rememberHistory", true).toBool();
+    };
+    connect(&app_.store(), &Store::settingChanged, this, [updatePlaylistPrivacy](const QString &key) {
+        if (key == "rememberHistory" || key == "incognito")
+            updatePlaylistPrivacy();
+    });
+    connect(&app_.store(), &Store::profileChanged, this, updatePlaylistPrivacy);
+    updatePlaylistPrivacy();
     connect(&app_.store(), &Store::profileAboutToChange, this, [this] {
         if (collection_)
             setPage({}, {}, {});
@@ -1103,10 +1175,8 @@ void Catalog::setRoute(const QString &id, const MediaItem &listing) {
     controls_->playlistTitle.clear();
     const bool localPlaylist = id.startsWith("playlist:");
     const bool publicPlaylist = id == "playlist" && listing.kind == Kind::Playlist && listing.isPublic
-        && !listing.extra.value("mix").toBool() && !listing.extra.value("authenticated").toBool()
-        && listing.extra.value("isListed").toBool(true);
-    if ((localPlaylist || publicPlaylist) && !app_.store().setting("incognito", false).toBool()
-        && app_.store().setting("rememberHistory", true).toBool()) {
+        && !listing.extra.value("mix").toBool() && !restrictedPlaybackOrigin(listing);
+    if (localPlaylist || publicPlaylist) {
         const auto key = localPlaylist ? recommendationPlaylistId(listing) : listing.id;
         if (validResumePlaylistId(key) && localPlaylist == key.startsWith("local:")) {
             controls_->playlistId = key;
@@ -1370,7 +1440,7 @@ void Catalog::setPage(const QString &title, const QString &subtitle, const Items
     view_->music = music;
     view_->updateLayout();
     view_->setImpressionPage(route_);
-    model_->replace(items, route_);
+    model_->replace(items, route_, music);
     setHasMore(false);
     updateResults();
     view_->scrollToTop();
@@ -1416,6 +1486,12 @@ void Catalog::setMoreError(const QString &error) {
 }
 
 void Catalog::updateResults() {
+    const auto hidden = model_->hiddenCount();
+    controls_->community->setVisible(hidden > 0);
+    if (hidden > 0) {
+        const auto label = model_->showingHidden() ? tr("Hide these results") : tr("Show hidden results");
+        controls_->community->setText(tr("%1 (%2)").arg(label, locale().toString(hidden)));
+    }
     const bool empty = !model_->rowCount();
     const bool playable = route_ != "search-history" && model_->hasPlayable();
     view_->setVisible(!empty);
@@ -1431,6 +1507,8 @@ void Catalog::updateResults() {
     QString message = tr("No results");
     if (!model_->empty())
         message = tr("No matches. Try a different filter.");
+    else if (hidden > 0)
+        message = tr("Community filters hid these results.");
     else if (route_ == "playlists")
         message = tr("Create a playlist to organize videos and songs.");
     else if (route_ == "offline")
@@ -1485,13 +1563,9 @@ void Catalog::downloadAll() {
 MediaItem Catalog::playbackItem(MediaItem item) const {
     if (!item.isPlayable())
         return item;
-    for (const auto key : {"watchedAt", "positionMs", "playedMs", "skipped", "musicPlays", "source",
-                           "playlistId", "playlistTitle"}) {
-        if (item.extra.contains(key))
-            item.extra.remove(key);
-    }
-    if (!controls_->playlistId.isEmpty() && item.kind != Kind::Episode && !item.live
-        && !item.extra.value("mix").toBool() && !item.extra.value("authenticated").toBool() && item.extra.value("isListed").toBool(true)) {
+    item = withoutPlaybackContext(std::move(item));
+    if (controls_->rememberPlaylist && !controls_->playlistId.isEmpty() && item.kind != Kind::Episode && !item.live
+        && !item.extra.value("mix").toBool() && !restrictedPlaybackOrigin(item)) {
         item.extra["playlistId"] = controls_->playlistId;
         item.extra["playlistTitle"] = controls_->playlistTitle;
     }
@@ -1621,6 +1695,13 @@ void Catalog::showActions(const QModelIndex &index, const QPoint &position) {
             }
             if (route_ == "account-playlists" && item.kind == Kind::Playlist && item.extra.value("authenticated").toBool())
                 add(tr("Delete account playlist…"), "account-playlist-delete");
+        }
+        if (model_->hasLabels(index)) {
+            const QPersistentModelIndex target(index);
+            menu->addAction(tr("Community filters…"), this, [this, target] {
+                if (target.isValid() && model_->hasLabels(target))
+                    emit CommunityServices::forApp(app_).itemSettingsRequested(model_->item(target), view_->music);
+            });
         }
         if (!Browser::itemLink(item).isEmpty())
             add(tr("Copy link"), "copy-link");

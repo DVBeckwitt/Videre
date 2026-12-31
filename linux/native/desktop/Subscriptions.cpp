@@ -1,5 +1,6 @@
 #include "Subscriptions.h"
 #include "Catalog.h"
+#include "core/durable.h"
 #include "platform/notification_target.h"
 
 #include <QComboBox>
@@ -37,15 +38,18 @@ QSet<QString> channelIds(const MediaItem &group) {
 
 Items subscriptions(const Store &store) {
     Items channels;
-    QSet<QString> seen;
+    QHash<QString, qsizetype> indices;
     static const QRegularExpression identifier(R"(\A[A-Za-z0-9_-]{1,128}\z)");
     const auto rows = store.items("subscriptions");
     for (const auto &row : rows) {
-        if ((row.kind != Kind::Channel && row.kind != Kind::Artist) || !identifier.match(row.id).hasMatch()
-            || seen.contains(row.id))
+        if ((row.kind != Kind::Channel && row.kind != Kind::Artist) || !identifier.match(row.id).hasMatch())
             continue;
+        if (const auto it = indices.constFind(row.id); it != indices.cend()) {
+            preserveOrigin(channels[*it], row);
+            continue;
+        }
+        indices.insert(row.id, channels.size());
         channels.append(row);
-        seen.insert(row.id);
     }
     return channels;
 }
@@ -209,8 +213,11 @@ void Subscriptions::manage() {
                 QJsonArray ids;
                 for (int i = 0; i < members->count(); ++i) {
                     const auto *row = members->item(i);
-                    if (row->checkState() == Qt::Checked)
+                    if (row->checkState() == Qt::Checked) {
                         ids.append(row->data(Qt::UserRole).toString());
+                        if (i < channels.size())
+                            preserveOrigin(group, channels.at(i));
+                    }
                 }
                 group.extra["channelIds"] = ids;
                 app_.store().save("subscriptionGroups", group);
@@ -246,6 +253,7 @@ void Subscriptions::open(const QString &groupId) {
     profile_ = store.profileId();
     title_ = tr("On-device feed");
     QSet<QString> selected;
+    MediaItem groupOrigin;
     const bool ungrouped = groupId == "ungrouped";
     if (!groupId.isEmpty()) {
         bool found = ungrouped;
@@ -255,6 +263,7 @@ void Subscriptions::open(const QString &groupId) {
                 selected.unite(channelIds(group));
             else if (group.id == groupId) {
                 selected = channelIds(group);
+                preserveOrigin(groupOrigin, group);
                 title_ = group.title;
                 found = true;
                 break;
@@ -278,8 +287,11 @@ void Subscriptions::open(const QString &groupId) {
         query.id = channel.id;
         query.instanceId = channel.instanceId.isEmpty() ? instances.value(0).id : channel.instanceId;
         query.options = {{"tab", "videos"}, {"sort", "newest"}};
-        if (cache && channel.kind == Kind::Channel && channel.isPublic && channel.url.isEmpty()
-            && !channel.extra.value("authenticated").toBool() && channel.extra.value("isListed").toBool(true))
+        auto origin = groupOrigin;
+        preserveOrigin(origin, channel);
+        if (!origin.extra.isEmpty())
+            restrictedOrigins_.insert(channel.id, origin);
+        else if (cache && channel.kind == Kind::Channel && channel.isPublic && channel.url.isEmpty())
             query.options["discoveryCache"] = true;
         remaining_.append(query);
     }
@@ -303,6 +315,7 @@ void Subscriptions::cancel() {
     refreshError_.clear();
     const auto pending = std::exchange(pending_, {});
     remaining_.clear();
+    restrictedOrigins_.clear();
     errors_.clear();
     cursors_.clear();
     seen_.clear();
@@ -367,11 +380,14 @@ void Subscriptions::receive(quint64 id, const Result &result) {
             oldestCacheMs_ = cachedAt;
             refreshError_ = result.extra.value("refreshError").toString();
         }
+        const auto origin = restrictedOrigins_.constFind(query.id);
         for (auto row : result.items) {
             if (row.kind != Kind::Video || row.id.isEmpty() || seen_.contains(row.id)
                 || (!row.authorId.isEmpty() && row.authorId != query.id)
                 || (!row.instanceId.isEmpty() && row.instanceId != query.instanceId))
                 continue;
+            if (origin != restrictedOrigins_.cend())
+                preserveOrigin(row, *origin);
             row.authorId = query.id;
             row.instanceId = query.instanceId;
             if (cachedAt > 0)

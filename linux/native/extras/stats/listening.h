@@ -43,7 +43,11 @@ struct Event {
     qint64 heardUs;
     QDate date;
     bool legacy;
+    bool authenticated = false;
+    bool unlisted = false;
+    bool restrictedMetadata = false;
     mutable QString searchText;
+    bool restricted() const { return authenticated || unlisted || restrictedMetadata; }
 };
 
 struct Filter {
@@ -53,6 +57,7 @@ struct Filter {
     int minimumRating = -1;
     Origin origin = Origin::All;
     QString search;
+    bool portableOnly = false;
 };
 
 struct Entry {
@@ -73,6 +78,7 @@ struct Summary {
     qint64 heardUs = -1;
     int measured = 0;
     int plays = 0;
+    int restrictedPlays = 0;
     bool advanceNewest(qint64 additionalUs);
 };
 
@@ -87,6 +93,7 @@ struct History {
 
 private:
     QHash<QPair<QString, qint64>, int> positions;
+    QHash<QPair<QString, qint64>, MediaItem> priorSources;
     QSet<QString> archived;
 };
 

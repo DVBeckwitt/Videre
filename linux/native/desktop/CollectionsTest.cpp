@@ -1,5 +1,6 @@
 #include "Browser.h"
 #include "Catalog.h"
+#include "core/community.h"
 #include "core/sources.h"
 #include "core/watch.h"
 #include "recommendations/preferences.h"
@@ -401,6 +402,172 @@ private slots:
         QCOMPARE(f.model->index(548, 0).data().toString(), items.first().title);
     }
 
+    void supplementaryHomeSearchRequiresAFreshFirstPageAndConsent() {
+        Fixture f;
+        f.store.setInstances({{"first", "Fixture", QUrl("https://fixture.invalid"), {}},
+                              {"second", "Fallback", QUrl("https://fallback.invalid"), {}}});
+        f.store.setSetting("interests", QStringList{"Astronomy"});
+        QSignalSpy requests(&f.app, &App::queryRequested);
+        auto candidate = [](const QString &id) {
+            MediaItem item;
+            item.kind = Kind::Video;
+            item.id = id;
+            item.title = "Video " + id;
+            item.author = "Channel " + id;
+            item.authorId = "UC" + id + id;
+            item.durationMs = 180'000;
+            item.isPublic = true;
+            return item;
+        };
+        Result page;
+        page.instanceId = "first";
+        page.items = {candidate("abcdefghijk")};
+        auto open = [&](const Result &result) {
+            requests.clear();
+            f.browser.open("home");
+            QTRY_COMPARE(requests.size(), 1);
+            QCOMPARE(requests.first().last().value<Query>().type, QueryType::Popular);
+            emit f.app.queryFinished(requests.first().first().toULongLong(), result);
+            QCoreApplication::processEvents();
+            QCOMPARE(f.model->rowCount(), 1);
+        };
+        open(page);
+        QCOMPARE(requests.size(), 1);
+
+        f.store.setSetting("discoveryTopics", true);
+        auto fallback = page;
+        fallback.instanceId = "second";
+        open(fallback);
+        QCOMPARE(requests.size(), 1);
+        auto paged = page;
+        paged.continuation = "cursor";
+        open(paged);
+        QCOMPARE(requests.size(), 1);
+        auto *more = f.button("Load more");
+        QVERIFY(more);
+        more->click();
+        QTRY_COMPARE(requests.size(), 2);
+        QCOMPARE(requests.last().last().value<Query>().continuation, "cursor");
+        emit f.app.queryFinished(requests.last().first().toULongLong(), page);
+        QCoreApplication::processEvents();
+        QCOMPARE(requests.size(), 2);
+
+        auto cached = page;
+        cached.extra["cachedAt"] = QDateTime::currentMSecsSinceEpoch();
+        open(cached);
+        QCOMPARE(requests.size(), 1);
+        f.store.setSetting("incognito", true);
+        open(page);
+        QCOMPARE(requests.size(), 1);
+        f.store.setSetting("incognito", false);
+
+        open(page);
+        QTRY_COMPARE(requests.size(), 2);
+        const auto search = requests.last().last().value<Query>();
+        QCOMPARE(search.type, QueryType::Search);
+        QCOMPARE(search.text, "Astronomy");
+        QCOMPARE(search.instanceId, page.instanceId);
+        QVERIFY(!search.options.value("authenticated").toBool());
+        Result supplement;
+        supplement.instanceId = page.instanceId;
+        supplement.items = {candidate("lmnopqrstuv")};
+        emit f.app.queryFinished(requests.last().first().toULongLong(), supplement);
+        QTRY_COMPARE(f.model->rowCount(), 2);
+        QCOMPARE(f.model->index(0, 0).data().toString(), page.items.first().title);
+        QCOMPARE(f.model->index(1, 0).data().toString(), supplement.items.first().title);
+        QCOMPARE(f.store.count("searchHistory"), 0);
+
+        open(page);
+        QTRY_COMPARE(requests.size(), 2);
+        const auto pending = requests.last().first().toULongLong();
+        QSignalSpy cancelled(&f.app, &App::cancelRequested);
+        f.browser.open("favorites");
+        QVERIFY(!cancelled.isEmpty());
+        QCOMPARE(cancelled.last().first().toULongLong(), pending);
+        emit f.app.queryFinished(pending, supplement);
+        QCoreApplication::processEvents();
+        QCOMPARE(f.model->rowCount(), 0);
+    }
+
+    void supplementaryMusicPagesRetryAndCancelOnNavigation() {
+        Fixture f;
+        f.store.setInstances({{"first", "Fixture", QUrl("https://fixture.invalid"), {}}});
+        f.store.setSetting("discoveryMusic", true);
+        f.store.setSetting("musicInterests", QStringList{"Piano"});
+        QSignalSpy requests(&f.app, &App::queryRequested);
+        f.browser.open("music");
+        QTRY_COMPARE(requests.size(), 1);
+        Result page;
+        page.instanceId = "first";
+        auto song = songs(1).first();
+        song.isPublic = true;
+        song.durationMs = 200'000;
+        song.id = "abcdefghijk";
+        page.items = {song};
+        emit f.app.queryFinished(requests.first().first().toULongLong(), page);
+        QTRY_COMPARE(requests.size(), 2);
+        const auto query = requests.last().last().value<Query>();
+        QCOMPARE(query.type, QueryType::MusicSearch);
+        QCOMPARE(query.options.value("type").toString(), "songs");
+        QCOMPARE(query.text, "Piano");
+        song.id = "lmnopqrstuv";
+        song.title = "More music";
+        page.items.append(song);
+        page.continuation = "next";
+        emit f.app.queryFinished(requests.last().first().toULongLong(), page);
+        QTRY_COMPARE(f.model->rowCount(), 2);
+        auto *more = f.button("Load more");
+        QVERIFY(more);
+        more->click();
+        QTRY_COMPARE(requests.size(), 3);
+        QCOMPARE(requests.last().last().value<Query>().continuation, "next");
+        Result error;
+        error.error = "Unavailable";
+        emit f.app.queryFinished(requests.last().first().toULongLong(), error);
+        QCOMPARE(f.model->rowCount(), 2);
+        auto *retry = f.button("Try again");
+        QVERIFY(retry);
+        retry->click();
+        QTRY_COMPARE(requests.size(), 4);
+        QCOMPARE(requests.last().last().value<Query>().continuation, "next");
+        f.browser.cancel();
+        QVERIFY(!f.browser.canResume("music", {}));
+        emit f.app.queryFinished(requests.last().first().toULongLong(), page);
+        QCOMPARE(f.model->rowCount(), 2);
+    }
+
+    void rankedHomeRetainsHiddenRowsForLocalReveal() {
+        Fixture f;
+        f.store.setInstances({{"first", "Fixture", QUrl("https://fixture.invalid"), {}}});
+        QSignalSpy requests(&f.app, &App::queryRequested);
+        auto &community = CommunityServices::forApp(f.app);
+        community.lookup = [](const MediaItem &item, bool) {
+            return CommunityView{item.authorId == "listed", {}};
+        };
+        for (const QString route : {"home", "music"}) {
+            requests.clear();
+            f.browser.open(route);
+            QTRY_COMPARE(requests.size(), 1);
+            Result result;
+            auto item = songs(1).first();
+            item.kind = route == "music" ? Kind::Song : Kind::Video;
+            item.id = "abcdefghijk";
+            item.authorId = "listed";
+            item.durationMs = 180'000;
+            item.isPublic = true;
+            result.items = {item};
+            emit f.app.queryFinished(requests.first().first().toULongLong(), result);
+            QCOMPARE(f.model->rowCount(), 0);
+            auto *toggle = f.view.findChild<QPushButton *>("communityHidden");
+            QVERIFY(toggle && toggle->isVisible());
+            toggle->click();
+            QCOMPARE(f.model->rowCount(), 1);
+            QCOMPARE(f.model->index(0, 0).data().toString(), item.title);
+            QCoreApplication::processEvents();
+            QCOMPARE(requests.size(), 1);
+        }
+    }
+
     void cacheFallbackIndicatesSavedCopyOnlyOnRequestedPublicRoutes() {
         Fixture f;
         f.store.setInstances({{"first", "Fixture", QUrl("https://fixture.invalid"), {}}});
@@ -662,6 +829,120 @@ private slots:
         QCOMPARE(tools.size(), 2);
         QCOMPARE(tools.at(0).first().toString(), "deleted-playlists");
         QCOMPARE(tools.at(1).first().toString(), "smart-playlists");
+    }
+
+    void derivedPrivateRowsStayLocal_data() {
+        QTest::addColumn<QJsonObject>("origin");
+        QTest::addColumn<bool>("portable");
+        QTest::newRow("listed") << QJsonObject{} << true;
+        QTest::newRow("account") << QJsonObject{{"authenticated", true}} << false;
+        QTest::newRow("unlisted") << QJsonObject{{"isListed", false}} << false;
+    }
+
+    void derivedPrivateRowsStayLocal() {
+        QFETCH(QJsonObject, origin);
+        QFETCH(bool, portable);
+        Fixture f;
+        auto video = songs(1).first();
+        video.kind = Kind::Video;
+        video.id = "abcdefghijk";
+        video.authorId = "UCfixture";
+        video.extra = origin;
+        video.isPublic = portable;
+        f.view.setRoute("history");
+        f.view.setPage("History", {}, {video});
+        QTest::keyClick(f.list, Qt::Key_Menu);
+        auto *menu = qobject_cast<QMenu *>(QApplication::activePopupWidget());
+        QVERIFY(menu);
+        for (auto *action : menu->actions())
+            if (action->text() == "Mark as watched")
+                action->trigger();
+        menu->close();
+        f.browser.action("block-channel", video);
+        const auto exported = f.store.exportProfile().value("collections").toObject();
+        for (const QString bucket : {"watchState", "blockedChannels"}) {
+            QCOMPARE(f.store.count(bucket), 1);
+            QCOMPARE(exported.value(bucket).toArray().size(), portable ? 1 : 0);
+        }
+        QSignalSpy opened(&f.browser, &Browser::openRequested);
+        f.browser.action("channel", video);
+        QCOMPARE(opened.size(), 1);
+        QCOMPARE(opened.first().last().value<MediaItem>().extra, origin);
+        auto song = video;
+        song.kind = Kind::Song;
+        QSignalSpy ratings(&f.app, &App::musicRatingRequested);
+        f.browser.action("rate-recording", song);
+        f.browser.action("music-ignore", song);
+        QCOMPARE(ratings.size(), 1);
+        QCOMPARE(ratings.first().first().value<MediaItem>().extra, origin);
+        QCOMPARE(f.store.count("ignoredMusic"), 1);
+        const auto ignored = f.store.exportProfile().value("collections").toObject().value("ignoredMusic").toArray();
+        QCOMPARE(ignored.size(), portable ? 1 : 0);
+    }
+
+    void unlistedPlaylistPrivacySurvivesMetadataAndPagination() {
+        Fixture f;
+        f.store.setInstances({{"first", "Fixture", QUrl("https://fixture.invalid"), {}}});
+        QSignalSpy requests(&f.app, &App::queryRequested);
+        MediaItem listing;
+        listing.kind = Kind::Playlist;
+        listing.id = "PLfixture";
+        listing.title = "Unlisted";
+        listing.extra["isListed"] = false;
+        f.browser.open("playlist", listing);
+        QTRY_COMPARE(requests.size(), 1);
+        listing.isPublic = true;
+        listing.extra = {};
+        Result result;
+        result.extra["playlist"] = listing.toJson();
+        result.items = songs(1);
+        result.items.first().isPublic = true;
+        result.continuation = "more";
+        emit f.app.queryFinished(requests.last().first().toULongLong(), result);
+        QVERIFY(f.button("Load more"));
+        f.button("Load more")->click();
+        QTRY_COMPARE(requests.size(), 2);
+        result.items.first().id = "second";
+        result.continuation.clear();
+        emit f.app.queryFinished(requests.last().first().toULongLong(), result);
+        QSignalSpy plays(&f.view, &Catalog::playAllRequested);
+        QVERIFY(f.button("Play all"));
+        f.button("Play all")->click();
+        QCOMPARE(plays.size(), 1);
+        const auto played = plays.first().first().value<Items>();
+        QCOMPARE(played.size(), 2);
+        for (const auto &item : played) {
+            QVERIFY(!item.isPublic);
+            QVERIFY(!item.extra.value("isListed").toBool(true));
+            QVERIFY(!item.extra.contains("playlistId"));
+            f.browser.action("favorite", item);
+        }
+        QCOMPARE(f.store.count("favorites"), 2);
+        QVERIFY(!f.store.exportProfile().value("collections").toObject().contains("favorites"));
+    }
+
+    void switchingAccountsCannotRetryThePreviousPrivatePlaylist() {
+        Fixture f;
+        f.store.setInstances({{"first", "Fixture", QUrl("https://fixture.invalid"), {}}});
+        QSignalSpy requests(&f.app, &App::queryRequested);
+        MediaItem list;
+        list.kind = Kind::Playlist;
+        list.id = "IVPprivate";
+        list.title = "Private";
+        list.instanceId = "first";
+        list.extra["authenticated"] = true;
+        f.browser.open("playlist", list);
+        QTRY_COMPARE(requests.size(), 1);
+        const auto pending = requests.takeFirst().first().toULongLong();
+        emit f.app.accountSessionChanged("first", false);
+        emit f.app.accountSessionChanged("first", true);
+        f.browser.reload();
+        QCoreApplication::processEvents();
+        QVERIFY(requests.isEmpty());
+        Result stale;
+        stale.items = songs(3);
+        emit f.app.queryFinished(pending, stale);
+        QCOMPARE(f.model->rowCount(), 0);
     }
 };
 

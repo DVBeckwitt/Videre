@@ -1,4 +1,5 @@
 #include "network/catalog.h"
+#include "core/portable.h"
 #include <QJsonArray>
 #include <QTest>
 #include <QUrlQuery>
@@ -144,6 +145,51 @@ class CatalogTest final : public QObject {
         QVERIFY(item.isPublic);
         QVERIFY(!QJsonDocument(item.toJson()).toJson().contains("media.example"));
         QCOMPARE(result.items.last().id, other);
+    }
+
+    void canonicalUploaderIdentities() {
+        const auto channelId = "UC" + QString(22, 'A');
+        auto recording = video();
+        recording.insert("authorId", channelId);
+        recording.insert("authorUrl", "https://music.youtube.com/@CAFE%CC%81?source=discard#fragment");
+        const QJsonObject channel{{"type", "channel"},
+                                  {"author", "Fixture"},
+                                  {"authorId", channelId},
+                                  {"authorUrl", "https://WWW.YouTube.com/channel/" + channelId}};
+        const QJsonObject playlist{{"type", "playlist"},
+                                   {"playlistId", "OLAK5uy_release"},
+                                   {"title", "Collection"},
+                                   {"authorUrl", "@OthEr"}};
+        for (const auto type : {QueryType::Search, QueryType::MusicSearch}) {
+            const auto page = parse(query(type), QJsonDocument(QJsonArray{recording, channel, playlist}));
+            QVERIFY(page.error.isEmpty());
+            QCOMPARE(page.items.size(), 3);
+            QCOMPARE(page.items[0].extra.value("authorUrl").toString(), "/@caf%C3%A9");
+            QCOMPARE(page.items[1].extra.value("authorUrl").toString(), "/channel/" + channelId);
+            QCOMPARE(page.items[2].extra.value("authorUrl").toString(), "/@other");
+            QCOMPARE(page.items[0].authorId, channelId);
+            for (auto item : page.items) {
+                const auto encoded = QJsonDocument(item.toJson()).toJson().toLower();
+                QVERIFY(!encoded.contains("youtube.com"));
+                QVERIFY(!encoded.contains("discard"));
+                QVERIFY(!encoded.contains("fragment"));
+                QVERIFY(profile::portableMedia(item, "favorites"));
+                QVERIFY(!item.extra.contains("authorUrl"));
+            }
+        }
+    }
+
+    void rejectsUntrustedUploaderUrls() {
+        for (const auto *input : {"https://other.example/@someone", "//youtube.com/@someone",
+                                  "https://youtube.com:443/@name", "https://other@youtube.com/@name",
+                                  "/@name%2Fother", "/@name%23other", "/channel/invalid", "someone"}) {
+            auto recording = video();
+            recording.insert("authorUrl", input);
+            const auto page = parse(query(QueryType::Video, id), QJsonDocument(recording));
+            QCOMPARE(page.items.size(), 1);
+            QVERIFY(!page.items.first().extra.contains("authorUrl"));
+            QVERIFY(!QJsonDocument(page.items.first().toJson()).toJson().contains(input));
+        }
     }
 
     void privateAndMalformed() {
@@ -374,6 +420,7 @@ class CatalogTest final : public QObject {
     void commentsAndSuggestions() {
         auto q = query(QueryType::Comments, id);
         const QJsonObject comment{{"author", "Writer"},
+                                  {"authorUrl", "/@writer"},
                                   {"contentHtml", "<b>Hello</b><br>A &amp; B"},
                                   {"replies", QJsonObject{{"replyCount", 2}, {"continuation", "thread"}}}};
         const QJsonObject page{{"comments", QJsonArray{comment}}, {"continuation", "next"}};
@@ -381,6 +428,7 @@ class CatalogTest final : public QObject {
         QCOMPARE(result.continuation, "next");
         QCOMPARE(result.items.size(), 1);
         QCOMPARE(result.items.first().kind, Kind::Comment);
+        QVERIFY(!result.items.first().extra.contains("authorUrl"));
         QCOMPARE(result.items.first().description, "Hello\nA & B");
         QCOMPARE(result.items.first().extra.value("replies").toObject().value("continuation").toString(),
                  "thread");

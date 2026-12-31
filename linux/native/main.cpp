@@ -1,5 +1,6 @@
 #include "core/modules.h"
 #include "desktop/translation.h"
+#include "extras/community/community.h"
 #include "extras/mixes/mixes.h"
 #include "extras/support/support.h"
 #include "extras/stats/stats.h"
@@ -45,6 +46,7 @@ int run(QApplication &application) {
     videre::installCast(app);
     videre::installLyrics(app);
     videre::installWatch(app);
+    videre::installCommunity(app);
     std::unique_ptr<QMainWindow> window(videre::createWindow(app, views));
     videre::installSupport(app, *window);
     videre::installRecommendationControls(app, *window);

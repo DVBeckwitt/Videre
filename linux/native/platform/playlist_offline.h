@@ -45,6 +45,7 @@ private:
 
     void load();
     void schedule();
+    QList<Pin> activePins() const;
     void suspend();
     bool save(const QList<Pin> &pins);
     void reconcile(const QString &requested = {});
