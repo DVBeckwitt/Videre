@@ -233,6 +233,52 @@ class AlbumBatchTest final : public QObject {
         QCOMPARE(app->source().item.id, second.id);
     }
 
+    void duplicatePlaylistResumeSurvivesTagEdits() {
+        auto first = localItem(songs.first());
+        first.extra["playlistId"] = "local:repeat";
+        first.extra["playlistTitle"] = "Repeat";
+        first.extra["playlistOccurrence"] = 0;
+        auto repeated = first;
+        repeated.extra["playlistOccurrence"] = 1;
+        const auto playlist = QStringLiteral("playlist:Repeat");
+        store->replace(playlist, {first, localItem(songs.last()), repeated});
+        QSignalSpy started(app.get(), &App::playRequested);
+        app->playQueue(store->items(playlist), 2);
+        QTRY_COMPARE(started.size(), 1);
+        auto state = app->state();
+        state.status = PlaybackStatus::Playing;
+        app->updateState(state);
+        state.status = PlaybackStatus::Paused;
+        state.positionMs = 340;
+        app->updateState(state);
+        QSignalSpy notices(app.get(), &App::notification);
+        edit(songs, [](QDialog &, QPushButton &apply) { apply.click(); });
+        QTRY_VERIFY(!notices.isEmpty() && notices.last().first().toString().startsWith("Updated 2 MP3"));
+        QVERIFY(!matchesFile(repeated, {songs.first().root}));
+        auto *library = openLibrary();
+        QVERIFY(library);
+        QTRY_COMPARE(library->rowCount(), 3);
+        for (const auto &rows : {store->items(playlist), app->queue()}) {
+            QCOMPARE(rows.size(), 3);
+            QCOMPARE(rows.first().extra.value("playlistOccurrence").toInt(-1), 0);
+            QCOMPARE(rows.last().extra.value("playlistOccurrence").toInt(-1), 1);
+            QCOMPARE(rows.first().id, first.id);
+            QCOMPARE(rows.last().id, first.id);
+            QVERIFY(matchesFile(rows.first(), {songs.first().root}));
+            QVERIFY(matchesFile(rows.last(), {songs.first().root}));
+        }
+        QCOMPARE(app->currentIndex(), 2);
+        QCOMPARE(app->state().positionMs, 340);
+        QSignalSpy resumed(app.get(), &App::playRequested);
+        QSignalSpy network(app.get(), &App::resolveRequested);
+        app->playIndex(app->currentIndex());
+        QTRY_COMPARE(resumed.size(), 1);
+        QCOMPARE(resumed.first().at(1).toLongLong(), 340);
+        QCOMPARE(app->source().url, repeated.url);
+        QCOMPARE(app->source().item.extra.value("playlistOccurrence").toInt(-1), 1);
+        QCOMPARE(network.size(), 0);
+    }
+
     void totalsSurviveWarmRestart() {
         auto *library = openLibrary();
         QVERIFY(library);

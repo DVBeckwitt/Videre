@@ -1381,7 +1381,8 @@ class Library final : public QObject {
                 const auto previousExtra = row.extra;
                 row = change->replacement;
                 for (const auto field : {"watchedAt", "positionMs", "playedMs", "skipped", "musicPlays",
-                                         "source", "playlistId", "playlistTitle", "savedAt"}) {
+                                         "source", "playlistId", "playlistTitle", "playlistOccurrence",
+                                         "savedAt"}) {
                     if (previousExtra.contains(field))
                         row.extra.insert(field, previousExtra.value(field));
                 }
