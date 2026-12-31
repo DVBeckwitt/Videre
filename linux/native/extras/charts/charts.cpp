@@ -2,8 +2,10 @@
 
 #include "core/app.h"
 #include "core/durable.h"
+#include "core/sources.h"
 #include "feeds.h"
 #include "network/proxy.h"
+#include "similar.h"
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDialog>
@@ -44,11 +46,12 @@ struct Cached {
 
 class Dialog final : public QDialog {
 public:
-    Dialog(App &app, QMainWindow &window, std::unique_ptr<QNetworkAccessManager> network)
+    Dialog(App &app, QMainWindow &window, std::unique_ptr<QNetworkAccessManager> network,
+           std::optional<Seed> source = {})
         : QDialog(&window), app(app), store(app.store()), profile(store.profileId()),
-          manager(std::move(network)) {
-        setWindowTitle(tr("Music charts"));
-        setObjectName("musicCharts");
+          manager(std::move(network)), seed(std::move(source)) {
+        setWindowTitle(seed ? tr("Similar songs") : tr("Music charts"));
+        setObjectName(seed ? "similarSongs" : "musicCharts");
         setAttribute(Qt::WA_DeleteOnClose);
         auto size = screen()->availableGeometry().size();
         size.rheight() -= style()->pixelMetric(QStyle::PM_TitleBarHeight);
@@ -62,30 +65,24 @@ public:
         auto *layout = new QVBoxLayout(body);
         layout->setContentsMargins(0, 0, 0, 0);
         layout->setSizeConstraint(QLayout::SetMinAndMaxSize);
-        auto *form = new QFormLayout;
-        form->setRowWrapPolicy(QFormLayout::WrapLongRows);
-        form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
-        layout->addLayout(form);
-        provider = choice("chartProvider", tr("&Source"), form);
-        market = choice("chartMarket", tr("&Market"), form);
-        edition = choice("chartEdition", tr("&Chart"), form);
-        provider->addItem(tr("YouTube Music"), int(Provider::YouTube));
-        provider->addItem(tr("Spotify"), int(Provider::Spotify));
-        provider->addItem(tr("Apple Music"), int(Provider::Apple));
-        provider->addItem(tr("Amazon Music"), int(Provider::Amazon));
-        const auto saved = preferences()["provider"].toString();
-        for (int i = 0; i < provider->count(); ++i)
-            if (providerKey(Provider(provider->itemData(i).toInt())) == saved)
-                provider->setCurrentIndex(i);
-
+        if (seed) {
+            lookup = Edition{{}, Feed::ListenBrainz, {}, lookupUrl(*seed)};
+            auto *preview = note(layout);
+            preview->setObjectName("similarPreview");
+            preview->setText(tr("Artist  %1\nTitle  %2").arg(seed->artist, seed->title));
+            preview->setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::TextSelectableByKeyboard);
+        } else {
+            setupProviders(layout);
+        }
         description = note(layout);
-        consent = new QCheckBox(tr("Allow this chart and refreshes"));
+        consent = new QCheckBox(seed ? tr("Allow this lookup and refreshes")
+                                     : tr("Allow this chart and refreshes"));
         consent->setObjectName("chartConsent");
         layout->addWidget(consent);
         table = new QTreeWidget;
         table->setObjectName("chartRows");
-        table->setAccessibleName(tr("Ranked songs"));
-        table->setHeaderLabels({tr("Rank"), tr("Title"), tr("Artist")});
+        table->setAccessibleName(seed ? tr("Suggested songs") : tr("Ranked songs"));
+        table->setHeaderLabels({seed ? QStringLiteral("#") : tr("Rank"), tr("Title"), tr("Artist")});
         table->setRootIsDecorated(false);
         table->setUniformRowHeights(true);
         table->setMinimumHeight(120);
@@ -110,10 +107,7 @@ public:
 
         elapsed.start();
         timeout.setSingleShot(true);
-        connect(&timeout, &QTimer::timeout, this, [this] { fail(tr("The chart request timed out.")); });
-        connect(provider, &QComboBox::currentIndexChanged, this, &Dialog::chooseMarket);
-        connect(market, &QComboBox::currentIndexChanged, this, &Dialog::chooseEdition);
-        connect(edition, &QComboBox::currentIndexChanged, this, &Dialog::change);
+        connect(&timeout, &QTimer::timeout, this, [this] { fail(tr("The request timed out.")); });
         connect(consent, &QCheckBox::toggled, this, [this](bool allowed) {
             if (!allowed) {
                 reset();
@@ -133,8 +127,16 @@ public:
             if (key == "country" || key == "incognito" || key.startsWith("network/"))
                 reject();
         });
-        connect(&app, &App::queryFinished, this, &Dialog::playlistReceived);
-        chooseMarket();
+        if (seed) {
+            connect(&store, &Store::collectionChanged, this, [this](const QString &name) {
+                if (name == "blockedChannels" || name == "hidden" || name == "ignoredMusic")
+                    reject();
+            });
+            change();
+        } else {
+            connect(&app, &App::queryFinished, this, &Dialog::playlistReceived);
+            chooseMarket();
+        }
     }
 
     ~Dialog() override { cancel(); }
@@ -144,6 +146,9 @@ private:
     Store &store;
     const QString profile;
     std::unique_ptr<QNetworkAccessManager> manager;
+    const std::optional<Seed> seed;
+    Edition lookup;
+    QString recording;
     QNetworkReply *reply = nullptr;
     quint64 query = 0;
     QTimer timeout;
@@ -152,9 +157,9 @@ private:
     QHash<QString, qint64> retry;
     QByteArray payload;
     QFutureWatcher<Snapshot> *worker = nullptr;
-    QComboBox *provider;
-    QComboBox *market;
-    QComboBox *edition;
+    QComboBox *provider = nullptr;
+    QComboBox *market = nullptr;
+    QComboBox *edition = nullptr;
     QLabel *description;
     QCheckBox *consent;
     QTreeWidget *table;
@@ -162,6 +167,28 @@ private:
     QPushButton *search;
     QPushButton *load;
     QList<Edition> choices;
+
+    void setupProviders(QVBoxLayout *layout) {
+        auto *form = new QFormLayout;
+        form->setRowWrapPolicy(QFormLayout::WrapLongRows);
+        form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
+        layout->addLayout(form);
+        provider = choice("chartProvider", tr("&Source"), form);
+        market = choice("chartMarket", tr("&Market"), form);
+        edition = choice("chartEdition", tr("&Chart"), form);
+        provider->addItem(tr("YouTube Music"), int(Provider::YouTube));
+        provider->addItem(tr("Spotify"), int(Provider::Spotify));
+        provider->addItem(tr("Apple Music"), int(Provider::Apple));
+        provider->addItem(tr("Amazon Music"), int(Provider::Amazon));
+        const auto saved = preferences()["provider"].toString();
+        for (int i = 0; i < provider->count(); ++i)
+            if (providerKey(Provider(provider->itemData(i).toInt())) == saved)
+                provider->setCurrentIndex(i);
+
+        connect(provider, &QComboBox::currentIndexChanged, this, &Dialog::chooseMarket);
+        connect(market, &QComboBox::currentIndexChanged, this, &Dialog::chooseEdition);
+        connect(edition, &QComboBox::currentIndexChanged, this, &Dialog::change);
+    }
 
     QComboBox *choice(const QString &name, const QString &label, QFormLayout *form) {
         auto *box = new QComboBox;
@@ -183,7 +210,7 @@ private:
 
     QVariantMap preferences() const { return store.setting(setting).toMap(); }
     Provider source() const { return Provider(provider->currentData().toInt()); }
-    const Edition &selected() const { return choices.at(edition->currentIndex()); }
+    const Edition &selected() const { return seed ? lookup : choices.at(edition->currentIndex()); }
     bool current() const {
         return isVisible() && profile == store.profileId() && !store.setting("incognito").toBool();
     }
@@ -236,15 +263,20 @@ private:
         const auto &choice = selected();
         const bool local = choice.feed == Feed::Playlist;
         consent->setVisible(!local);
-        description->setText(local
-                                 ? tr("Open this public YouTube Music playlist through your Music instance.")
-                                 : tr("Load public chart metadata from %1. Searching sends only the selected "
-                                      "title and artist to your Music instance.")
-                                       .arg(choice.url.host()));
+        if (seed) {
+            description->setText(tr("Send this artist and title to labs.api.listenbrainz.org. If the "
+                                    "recording matches, Videre requests similar songs using its public "
+                                    "recording ID. Searching sends a selected song to your Music instance."));
+        } else
+            description->setText(
+                local ? tr("Open this public YouTube Music playlist through your Music instance.")
+                      : tr("Load public chart metadata from %1. Searching sends only the selected "
+                           "title and artist to your Music instance.")
+                            .arg(choice.url.host()));
         if (store.setting("incognito").toBool())
             status->setText(tr("Music charts are off in incognito mode."));
         else if (!profileProxy(store))
-            status->setText(tr("Check the proxy settings before opening charts."));
+            status->setText(tr("Check the proxy settings before continuing."));
         updateButtons();
     }
 
@@ -257,6 +289,7 @@ private:
         load->setText(busy                         ? tr("Loading…")
                       : local                      ? tr("Open chart")
                       : table->topLevelItemCount() ? tr("Refresh")
+                      : seed                       ? tr("Find songs")
                                                    : tr("Load chart"));
         search->setEnabled(enabled && !busy && table->currentItem());
     }
@@ -336,7 +369,10 @@ private:
             return;
         const bool refresh = table->topLevelItemCount() > 0;
         reset();
-        remember();
+        if (seed)
+            recording.clear();
+        else
+            remember();
         if (!current())
             return;
         if (choice.feed == Feed::Playlist) {
@@ -366,14 +402,28 @@ private:
                 return;
             }
         }
-        if (retry.value(choice.url.host()) > now) {
+        fetch();
+    }
+
+    void fetch() {
+        if (!current() || !consent->isChecked())
+            return;
+        const auto proxy = profileProxy(store);
+        if (!proxy) {
+            fail(tr("Check your proxy settings."));
+            return;
+        }
+        const auto &choice = selected();
+        if (retry.value(choice.url.host()) > elapsed.elapsed()) {
             fail(tr("This source is limiting requests. Try again later."));
             return;
         }
         if (!manager)
             manager = std::make_unique<QNetworkAccessManager>();
         manager->setProxy(*proxy);
-        QNetworkRequest request(choice.url);
+        QNetworkRequest request(recording.isEmpty()
+                                    ? choice.url
+                                    : QUrl("https://labs.api.listenbrainz.org/similar-recordings/json"));
         request.setRawHeader("Accept", charts::accept(choice.feed));
         request.setRawHeader("User-Agent", "Videre/" VIDERE_VERSION);
         request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
@@ -382,7 +432,17 @@ private:
         request.setAttribute(QNetworkRequest::AuthenticationReuseAttribute, QNetworkRequest::Manual);
         request.setAttribute(QNetworkRequest::CacheSaveControlAttribute, false);
         request.setTransferTimeout(requestTimeoutMs);
-        reply = manager->get(request);
+        if (recording.isEmpty()) {
+            reply = manager->get(request);
+        } else {
+            const auto body = recommendationBody(recording);
+            if (body.isEmpty()) {
+                fail(tr("No matching public recording was found."));
+                return;
+            }
+            request.setRawHeader("Content-Type", "application/json; charset=utf-8");
+            reply = manager->post(request, body);
+        }
         reply->setReadBufferSize(64 * 1024);
         connect(reply, &QNetworkReply::readyRead, this, &Dialog::read);
         connect(reply, &QNetworkReply::finished, this, &Dialog::finish);
@@ -397,12 +457,12 @@ private:
         const auto remaining = limit - payload.size();
         if (reply->header(QNetworkRequest::ContentLengthHeader).toLongLong() > limit ||
             reply->bytesAvailable() > remaining) {
-            fail(tr("This chart exceeds its metadata size limit."));
+            fail(tr("The response exceeds its metadata size limit."));
             return;
         }
         payload.append(reply->read(remaining + 1));
         if (payload.size() > limit)
-            fail(tr("This chart exceeds its metadata size limit."));
+            fail(tr("The response exceeds its metadata size limit."));
     }
 
     void finish() {
@@ -424,10 +484,19 @@ private:
         if (code != 200 || reply->error() != QNetworkReply::NoError ||
             (mime != charts::accept(choice.feed).split(',').first() &&
              !(choice.feed == Feed::Store && mime == "text/javascript"))) {
-            fail(tr("Could not read this chart. Check your connection and try again."));
+            fail(tr("Could not read the public metadata. Check your connection and try again."));
             return;
         }
         std::exchange(reply, nullptr)->deleteLater();
+        if (seed && recording.isEmpty()) {
+            recording = exactRecording(*seed, std::exchange(payload, {}));
+            if (recording.isEmpty()) {
+                fail(tr("No matching public recording was found."));
+                return;
+            }
+            fetch();
+            return;
+        }
         worker = new QFutureWatcher<Snapshot>(this);
         connect(worker, &QFutureWatcher<Snapshot>::finished, this, [this, choice] {
             const auto chart = worker->future().takeResult();
@@ -435,10 +504,11 @@ private:
             if (!current() || !consent->isChecked())
                 return;
             if (chart.rows.isEmpty()) {
-                fail(tr("The source did not return a usable ranking for this chart."));
+                fail(seed ? tr("No new similar songs were found.")
+                          : tr("The source did not return a usable ranking for this chart."));
                 return;
             }
-            if (choice.feed != Feed::Top50 || chart.rows.size() == maxEntries) {
+            if (!seed && (choice.feed != Feed::Top50 || chart.rows.size() == maxEntries)) {
                 if (cache.size() == cacheEntries)
                     cache.removeFirst();
                 cache.append(Cached{choice.url, chart, elapsed.elapsed() + cacheLifetimeMs});
@@ -446,7 +516,9 @@ private:
             showChart(chart);
         });
         worker->setFuture(
-            QtConcurrent::run([choice, bytes = std::exchange(payload, {})] { return parse(choice, bytes); }));
+            QtConcurrent::run([choice, source = seed, id = recording, bytes = std::exchange(payload, {})] {
+                return source ? suggestions(*source, id, bytes) : parse(choice, bytes);
+            }));
     }
 
     void showChart(const Snapshot &chart) {
@@ -468,11 +540,27 @@ QDialog *open(App &app, QMainWindow &window, std::unique_ptr<QNetworkAccessManag
     return dialog;
 }
 
+QDialog *similar(App &app, QMainWindow &window, const MediaItem &item,
+                 std::unique_ptr<QNetworkAccessManager> network) {
+    auto seed = seedFor(app, item);
+    if (!seed) {
+        app.notice(QObject::tr("Choose an eligible public song to find similar recordings."));
+        return nullptr;
+    }
+    for (auto *other : window.findChildren<QDialog *>("similarSongs", Qt::FindDirectChildrenOnly))
+        other->reject();
+    auto *dialog = new Dialog(app, window, std::move(network), std::move(seed));
+    dialog->show();
+    return dialog;
+}
+
 }
 
 namespace videre {
 
 void installCharts(App &app, QMainWindow &window) {
+    QObject::connect(&PlaybackSources::forApp(app), &PlaybackSources::similarSongsRequested, &window,
+                     [&app, &window](const MediaItem &item) { charts::similar(app, window, item, {}); });
     QObject::connect(&app, &App::windowRequested, &window, [&app, &window](const QString &action) {
         if (action != "music-charts")
             return;

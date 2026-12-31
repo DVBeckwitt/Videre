@@ -1,4 +1,5 @@
 #include "AccountHistory.h"
+#include "core/durable.h"
 
 #include <QMessageBox>
 #include <QPushButton>
@@ -12,6 +13,18 @@ bool remoteVideo(const MediaItem &item) {
     static const QRegularExpression validId(R"(\A[A-Za-z0-9_-]{11}\z)");
     return (item.kind == Kind::Video || item.kind == Kind::Song) && item.id.size() == 11
         && !item.url.isLocalFile() && validId.match(item.id).hasMatch();
+}
+
+bool accountOriginAllowed(const MediaItem &item, const QString &instanceId) {
+    return !instanceId.isEmpty() && (item.instanceId == instanceId || (item.isPublic && !restrictedPlaybackOrigin(item)));
+}
+
+bool matchesPinnedInstance(const QString &instanceId, const Result &result, const MediaItem &detail) {
+    const auto matches = [&](const QString &id) { return id.isEmpty() || id == instanceId; };
+    return !instanceId.isEmpty() && matches(result.instanceId) && matches(detail.instanceId)
+        && std::all_of(result.items.cbegin(), result.items.cend(), [&](const MediaItem &item) {
+               return matches(item.instanceId);
+           });
 }
 
 AccountHistory::AccountHistory(App &app, QWidget *parent)
@@ -60,7 +73,7 @@ bool AccountHistory::handle(const QString &action, const MediaItem &item) {
     }
     const auto instances = app_.store().instances();
     if (!instances.isEmpty()) {
-        if (!clear && !item.isPublic && item.instanceId != instances.first().id) {
+        if (!clear && !accountOriginAllowed(item, instances.first().id)) {
             app_.notice(tr("This item belongs to another account."));
             return true;
         }

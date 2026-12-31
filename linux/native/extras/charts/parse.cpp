@@ -223,7 +223,8 @@ Snapshot amazon(xmlNode *root) {
 
 Snapshot parse(const Edition &edition, const QByteArray &bytes) {
     const auto feed = edition.feed;
-    if (bytes.isEmpty() || bytes.size() > byteLimit(feed) || bytes.contains('\0'))
+    if (feed == Feed::ListenBrainz || bytes.isEmpty() || bytes.size() > byteLimit(feed) ||
+        bytes.contains('\0'))
         return {};
     if (feed == Feed::Apple || feed == Feed::Store) {
         const auto root = QJsonDocument::fromJson(bytes).object()["feed"].toObject();

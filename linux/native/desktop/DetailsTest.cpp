@@ -153,6 +153,156 @@ private slots:
         QCOMPARE(results->model()->index(0, 0).data(Qt::DisplayRole).toString(), response.items.at(1).title);
     }
 
+    void creatorSubscriptionKeepsOnlyPublicCatalogOrigins() {
+        Fixture f;
+        QSignalSpy subscriptions(&f.view, &Details::subscribe);
+        auto item = video("catalog-recording");
+        item.author = "A different display name";
+        item.authorId = "UCabcdefghijklmnopqrstuv";
+        item.isPublic = true;
+        auto check = [&](const MediaItem &source, bool publicCreator) {
+            f.view.showVideo(source);
+            auto *subscribe = button(f.view, "Subscribe");
+            QVERIFY(subscribe);
+            subscribe->click();
+            QCOMPARE(subscriptions.size(), 1);
+            const auto creator = subscriptions.takeFirst().first().value<MediaItem>();
+            QCOMPARE(creator.kind, source.isAudio() ? Kind::Artist : Kind::Channel);
+            QCOMPARE(creator.id, item.authorId);
+            QCOMPARE(creator.title, item.author);
+            QCOMPARE(creator.instanceId, item.instanceId);
+            QCOMPARE(creator.isPublic, publicCreator);
+            QVERIFY(creator.url.isEmpty());
+        };
+        check(item, true);
+        item.kind = Kind::Song;
+        check(item, true);
+        item.kind = Kind::Video;
+        item.isPublic = false;
+        check(item, false);
+        item.isPublic = true;
+        for (const auto key : {"authenticated", "isListed", "private", "isUnlisted", "openedFile", "libraryPath"}) {
+            item.extra = {{key, QString::fromLatin1(key) != "isListed"}};
+            check(item, false);
+        }
+        item.extra = {};
+        item.url = QUrl::fromLocalFile("/fixture/video.mp4");
+        check(item, false);
+        item.url = QUrl("https://fixture.invalid/stream");
+        check(item, false);
+        item.url.clear();
+        item.kind = Kind::LocalAudio;
+        check(item, false);
+    }
+
+    void publicMetadataCannotPromotePinnedOrRestrictedCreators() {
+        Fixture f;
+        QSignalSpy subscriptions(&f.view, &Details::subscribe);
+        auto item = video();
+        item.authorId = "UCabcdefghijklmnopqrstuv";
+        auto detail = item;
+        detail.isPublic = true;
+        detail.title = "Public metadata";
+        Result metadata;
+        metadata.items = {detail};
+        auto check = [&](const MediaItem &source, const Result &response, bool isPublic) {
+            f.queries.clear();
+            f.view.showVideo(source);
+            QTRY_COMPARE(f.queries.size(), 1);
+            QVERIFY(!f.query().options.contains("knownPublic"));
+            f.respond(response);
+            auto *subscribe = button(f.view, "Subscribe");
+            QVERIFY(subscribe);
+            subscribe->click();
+            QCOMPARE(subscriptions.size(), 1);
+            const auto creator = subscriptions.takeFirst().first().value<MediaItem>();
+            QCOMPARE(creator.id, source.authorId);
+            QCOMPARE(creator.instanceId, detail.instanceId);
+            QCOMPARE(creator.isPublic, isPublic);
+            if (source.extra.value("isUnlisted").toBool() || source.extra.value("private").toBool())
+                QCOMPARE(creator.extra.value("isListed"), QJsonValue(false));
+        };
+        check(item, metadata, false);
+        auto mismatch = metadata;
+        mismatch.instanceId = "another";
+        mismatch.items.first().instanceId = mismatch.instanceId;
+        mismatch.items.first().authorId = "UCabcdefghijklmnopqrstu0";
+        check(item, mismatch, false);
+        mismatch.instanceId.clear();
+        check(item, mismatch, false);
+        item.instanceId.clear();
+        check(item, metadata, true);
+        item.instanceId = detail.instanceId;
+        item.isPublic = true;
+        for (const auto key : {"private", "isUnlisted", "openedFile", "libraryPath"}) {
+            item.extra = {{key, true}};
+            check(item, metadata, false);
+        }
+    }
+
+    void restrictedRelatedResultsStayOnTheirOriginalInstance() {
+        Fixture f;
+        auto item = video();
+        item.extra["authenticated"] = true;
+        f.view.showVideo(item);
+        QTRY_COMPARE(f.queries.size(), 1);
+        Result page;
+        auto related = video("testvideo02");
+        related.isPublic = true;
+        related.instanceId.clear();
+        page.items = {item, related};
+        f.respond(page);
+        f.tabs->setCurrentIndex(1);
+        auto *list = f.tabs->currentWidget()->findChild<QListView *>("catalogResults");
+        QVERIFY(list);
+        QCOMPARE(list->model()->rowCount(), 1);
+        QSignalSpy activated(&f.view, &Details::activated);
+        list->setCurrentIndex(list->model()->index(0, 0));
+        QTest::keyClick(list, Qt::Key_Return);
+        QCOMPARE(activated.size(), 1);
+        const auto result = activated.first().first().value<MediaItem>();
+        QCOMPARE(result.instanceId, item.instanceId);
+        QVERIFY(!result.isPublic && result.extra.value("authenticated").toBool());
+
+        f.view.showVideo(item);
+        QTRY_COMPARE(f.queries.size(), 2);
+        page.items.last().instanceId = "another";
+        f.respond(page);
+        QCOMPARE(list->model()->rowCount(), 0);
+        auto *description = control<QTextBrowser>(f.view, "Description");
+        QVERIFY(description && description->toPlainText().contains("different instance"));
+    }
+
+    void restrictedDetailsRequireTheirOriginalInstance() {
+        Fixture f;
+        f.store.setInstances({{"other", "Other", QUrl("https://fixture.invalid"), {}}});
+        QSignalSpy images(&f.app, &App::imageRequested);
+        auto item = video();
+        item.isPublic = true;
+        item.instanceId.clear();
+        item.thumbnail = QUrl("https://fixture.invalid/image");
+        item.extra = {{"authenticated", true}, {"captions", QJsonArray{QJsonObject{{"label", "English"}}}}};
+        f.view.showVideo(item);
+        QCoreApplication::processEvents();
+        QCOMPARE(f.queries.size(), 0);
+        QCOMPARE(images.size(), 0);
+        QVERIFY(!button(f.view, "Play") && !button(f.view, "Subscribe"));
+        QVERIFY(!f.tabs->isTabVisible(2) && !f.tabs->isTabVisible(3));
+        auto *description = control<QTextBrowser>(f.view, "Description");
+        QVERIFY(description && description->toPlainText().contains("original instance"));
+        item.kind = Kind::Channel;
+        item.extra = {{"isListed", false}};
+        f.view.showChannel(item);
+        QCoreApplication::processEvents();
+        QCOMPARE(f.queries.size(), 0);
+        QVERIFY(!button(f.view, "Subscribe"));
+        f.view.showVideo(video());
+        QTRY_COMPARE(f.queries.size(), 1);
+        QVERIFY(button(f.view, "Play") && button(f.view, "Subscribe"));
+        auto *more = control<QToolButton>(f.view, "More actions");
+        QVERIFY(more && more->isVisible());
+    }
+
     void commentsAreLazyPaginatedAndRetryable() {
         Fixture f;
         auto item = video();

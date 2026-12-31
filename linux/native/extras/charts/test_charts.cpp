@@ -1,6 +1,8 @@
 #include "core/app.h"
+#include "core/sources.h"
 #include "dialog.h"
 #include "feeds.h"
+#include "similar.h"
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDialog>
@@ -32,6 +34,8 @@ private slots:
     void revokeAndCancel();
     void proxyAndBounds();
     void nativePlaylistRoute();
+    void similarSongsLookup();
+    void similarSongsPrivacy();
 };
 
 namespace {
@@ -79,10 +83,12 @@ public:
     QList<QNetworkRequest> requests;
     SyntheticReply *reply = nullptr;
     Operation operation = UnknownOperation;
+    QByteArray posted;
 
 private:
-    QNetworkReply *createRequest(Operation op, const QNetworkRequest &request, QIODevice *) override {
+    QNetworkReply *createRequest(Operation op, const QNetworkRequest &request, QIODevice *data) override {
         operation = op;
+        posted = data ? data->readAll() : QByteArray{};
         requests.append(request);
         reply = new SyntheticReply(this);
         return reply;
@@ -390,6 +396,167 @@ void ChartsTest::nativePlaylistRoute() {
     QCOMPARE(item.kind, Kind::Playlist);
     QVERIFY(item.extra["music"].toBool());
     QVERIFY(browser.network->requests.isEmpty());
+}
+
+namespace {
+MediaItem knownSong() {
+    MediaItem item;
+    item.kind = Kind::Song;
+    item.id = "Synthetic01";
+    item.title = "Example & Signal";
+    item.author = "Fixture";
+    item.authorId = "channel";
+    item.album = "Not included";
+    item.isPublic = true;
+    item.instanceId = "private-configuration";
+    return item;
+}
+
+QByteArray lookupMatches() {
+    return R"([
+       {"artist_credit_name":"Fixture","recording_name":"Other","recording_mbid":"22222222-2222-2222-2222-222222222222"},
+       {"artist_credit_name":"Fixture","recording_name":"Example & Signal","recording_mbid":"not-a-recording"},
+       {"artist_credit_name":"FIXTURE","recording_name":"Example & Signal","recording_mbid":"11111111-1111-1111-1111-111111111111"}
+    ])";
+}
+}
+
+void ChartsTest::similarSongsLookup() {
+    QTemporaryDir folder;
+    Store store(folder.path());
+    App app(store);
+    QMainWindow window;
+    const auto song = knownSong();
+    MediaItem blocked;
+    blocked.kind = Kind::Channel;
+    blocked.id = "excluded";
+    blocked.title = "Other artist";
+    store.save("blockedChannels", blocked);
+    auto hidden = song;
+    hidden.title = "Excluded";
+    hidden.id = "Synthetic02";
+    store.save("hidden", hidden);
+    auto queued = song;
+    queued.title = "Queued";
+    queued.id = "Synthetic03";
+    app.enqueue(queued);
+    QCoreApplication::processEvents();
+    QSignalSpy opens(&app, &App::navigationRequested);
+    QSignalSpy resolves(&app, &App::resolveRequested);
+    auto *network = new Fixtures;
+    QPointer<QDialog> dialog = charts::similar(app, window, song, std::unique_ptr<Fixtures>(network));
+    QVERIFY(dialog && dialog->isVisible());
+    auto *consent = dialog->findChild<QCheckBox *>("chartConsent");
+    auto *load = dialog->findChild<QPushButton *>("chartLoad");
+    auto *table = dialog->findChild<QTreeWidget *>("chartRows");
+    auto *search = dialog->findChild<QPushButton *>("chartSearch");
+    QVERIFY(consent && load && table && search);
+    QVERIFY(!consent->isChecked() && !load->isEnabled());
+    auto *preview = dialog->findChild<QLabel *>("similarPreview");
+    QVERIFY(preview && preview->text().contains(song.author) && preview->text().contains(song.title));
+    QVERIFY(!preview->text().contains(song.id) && !preview->text().contains(song.album));
+    consent->click();
+    QVERIFY(network->requests.isEmpty());
+    load->click();
+    QCOMPARE(network->requests.size(), 1);
+    QCOMPARE(network->operation, QNetworkAccessManager::GetOperation);
+    const auto url = network->requests.first().url();
+    QCOMPARE(url.toEncoded(), QByteArray("https://labs.api.listenbrainz.org/recording-search/"
+                                         "json?query=Fixture%20Example%20%26%20Signal"));
+    network->reply->respond(lookupMatches());
+    QCOMPARE(network->requests.size(), 2);
+    QCOMPARE(network->operation, QNetworkAccessManager::PostOperation);
+    QCOMPARE(network->requests.last().url().toString(),
+             "https://labs.api.listenbrainz.org/similar-recordings/json");
+    QVERIFY(!network->requests.last().hasRawHeader("Cookie"));
+    const auto json = QJsonDocument::fromJson(network->posted).array();
+    QCOMPARE(json.size(), 1);
+    const auto post = json.at(0).toObject();
+    QCOMPARE(post.size(), 2);
+    QCOMPARE(post["recording_mbids"].toArray(), QJsonArray{"11111111-1111-1111-1111-111111111111"});
+    QVERIFY(post["algorithm"].toString().startsWith("session_based_"));
+    QVERIFY(!network->posted.contains(song.id.toUtf8()) && !network->posted.contains(song.author.toUtf8()));
+    network->reply->respond(R"([
+        {"artist_credit_name":"Other artist","recording_name":"Blocked"},
+        {"artist_credit_name":"Fixture","recording_name":"Example & Signal"},
+        {"artist_credit_name":"Fixture","recording_name":"Excluded"},
+        {"artist_credit_name":"Fixture","recording_name":"Queued"},
+        {"artist_credit_name":"Group A","recording_name":"First"},
+        {"artist_credit_name":"Group A","recording_name":"first"},
+        {"artist_credit_name":"Group A","recording_name":"Third"},
+        {"artist_credit_name":"Group B","recording_name":"Second"}
+    ])");
+    QTRY_COMPARE(table->topLevelItemCount(), 3);
+    QCOMPARE(table->topLevelItem(0)->text(1), "First");
+    QCOMPARE(table->topLevelItem(1)->text(1), "Second");
+    QCOMPARE(table->topLevelItem(2)->text(1), "Third");
+    QVERIFY(opens.isEmpty() && resolves.isEmpty());
+    QVERIFY(!store.setting("music/chartChoices").isValid());
+    search->click();
+    QCOMPARE(opens.size(), 1);
+    const auto selected = opens.first().at(1).value<MediaItem>();
+    QCOMPARE(selected.title, "First Group A");
+    QVERIFY(selected.id.isEmpty() && selected.url.isEmpty());
+    QTRY_VERIFY(dialog.isNull());
+}
+
+void ChartsTest::similarSongsPrivacy() {
+    QTemporaryDir folder;
+    Store store(folder.path());
+    App app(store);
+    QMainWindow window;
+    auto song = knownSong();
+    QVERIFY(seedFor(app, song));
+    for (const auto key :
+         {"authenticated", "libraryPath", "openedFile", "private", "isUnlisted", "isUpcoming"}) {
+        song.extra = QJsonObject{{key, true}};
+        QVERIFY(!seedFor(app, song));
+    }
+    song.extra = QJsonObject{{"isListed", false}};
+    QVERIFY(!seedFor(app, song));
+    song.extra = {};
+    song.url = QUrl::fromLocalFile("/private/song.wav");
+    QVERIFY(!seedFor(app, song));
+    song.url.clear();
+    song.isPublic = false;
+    QVERIFY(!seedFor(app, song));
+    song.isPublic = true;
+    song.live = true;
+    QVERIFY(!seedFor(app, song));
+    song.live = false;
+    store.setSetting("incognito", true);
+    QVERIFY(!seedFor(app, song));
+    store.setSetting("incognito", false);
+    auto *network = new Fixtures;
+    QPointer<QDialog> dialog = charts::similar(app, window, song, std::unique_ptr<Fixtures>(network));
+    QVERIFY(dialog);
+    auto *consent = dialog->findChild<QCheckBox *>("chartConsent");
+    auto *load = dialog->findChild<QPushButton *>("chartLoad");
+    consent->click();
+    load->click();
+    network->reply->respond(lookupMatches().replace("Example", "Wrong song"));
+    QCOMPARE(network->requests.size(), 1);
+    QVERIFY(dialog->findChild<QLabel *>("chartStatus")->text().contains("No matching"));
+    load->click();
+    network->reply->respond(lookupMatches());
+    QCOMPARE(network->requests.size(), 3);
+    auto *pending = network->reply;
+    consent->click();
+    QVERIFY(pending->aborted);
+    consent->click();
+    load->click();
+    pending = network->reply;
+    store.save("hidden", song);
+    QVERIFY(pending->aborted);
+    QTRY_VERIFY(dialog.isNull());
+    QVERIFY(!seedFor(app, song));
+    store.remove("hidden", song);
+    installCharts(app, window);
+    emit PlaybackSources::forApp(app).similarSongsRequested(song);
+    dialog = window.findChild<QDialog *>("similarSongs");
+    QVERIFY(dialog && !dialog->findChild<QCheckBox *>("chartConsent")->isChecked());
+    store.setSetting("incognito", true);
+    QTRY_VERIFY(dialog.isNull());
 }
 
 QTEST_MAIN(ChartsTest)

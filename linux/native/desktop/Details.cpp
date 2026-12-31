@@ -7,6 +7,7 @@
 #include "core/durable.h"
 #include "core/sources.h"
 #include "core/watch.h"
+#include "recommendations/learning.h"
 
 #include <QCheckBox>
 #include <QComboBox>
@@ -425,16 +426,6 @@ void playTimestamp(App &app, const MediaItem &item, const QUrl &url) {
 
 bool musicDetails(const MediaItem &item) {
     return item.kind == Kind::Song || item.kind == Kind::Artist;
-}
-
-MediaItem creatorFor(const MediaItem &item) {
-    MediaItem creator;
-    creator.kind = item.isAudio() ? Kind::Artist : Kind::Channel;
-    creator.id = item.authorId;
-    creator.title = item.author.isEmpty() ? item.authorId : item.author;
-    creator.instanceId = item.instanceId;
-    preserveOrigin(creator, item);
-    return creator;
 }
 
 void cancel(App &app, quint64 &id) {
@@ -931,7 +922,7 @@ Details::Details(App &app, QWidget *parent) : QWidget(parent), app_(app) {
             actions->addSeparator();
         }
         const auto instances = app_.store().instances();
-        if (!instances.isEmpty() && (item_.isPublic || item_.instanceId == instances.first().id)
+        if (!instances.isEmpty() && accountOriginAllowed(item_, instances.first().id)
             && AccountActions::forApp(app_).capture(instances.first().id)) {
             if (remoteVideo(item_)) {
                 add(tr("Add to account playlist…"), "account-playlist-add");
@@ -1179,8 +1170,17 @@ void Details::showChannel(const MediaItem &item) {
 void Details::open(const MediaItem &item, bool channel) {
     const auto requested = item;
     clear();
-    item_ = requested;
-    preserveOrigin(item_, requested);
+    const bool missingSource = requested.instanceId.isEmpty() && restrictedPlaybackOrigin(requested)
+        && !requested.url.isLocalFile();
+    if (missingSource) {
+        item_.title = requested.title;
+        item_.description = tr("This item needs its original instance. Open it from that instance to continue.");
+    } else {
+        item_ = requested;
+        preserveOrigin(item_, requested);
+        if (!item_.url.isEmpty() || preferences::restrictedSuggestion(item_))
+            item_.isPublic = false;
+    }
     channel_ = channel;
     const QSignalBlocker blocker(tabs_);
     mediaQuery_.id = item_.id;
@@ -1208,7 +1208,8 @@ void Details::open(const MediaItem &item, bool channel) {
     tabs_->setTabVisible(4, remote && !channel_);
     tabs_->setCurrentIndex(channel_ && remote ? 1 : 0);
     channelTools_->setVisible(channel_);
-    playButton_->setVisible(!channel_);
+    playButton_->setVisible(!channel_ && !missingSource);
+    moreButton_->setVisible(!missingSource);
     artwork_->reset(channel_, item_.title);
     if (showThumbnails_ && !item_.thumbnail.isEmpty())
         imageId_ = app_.image(item_, channel_ ? QSize(320, 320) : QSize(640, 360));
@@ -1529,31 +1530,39 @@ void Details::receive(quint64 id, const Result &result) {
 void Details::displayMedia(const Result &result) {
     const auto section = mediaQuery_.options.value("tab").toString();
     const bool first = mediaQuery_.page == 1;
-    if (!result.error.isEmpty()) {
+    const bool initialDetails = first && section.isEmpty();
+    MediaItem detail;
+    if (initialDetails)
+        detail = channel_ ? MediaItem::fromJson(result.extra.value("channel").toObject()) : result.items.value(0);
+    const bool pinned = !item_.instanceId.isEmpty() && !item_.isPublic;
+    const bool mismatched = pinned && !matchesPinnedInstance(item_.instanceId, result, detail);
+    const auto error = mismatched ? tr("This response came from a different instance.") : result.error;
+    if (!error.isEmpty()) {
         if (!first) {
-            catalog_->setMoreError(result.error);
+            catalog_->setMoreError(error);
             return;
         }
-        catalog_->setMessage({}, result.error, true);
+        catalog_->setMessage({}, error, true);
         if (section.isEmpty()) {
             const auto prefix = item_.description.isEmpty() ? QString() : item_.description + "\n\n";
-            description_->setPlainText(prefix + result.error);
+            description_->setPlainText(prefix + error);
             retryDescription_->show();
         }
         return;
     }
     auto items = result.items;
-    if (first && section.isEmpty()) {
-        auto detail = channel_ ? MediaItem::fromJson(result.extra.value("channel").toObject())
-                               : items.value(0);
+    if (initialDetails) {
         if (detail.id == item_.id && detail.kind == item_.kind) {
             if (!channel_)
                 items.removeFirst();
             const auto previousImage = item_.thumbnail;
+            if (pinned && detail.instanceId.isEmpty())
+                detail.instanceId = item_.instanceId;
             if (item_.instanceId != detail.instanceId)
                 clearTranscript();
             preserveOrigin(detail, item_);
-            if (restrictedPlaybackOrigin(detail))
+            if (pinned || preferences::restrictedSuggestion(item_) || preferences::restrictedSuggestion(detail)
+                || !item_.url.isEmpty() || !detail.url.isEmpty())
                 detail.isPublic = false;
             detail.extra.remove("playlistId");
             detail.extra.remove("playlistTitle");
@@ -1579,9 +1588,12 @@ void Details::displayMedia(const Result &result) {
 
     if (!tabs_->isTabVisible(1))
         return;
-    if (restrictedPlaybackOrigin(item_)) {
-        for (auto &entry : items)
+    if (pinned || restrictedPlaybackOrigin(item_)) {
+        for (auto &entry : items) {
+            if (entry.instanceId.isEmpty())
+                entry.instanceId = item_.instanceId;
             preserveOrigin(entry, item_);
+        }
     }
     if (first)
         catalog_->setPage({}, {}, items, item_.kind == Kind::Artist || item_.isAudio());

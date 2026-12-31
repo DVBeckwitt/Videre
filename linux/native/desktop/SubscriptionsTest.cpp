@@ -76,6 +76,63 @@ class SubscriptionsTest : public QObject {
 private slots:
     void initTestCase() { applyTheme("dark"); }
 
+    void missingRestrictedSourcesNeverFallBackToThePrimaryInstance() {
+        Fixture f;
+        auto item = channel("private");
+        item.instanceId.clear();
+        item.extra["authenticated"] = true;
+        f.store.save("subscriptions", item);
+        item = channel("unlisted");
+        item.instanceId.clear();
+        item.extra["isListed"] = false;
+        f.store.save("subscriptions", item);
+        item.id = "malformed";
+        item.extra = {{"authenticated", "false"}};
+        f.store.save("subscriptions", item);
+        f.feed.open();
+        QCoreApplication::processEvents();
+        QVERIFY(f.queries.isEmpty());
+        const auto shows = [&](const QString &text) {
+            for (auto *label : f.view.findChildren<QLabel *>())
+                if (label->isVisible() && (label->text().contains(text) || label->toolTip().contains(text)))
+                    return true;
+            return false;
+        };
+        QVERIFY(shows("original instance"));
+        item = channel("public");
+        item.instanceId.clear();
+        f.store.save("subscriptions", item);
+        f.feed.open();
+        QTRY_COMPARE(f.queries.size(), 1);
+        QCOMPARE(f.query(0).id, "public");
+        QCOMPARE(f.query(0).instanceId, "source");
+        f.respond(0, {});
+        QVERIFY(shows("original instance"));
+        QCOMPARE(f.store.count("subscriptions"), 4);
+    }
+
+    void conflictingPrivateChannelAndArtistSourcesCannotBeCombined() {
+        Fixture f;
+        f.store.setInstances({{"source", "Fixture", QUrl("https://fixture.invalid"), {}},
+                              {"other", "Other", QUrl("https://other.invalid"), {}}});
+        auto item = channel("same");
+        item.extra["authenticated"] = true;
+        f.store.save("subscriptions", item);
+        item.kind = Kind::Artist;
+        item.instanceId = "other";
+        item.extra = {{"isListed", false}};
+        f.store.save("subscriptions", item);
+        QCOMPARE(f.store.count("subscriptions"), 2);
+        f.feed.open();
+        QCoreApplication::processEvents();
+        QVERIFY(f.queries.isEmpty());
+        item.instanceId = "source";
+        f.store.save("subscriptions", item);
+        f.feed.open();
+        QTRY_COMPARE(f.queries.size(), 1);
+        QCOMPARE(f.query(0).instanceId, "source");
+    }
+
     void groupedLocalChannelsRemainSeparateFromTheAccountFeed() {
         Fixture f;
         f.store.save("subscriptions", channel("A"));
@@ -394,8 +451,16 @@ private slots:
         Fixture f;
         auto item = channel("playlist");
         item.kind = Kind::Playlist;
-        item.extra["private"] = "unnecessary information";
         QMenu menu;
+        const QList<QJsonObject> restrictions{
+            {{"private", "unnecessary information"}}, {{"authenticated", 1}}, {{"isListed", false}}, {{"isUnlisted", true}}
+        };
+        for (const auto &origin : restrictions) {
+            item.extra = origin;
+            Subscriptions::addNotificationAction(menu, f.app, item);
+            QVERIFY(menu.isEmpty());
+        }
+        item.extra = {{"privateNote", "unnecessary information"}};
         Subscriptions::addNotificationAction(menu, f.app, item);
         QCOMPARE(menu.actions().size(), 1);
         auto *action = menu.actions().first();
@@ -404,6 +469,7 @@ private slots:
         QCOMPARE(f.store.count("notificationTargets"), 1);
         const auto saved = f.store.items("notificationTargets").first();
         QVERIFY(!saved.extra.contains("private"));
+        QVERIFY(!saved.extra.contains("privateNote"));
         QCOMPARE(saved.extra.value("notificationEndpoint").toString(), "https://fixture.invalid");
         action->trigger();
         QCOMPARE(f.store.count("notificationTargets"), 0);

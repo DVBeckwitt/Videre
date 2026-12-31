@@ -231,6 +231,8 @@ int byteLimit(Feed feed) {
         return 0;
     case Feed::Apple:
         return 128 * 1024;
+    case Feed::ListenBrainz:
+        return 256 * 1024;
     case Feed::AppleGenre:
     case Feed::Store:
         return 512 * 1024;
@@ -242,7 +244,7 @@ int byteLimit(Feed feed) {
 }
 
 QByteArray accept(Feed feed) {
-    if (feed == Feed::Apple)
+    if (feed == Feed::Apple || feed == Feed::ListenBrainz)
         return "application/json";
     if (feed == Feed::Store)
         return "application/json, text/javascript";

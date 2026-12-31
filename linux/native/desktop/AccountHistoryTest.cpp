@@ -181,6 +181,34 @@ private slots:
         QCOMPARE(f.writes.size(), 1);
     }
 
+    void restrictedItemsCannotUseAnotherInstanceEvenWhenMarkedPublic() {
+        Fixture f;
+        auto item = video();
+        item.isPublic = true;
+        QVERIFY(!accountOriginAllowed(item, {}));
+        for (const QJsonObject &origin : {QJsonObject{{"authenticated", true}}, QJsonObject{{"isListed", false}}}) {
+            item.extra = origin;
+            item.instanceId = "other";
+            QVERIFY(f.history.handle("account-history-add", item));
+            QVERIFY(!f.dialog());
+            QVERIFY(f.history.handle("account-subscription", item));
+            QCoreApplication::processEvents();
+            QVERIFY(f.queries.isEmpty());
+            QVERIFY(!f.dialog());
+
+            item.instanceId = f.target.instanceId;
+            QVERIFY(f.history.handle("account-history-add", item));
+            QVERIFY(f.dialog());
+            f.dialog()->button(QMessageBox::Cancel)->click();
+        }
+        item.extra = {};
+        item.instanceId = "other";
+        QVERIFY(f.history.handle("account-history-add", item));
+        QVERIFY(f.dialog());
+        f.dialog()->button(QMessageBox::Cancel)->click();
+        QVERIFY(f.writes.isEmpty());
+    }
+
     void localPrivateAndSignedOutItemsStayOffAccount() {
         Fixture f;
         auto item = video();

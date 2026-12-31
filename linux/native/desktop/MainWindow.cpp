@@ -149,7 +149,7 @@ MainWindow::MainWindow(App &app, const Views &views)
     const auto edge = style()->pixelMetric(QStyle::PM_LayoutLeftMargin, nullptr, this);
     const auto title = style()->pixelMetric(QStyle::PM_TitleBarHeight, nullptr, this);
     const auto available = screen()->availableGeometry().size() - QSize(2 * edge, 2 * edge + title);
-    setMinimumSize(QSize(640, 480).boundedTo(available));
+    setMinimumSize(QSize(640, 430).boundedTo(available));
     setUpContent();
     setupShortcuts();
     setProfile();
@@ -609,6 +609,15 @@ void MainWindow::navigate(Page page, const MediaItem &item) {
     } else if (page == Page::Search) {
         search(item.title, item.extra.value("music").toBool());
     } else if (page == Page::Details) {
+        const auto localPrefix = QStringLiteral("playlist:");
+        if (item.id.startsWith(localPrefix)) {
+            if (item.kind == Kind::Playlist && item.extra.value("profileId").toString() == store_.profileId()
+                && Browser::playlists(store_).contains(item.id.sliced(localPrefix.size())))
+                go(item.id, item);
+            else
+                notify(tr("This playlist is unavailable in the current profile."));
+            return;
+        }
         switch (item.kind) {
         case Kind::Artist:
         case Kind::Channel: go("channel", item); break;

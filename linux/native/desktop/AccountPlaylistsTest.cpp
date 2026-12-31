@@ -171,6 +171,36 @@ private slots:
         QVERIFY(changed.isEmpty());
     }
 
+    void restrictedTracksCannotUseAnotherInstanceEvenWhenMarkedPublic() {
+        Fixture f;
+        QSignalSpy queries(&f.app, &App::queryRequested);
+        auto track = video();
+        track.isPublic = true;
+        for (const QJsonObject &origin : {QJsonObject{{"authenticated", true}}, QJsonObject{{"isListed", false}}}) {
+            track.extra = origin;
+            track.instanceId = "foreign";
+            QVERIFY(f.playlists.handle("account-playlist-add", track));
+            QCoreApplication::processEvents();
+            QVERIFY(!f.dialog());
+            QVERIFY(queries.isEmpty());
+
+            track.instanceId = f.target.instanceId;
+            QVERIFY(f.playlists.handle("account-playlist-add", track));
+            QVERIFY(f.dialog());
+            QTRY_COMPARE(queries.size(), 1);
+            QCOMPARE(queries.takeFirst().last().value<Query>().instanceId, f.target.instanceId);
+            f.dialog()->reject();
+        }
+        track.extra = {};
+        track.instanceId = "foreign";
+        QVERIFY(f.playlists.handle("account-playlist-add", track));
+        QVERIFY(f.dialog());
+        QTRY_COMPARE(queries.size(), 1);
+        QCOMPARE(queries.first().last().value<Query>().instanceId, f.target.instanceId);
+        f.dialog()->reject();
+        QVERIFY(f.submitted.isEmpty());
+    }
+
     void rejectForeignLocalAndStaleSelections() {
         Fixture f;
         auto item = video();

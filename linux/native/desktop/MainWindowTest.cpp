@@ -5,6 +5,7 @@
 #include "Settings.h"
 #include "translation.h"
 #include "core/community.h"
+#include "core/instance_presets.h"
 #include "core/modules.h"
 
 #include <QCheckBox>
@@ -103,6 +104,81 @@ private slots:
         f.app.notice({});
         QTRY_VERIFY(!notice->isVisible());
         QCOMPARE(f.stack->geometry(), before);
+    }
+
+    void startupPresetsOpenDraftsOnlyOnEmptyHome() {
+        QTemporaryDir directory;
+        Store store(directory.path());
+        App app(store);
+        QSignalSpy requests(&app, &App::windowRequested);
+        QSignalSpy custom(&app, &App::accountsRequested);
+        QSignalSpy queries(&app, &App::queryRequested);
+        QSignalSpy images(&app, &App::imageRequested);
+        QSignalSpy resolves(&app, &App::resolveRequested);
+        QSignalSpy saved(&store, &Store::instancesChanged);
+        Views views{new QWidget, new QWidget, new QWidget, new FakeLibrary, new QWidget, new QWidget};
+        std::unique_ptr<QMainWindow> window(createWindow(app, views));
+        window->resize(700, 430);
+        window->show();
+        QApplication::processEvents();
+        QCOMPARE(window->size(), QSize(700, 430));
+        auto *stack = window->findChild<QStackedWidget *>("pages");
+        QVERIFY(stack);
+        auto *catalog = qobject_cast<Catalog *>(stack->currentWidget());
+        QVERIFY(catalog);
+        auto visiblePresets = [catalog] {
+            QStringList names;
+            for (auto *button : catalog->findChildren<QPushButton *>())
+                if (button->isVisible() && button->objectName().startsWith("instancePreset-"))
+                    names << button->text();
+            names.sort();
+            return names;
+        };
+        QCOMPARE(visiblePresets(), QStringList({"Choco", "NerdVPN"}));
+        QCOMPARE(instancePresets().size(), 2);
+        QVERIFY(requests.isEmpty() && custom.isEmpty());
+        for (const auto &preset : instancePresets()) {
+            auto *button = catalog->findChild<QPushButton *>("instancePreset-" + preset.key);
+            QVERIFY(button && button->isVisible() && button->isEnabled());
+            QCOMPARE(button->text(), preset.name);
+            QVERIFY(button->visibleRegion().contains(button->rect()));
+            QTest::mouseClick(button, Qt::LeftButton);
+            QCOMPARE(requests.size(), 1);
+            QCOMPARE(requests.takeFirst().first().toString(), "add-instance:" + preset.key);
+            QVERIFY(custom.isEmpty());
+        }
+        emit catalog->pageActionRequested("add-instance:unknown");
+        QVERIFY(requests.isEmpty());
+        for (const auto &label : {"Connect an instance", "Browse local music"}) {
+            QPushButton *choice = nullptr;
+            for (auto *button : catalog->findChildren<QPushButton *>())
+                if (button->isVisible() && button->text() == label)
+                    choice = button;
+            QVERIFY(choice && choice->isEnabled());
+            QVERIFY(choice->visibleRegion().contains(choice->rect()));
+            QTest::mouseClick(choice, Qt::LeftButton);
+        }
+        QCOMPARE(custom.size(), 1);
+        QCOMPARE(stack->currentWidget(), views.localMusic);
+        app.navigate(Page::Music);
+        QVERIFY(visiblePresets().isEmpty());
+        emit catalog->pageActionRequested("add-instance:" + instancePresets().first().key);
+        QVERIFY(requests.isEmpty());
+        app.navigate(Page::Home);
+        QCOMPARE(visiblePresets(), QStringList({"Choco", "NerdVPN"}));
+        QApplication::processEvents();
+        QVERIFY(requests.isEmpty() && saved.isEmpty() && store.instances().isEmpty());
+        QVERIFY(queries.isEmpty() && images.isEmpty() && resolves.isEmpty());
+
+        store.setInstances({instance()});
+        QTRY_COMPARE(queries.size(), 1);
+        QVERIFY(visiblePresets().isEmpty());
+        Result failure;
+        failure.error = "Fixture unavailable";
+        emit app.queryFinished(queries.first().first().toULongLong(), failure);
+        QVERIFY(visiblePresets().isEmpty());
+        emit catalog->pageActionRequested("add-instance:" + instancePresets().first().key);
+        QVERIFY(requests.isEmpty());
     }
 
     void initialFrameFitsDesktop() {
@@ -583,6 +659,51 @@ private slots:
         choice(0)->click();
         QCOMPARE(f.app.queue().size(), 1);
         QCOMPARE(f.app.queue().first().id, visible.id);
+    }
+
+    void statisticsPlaylistNavigationIsProfileScopedAndNeverFallsBackToRemote() {
+        Fixture f;
+        f.app.navigate(Page::LocalMusic);
+        f.store.setInstances({instance()});
+        auto track = video("fixture");
+        f.store.save("playlist:Mix", track);
+        QSignalSpy queries(&f.app, &App::queryRequested);
+        MediaItem playlist;
+        playlist.kind = Kind::Playlist;
+        playlist.id = "playlist:Mix";
+        playlist.title = "Mix";
+        const auto rejected = [&] {
+            f.app.navigate(Page::Details, playlist);
+            QCoreApplication::processEvents();
+            QCOMPARE(f.stack->currentWidget(), f.views.localMusic);
+            QVERIFY(queries.isEmpty());
+        };
+        rejected();
+        playlist.extra["profileId"] = "different";
+        rejected();
+        playlist.extra["profileId"] = f.store.profileId();
+        playlist.id = "playlist:Deleted";
+        rejected();
+        playlist.id = "playlist:Mix";
+        playlist.kind = Kind::Album;
+        rejected();
+        playlist.kind = Kind::Playlist;
+        f.app.navigate(Page::Details, playlist);
+        QCoreApplication::processEvents();
+        QCOMPARE(f.stack->currentWidget(), f.catalog);
+        auto *list = f.catalog->findChild<QListView *>("catalogResults");
+        QVERIFY(list);
+        QCOMPARE(list->model()->rowCount(), 1);
+        QCOMPARE(list->model()->index(0, 0).data().toString(), track.title);
+        QVERIFY(queries.isEmpty());
+
+        playlist.id = "PLremote";
+        playlist.extra = {};
+        f.app.navigate(Page::Details, playlist);
+        QTRY_COMPARE(queries.size(), 1);
+        const auto query = queries.first().last().value<Query>();
+        QCOMPARE(query.type, QueryType::Playlist);
+        QCOMPARE(query.id, playlist.id);
     }
 
     void musicShortcutsOpenOnlySelectedLocalPlaylists() {
@@ -1112,7 +1233,7 @@ private slots:
         QSignalSpy lists(&f.app, &App::playlistToolsRequested);
         QSignalSpy ratings(&f.app, &App::musicRatingRequested);
         f.app.navigate(Page::Music);
-        for (const QString id : {"music-stats", "saved-queues", "shared-queue"}) {
+        for (const QString id : {"music-stats", "music-charts", "saved-queues", "shared-queue"}) {
             emit f.catalog->pageActionRequested(id);
             QCOMPARE(windows.size(), 1);
             QCOMPARE(windows.takeFirst().first().toString(), id);

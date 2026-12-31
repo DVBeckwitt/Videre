@@ -6,7 +6,7 @@
 namespace videre::charts {
 
 enum class Provider { YouTube, Spotify, Apple, Amazon };
-enum class Feed { Playlist, Top50, Apple, AppleGenre, Store, Soundcharts };
+enum class Feed { Playlist, Top50, Apple, AppleGenre, Store, Soundcharts, ListenBrainz };
 
 struct Edition {
     QString label;

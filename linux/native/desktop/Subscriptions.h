@@ -12,6 +12,8 @@ namespace videre {
 
 class Catalog;
 
+MediaItem creatorFor(const MediaItem &item);
+
 class Subscriptions final : public QObject {
     Q_OBJECT
 public:
@@ -45,6 +47,7 @@ private:
     QSet<QString> seen_;
     Items page_;
     bool first_ = true;
+    bool missingSource_ = false;
 };
 
 }

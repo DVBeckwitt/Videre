@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Videre contributors
 
 #include "panel.h"
+#include "recommendations/preferences.h"
 #include "recommendations/ratings.h"
 
 #include <QCheckBox>
@@ -16,6 +17,7 @@
 #include <QMessageBox>
 #include <QPushButton>
 #include <QRandomGenerator>
+#include <QRegularExpression>
 #include <QSaveFile>
 #include <QScreen>
 #include <QScrollArea>
@@ -124,7 +126,12 @@ Panel::Panel(App &app, QWidget *parent)
         else if (!loading)
             displayChart();
     });
-    connect(table, &QTableView::doubleClicked, this, [this] { playSelection(Playback::Play); });
+    connect(table, &QTableView::doubleClicked, this, [this] {
+        if (openGroup->isEnabled())
+            openChart();
+        else
+            playSelection(Playback::Play);
+    });
     connect(table->selectionModel(), &QItemSelectionModel::selectionChanged, this, &Panel::updateActions);
     reload.setSingleShot(true);
     connect(&reload, &QTimer::timeout, this, &Panel::beginLoading);
@@ -283,6 +290,8 @@ QWidget *Panel::actions() {
     play->setObjectName("playSelected");
     shuffle = new QPushButton(tr("Shuffle"));
     shuffle->setObjectName("shuffleSelected");
+    openGroup = new QPushButton;
+    openGroup->setObjectName("openChart");
     queue = new QPushButton(tr("Add to queue"));
     queue->setObjectName("queueSelected");
     rate = new QPushButton(tr("Rate recording…"));
@@ -299,7 +308,7 @@ QWidget *Panel::actions() {
     menu->addAction(tr("Import or export…"), this, [this] { emit app.transferRequested(); });
     more->setMenu(menu);
     auto *close = new QPushButton(tr("Close"));
-    for (auto *button : {play, shuffle, queue, rate, more}) {
+    for (auto *button : {play, shuffle, openGroup, queue, rate, more}) {
         layout->addWidget(button);
         button->setAutoDefault(false);
     }
@@ -309,10 +318,11 @@ QWidget *Panel::actions() {
     connect(close, &QPushButton::clicked, this, &QDialog::reject);
     connect(play, &QPushButton::clicked, this, [this] { playSelection(Playback::Play); });
     connect(shuffle, &QPushButton::clicked, this, [this] { playSelection(Playback::Shuffle); });
+    connect(openGroup, &QPushButton::clicked, this, &Panel::openChart);
     connect(queue, &QPushButton::clicked, this, [this] { playSelection(Playback::Queue); });
     connect(rate, &QPushButton::clicked, this, [this] {
         const auto chosen = selection();
-        if (!chosen.isEmpty() && active())
+        if (chosen.size() == 1 && ready())
             emit app.musicRatingRequested(history.itemFor(chosen.first()));
     });
     connect(removeEvent, &QAction::triggered, this, [this] { confirmRemoval(false, true); });
@@ -322,6 +332,7 @@ QWidget *Panel::actions() {
 }
 
 void Panel::beginLoading() {
+    ++revision;
     historyChanges = ledgerChanges = 0;
     loading = true;
     loaded = 0;
@@ -511,6 +522,10 @@ void Panel::updateActions() {
     shuffle->setText(all ? tr("Shuffle all") : tr("Shuffle"));
     shuffle->setVisible(recordings);
     shuffle->setEnabled(available && !single && model.rowCount() > 1);
+    openGroup->setVisible(!recordings && !showingRecap);
+    openGroup->setText(view() == View::Artists ? tr("Open artist") :
+                       view() == View::Albums ? tr("Open album") : tr("Open playlist"));
+    openGroup->setEnabled(!chartTarget().id.isEmpty());
     queue->setText(all ? tr("Add all to queue") : tr("Add to queue"));
     queue->setEnabled(available);
     rate->setVisible(recordings);
@@ -525,8 +540,100 @@ bool Panel::active() const {
     return store.profileId() == profile && !store.setting("incognito", false).toBool();
 }
 
+bool Panel::ready() const {
+    return isVisible() && !loading && !reload.isActive() && active();
+}
+
+MediaItem Panel::chartTarget() const {
+    const auto selected = table->selectionModel()->selection();
+    if (loading || selected.size() != 1 || selected.first().height() != 1)
+        return {};
+    const auto *groups = view() == View::Artists ? &stats.artists :
+                         view() == View::Albums ? &stats.albums :
+                         view() == View::Playlists ? &stats.playlists : nullptr;
+    const int row = selected.first().top();
+    if (!groups || row < 0 || row >= groups->size())
+        return {};
+    const auto &entry = groups->at(row);
+    const bool local = view() == View::Playlists && entry.key.startsWith("local:local:");
+    const auto representative = std::find_if(entry.indices.cbegin(), entry.indices.cend(), [&](int index) {
+        const auto &event = history.events.at(index);
+        return !event.restricted() && (local || event.origin != Origin::Device);
+    });
+    if (representative == entry.indices.cend())
+        return {};
+    const auto &source = history.events.at(*representative);
+    MediaItem target;
+    target.id = entry.key;
+    target.extra.insert("music", true);
+    if (view() == View::Artists) {
+        if (!preferences::validChannel(target.id))
+            return {};
+        target.kind = Kind::Artist;
+        if (source.artistId == target.id)
+            target.title = source.artist;
+        for (const auto &credit : source.credits)
+            if (credit.id == target.id) {
+                target.title = credit.name;
+                break;
+            }
+    } else if (view() == View::Albums) {
+        static const QRegularExpression release(R"(\AOLAK5uy_[A-Za-z0-9_-]{1,120}\z)");
+        if (!release.match(target.id).hasMatch())
+            return {};
+        target.kind = Kind::Album;
+        target.title = source.album;
+    } else {
+        target.kind = Kind::Playlist;
+        target.title = source.playlist;
+        if (local) {
+            target.id = entry.key.sliced(QStringLiteral("local:").size());
+            target.extra.insert("profileId", profile);
+            return target;
+        }
+        static const QRegularExpression playlist(R"(\Apublic:(?!IVP)([A-Za-z0-9_-]{1,128})\z)");
+        const auto match = playlist.match(entry.key);
+        if (!match.hasMatch())
+            return {};
+        target.id = match.captured(1);
+    }
+    if (target.title.isEmpty())
+        target.title = target.id;
+    target.isPublic = true;
+    return target;
+}
+
+void Panel::openChart() {
+    if (!ready())
+        return;
+    auto target = chartTarget();
+    if (target.id.isEmpty())
+        return;
+    if (target.id.startsWith("local:")) {
+        QString resolved;
+        for (const auto &list : store.items("playlists")) {
+            if (list.kind != Kind::Playlist || !list.id.startsWith("playlist:") ||
+                recommendationPlaylistId(list) != target.id)
+                continue;
+            if (!resolved.isEmpty() && resolved != list.id) {
+                app.notice(tr("More than one playlist matches this recording."));
+                return;
+            }
+            resolved = list.id;
+            target.title = list.title;
+        }
+        if (resolved.isEmpty()) {
+            app.notice(tr("This playlist is no longer in this profile."));
+            return;
+        }
+        target.id = resolved;
+    }
+    app.navigate(Page::Details, target);
+    accept();
+}
+
 void Panel::playSelection(Playback action) {
-    if (!active() || loading)
+    if (!ready())
         return;
     auto chosen = selection();
     if (chosen.isEmpty() && view() == View::Timeline)
@@ -567,7 +674,7 @@ void Panel::playSelection(Playback action) {
 }
 
 void Panel::confirmRemoval(bool clearAll, bool oneEvent) {
-    if (!active() || loading)
+    if (!ready())
         return;
     QString title;
     QString question;
@@ -598,15 +705,15 @@ void Panel::confirmRemoval(bool clearAll, bool oneEvent) {
     confirm->setTextFormat(Qt::PlainText);
     confirm->setDefaultButton(QMessageBox::Cancel);
     confirm->setAttribute(Qt::WA_DeleteOnClose);
-    connect(confirm, &QMessageBox::finished, this, [this, id, started, recordId](int answer) {
-        if (answer == QMessageBox::Yes && isVisible() && active())
+    connect(confirm, &QMessageBox::finished, this, [this, id, started, recordId, displayed = revision](int answer) {
+        if (answer == QMessageBox::Yes && displayed == revision && ready())
             store.removeMusicHistory(id, started, recordId);
     });
     confirm->open();
 }
 
 void Panel::exportRecap() {
-    if (!active() || loading || view() != View::Recap || !stats.plays)
+    if (!ready() || view() != View::Recap || !stats.plays)
         return;
     const auto selectedYear = year->currentData().toInt();
     const auto selectedMonth = month->currentIndex();
@@ -618,8 +725,9 @@ void Panel::exportRecap() {
     dialog->setNameFilter(tr("JSON files (*.json)"));
     dialog->setDefaultSuffix("json");
     dialog->selectFile("videre-music-recap-" + suffix + ".json");
-    connect(dialog, &QFileDialog::fileSelected, this, [this, selectedYear, selectedMonth](const QString &path) {
-        if (!isVisible() || !active() || loading || view() != View::Recap ||
+    connect(dialog, &QFileDialog::fileSelected, this,
+            [this, selectedYear, selectedMonth, displayed = revision](const QString &path) {
+        if (!ready() || displayed != revision || view() != View::Recap ||
             selectedYear != year->currentData().toInt() || selectedMonth != month->currentIndex())
             return;
         auto filter = selectedFilter();

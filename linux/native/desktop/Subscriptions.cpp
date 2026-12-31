@@ -2,6 +2,7 @@
 #include "Catalog.h"
 #include "core/durable.h"
 #include "platform/notification_target.h"
+#include "recommendations/learning.h"
 
 #include <QComboBox>
 #include <QDateTime>
@@ -45,7 +46,10 @@ Items subscriptions(const Store &store) {
         if ((row.kind != Kind::Channel && row.kind != Kind::Artist) || !identifier.match(row.id).hasMatch())
             continue;
         if (const auto it = indices.constFind(row.id); it != indices.cend()) {
-            preserveOrigin(channels[*it], row);
+            auto &existing = channels[*it];
+            if (restrictedPlaybackOrigin(row) && existing.instanceId != row.instanceId)
+                existing.instanceId = restrictedPlaybackOrigin(existing) ? QString{} : row.instanceId;
+            preserveOrigin(existing, row);
             continue;
         }
         indices.insert(row.id, channels.size());
@@ -54,6 +58,18 @@ Items subscriptions(const Store &store) {
     return channels;
 }
 
+}
+
+MediaItem creatorFor(const MediaItem &item) {
+    MediaItem creator;
+    creator.kind = item.isAudio() ? Kind::Artist : Kind::Channel;
+    creator.id = item.authorId;
+    creator.title = item.author.isEmpty() ? item.authorId : item.author;
+    creator.instanceId = item.instanceId;
+    creator.isPublic = item.isPublic && (item.kind == Kind::Video || item.kind == Kind::Song)
+        && item.url.isEmpty() && !preferences::restrictedSuggestion(item);
+    preserveOrigin(creator, item);
+    return creator;
 }
 
 Subscriptions::Subscriptions(App &app, Catalog *view) : QObject(view), app_(app), view_(view) {
@@ -282,18 +298,26 @@ void Subscriptions::open(const QString &groupId) {
     for (const auto &channel : channels) {
         if (!groupId.isEmpty() && selected.contains(channel.id) == ungrouped)
             continue;
+        auto origin = groupOrigin;
+        preserveOrigin(origin, channel);
+        if (restrictedPlaybackOrigin(origin) && channel.instanceId.isEmpty()) {
+            missingSource_ = true;
+            continue;
+        }
         Query query;
         query.type = QueryType::Channel;
         query.id = channel.id;
         query.instanceId = channel.instanceId.isEmpty() ? instances.value(0).id : channel.instanceId;
         query.options = {{"tab", "videos"}, {"sort", "newest"}};
-        auto origin = groupOrigin;
-        preserveOrigin(origin, channel);
-        if (!origin.extra.isEmpty())
+        if (restrictedPlaybackOrigin(origin))
             restrictedOrigins_.insert(channel.id, origin);
         else if (cache && channel.kind == Kind::Channel && channel.isPublic && channel.url.isEmpty())
             query.options["discoveryCache"] = true;
         remaining_.append(query);
+    }
+    if (remaining_.isEmpty() && missingSource_) {
+        view_->setMessage(title_, tr("These channels need their original instance."));
+        return;
     }
     if (remaining_.isEmpty()) {
         view_->setMessage(title_, groupId.isEmpty() ? tr("Subscribe to channels on this device to see their uploads.")
@@ -312,6 +336,7 @@ void Subscriptions::open(const QString &groupId) {
 void Subscriptions::cancel() {
     profile_.clear();
     oldestCacheMs_ = 0;
+    missingSource_ = false;
     refreshError_.clear();
     const auto pending = std::exchange(pending_, {});
     remaining_.clear();
@@ -352,6 +377,8 @@ void Subscriptions::nextBatch() {
         if (!refreshError_.isEmpty())
             status += " · " + refreshError_;
     }
+    if (missingSource_)
+        status += " · " + tr("Some channels need their original instance.");
     if (first_) {
         view_->setPage(title_, status, page_);
     } else {

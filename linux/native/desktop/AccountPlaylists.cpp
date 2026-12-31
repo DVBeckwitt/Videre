@@ -27,7 +27,7 @@ bool accountPlaylist(const MediaItem &item, const QString &instanceId) {
 }
 
 bool remoteTrack(const MediaItem &item, const QString &instanceId) {
-    return remoteVideo(item) && (item.isPublic || item.instanceId == instanceId);
+    return remoteVideo(item) && accountOriginAllowed(item, instanceId);
 }
 
 class PlaylistDialog final : public QDialog {

@@ -6,6 +6,7 @@
 #include "core/discovery.h"
 #include "core/durable.h"
 #include "core/home.h"
+#include "core/instance_presets.h"
 #include "core/sources.h"
 #include "library/recovery.h"
 #include "recommendations/profile_signals.h"
@@ -301,6 +302,14 @@ void Browser::reload() {
             view_->setMessage(title_, tr("Connect an instance to browse online."), false, true);
         return;
     }
+    if (route_ == "playlist" || route_ == "album" || route_ == "radio") {
+        const auto authenticated = item_.extra.value("authenticated");
+        if (item_.id.startsWith(playlistPrefix) || (!authenticated.isUndefined() && !authenticated.isBool())
+            || (restrictedPlaybackOrigin(item_) && item_.instanceId.isEmpty())) {
+            view_->setMessage(title_, tr("This item needs its original instance."));
+            return;
+        }
+    }
     query_.instanceId = item_.instanceId;
     if (route_ == "feed" || route_.startsWith("account-"))
         query_.instanceId = instances.first().id;
@@ -351,23 +360,55 @@ void Browser::receive(quint64 id, const Result &result) {
         if (preview_)
             app_.cancel(std::exchange(preview_, 0));
     }
-    if (!result.error.isEmpty()) {
+    const auto showError = [this](const QString &error) {
         if (hasPage_)
-            view_->setMoreError(result.error);
+            view_->setMoreError(error);
         else
-            view_->setMessage(title_, result.error, true, true);
+            view_->setMessage(title_, error, true, true);
+    };
+    if (!result.error.isEmpty()) {
+        showError(result.error);
         return;
     }
     const bool discover = !hasPage_ && !preview && (route_ == "home" || route_ == "music")
         && result.continuation.isEmpty() && result.extra.value("cachedAt").toInteger() <= 0;
     Items items = result.items;
     if (route_ == "playlist" || route_ == "album") {
-        const auto detail = MediaItem::fromJson(result.extra.value("playlist").toObject());
-        if (detail.id == item_.id)
-            preserveOrigin(item_, detail);
-        if (restrictedPlaybackOrigin(item_)) {
-            for (auto &item : items)
+        const auto list = result.extra.value("playlist").toObject();
+        auto detail = MediaItem::fromJson(list);
+        const bool matched = !item_.id.isEmpty() && detail.id == item_.id;
+        const bool pinned = !item_.isPublic && !item_.instanceId.isEmpty();
+        const bool newlyRestricted = matched && restrictedPlaybackOrigin(detail) && !restrictedPlaybackOrigin(item_);
+        if (newlyRestricted || pinned || restrictedPlaybackOrigin(item_)) {
+            auto source = item_.instanceId.isEmpty() ? query_.instanceId : item_.instanceId;
+            if (source.isEmpty())
+                source = result.instanceId;
+            if (!matchesPinnedInstance(source, result, detail)) {
+                showError(tr("This response came from a different instance."));
+                return;
+            }
+            item_.instanceId = source;
+            if (matched)
+                preserveOrigin(item_, detail);
+            for (auto &item : items) {
+                item.instanceId = source;
                 preserveOrigin(item, item_);
+            }
+        }
+        if (!hasPage_)
+            title_ = list.value("title").toString(title_);
+        if (matched && route_ == "playlist" && (!hasPage_ || newlyRestricted)
+            && !query_.options.value("authenticated").toBool() && !query_.options.value("mix").toBool()) {
+            preserveOrigin(detail, item_);
+            if (pinned || restrictedPlaybackOrigin(detail))
+                detail.isPublic = false;
+            view_->setRoute(route_, detail);
+        }
+        if (newlyRestricted && hasPage_) {
+            hasPage_ = false;
+            query_.continuation.clear();
+            view_->setMessage(title_, tr("Playlist visibility changed. Reload to view the current items."), true);
+            return;
         }
     }
     if (!items.isEmpty() && (route_ == "home" || route_ == "music")) {
@@ -398,17 +439,6 @@ void Browser::receive(quint64 id, const Result &result) {
     } else {
         if (route_ == "radio" && !items.isEmpty() && items.first().id == item_.id)
             items.removeFirst();
-        if (route_ == "playlist" || route_ == "album") {
-            const auto list = result.extra.value("playlist").toObject();
-            title_ = list.value("title").toString(title_);
-            if (route_ == "playlist" && !query_.options.value("authenticated").toBool()
-                && !query_.options.value("mix").toBool() && item_.extra.value("isListed").toBool(true)
-                && !list.isEmpty()) {
-                const auto detail = MediaItem::fromJson(list);
-                if (detail.id == item_.id)
-                    view_->setRoute(route_, detail);
-            }
-        }
         auto subtitle = query_.text.isEmpty() ? item_.author : query_.text;
         const auto cachedAt = result.extra.value("cachedAt").toInteger();
         if (cachedAt > 0 && query_.options.value("discoveryCache").toBool()) {
@@ -581,11 +611,20 @@ void Browser::pageAction(const QString &name) {
         emit openRequested("offline");
     } else if (name == "playlist-tools" && (route_ == "playlists" || collection_.startsWith(playlistPrefix))) {
         emit app_.playlistToolsRequested(collection_);
-    } else if (name == "saved-queues" || name == "shared-queue" || name == "music-stats"
+    } else if (name == "saved-queues" || name == "shared-queue" || name == "music-stats" || name == "music-charts"
                || name == "starter-artists" || name == "smart-playlists" || name == "deleted-playlists") {
         emit app_.windowRequested(name);
     } else if (name == "account-playlists" || name == "account-subscriptions" || name == "account-history") {
         emit openRequested(name);
+    } else if (name.startsWith("add-instance:")) {
+        if (route_ != "home" || !store_.instances().isEmpty())
+            return;
+        for (const auto &preset : instancePresets()) {
+            if (name == "add-instance:" + preset.key) {
+                emit app_.windowRequested(name);
+                break;
+            }
+        }
     } else if (name == "accounts") {
         emit app_.accountsRequested();
     } else if (name == "library") {
@@ -655,6 +694,9 @@ void Browser::action(const QString &name, const MediaItem &item) {
         return;
     if (name == "lyrics" && item.kind == Kind::Song) {
         emit PlaybackSources::forApp(app_).lyricsRequested(item);
+    } else if (name == "similar-songs") {
+        if (canFindSimilarSongs(store_, item))
+            emit PlaybackSources::forApp(app_).similarSongsRequested(item);
     } else if (name == "music-ignore" || name == "music-allow") {
         const bool ignore = name == "music-ignore";
         if (setMusicIgnored(store_, item, ignore))
@@ -668,7 +710,8 @@ void Browser::action(const QString &name, const MediaItem &item) {
     else if (name == "play-next" || name == "queue")
         app_.enqueue(item, name == "play-next");
     else if (name == "mix" || name == "radio") {
-        if (item.kind != Kind::Song || !item.isPublic || item.live || item.url.isLocalFile() || item.id.isEmpty())
+        if (item.kind != Kind::Song || !item.isPublic || preferences::restrictedSuggestion(item)
+            || item.live || item.id.isEmpty())
             return;
         if (name == "radio") {
             emit openRequested("radio", item);
@@ -724,13 +767,7 @@ void Browser::action(const QString &name, const MediaItem &item) {
             app_.notice(name == "later" ? tr("Saved to Watch later") : tr("Added to favorites"));
         }
     } else if (name == "channel" && !item.authorId.isEmpty()) {
-        MediaItem channel;
-        channel.kind = item.isAudio() ? Kind::Artist : Kind::Channel;
-        channel.id = item.authorId;
-        channel.title = item.author;
-        channel.instanceId = item.instanceId;
-        preserveOrigin(channel, item);
-        emit openRequested("channel", channel);
+        emit openRequested("channel", creatorFor(item));
     } else if (name == "copy-link") {
         const auto url = itemLink(item);
         if (url.isEmpty())
@@ -738,6 +775,12 @@ void Browser::action(const QString &name, const MediaItem &item) {
         QApplication::clipboard()->setText(url.toString(QUrl::FullyEncoded));
         app_.notice(tr("Link copied"));
     }
+}
+
+bool Browser::canFindSimilarSongs(const Store &store, const MediaItem &item) {
+    return item.kind == Kind::Song && item.isPublic && !item.live && item.url.isEmpty() && remoteVideo(item)
+        && !preferences::restrictedSuggestion(item) && !item.title.trimmed().isEmpty() && !item.author.trimmed().isEmpty()
+        && !store.setting("incognito", false).toBool();
 }
 
 QUrl Browser::itemLink(const MediaItem &item) {

@@ -608,6 +608,159 @@ private slots:
         QTRY_COMPARE(table->model()->rowCount(), 0);
     }
 
+    void staleHistoryActionsWaitForReload() {
+        Fixture f;
+        f.capture(song());
+        emit f.app.windowRequested("music-stats");
+        auto *dialog = f.window.findChild<QDialog *>("musicStats");
+        QVERIFY(dialog);
+        auto *table = dialog->findChild<QTableView *>("listeningTable");
+        QTRY_COMPARE(table->model()->rowCount(), 1);
+        table->selectRow(0);
+        f.store.removeMusicHistory();
+        dialog->findChild<QPushButton *>("queueSelected")->click();
+        dialog->findChild<QPushButton *>("rateSelected")->click();
+        QVERIFY(!dialog->findChild<QDialog *>("recordingRating"));
+        QVERIFY(f.app.queue().isEmpty());
+        QTRY_COMPARE(table->model()->rowCount(), 0);
+    }
+
+    void chartNavigationUsesVerifiedTargets() {
+        Fixture f;
+        auto item = song();
+        item.extra["albumPlaylistId"] = "OLAK5uy_release";
+        item.extra["playlistId"] = "PLcollection";
+        item.extra["playlistTitle"] = "Collection";
+        f.capture(item);
+        Items opened;
+        connect(&f.app, &App::navigationRequested, &f.window, [&](Page page, const MediaItem &target) {
+            QCOMPARE(page, Page::Details);
+            opened.append(target);
+        });
+        for (const int tab : {2, 3, 4}) {
+            emit f.app.windowRequested("music-stats");
+            QPointer<QDialog> dialog = f.window.findChild<QDialog *>("musicStats");
+            QVERIFY(dialog);
+            auto *table = dialog->findChild<QTableView *>("listeningTable");
+            QTRY_COMPARE(table->model()->rowCount(), 1);
+            dialog->findChild<QTabBar *>("listeningTabs")->setCurrentIndex(tab);
+            QTRY_COMPARE(table->model()->rowCount(), 1);
+            table->selectRow(0);
+            auto *open = dialog->findChild<QPushButton *>("openChart");
+            QVERIFY(open && open->isEnabled());
+            open->click();
+            QTRY_VERIFY(!dialog);
+        }
+        QCOMPARE(opened.size(), 3);
+        QCOMPARE(opened.at(0).kind, Kind::Artist);
+        QCOMPARE(opened.at(0).id, artist);
+        QCOMPARE(opened.at(1).kind, Kind::Album);
+        QCOMPARE(opened.at(1).id, "OLAK5uy_release");
+        QCOMPARE(opened.at(2).kind, Kind::Playlist);
+        QCOMPARE(opened.at(2).id, "PLcollection");
+        for (const auto &target : opened) {
+            QVERIFY(target.extra.value("music").toBool());
+            QVERIFY(!target.extra.contains("profileId"));
+        }
+    }
+
+    void playlistChartsResolveLocalIdsWithinTheActiveProfile() {
+        Fixture f;
+        MediaItem list;
+        list.kind = Kind::Playlist;
+        list.id = "playlist:Evening";
+        list.title = "Evening";
+        list.extra.insert("portablePlaylistId", "local:mix1");
+        f.store.save("playlists", list);
+        auto item = song();
+        item.extra["playlistId"] = "local:mix1";
+        item.extra["playlistTitle"] = "Previous name";
+        f.capture(item);
+        Items opened;
+        connect(&f.app, &App::navigationRequested, &f.window, [&](Page page, const MediaItem &target) {
+            QCOMPARE(page, Page::Details);
+            opened.append(target);
+        });
+        emit f.app.windowRequested("music-stats");
+        auto *dialog = f.window.findChild<QDialog *>("musicStats");
+        QVERIFY(dialog);
+        auto *table = dialog->findChild<QTableView *>("listeningTable");
+        QTRY_COMPARE(table->model()->rowCount(), 1);
+        dialog->findChild<QTabBar *>("listeningTabs")->setCurrentIndex(4);
+        QTRY_COMPARE(table->model()->rowCount(), 1);
+        table->selectRow(0);
+        auto *open = dialog->findChild<QPushButton *>("openChart");
+        QVERIFY(open && open->isEnabled());
+        f.store.remove("playlists", list);
+        open->click();
+        QVERIFY(opened.isEmpty());
+        f.store.save("playlists", list);
+        open->click();
+        QCOMPARE(opened.size(), 1);
+        QCOMPARE(opened.first().id, list.id);
+        QCOMPARE(opened.first().title, list.title);
+        QCOMPARE(opened.first().extra.value("profileId").toString(), f.store.profileId());
+        QVERIFY(!opened.first().isPublic);
+    }
+
+    void chartNavigationNeverCombinesPublicIdsWithPrivateLabels() {
+        Fixture f;
+        auto hidden = song(first, stamp(5));
+        hidden.extra["authenticated"] = true;
+        hidden.extra["albumPlaylistId"] = "OLAK5uy_release";
+        hidden.extra["playlistId"] = "PLshared";
+        hidden.extra["playlistTitle"] = "Unlisted playlist title";
+        f.capture(hidden);
+        auto visible = song(second, stamp(6));
+        visible.album.clear();
+        visible.extra["albumPlaylistId"] = "OLAK5uy_release";
+        visible.extra["playlistId"] = "PLshared";
+        f.capture(visible);
+        Items opened;
+        connect(&f.app, &App::navigationRequested, &f.window, [&](Page page, const MediaItem &target) {
+            QCOMPARE(page, Page::Details);
+            opened.append(target);
+        });
+        for (const int tab : {3, 4}) {
+            emit f.app.windowRequested("music-stats");
+            QPointer<QDialog> dialog = f.window.findChild<QDialog *>("musicStats");
+            QVERIFY(dialog);
+            auto *table = dialog->findChild<QTableView *>("listeningTable");
+            QTRY_COMPARE(table->model()->rowCount(), 2);
+            dialog->findChild<QTabBar *>("listeningTabs")->setCurrentIndex(tab);
+            QTRY_COMPARE(table->model()->rowCount(), 1);
+            table->selectRow(0);
+            auto *open = dialog->findChild<QPushButton *>("openChart");
+            QVERIFY(open && open->isEnabled());
+            open->click();
+            QTRY_VERIFY(!dialog);
+        }
+        QCOMPARE(opened.size(), 2);
+        QCOMPARE(opened.at(0).title, "OLAK5uy_release");
+        QCOMPARE(opened.at(1).title, "PLshared");
+    }
+
+    void privateChartMetadataCannotOpenRemoteDetails() {
+        Fixture f;
+        auto item = song();
+        item.extra["authenticated"] = true;
+        item.extra["albumPlaylistId"] = "OLAK5uy_release";
+        item.extra["playlistId"] = "PLprivate";
+        f.capture(item);
+        emit f.app.windowRequested("music-stats");
+        auto *dialog = f.window.findChild<QDialog *>("musicStats");
+        QVERIFY(dialog);
+        auto *table = dialog->findChild<QTableView *>("listeningTable");
+        QTRY_COMPARE(table->model()->rowCount(), 1);
+        for (const int tab : {2, 3, 4}) {
+            dialog->findChild<QTabBar *>("listeningTabs")->setCurrentIndex(tab);
+            QTRY_COMPARE(table->model()->rowCount(), 1);
+            table->selectRow(0);
+            auto *open = dialog->findChild<QPushButton *>("openChart");
+            QVERIFY(open && !open->isEnabled());
+        }
+    }
+
     void timelineSelectionRetainsEveryOccurrence() {
         Fixture f;
         f.capture(song(first, stamp(5)));

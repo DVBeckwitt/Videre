@@ -2,6 +2,7 @@
 #include "Theme.h"
 #include "core/app.h"
 #include "core/community.h"
+#include "core/instance_presets.h"
 
 #include <QJsonDocument>
 #include <QLayout>
@@ -761,6 +762,7 @@ private slots:
             };
             const bool playlists = route == "playlists" || route == "playlist:Mix";
             check("Listening statistics…", "music-stats", route == "music");
+            check("Charts…", "music-charts", route == "music");
             check("Playlist tools…", "playlist-tools", playlists);
             check("Saved queues…", "saved-queues", route == "music" || playlists);
             check("Share queue…", "shared-queue", route == "music" || playlists);
@@ -867,6 +869,18 @@ private slots:
         QCOMPARE(actions.size(), 2);
         QCOMPARE(actions.first().first().toString(), "library");
         QCOMPARE(actions.last().first().toString(), "accounts");
+        QCoreApplication::processEvents();
+        QCOMPARE(catalog.size(), QSize(430, 270));
+        for (const auto &preset : instancePresets()) {
+            auto *choice = button(catalog, preset.name);
+            QVERIFY(choice && choice->isEnabled());
+            QCOMPARE(choice->accessibleDescription(), preset.url.toDisplayString());
+            QCOMPARE(choice->toolTip(), preset.url.toDisplayString());
+            QVERIFY(catalog.rect().contains(QRect(choice->mapTo(&catalog, QPoint()), choice->size())));
+        }
+        catalog.setMessage("Home", "Fixture unavailable", true, true);
+        for (const auto &preset : instancePresets())
+            QVERIFY(!button(catalog, preset.name));
         catalog.setRoute("music-search");
         catalog.setPage("Music", {}, {entry(1)});
         auto *options = button(catalog, "Options");

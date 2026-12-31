@@ -596,6 +596,63 @@ private slots:
         QVERIFY(!request("home").options.contains("discoveryCache"));
     }
 
+    void listenBrainzNeedsAnExplicitPublicSongSelection() {
+        Fixture f;
+        auto song = songs(1).first();
+        song.id = "ABCDEFGHIJK";
+        song.author = "Fixture";
+        song.isPublic = true;
+        QSignalSpy queries(&f.app, &App::queryRequested);
+        QSignalSpy requests(&PlaybackSources::forApp(f.app), &PlaybackSources::similarSongsRequested);
+        f.view.setRoute("music");
+        auto check = [&](const MediaItem &item, bool available) {
+            f.view.setPage("Music", {}, {item}, true);
+            QTest::keyClick(f.list, Qt::Key_Menu);
+            auto *menu = qobject_cast<QMenu *>(QApplication::activePopupWidget());
+            QVERIFY(menu);
+            QAction *similar = nullptr;
+            for (auto *action : menu->actions())
+                if (action->text() == "Similar songs with ListenBrainz…")
+                    similar = action;
+            QCOMPARE(similar != nullptr, available);
+            QVERIFY(requests.isEmpty());
+            if (similar) {
+                similar->trigger();
+                QCOMPARE(requests.size(), 1);
+                QCOMPARE(requests.takeFirst().first().value<MediaItem>().key(), item.key());
+            } else {
+                f.browser.action("similar-songs", item);
+                QVERIFY(requests.isEmpty());
+            }
+            menu->close();
+        };
+        check(song, true);
+        auto invalid = song;
+        invalid.author = " ";
+        check(invalid, false);
+        invalid = song;
+        invalid.id = "short";
+        check(invalid, false);
+        invalid = song;
+        invalid.live = true;
+        check(invalid, false);
+        invalid = song;
+        invalid.isPublic = false;
+        check(invalid, false);
+        invalid = song;
+        invalid.url = QUrl("https://fixture.invalid/song");
+        check(invalid, false);
+        invalid = song;
+        invalid.extra = {{"authenticated", true}};
+        check(invalid, false);
+        invalid.extra = {{"isListed", false}};
+        check(invalid, false);
+        f.store.setSetting("incognito", true);
+        check(song, false);
+        QCoreApplication::processEvents();
+        QVERIFY(queries.isEmpty());
+    }
+
     void explicitLyricsAndRecommendationChoicesOnSavedSongs() {
         Fixture f;
         auto song = songs(1).first();
@@ -867,7 +924,10 @@ private slots:
         QSignalSpy opened(&f.browser, &Browser::openRequested);
         f.browser.action("channel", video);
         QCOMPARE(opened.size(), 1);
-        QCOMPARE(opened.first().last().value<MediaItem>().extra, origin);
+        const auto channel = opened.first().last().value<MediaItem>();
+        QCOMPARE(channel.extra, origin);
+        QCOMPARE(channel.isPublic, portable);
+        QCOMPARE(channel.id, video.authorId);
         auto song = video;
         song.kind = Kind::Song;
         QSignalSpy ratings(&f.app, &App::musicRatingRequested);
@@ -880,6 +940,155 @@ private slots:
         QCOMPARE(ignored.size(), portable ? 1 : 0);
     }
 
+    void restrictedItemsCannotDefaultToAnotherInstance() {
+        Fixture f;
+        f.store.setInstances({{"first", "Fixture", QUrl("https://fixture.invalid"), {}}});
+        QSignalSpy requests(&f.app, &App::queryRequested);
+        QSignalSpy opened(&f.browser, &Browser::openRequested);
+        const QList<QJsonObject> restrictions{
+            {{"authenticated", true}}, {{"authenticated", "true"}}, {{"authenticated", 1}},
+            {{"isListed", false}}, {{"isListed", "false"}}, {{"isListed", QJsonValue::Null}},
+            {{"private", true}}, {{"isUnlisted", true}}
+        };
+        for (const auto &origin : restrictions) {
+            MediaItem item;
+            item.kind = Kind::Playlist;
+            item.id = "PLfixture";
+            item.extra = origin;
+            item.isPublic = true;
+            f.browser.open("playlist", item);
+            f.browser.reload();
+            QCoreApplication::processEvents();
+            QVERIFY(requests.isEmpty());
+            item.kind = Kind::Song;
+            item.id = "abcdefghijk";
+            f.browser.action("mix", item);
+            f.browser.action("radio", item);
+            QVERIFY(opened.isEmpty());
+        }
+    }
+
+    void playlistDetailsCannotPromotePinnedOrRestrictedNotifications() {
+        Fixture f;
+        f.store.setInstances({{"first", "Fixture", QUrl("https://fixture.invalid"), {}}});
+        QSignalSpy requests(&f.app, &App::queryRequested);
+        MediaItem playlist;
+        playlist.kind = Kind::Playlist;
+        playlist.id = "PLfixture";
+        playlist.instanceId = "first";
+        playlist.title = "Mix";
+        const auto check = [&](bool initiallyPublic, bool listed, bool expectAlert) {
+            requests.clear();
+            playlist.isPublic = initiallyPublic;
+            f.browser.open("playlist", playlist);
+            QTRY_COMPARE(requests.size(), 1);
+            auto detail = playlist;
+            detail.isPublic = true;
+            detail.extra["isListed"] = listed;
+            Result result;
+            result.items = songs(1);
+            result.instanceId = playlist.instanceId;
+            result.extra["playlist"] = detail.toJson();
+            emit f.app.queryFinished(requests.first().first().toULongLong(), result);
+            auto *options = f.button("Options");
+            QVERIFY(options && options->menu());
+            emit options->menu()->aboutToShow();
+            QCOMPARE(f.action("Notify about new videos") != nullptr, expectAlert);
+        };
+        check(true, true, true);
+        check(false, true, false);
+        check(true, false, false);
+    }
+
+    void playlistVisibilityChangeRetiresPreviouslyPublicPages() {
+        Fixture f;
+        f.store.setInstances({{"first", "Fixture", QUrl("https://fixture.invalid"), {}}});
+        QSignalSpy requests(&f.app, &App::queryRequested);
+        MediaItem playlist;
+        playlist.kind = Kind::Playlist;
+        playlist.id = "PLfixture";
+        playlist.instanceId = "first";
+        playlist.isPublic = true;
+        f.browser.open("playlist", playlist);
+        QTRY_COMPARE(requests.size(), 1);
+        Result page;
+        page.instanceId = "first";
+        page.items = songs(1);
+        page.items.first().isPublic = true;
+        page.continuation = "next";
+        page.extra["playlist"] = playlist.toJson();
+        emit f.app.queryFinished(requests.first().first().toULongLong(), page);
+        QCOMPARE(f.model->rowCount(), 1);
+        auto *more = f.button("Load more");
+        QVERIFY(more);
+        more->click();
+        QTRY_COMPARE(requests.size(), 2);
+        playlist.extra["isListed"] = false;
+        page.extra["playlist"] = playlist.toJson();
+        emit f.app.queryFinished(requests.last().first().toULongLong(), page);
+        QCoreApplication::processEvents();
+        QCOMPARE(f.model->rowCount(), 0);
+        QCOMPARE(requests.size(), 2);
+        QVERIFY(!f.button("Play all"));
+        auto *retry = f.button("Try again");
+        QVERIFY(retry);
+        retry->click();
+        QTRY_COMPARE(requests.size(), 3);
+        const auto query = requests.last().last().value<Query>();
+        QCOMPARE(query.instanceId, "first");
+        QVERIFY(query.continuation.isEmpty());
+        emit f.app.queryFinished(requests.last().first().toULongLong(), page);
+        QCOMPARE(f.model->rowCount(), 1);
+        QSignalSpy plays(&f.view, &Catalog::playAllRequested);
+        auto *play = f.button("Play all");
+        QVERIFY(play);
+        play->click();
+        QCOMPARE(plays.size(), 1);
+        const auto rows = plays.first().first().value<Items>();
+        QCOMPARE(rows.size(), 1);
+        QVERIFY(!rows.first().isPublic);
+        QVERIFY(!rows.first().extra.value("isListed").toBool(true));
+    }
+
+    void pinnedPlaylistsRejectForeignResultsWithoutChangingTheirCursor() {
+        Fixture f;
+        f.store.setInstances({{"first", "Fixture", QUrl("https://fixture.invalid"), {}}});
+        QSignalSpy requests(&f.app, &App::queryRequested);
+        MediaItem listing;
+        listing.kind = Kind::Playlist;
+        listing.id = "PLfixture";
+        listing.instanceId = "first";
+        listing.extra["isListed"] = false;
+        f.browser.open("playlist", listing);
+        QTRY_COMPARE(requests.size(), 1);
+        Result page;
+        page.items = songs(1);
+        page.continuation = "second";
+        emit f.app.queryFinished(requests.first().first().toULongLong(), page);
+        QCOMPARE(f.model->rowCount(), 1);
+        page.continuation = "untrusted";
+        for (int i = 0; i < 3; ++i) {
+            auto *button = f.button(i ? "Try again" : "Load more");
+            QVERIFY(button);
+            button->click();
+            QTRY_COMPARE(requests.size(), i + 2);
+            const auto query = requests.last().last().value<Query>();
+            QCOMPARE(query.instanceId, "first");
+            QCOMPARE(query.continuation, "second");
+            auto result = page;
+            if (i == 0)
+                result.instanceId = "other";
+            else if (i == 1)
+                result.items.first().instanceId = "other";
+            else {
+                listing.instanceId = "other";
+                result.extra["playlist"] = listing.toJson();
+            }
+            emit f.app.queryFinished(requests.last().first().toULongLong(), result);
+            QCOMPARE(f.model->rowCount(), 1);
+        }
+    }
+
     void unlistedPlaylistPrivacySurvivesMetadataAndPagination() {
         Fixture f;
         f.store.setInstances({{"first", "Fixture", QUrl("https://fixture.invalid"), {}}});
@@ -888,6 +1097,7 @@ private slots:
         listing.kind = Kind::Playlist;
         listing.id = "PLfixture";
         listing.title = "Unlisted";
+        listing.instanceId = "first";
         listing.extra["isListed"] = false;
         f.browser.open("playlist", listing);
         QTRY_COMPARE(requests.size(), 1);
@@ -914,6 +1124,7 @@ private slots:
         for (const auto &item : played) {
             QVERIFY(!item.isPublic);
             QVERIFY(!item.extra.value("isListed").toBool(true));
+            QCOMPARE(item.instanceId, "first");
             QVERIFY(!item.extra.contains("playlistId"));
             f.browser.action("favorite", item);
         }

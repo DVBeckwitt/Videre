@@ -17,6 +17,7 @@ public:
     void open(const QString &route, const MediaItem &item = {});
     static QStringList playlists(const Store &store);
     static QUrl itemLink(const MediaItem &item);
+    static bool canFindSimilarSongs(const Store &store, const MediaItem &item);
     void clear();
     bool isSearch() const { return route_ == "search" || route_ == "music-search"; }
     void showSearchDraft();

@@ -2,7 +2,7 @@ find_package(LibXml2 REQUIRED)
 
 add_library(videre_charts STATIC
   charts.cpp charts.h dialog.h
-  feeds.cpp feeds.h parse.cpp)
+  feeds.cpp feeds.h parse.cpp similar.cpp similar.h)
 target_link_libraries(videre_charts PUBLIC videre_core PRIVATE LibXml2::LibXml2)
 
 if(BUILD_TESTING)

@@ -9,6 +9,7 @@
 #include "core/community.h"
 #include "core/cover.h"
 #include "core/durable.h"
+#include "core/instance_presets.h"
 #include "core/watch.h"
 #include "recommendations/profile_signals.h"
 #include "recommendations/ratings.h"
@@ -969,6 +970,20 @@ public:
         message->setWordWrap(true);
         message->setAlignment(Qt::AlignCenter);
         center->addWidget(message);
+        presets = new QWidget(empty);
+        auto *choices = new QHBoxLayout(presets);
+        choices->setContentsMargins(0, 0, 0, 0);
+        for (const auto &preset : instancePresets()) {
+            auto *choice = new QPushButton(preset.name, presets);
+            choice->setObjectName("instancePreset-" + preset.key);
+            choice->setAccessibleDescription(preset.url.toDisplayString());
+            choice->setToolTip(preset.url.toDisplayString());
+            choices->addWidget(choice);
+            connect(choice, &QPushButton::clicked, owner, [owner, key = preset.key] {
+                emit owner->pageActionRequested("add-instance:" + key);
+            });
+        }
+        center->addWidget(presets, 0, Qt::AlignHCenter);
         retry = new QPushButton(tr("Try again"), empty);
         accounts = new QPushButton(tr("Connect an instance"), empty);
         accounts->setObjectName("primary");
@@ -1010,7 +1025,7 @@ public:
     QString playlistTitle;
     QBoxLayout *toolbar;
     Heading *title, *subtitle, *error;
-    QWidget *tools, *empty, *mark;
+    QWidget *tools, *empty, *mark, *presets;
     QLineEdit *filter;
     QLabel *message;
     QPushButton *quick, *page, *play, *shuffle, *sort, *mode, *retry, *accounts, *library, *community, *more;
@@ -1299,6 +1314,7 @@ void Catalog::setRoute(const QString &id, const MediaItem &listing) {
     const bool playlists = id == "playlists" || id.startsWith("playlist:");
     if (id == "music") {
         command(tr("Listening statistics…"), "music-stats");
+        command(tr("Charts…"), "music-charts");
         command(tr("Choose starter artists…"), "starter-artists");
     }
     if (playlists) {
@@ -1432,6 +1448,7 @@ void Catalog::setPage(const QString &title, const QString &subtitle, const Items
     ui->accounts->hide();
     ui->library->hide();
     ui->mark->hide();
+    ui->presets->hide();
     ui->sort->menu()->actions().first()->setChecked(true);
     const QSignalBlocker blocker(ui->filter);
     ui->filter->clear();
@@ -1457,8 +1474,9 @@ void Catalog::setMessage(const QString &title, const QString &message, bool retr
     controls_->accounts->setVisible(accounts);
     controls_->library->setVisible(accounts);
     controls_->mark->setVisible(accounts && !retry && height() >= 320);
+    controls_->presets->setVisible(accounts && !retry && route_ == "home" && app_.store().instances().isEmpty());
     controls_->quick->hide();
-    controls_->page->setVisible(route_ == "local-feed" || route_ == "feed" || route_ == "subscriptions"
+    controls_->page->setVisible(route_ == "music" || route_ == "local-feed" || route_ == "feed" || route_ == "subscriptions"
                                 || (route_ == "home" && app_.store().count("downloads") > 0));
 }
 
@@ -1642,9 +1660,12 @@ void Catalog::showActions(const QModelIndex &index, const QPoint &position) {
         add(tr("Add to queue"), "queue");
         if (item.kind == Kind::Song)
             add(tr("Lyrics…"), "lyrics");
-        if (!local && item.kind == Kind::Song && item.isPublic && !item.live && !item.id.isEmpty()) {
+        if (!local && item.kind == Kind::Song && item.isPublic && !preferences::restrictedSuggestion(item)
+            && !item.live && !item.id.isEmpty()) {
             add(tr("Browse mix"), "mix");
             add(tr("Related songs"), "radio");
+            if (Browser::canFindSimilarSongs(app_.store(), item))
+                add(tr("Similar songs with ListenBrainz…"), "similar-songs");
         }
         menu->addSeparator();
         if (route_ != "later")
@@ -1676,7 +1697,7 @@ void Catalog::showActions(const QModelIndex &index, const QPoint &position) {
     }
     if (!query && !local) {
         const auto accounts = app_.store().instances();
-        if (!accounts.isEmpty() && (item.isPublic || item.instanceId == accounts.first().id)
+        if (!accounts.isEmpty() && accountOriginAllowed(item, accounts.first().id)
             && AccountActions::forApp(app_).capture(accounts.first().id)) {
             if (remoteVideo(item)) {
                 add(tr("Add to account playlist…"), "account-playlist-add");

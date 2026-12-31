@@ -41,12 +41,15 @@ private:
     void displayChart();
     void updateActions();
     void playSelection(Playback action);
+    MediaItem chartTarget() const;
+    void openChart();
     void confirmRemoval(bool clearAll, bool oneEvent);
     void exportRecap();
     View view() const;
     Filter selectedFilter() const;
     QList<int> selection() const;
     bool active() const;
+    bool ready() const;
 
     App &app;
     Store &store;
@@ -60,6 +63,7 @@ private:
     int historyChanges = 0;
     int ledgerChanges = 0;
     int loaded = 0;
+    quint64 revision = 0;
     bool readingEvents = false;
     bool loading = true;
 
@@ -83,6 +87,7 @@ private:
     QLabel *topArtists;
     QPushButton *play;
     QPushButton *shuffle;
+    QPushButton *openGroup;
     QPushButton *queue;
     QPushButton *rate;
     QPushButton *exportButton;
