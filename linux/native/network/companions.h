@@ -7,6 +7,8 @@ class QWidget;
 
 namespace videre {
 
+class App;
+
 inline constexpr int maxMediaCompanions = 8;
 
 inline QUrl mediaCompanionOrigin(const QString &input) {
@@ -58,5 +60,6 @@ inline QList<QUrl> approvedCompanions(const Instance &instance) {
 
 QList<QUrl> suggestedCompanions(const QUrl &base);
 bool editCompanions(Instance &instance, QWidget *parent);
+void offerPlaybackHost(App &app, const QUrl &origin, QWidget *parent);
 
 }

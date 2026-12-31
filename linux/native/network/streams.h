@@ -23,7 +23,7 @@ class Streams final : public QObject {
                    QNetworkAccessManager *manager, const Headers &headers, bool audioOnly, bool download,
                    PlaybackQuality quality = {});
     Source episode(const MediaItem &item, QNetworkAccessManager *manager);
-    QString takePlaybackError(const Source &source);
+    QString takePlaybackError(const Source &source, QUrl *requestedHost = nullptr);
     void invalidate();
 
   private:

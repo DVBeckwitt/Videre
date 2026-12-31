@@ -373,7 +373,7 @@ struct Route {
     Headers headers;
     QPointer<QNetworkAccessManager> manager;
     bool suggestHosts = false;
-    QString playbackError;
+    QUrl requestedHost;
     QHash<QByteArray, Resource> resources;
     QHash<QByteArray, PlaylistWindow> windows;
     bool refused = false;
@@ -618,9 +618,7 @@ class Transfer final : public QObject {
             if (route.suggestHosts && !caption && part == hls::Part::None && !visited.isEmpty() &&
                 companionOrigin.isEmpty() && !companion &&
                 companionMedia(suggestedCompanions(route.base), target))
-                route.playbackError = tr("Playback needs %1. If you trust this host, allow it under "
-                                         "Instances and accounts → Media hosts…")
-                                          .arg(target.host());
+                route.requestedHost = QUrl("https://" + target.host());
             refuse();
             return fail(502);
         }
@@ -895,10 +893,10 @@ class Streams::Lease final : public QObject {
         route.headers.clear();
         route.resources.clear();
         route.windows.clear();
-        route.playbackError.clear();
+        route.requestedHost.clear();
     }
 
-    QString takePlaybackError() { return std::exchange(route.playbackError, {}); }
+    QUrl takeRequestedHost() { return std::exchange(route.requestedHost, {}); }
 
     bool retryable() const {
         return !route.refused && (route.video.interrupted || route.audio.interrupted ||
@@ -924,12 +922,21 @@ class Streams::Lease final : public QObject {
 
 Streams::~Streams() { invalidate(); }
 
-QString Streams::takePlaybackError(const Source &source) {
+QString Streams::takePlaybackError(const Source &source, QUrl *requestedHost) {
+    if (requestedHost)
+        requestedHost->clear();
     if (!source.lease)
         return {};
     for (const auto &ref : std::as_const(leases)) {
-        if (const auto lease = ref.lock(); lease == source.lease)
-            return lease->takePlaybackError();
+        if (const auto lease = ref.lock(); lease == source.lease) {
+            const auto host = lease->takeRequestedHost();
+            if (host.isEmpty())
+                return {};
+            if (requestedHost)
+                *requestedHost = host;
+            return tr("Playback needs %1. If you trust this host, allow it under "
+                      "Instances and accounts → Media hosts…").arg(host.host());
+        }
     }
     return {};
 }

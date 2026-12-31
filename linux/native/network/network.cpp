@@ -6,6 +6,7 @@
 #include "accounts.h"
 #include "actions.h"
 #include "catalog.h"
+#include "companions.h"
 #include "discovery_cache.h"
 #include "download_policy.h"
 #include "streams.h"
@@ -246,8 +247,11 @@ class Network final : public QObject {
                 const auto lease = failed.lock();
                 if (!lease || lease != app.source().lease || app.state().status != PlaybackStatus::Error)
                     return;
-                const auto message = streams.takePlaybackError(app.source());
-                if (!message.isEmpty())
+                QUrl requestedHost;
+                const auto message = streams.takePlaybackError(app.source(), &requestedHost);
+                if (!requestedHost.isEmpty() && qobject_cast<QApplication *>(QCoreApplication::instance()))
+                    offerPlaybackHost(app, requestedHost, QApplication::activeWindow());
+                else if (!message.isEmpty())
                     app.notice(message);
             },
             Qt::QueuedConnection);

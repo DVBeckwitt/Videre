@@ -1,10 +1,15 @@
 #include "network/companions.h"
+#include "core/app.h"
 
 #include <QApplication>
 #include <QDialog>
 #include <QLineEdit>
 #include <QListWidget>
+#include <QMessageBox>
 #include <QPushButton>
+#include <QScopeGuard>
+#include <QSignalSpy>
+#include <QTemporaryDir>
 #include <QTest>
 #include <QTimer>
 
@@ -52,6 +57,119 @@ class CompanionsTest final : public QObject {
     Q_OBJECT
 
   private slots:
+    void playbackHostPermission_data() {
+        QTest::addColumn<QString>("action");
+        for (const auto *action : {"decline", "cancel", "profile", "replace", "stop", "confirm", "all"})
+            QTest::newRow(action) << QString::fromLatin1(action);
+    }
+
+    void playbackHostPermission() {
+        QFETCH(QString, action);
+        QTemporaryDir root;
+        Store store(root.path());
+        auto first = account();
+        auto site = account("https://yt.chocolatemoo53.com");
+        site.id = "playing-account";
+        site.options["musicBackup"] = 1;
+        site.options["mediaCompanionOrigins"] = QJsonArray{"https://yt-comp1.chocolatemoo53.com"};
+        store.setInstances({first, site});
+        App app(store);
+        MediaItem item;
+        item.id = "QAfixture01";
+        item.instanceId = first.id;
+        item.isPublic = true;
+        connect(&app, &App::resolveRequested, &app, [&](quint64 token, const MediaItem &media) {
+            Source source;
+            source.item = media;
+            source.instanceId = site.id;
+            source.lease = std::make_shared<int>(1);
+            source.url = QUrl("http://127.0.0.1/play?ticket=private");
+            emit app.resolved(token, source);
+        });
+        QSignalSpy playback(&app, &App::playRequested);
+        app.playQueue({item, item}, 1);
+        QTRY_COMPARE(playback.size(), 1);
+        auto state = app.state();
+        state.status = PlaybackStatus::Error;
+        app.updateState(state);
+        const auto origin = QUrl("https://yt-comp2.chocolatemoo53.com");
+        const auto profile = store.profileId();
+        bool warned = false;
+        bool reviewed = false;
+        QObject context;
+        QTimer::singleShot(0, &context, [&] {
+            auto *warning = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+            QVERIFY(warning);
+            const auto close = qScopeGuard([&] { if (warning->isVisible()) warning->reject(); });
+            QCOMPARE(warning->icon(), QMessageBox::Warning);
+            QCOMPARE(warning->defaultButton(), warning->button(QMessageBox::Cancel));
+            QVERIFY(warning->text().contains(origin.host()));
+            QVERIFY(warning->informativeText().contains("IP address"));
+            QVERIFY(!warning->text().contains("ticket"));
+            auto *review = warning->findChild<QPushButton *>("reviewPlaybackHost");
+            QVERIFY(review);
+            warned = true;
+            if (action == "decline")
+                return;
+            QTimer::singleShot(0, &context, [&] {
+                auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+                QVERIFY(dialog);
+                const auto close = qScopeGuard([&] { if (dialog->isVisible()) dialog->reject(); });
+                auto *list = dialog->findChild<QListWidget *>("companionList");
+                auto *save = dialog->findChild<QPushButton *>("applyCompanions");
+                QVERIFY(list && list->currentItem() && save);
+                QCOMPARE(list->currentItem()->text(), origin.toString());
+                QCOMPARE(list->currentItem()->checkState(), Qt::Unchecked);
+                QVERIFY(!save->isEnabled());
+                if (action == "all") {
+                    auto *all = dialog->findChild<QPushButton *>("selectChocoHosts");
+                    QVERIFY(all);
+                    all->click();
+                } else {
+                    list->currentItem()->setCheckState(Qt::Checked);
+                }
+                QVERIFY(save->isEnabled());
+                QCOMPARE(store.instances().last().options, site.options);
+                reviewed = true;
+                if (action == "confirm" || action == "all")
+                    save->click();
+                else if (action == "stop")
+                    app.stop();
+                else if (action == "profile")
+                    QVERIFY(store.switchProfile(store.addProfile("Other")));
+                else if (action == "replace")
+                    store.setInstances({first});
+                else
+                    dialog->reject();
+                QVERIFY(!dialog->isVisible());
+            });
+            review->click();
+        });
+        offerPlaybackHost(app, origin, nullptr);
+        QVERIFY(warned);
+        QCOMPARE(reviewed, action != "decline");
+        if (action == "profile") {
+            QVERIFY(store.instances().isEmpty());
+            QVERIFY(store.switchProfile(profile));
+        }
+        auto sites = store.instances();
+        QCOMPARE(sites.first().options, first.options);
+        if (action == "confirm" || action == "all") {
+            QTRY_COMPARE(playback.size(), 2);
+            QCOMPARE(app.currentIndex(), 1);
+            QCOMPARE(app.queue().size(), 2);
+            QCOMPARE(sites.last().options.value("musicBackup").toInt(), 1);
+            const QList<QUrl> pair{QUrl("https://yt-comp1.chocolatemoo53.com"), origin};
+            QCOMPARE(approvedCompanions(sites.last()), action == "all" ? suggestedCompanions(site.url) : pair);
+        } else {
+            QCOMPARE(playback.size(), 1);
+            if (action == "replace")
+                QCOMPARE(sites.size(), 1);
+            else
+                QCOMPARE(sites.last().options, site.options);
+        }
+    }
+
     void exactHttpsOnly() {
         QCOMPARE(mediaCompanionOrigin("  HTTPS://MEDIA.example:443/  "), QUrl("https://media.example"));
         QCOMPARE(mediaCompanionOrigin("https://sub.media.example:8443"),

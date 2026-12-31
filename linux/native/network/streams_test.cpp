@@ -1010,8 +1010,11 @@ class StreamsTest : public QObject {
             QCOMPARE(media.sent.first().url().host(), selected.url.host());
             QVERIFY(streams.takePlaybackError({}).isEmpty());
             QVERIFY(streams.takePlaybackError(other).isEmpty());
-            const auto message = streams.takePlaybackError(source);
-            QVERIFY(streams.takePlaybackError(source).isEmpty());
+            QUrl requested;
+            const auto message = streams.takePlaybackError(source, &requested);
+            QCOMPARE(requested, QUrl("https://" + host));
+            QVERIFY(streams.takePlaybackError(source, &requested).isEmpty());
+            QVERIFY(requested.isEmpty());
             QVERIFY(message.contains(host));
             QVERIFY(message.contains("Instances and accounts → Media hosts…"));
             QVERIFY(!message.contains("ticket"));
