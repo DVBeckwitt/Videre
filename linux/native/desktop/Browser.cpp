@@ -677,7 +677,10 @@ void Browser::activate(const MediaItem &item) {
         emit openRequested("album", item);
     } else if (item.kind == Kind::Channel || item.kind == Kind::Artist) {
         emit openRequested("channel", item);
-    } else if (item.isAudio() || item.kind == Kind::LocalVideo || item.url.isLocalFile()) {
+    } else if (item.isAudio() || item.kind == Kind::LocalVideo || item.url.isLocalFile()
+               || (item.kind == Kind::Video && !item.extra.value("isUpcoming").toBool()
+                   && store_.setting("autoplayVideoOnLoad", true).toBool()
+                   && (!item.instanceId.isEmpty() || !restrictedPlaybackOrigin(item)))) {
         app_.play(item);
     } else if (item.isPlayable()) {
         emit openRequested("details", item);

@@ -10,6 +10,7 @@
 #include "core/watch.h"
 #include "recommendations/learning.h"
 
+#include <QAbstractTextDocumentLayout>
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDialog>
@@ -23,23 +24,26 @@
 #include <QListWidget>
 #include <QMenu>
 #include <QMessageBox>
+#include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QRegularExpression>
 #include <QResizeEvent>
+#include <QScrollArea>
 #include <QScrollBar>
 #include <QSet>
+#include <QShortcut>
 #include <QSignalBlocker>
 #include <QStyle>
-#include <QTabBar>
 #include <QTabWidget>
 #include <QTextBrowser>
 #include <QToolButton>
 #include <QUrlQuery>
 #include <QUuid>
 #include <QVBoxLayout>
+#include <QWheelEvent>
 #include <algorithm>
 #include <optional>
 #include <utility>
@@ -282,19 +286,48 @@ public:
         setTextFormat(Qt::PlainText);
     }
 
+    void setAction(QToolButton *button) {
+        action_ = button;
+        setCursor(Qt::PointingHandCursor);
+    }
+
 private:
+    void mouseReleaseEvent(QMouseEvent *event) override {
+        if (action_ && event->button() == Qt::LeftButton && rect().contains(event->pos()))
+            action_->click();
+        else
+            QLabel::mouseReleaseEvent(event);
+    }
+
     void paintEvent(QPaintEvent *) override {
         QPainter painter(this);
         painter.setPen(palette().color(foregroundRole()));
-        painter.drawText(rect(), Qt::AlignLeading | Qt::AlignVCenter,
-                         fontMetrics().elidedText(text(), Qt::ElideRight, width()));
+        painter.drawText(contentsRect(), Qt::AlignLeading | Qt::AlignVCenter,
+                         fontMetrics().elidedText(text(), Qt::ElideRight, contentsRect().width()));
+    }
+
+    QToolButton *action_ = nullptr;
+};
+
+class TextPanel final : public QTextBrowser {
+    void resizeEvent(QResizeEvent *event) override {
+        QTextBrowser::resizeEvent(event);
+        if (verticalScrollBarPolicy() == Qt::ScrollBarAlwaysOff)
+            verticalScrollBar()->setValue(0);
+    }
+
+    void wheelEvent(QWheelEvent *event) override {
+        if (verticalScrollBarPolicy() == Qt::ScrollBarAlwaysOff)
+            event->ignore();
+        else
+            QTextBrowser::wheelEvent(event);
     }
 };
 
 QTextBrowser *textPanel(const QString &name) {
-    auto *panel = new QTextBrowser;
+    auto *panel = new TextPanel;
     panel->setAccessibleName(name);
-    panel->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Ignored);
+    panel->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
     panel->setOpenLinks(false);
     panel->setOpenExternalLinks(false);
     panel->setUndoRedoEnabled(false);
@@ -438,11 +471,163 @@ void cancel(App &app, quint64 &id) {
         app.cancel(std::exchange(id, 0));
 }
 
+QToolButton *sectionButton(const QString &label) {
+    auto *button = new QToolButton;
+    button->setText(label);
+    button->setAccessibleName(label);
+    button->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    button->setCheckable(true);
+    button->setAutoRaise(true);
+    button->setArrowType(Qt::RightArrow);
+    auto font = button->font();
+    font.setWeight(QFont::DemiBold);
+    button->setFont(font);
+    QObject::connect(button, &QToolButton::toggled, button, [button](bool expanded) {
+        button->setArrowType(expanded ? Qt::DownArrow : Qt::RightArrow);
+    });
+    return button;
 }
+
+}
+
+class WatchSection final : public QWidget {
+public:
+    WatchSection(const QString &label, QWidget *content, QWidget *preview = nullptr)
+        : toggle(sectionButton(label)) {
+        auto *layout = new QVBoxLayout(this);
+        layout->setContentsMargins(0, 0, 0, 0);
+        layout->addWidget(toggle, 0, Qt::AlignLeading);
+        if (preview) {
+            layout->addWidget(preview);
+            connect(toggle, &QToolButton::toggled, preview, &QWidget::setHidden);
+        }
+        layout->addWidget(content, 1);
+        content->hide();
+        connect(toggle, &QToolButton::toggled, content, &QWidget::setVisible);
+    }
+
+    QToolButton *toggle;
+};
+
+class ChapterList final : public QWidget {
+public:
+    explicit ChapterList(App &app) : app_(app) {
+        auto *layout = new QVBoxLayout(this);
+        layout->setContentsMargins(0, 0, 0, 0);
+        auto *header = new QHBoxLayout;
+        toggle_ = sectionButton(tr("Chapters"));
+        header->addWidget(toggle_);
+        current_ = new ElidedLabel;
+        current_->setObjectName("watchCurrentChapter");
+        header->addWidget(current_, 1);
+        layout->addLayout(header);
+        list_ = new QListWidget;
+        list_->setAccessibleName(tr("Chapters"));
+        list_->setObjectName("watchChapters");
+        list_->setUniformItemSizes(true);
+        list_->setHorizontalScrollMode(QAbstractItemView::ScrollPerPixel);
+        list_->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
+        list_->setStyleSheet(QStringLiteral(
+            "QListWidget { background: transparent; border: none; }"
+            "QListWidget::item { background: palette(alternate-base); border-radius: 8px; padding: 6px 10px; }"
+            "QListWidget::item:hover { background: palette(button); }"
+            "QListWidget::item:selected { background: palette(highlight); color: palette(highlighted-text); }"));
+        layout->addWidget(list_);
+        connect(toggle_, &QToolButton::toggled, this, &ChapterList::arrange);
+        connect(list_, &QListWidget::itemClicked, this, &ChapterList::jump);
+        for (const auto key : {Qt::Key_Return, Qt::Key_Enter, Qt::Key_Space}) {
+            auto *shortcut = new QShortcut(QKeySequence(key), list_);
+            shortcut->setContext(Qt::WidgetShortcut);
+            connect(shortcut, &QShortcut::activated, this, [this] { jump(list_->currentItem()); });
+        }
+    }
+
+    void load(const MediaItem &item) {
+        item_ = item;
+        starts_.clear();
+        list_->clear();
+        current_->clear();
+        active_ = -1;
+        toggle_->setChecked(false);
+        if (!item.live && !item.extra.value("isUpcoming").toBool() && !profile::editedTimeline(item.extra)) {
+            const auto chapters = item.extra.value("chapters").toArray();
+            for (const auto &entry : chapters) {
+                const auto chapter = entry.toObject();
+                const auto start = chapter.value("startMs").toInteger(-1);
+                if (start < 0 || (item.durationMs > 0 && start >= item.durationMs)
+                    || (!starts_.isEmpty() && start <= starts_.last()))
+                    continue;
+                starts_.append(start);
+                auto *row = new QListWidgetItem(list_);
+                row->setData(Qt::UserRole, start);
+                row->setData(Qt::UserRole + 1, chapter.value("title").toString().simplified());
+            }
+        }
+        setVisible(!starts_.isEmpty());
+        if (!starts_.isEmpty()) {
+            arrange();
+            sync(app_.state());
+        }
+    }
+
+    void sync(const PlayerState &state) {
+        if (starts_.isEmpty())
+            return;
+        const auto active = canSeekOriginal(state, item_)
+            ? int(std::upper_bound(starts_.cbegin(), starts_.cend(), state.positionMs) - starts_.cbegin()) - 1
+            : -1;
+        if (active == active_)
+            return;
+        active_ = active;
+        list_->setCurrentRow(active_);
+        const auto *row = list_->item(active_);
+        current_->setText(row ? row->text().simplified() : QString());
+    }
+
+private:
+    void jump(QListWidgetItem *row) {
+        if (row)
+            playTimestamp(app_, item_, QUrl("timestamp:" + row->data(Qt::UserRole).toString()));
+    }
+
+    void arrange() {
+        const bool expanded = toggle_->isChecked();
+        const auto line = fontMetrics().lineSpacing();
+        const auto gap = line / 5;
+        const auto height = (expanded ? 1 : 2) * line + 16;
+        list_->setSpacing(gap);
+        list_->setFlow(expanded ? QListView::TopToBottom : QListView::LeftToRight);
+        list_->setHorizontalScrollBarPolicy(expanded ? Qt::ScrollBarAlwaysOff : Qt::ScrollBarAsNeeded);
+        list_->setVerticalScrollBarPolicy(expanded ? Qt::ScrollBarAsNeeded : Qt::ScrollBarAlwaysOff);
+        for (int i = 0; i < list_->count(); ++i) {
+            auto *row = list_->item(i);
+            const auto title = row->data(Qt::UserRole + 1).toString();
+            const auto time = timecode(starts_.at(i));
+            row->setText(time + (expanded ? "   " : "\n") + title);
+            row->setToolTip(Qt::convertFromPlainText(time + "   " + title));
+            row->setSizeHint({expanded ? 1 : 10 * line, height});
+        }
+        const int rows = expanded ? qMin(list_->count(), 8) : 1;
+        const int bar = expanded ? 0 : list_->horizontalScrollBar()->sizeHint().height();
+        list_->setFixedHeight(rows * (height + 2 * gap) + bar);
+        if (active_ >= 0)
+            list_->scrollToItem(list_->item(active_));
+    }
+
+    App &app_;
+    MediaItem item_;
+    QToolButton *toggle_;
+    QLabel *current_;
+    QListWidget *list_;
+    QList<qint64> starts_;
+    int active_ = -1;
+};
 
 class Discussion final : public QWidget {
 public:
-    Discussion(App &app, Details &owner, bool replies = false) : app_(app), owner_(owner) {
+    Discussion(App &app, Details &owner, QLabel *preview = nullptr)
+        : app_(app), owner_(owner), preview_(preview) {
+        const bool replies = !preview;
         auto *layout = new QVBoxLayout(this);
         layout->setContentsMargins(0, 4, 0, 0);
         auto *toolbar = new QHBoxLayout;
@@ -461,7 +646,9 @@ public:
         toolbar->addWidget(follow_);
         layout->addLayout(toolbar);
         panel_ = textPanel(replies ? tr("Replies") : tr("Comments"));
-        layout->addWidget(panel_);
+        if (!replies)
+            panel_->setMinimumHeight(fontMetrics().lineSpacing() * 12);
+        layout->addWidget(panel_, 1);
         more_ = new QPushButton;
         layout->addWidget(more_, 0, Qt::AlignHCenter);
         connect(more_, &QPushButton::clicked, this, &Discussion::request);
@@ -525,6 +712,8 @@ public:
         cancel(app_, pending_);
         status_->clear();
         status_->setToolTip({});
+        if (preview_)
+            preview_->clear();
         if (thread_)
             thread_->close();
         query_ = {};
@@ -714,7 +903,7 @@ private:
         dialog->setAttribute(Qt::WA_DeleteOnClose);
         dialog->resize(size());
         auto *layout = new QVBoxLayout(dialog);
-        auto *replies = new Discussion(app_, owner_, true);
+        auto *replies = new Discussion(app_, owner_);
         layout->addWidget(replies);
         connect(dialog, &QDialog::finished, replies, &Discussion::clear);
         replies->load(item_, continuation);
@@ -728,6 +917,8 @@ private:
         if (query_.page == 1)
             resetRows();
         status_->setText(tr("Loading…"));
+        if (preview_ && query_.page == 1)
+            preview_->setText(status_->text());
         status_->setToolTip({});
         more_->hide();
         query_.options["sort"] = providerSort();
@@ -737,6 +928,8 @@ private:
     void receive(const Result &result) {
         failed_ = !result.error.isEmpty();
         if (failed_) {
+            if (preview_ && query_.page == 1)
+                preview_->setText(result.error);
             status_->clear();
             if (query_.page == 1)
                 panel_->setPlainText(result.error);
@@ -752,6 +945,15 @@ private:
         for (const auto &comment : result.items) {
             if (comment.kind == Kind::Comment)
                 rows_.append(comment);
+        }
+        if (preview_ && !from) {
+            if (rows_.isEmpty())
+                preview_->setText(tr("No comments yet"));
+            else {
+                const auto &first = rows_.constFirst();
+                const auto author = first.title.isEmpty() ? first.author : first.title;
+                preview_->setText((author.isEmpty() ? QString() : author + "   ·   ") + first.description.simplified());
+            }
         }
         more_->setText(tr("Load more"));
         more_->setVisible(!result.continuation.isEmpty() && query_.continuation != result.continuation);
@@ -843,6 +1045,7 @@ private:
 
     App &app_;
     Details &owner_;
+    QLabel *preview_;
     MediaItem item_;
     Query query_;
     quint64 pending_ = 0;
@@ -863,7 +1066,19 @@ private:
 };
 
 Details::Details(App &app, QWidget *parent) : QWidget(parent), app_(app) {
-    auto *layout = new QVBoxLayout(this);
+    auto *outer = new QVBoxLayout(this);
+    outer->setContentsMargins(0, 0, 0, 0);
+    scroll_ = new QScrollArea;
+    scroll_->setObjectName("flowWatch");
+    scroll_->setWidgetResizable(true);
+    scroll_->setFrameShape(QFrame::NoFrame);
+    scroll_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    scroll_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Ignored);
+    auto *body = new QWidget;
+    body->setMinimumWidth(1);
+    auto *layout = new QVBoxLayout(body);
+    scroll_->setWidget(body);
+    outer->addWidget(scroll_);
     auto *header = new QHBoxLayout;
     artwork_ = new Artwork;
     artwork_->setObjectName("detailArtwork");
@@ -877,14 +1092,13 @@ Details::Details(App &app, QWidget *parent) : QWidget(parent), app_(app) {
     creatorButton_->setFlat(true);
     creatorButton_->setMinimumWidth(1);
     creatorButton_->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Preferred);
-    byline->addWidget(creatorButton_);
+    byline->addWidget(creatorButton_, 1, Qt::AlignLeading);
     connect(creatorButton_, &QPushButton::clicked, this, [this] {
         emit activated(creator_);
     });
     stats_ = new ElidedLabel;
     stats_->setObjectName("muted");
-    byline->addWidget(stats_, 1);
-    summary->addLayout(byline);
+    summary->addWidget(stats_);
 
     auto *controls = new QHBoxLayout;
     playButton_ = new QPushButton(tr("Play"));
@@ -956,17 +1170,21 @@ Details::Details(App &app, QWidget *parent) : QWidget(parent), app_(app) {
     controls->addWidget(playButton_);
     controls->addWidget(subscribeButton_);
     controls->addWidget(moreButton_);
-    controls->addStretch();
-    summary->addLayout(controls);
+    byline->addLayout(controls);
+    byline->setAlignment(controls, Qt::AlignLeading);
+    summary->addLayout(byline);
     header->addLayout(summary, 1);
     layout->addLayout(header);
 
     tabs_ = new QTabWidget;
     tabs_->setDocumentMode(true);
+    tabs_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Ignored);
+    tabs_->hide();
+    layout->addWidget(tabs_, 1);
     description_ = textPanel(tr("Description"));
     catalog_ = new Catalog(app_);
-    auto *mediaTab = new QWidget;
-    auto *media = new QVBoxLayout(mediaTab);
+    mediaTab_ = new QWidget;
+    auto *media = new QVBoxLayout(mediaTab_);
     media->setContentsMargins(0, 0, 0, 0);
     channelTools_ = new QWidget;
     auto *tools = new QHBoxLayout(channelTools_);
@@ -1009,14 +1227,21 @@ Details::Details(App &app, QWidget *parent) : QWidget(parent), app_(app) {
     });
     media->addWidget(channelTools_);
     media->addWidget(catalog_);
-    discussion_ = new Discussion(app_, *this);
-    transcriptTab_ = new QWidget;
-    auto *captionLayout = new QVBoxLayout(transcriptTab_);
+    auto *preview = new ElidedLabel;
+    preview->setObjectName("watchCommentPreview");
+    preview->setAccessibleName(tr("Comment preview"));
+    preview->setContentsMargins(10, 4, 10, 8);
+    discussion_ = new Discussion(app_, *this, preview);
+    comments_ = new WatchSection(tr("Comments"), discussion_, preview);
+    preview->setAction(comments_->toggle);
+    auto *transcriptPanel = new QWidget;
+    auto *captionLayout = new QVBoxLayout(transcriptPanel);
     captionLayout->setContentsMargins(0, 4, 0, 0);
     language_ = new QComboBox;
     language_->setAccessibleName(tr("Transcript language"));
     language_->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
     transcript_ = textPanel(tr("Transcript"));
+    transcript_->setMinimumHeight(fontMetrics().lineSpacing() * 10);
     retryTranscript_ = new QPushButton(tr("Try again"));
     auto *captionControls = new QHBoxLayout;
     exportTranscript_ = new QPushButton(tr("Export transcript…"));
@@ -1033,27 +1258,44 @@ Details::Details(App &app, QWidget *parent) : QWidget(parent), app_(app) {
             emit PlaybackSources::forApp(app_).transcriptExportRequested(item_, transcriptLines_, language_->currentText());
     });
     clearTranscript();
-    auto *overview = new QWidget;
-    auto *details = new QVBoxLayout(overview);
+    overview_ = new QWidget;
+    auto *details = new QVBoxLayout(overview_);
     details->setContentsMargins(0, 0, 0, 0);
+    descriptionToggle_ = sectionButton(tr("Description"));
+    details->addWidget(descriptionToggle_, 0, Qt::AlignLeading);
+    connect(descriptionToggle_, &QToolButton::toggled, this, &Details::updateDescriptionHeight);
+    connect(description_->document()->documentLayout(), &QAbstractTextDocumentLayout::documentSizeChanged,
+            this, &Details::updateDescriptionHeight);
     details->addWidget(description_);
     retryDescription_ = new QPushButton(tr("Try again"));
     connect(retryDescription_, &QPushButton::clicked, this, &Details::requestMedia);
     details->addWidget(retryDescription_, 0, Qt::AlignHCenter);
-    tabs_->addTab(overview, tr("Description"));
-    tabs_->addTab(mediaTab, tr("Related"));
-    tabs_->addTab(discussion_, tr("Comments"));
-    tabs_->addTab(transcriptTab_, tr("Transcript"));
-    notesTab_ = new QWidget;
-    auto *noteLayout = new QVBoxLayout(notesTab_);
+    auto *notesPanel = new QWidget;
+    auto *noteLayout = new QVBoxLayout(notesPanel);
     noteLayout->setContentsMargins(0, 4, 0, 0);
     notes_ = textPanel(tr("Video notes"));
+    notes_->setMinimumHeight(fontMetrics().lineSpacing() * 6);
     auto *addNote = new QPushButton(tr("Add note"));
     noteLayout->addWidget(notes_);
     noteLayout->addWidget(addNote, 0, Qt::AlignLeading);
-    tabs_->addTab(notesTab_, tr("Notes"));
-    tabs_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Ignored);
-    tabs_->setMinimumHeight(tabs_->tabBar()->minimumSizeHint().height() + fontMetrics().lineSpacing());
+    chapters_ = new ChapterList(app_);
+    captions_ = new WatchSection(tr("Transcript"), transcriptPanel);
+    notebook_ = new WatchSection(tr("Notes"), notesPanel);
+    related_ = new WatchSection(tr("Related"), mediaTab_);
+    related_->setObjectName("watchRelated");
+    related_->toggle->setChecked(true);
+    relatedHeading_ = new QLabel(related_->toggle->text());
+    relatedHeading_->setFont(related_->toggle->font());
+    relatedHeading_->setContentsMargins(10, 4, 0, 4);
+    relatedHeading_->hide();
+    static_cast<QVBoxLayout *>(related_->layout())->insertWidget(0, relatedHeading_);
+    layout->addWidget(overview_);
+    layout->addWidget(chapters_);
+    layout->addWidget(comments_);
+    layout->addWidget(captions_);
+    layout->addWidget(notebook_);
+    layout->addWidget(related_);
+    layout->addStretch(1);
     connect(addNote, &QPushButton::clicked, this, [this] { editNote(); });
     connect(notes_, &QTextBrowser::anchorClicked, this, [this](const QUrl &url) {
         bool valid;
@@ -1063,15 +1305,25 @@ Details::Details(App &app, QWidget *parent) : QWidget(parent), app_(app) {
         else
             playTimestamp(app_, item_, url);
     });
-    layout->addWidget(tabs_, 1);
-    connect(tabs_, &QTabWidget::currentChanged, this, [this] {
-        if (tabs_->currentWidget() == notesTab_)
+    connect(notebook_->toggle, &QToolButton::toggled, this, [this](bool expanded) {
+        if (expanded)
             displayNotes();
-        if (tabs_->currentWidget() == discussion_)
+    });
+    connect(comments_->toggle, &QToolButton::toggled, this, [this](bool expanded) {
+        if (expanded) {
+            previewPending_ = false;
             discussion_->load(item_);
-        if (tabs_->currentWidget() == transcriptTab_ && !transcriptId_ && transcript_->document()->isEmpty())
+            QMetaObject::invokeMethod(this, [this] {
+                if (comments_->toggle->isChecked())
+                    scroll_->verticalScrollBar()->setValue(comments_->y());
+            }, Qt::QueuedConnection);
+        }
+    });
+    connect(captions_->toggle, &QToolButton::toggled, this, [this](bool expanded) {
+        if (expanded && !transcriptId_ && transcript_->document()->isEmpty())
             requestTranscript();
     });
+    connect(&app_, &App::stateChanged, this, &Details::updatePlayback);
     connect(catalog_, &Catalog::activated, this, &Details::activated);
     connect(catalog_, &Catalog::actionRequested, this, &Details::actionRequested);
     connect(catalog_, &Catalog::playAllRequested, this, &Details::playAllRequested);
@@ -1100,7 +1352,7 @@ Details::Details(App &app, QWidget *parent) : QWidget(parent), app_(app) {
         showThumbnails_ = app_.store().setting(key, true).toBool();
         cancel(app_, imageId_);
         artwork_->setImage({});
-        if (showThumbnails_ && !item_.thumbnail.isEmpty())
+        if (!inPlayer_ && showThumbnails_ && !item_.thumbnail.isEmpty())
             imageId_ = app_.image(item_, channel_ ? QSize(320, 320) : QSize(640, 360));
         updateLayout();
         updatePresentation();
@@ -1121,7 +1373,7 @@ Details::Details(App &app, QWidget *parent) : QWidget(parent), app_(app) {
     connect(&app_.store(), &Store::instancesChanged, this, refreshAccount);
     connect(&app_, &App::accountSessionChanged, this, refreshAccount);
     connect(&app_.store(), &Store::collectionChanged, this, [this](const QString &collection) {
-        if (collection == "notes" && tabs_->currentWidget() == notesTab_ && !item_.id.isEmpty())
+        if (collection == "notes" && notebook_->toggle->isChecked() && !item_.id.isEmpty())
             displayNotes();
         if (collection == "subscriptions") {
             updateSubscription();
@@ -1131,7 +1383,8 @@ Details::Details(App &app, QWidget *parent) : QWidget(parent), app_(app) {
 }
 
 void Details::clear() {
-    const QSignalBlocker blocker(tabs_);
+    previewPending_ = false;
+    inPlayer_ = false;
     cancel(app_, mediaId_);
     cancel(app_, imageId_);
     clearTranscript();
@@ -1141,6 +1394,12 @@ void Details::clear() {
     notes_->clear();
     noteRows_.clear();
     discussion_->clear();
+    comments_->toggle->setChecked(false);
+    captions_->toggle->setChecked(false);
+    notebook_->toggle->setChecked(false);
+    descriptionToggle_->setChecked(false);
+    chapters_->load({});
+    related_->hide();
     catalog_->setPage({}, {}, {});
     mediaQuery_ = {};
     item_ = {};
@@ -1162,17 +1421,94 @@ void Details::clear() {
     const QSignalBlocker languageBlocker(language_);
     language_->clear();
     retryDescription_->hide();
+    scroll_->verticalScrollBar()->setValue(0);
 }
 
-void Details::showVideo(const MediaItem &item) {
-    open(item, false);
+void Details::showVideo(const MediaItem &item, bool inPlayer) {
+    open(item, false, inPlayer);
 }
 
 void Details::showChannel(const MediaItem &item) {
-    open(item, true);
+    open(item, true, false);
 }
 
-void Details::open(const MediaItem &item, bool channel) {
+QWidget *Details::relatedPane() const {
+    return related_;
+}
+
+void Details::setRelatedDocked(bool docked) {
+    if (relatedDocked_ == docked)
+        return;
+    relatedDocked_ = docked;
+    relatedHeading_->setVisible(docked);
+    related_->toggle->setVisible(!docked);
+    auto *flow = static_cast<QVBoxLayout *>(scroll_->widget()->layout());
+    if (docked) {
+        related_->toggle->setChecked(true);
+        flow->removeWidget(related_);
+    } else {
+        const bool visible = !related_->isHidden();
+        flow->insertWidget(flow->count() - 1, related_);
+        related_->setVisible(visible);
+    }
+    mediaTab_->setMinimumHeight(docked || channel_ ? 0 : fontMetrics().lineSpacing() * 20);
+}
+
+void Details::setChannelLayout(bool channel) {
+    if (channel != channel_) {
+        channel_ = channel;
+        auto *flow = static_cast<QVBoxLayout *>(scroll_->widget()->layout());
+        flow->setStretch(flow->count() - 1, channel ? 0 : 1);
+        if (channel) {
+            setRelatedDocked(false);
+            tabs_->addTab(overview_, tr("About"));
+            tabs_->addTab(mediaTab_, tr("Browse"));
+            descriptionToggle_->hide();
+            description_->setMinimumHeight(0);
+            description_->setMaximumHeight(QWIDGETSIZE_MAX);
+        } else {
+            tabs_->clear();
+            flow->insertWidget(flow->indexOf(chapters_), overview_);
+            related_->layout()->addWidget(mediaTab_);
+            overview_->show();
+        }
+        tabs_->setVisible(channel);
+    }
+    description_->setVerticalScrollBarPolicy(channel ? Qt::ScrollBarAsNeeded : Qt::ScrollBarAlwaysOff);
+    mediaTab_->setMinimumHeight(channel || relatedDocked_ ? 0 : fontMetrics().lineSpacing() * 20);
+    channelTools_->setVisible(channel);
+    if (!channel) {
+        related_->toggle->setChecked(true);
+        mediaTab_->show();
+    }
+}
+
+void Details::updatePlayback(const PlayerState &state) {
+    chapters_->sync(state);
+    if (!previewPending_ || item_.kind != state.item.kind || item_.id != state.item.id
+        || item_.instanceId != state.item.instanceId)
+        return;
+    if (state.status == PlaybackStatus::Playing || state.status == PlaybackStatus::Paused
+        || state.status == PlaybackStatus::Error) {
+        previewPending_ = false;
+        discussion_->load(item_);
+    }
+}
+
+void Details::updateDescriptionHeight() {
+    if (channel_)
+        return;
+    const auto *document = description_->document();
+    const int full = qCeil(document->size().height());
+    const int preview = 3 * description_->fontMetrics().lineSpacing() + qCeil(2 * document->documentMargin());
+    const auto margins = description_->contentsMargins();
+    const int frame = margins.top() + margins.bottom();
+    descriptionToggle_->setVisible(full > preview);
+    description_->setFixedHeight(frame + (descriptionToggle_->isChecked() ? full : qMin(full, preview)));
+    description_->verticalScrollBar()->setValue(0);
+}
+
+void Details::open(const MediaItem &item, bool channel, bool inPlayer) {
     const auto requested = item;
     clear();
     const bool missingSource = requested.instanceId.isEmpty() && restrictedPlaybackOrigin(requested)
@@ -1186,8 +1522,8 @@ void Details::open(const MediaItem &item, bool channel) {
         if (!item_.url.isEmpty() || preferences::restrictedSuggestion(item_))
             item_.isPublic = false;
     }
-    channel_ = channel;
-    const QSignalBlocker blocker(tabs_);
+    inPlayer_ = inPlayer;
+    setChannelLayout(channel);
     mediaQuery_.id = item_.id;
     mediaQuery_.instanceId = item_.instanceId;
     if (channel_)
@@ -1203,24 +1539,39 @@ void Details::open(const MediaItem &item, bool channel) {
     }
     const bool remote = !item_.id.isEmpty() && !item_.url.isLocalFile()
         && (channel_ || item_.kind == Kind::Video || item_.kind == Kind::Song);
-    tabs_->setTabText(0, channel_ ? tr("About") : tr("Description"));
-    tabs_->setTabText(1, channel_ ? tr("Browse") : tr("Related"));
     const auto &store = app_.store();
     showThumbnails_ = store.setting("showThumbnails", true).toBool();
-    tabs_->setTabVisible(1, remote && (channel_ || store.setting("showRelated", true).toBool()));
-    tabs_->setTabVisible(2, remote && !channel_ && store.setting("showComments", true).toBool());
-    tabs_->setTabVisible(3, false);
-    tabs_->setTabVisible(4, remote && !channel_);
-    tabs_->setCurrentIndex(channel_ && remote ? 1 : 0);
-    channelTools_->setVisible(channel_);
-    playButton_->setVisible(!channel_ && !missingSource);
+    if (channel_) {
+        tabs_->setTabVisible(1, remote);
+        tabs_->setCurrentIndex(remote ? 1 : 0);
+    }
+    const bool comments = remote && !channel_ && store.setting("showComments", true).toBool();
+    comments_->setVisible(comments);
+    previewPending_ = comments && inPlayer_;
+    notebook_->setVisible(remote && !channel_);
+    playButton_->setVisible(!inPlayer_ && !channel_ && !missingSource);
     moreButton_->setVisible(!missingSource);
     artwork_->reset(channel_, item_.title);
-    if (showThumbnails_ && !item_.thumbnail.isEmpty())
+    if (!inPlayer_ && showThumbnails_ && !item_.thumbnail.isEmpty())
         imageId_ = app_.image(item_, channel_ ? QSize(320, 320) : QSize(640, 360));
-    updateHeader();
-    if (remote)
-        requestMedia();
+    if (inPlayer_ && remote) {
+        Result resolved;
+        resolved.instanceId = item_.instanceId;
+        resolved.items.append(item_);
+        const auto &source = app_.source();
+        if (source.item.id == item_.id && source.item.kind == item_.kind
+            && source.item.instanceId == item_.instanceId && store.setting("showRelated", true).toBool()) {
+            const auto recommendations = source.extra.value("recommendations").toArray();
+            for (const auto &entry : recommendations)
+                resolved.items.append(MediaItem::fromJson(entry.toObject()));
+        }
+        displayMedia(resolved);
+        updatePlayback(app_.state());
+    } else {
+        updateHeader();
+        if (remote)
+            requestMedia();
+    }
 }
 
 void Details::updatePresentation() {
@@ -1298,20 +1649,13 @@ void Details::updateHeader() {
         cursor.insertText(item_.description);
     else
         insertTimestamps(cursor, item_.description, item_.durationMs);
-    const auto chapters = item_.extra.value("chapters").toArray();
-    for (const auto &entry : chapters) {
-        const auto chapter = entry.toObject();
-        const auto start = chapter.value("startMs").toInteger(-1);
-        if (start < 0)
-            continue;
-        if (!cursor.atStart())
-            cursor.insertText("\n", QTextCharFormat());
-        insertLinkedText(cursor, timecode(start), "timestamp:" + QString::number(start));
-        cursor.insertText("   " + chapter.value("title").toString(), QTextCharFormat());
-    }
     if (cursor.atStart())
         cursor.insertText(tr("No description available."));
     cursor.endEditBlock();
+    description_->moveCursor(QTextCursor::Start);
+    updateDescriptionHeight();
+    if (!channel_)
+        chapters_->load(item_);
     const QSignalBlocker blocker(language_);
     const auto selected = language_->currentText();
     language_->clear();
@@ -1326,8 +1670,8 @@ void Details::updateHeader() {
         if (selected != language_->currentText())
             clearTranscript();
     }
-    tabs_->setTabVisible(3, !channel_ && !item_.id.isEmpty() && language_->count() > 0);
-    if (tabs_->currentWidget() == transcriptTab_ && !transcriptId_ && transcript_->document()->isEmpty())
+    captions_->setVisible(!channel_ && !item_.id.isEmpty() && language_->count() > 0);
+    if (captions_->toggle->isChecked() && !transcriptId_ && transcript_->document()->isEmpty())
         requestTranscript();
 }
 
@@ -1358,18 +1702,19 @@ void Details::resizeEvent(QResizeEvent *event) {
 }
 
 void Details::updateLayout() {
-    const int available = width() - layout()->contentsMargins().left() - layout()->contentsMargins().right();
+    const auto *flow = scroll_->widget()->layout();
+    const int available = scroll_->viewport()->width() - flow->contentsMargins().left() - flow->contentsMargins().right();
     const int artHeight = qBound(80, qMin(height() / 4, available / 6), 180);
     const int artWidth = channel_ ? artHeight : artHeight * 16 / 9;
-    const int buttons = moreButton_->sizeHint().width() + (channel_ ? 0 : playButton_->sizeHint().width())
+    const int buttons = moreButton_->sizeHint().width() + (playButton_->isHidden() ? 0 : playButton_->sizeHint().width())
         + (creator_.id.isEmpty() ? 0 : subscribeButton_->sizeHint().width());
-    const int summarySpace = available - 3 * layout()->spacing();
-    const bool artworkFits = showThumbnails_ && summarySpace - artWidth >= buttons;
+    const int summarySpace = available - 3 * flow->spacing();
+    const bool artworkFits = !inPlayer_ && showThumbnails_ && summarySpace - artWidth >= buttons;
     artwork_->setVisible(artworkFits);
     artwork_->setPreferredSize({artWidth, artHeight});
     if (!channel_) {
         const int bylineWidth = summarySpace - (artworkFits ? artWidth : 0);
-        const int nameWidth = stats_->isHidden() ? bylineWidth : bylineWidth / 2;
+        const int nameWidth = bylineWidth - buttons;
         auto text = creatorButton_->fontMetrics().elidedText(creator_.title, Qt::ElideRight, qMax(0, nameWidth - 30));
         creatorButton_->setText(text.replace("&", "&&"));
     }
@@ -1584,7 +1929,7 @@ void Details::displayMedia(const Result &result) {
             discussion_->updateMedia(item_);
             if (item_.thumbnail.isEmpty())
                 item_.thumbnail = previousImage;
-            if (showThumbnails_ && item_.thumbnail != previousImage) {
+            if (!inPlayer_ && showThumbnails_ && item_.thumbnail != previousImage) {
                 cancel(app_, imageId_);
                 imageId_ = app_.image(item_, channel_ ? QSize(320, 320) : QSize(640, 360));
             }
@@ -1592,8 +1937,12 @@ void Details::displayMedia(const Result &result) {
         updateHeader();
     }
 
-    if (!tabs_->isTabVisible(1))
-        return;
+    if (!channel_) {
+        const bool show = !items.isEmpty() && app_.store().setting("showRelated", true).toBool();
+        related_->setVisible(show);
+        if (!show)
+            return;
+    }
     if (pinned || restrictedPlaybackOrigin(item_)) {
         for (auto &entry : items) {
             if (entry.instanceId.isEmpty())

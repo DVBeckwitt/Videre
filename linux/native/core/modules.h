@@ -14,6 +14,7 @@ struct Views {
     QWidget *localMusic = nullptr;
     QWidget *downloads = nullptr;
     QWidget *podcasts = nullptr;
+    QWidget *playerMetadata = nullptr;
 };
 
 void installNetwork(App &app);

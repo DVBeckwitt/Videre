@@ -130,7 +130,7 @@ Videre for Linux uses C++20, Qt 6.4 or later and libmpv. It runs on X11 and Wayl
 
 #### Install and launch Videre
 
-The Linux build produces `videre-linux-x64.tar.gz` for Ubuntu 24.04 x86-64. After installing the system libraries below, extract the archive in your file manager. Open **Install Videre** in the extracted folder and confirm **Install**. You can also open **videre** and choose **Settings → Help & support → Install or remove Videre…**.
+Download the **Linux beta** for Ubuntu 24.04 x86-64 from [GitHub Releases](https://github.com/DVBeckwitt/Videre/releases/latest). Choose `videre-linux-x64-beta.tar.gz`. After installing the system libraries below, extract the archive in your file manager. Open **Install Videre** in the extracted folder and confirm **Install**. You can also open **videre** and choose **Settings → Help & support → Install or remove Videre…**.
 
 Search for **Videre** in your application launcher. The desktop shortcut starts the app directly and includes actions for Music, Search, Library and Shuffle. Installation applies to the current user. Updating or uninstalling keeps profiles, settings, downloads and local music.
 

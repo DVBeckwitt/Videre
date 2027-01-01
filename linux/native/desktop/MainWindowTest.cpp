@@ -13,6 +13,7 @@
 #include <QComboBox>
 #include <QDateTime>
 #include <QInputDialog>
+#include <QJsonArray>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListView>
@@ -23,6 +24,7 @@
 #include <QSignalSpy>
 #include <QSpinBox>
 #include <QStackedWidget>
+#include <QTabWidget>
 #include <QTemporaryDir>
 #include <QTest>
 #include <QTimer>
@@ -84,12 +86,162 @@ struct Fixture {
 class MainWindowTest : public QObject {
     Q_OBJECT
 private slots:
+    void videoSelectionPlaysOnceAndKeepsWatchContext() {
+        Fixture f;
+        f.window->resize(1280, 800);
+        QSignalSpy resolves(&f.app, &App::resolveRequested);
+        QSignalSpy queries(&f.app, &App::queryRequested);
+        QSignalSpy cancelled(&f.app, &App::cancelRequested);
+        auto item = video("watch000001");
+        item.instanceId = "fixture";
+        auto *details = f.window->findChild<Details *>();
+        QVERIFY(details);
+        emit f.catalog->activated(item);
+        QCOMPARE(f.app.state().status, PlaybackStatus::Loading);
+        QCOMPARE(f.stack->currentWidget(), f.views.player);
+        QTRY_COMPARE(resolves.size(), 1);
+        QCOMPARE(resolves.first().at(1).value<MediaItem>().id, item.id);
+        QVERIFY(!resolves.first().at(2).toBool());
+        QVERIFY(queries.isEmpty());
+
+        auto related = video("watch000002");
+        related.instanceId = item.instanceId;
+        Source source;
+        source.item = item;
+        source.item.description = "Flow watch description";
+        source.instanceId = item.instanceId;
+        source.url = QUrl("https://fixture.invalid/stream");
+        source.extra["recommendations"] = QJsonArray{related.toJson()};
+        emit f.app.resolved(resolves.first().first().toULongLong(), source);
+        auto state = f.app.state();
+        state.hasVideo = state.seekable = true;
+        state.status = PlaybackStatus::Playing;
+        state.durationMs = 90'000;
+        f.app.updateState(state);
+        QTRY_VERIFY(details->isVisible() && f.views.player->isVisible());
+        QTRY_COMPARE(queries.size(), 1);
+        const auto query = queries.first().last().value<Query>();
+        QCOMPARE(query.type, QueryType::Comments);
+        QCOMPARE(query.id, item.id);
+        QCOMPARE(query.instanceId, item.instanceId);
+        f.app.navigate(Page::Details, item);
+        QVERIFY(f.views.player->isVisible() && details->isVisible());
+        const auto playerOrigin = f.views.player->mapTo(f.window.get(), QPoint());
+        QVERIFY(details->mapTo(f.window.get(), QPoint()).y() >= playerOrigin.y() + f.views.player->height());
+        for (auto *tab : details->findChildren<QTabWidget *>())
+            QVERIFY(!tab->isVisible());
+        auto *pane = details->relatedPane();
+        QTRY_VERIFY(pane->isVisible() && !details->isAncestorOf(pane));
+        QCOMPARE(pane->width(), 360);
+        QVERIFY(pane->mapTo(f.window.get(), QPoint()).x() >= playerOrigin.x() + f.views.player->width());
+        auto *results = pane->findChild<QListView *>("catalogResults");
+        QVERIFY(results);
+        QCOMPARE(results->model()->rowCount(), 1);
+        QCOMPARE(results->model()->index(0, 0).data().toString(), related.title);
+        f.window->resize(640, 430);
+        QTRY_VERIFY(details->isAncestorOf(pane) && pane->isVisible());
+        QCOMPARE(f.window->size(), QSize(640, 430));
+        QVERIFY(f.views.player->height() > 0);
+        QVERIFY(details->height() >= 4 * details->fontMetrics().lineSpacing());
+        f.window->resize(1280, 800);
+        QTRY_VERIFY(pane->isVisible() && !details->isAncestorOf(pane));
+        QCOMPARE(resolves.size(), 1);
+        QCOMPARE(queries.size(), 1);
+        emit f.app.windowRequested("back");
+        QCOMPARE(f.stack->currentWidget(), f.catalog);
+        QVERIFY(!details->isVisible());
+        QVERIFY(f.views.transport->isVisible());
+        QVERIFY(cancelled.contains({queries.first().first()}));
+        f.app.navigate(Page::Player);
+        QTRY_VERIFY(details->isVisible());
+        QCOMPARE(f.app.state().item.id, item.id);
+        QCOMPARE(resolves.size(), 1);
+
+        emit details->activated(related);
+        QTRY_COMPARE(resolves.size(), 2);
+        QCOMPARE(f.app.state().item.id, related.id);
+        QVERIFY(!details->isVisible());
+        emit f.app.windowRequested("back");
+        QCOMPARE(f.stack->currentWidget(), f.catalog);
+        source.item = related;
+        emit f.app.resolved(resolves.last().first().toULongLong(), source);
+        QApplication::processEvents();
+        QVERIFY(!details->isVisible());
+        QCOMPARE(f.stack->currentWidget(), f.catalog);
+        QCOMPARE(resolves.size(), 2);
+    }
+
+    void queueTransitionToMusicRetiresVideoDetails() {
+        Fixture f;
+        const auto first = video("watch000003");
+        auto song = video("music000001");
+        song.kind = Kind::Song;
+        QSignalSpy resolves(&f.app, &App::resolveRequested);
+        f.app.playQueue({first, song});
+        QTRY_COMPARE(resolves.size(), 1);
+        Source source;
+        source.item = first;
+        source.url = QUrl("https://fixture.invalid/stream");
+        emit f.app.resolved(resolves.first().first().toULongLong(), source);
+        auto *details = f.window->findChild<Details *>();
+        QTRY_VERIFY(details && details->isVisible());
+        f.app.next();
+        QTRY_COMPARE(resolves.size(), 2);
+        QCOMPARE(f.app.state().item.id, song.id);
+        QVERIFY(!details->isVisible());
+        QVERIFY(f.views.player->isVisible());
+        emit f.app.windowRequested("back");
+        QCOMPARE(f.stack->currentWidget(), f.catalog);
+    }
+
+    void retiredAccountDoesNotReopenWatchComments() {
+        Fixture f;
+        f.store.setInstances({instance()});
+        f.app.navigate(Page::Downloads);
+        QSignalSpy resolves(&f.app, &App::resolveRequested);
+        QSignalSpy queries(&f.app, &App::queryRequested);
+        Source source;
+        source.item = video("watch000004");
+        source.item.isPublic = false;
+        source.item.extra["authenticated"] = true;
+        source.item.instanceId = "fixture";
+        source.url = QUrl("https://fixture.invalid/stream");
+        f.app.play(source.item);
+        QTRY_COMPARE(resolves.size(), 1);
+        emit f.app.resolved(resolves.first().first().toULongLong(), source);
+        auto state = f.app.state();
+        state.status = PlaybackStatus::Playing;
+        f.app.updateState(state);
+        auto *details = f.window->findChild<Details *>();
+        QTRY_VERIFY(details && details->isVisible());
+        QTRY_COMPARE(queries.size(), 1);
+        emit f.app.windowRequested("back");
+        emit f.app.accountSessionChanged("fixture", false);
+        f.app.navigate(Page::Player);
+        QApplication::processEvents();
+        QVERIFY(f.views.player->isVisible());
+        QVERIFY(!details->isVisible());
+        QCOMPARE(queries.size(), 1);
+
+        QSignalSpy plays(&f.app, &App::playRequested);
+        f.app.play(source.item);
+        QTRY_COMPARE(resolves.size(), 2);
+        emit f.app.accountSessionChanged("fixture", true);
+        emit f.app.resolved(resolves.last().first().toULongLong(), source);
+        f.app.navigate(Page::Player);
+        QApplication::processEvents();
+        QVERIFY(plays.isEmpty());
+        QVERIFY(!details->isVisible());
+        QCOMPARE(queries.size(), 1);
+    }
+
     void statusMessagesDoNotMovePageControls() {
         Fixture f;
         f.window->resize(640, 480);
         f.app.navigate(Page::Playlists);
         auto *notice = f.window->findChild<QLabel *>("notice");
         QVERIFY(notice && !notice->isVisible());
+        QVERIFY(!notice->parentWidget()->isVisible());
         QApplication::processEvents();
         const auto before = f.stack->geometry();
         f.app.notice("Saved to a playlist with a name that wraps on a narrow desktop window.");
@@ -101,9 +253,11 @@ private slots:
         f.app.notice("Generated confirmation message");
         QApplication::processEvents();
         QVERIFY(notice->height() >= notice->heightForWidth(notice->width()));
+        QVERIFY(notice->parentWidget()->height() < f.stack->height());
         QCOMPARE(f.stack->geometry(), before);
         f.app.notice({});
         QTRY_VERIFY(!notice->isVisible());
+        QVERIFY(!notice->parentWidget()->isVisible());
         QCOMPARE(f.stack->geometry(), before);
     }
 
@@ -234,6 +388,23 @@ private slots:
         song.id = "new-track";
         emit f.catalog->actionRequested("later", song);
         QVERIFY(!records("musicSaves").contains(song.id));
+    }
+
+    void betaBadgeStaysVisibleWhenSidebarCollapses() {
+        Fixture f;
+        auto *sidebar = f.window->findChild<Sidebar *>();
+        auto *badge = f.window->findChild<QLabel *>("betaBadge");
+        QVERIFY(sidebar && badge);
+        QCOMPARE(badge->text(), QStringLiteral("BETA"));
+        QVERIFY(f.window->windowTitle().contains("Beta", Qt::CaseInsensitive));
+        for (int width : {1280, 640, 1280}) {
+            f.window->resize(width, 480);
+            QTRY_COMPARE(sidebar->isCompact(), width == 640);
+            QTRY_VERIFY(badge->isVisible() && badge->width() >= badge->sizeHint().width());
+            QTRY_COMPARE(badge->visibleRegion().boundingRect(), badge->rect());
+            QVERIFY(badge->mapTo(f.window.get(), badge->rect().bottomLeft()).y()
+                    < f.stack->mapTo(f.window.get(), QPoint()).y());
+        }
     }
 
     void adaptiveShellAndModuleOwnership() {

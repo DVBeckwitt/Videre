@@ -375,9 +375,13 @@ private slots:
     }
 
     void linuxReleases() {
-        QCOMPARE(linuxAsset(), QSysInfo::buildCpuArchitecture() == "arm64"
-                                   ? QString("videre-linux-arm64.tar.gz")
-                                   : QString("videre-linux-x64.tar.gz"));
+        const bool arm = QSysInfo::buildCpuArchitecture() == "arm64";
+        QCOMPARE(linuxAsset(), arm ? "videre-linux-arm64-beta.tar.gz" : "videre-linux-x64-beta.tar.gz");
+        const auto standard = release("v1.10.0", arm ? "videre-linux-arm64.tar.gz" : "videre-linux-x64.tar.gz");
+        const auto upgrade = latest(QJsonDocument(standard), "1.9.9");
+        QVERIFY(upgrade && upgrade->newer);
+        const auto other = release("v1.10.0", arm ? "videre-linux-x64-beta.tar.gz" : "videre-linux-arm64-beta.tar.gz");
+        QVERIFY(!latest(QJsonDocument(other), "1.9.9"));
         QCOMPARE(releasesEndpoint("1.2.3+9"),
                  QUrl("https://api.github.com/repos/DVBeckwitt/Videre/releases/latest"));
         QCOMPARE(releasesEndpoint("1.2.3-beta.7"),

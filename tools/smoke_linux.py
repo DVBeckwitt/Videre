@@ -19,10 +19,10 @@ BOOT_FAILURE = re.compile(
 )
 
 
-def visible_window(pid):
+def visible_window(pid, title_pattern="^Videre$"):
     result = subprocess.run(
         ["xdotool", "search", "--onlyvisible", "--all", "--pid", str(pid),
-         "--name", "^Videre$"],
+         "--name", title_pattern],
         capture_output=True, text=True, timeout=3,
     )
     if result.returncode == 0:

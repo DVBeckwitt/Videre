@@ -5,6 +5,7 @@
 #include <QWidget>
 
 class QAbstractButton;
+class QBoxLayout;
 class QLabel;
 class QLineEdit;
 class QScrollArea;
@@ -36,6 +37,7 @@ signals:
     void toggleRequested();
 
 private:
+    QBoxLayout *top;
     QScrollArea *scroll;
     QVBoxLayout *list;
     QLabel *brand;

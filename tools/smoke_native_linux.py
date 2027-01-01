@@ -11,6 +11,9 @@ import time
 from smoke_linux import APP_ID, SAMPLE_HEIGHT, SAMPLE_WIDTH, has_test_bars, media_session, visible_window
 
 
+NATIVE_TITLE = r"^Videre \(Beta\)$"
+
+
 def wait_for(app, check, description, timeout=20):
     end = time.monotonic() + timeout
     while time.monotonic() < end:
@@ -77,7 +80,7 @@ def check(executable, env, wayland, path, second=None):
             wait_for(app, lambda: media_session(app.pid), "MPRIS player")
             window = None
             if not wayland:
-                window = wait_for(app, lambda: visible_window(app.pid), "visible X11 window")
+                window = wait_for(app, lambda: visible_window(app.pid, NATIVE_TITLE), "visible X11 window")
             print(f"Ready in {time.monotonic() - started:.3f} seconds", flush=True)
             assert_playing(app, path.stem)
             if second:
@@ -93,7 +96,7 @@ def check(executable, env, wayland, path, second=None):
                     raise RuntimeError("Seeking unexpectedly resumed playback")
                 subprocess.run([executable, second.as_uri()], env=env, check=True, timeout=10)
                 assert_playing(app, second.stem)
-                if window and visible_window(app.pid) != window:
+                if window and visible_window(app.pid, NATIVE_TITLE) != window:
                     raise RuntimeError("Secondary launch changed the primary window")
             call(app, "org.mpris.MediaPlayer2.Quit")
             if app.wait(timeout=12):

@@ -9,6 +9,7 @@
 #include "VideoFilters.h"
 #include "core/community.h"
 #include "core/discovery.h"
+#include "core/durable.h"
 #include "core/modules.h"
 #include "recommendations/preferences.h"
 #include "recommendations/profile_signals.h"
@@ -19,6 +20,7 @@
 #include <QDialogButtonBox>
 #include <QFileDialog>
 #include <QFormLayout>
+#include <QGridLayout>
 #include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
@@ -27,7 +29,7 @@
 #include <QRandomGenerator>
 #include <QScreen>
 #include <QShortcut>
-#include <QStackedLayout>
+#include <QSplitter>
 #include <QStackedWidget>
 #include <QStyle>
 #include <QTimer>
@@ -78,6 +80,91 @@ bool partialPlayback(qint64 positionMs, qint64 durationMs) {
     return positionMs > 0 && positionMs < durationMs - durationMs / 10;
 }
 
+class FlowWatchLayout final : public QWidget {
+public:
+    FlowWatchLayout(QStackedWidget *pages, Details *details, QWidget *metadata)
+        : pages_(pages), details_(details), metadata_(metadata) {
+        row_->setContentsMargins(0, 0, 0, 0);
+        row_->setSpacing(paneGap);
+        column_->setChildrenCollapsible(false);
+        column_->addWidget(pages_);
+        row_->addWidget(column_, 1);
+    }
+
+    bool active() const { return details_->parentWidget() == column_; }
+
+    void open(const MediaItem &item) {
+        clear();
+        pages_->removeWidget(details_);
+        column_->addWidget(details_);
+        if (metadata_)
+            metadata_->hide();
+        details_->setMinimumHeight(4 * details_->fontMetrics().lineSpacing());
+        details_->showVideo(item, true);
+        details_->show();
+        updatePane();
+        column_->setSizes({height() * 2 / 3, height() / 3});
+    }
+
+    void clear() {
+        if (!active())
+            return;
+        dock(false);
+        details_->clear();
+        details_->hide();
+        details_->setMinimumHeight(0);
+        pages_->addWidget(details_);
+        pages_->setMinimumHeight(0);
+        if (metadata_)
+            metadata_->show();
+    }
+
+protected:
+    void resizeEvent(QResizeEvent *event) override {
+        QWidget::resizeEvent(event);
+        if (active())
+            updatePane();
+    }
+
+private:
+    void updatePane() {
+        const int available = height() - details_->minimumHeight() - column_->handleWidth();
+        const int playerHeight = pages_->currentWidget()->minimumSizeHint().height();
+        pages_->setMinimumHeight(qMax(0, qMin(available, playerHeight)));
+        const QSize viewport = window()->size();
+        const bool wide = viewport.height() >= 480 && viewport.width() >= 840
+            && viewport.width() > viewport.height() && width() >= 2 * paneWidth + paneGap;
+        dock(wide && !details_->relatedPane()->isHidden());
+    }
+
+    void dock(bool enabled) {
+        if (docked_ == enabled)
+            return;
+        docked_ = enabled;
+        auto *pane = details_->relatedPane();
+        if (enabled) {
+            details_->setRelatedDocked(true);
+            pane->setFixedWidth(paneWidth);
+            row_->addWidget(pane);
+            pane->show();
+        } else {
+            row_->removeWidget(pane);
+            pane->setMinimumWidth(0);
+            pane->setMaximumWidth(QWIDGETSIZE_MAX);
+            details_->setRelatedDocked(false);
+        }
+    }
+
+    static constexpr int paneWidth = 360;
+    static constexpr int paneGap = 24;
+    QStackedWidget *pages_;
+    Details *details_;
+    QWidget *metadata_;
+    QHBoxLayout *row_ = new QHBoxLayout(this);
+    QSplitter *column_ = new QSplitter(Qt::Vertical);
+    bool docked_ = false;
+};
+
 class MainWindow final : public QMainWindow {
 public:
     MainWindow(App &app, const Views &views);
@@ -97,6 +184,7 @@ private:
     void showShortcuts();
     void syncLayout();
     void syncTransport();
+    void showPlayingVideo();
     void updateDiscovery();
     void renderDiscovery();
     void refreshRoute(const QString &route);
@@ -129,7 +217,10 @@ private:
     Catalog *catalog_;
     Browser *browser_;
     Details *details_;
+    FlowWatchLayout *watch_;
+    bool watchRetired_ = false;
     Settings *settings_ = nullptr;
+    QWidget *noticeArea_ = new QWidget;
     QLabel *notice_ = new QLabel;
     QTimer noticeTimer_;
     QTimer continueRefresh_;
@@ -148,7 +239,7 @@ private:
 MainWindow::MainWindow(App &app, const Views &views)
     : app_(app), store_(app.store()), views_(views), catalog_(new Catalog(app)),
       browser_(new Browser(app, catalog_)), details_(new Details(app)) {
-    setWindowTitle(tr("Videre"));
+    setWindowTitle(QStringLiteral("Videre (Beta)"));
     setObjectName("mainWindow");
     const auto edge = style()->pixelMetric(QStyle::PM_LayoutLeftMargin, nullptr, this);
     const auto title = style()->pixelMetric(QStyle::PM_TitleBarHeight, nullptr, this);
@@ -205,11 +296,27 @@ MainWindow::MainWindow(App &app, const Views &views)
     connect(&app_, &App::navigationRequested, this, &MainWindow::navigate);
     connect(&app_, &App::windowRequested, this, &MainWindow::windowAction);
     connect(&app_, &App::notification, this, &MainWindow::notify);
-    connect(&app_, &App::stateChanged, this, &MainWindow::syncTransport);
+    connect(&app_, &App::playRequested, this, [this] {
+        watchRetired_ = false;
+        showPlayingVideo();
+    });
+    connect(&app_, &App::stateChanged, this, [this](const PlayerState &state) {
+        if (watch_->active() && (state.item.kind != Kind::Video || state.item.id != current_.item.id
+                                 || state.item.instanceId != current_.item.instanceId))
+            watch_->clear();
+        syncTransport();
+    });
     connect(&app_, &App::queueChanged, this, &MainWindow::syncTransport);
     connect(&app_, &App::accountSessionChanged, this, [this](const QString &instanceId) {
+        const auto &playing = app_.state().item;
+        if (playing.kind == Kind::Video && playing.instanceId == instanceId && authenticatedOrigin(playing.extra)) {
+            watchRetired_ = true;
+            watch_->clear();
+            if (app_.state().status == PlaybackStatus::Loading && app_.source().url.isEmpty())
+                app_.stop();
+        }
         const auto retired = [&](const Location &location) {
-            return location.item.instanceId == instanceId && location.item.extra.value("authenticated").toBool();
+            return location.item.instanceId == instanceId && authenticatedOrigin(location.item.extra);
         };
         history_.removeIf(retired);
         forward_.removeIf(retired);
@@ -327,9 +434,9 @@ void MainWindow::setUpContent() {
     notice_->setMargin(8);
     notice_->setBackgroundRole(QPalette::AlternateBase);
     notice_->setAutoFillBackground(true);
-    notice_->hide();
+    noticeArea_->hide();
     noticeTimer_.setSingleShot(true);
-    connect(&noticeTimer_, &QTimer::timeout, notice_, &QLabel::hide);
+    connect(&noticeTimer_, &QTimer::timeout, noticeArea_, &QWidget::hide);
     auto *pane = new QWidget;
     auto *pages = new QHBoxLayout(pane);
     pages->setSpacing(0);
@@ -338,7 +445,8 @@ void MainWindow::setUpContent() {
     stack_->addWidget(catalog_);
     stack_->addWidget(details_);
     pages->setContentsMargins(0, 0, 0, 0);
-    pages->addWidget(stack_, 1);
+    watch_ = new FlowWatchLayout(stack_, details_, views_.playerMetadata);
+    pages->addWidget(watch_, 1);
     pages_ = {{"library", views_.localMusic}, {"player", views_.player},
               {"downloads", views_.downloads}, {"podcasts", views_.podcasts}};
     for (auto *page : std::as_const(pages_)) {
@@ -349,17 +457,13 @@ void MainWindow::setUpContent() {
         pages->addWidget(views_.queue);
         views_.queue->hide();
     }
-    auto *overlay = new QWidget;
-    overlay->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Ignored);
-    overlay->setAttribute(Qt::WA_TransparentForMouseEvents);
-    auto *messages = new QVBoxLayout(overlay);
-    messages->addStretch();
+    noticeArea_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    noticeArea_->setAttribute(Qt::WA_TransparentForMouseEvents);
+    auto *messages = new QVBoxLayout(noticeArea_);
     messages->addWidget(notice_);
-    auto *layers = new QStackedLayout;
-    layers->setStackingMode(QStackedLayout::StackAll);
-    layers->addWidget(pane);
-    layers->addWidget(overlay);
-    layers->setCurrentWidget(overlay);
+    auto *layers = new QGridLayout;
+    layers->addWidget(pane, 0, 0);
+    layers->addWidget(noticeArea_, 0, 0, Qt::AlignBottom);
     body->addLayout(layers, 1);
     shell->addLayout(body, 1);
     layout->addLayout(shell, 1);
@@ -397,6 +501,7 @@ void MainWindow::openStartupPage() {
 }
 
 void MainWindow::resetProfile() {
+    watch_->clear();
     current_ = {};
     updateDiscovery();
     history_.clear();
@@ -406,7 +511,7 @@ void MainWindow::resetProfile() {
     header_->setQuery({});
     noticeTimer_.stop();
     notice_->clear();
-    notice_->hide();
+    noticeArea_->hide();
     queueOpen_ = false;
     if (settings_) {
         stack_->removeWidget(settings_);
@@ -548,10 +653,21 @@ void MainWindow::renderDiscovery() {
     discovery_->chosen = [actions = std::move(actions)](int index) { actions.at(index)(); };
 }
 
+void MainWindow::showPlayingVideo() {
+    if (current_.route != "player")
+        return;
+    const auto &item = app_.state().item;
+    current_.item = item;
+    const auto &source = app_.source();
+    if (!watchRetired_ && item.kind == Kind::Video && !item.id.isEmpty() && !source.url.isEmpty()
+        && !source.url.isLocalFile() && !item.url.isLocalFile() && source.item.key() == item.key())
+        watch_->open(item);
+}
+
 void MainWindow::syncTransport() {
     if (!views_.transport)
         return;
-    const bool visible = (current_.route != "player" || stack_->isHidden())
+    const bool visible = (current_.route != "player" || watch_->isHidden())
         && (app_.state().status != PlaybackStatus::Stopped || !app_.queue().isEmpty());
     if (visible == views_.transport->isHidden())
         views_.transport->setVisible(visible);
@@ -570,7 +686,7 @@ void MainWindow::syncLayout() {
     }
     const int available = width() - sidebar_->width();
     const bool replacePage = queueOpen_ && available < contentWidth + queueWidth;
-    stack_->setVisible(!replacePage);
+    watch_->setVisible(!replacePage);
     views_.queue->setMaximumWidth(replacePage ? QWIDGETSIZE_MAX : queueWidth);
     views_.queue->setVisible(queueOpen_);
     syncTransport();
@@ -637,6 +753,14 @@ void MainWindow::navigate(Page page, const MediaItem &item) {
     } else if (page == Page::Search) {
         search(item.title, item.extra.value("music").toBool());
     } else if (page == Page::Details) {
+        const auto &playing = app_.state().item;
+        if (item.kind == Kind::Video && !item.id.isEmpty() && item.key() == playing.key()
+            && item.instanceId == playing.instanceId && !app_.source().url.isEmpty()
+            && !app_.source().url.isLocalFile()) {
+            if (!watch_->active())
+                go("player", playing);
+            return;
+        }
         const auto localPrefix = QStringLiteral("playlist:");
         if (item.id.startsWith(localPrefix)) {
             if (item.kind == Kind::Playlist && item.extra.value("profileId").toString() == store_.profileId()
@@ -659,6 +783,7 @@ void MainWindow::navigate(Page page, const MediaItem &item) {
 }
 
 void MainWindow::showLocation(const Location &location, bool allowResume) {
+    watch_->clear();
     if (stack_->currentWidget() == details_)
         details_->clear();
     if (stack_->currentWidget() == catalog_ && !browser_->canResume(current_.route, current_.item))
@@ -666,6 +791,8 @@ void MainWindow::showLocation(const Location &location, bool allowResume) {
     else
         browser_->cancel();
     current_ = location;
+    if (current_.route == "player")
+        current_.item = app_.state().item;
     updateDiscovery();
     const auto &route = current_.route;
     const auto &item = current_.item;
@@ -686,6 +813,8 @@ void MainWindow::showLocation(const Location &location, bool allowResume) {
         stack_->setCurrentWidget(settings_);
     } else if (auto *page = pages_.value(route)) {
         stack_->setCurrentWidget(page);
+        if (route == "player")
+            showPlayingVideo();
     } else if (current_.isDetail()) {
         stack_->setCurrentWidget(details_);
         if (route == "channel")
@@ -710,7 +839,7 @@ void MainWindow::go(const QString &route, const MediaItem &item) {
         return;
     }
     Location next{route, item};
-    if (!current_.route.isEmpty() && current_ != next) {
+    if (!current_.route.isEmpty() && current_ != next && !(current_.route == "player" && route == "player")) {
         constexpr int historyLimit = 64;
         if (history_.size() == historyLimit)
             history_.removeFirst();
@@ -763,9 +892,11 @@ void MainWindow::playAll(Items items, bool shuffle) {
 
 void MainWindow::notify(const QString &text) {
     notice_->setText(text);
-    notice_->setVisible(!text.isEmpty());
-    if (!text.isEmpty())
+    noticeArea_->setVisible(!text.isEmpty());
+    if (!text.isEmpty()) {
+        noticeArea_->raise();
         noticeTimer_.start(6s);
+    }
 }
 
 void MainWindow::windowAction(const QString &action) {

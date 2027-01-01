@@ -15,6 +15,7 @@
 #include <QMessageBox>
 #include <QPlainTextEdit>
 #include <QPushButton>
+#include <QScrollArea>
 #include <QScrollBar>
 #include <QSignalSpy>
 #include <QTabWidget>
@@ -73,7 +74,6 @@ struct Fixture {
     Details view{app};
     QSignalSpy queries{&app, &App::queryRequested};
     QSignalSpy cancelled{&app, &App::cancelRequested};
-    QTabWidget *tabs = view.findChild<QTabWidget *>();
 
     Fixture() {
         view.resize(850, 520);
@@ -83,6 +83,20 @@ struct Fixture {
     Query query() const { return queries.last().last().value<Query>(); }
     quint64 id() const { return queries.last().first().toULongLong(); }
     void respond(const Result &result) { emit app.queryFinished(id(), result); }
+
+    bool sectionVisible(const QString &name) {
+        auto *toggle = control<QToolButton>(view, name);
+        return toggle && toggle->isVisible();
+    }
+
+    bool toggleSection(const QString &name) {
+        auto *toggle = control<QToolButton>(view, name);
+        if (!toggle || !toggle->isVisible() || !toggle->isEnabled())
+            return false;
+        const bool wasOpen = toggle->isChecked();
+        toggle->click();
+        return toggle->isChecked() != wasOpen;
+    }
 };
 
 }
@@ -159,8 +173,7 @@ private slots:
         QCOMPARE(creator.kind, Kind::Channel);
         f.store.save("subscriptions", creator);
         QCOMPARE(subscribe->text(), "Unsubscribe");
-        f.tabs->setCurrentIndex(1);
-        auto *results = f.tabs->currentWidget()->findChild<QListView *>("catalogResults");
+        auto *results = f.view.findChild<QListView *>("catalogResults");
         QVERIFY(results && results->isVisible());
         QCOMPARE(results->model()->rowCount(), 1);
         QCOMPARE(results->model()->index(0, 0).data(Qt::DisplayRole).toString(), response.items.at(1).title);
@@ -265,9 +278,8 @@ private slots:
         related.instanceId.clear();
         page.items = {item, related};
         f.respond(page);
-        f.tabs->setCurrentIndex(1);
-        auto *list = f.tabs->currentWidget()->findChild<QListView *>("catalogResults");
-        QVERIFY(list);
+        auto *list = f.view.findChild<QListView *>("catalogResults");
+        QVERIFY(list && list->isVisible());
         QCOMPARE(list->model()->rowCount(), 1);
         QSignalSpy activated(&f.view, &Details::activated);
         list->setCurrentIndex(list->model()->index(0, 0));
@@ -300,7 +312,8 @@ private slots:
         QCOMPARE(f.queries.size(), 0);
         QCOMPARE(images.size(), 0);
         QVERIFY(!button(f.view, "Play") && !button(f.view, "Subscribe"));
-        QVERIFY(!f.tabs->isTabVisible(2) && !f.tabs->isTabVisible(3));
+        QVERIFY(!f.sectionVisible("Comments"));
+        QVERIFY(!f.sectionVisible("Transcript"));
         auto *description = control<QTextBrowser>(f.view, "Description");
         QVERIFY(description && description->toPlainText().contains("original instance"));
         item.kind = Kind::Channel;
@@ -316,6 +329,141 @@ private slots:
         QVERIFY(more && more->isVisible());
     }
 
+    void onlyChannelsUseTabsAndSwitchingPagesClearsTheVideo() {
+        Fixture f;
+        auto item = video();
+        f.view.showVideo(item);
+        QTRY_COMPARE(f.queries.size(), 1);
+        auto *tabs = f.view.findChild<QTabWidget *>();
+        QVERIFY(!tabs || !tabs->isVisible());
+        auto *flow = f.view.findChild<QScrollArea *>("flowWatch");
+        QVERIFY(flow && flow->isVisible());
+        QVERIFY(f.toggleSection("Comments"));
+        QTRY_COMPARE(f.queries.size(), 2);
+        const auto pending = f.id();
+        auto channel = video("channel-id");
+        channel.kind = Kind::Channel;
+        channel.description = "About the channel";
+        f.view.showChannel(channel);
+        QTRY_COMPARE(f.queries.size(), 3);
+        QCOMPARE(f.query().type, QueryType::Channel);
+        QVERIFY(f.cancelled.contains({QVariant::fromValue(pending)}));
+        QVERIFY(!f.sectionVisible("Comments"));
+        tabs = f.view.findChild<QTabWidget *>();
+        QVERIFY(tabs && tabs->isVisible());
+        QCOMPARE(tabs->tabText(tabs->currentIndex()), "Browse");
+        Result channelPage;
+        channelPage.extra["channel"] = channel.toJson();
+        channelPage.items = {item};
+        f.respond(channelPage);
+        tabs->setCurrentIndex(0);
+        auto *description = control<QTextBrowser>(f.view, "Description");
+        QVERIFY(description && description->isVisible());
+        QCOMPARE(description->toPlainText(), channel.description);
+        f.view.showVideo(video("testvideo02"));
+        QTRY_COMPARE(f.queries.size(), 4);
+        QVERIFY(flow->isVisible() && !tabs->isVisible());
+        QVERIFY(!description->toPlainText().contains(channel.description));
+        QVERIFY(f.toggleSection("Comments"));
+        QTRY_COMPARE(f.queries.size(), 5);
+        QCOMPARE(f.query().id, "testvideo02");
+        MediaItem comment;
+        comment.kind = Kind::Comment;
+        comment.description = "Old discussion";
+        Result stale;
+        stale.items = {comment};
+        emit f.app.queryFinished(pending, stale);
+        auto *comments = control<QTextBrowser>(f.view, "Comments");
+        QVERIFY(comments && comments->isVisible());
+        QVERIFY(!comments->toPlainText().contains(comment.description));
+    }
+
+    void playingVideoShowsDescriptionChaptersAndCommentsTogether() {
+        Fixture f;
+        QSignalSpy seeks(&f.app, &App::seekRequested);
+        QSignalSpy resolves(&f.app, &App::resolveRequested);
+        QSignalSpy images(&f.app, &App::imageRequested);
+        auto item = video();
+        item.thumbnail = QUrl("https://fixture.invalid/art");
+        item.description = QString("A line of the description\n").repeated(10) + "Last line";
+        item.extra["chapters"] = QJsonArray{QJsonObject{{"startMs", 0}, {"title", "Intro"}},
+                                            QJsonObject{{"startMs", 30000}, {"title", "Demo"}}};
+        PlayerState state;
+        state.item = item;
+        state.status = PlaybackStatus::Loading;
+        state.durationMs = item.durationMs;
+        f.app.updateState(state);
+        f.view.showVideo(item, true);
+        QCoreApplication::processEvents();
+        QVERIFY(f.queries.isEmpty());
+        QVERIFY(images.isEmpty());
+        QVERIFY(!button(f.view, "Play"));
+        auto *artwork = f.view.findChild<QWidget *>("detailArtwork");
+        QVERIFY(artwork && !artwork->isVisible());
+        state.status = PlaybackStatus::Playing;
+        state.seekable = state.hasVideo = true;
+        f.app.updateState(state);
+        QTRY_COMPARE(f.queries.size(), 1);
+        QCOMPARE(f.query().type, QueryType::Comments);
+        QCOMPARE(f.query().id, item.id);
+        QCOMPARE(f.query().instanceId, item.instanceId);
+        MediaItem comment;
+        comment.kind = Kind::Comment;
+        comment.title = "Viewer";
+        comment.description = "See 0:42";
+        Result result;
+        result.items = {comment};
+        f.respond(result);
+        auto *flow = f.view.findChild<QScrollArea *>("flowWatch");
+        QVERIFY(flow && flow->isVisible());
+        auto *description = control<QTextBrowser>(*flow, "Description");
+        auto *chapters = flow->findChild<QListWidget *>("watchChapters");
+        auto *preview = flow->findChild<QLabel *>("watchCommentPreview");
+        QVERIFY(description && description->isVisible());
+        QCOMPARE(description->toPlainText(), item.description);
+        QVERIFY(chapters && chapters->isVisible());
+        QCOMPARE(chapters->count(), 2);
+        QVERIFY(preview && preview->isVisible());
+        QVERIFY(preview->text().contains(comment.description));
+        const int collapsed = description->height();
+        QVERIFY(f.toggleSection("Description"));
+        QTRY_VERIFY(description->height() > collapsed);
+        QVERIFY(chapters->isVisible() && preview->isVisible());
+        QVERIFY(f.toggleSection("Description"));
+        QTRY_COMPARE(description->height(), collapsed);
+        flow->ensureWidgetVisible(chapters);
+        const auto target = chapters->visualItemRect(chapters->item(1)).center();
+        QVERIFY(chapters->viewport()->rect().contains(target));
+        QTest::mouseClick(chapters->viewport(), Qt::LeftButton, {}, target);
+        QCOMPARE(seeks.size(), 1);
+        QCOMPARE(seeks.last().first().toLongLong(), 30000);
+        state.positionMs = 30000;
+        f.app.updateState(state);
+        auto *current = flow->findChild<QLabel *>("watchCurrentChapter");
+        QVERIFY(current && current->text().contains("Demo"));
+        chapters->setCurrentRow(0);
+        chapters->setFocus();
+        QTest::keyClick(chapters, Qt::Key_Return);
+        QCOMPARE(seeks.size(), 2);
+        QCOMPARE(seeks.last().first().toLongLong(), 0);
+        flow->ensureWidgetVisible(preview);
+        QTest::mouseClick(preview, Qt::LeftButton);
+        QVERIFY(!preview->isVisible());
+        auto *comments = control<QTextBrowser>(*flow, "Comments");
+        QVERIFY(comments && comments->isVisible());
+        QVERIFY(description->isVisible() && chapters->isVisible());
+        const auto href = comments->document()->find("0:42").charFormat().anchorHref();
+        QCOMPARE(href, "timestamp:42000");
+        emit comments->anchorClicked(QUrl(href));
+        QCOMPARE(seeks.size(), 3);
+        QCOMPARE(seeks.last().first().toLongLong(), 42000);
+        state.status = PlaybackStatus::Paused;
+        f.app.updateState(state);
+        QCoreApplication::processEvents();
+        QVERIFY(resolves.isEmpty());
+        QCOMPARE(f.queries.size(), 1);
+    }
+
     void commentsAreLazyPaginatedAndRetryable() {
         Fixture f;
         auto item = video();
@@ -325,7 +473,7 @@ private slots:
         metadata.items = {item};
         f.respond(metadata);
         QTRY_COMPARE(f.queries.size(), 1);
-        f.tabs->setCurrentIndex(2);
+        QVERIFY(f.toggleSection("Comments"));
         QTRY_COMPARE(f.queries.size(), 2);
         QCOMPARE(f.query().type, QueryType::Comments);
         QCOMPARE(f.query().options.value("sort").toString(), "top");
@@ -369,8 +517,11 @@ private slots:
         const auto replyId = f.id();
         dialog->reject();
         QVERIFY(f.cancelled.contains({QVariant::fromValue(replyId)}));
-        f.tabs->setCurrentIndex(0);
-        f.tabs->setCurrentIndex(2);
+        QVERIFY(f.toggleSection("Comments"));
+        QVERIFY(!comments->isVisible());
+        QVERIFY(f.toggleSection("Comments"));
+        QVERIFY(comments->isVisible());
+        QCoreApplication::processEvents();
         QCOMPARE(f.id(), replyId);
         auto *sort = control<QComboBox>(f.view, "Sort comments");
         QVERIFY(sort);
@@ -389,7 +540,7 @@ private slots:
         Result metadata;
         metadata.items = {item};
         f.respond(metadata);
-        f.tabs->setCurrentIndex(2);
+        QVERIFY(f.toggleSection("Comments"));
         QTRY_COMPARE(f.queries.size(), 2);
         auto *sort = control<QComboBox>(f.view, "Sort comments");
         auto *panel = control<QTextBrowser>(f.view, "Comments");
@@ -499,7 +650,7 @@ private slots:
         Fixture f;
         f.view.showVideo(video());
         QTRY_COMPARE(f.queries.size(), 1);
-        f.tabs->setCurrentIndex(2);
+        QVERIFY(f.toggleSection("Comments"));
         QTRY_COMPARE(f.queries.size(), 2);
         auto *sort = control<QComboBox>(f.view, "Sort comments");
         QVERIFY(sort);
@@ -520,7 +671,7 @@ private slots:
         auto live = video("testvideo02");
         live.live = true;
         f.view.showVideo(live);
-        f.tabs->setCurrentIndex(2);
+        QVERIFY(f.toggleSection("Comments"));
         QCOMPARE(sort->findData("timed"), -1);
         QVERIFY(!button(f.view, "Follow playback"));
     }
@@ -528,6 +679,7 @@ private slots:
     void originalTimestampsOpenOriginalDuringSponsorCut_data() {
         QTest::addColumn<QString>("panelName");
         QTest::newRow("description") << QString("Description");
+        QTest::newRow("chapter") << QString("Chapters");
         QTest::newRow("transcript") << QString("Transcript");
     }
 
@@ -536,6 +688,7 @@ private slots:
         Fixture f;
         auto item = video();
         item.description = "0:40 Intro";
+        item.extra["chapters"] = QJsonArray{QJsonObject{{"startMs", 40000}, {"title", "Intro"}}};
         item.extra["captions"] = QJsonArray{QJsonObject{{"label", "English"}}};
         f.app.updateState(playingSponsorCut(item));
         QCOMPARE(f.app.state().item.key(), item.key());
@@ -545,21 +698,28 @@ private slots:
         metadata.items = {item};
         f.respond(metadata);
         if (panelName == "Transcript") {
-            f.tabs->setCurrentIndex(3);
+            QVERIFY(f.toggleSection("Transcript"));
             QTRY_COMPARE(f.queries.size(), 2);
             QCOMPARE(f.query().type, QueryType::Lyrics);
             Result transcript;
             transcript.extra["lines"] = QJsonArray{QJsonObject{{"startMs", 40000}, {"text", "Intro"}}};
             f.respond(transcript);
         }
-        auto *panel = control<QTextBrowser>(f.view, panelName);
-        QVERIFY(panel && panel->isVisible());
-        const auto href = panel->document()->find("0:40").charFormat().anchorHref();
-        QCOMPARE(href, "timestamp:40000");
         QSignalSpy seek(&f.app, &App::seekRequested);
         QSignalSpy resolve(&f.app, &App::resolveRequested);
         QSignalSpy play(&f.app, &App::playRequested);
-        emit panel->anchorClicked(QUrl(href));
+        if (panelName == "Chapters") {
+            auto *chapters = f.view.findChild<QListWidget *>("watchChapters");
+            QVERIFY(chapters && chapters->isVisible());
+            QCOMPARE(chapters->count(), 1);
+            QTest::mouseClick(chapters->viewport(), Qt::LeftButton, {}, chapters->visualItemRect(chapters->item(0)).center());
+        } else {
+            auto *panel = control<QTextBrowser>(f.view, panelName);
+            QVERIFY(panel && panel->isVisible());
+            const auto href = panel->document()->find("0:40").charFormat().anchorHref();
+            QCOMPARE(href, "timestamp:40000");
+            emit panel->anchorClicked(QUrl(href));
+        }
         QVERIFY(seek.isEmpty());
         QTRY_COMPARE(resolve.size(), 1);
         Source source;
@@ -602,10 +762,13 @@ private slots:
         item.extra["chapters"] = QJsonArray{QJsonObject{{"title", "Part 1"}, {"startMs", 3000}}};
         page.items = {item};
         f.respond(page);
-        QVERIFY(description->toPlainText().contains("0:03"));
+        auto *chapters = f.view.findChild<QListWidget *>("watchChapters");
+        QVERIFY(chapters && chapters->isVisible());
+        QCOMPARE(chapters->count(), 1);
+        QVERIFY(chapters->item(0)->text().contains("0:03"));
+        QVERIFY(chapters->item(0)->text().contains("Part 1"));
         QTRY_COMPARE(f.queries.size(), 3);
-        QVERIFY(f.tabs->isTabVisible(3));
-        f.tabs->setCurrentIndex(3);
+        QVERIFY(f.toggleSection("Transcript"));
         QTRY_COMPARE(f.queries.size(), 4);
         QCOMPARE(f.query().type, QueryType::Lyrics);
         QCOMPARE(f.query().options.value("label").toString(), "English");
@@ -623,7 +786,7 @@ private slots:
         QCOMPARE(exports.first().at(0).value<MediaItem>().id, item.id);
         QCOMPARE(exports.first().at(1).toJsonArray(), lyrics.extra.value("lines").toArray());
         QCOMPARE(exports.first().at(2).toString(), "English");
-        f.tabs->setCurrentIndex(2);
+        QVERIFY(f.toggleSection("Comments"));
         QTRY_COMPARE(f.queries.size(), 5);
         auto pending = f.id();
         QVERIFY(f.store.switchProfile(f.store.addProfile("Other")));
@@ -644,7 +807,7 @@ private slots:
         f.view.showVideo(item);
         QTRY_COMPARE(f.queries.size(), 1);
         const auto details = f.id();
-        f.tabs->setCurrentIndex(3);
+        QVERIFY(f.toggleSection("Transcript"));
         QTRY_COMPARE(f.queries.size(), 2);
         auto *language = control<QComboBox>(f.view, "Transcript language");
         auto *save = f.view.findChild<QPushButton *>("exportTranscript");
@@ -1060,7 +1223,12 @@ private slots:
         profile.items = {video()};
         profile.continuation = "uploads";
         f.respond(profile);
-        QVERIFY(!f.tabs->isTabVisible(2));
+        auto *tabs = f.view.findChild<QTabWidget *>();
+        QVERIFY(tabs && tabs->isVisible());
+        QCOMPARE(tabs->count(), 2);
+        QCOMPARE(tabs->tabText(0), "About");
+        QCOMPARE(tabs->tabText(1), "Browse");
+        QCOMPARE(tabs->currentIndex(), 1);
         QVERIFY(!button(f.view, "Play"));
         auto *next = button(f.view, "Load more");
         QVERIFY(next);
@@ -1089,7 +1257,7 @@ private slots:
         QSignalSpy subscriptions(&f.view, &Details::subscribe);
         const auto note = [&](const MediaItem &item, bool edit) {
             f.view.showVideo(item);
-            f.tabs->setCurrentIndex(4);
+            QVERIFY(f.toggleSection("Notes"));
             if (edit) {
                 auto *panel = control<QTextBrowser>(f.view, "Video notes");
                 QVERIFY(panel);
@@ -1135,7 +1303,7 @@ private slots:
         const auto item = video();
         f.app.updateState(playingSponsorCut(item));
         f.view.showVideo(item);
-        f.tabs->setCurrentIndex(4);
+        QVERIFY(f.toggleSection("Notes"));
         auto *add = button(f.view, "Add note");
         QVERIFY(add);
         add->click();
@@ -1161,7 +1329,7 @@ private slots:
         state.seekable = true;
         f.app.updateState(state);
         f.view.showVideo(state.item);
-        f.tabs->setCurrentIndex(4);
+        QVERIFY(f.toggleSection("Notes"));
         auto *add = button(f.view, "Add note");
         QVERIFY(add);
         add->click();
@@ -1199,7 +1367,7 @@ private slots:
         QString error;
         QVERIFY2(f.store.importProfile(backup, true, &error), qPrintable(error));
         f.view.showVideo(state.item);
-        f.tabs->setCurrentIndex(4);
+        QVERIFY(f.toggleSection("Notes"));
         QVERIFY(panel->toPlainText().contains("Updated note"));
         emit panel->anchorClicked(QUrl("edit:0"));
         dialog = QApplication::activeModalWidget();
@@ -1219,7 +1387,7 @@ private slots:
         QVERIFY(!panel->toPlainText().contains("Updated note"));
     }
 
-    void preferencesSuppressArtworkAndOptionalTabs() {
+    void preferencesSuppressArtworkAndOptionalSections() {
         Fixture f;
         f.store.setSetting("showComments", false);
         f.store.setSetting("showRelated", false);
@@ -1235,9 +1403,22 @@ private slots:
         f.respond(page);
         QCoreApplication::processEvents();
         QCOMPARE(images.size(), 0);
-        QVERIFY(!f.tabs->isTabVisible(1));
-        QVERIFY(!f.tabs->isTabVisible(2));
-        QCOMPARE(f.tabs->currentIndex(), 0);
+        QCOMPARE(f.queries.size(), 1);
+        QVERIFY(!f.sectionVisible("Related"));
+        QVERIFY(!f.sectionVisible("Comments"));
+        auto *description = control<QTextBrowser>(f.view, "Description");
+        QVERIFY(description && description->isVisible());
+        PlayerState state;
+        state.item = item;
+        state.status = PlaybackStatus::Paused;
+        state.hasVideo = true;
+        f.app.updateState(state);
+        f.view.showVideo(item, true);
+        QCoreApplication::processEvents();
+        QCOMPARE(f.queries.size(), 1);
+        QVERIFY(!f.sectionVisible("Comments"));
+        QVERIFY(!f.sectionVisible("Related"));
+        QVERIFY(images.isEmpty());
     }
 
     void profileEditorAddsRenamesAndRemoves() {
@@ -1277,8 +1458,8 @@ private slots:
         const auto initial = f.store.profileId();
         const auto other = f.store.addProfile("Other");
         f.store.save("favorites", video());
-        showProfiles(f.app, &f.view);
-        auto *list = f.view.findChild<QListWidget *>();
+        auto *profiles = showProfiles(f.app, &f.view);
+        auto *list = profiles->findChild<QListWidget *>();
         QVERIFY(list);
         QCOMPARE(list->count(), 2);
         auto *remove = button(f.view, "Remove");

@@ -70,6 +70,14 @@ QPalette makePalette(const Colors &colors) {
 QString styleSheet(const Colors &colors) {
     return QStringLiteral(R"(
         QLabel#title { font-size: 18pt; font-weight: 700; }
+        QLabel#betaBadge {
+            background: palette(highlight);
+            color: palette(highlighted-text);
+            font-size: 8pt;
+            font-weight: 700;
+            border-radius: 5px;
+            padding: 2px 5px;
+        }
         QLabel#muted { color: %1; }
         QToolTip { border: 1px solid palette(mid); padding: 4px 8px; }
         QScrollArea#sidebarScroll QScrollBar:vertical { background: transparent; width: 8px; }

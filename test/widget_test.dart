@@ -87,6 +87,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 
 import 'music/music_recommendation_playability_fixture.dart';
+import 'support/fake_linux_network_manager.dart';
 import 'test_app_cubit.dart';
 import 'test_player_cubit.dart';
 import 'test_settings_cubit.dart';
@@ -1578,7 +1579,7 @@ void main() {
   testWidgets(
       'Linux desktop retains navigation and transport across routed pages',
       (tester) async {
-    debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+    FakeLinuxNetworkManager();
     try {
       await _pumpHomepage(tester, const Size(1280, 780));
       final sidebar = find.byType(DesktopSidebar);
@@ -1614,7 +1615,7 @@ void main() {
   testWidgets(
       'Linux desktop queue docks, resizes and overlays a narrow viewport',
       (tester) async {
-    debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+    FakeLinuxNetworkManager();
     try {
       await _pumpHomepage(tester, const Size(1440, 820), firstIndex: 3);
       expect(tester.widget<DesktopSidebar>(find.byType(DesktopSidebar)).current,

@@ -34,6 +34,7 @@ inline const QHash<QString, QString> &curatedTranslationKeys() {
         {"Recent searches", "searchHistory"},
         {"Desktop notifications", "notifications"},
         {"New subscription videos", "subscriptionNotificationTitle"},
+        {"Play videos when opened", "autoplayVideoOnLoad"},
         {"Play the next item in the queue", "autoplayQueue"},
         {"Region", "country"},
         {"Balanced", "musicMixBalanced"},

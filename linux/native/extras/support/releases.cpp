@@ -40,9 +40,12 @@ std::optional<Version> parse(const QString &value) {
 }
 
 bool uploaded(const QJsonArray &assets, const QString &asset) {
+    auto stableAsset = asset;
+    stableAsset.remove("-beta");
     for (const auto &entry : assets) {
         const auto file = entry.toObject();
-        if (file.value("name") == asset && file.value("state") == "uploaded")
+        const auto name = file.value("name");
+        if ((name == asset || name == stableAsset) && file.value("state") == "uploaded")
             return true;
     }
     return false;
@@ -66,9 +69,9 @@ QStringList noteVersions() {
 
 QString linuxAsset() {
     if (QSysInfo::buildCpuArchitecture() == "x86_64")
-        return "videre-linux-x64.tar.gz";
+        return "videre-linux-x64-beta.tar.gz";
     if (QSysInfo::buildCpuArchitecture() == "arm64")
-        return "videre-linux-arm64.tar.gz";
+        return "videre-linux-arm64-beta.tar.gz";
     return {};
 }
 

@@ -10,6 +10,7 @@ class QDialog;
 class QLabel;
 class QLineEdit;
 class QPushButton;
+class QScrollArea;
 class QTabWidget;
 class QTextBrowser;
 class QToolButton;
@@ -18,14 +19,18 @@ namespace videre {
 
 class Artwork;
 class Catalog;
+class ChapterList;
 class Discussion;
+class WatchSection;
 
 class Details final : public QWidget {
     Q_OBJECT
 public:
     explicit Details(App &app, QWidget *parent = nullptr);
-    void showVideo(const MediaItem &item);
+    void showVideo(const MediaItem &item, bool inPlayer = false);
     void showChannel(const MediaItem &item);
+    QWidget *relatedPane() const;
+    void setRelatedDocked(bool docked);
     void clear();
 
 signals:
@@ -35,7 +40,10 @@ signals:
     void subscribe(const videre::MediaItem &channel, bool enabled);
 
 private:
-    void open(const MediaItem &item, bool channel);
+    void open(const MediaItem &item, bool channel, bool inPlayer);
+    void setChannelLayout(bool channel);
+    void updatePlayback(const PlayerState &state);
+    void updateDescriptionHeight();
     void updateHeader();
     void updatePresentation();
     void updateStats();
@@ -58,6 +66,9 @@ private:
     MediaItem item_;
     MediaItem creator_;
     bool channel_ = false;
+    bool inPlayer_ = false;
+    bool relatedDocked_ = false;
+    bool previewPending_ = false;
     bool showThumbnails_ = true;
     Query mediaQuery_;
     quint64 mediaId_ = 0;
@@ -71,22 +82,30 @@ private:
     QPushButton *playButton_;
     QPushButton *subscribeButton_;
     QToolButton *moreButton_;
+    QScrollArea *scroll_;
     QTabWidget *tabs_;
+    QWidget *overview_;
+    QToolButton *descriptionToggle_;
     QTextBrowser *description_;
     QPushButton *retryDescription_;
+    ChapterList *chapters_;
+    WatchSection *related_;
+    QLabel *relatedHeading_;
+    QWidget *mediaTab_;
     Catalog *catalog_;
     QWidget *channelTools_;
     QComboBox *category_;
     QComboBox *sort_;
     QLineEdit *search_;
     Discussion *discussion_;
-    QWidget *transcriptTab_;
+    WatchSection *comments_;
+    WatchSection *captions_;
     QComboBox *language_;
     QTextBrowser *transcript_;
     QPushButton *retryTranscript_;
     QPushButton *exportTranscript_;
     QJsonArray transcriptLines_;
-    QWidget *notesTab_;
+    WatchSection *notebook_;
     QTextBrowser *notes_;
     QPointer<QDialog> noteEditor_;
     Items noteRows_;

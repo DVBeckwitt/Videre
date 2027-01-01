@@ -7,6 +7,7 @@
 
 #include <QBuffer>
 #include <QDateTime>
+#include <QFile>
 #include <QJsonArray>
 #include <QLabel>
 #include <QLineEdit>
@@ -1085,6 +1086,74 @@ private slots:
         QCOMPARE(f.store.count("ignoredMusic"), 1);
         const auto ignored = f.store.exportProfile().value("collections").toObject().value("ignoredMusic").toArray();
         QCOMPARE(ignored.size(), portable ? 1 : 0);
+    }
+
+    void disablingVideoAutoplayKeepsMusicAndLocalPlaybackImmediate() {
+        Fixture f;
+        f.store.setSetting("autoplayVideoOnLoad", false);
+        QSignalSpy opened(&f.browser, &Browser::openRequested);
+        QSignalSpy resolves(&f.app, &App::resolveRequested);
+        MediaItem video;
+        video.id = "testvideo01";
+        video.instanceId = "fixture";
+        emit f.view.activated(video);
+        QCOMPARE(opened.size(), 1);
+        QCOMPARE(opened.first().first().toString(), "details");
+        QCOMPARE(opened.first().last().value<MediaItem>().id, video.id);
+        QVERIFY(f.app.queue().isEmpty());
+        const auto song = songs(1).first();
+        emit f.view.activated(song);
+        QTRY_COMPARE(resolves.size(), 1);
+        QCOMPARE(resolves.first().at(1).value<MediaItem>().key(), song.key());
+        QVERIFY(resolves.first().at(2).toBool());
+        QSignalSpy plays(&f.app, &App::playRequested);
+        QFile file(f.dir.filePath("local.mp4"));
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.close();
+        MediaItem local;
+        local.kind = Kind::LocalVideo;
+        local.url = QUrl::fromLocalFile(file.fileName());
+        emit f.view.activated(local);
+        QTRY_COMPARE(plays.size(), 1);
+        QCOMPARE(plays.first().first().value<Source>().url, local.url);
+        QCOMPARE(resolves.size(), 1);
+        QCOMPARE(opened.size(), 1);
+    }
+
+    void upcomingVideoDoesNotReplaceCurrentQueue() {
+        Fixture f;
+        f.app.playQueue(songs(2));
+        MediaItem upcoming;
+        upcoming.id = "testvideo01";
+        upcoming.extra["isUpcoming"] = true;
+        QSignalSpy opened(&f.browser, &Browser::openRequested);
+        emit f.view.activated(upcoming);
+        QCOMPARE(opened.size(), 1);
+        QCOMPARE(opened.first().first().toString(), "details");
+        QCOMPARE(f.app.queue().size(), 2);
+        QCOMPARE(f.app.state().item.kind, Kind::Song);
+    }
+
+    void restrictedVideoAutoplayRequiresItsOriginalInstance() {
+        Fixture f;
+        f.store.setInstances({{"other", "Other", QUrl("https://fixture.invalid"), {}}});
+        QSignalSpy opened(&f.browser, &Browser::openRequested);
+        QSignalSpy resolves(&f.app, &App::resolveRequested);
+        MediaItem item;
+        item.id = "testvideo01";
+        item.extra["authenticated"] = true;
+        emit f.view.activated(item);
+        QCOMPARE(opened.size(), 1);
+        QCOMPARE(opened.first().first().toString(), "details");
+        QCoreApplication::processEvents();
+        QVERIFY(resolves.isEmpty() && f.app.queue().isEmpty());
+        item.instanceId = "original";
+        emit f.view.activated(item);
+        QTRY_COMPARE(resolves.size(), 1);
+        const auto request = resolves.first().at(1).value<MediaItem>();
+        QCOMPARE(request.instanceId, item.instanceId);
+        QVERIFY(request.extra.value("authenticated").toBool());
+        QCOMPARE(opened.size(), 1);
     }
 
     void restrictedItemsCannotDefaultToAnotherInstance() {

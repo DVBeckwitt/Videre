@@ -285,7 +285,7 @@ Sidebar::Sidebar(QWidget *parent) : QWidget(parent) {
     const auto column = new QVBoxLayout(this);
     column->setContentsMargins(0, 0, 0, 8);
     column->setSpacing(0);
-    auto *top = new QHBoxLayout;
+    top = new QHBoxLayout;
     top->setContentsMargins(8, 10, 8, 10);
     top->setSpacing(2);
     logo = new QLabel(this);
@@ -296,7 +296,14 @@ Sidebar::Sidebar(QWidget *parent) : QWidget(parent) {
     title.setWeight(QFont::Bold);
     title.setPointSizeF(title.pointSizeF() * 1.4);
     brand->setFont(title);
-    top->addWidget(brand, 1);
+    auto *identity = new QVBoxLayout;
+    identity->setSpacing(0);
+    identity->addWidget(brand);
+    auto *beta = new QLabel(QStringLiteral("BETA"), this);
+    beta->setObjectName(QStringLiteral("betaBadge"));
+    beta->setAlignment(Qt::AlignCenter);
+    identity->addWidget(beta, 0, Qt::AlignLeading);
+    top->addLayout(identity, 1);
     toggle = new NavButton(Symbol::Sidebar, tr("Collapse sidebar"), this);
     toggle->setObjectName(QStringLiteral("toggleSidebar"));
     top->addWidget(toggle);
@@ -427,6 +434,7 @@ void Sidebar::setCompact(bool compact) {
         return;
     collapsed = compact;
     setFixedWidth(targetWidth);
+    top->setDirection(compact ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight);
     brand->setVisible(!compact);
     logo->setVisible(!compact && !logo->pixmap().isNull());
     toggle->setAccessibleName(compact ? tr("Expand sidebar") : tr("Collapse sidebar"));

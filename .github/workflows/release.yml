@@ -112,12 +112,12 @@ jobs:
       - name: Download the verified Linux desktop
         uses: actions/download-artifact@v4
         with:
-          name: videre-linux-x64
+          name: videre-linux-x64-beta
       - name: Prepare release assets
         run: |
           rm -rf build/release-assets
           mkdir -p build/release-assets
-          cp videre-linux-x64.tar.gz build/release-assets/
+          cp videre-linux-x64-beta.tar.gz build/release-assets/
           cp build/app/outputs/flutter-apk/app-release.apk \
             build/app/outputs/flutter-apk/app-arm64-v8a-release.apk \
             build/app/outputs/flutter-apk/app-armeabi-v7a-release.apk \
@@ -129,7 +129,7 @@ jobs:
           git archive -9 --format=zip --output=build/release-assets/source-code.zip HEAD
           git archive -9 --format=tar.gz --output=build/release-assets/source-code.tar.gz HEAD
           cd build/release-assets
-          sha256sum *.apk *.aab *.apks videre-linux-x64.tar.gz dart-symbols-*.zip source-code.zip source-code.tar.gz > SHA256SUMS
+          sha256sum *.apk *.aab *.apks videre-linux-x64-beta.tar.gz dart-symbols-*.zip source-code.zip source-code.tar.gz > SHA256SUMS
       - name: Verify release APKs
         run: |
           build_tools=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)

@@ -161,7 +161,9 @@ public:
         connect(paired_, &PairedVideo::showingChanged, this, &PlaybackPage::updateStage);
         layout->addWidget(stage_, 1);
         auto *metadata = new QHBoxLayout;
-        auto *labels = new QVBoxLayout;
+        metadataLabels_ = new QWidget(this);
+        auto *labels = new QVBoxLayout(metadataLabels_);
+        labels->setContentsMargins(0, 0, 0, 0);
         labels->setSpacing(2);
         title_ = new QLabel(this);
         author_ = new QLabel(this);
@@ -175,7 +177,7 @@ public:
         font.setPixelSize(21);
         font.setWeight(QFont::DemiBold);
         title_->setFont(font);
-        metadata->addLayout(labels, 1);
+        metadata->addWidget(metadataLabels_, 1);
         retry_ = new QPushButton(tr("Retry"), this);
         retry_->hide();
         metadata->addWidget(retry_);
@@ -291,6 +293,8 @@ public:
         });
         stateChanged(app.state());
     }
+
+    QWidget *metadataLabels() const { return metadataLabels_; }
 
     ~PlaybackPage() override {
         video_->exitDetached();
@@ -790,6 +794,7 @@ private:
     SponsorNotice sponsors_{app_};
     LocalPrefetch prefetch_{app_};
     PlaybackTransport *transport_;
+    QWidget *metadataLabels_;
     QLabel *title_;
     QLabel *author_;
     QLabel *mode_;
@@ -1131,7 +1136,9 @@ void PlaybackPage::sleepMenu(QWidget *anchor) {
 static void installPlayer(App &app, Views &views, bool headless) {
     auto *bar = new PlaybackTransport(app, false);
     views.transport = bar;
-    views.player = new PlaybackPage(app, *bar, headless);
+    auto *page = new PlaybackPage(app, *bar, headless);
+    views.player = page;
+    views.playerMetadata = page->metadataLabels();
     views.queue = createQueue(app);
 }
 

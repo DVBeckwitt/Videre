@@ -671,6 +671,7 @@ Settings::Settings(App &app, QWidget *parent) : QScrollArea(parent) {
     lyrics->setDisabled(incognito->isChecked());
     connect(incognito, &QCheckBox::toggled, lyrics, &QPushButton::setDisabled);
     toggle(playback, store, "resumePlayback", tr("Resume where I left off"), true);
+    toggle(playback, store, "autoplayVideoOnLoad", tr("Play videos when opened"), true);
     toggle(playback, store, "autoplayNext", tr("Play the next item in the queue"), true);
     toggle(playback, store, "autoplayRecommendations", tr("Autoplay recommendations after the queue"), false);
     auto *sponsorBlock = toggle(playback, store, "sponsorBlock", tr("Use SponsorBlock"), false);
