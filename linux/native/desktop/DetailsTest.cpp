@@ -525,6 +525,7 @@ private slots:
                 QVERIFY(action->isVisible() && action->isEnabled());
                 const auto bounds = QRect(action->mapTo(&f.view, QPoint()), action->size());
                 QVERIFY(f.view.rect().contains(bounds));
+                QCOMPARE(action->height(), more->height());
                 QCOMPARE(action->mapTo(&f.view, action->rect().center()).y(),
                          more->mapTo(&f.view, more->rect().center()).y());
                 if (width >= 665)

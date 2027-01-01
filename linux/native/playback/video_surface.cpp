@@ -160,9 +160,10 @@ public:
         opacity = pixels.isNull() ? 0 : qBound<qreal>(0, opacity, 1);
         if (opacity == overlayOpacity_ && (!opacity || pixels.cacheKey() == overlay_.cacheKey()))
             return;
+        const bool sameBand = opacity > 0 && overlay_.deviceIndependentSize() == pixels.deviceIndependentSize();
         overlay_ = opacity > 0 ? pixels : QPixmap();
         overlayOpacity_ = opacity;
-        requestRedraw();
+        requestRedraw(sameBand);
     }
 
     void setSettingsOverlay(const QPixmap &pixmap, QPoint position)
@@ -185,8 +186,10 @@ public:
 private:
     bool embedded() const { return !owner_->isFullscreen() && !owner_->isPictureInPicture(); }
 
-    void requestRedraw()
+    void requestRedraw(bool controlsOnly = false)
     {
+        if (!controlsOnly)
+            controlsBase_ = {};
         if (isExposed() && !fullyClipped_) {
             redrawPending_ = true;
             scheduleFrame(this);
@@ -237,6 +240,7 @@ private:
             return;
         outside_ = outside;
         fullyClipped_ = fullyClipped;
+        controlsBase_ = {};
         if (isExposed()) {
             redrawPending_ = true;
             scheduleFrame(this);
@@ -309,15 +313,25 @@ private:
         }, Qt::QueuedConnection);
     }
 
+    bool canPresent(bool redraw) const
+    {
+        if (viewport_)
+            return !fullyClipped_ || redraw || redrawPending_;
+        // On X11 the child window stays exposed when the watch page scrolls it out of view.
+        return !embedded() || !owner_->visibleRegion().isEmpty();
+    }
+
     void render(bool redraw)
     {
-        const bool present = isExposed() && !size().isEmpty() && (!fullyClipped_ || redraw || redrawPending_);
+        const bool present = isExposed() && !size().isEmpty() && canPresent(redraw);
         if (gl_ && !gl_->makeCurrent(present ? static_cast<QSurface *>(this) : &offscreen_)) {
             fail(VideoSurface::tr("Could not activate the video display."));
             return;
         }
         const bool newFrame = mpv_render_context_update(renderer_) & MPV_RENDER_UPDATE_FRAME;
         const bool redrawRequested = std::exchange(redrawPending_, false);
+        if (newFrame || redraw || !present)
+            controlsBase_ = {};
         int result = 0;
         int block = 0;
         if (newFrame && (!present || fullyClipped_)) {
@@ -469,31 +483,46 @@ private:
     {
         const QRect bounds{QPoint(), size()};
         backing_->resize(size());
-        backing_->beginPaint(bounds);
+        const int band = qMin(height(), qCeil(overlay_.deviceIndependentSize().height()));
+        const QRect controls(0, height() - band, width(), band);
+        const int top = qFloor(controls.top() * devicePixelRatio());
+        const QRect strip(0, top, pixels.width(), pixels.height() - top);
+        const bool reuse = !controlsBase_.isNull() && controlsBase_.size() == strip.size();
+        const QRect dirty = reuse ? controls : bounds;
+        backing_->beginPaint(dirty);
         auto *device = backing_->paintDevice();
-        auto *target = fullyClipped_ ? nullptr : render::rasterTarget(device, pixels);
+        auto *target = fullyClipped_ || reuse ? nullptr : render::rasterTarget(device, pixels);
         int result = 0;
         if (target) {
             if (!image_.isNull())
                 image_ = {};
             result = renderPixels(*target, block);
-        } else if (!fullyClipped_) {
+        } else if (!fullyClipped_ && !reuse) {
             if (image_.size() != pixels)
                 image_ = QImage(pixels, QImage::Format_RGB32);
             result = image_.isNull() ? MPV_ERROR_NOMEM : renderPixels(image_, block);
         }
+        // Keep only the clean video under the controls, so progress updates need no second scale.
+        if (result >= 0 && band && !fullyClipped_ && !reuse) {
+            controlsBase_ = (target ? *target : image_).copy(strip);
+            controlsBase_.setDevicePixelRatio(devicePixelRatio());
+        }
         if (result >= 0 && (!target || needsOverlay())) {
             QPainter painter(device);
             if (painter.isActive()) {
-                if (!target && !fullyClipped_)
+                if (reuse) {
+                    painter.setClipRect(controls);
+                    painter.drawImage(QPointF(0, top / devicePixelRatio()), controlsBase_);
+                } else if (!target && !fullyClipped_) {
                     painter.drawImage(bounds, image_);
+                }
                 paintOverlay(painter);
             } else
                 result = MPV_ERROR_VO_INIT_FAILED;
         }
         backing_->endPaint();
         if (result >= 0)
-            backing_->flush(bounds);
+            backing_->flush(dirty);
         return result;
     }
 
@@ -513,6 +542,7 @@ private:
     std::unique_ptr<QOpenGLContext> gl_;
     std::unique_ptr<QBackingStore> backing_;
     QImage image_;
+    QImage controlsBase_;
     QPointer<QWidget> viewport_;
     QRegion outside_;
     bool fullyClipped_ = false;

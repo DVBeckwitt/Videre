@@ -30,6 +30,9 @@ using namespace videre::support;
 namespace {
 
 const QString installed = QStringLiteral(VIDERE_VERSION);
+const QString archAsset = QSysInfo::buildCpuArchitecture() == "arm64"
+                              ? "videre-linux-arch-arm64.tar.gz"
+                              : "videre-linux-arch-x64.tar.gz";
 
 QJsonObject release(const QString &tag, const QString &name = linuxAsset()) {
     return {{"tag_name", tag},
@@ -372,6 +375,24 @@ private slots:
         progress(1500);
         QVERIFY2(summary->text().contains("1 started"), qPrintable(summary->text()));
         QVERIFY(fixture.requests.isEmpty());
+    }
+
+    void archLinuxReleases() {
+        const bool arm = QSysInfo::buildCpuArchitecture() == "arm64";
+        const QString other = arm ? "videre-linux-arch-x64.tar.gz" : "videre-linux-arch-arm64.tar.gz";
+        const auto published = release("v1.10.0", archAsset);
+        const auto upgrade = latest(QJsonDocument(published), "1.9.9");
+        QVERIFY(upgrade && upgrade->newer);
+        QCOMPARE(upgrade->version, "1.10.0");
+
+        auto mixed = release("v1.10.0", other);
+        auto assets = mixed.value("assets").toArray();
+        assets.append(QJsonObject{{"name", archAsset}, {"state", "new"}});
+        mixed["assets"] = assets;
+        QVERIFY(!latest(QJsonDocument(mixed), "1.9.9"));
+        assets.replace(assets.size() - 1, published.value("assets").toArray().first());
+        mixed["assets"] = assets;
+        QVERIFY(latest(QJsonDocument(mixed), "1.9.9"));
     }
 
     void linuxReleases() {
@@ -753,6 +774,10 @@ private slots:
         auto dialog = QApplication::activeModalWidget();
         QVERIFY(dialog);
         dialog->resize(470, 300);
+        QStringList labels;
+        for (auto *label : dialog->findChildren<QLabel *>())
+            labels << label->text();
+        QVERIFY(labels.contains("Installed version " + installed));
         auto automatic = dialog->findChild<QCheckBox *>("automaticUpdates");
         auto check = dialog->findChild<QPushButton *>("checkUpdates");
         auto copy = dialog->findChild<QPushButton *>("copyRelease");
@@ -760,7 +785,7 @@ private slots:
         QVERIFY(!automatic->isChecked());
         QVERIFY(!copy->isVisible());
         QVERIFY(fixture.requests.isEmpty());
-        fixture.body = QJsonDocument(release("v999.0.0")).toJson();
+        fixture.body = QJsonDocument(release("v999.0.0", archAsset)).toJson();
         check->click();
         check->click();
         QTRY_VERIFY(copy->isVisible());

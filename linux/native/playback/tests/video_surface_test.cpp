@@ -593,7 +593,7 @@ private slots:
             };
             const int background = bandLight();
             QVERIFY(background >= 0 && background < 20);
-            QPixmap band(canvas->width(), 40);
+            QPixmap band(canvas->width(), 41);
             band.fill(Qt::green);
             surface.setControlsOverlay(band, 1);
             QTRY_VERIFY(bandLight() > 245);
@@ -620,8 +620,23 @@ private slots:
             QVERIFY(visible());
             surface.setControlsOverlay(band, .5);
             QTRY_VERIFY(qAbs(bandLight() - (255 + background) / 2) <= 2);
+            const QImage halfGreen = frame();
+            band.fill(Qt::red);
+            surface.setControlsOverlay(band, .5);
+            const auto original = normal.pixelColor(sample * canvas->devicePixelRatio());
+            QTRY_VERIFY(qAbs(pixel(sample).red() - (255 + original.red()) / 2) <= 2);
+            QVERIFY(qAbs(pixel(sample).green() - original.green() / 2) <= 2);
+            band.fill(Qt::green);
+            surface.setControlsOverlay(band, .5);
+            QTRY_COMPARE(frame(), halfGreen);
+            QPixmap compact(canvas->width(), 17);
+            compact.fill(Qt::blue);
+            surface.setControlsOverlay(compact, 1);
+            QTRY_COMPARE(pixel(sample), original);
+            QCOMPARE(pixel({canvas->width() / 2, canvas->height() - 4}), QColor(Qt::blue));
             surface.setControlsOverlay({}, 0);
             QTRY_COMPARE(bandLight(), background);
+            QTRY_COMPARE(frame(), normal);
             QVERIFY(visible());
         }
         auto *canvasParent = canvas->parent();

@@ -40,12 +40,14 @@ std::optional<Version> parse(const QString &value) {
 }
 
 bool uploaded(const QJsonArray &assets, const QString &asset) {
+    auto archAsset = asset;
+    archAsset.replace("videre-linux-", "videre-linux-arch-");
     auto legacyAsset = asset;
     legacyAsset.replace(".tar.gz", "-beta.tar.gz");
     for (const auto &entry : assets) {
         const auto file = entry.toObject();
         const auto name = file.value("name");
-        if ((name == asset || name == legacyAsset) && file.value("state") == "uploaded")
+        if ((name == asset || name == archAsset || name == legacyAsset) && file.value("state") == "uploaded")
             return true;
     }
     return false;

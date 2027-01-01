@@ -395,6 +395,52 @@ class NetworkTest final : public QObject {
         QCOMPARE(pages.value(6).array().first().toObject().value("title").toString(), "Fresh");
     }
 
+    void playbackConnectionReuse_data() {
+        QTest::addColumn<bool>("music");
+        QTest::addColumn<bool>("download");
+        QTest::addColumn<bool>("listed");
+        QTest::newRow("watch") << false << false << true;
+        QTest::newRow("music") << true << false << true;
+        QTest::newRow("download") << false << true << true;
+        QTest::newRow("unlisted") << false << false << false;
+    }
+
+    void playbackConnectionReuse() {
+        QFETCH(bool, music);
+        QFETCH(bool, download);
+        QFETCH(bool, listed);
+        Fixture f;
+        QSignalSpy connections(&f.primary, &QTcpServer::newConnection);
+        f.primary.stall = true;
+        f.primary.answer = response(R"({
+            "videoId":"QAfixture01","title":"Fixture","isListed":true,"lengthSeconds":60,
+            "formatStreams":[{"type":"video/mp4","url":"/videoplayback?itag=18","resolution":"360p"}],
+            "adaptiveFormats":[{"type":"audio/mp4","url":"/videoplayback?itag=140","bitrate":128000}]
+        })");
+        if (!listed)
+            f.primary.answer = metadata(false);
+        f.primary.answer.replace("Connection: close", "Connection: keep-alive\r\nSet-Cookie: test=1; Path=/");
+        auto item = recording(music);
+        if (!listed) {
+            item.isPublic = false;
+            item.instanceId = "a";
+        }
+        f.app.resolve(item, music, download);
+        QTRY_COMPARE(f.resolved.size(), 1);
+        const auto source = f.source();
+        QVERIFY2(source.error.isEmpty(), qPrintable(source.error));
+        f.primary.stall = false;
+        f.primary.answer = response("payload", music ? "audio/mp4" : "video/mp4");
+        QNetworkAccessManager decoder;
+        decoder.setProxy(QNetworkProxy::NoProxy);
+        auto *reply = decoder.get(QNetworkRequest(source.url));
+        QTRY_VERIFY(reply->isFinished());
+        QCOMPARE(reply->readAll(), "payload");
+        QCOMPARE(f.primary.requests.size(), 2);
+        QVERIFY(!f.primary.requests.last().toLower().contains("cookie:"));
+        QCOMPARE(connections.size(), listed && !download ? 1 : 2);
+    }
+
     void qualitySettingsReachWatchAndMusic() {
         Fixture f;
         f.primary.answer = response(R"({

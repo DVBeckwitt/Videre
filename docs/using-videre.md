@@ -129,19 +129,39 @@ Videre for Linux uses C++20, Qt 6.4 or later and libmpv. It runs on X11 and Wayl
 
 #### Install and launch Videre
 
-Download **Videre for Linux** for Ubuntu 24.04 x86-64 from [GitHub Releases](https://github.com/DVBeckwitt/Videre/releases/latest). Choose `videre-linux-x64.tar.gz`. After installing the system libraries below, extract the archive in your file manager. Open **Install Videre** in the extracted folder and confirm **Install**. You can also open **videre** and choose **Settings → Help & support → Install or remove Videre…**.
+Choose the archive for your distribution from [GitHub Releases](https://github.com/DVBeckwitt/Videre/releases/latest). Both downloads are for x86_64 computers.
+
+| Distribution | Download |
+| --- | --- |
+| Ubuntu 24.04 | `videre-linux-x64.tar.gz` |
+| Arch Linux | `videre-linux-arch-x64.tar.gz` |
+
+Install the [runtime libraries](#linux-runtime-libraries) for your distribution. Extract the archive in your file manager, open **Install Videre** in the extracted folder and choose **Install** or **Update**. You can also open **videre** in that folder and choose **Settings → Help & support → Install or remove Videre…**.
 
 Search for **Videre** in your application launcher. The desktop shortcut starts the app directly and includes actions for Music, Search, Library and Shuffle. Installation applies to the current user. Updating or uninstalling keeps profiles, settings, downloads and local music.
 
 On a new profile, choose **NerdVPN** or **Choco** on Home to add the instance to the list. Both are also in **Quick add** under **Instances and accounts**. For NerdVPN, choose **Apply**, then **API key…**. For Choco, review **Media hosts…** and select the playback servers you trust. Choose **Save** to keep your changes. To use another server, choose **Connect an instance** and enter its address. You can also browse local music without an instance.
 
-Install the runtime libraries on Ubuntu 24.04 using the following command.
+#### Linux runtime libraries
+
+Use your distribution’s software manager to install the packages below, or run the command for your system.
+
+**Ubuntu 24.04**
 
 ```sh
 sudo apt-get install libmpv2 ffmpeg libarchive13t64 libsecret-1-0 libssl3t64 \
   libsqlite3-0 libqt6widgets6t64 libqt6opengl6t64 libqt6network6t64 libqt6sql6-sqlite \
   libqt6concurrent6t64 libqt6xml6t64 qt6-qpa-plugins qt6-image-formats-plugins \
   qt6-wayland libicu74 libstemmer0d libxml2 zlib1g
+```
+
+**Arch Linux**
+
+Arch is a rolling release. The following command updates your whole system and installs the runtime packages. If a library update prevents Videre from starting, look for a newer Arch build on GitHub Releases or [build from source](#build-the-linux-app) against your installed libraries.
+
+```sh
+sudo pacman -Syu --needed qt6-base qt6-imageformats mpv ffmpeg libarchive libsecret \
+  openssl sqlite icu libstemmer libxml2 zlib
 ```
 
 #### Build the Linux app

@@ -154,7 +154,7 @@ private:
         fitDialog(*dialog, {520, 400});
         auto *outer = new QVBoxLayout(dialog);
         auto *panel = scrollPanel(outer);
-        panel->addWidget(paragraph(tr("Installed version %1  ·  %2").arg(installed, linuxAsset())));
+        panel->addWidget(paragraph(tr("Installed version %1").arg(installed)));
         panel->addWidget(paragraph(
             tr("Videre checks public releases on api.github.com through your configured connection. "
                "It compares versions on this device. No update is downloaded or installed automatically.")));

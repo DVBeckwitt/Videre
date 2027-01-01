@@ -218,6 +218,24 @@ private slots:
         QVERIFY(p.lease.expired());
     }
 
+    void closePlayerWithPairedVideo() {
+        QTemporaryDir profile;
+        QVERIFY(profile.isValid());
+        InstalledPlayer p(profile.path(), movie, song, 0);
+        QVERIFY(p.paired);
+        QTRY_COMPARE(p.app.state().status, PlaybackStatus::Playing);
+        QVERIFY(p.trigger("toggleLocalVideo"));
+        QTRY_VERIFY(p.paired->isVisible() && p.paired->showing());
+        QVERIFY(!p.lease.expired());
+        auto *controls = p.views.player->findChild<QWidget *>("playerControls");
+        QVERIFY(controls);
+        bool releasedBeforeControls = false;
+        connect(controls, &QObject::destroyed, &p.app, [&] { releasedBeforeControls = p.lease.expired(); });
+        delete p.views.player;
+        p.views.player = nullptr;
+        QVERIFY(releasedBeforeControls);
+    }
+
     void loopRestartsPairedVideo() {
         QTemporaryDir profile;
         QVERIFY(profile.isValid());

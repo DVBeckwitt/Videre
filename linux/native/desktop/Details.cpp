@@ -1763,8 +1763,14 @@ public:
         row_->setDirection(stack ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight);
         const int actionSpace = stack ? available : available - fixedWidth - minimumName;
         const auto style = labelledWidth_ > actionSpace ? Qt::ToolButtonIconOnly : Qt::ToolButtonTextBesideIcon;
-        for (auto *button : {download, transcript, copy})
+        int toolHeight = more_->sizeHint().height();
+        for (auto *button : {download, transcript, copy}) {
             button->setToolButtonStyle(style);
+            if (!button->isHidden())
+                toolHeight = qMax(toolHeight, button->sizeHint().height());
+        }
+        for (auto *button : {download, transcript, copy, more_})
+            button->setMinimumHeight(toolHeight);
         const int toolWidth = style == Qt::ToolButtonIconOnly ? compactWidth_ : labelledWidth_;
         const int free = available - fixedWidth - (stack ? 0 : qMax(more_->sizeHint().width(), toolWidth));
         const int width = (watch || stats_->isHidden() ? free : qMin(free, available / 3))

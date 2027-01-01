@@ -723,6 +723,9 @@ class Network final : public QObject {
             return fail(id, tr("Enter a NerdVPN API key in Instances and accounts."));
         if (!client)
             return fail(id, tr("Sign in to this instance to view your account."));
+        // Keep playback metadata and media in one connection pool, separate from catalog traffic.
+        if (job.resolving && !job.download && !plan.authenticated && job.item.isPublic && anonymous(instance))
+            client = &media;
         const auto url = metadataUrl(instance, plan.relative);
         // A silent primary must leave part of the same startup budget for every approved backup.
         const auto timeout = qMax<qint64>(1, remaining / (job.routes.size() - job.index));

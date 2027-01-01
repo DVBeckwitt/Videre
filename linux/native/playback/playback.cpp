@@ -646,6 +646,8 @@ public:
     ~PlaybackPage() override {
         if (settings_)
             settings_->hide();
+        disconnect(paired_, &PairedVideo::showingChanged, this, &PlaybackPage::updateStage);
+        paired_->hide();
         video_->exitDetached();
         flush();
         crossfade_.cancel();
