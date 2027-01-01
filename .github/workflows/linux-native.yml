@@ -99,8 +99,7 @@ jobs:
             dbus glib2 mesa pulseaudio libpulse xorg-server-xvfb xorg-xauth xdotool \
             desktop-file-utils ttf-dejavu python
           dbus-uuidgen > /etc/machine-id
-          useradd --create-home videre
-          chown videre "$GITHUB_WORKSPACE" "$RUNNER_TEMP"
+          useradd --create-home --uid "$(stat -c %u "$RUNNER_TEMP")" videre
       - *checkout
       - *build
       - *verify
